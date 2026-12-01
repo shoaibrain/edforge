@@ -425,5 +425,39 @@ describe('ExamsService CF-04 — exam dates must fall inside their grading perio
     });
     expect(dynamoDBClient.updateItem).not.toHaveBeenCalled();
   });
+
+  it('rejects unknown or inactive termId with 400 INVALID_GRADING_PERIOD (Item 9)', async () => {
+    const { service, dynamoDBClient } = makeBoundsService();
+
+    await expect(
+      service.createExam(
+        {
+          examName: 'Ghost Term Exam',
+          schoolId: SCHOOL_ID,
+          academicYearId: AY_ID,
+          termId: 'term-does-not-exist',
+          examType: 'terminal',
+          gradeLevels: ['2'],
+          startDate: '2026-06-01',
+          endDate: '2026-06-15',
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVALID_GRADING_PERIOD' }),
+    });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+
+    // Inactive termId is also rejected
+    const { service: inactiveSvc } = makeBoundsService();
+    (inactiveSvc as any).identityClient.getGradingPeriods.mockResolvedValue([
+      { termId: TERM_ID, name: 'Soft Deleted Term', startDate: '2026-04-14', endDate: '2026-07-15', isActive: false },
+    ]);
+    await expect(
+      inactiveSvc.updateExam('e1', SCHOOL_ID, { endDate: '2026-06-15' } as any, ctx),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'INVALID_GRADING_PERIOD' }),
+    });
+  });
 });
 

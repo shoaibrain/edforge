@@ -34,12 +34,13 @@ import {
 export class HolidaySeedController {
   /**
    * Resolve the holiday seed for an (archetype, region, year) tuple.
-   * All three are query params; `year` (BS) is required. Non-TenantAdmin
-   * callers must pass `schoolId` so PermissionGuard enforces school-scoped
-   * `calendar:view` (CF-06).
+   * All three are query params; `year` (BS) is required. When `schoolId` is
+   * provided, PermissionGuard enforces school-scoped `calendar:view`; when
+   * omitted (prod FE HolidaysPanel back-compat), any active school role in
+   * the tenant holding `calendar:view` is accepted (B3b / CF-06).
    */
   @Get()
-  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId', allowAnySchool: true })
   resolve(
     @Query('archetype') archetype?: string,
     @Query('region') region?: string,

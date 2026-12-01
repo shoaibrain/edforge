@@ -56,7 +56,6 @@ export const updateAcademicYearSchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   calendarType: academicCalendarTypeSchema.optional(),
-  enrollmentsClosedAt: isoDateSchema.optional(),
 });
 
 export type UpdateAcademicYearDto = z.infer<typeof updateAcademicYearSchema>;

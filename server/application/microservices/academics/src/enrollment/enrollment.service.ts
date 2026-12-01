@@ -121,6 +121,10 @@ export interface CloseYearResult {
   undecided?: number;
   dryRun?: true;
   outcomes?: CloseYearOutcome[];
+  /** B2 / CF-07: true when identity recorded enrollmentsClosedAt, false if stamping failed. */
+  yearCloseStamped?: boolean;
+  /** B2 / CF-07: operator-visible warning when yearCloseStamped is false. */
+  yearCloseStampWarning?: string;
 }
 
 @Injectable()
@@ -1674,9 +1678,25 @@ export class EnrollmentService {
     if (undecided > 0) this.logger.warn(`Year-end closure: ${undecided} of ${closed} closed associations had no promotion decision`);
 
     if (errors === 0 && typeof this.identityClient?.markAcademicYearEnrollmentsClosed === 'function') {
-      await this.identityClient
-        .markAcademicYearEnrollmentsClosed(schoolId, academicYearId, now, identityCtx as any)
-        .catch((err) => this.logger.warn(`Failed to stamp enrollmentsClosedAt on AY ${academicYearId}: ${err?.message ?? err}`));
+      try {
+        await this.identityClient.markAcademicYearEnrollmentsClosed(
+          schoolId,
+          academicYearId,
+          now,
+          identityCtx as any,
+        );
+        return { closed, alreadyClosed, errors, yearCloseStamped: true };
+      } catch (err: any) {
+        const reason = err?.message ?? String(err);
+        this.logger.warn(`Failed to stamp enrollmentsClosedAt on AY ${academicYearId}: ${reason}`);
+        return {
+          closed,
+          alreadyClosed,
+          errors,
+          yearCloseStamped: false,
+          yearCloseStampWarning: `Enrollments closed, but identity could not record enrollmentsClosedAt (${reason}). Retry close or have TenantAdmin complete the year with an override reason.`,
+        };
+      }
     }
 
     return { closed, alreadyClosed, errors };

@@ -63,6 +63,11 @@ import {
 import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { partitionRowsBySource } from '../common/utils/calendar-date-partition';
 import { resolveSchoolDayNames } from '../common/utils/school-week';
+import {
+  isStaffOnlyBlockEventType,
+  resolveViewerScopeFromDynamoDB,
+  type FamilyViewerScope,
+} from '../common/utils/calendar-audience';
 import type {
   CreateCalendarBlockDto,
   UpdateCalendarBlockDto,
@@ -365,18 +370,24 @@ export class CalendarBlockService {
     context: RequestContext,
   ): Promise<CalendarBlockResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const familyScope = await resolveViewerScopeFromDynamoDB(
+      this.dynamoDBClient,
+      client,
+      schoolId,
+      context,
+    );
     const block = await this.dynamoDBClient.getItem<CalendarBlock>(
       client,
       context.tenantId,
       CalendarBlockKeyBuilder.calendarBlock(schoolId, blockId),
     );
-    if (!block) {
+    if (!block || (familyScope && isStaffOnlyBlockEventType(block.childEventType))) {
       throw new NotFoundException({
         errorCode: 'BLOCK_NOT_FOUND',
         message: `CalendarBlock ${blockId} not found in school ${schoolId}.`,
       });
     }
-    return this.toResponse(block);
+    return this.toResponse(block, familyScope);
   }
 
   // ------------------------------------------------------------------
@@ -392,6 +403,12 @@ export class CalendarBlockService {
     cursor?: string;
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const familyScope = await resolveViewerScopeFromDynamoDB(
+      this.dynamoDBClient,
+      client,
+      filter.schoolId,
+      context,
+    );
 
     const result = await this.dynamoDBClient.queryGSI<CalendarBlock>(
       client,
@@ -406,6 +423,10 @@ export class CalendarBlockService {
     );
 
     let items = result.items;
+
+    if (familyScope) {
+      items = items.filter((b) => !isStaffOnlyBlockEventType(b.childEventType));
+    }
 
     // In-memory secondary filters — small N (typically <50 blocks/AY)
     if (filter.academicYearId) {
@@ -634,7 +655,10 @@ export class CalendarBlockService {
   // Response shaping
   // ------------------------------------------------------------------
 
-  private toResponse(b: CalendarBlock): CalendarBlockResponseDto {
+  private toResponse(
+    b: CalendarBlock,
+    familyScope: FamilyViewerScope | null = null,
+  ): CalendarBlockResponseDto {
     return {
       blockId: b.blockId,
       schoolId: b.schoolId,
@@ -648,7 +672,7 @@ export class CalendarBlockService {
       childDateCount:
         b.childDateCount ?? computeChildDateCount(b.startDate, b.endDate),
       subEvents: b.subEvents,
-      description: b.description,
+      description: familyScope ? undefined : b.description,
       createdAt: b.createdAt,
       createdBy: b.createdBy,
       updatedAt: b.updatedAt,

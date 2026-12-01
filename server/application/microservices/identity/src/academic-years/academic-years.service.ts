@@ -8,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Optional,
   forwardRef,
@@ -403,17 +404,6 @@ export class AcademicYearsService {
         changes.push({ field: 'calendarType', oldValue: year.calendarType, newValue: updateDto.calendarType });
       }
     }
-    if (updateDto.enrollmentsClosedAt !== undefined) {
-      updates.push('enrollmentsClosedAt = :enrollmentsClosedAt');
-      values[':enrollmentsClosedAt'] = updateDto.enrollmentsClosedAt;
-      if (updateDto.enrollmentsClosedAt !== year.enrollmentsClosedAt) {
-        changes.push({
-          field: 'enrollmentsClosedAt',
-          oldValue: year.enrollmentsClosedAt ?? null,
-          newValue: updateDto.enrollmentsClosedAt,
-        });
-      }
-    }
 
     if (updates.length === 0) {
       return this.toAcademicYearResponse(year);
@@ -446,6 +436,60 @@ export class AcademicYearsService {
 
     this.logger.log(`Academic year updated: ${yearId}`);
 
+    return this.toAcademicYearResponse(updatedYear);
+  }
+
+  /**
+   * B2 / CF-07 — server-stamped-only marker recording that year-end enrollment
+   * closure completed cleanly. Callable exclusively via InternalAcademicYearsController
+   * (InternalApiKeyGuard), never through client PUT /academic-years/:yearId.
+   */
+  async markEnrollmentsClosed(
+    schoolId: string,
+    yearId: string,
+    closedAt: string,
+    context: RequestContext,
+  ): Promise<AcademicYearResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const year = await this.dynamoDBClient.getItem<AcademicYear>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.academicYear(schoolId, yearId),
+    );
+    if (!year) {
+      throw new NotFoundException('Academic year not found');
+    }
+
+    const updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.academicYear(schoolId, yearId),
+      'SET enrollmentsClosedAt = :closedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+      {
+        ':closedAt': closedAt,
+        ':updatedAt': new Date().toISOString(),
+        ':updatedBy': context.userId,
+        ':inc': 1,
+      },
+      undefined,
+      { '#version': 'version' },
+    );
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'ACADEMIC_YEAR',
+      targetEntityId: yearId,
+      action: 'update',
+      changes: [
+        {
+          field: 'enrollmentsClosedAt',
+          oldValue: year.enrollmentsClosedAt ?? null,
+          newValue: closedAt,
+        },
+      ],
+    });
+
+    this.logger.log(`Academic year ${yearId} marked enrollmentsClosedAt=${closedAt}`);
     return this.toAcademicYearResponse(updatedYear);
   }
 
@@ -530,22 +574,37 @@ export class AcademicYearsService {
       }
     }
 
+    // Restrict auto-promote / workspace-lock side effects strictly to planning → active
+    // (never fire them on an override completed → active reopen).
     const isPlanningToActive =
-      updateDto.status === 'active' && year.status !== 'active';
+      year.status === 'planning' && updateDto.status === 'active';
 
-    const updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.academicYear(schoolId, yearId),
-      'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy',
-      {
-        ':status': updateDto.status,
-        ':updatedAt': new Date().toISOString(),
-        ':updatedBy': context.userId,
-      },
-      undefined,
-      { '#status': 'status' }
-    );
+    let updatedYear: AcademicYear;
+    try {
+      updatedYear = await this.dynamoDBClient.updateItem<AcademicYear>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.academicYear(schoolId, yearId),
+        'SET #status = :status, updatedAt = :updatedAt, updatedBy = :updatedBy',
+        {
+          ':status': updateDto.status,
+          ':expectedStatus': year.status,
+          ':updatedAt': new Date().toISOString(),
+          ':updatedBy': context.userId,
+        },
+        '#status = :expectedStatus',
+        { '#status': 'status' }
+      );
+    } catch (err: any) {
+      if (err?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException({
+          code: 'ACADEMIC_YEAR_STATUS_CONFLICT',
+          errorCode: 'ACADEMIC_YEAR_STATUS_CONFLICT',
+          message: `Academic year ${yearId} status changed concurrently; retry with the current status.`,
+        });
+      }
+      throw err;
+    }
 
     this.logger.log(`Academic year ${yearId} status updated to ${updateDto.status}`);
 
@@ -1068,8 +1127,16 @@ export class AcademicYearsService {
     // CF-03 — exam window write + clear path.
     // Sending explicit `null` (or `''`) clears the exam date via DDB REMOVE
     // and strips synced exam_window events from CalendarDate rows.
+    // Reject half-clears: both examStartDate and examEndDate must be cleared together.
     const isClearStart = updateDto.examStartDate === null || (updateDto.examStartDate as unknown) === '';
     const isClearEnd = updateDto.examEndDate === null || (updateDto.examEndDate as unknown) === '';
+    if (isClearStart !== isClearEnd) {
+      throw new BadRequestException({
+        code: 'INVALID_EXAM_DATE_RANGE',
+        errorCode: 'INVALID_EXAM_DATE_RANGE',
+        message: 'To clear an exam window, set both examStartDate and examEndDate to null.',
+      });
+    }
     const effectiveExamStart = isClearStart
       ? undefined
       : (updateDto.examStartDate !== undefined ? updateDto.examStartDate : period.examStartDate);
@@ -1406,37 +1473,46 @@ export class AcademicYearsService {
     context: RequestContext,
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<GradingPeriod>(
-      client,
-      context.tenantId,
-      `SCHOOL#${schoolId}#YEAR#${yearId}#TERM#`,
-      'entityType = :entityType',
-      { ':entityType': 'TERM' },
-      undefined,
-      50,
-    );
-    for (const other of result.items ?? []) {
-      if (other.entityType !== 'TERM') continue;
-      if (other.isActive === false) continue;
-      if (excludeTermId && other.termId === excludeTermId) continue;
-      const overlaps = startDate <= other.endDate && other.startDate <= endDate;
-      if (overlaps) {
-        throw new BadRequestException({
-          code: 'TERM_DATE_RANGE_OVERLAP',
-          errorCode: 'TERM_DATE_RANGE_OVERLAP',
-          message:
-            `Term date range [${startDate} .. ${endDate}] overlaps with ` +
-            `existing term "${other.name}" [${other.startDate} .. ${other.endDate}].`,
-          details: {
-            conflictingTermId: other.termId,
-            conflictingTermName: other.name,
-            conflictingStartDate: other.startDate,
-            conflictingEndDate: other.endDate,
-            requestedStartDate: startDate,
-            requestedEndDate: endDate,
-          },
-        });
+    let exclusiveStartKey: Record<string, any> | undefined;
+    const MAX_PAGES = 20;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<GradingPeriod>(
+        client,
+        context.tenantId,
+        `SCHOOL#${schoolId}#YEAR#${yearId}#TERM#`,
+        'entityType = :entityType',
+        { ':entityType': 'TERM' },
+        undefined,
+        100,
+        exclusiveStartKey,
+      );
+      for (const other of result.items ?? []) {
+        if (other.entityType !== 'TERM') continue;
+        if (other.isActive === false) continue;
+        if (excludeTermId && other.termId === excludeTermId) continue;
+        const overlaps = startDate <= other.endDate && other.startDate <= endDate;
+        if (overlaps) {
+          throw new BadRequestException({
+            code: 'TERM_DATE_RANGE_OVERLAP',
+            errorCode: 'TERM_DATE_RANGE_OVERLAP',
+            message:
+              `Term date range [${startDate} .. ${endDate}] overlaps with ` +
+              `existing term "${other.name}" [${other.startDate} .. ${other.endDate}].`,
+            details: {
+              conflictingTermId: other.termId,
+              conflictingTermName: other.name,
+              conflictingStartDate: other.startDate,
+              conflictingEndDate: other.endDate,
+              requestedStartDate: startDate,
+              requestedEndDate: endDate,
+            },
+          });
+        }
       }
+      if (!result.lastEvaluatedKey) break;
+      exclusiveStartKey = JSON.parse(
+        Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
+      );
     }
   }
 

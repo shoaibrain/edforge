@@ -20,6 +20,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AcademicSessionService } from './academic-session.service';
 import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { AuditedWriteService } from '../common/services/audited-write.service';
 import { RequestContext, GlobalRole } from '../common/entities/base.entity';
 
 describe('AcademicSessionService', () => {
@@ -67,6 +68,7 @@ describe('AcademicSessionService', () => {
       providers: [
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: AcademicYearsService, useValue: mockAcademicYearsService },
+        { provide: AuditedWriteService, useValue: { emit: jest.fn().mockResolvedValue(undefined) } },
         AcademicSessionService,
       ],
     }).compile();

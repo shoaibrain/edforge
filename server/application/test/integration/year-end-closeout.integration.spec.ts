@@ -134,7 +134,12 @@ describe('year-end close-out for the top grade (DynamoDB Local, W1C-2.5)', () =>
     expect(await everything()).toEqual(before);
     expect(identityMock.markAcademicYearEnrollmentsClosed).not.toHaveBeenCalled();
 
-    await expect(enrollments.closeAcademicYearEnrollments(schoolId, fromAy, '2027-04-13', ctx)).resolves.toEqual({ closed: 2, alreadyClosed: 0, errors: 0 });
+    await expect(enrollments.closeAcademicYearEnrollments(schoolId, fromAy, '2027-04-13', ctx)).resolves.toEqual({
+      closed: 2,
+      alreadyClosed: 0,
+      errors: 0,
+      yearCloseStamped: true,
+    });
     expect(await get(key(attended))).toMatchObject({ status: 'graduated', exitWithdrawDate: '2027-04-13' });
     expect(await get(key(unmeasured))).toMatchObject({ status: 'graduated' });
     expect(identityMock.markAcademicYearEnrollmentsClosed).toHaveBeenCalledTimes(1);
@@ -144,5 +149,16 @@ describe('year-end close-out for the top grade (DynamoDB Local, W1C-2.5)', () =>
       expect.any(String),
       expect.objectContaining({ tenantId, jwtToken: 'jwt' }),
     );
+
+    // B2: when the internal identity stamp fails, close-year surfaces yearCloseStamped=false + warning (never silently swallowed)
+    identityMock.markAcademicYearEnrollmentsClosed.mockRejectedValueOnce(new Error('identity 503'));
+    const warnRes = await enrollments.closeAcademicYearEnrollments(schoolId, fromAy, '2027-04-13', ctx);
+    expect(warnRes).toMatchObject({
+      closed: 0,
+      alreadyClosed: 2,
+      errors: 0,
+      yearCloseStamped: false,
+      yearCloseStampWarning: expect.stringContaining('could not record enrollmentsClosedAt'),
+    });
   });
 });

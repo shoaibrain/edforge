@@ -12,6 +12,7 @@
  * - GSI1SK: CALDATE#{date}
  */
 
+import { schoolDayNumbersToNames } from '@aibrains/shared-types';
 import { BaseEntity } from './base.entity';
 import { DayOfWeek } from './bell-schedule.entity';
 import type { CalendarBlockDescriptor } from './calendar-block.entity';
@@ -252,20 +253,16 @@ export const DEFAULT_SCHOOL_DAY_NAMES: DayOfWeek[] = [
 
 /**
  * Convert numeric school days (0=Sunday .. 6=Saturday, as stored on
- * SchoolConfiguration.schoolDays) to DayOfWeek names. Returns undefined
- * when the input is empty so callers can apply their own fallback.
+ * SchoolConfiguration.schoolDays) to DayOfWeek names via shared-types
+ * `schoolDayNumbersToNames`. Returns undefined when input has no valid entries.
  */
 export function numericSchoolDaysToDayNames(
   schoolDays?: readonly number[],
 ): DayOfWeek[] | undefined {
   if (!schoolDays || schoolDays.length === 0) return undefined;
-  const seen = new Set<DayOfWeek>();
-  for (const d of schoolDays) {
-    if (Number.isInteger(d) && d >= 0 && d <= 6) {
-      seen.add(DAY_INDEX_TO_NAME[d]);
-    }
-  }
-  return seen.size > 0 ? [...seen] : undefined;
+  const valid = [...new Set(schoolDays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))];
+  if (valid.length === 0) return undefined;
+  return schoolDayNumbersToNames(valid) as DayOfWeek[];
 }
 
 /**

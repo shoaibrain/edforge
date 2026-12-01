@@ -696,7 +696,7 @@ export class StudentsController {
    */
   @Get(':id/sections')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'view' })
+  @RequirePermission({ resource: 'classwork', action: 'view' })
   async getStudentSections(
     @Param('id') studentId: string,
     @Query('schoolId') schoolId: string,

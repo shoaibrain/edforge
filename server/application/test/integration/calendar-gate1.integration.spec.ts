@@ -25,6 +25,7 @@ import { SchoolsService } from '../../microservices/identity/src/schools/schools
 import { createRoleAssignment } from '../../microservices/identity/src/common/entities/role-assignment.entity';
 import { CalendarDateKeyBuilder } from '../../microservices/identity/src/common/entities/calendar-date.entity';
 import { createCoreTable, deleteCoreTable, documentClient, localDynamoDB, uniqueTableName } from './core/tables';
+import { runBackfill } from '../../../../scripts/backfill/calendar-date-weekends';
 import type { RequestContext, GlobalRole } from '../../microservices/identity/src/common/entities/base.entity';
 
 describe('Calendar Gate 1 (PR 1A) — DynamoDB Local integration', () => {
@@ -199,13 +200,26 @@ describe('Calendar Gate 1 (PR 1A) — DynamoDB Local integration', () => {
       calendarEvents: [{ eventType: 'non_instructional_day', description: 'Weekend', isAllDay: true }],
     });
 
-    const dry = await dateService.backfillWrongWeekends(schoolId, year2083Id, adminCtx, { dryRun: true });
-    expect(dry.correctedDates).toContain('2026-11-22');
+    const dry = await runBackfill(client, {
+      tableName: table,
+      tenantId,
+      schoolId,
+      academicYearId: year2083Id,
+      dryRun: true,
+    });
+    expect(dry.reports[0].correctedDates).toContain('2026-11-22');
     const stillCorrupt = await getRaw(CalendarDateKeyBuilder.calendarDate(schoolId, '2026-11-22'));
     expect(stillCorrupt?.isWeekend).toBe(true);
 
-    const applied = await dateService.backfillWrongWeekends(schoolId, year2083Id, adminCtx, { dryRun: false });
-    expect(applied.correctedDates).toContain('2026-11-22');
+    const applied = await runBackfill(client, {
+      tableName: table,
+      tenantId,
+      schoolId,
+      academicYearId: year2083Id,
+      dryRun: false,
+    });
+    expect(applied.reports[0].correctedDates).toContain('2026-11-22');
+    expect(applied.reports[0].auditWritten).toBe(true);
     const repaired = await getRaw(CalendarDateKeyBuilder.calendarDate(schoolId, '2026-11-22'));
     expect(repaired).toMatchObject({ isWeekend: false, isInstructionalDay: true });
   });
@@ -393,11 +407,22 @@ describe('Calendar Gate 1 (PR 1A) — DynamoDB Local integration', () => {
       ayService.updateAcademicYearStatus(schoolId, year2083Id, { status: 'completed' } as any, adminCtx),
     ).rejects.toMatchObject({ response: { code: 'YEAR_ENROLLMENTS_NOT_CLOSED' } });
 
-    // Stamp enrollmentsClosedAt via PUT /academic-years/:yearId -> active -> completed succeeds
+    // B2: Forged client PUT with enrollmentsClosedAt is ignored and does NOT unlock active -> completed
     await ayService.updateAcademicYear(
       schoolId,
       year2083Id,
-      { enrollmentsClosedAt: '2027-04-10T10:00:00.000Z' } as any,
+      { name: '2083 BS', enrollmentsClosedAt: '2027-04-10T10:00:00.000Z' } as any,
+      adminCtx,
+    );
+    await expect(
+      ayService.updateAcademicYearStatus(schoolId, year2083Id, { status: 'completed' } as any, adminCtx),
+    ).rejects.toMatchObject({ response: { code: 'YEAR_ENROLLMENTS_NOT_CLOSED' } });
+
+    // B2: Server-internal markEnrollmentsClosed stamps enrollmentsClosedAt -> active -> completed succeeds
+    await ayService.markEnrollmentsClosed(
+      schoolId,
+      year2083Id,
+      '2027-04-10T10:00:00.000Z',
       adminCtx,
     );
     const completed = await ayService.updateAcademicYearStatus(
@@ -421,6 +446,28 @@ describe('Calendar Gate 1 (PR 1A) — DynamoDB Local integration', () => {
       adminCtx,
     );
     expect(reopened.status).toBe('active');
+
+    // Item 5: staff-only block (teacher_only) is visible to admin and hidden from Parent viewers
+    const staffBlock = await blockService.createBlock(
+      {
+        schoolId,
+        academicYearId: year2083Id,
+        blockName: 'Faculty Planning Retreat',
+        blockDescriptor: 'other',
+        startDate: '2026-12-22',
+        endDate: '2026-12-23',
+        childEventType: 'teacher_only',
+        description: 'Confidential staffing review',
+      } as any,
+      adminCtx,
+    );
+    const adminBlocks = await blockService.listBlocks({ schoolId, academicYearId: year2083Id } as any, adminCtx);
+    expect(adminBlocks.items.some((b) => b.blockId === staffBlock.blockId)).toBe(true);
+    const parentBlocks = await blockService.listBlocks({ schoolId, academicYearId: year2083Id } as any, parentCtx);
+    expect(parentBlocks.items.some((b) => b.blockId === staffBlock.blockId)).toBe(false);
+    await expect(blockService.getBlock(schoolId, staffBlock.blockId, parentCtx)).rejects.toMatchObject({
+      response: { errorCode: 'BLOCK_NOT_FOUND' },
+    });
 
     // CF-09a: verify real audit rows persisted in DDB
     const audits = await queryPrefix(`SCHOOL#${schoolId}#AUDIT#`);

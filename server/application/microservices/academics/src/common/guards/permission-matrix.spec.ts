@@ -389,4 +389,51 @@ describe('Permission Matrix', () => {
       }
     });
   });
+
+  describe('schoolId consistency (B1)', () => {
+    const makeReqCtx = (
+      user: any,
+      params: Record<string, unknown>,
+      query: Record<string, unknown>,
+      body: Record<string, unknown>,
+    ): ExecutionContext =>
+      ({
+        switchToHttp: () => ({
+          getRequest: () => ({
+            user,
+            params,
+            query,
+            body,
+            path: '/academics/test',
+            method: 'POST',
+            headers: { authorization: 'Bearer test-token' },
+          }),
+        }),
+        getHandler: () => jest.fn(),
+        getClass: () => jest.fn(),
+      }) as unknown as ExecutionContext;
+
+    const teacherUser = {
+      userId: 'teacher-1',
+      tenantId: 'tenant-1',
+      email: 'teacher@school.org',
+      globalRole: 'StandardUser',
+    };
+
+    it('rejects query.schoolId vs body.schoolId mismatch with 400 SCHOOL_ID_MISMATCH before checkPermission', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'exams', action: 'create' });
+      await expect(
+        guard.canActivate(makeReqCtx(teacherUser, {}, { schoolId: 'school-a' }, { schoolId: 'school-b' })),
+      ).rejects.toMatchObject({ response: { code: 'SCHOOL_ID_MISMATCH' } });
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('rejects array schoolId with 400 INVALID_SCHOOL_ID', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'exams', action: 'create' });
+      await expect(
+        guard.canActivate(makeReqCtx(teacherUser, {}, { schoolId: ['school-a', 'school-b'] }, {})),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_SCHOOL_ID' } });
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
+    });
+  });
 });

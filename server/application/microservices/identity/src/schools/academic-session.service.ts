@@ -12,7 +12,6 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
-  Optional,
   forwardRef,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
@@ -101,7 +100,7 @@ export class AcademicSessionService {
     private readonly dynamoDBClient: DynamoDBClientService,
     @Inject(forwardRef(() => AcademicYearsService))
     private readonly academicYearsService: AcademicYearsService,
-    @Optional() private readonly auditedWrite?: AuditedWriteService,
+    private readonly auditedWrite: AuditedWriteService,
   ) {}
 
   /**
@@ -154,7 +153,7 @@ export class AcademicSessionService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.dynamoDBClient.putItem(client, session);
 
-    await this.auditedWrite?.emit(context, {
+    await this.auditedWrite.emit(context, {
       schoolId,
       targetEntity: 'ACADEMIC_SESSION',
       targetEntityId: sessionId,
@@ -400,7 +399,7 @@ export class AcademicSessionService {
       values
     );
 
-    await this.auditedWrite?.emit(context, {
+    await this.auditedWrite.emit(context, {
       schoolId,
       targetEntity: 'ACADEMIC_SESSION',
       targetEntityId: sessionId,
@@ -438,7 +437,7 @@ export class AcademicSessionService {
       AcademicSessionKeyBuilder.academicSession(schoolId, sessionId)
     );
 
-    await this.auditedWrite?.emit(context, {
+    await this.auditedWrite.emit(context, {
       schoolId,
       targetEntity: 'ACADEMIC_SESSION',
       targetEntityId: sessionId,

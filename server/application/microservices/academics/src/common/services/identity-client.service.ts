@@ -640,8 +640,9 @@ export class IdentityClientService {
   }
 
   /**
-   * CF-07: record on the academic year in identity that year-end enrollment close
-   * has completed, unlocking the active -> completed transition without override.
+   * B2 / CF-07: record on the academic year in identity (via InternalApiKeyGuard)
+   * that year-end enrollment close completed cleanly, unlocking active -> completed
+   * without making enrollmentsClosedAt client-writable.
    */
   async markAcademicYearEnrollmentsClosed(
     schoolId: string,
@@ -649,10 +650,14 @@ export class IdentityClientService {
     closedAt: string,
     context: RequestContext,
   ): Promise<void> {
-    await this.httpClient.put(
-      `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}`,
-      { enrollmentsClosedAt: closedAt },
-      {},
+    const internalKey = process.env.INTERNAL_API_KEY;
+    if (!internalKey) {
+      throw new Error('INTERNAL_API_KEY is not configured');
+    }
+    await this.httpClient.post(
+      `${this.identityServiceUrl}/internal/academic-years/${academicYearId}/enrollments-closed`,
+      { schoolId, closedAt },
+      { headers: { 'x-internal-api-key': internalKey } },
       context,
     );
   }

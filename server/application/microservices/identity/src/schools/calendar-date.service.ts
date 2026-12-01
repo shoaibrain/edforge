@@ -25,13 +25,11 @@ import {
   calculateCalendarSummary,
   isWeekend as isWeekendDate,
 } from '../common/entities/calendar-date.entity';
-import { EntityKeyBuilder, RequestContext, PaginatedResult } from '../common/entities/base.entity';
-import { effectiveSchoolRoles, type RoleAssignment } from '../common/entities/role-assignment.entity';
-import type { DayOfWeek } from '../common/entities/bell-schedule.entity';
+import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
 import { resolveSchoolDayNames } from '../common/utils/school-week';
 import {
   filterCalendarEventsForFamily,
-  resolveFamilyViewerScope,
+  resolveViewerScopeFromDynamoDB,
   type FamilyViewerScope,
 } from '../common/utils/calendar-audience';
 import { AcademicYearsService } from '../academic-years/academic-years.service';
@@ -77,17 +75,6 @@ export interface GenerateCalendarResult {
     sessionName: string;
     instructionalDays: number;
   }>;
-}
-
-/** Per-school report emitted by CF-02 weekend backfill. */
-export interface WeekendBackfillReport {
-  schoolId: string;
-  academicYearId: string;
-  schoolDays: DayOfWeek[];
-  dryRun: boolean;
-  scanned: number;
-  corrected: number;
-  correctedDates: string[];
 }
 
 @Injectable()
@@ -459,7 +446,11 @@ export class CalendarDateService {
     if (updateDto.notes !== undefined) {
       updates.push('notes = :notes');
       values[':notes'] = updateDto.notes;
-      changes.push({ field: 'notes', oldValue: existing.notes ?? null, newValue: updateDto.notes });
+      changes.push({
+        field: 'notes',
+        oldValue: existing.notes ? '[present]' : null,
+        newValue: updateDto.notes ? '[updated]' : null,
+      });
     }
 
     if (updates.length === 0) {
@@ -564,97 +555,6 @@ export class CalendarDateService {
     }
 
     return { updated: updatedCount };
-  }
-
-  /**
-   * CF-02 — backfill CalendarDate rows whose `isWeekend` disagrees with the
-   * school's configured `schoolDays` (e.g. Sundays wrongly marked as weekend
-   * in a Sun–Fri school). Preserves holidays, blocks, and exam windows; only
-   * restores plain auto-generated Weekend rows back to instructional days.
-   */
-  async backfillWrongWeekends(
-    schoolId: string,
-    academicYearId: string,
-    context: RequestContext,
-    options: { dryRun?: boolean } = {},
-  ): Promise<WeekendBackfillReport> {
-    const dryRun = options.dryRun === true;
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const schoolDays = await resolveSchoolDayNames(
-      this.dynamoDBClient,
-      client,
-      context.tenantId,
-      schoolId,
-    );
-    const rows = await this.yearDates(schoolId, academicYearId, context);
-    const correctedDates: string[] = [];
-    const now = new Date().toISOString();
-
-    for (const row of rows) {
-      const expectedWeekend = isWeekendDate(row.date, schoolDays);
-      if (row.isWeekend === expectedWeekend) continue;
-
-      correctedDates.push(row.date);
-      if (dryRun) continue;
-
-      const updated: CalendarDate = {
-        ...row,
-        isWeekend: expectedWeekend,
-        updatedAt: now,
-        updatedBy: row.updatedBy === 'SYSTEM' ? 'SYSTEM' : context.userId,
-      };
-
-      const isPlainGeneratedWeekend =
-        !row.blockId &&
-        !row.isHoliday &&
-        row.calendarEvents.length === 1 &&
-        row.calendarEvents[0].eventType === 'non_instructional_day' &&
-        row.calendarEvents[0].description === 'Weekend';
-
-      const isPlainGeneratedInstructional =
-        !row.blockId &&
-        !row.isHoliday &&
-        row.calendarEvents.length === 1 &&
-        row.calendarEvents[0].eventType === 'instructional_day';
-
-      if (!expectedWeekend && isPlainGeneratedWeekend) {
-        updated.isInstructionalDay = true;
-        updated.calendarEvents = [{ eventType: 'instructional_day', isAllDay: true }];
-      } else if (expectedWeekend && isPlainGeneratedInstructional) {
-        updated.isInstructionalDay = false;
-        updated.calendarEvents = [
-          { eventType: 'non_instructional_day', description: 'Weekend', isAllDay: true },
-        ];
-      }
-
-      await this.dynamoDBClient.putItem(client, updated);
-    }
-
-    correctedDates.sort();
-
-    if (!dryRun && correctedDates.length > 0) {
-      await this.auditedWrite.emit(context, {
-        schoolId,
-        targetEntity: 'CALENDAR',
-        targetEntityId: academicYearId,
-        action: 'update',
-        changes: [
-          { field: 'backfill', oldValue: null, newValue: 'wrong_weekends' },
-          { field: 'schoolDays', oldValue: null, newValue: schoolDays },
-          { field: 'correctedCount', oldValue: 0, newValue: correctedDates.length },
-        ],
-      });
-    }
-
-    return {
-      schoolId,
-      academicYearId,
-      schoolDays,
-      dryRun,
-      scanned: rows.length,
-      corrected: correctedDates.length,
-      correctedDates,
-    };
   }
 
   /**
@@ -1157,21 +1057,7 @@ export class CalendarDateService {
     schoolId: string,
     context: RequestContext,
   ): Promise<FamilyViewerScope | null> {
-    if (context.globalRole === 'TenantAdmin') {
-      return null;
-    }
-    try {
-      const roleRow = await this.dynamoDBClient.getItem<RoleAssignment>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.roleAssignment(context.userId, schoolId),
-      );
-      if (!roleRow || !roleRow.isActive) return null;
-      if (roleRow.expiresAt && new Date(roleRow.expiresAt) <= new Date()) return null;
-      return resolveFamilyViewerScope(effectiveSchoolRoles(roleRow));
-    } catch {
-      return null;
-    }
+    return resolveViewerScopeFromDynamoDB(this.dynamoDBClient, client, schoolId, context);
   }
 
   private getDayOfWeekFromDate(dateString: string): 'sunday' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' {

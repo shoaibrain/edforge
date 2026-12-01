@@ -658,7 +658,15 @@ export class ExamsService {
     }
 
     const term = periods.find((p) => p.termId === termId && p.isActive !== false);
-    if (!term || !term.startDate || !term.endDate) return;
+    if (!term) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_GRADING_PERIOD',
+        code: 'INVALID_GRADING_PERIOD',
+        message: `Grading period "${termId}" was not found or is inactive for academic year ${academicYearId}.`,
+        details: { termId, academicYearId, schoolId },
+      });
+    }
+    if (!term.startDate || !term.endDate) return;
 
     const examStart = startDate.slice(0, 10);
     const examEnd = endDate.slice(0, 10);

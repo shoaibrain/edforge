@@ -15,7 +15,7 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
 import { AcademicSessionService } from '../schools/academic-session.service';
 import { expectAuditRow } from '../common/testing/audit-assertions';
 import { RequestContext, GlobalRole } from '../common/entities/base.entity';
-import { createAcademicYearSchema } from '@aibrains/shared-types';
+import { createAcademicYearSchema, updateAcademicYearSchema } from '@aibrains/shared-types';
 
 describe('AcademicYearsService', () => {
   let service: AcademicYearsService;
@@ -1842,6 +1842,170 @@ describe('AcademicYearsService', () => {
       expect(audits.some((a: any) => a.targetEntity === 'GRADING_PERIOD' && a.action === 'update')).toBe(true);
       expect(audits.some((a: any) => a.targetEntity === 'HOLIDAY' && a.action === 'create')).toBe(true);
       expect(audits.some((a: any) => a.targetEntity === 'HOLIDAY' && a.action === 'delete')).toBe(true);
+    });
+
+    it('B2: updateAcademicYearSchema strips enrollmentsClosedAt and updateAcademicYear never writes it; markEnrollmentsClosed stamps & audits', async () => {
+      const parsed = updateAcademicYearSchema.parse({
+        name: '2083 BS',
+        enrollmentsClosedAt: '2027-04-10T00:00:00.000Z',
+      } as any);
+      expect((parsed as any).enrollmentsClosedAt).toBeUndefined();
+
+      const ay = makeYear({ yearId: 'y-2083', status: 'active', isCurrent: true });
+      mockDynamoDBClient.getItem.mockResolvedValue(ay);
+      mockDynamoDBClient.updateItem.mockResolvedValue({ ...ay, name: '2083 BS' });
+
+      await service.updateAcademicYear(
+        'school-1',
+        'y-2083',
+        { name: '2083 BS', enrollmentsClosedAt: '2027-04-10T00:00:00.000Z' } as any,
+        mockContext,
+      );
+      const updateExpr = mockDynamoDBClient.updateItem.mock.calls[0]?.[3] ?? '';
+      expect(updateExpr).not.toContain('enrollmentsClosedAt');
+
+      // Server-internal markEnrollmentsClosed DOES stamp enrollmentsClosedAt and emits an audit row
+      mockDynamoDBClient.updateItem.mockClear();
+      mockDynamoDBClient.updateItem.mockResolvedValue({
+        ...ay,
+        enrollmentsClosedAt: '2027-04-10T00:00:00.000Z',
+      });
+      const stamped = await service.markEnrollmentsClosed(
+        'school-1',
+        'y-2083',
+        '2027-04-10T00:00:00.000Z',
+        mockContext,
+      );
+      expect(stamped.enrollmentsClosedAt).toBe('2027-04-10T00:00:00.000Z');
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][3]).toContain('enrollmentsClosedAt = :closedAt');
+      const audits = mockDynamoDBClient.putItem.mock.calls
+        .map((c: any[]) => c[1])
+        .filter((e: any) => e?.entityType === 'AUDIT_LOG');
+      expect(
+        audits.some(
+          (a: any) =>
+            a.targetEntity === 'ACADEMIC_YEAR' &&
+            Array.isArray(a.changes) &&
+            a.changes.some((c: any) => c.field === 'enrollmentsClosedAt'),
+        ),
+      ).toBe(true);
+    });
+
+    it('Item 6: completed -> active via TenantAdmin override does NOT auto-promote to isCurrent', async () => {
+      const completedYear = makeYear({ yearId: 'y-2082', status: 'completed', isCurrent: false });
+      mockDynamoDBClient.getItem.mockResolvedValue(completedYear);
+      mockDynamoDBClient.updateItem.mockResolvedValue({ ...completedYear, status: 'active', isCurrent: false });
+      mockDynamoDBClient.query.mockResolvedValue({ items: [completedYear], hasMore: false });
+
+      const res = await service.updateAcademicYearStatus(
+        'school-1',
+        'y-2082',
+        { status: 'active' as any, override: true, overrideReason: 'Correcting historical grade entry' },
+        mockContext,
+      );
+      expect(res.status).toBe('active');
+      expect(res.isCurrent).toBe(false);
+      // transactWrite (claimCurrent) must NOT be called for completed -> active override
+      expect(mockDynamoDBClient.transactWrite).not.toHaveBeenCalled();
+    });
+
+    it('Item 7: updateAcademicYearStatus passes #status = :expectedStatus ConditionExpression and maps ConditionalCheckFailedException to 409', async () => {
+      const activeYear = makeYear({
+        yearId: 'y-2083',
+        status: 'active',
+        isCurrent: true,
+        enrollmentsClosedAt: '2027-04-10T00:00:00.000Z',
+      });
+      mockDynamoDBClient.getItem.mockResolvedValue(activeYear);
+      const conflictErr = new Error('ConditionalCheckFailed');
+      conflictErr.name = 'ConditionalCheckFailedException';
+      mockDynamoDBClient.updateItem.mockRejectedValueOnce(conflictErr);
+
+      await expect(
+        service.updateAcademicYearStatus('school-1', 'y-2083', { status: 'completed' as any }, mockContext),
+      ).rejects.toMatchObject({ response: { code: 'ACADEMIC_YEAR_STATUS_CONFLICT' } });
+
+      // Verify ConditionExpression and :expectedStatus were passed
+      const callArgs = mockDynamoDBClient.updateItem.mock.calls[0];
+      expect(callArgs[4]).toMatchObject({ ':expectedStatus': 'active' });
+      expect(callArgs[5]).toBe('#status = :expectedStatus');
+    });
+
+    it('Item 8: validateNoTermOverlap paginates across multiple DDB pages to catch overlaps on page 2', async () => {
+      const ay = makeYear({ yearId: 'y-2083', startDate: '2026-04-14', endDate: '2027-04-13' });
+      mockDynamoDBClient.getItem.mockResolvedValue(ay);
+      const page1Cursor = Buffer.from(
+        JSON.stringify({ tenantId: 'tenant-1', entityKey: 'page-1-cursor' }),
+      ).toString('base64');
+      mockDynamoDBClient.query
+        .mockResolvedValueOnce({
+          items: [
+            {
+              entityType: 'TERM',
+              termId: 't-page1',
+              name: 'Term 1',
+              startDate: '2026-04-14',
+              endDate: '2026-06-30',
+              isActive: true,
+            },
+          ],
+          hasMore: true,
+          lastEvaluatedKey: page1Cursor,
+        })
+        .mockResolvedValueOnce({
+          items: [
+            {
+              entityType: 'TERM',
+              termId: 't-page2',
+              name: 'Term 2',
+              startDate: '2026-07-01',
+              endDate: '2026-09-30',
+              isActive: true,
+            },
+          ],
+          hasMore: false,
+        });
+
+      await expect(
+        service.createGradingPeriod(
+          'school-1',
+          'y-2083',
+          {
+            name: 'Term 3 Overlapping Page 2',
+            termType: 'quarter',
+            sequence: 3,
+            startDate: '2026-09-15',
+            endDate: '2026-12-15',
+          } as any,
+          mockContext,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'TERM_DATE_RANGE_OVERLAP' } });
+      expect(mockDynamoDBClient.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('Item 10: updateGradingPeriod rejects half-clear exam window ({ examStartDate: null }) with 400 INVALID_EXAM_DATE_RANGE', async () => {
+      const termWithExam = { ...baseTerm, examStartDate: '2026-07-01', examEndDate: '2026-07-07' };
+      mockDynamoDBClient.getItem.mockResolvedValue(termWithExam);
+
+      await expect(
+        service.updateGradingPeriod(
+          'school-1',
+          'y-2083',
+          't-1',
+          { examStartDate: null } as any,
+          mockContext,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_EXAM_DATE_RANGE' } });
+
+      await expect(
+        service.updateGradingPeriod(
+          'school-1',
+          'y-2083',
+          't-1',
+          { examEndDate: null } as any,
+          mockContext,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_EXAM_DATE_RANGE' } });
     });
   });
 });

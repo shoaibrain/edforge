@@ -12,7 +12,7 @@
  * - CF-09a: audit emission for calendar-date writes and academic-session writes
  */
 import 'reflect-metadata';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PERMISSION_KEY } from '@app/auth';
 import { CalendarDateController } from './calendar-date.controller';
@@ -22,6 +22,8 @@ import { BellScheduleController } from './bell-schedule.controller';
 import { ClassPeriodController } from './class-period.controller';
 import { CalendarBlockController } from '../calendar-blocks/calendar-block.controller';
 import { HolidaySeedController } from '../holiday-seeds/holiday-seed.controller';
+import { InternalAcademicYearsController } from '../academic-years/internal-academic-years.controller';
+import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
 import { CalendarDateService } from './calendar-date.service';
 import { AcademicSessionService } from './academic-session.service';
 import { CalendarBlockService } from '../calendar-blocks/calendar-block.service';
@@ -129,11 +131,12 @@ describe('BE-PERM-0 & CF-06 — Calendar permission metadata and role tables', (
     }
   });
 
-  it('HolidaySeedController GET requires calendar:view with schoolIdParam', () => {
+  it('HolidaySeedController GET requires calendar:view with schoolIdParam and allowAnySchool (B3b)', () => {
     expect(reflector.get(PERMISSION_KEY, HolidaySeedController.prototype.resolve)).toEqual({
       resource: 'calendar',
       action: 'view',
       schoolIdParam: 'schoolId',
+      allowAnySchool: true,
     });
   });
 
@@ -154,6 +157,64 @@ describe('BE-PERM-0 & CF-06 — Calendar permission metadata and role tables', (
         schoolIdParam: 'schoolId',
       });
     }
+  });
+
+  it('B1: POST /calendar-blocks?schoolId=A with body.schoolId=B as Principal of A fails 400 SCHOOL_ID_MISMATCH', async () => {
+    const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
+    const principal = await h.persona('Principal');
+    const outcome = await h.call(
+      principal,
+      {
+        controller: CalendarBlockController,
+        handler: CalendarBlockController.prototype.create,
+        query: { schoolId: SCHOOL_ID },
+        body: { schoolId: 'school-other-b' },
+      },
+      async () => undefined,
+    );
+    expect(outcome).toEqual({ allowed: false, status: 400, code: 'SCHOOL_ID_MISMATCH' });
+  });
+
+  it('B3b: GET /holiday-seeds without schoolId (prod FE HolidaysPanel shape) allows active school roles and denies NoRole/InactiveRole/ExpiredRole', async () => {
+    const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
+    const tableNoSchool = await roleTable(
+      h,
+      {
+        controller: HolidaySeedController,
+        handler: HolidaySeedController.prototype.resolve,
+        query: { archetype: 'PABSON', region: 'NPL', year: '2083' },
+      },
+      async () => undefined,
+    );
+    expect(tableNoSchool).toMatchObject({
+      TenantAdmin: 'allow',
+      Principal: 'allow',
+      VicePrincipal: 'allow',
+      Teacher: 'allow',
+      Accountant: 'allow',
+      Staff: 'allow',
+      Counselor: 'allow',
+      Nurse: 'allow',
+      Parent: 'allow',
+      Student: 'allow',
+      NoRole: 403,
+      InactiveRole: 403,
+      ExpiredRole: 403,
+    });
+
+    // When schoolId IS supplied, OtherSchoolRole is still denied (403)
+    const h2 = createAccessHarness({ service: 'identity', includeClassGuards: true });
+    const tableWithSchool = await roleTable(
+      h2,
+      {
+        controller: HolidaySeedController,
+        handler: HolidaySeedController.prototype.resolve,
+        query: { archetype: 'PABSON', region: 'NPL', year: '2083', schoolId: SCHOOL_ID },
+      },
+      async () => undefined,
+    );
+    expect(tableWithSchool.OtherSchoolRole).toBe(403);
+    expect(tableWithSchool.Principal).toBe('allow');
   });
 
   it('role table: CalendarBlockController POST allows TenantAdmin, Principal, VicePrincipal (own school) and denies Teacher, Accountant, Parent, OtherSchoolRole', async () => {
@@ -307,6 +368,110 @@ describe('BE-PERM-0 — Family audience filtering on calendar events', () => {
     expect(adminRes.items[0].notes).toBe('Internal principal staffing note');
     expect(adminRes.items[0].calendarEvents).toHaveLength(sampleEvents.length);
   });
+
+  it('B4 (fail-closed): DDB role lookup error throws 503 CALENDAR_SCOPE_UNAVAILABLE and missing role returns strictest family scope', async () => {
+    const ddb = makeDdbMock();
+    const audited = new AuditedWriteService(ddb as any);
+    const service = new CalendarDateService(ddb as any, {} as any, {} as any, {} as any, audited);
+
+    const row: any = {
+      tenantId: TENANT_ID,
+      entityKey: `SCHOOL#${SCHOOL_ID}#DATE#2026-11-16`,
+      entityType: 'CALENDARDATE',
+      schoolId: SCHOOL_ID,
+      date: '2026-11-16',
+      academicYearId: AY_ID,
+      calendarEvents: sampleEvents,
+      isInstructionalDay: true,
+      isHoliday: false,
+      isWeekend: false,
+      dayOfWeek: 'monday',
+      notes: 'Confidential staff note',
+      createdAt: '2026-04-14T00:00:00Z',
+      createdBy: 'admin-1',
+      updatedAt: '2026-04-14T00:00:00Z',
+      updatedBy: 'admin-1',
+      version: 1,
+    };
+
+    // 1. DDB error on role lookup -> 503 (never falls back to staff view)
+    ddb.getItem.mockRejectedValueOnce(new Error('DDB throttled'));
+    await expect(
+      service.listCalendarDates(SCHOOL_ID, { from: '2026-11-16', to: '2026-11-16' }, parentCtx),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    ddb.getItem.mockResolvedValueOnce(row).mockRejectedValueOnce(new Error('DDB throttled'));
+    await expect(service.getCalendarDate(SCHOOL_ID, '2026-11-16', parentCtx)).rejects.toMatchObject({
+      response: { code: 'CALENDAR_SCOPE_UNAVAILABLE' },
+    });
+
+    // 2. Missing role row -> strictest family scope (strips teacher_only, in_service, faculty, parents, and notes)
+    ddb.getItem.mockResolvedValueOnce(null);
+    ddb.query.mockResolvedValueOnce({ items: [row], hasMore: false });
+    const strictRes = await service.listCalendarDates(SCHOOL_ID, { from: '2026-11-16', to: '2026-11-16' }, parentCtx);
+    expect(strictRes.items[0].notes).toBeUndefined();
+    expect(strictRes.items[0].calendarEvents.map((e) => e.description)).toEqual([
+      'Dashain',
+      'First Term exam',
+      'Annual Day',
+    ]);
+  });
+
+  it('Item 5: CalendarBlockService hides staff-only blocks and strips description for family viewers', async () => {
+    const ddb = makeDdbMock();
+    const audited = new AuditedWriteService(ddb as any);
+    const blockService = new CalendarBlockService(ddb as any, audited, {} as any);
+
+    const staffBlock: any = {
+      blockId: 'blk-staff',
+      schoolId: SCHOOL_ID,
+      tenantId: TENANT_ID,
+      academicYearId: AY_ID,
+      blockName: 'Faculty PD',
+      blockDescriptor: 'other',
+      startDate: '2026-11-10',
+      endDate: '2026-11-11',
+      childEventType: 'teacher_only',
+      childDateCount: 2,
+      description: 'Internal staffing agenda',
+    };
+    const publicBlock: any = {
+      blockId: 'blk-dashain',
+      schoolId: SCHOOL_ID,
+      tenantId: TENANT_ID,
+      academicYearId: AY_ID,
+      blockName: 'Dashain Break',
+      blockDescriptor: 'dashain',
+      startDate: '2026-10-17',
+      endDate: '2026-10-25',
+      childEventType: 'holiday',
+      childDateCount: 9,
+      description: 'Internal logistics note',
+    };
+
+    ddb.getItem.mockImplementation((_c: any, _t: string, key: string) => {
+      if (key.includes('#ROLE#')) return Promise.resolve({ role: 'Parent', roles: ['Parent'], isActive: true });
+      if (key.includes('blk-staff')) return Promise.resolve(staffBlock);
+      if (key.includes('blk-dashain')) return Promise.resolve(publicBlock);
+      return Promise.resolve(null);
+    });
+    ddb.queryGSI.mockResolvedValue({ items: [staffBlock, publicBlock], hasMore: false });
+
+    const listRes = await blockService.listBlocks({ schoolId: SCHOOL_ID } as any, parentCtx);
+    expect(listRes.items.map((b) => b.blockId)).toEqual(['blk-dashain']);
+
+    await expect(blockService.getBlock(SCHOOL_ID, 'blk-staff', parentCtx)).rejects.toMatchObject({
+      response: { errorCode: 'BLOCK_NOT_FOUND' },
+    });
+
+    const parentPublic = await blockService.getBlock(SCHOOL_ID, 'blk-dashain', parentCtx);
+    expect(parentPublic.blockName).toBe('Dashain Break');
+    expect(parentPublic.description).toBeUndefined();
+
+    // Staff still sees both blocks and descriptions
+    const adminPublic = await blockService.getBlock(SCHOOL_ID, 'blk-dashain', adminCtx);
+    expect(adminPublic.description).toBe('Internal logistics note');
+  });
 });
 
 // ============================================================================
@@ -441,18 +606,8 @@ describe('CF-01 & CF-02 — schoolDays weekend derivation and backfill', () => {
     expect(sun.isWeekend).toBe(false);
   });
 
-  it('CF-02: backfillWrongWeekends flips wrongly-marked Sunday weekend rows and preserves holiday/block rows', async () => {
-    const ddb = makeDdbMock();
-    const audited = new AuditedWriteService(ddb as any);
-    const service = new CalendarDateService(ddb as any, {} as any, {} as any, {} as any, audited);
-
-    ddb.getItem.mockImplementation((_c: any, _t: string, key: string) => {
-      if (key === `SCHOOL#${SCHOOL_ID}#CONFIG`) {
-        return Promise.resolve({ schoolDays: [0, 1, 2, 3, 4, 5] });
-      }
-      return Promise.resolve(null);
-    });
-
+  it('CF-02: computeCorrectedRow flips wrongly-marked Sunday weekend rows and preserves holiday/block rows', () => {
+    const sunFri = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'] as const;
     const plainWrongSunday: any = {
       tenantId: TENANT_ID,
       entityKey: `SCHOOL#${SCHOOL_ID}#DATE#2026-04-19`,
@@ -464,8 +619,6 @@ describe('CF-01 & CF-02 — schoolDays weekend derivation and backfill', () => {
       isInstructionalDay: false,
       isHoliday: false,
       isWeekend: true,
-      dayOfWeek: 'sunday',
-      version: 1,
     };
     const holidayWrongSunday: any = {
       tenantId: TENANT_ID,
@@ -479,8 +632,6 @@ describe('CF-01 & CF-02 — schoolDays weekend derivation and backfill', () => {
       isHoliday: true,
       isWeekend: true,
       blockId: 'blk-1',
-      dayOfWeek: 'sunday',
-      version: 1,
     };
     const correctSaturday: any = {
       tenantId: TENANT_ID,
@@ -493,38 +644,16 @@ describe('CF-01 & CF-02 — schoolDays weekend derivation and backfill', () => {
       isInstructionalDay: false,
       isHoliday: false,
       isWeekend: true,
-      dayOfWeek: 'saturday',
-      version: 1,
     };
 
-    ddb.query.mockResolvedValue({
-      items: [plainWrongSunday, holidayWrongSunday, correctSaturday],
-      hasMore: false,
-    });
-
-    // Dry run writes nothing
-    const dryReport = await service.backfillWrongWeekends(SCHOOL_ID, AY_ID, adminCtx, { dryRun: true });
-    expect(dryReport).toMatchObject({
-      schoolId: SCHOOL_ID,
-      academicYearId: AY_ID,
-      dryRun: true,
-      scanned: 3,
-      corrected: 2,
-      correctedDates: ['2026-04-19', '2026-10-18'],
-    });
-    expect(ddb.putItem).not.toHaveBeenCalled();
-
-    // Apply writes corrected rows + audit row
-    const applyReport = await service.backfillWrongWeekends(SCHOOL_ID, AY_ID, adminCtx, { dryRun: false });
-    expect(applyReport.corrected).toBe(2);
-    const written = ddb.putItem.mock.calls.map((c: any[]) => c[1]).filter((r: any) => r?.entityType === 'CALENDARDATE');
-    const fixedPlain = written.find((r: any) => r.date === '2026-04-19');
-    const fixedHoliday = written.find((r: any) => r.date === '2026-10-18');
+    const fixedPlain = computeCorrectedRow(plainWrongSunday, sunFri, '2026-05-01T00:00:00Z');
     expect(fixedPlain).toMatchObject({
       isWeekend: false,
       isInstructionalDay: true,
       calendarEvents: [{ eventType: 'instructional_day', isAllDay: true }],
     });
+
+    const fixedHoliday = computeCorrectedRow(holidayWrongSunday, sunFri, '2026-05-01T00:00:00Z');
     expect(fixedHoliday).toMatchObject({
       isWeekend: false,
       isInstructionalDay: false,
@@ -532,9 +661,7 @@ describe('CF-01 & CF-02 — schoolDays weekend derivation and backfill', () => {
       blockId: 'blk-1',
     });
 
-    // CLI helper agrees
-    const cliFix = computeCorrectedRow({ ...plainWrongSunday }, ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday'], '2026-05-01T00:00:00Z');
-    expect(cliFix).toMatchObject({ isWeekend: false, isInstructionalDay: true });
+    expect(computeCorrectedRow(correctSaturday, sunFri, '2026-05-01T00:00:00Z')).toBeNull();
   });
 });
 
@@ -542,18 +669,42 @@ describe('CF-01 & CF-02 — schoolDays weekend derivation and backfill', () => {
 // CF-05 — Range reads, bsMonth, limit validation, cursor pagination
 // ============================================================================
 
-describe('CF-05 — CalendarDate range reads, bsMonth, limit validation, and cursor pagination', () => {
-  it('controller rejects overloaded `month` param with INVALID_QUERY_PARAM and bad `limit` with INVALID_LIMIT', async () => {
-    const svc = { listCalendarDates: jest.fn() };
+describe('CF-05 — CalendarDate range reads, bsMonth, B3a Gregorian month shim, limit validation, and cursor pagination', () => {
+  it('B3a: controller maps prod FE Gregorian month=YYYY-MM to from/to, rejects bare/malformed month, rejects month+from, and validates limit', async () => {
+    const svc = { listCalendarDates: jest.fn().mockResolvedValue({ items: [], hasMore: false }) };
     const controller = new CalendarDateController(svc as any);
     const tenant = { tenantId: TENANT_ID, userId: 'u1', email: 'u@example.edu', globalRole: 'TenantAdmin' } as any;
     const req = { headers: { authorization: 'Bearer tok' } } as any;
 
+    // Exact prod FE usePortalCalendarDates shape: ?academicYearId=y&month=2026-12
+    await controller.listCalendarDates(
+      SCHOOL_ID, AY_ID, '', '', '', '', '', '', '', '', '2026-12', '', '', tenant, req,
+    );
+    expect(svc.listCalendarDates).toHaveBeenCalledWith(
+      SCHOOL_ID,
+      expect.objectContaining({
+        academicYearId: AY_ID,
+        from: '2026-12-01',
+        to: '2026-12-31',
+      }),
+      expect.anything(),
+    );
+
+    // Bare BS/numeric month or non-Gregorian year is still rejected with INVALID_QUERY_PARAM
+    for (const badMonth of ['8', '08', '2083-08', 'not-a-month']) {
+      await expect(
+        controller.listCalendarDates(
+          SCHOOL_ID, '', '', '', '', '', '', '', '', '', badMonth, '', '', tenant, req,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_QUERY_PARAM' } });
+    }
+
+    // Combining month=2026-12 with from/bsMonth is rejected with INVALID_DATE_RANGE
     await expect(
       controller.listCalendarDates(
-        SCHOOL_ID, '', '', '', '', '', '', '', '', '', '2026-11', '', '', tenant, req,
+        SCHOOL_ID, '', '', '', '2026-12-01', '', '', '', '', '', '2026-12', '', '', tenant, req,
       ),
-    ).rejects.toMatchObject({ response: { code: 'INVALID_QUERY_PARAM' } });
+    ).rejects.toMatchObject({ response: { code: 'INVALID_DATE_RANGE' } });
 
     for (const badLimit of ['0', '401', '-5', 'abc']) {
       await expect(
@@ -792,5 +943,104 @@ describe('CF-09a — Audit rows for calendar dates and academic sessions', () =>
     ddb.getItem.mockResolvedValueOnce(existingSession);
     await service.deleteSession(SCHOOL_ID, created.academicSessionId, adminCtx);
     expect(auditPuts().some((a: any) => a.targetEntity === 'ACADEMIC_SESSION' && a.action === 'delete')).toBe(true);
+  });
+
+  it('Item 14: updateCalendarDate redacts raw notes text in CALENDAR_DATE audit rows', async () => {
+    const ddb = makeDdbMock();
+    const audited = new AuditedWriteService(ddb as any);
+    const service = new CalendarDateService(ddb as any, {} as any, {} as any, {} as any, audited);
+
+    ddb.getItem.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      entityKey: `SCHOOL#${SCHOOL_ID}#DATE#2026-05-12`,
+      entityType: 'CALENDARDATE',
+      schoolId: SCHOOL_ID,
+      date: '2026-05-12',
+      academicYearId: AY_ID,
+      calendarEvents: [{ eventType: 'instructional_day', isAllDay: true }],
+      isInstructionalDay: true,
+      isHoliday: false,
+      isWeekend: false,
+      dayOfWeek: 'tuesday',
+      notes: 'Previous confidential staffing note',
+      version: 1,
+    });
+    ddb.updateItem.mockResolvedValueOnce({
+      schoolId: SCHOOL_ID,
+      date: '2026-05-12',
+      academicYearId: AY_ID,
+      calendarEvents: [{ eventType: 'instructional_day', isAllDay: true }],
+      isInstructionalDay: true,
+      isHoliday: false,
+      isWeekend: false,
+      dayOfWeek: 'tuesday',
+      notes: 'New confidential staffing note',
+    });
+
+    await service.updateCalendarDate(
+      SCHOOL_ID,
+      '2026-05-12',
+      { notes: 'New confidential staffing note' } as any,
+      adminCtx,
+    );
+
+    const audit = ddb.putItem.mock.calls
+      .map((c: any[]) => c[1])
+      .find((i: any) => i?.entityType === 'AUDIT_LOG' && i.targetEntity === 'CALENDAR_DATE');
+    expect(audit).toBeDefined();
+    expect(JSON.stringify(audit)).not.toContain('confidential staffing note');
+    expect(audit.changes).toContainEqual({ field: 'notes', oldValue: '[present]', newValue: '[updated]' });
+  });
+});
+
+// ============================================================================
+// B2 — InternalApiKeyGuard & InternalAcademicYearsController
+// ============================================================================
+
+describe('B2 — Server-internal enrollmentsClosedAt stamp endpoint', () => {
+  const prevKey = process.env.INTERNAL_API_KEY;
+  afterEach(() => {
+    if (prevKey === undefined) delete process.env.INTERNAL_API_KEY;
+    else process.env.INTERNAL_API_KEY = prevKey;
+  });
+
+  it('InternalApiKeyGuard rejects missing or wrong x-internal-api-key with 401 and allows valid key', () => {
+    process.env.INTERNAL_API_KEY = 'secret-internal-key-test';
+    const guard = new InternalApiKeyGuard();
+    const makeCtx = (headers: Record<string, string>) =>
+      ({ switchToHttp: () => ({ getRequest: () => ({ headers }) }) }) as any;
+
+    expect(() => guard.canActivate(makeCtx({}))).toThrow(UnauthorizedException);
+    expect(() => guard.canActivate(makeCtx({ 'x-internal-api-key': 'wrong-key' }))).toThrow(UnauthorizedException);
+    expect(guard.canActivate(makeCtx({ 'x-internal-api-key': 'secret-internal-key-test' }))).toBe(true);
+  });
+
+  it('InternalAcademicYearsController validates schoolId/closedAt and delegates to AcademicYearsService.markEnrollmentsClosed', async () => {
+    const aySvc = { markEnrollmentsClosed: jest.fn().mockResolvedValue({ yearId: AY_ID, enrollmentsClosedAt: '2027-04-10T00:00:00.000Z' }) };
+    const ctrl = new InternalAcademicYearsController(aySvc as any);
+    const tenant = { tenantId: TENANT_ID, userId: 'u1', email: 'u@example.edu', globalRole: 'TenantUser' } as any;
+    const req = { headers: { authorization: 'Bearer tok' } } as any;
+
+    await expect(
+      ctrl.markEnrollmentsClosed(AY_ID, { schoolId: '' } as any, tenant, req),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      ctrl.markEnrollmentsClosed(AY_ID, { schoolId: SCHOOL_ID, closedAt: 'not-a-date' }, tenant, req),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    const res = await ctrl.markEnrollmentsClosed(
+      AY_ID,
+      { schoolId: SCHOOL_ID, closedAt: '2027-04-10T00:00:00.000Z' },
+      tenant,
+      req,
+    );
+    expect(res.enrollmentsClosedAt).toBe('2027-04-10T00:00:00.000Z');
+    expect(aySvc.markEnrollmentsClosed).toHaveBeenCalledWith(
+      SCHOOL_ID,
+      AY_ID,
+      '2027-04-10T00:00:00.000Z',
+      expect.objectContaining({ tenantId: TENANT_ID, userId: 'u1' }),
+    );
   });
 });

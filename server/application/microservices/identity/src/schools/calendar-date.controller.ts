@@ -10,6 +10,7 @@ import {
   BadRequestException,
   Controller,
   Get,
+  Logger,
   Post,
   Patch,
   Body,
@@ -41,6 +42,8 @@ import { getHolidaysForLocale, hasHolidayData, getSupportedHolidayLocales } from
 @Controller('schools/:schoolId')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class CalendarDateController {
+  private readonly logger = new Logger(CalendarDateController.name);
+
   constructor(private readonly calendarDateService: CalendarDateService) {}
 
   // ============================================
@@ -52,8 +55,12 @@ export class CalendarDateController {
    * GET /schools/:schoolId/calendar-dates
    *
    * CF-05: supports `bsMonth=YYYY-MM` or AD `from`/`to` (or `startDate`/`endDate`),
-   * validates `limit` (1..400), and supports `cursor` pagination. Rejects the
-   * legacy overloaded `month` parameter.
+   * validates `limit` (1..400), and supports `cursor` pagination.
+   *
+   * B3a one-release back-compat shim: prod FE `usePortalCalendarDates` sends
+   * Gregorian `month=YYYY-MM` (e.g. `2026-12`). Map that exact Gregorian shape
+   * to AD `from`/`to` with a deprecation warning while still rejecting bare
+   * numeric `month=1..12` or malformed values with `400 INVALID_QUERY_PARAM`.
    */
   @Get('calendar-dates')
   @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
@@ -74,12 +81,35 @@ export class CalendarDateController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<CalendarDateListResponseDto & { cursor?: string }> {
+    let resolvedFrom = from || undefined;
+    let resolvedTo = to || undefined;
+
     if (month !== undefined && month !== '') {
-      throw new BadRequestException({
-        code: 'INVALID_QUERY_PARAM',
-        errorCode: 'INVALID_QUERY_PARAM',
-        message: 'The `month` query parameter is no longer supported. Use `bsMonth=YYYY-MM` or AD `from`/`to`.',
-      });
+      const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+      const yr = m ? parseInt(m[1], 10) : NaN;
+      if (m && yr >= 1970 && yr <= 2050) {
+        if (bsMonth || from || to || startDate || endDate) {
+          throw new BadRequestException({
+            code: 'INVALID_DATE_RANGE',
+            errorCode: 'INVALID_DATE_RANGE',
+            message: 'Cannot combine deprecated `month` with `bsMonth`, `from`/`to`, or `startDate`/`endDate`.',
+          });
+        }
+        const mo = parseInt(m[2], 10);
+        const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+        resolvedFrom = `${m[1]}-${m[2]}-01`;
+        resolvedTo = `${m[1]}-${m[2]}-${String(lastDay).padStart(2, '0')}`;
+        this.logger.warn(
+          `Deprecated query parameter month=${month} on GET /schools/${schoolId}/calendar-dates; ` +
+          `mapped to AD ${resolvedFrom}..${resolvedTo}. Migrate caller to bsMonth or from/to.`,
+        );
+      } else {
+        throw new BadRequestException({
+          code: 'INVALID_QUERY_PARAM',
+          errorCode: 'INVALID_QUERY_PARAM',
+          message: 'The `month` query parameter is no longer supported. Use `bsMonth=YYYY-MM` or AD `from`/`to`.',
+        });
+      }
     }
 
     let limit = 100;
@@ -105,8 +135,8 @@ export class CalendarDateController {
     const result = await this.calendarDateService.listCalendarDates(schoolId, {
       academicYearId,
       bsMonth: bsMonth || undefined,
-      from: from || undefined,
-      to: to || undefined,
+      from: resolvedFrom,
+      to: resolvedTo,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       eventType: eventType as any,

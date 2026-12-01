@@ -83,12 +83,12 @@ describe('POST /academics/courses/validate evaluates the school it authorized', 
   it.each([
     ['create', createAt(OTHER_SCHOOL)],
     ['update', { mode: 'update', schoolId: OTHER_SCHOOL, courseId: COURSE, course: {} }],
-  ])('a %s authorized for school A that names school B in the body is refused, and nothing is evaluated', async (_mode, body) => {
+  ])('a %s naming conflicting schoolId in query vs body is refused at PermissionGuard (400) for every role, and nothing is evaluated (B1)', async (_mode, body) => {
     const v = validateRoute(body, { schoolId: SCHOOL });
     expect(await roleTable(createAccessHarness({ service: 'academics' }), v.route, v.invoke)).toEqual({
       TenantAdmin: 400, Principal: 400, VicePrincipal: 400, Teacher: 400,
-      Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 400, Student: 400,
-      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+      Accountant: 400, Staff: 400, Counselor: 400, Nurse: 400, Parent: 400, Student: 400,
+      NoRole: 400, InactiveRole: 400, ExpiredRole: 400, OtherSchoolRole: 400,
     });
     expect(v.evaluated).toEqual([]);
   });
