@@ -109,10 +109,15 @@ export class AcademicSessionService {
   async createSession(
     schoolId: string,
     createDto: CreateAcademicSessionDto,
-    context: RequestContext
+    context: RequestContext,
+    options?: {
+      sessionId?: string;
+      conditionalPut?: boolean;
+      skipAutoPairGradingPeriod?: boolean;
+    },
   ): Promise<AcademicSessionResponseDto> {
     const now = new Date().toISOString();
-    const sessionId = uuid();
+    const sessionId = options?.sessionId ?? uuid();
 
     // Validate academic year exists and dates are within year bounds
     const year = await this.academicYearsService.getAcademicYear(
@@ -127,8 +132,14 @@ export class AcademicSessionService {
       );
     }
 
-    // Check for overlapping sessions
-    await this.validateNoOverlap(schoolId, createDto.beginDate, createDto.endDate, context);
+    // Check for overlapping sessions (exclude our own deterministic sessionId on conditional retry)
+    await this.validateNoOverlap(
+      schoolId,
+      createDto.beginDate,
+      createDto.endDate,
+      context,
+      options?.conditionalPut ? sessionId : undefined,
+    );
 
     const session = createAcademicSessionEntity(
       context.tenantId,
@@ -151,7 +162,26 @@ export class AcademicSessionService {
     );
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    await this.dynamoDBClient.putItem(client, session);
+    try {
+      await this.dynamoDBClient.putItem(
+        client,
+        session,
+        options?.conditionalPut ? 'attribute_not_exists(entityKey)' : undefined,
+      );
+    } catch (err: any) {
+      if (options?.conditionalPut && err?.name === 'ConditionalCheckFailedException') {
+        const existing = await this.dynamoDBClient.getItem<AcademicSession>(
+          client,
+          context.tenantId,
+          AcademicSessionKeyBuilder.academicSession(schoolId, sessionId),
+          true,
+        );
+        if (existing) {
+          return this.toSessionResponse(existing);
+        }
+      }
+      throw err;
+    }
 
     await this.auditedWrite.emit(context, {
       schoolId,
@@ -168,6 +198,10 @@ export class AcademicSessionService {
     });
 
     this.logger.log(`Academic session created: ${session.sessionName} (${sessionId}) for school ${schoolId}`);
+
+    if (options?.skipAutoPairGradingPeriod) {
+      return this.toSessionResponse(session);
+    }
 
     // Sprint C4-followup (Saraswati activation block, 2026-05-18) — auto-pair
     // a GradingPeriod with the new Session. Reason: the activation requirement

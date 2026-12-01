@@ -286,6 +286,14 @@ export const bulkCreateHolidaysSchema = z.object({
 
 export type BulkCreateHolidaysDto = z.infer<typeof bulkCreateHolidaysSchema>;
 
+export const holidayProposedChangeSchema = z.object({
+  field: z.string(),
+  currentValue: z.union([z.string(), z.boolean(), z.null()]),
+  proposedValue: z.union([z.string(), z.boolean(), z.null()]),
+});
+
+export type HolidayProposedChange = z.infer<typeof holidayProposedChangeSchema>;
+
 export const holidayResponseSchema = z.object({
   holidayId: z.string(),
   yearId: z.string(),
@@ -297,11 +305,12 @@ export const holidayResponseSchema = z.object({
   affectsStudents: z.boolean(),
   affectsStaff: z.boolean(),
   source: holidaySeedProvenanceSchema.optional(),
-  reconciled: z.enum(['created', 'confirmed', 'updated', 'moved']).optional(),
+  reconciled: z.enum(['created', 'confirmed', 'updated', 'moved', 'conflict']).optional(),
   movedFrom: z.object({
     date: z.string(),
     endDate: z.string().optional(),
   }).optional(),
+  proposedChanges: z.array(holidayProposedChangeSchema).optional(),
   createdAt: isoDateSchema,
 });
 

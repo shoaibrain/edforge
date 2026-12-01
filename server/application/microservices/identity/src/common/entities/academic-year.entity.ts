@@ -133,6 +133,11 @@ export interface Holiday extends BaseEntity {
 
   // SEED-01: optional holiday-seed provenance (provisional vs confirmed)
   source?: HolidaySeedProvenance;
+
+  // S2: deterministic hash of the holiday's operator-editable fields recorded
+  // when imported or auto-reconciled from a seed. Used to detect operator edits
+  // so subsequent seed re-imports never clobber school customizations.
+  importedFingerprint?: string;
 }
 
 /**

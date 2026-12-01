@@ -16,6 +16,7 @@ import {
   expandHolidaySeedToLocaleHolidays,
   listHolidaySeedKeys,
   resolveHolidaySeed,
+  validateHolidaySeedProvenance,
 } from './index';
 import { holidaySeedSchema } from '../../schemas/identity/holiday-seed.schema';
 
@@ -176,5 +177,36 @@ describe('resolveHolidaySeed', () => {
   it("would return 'country' if a GENERIC:NPL:YYYY seed were registered", () => {
     const r = resolveHolidaySeed('CBSE_IN', 'NPL', 2083);
     expect(r.appliedFallback).toBe('none');
+  });
+});
+
+describe('validateHolidaySeedProvenance (S2)', () => {
+  it('accepts canonical PABSON:NPL:2083 and PABSON:NPL:2084 provenance', () => {
+    expect(validateHolidaySeedProvenance(HOLIDAY_SEEDS['PABSON:NPL:2083'].source)).toEqual({
+      valid: true,
+      canonical: HOLIDAY_SEEDS['PABSON:NPL:2083'].source,
+    });
+    expect(validateHolidaySeedProvenance(HOLIDAY_SEEDS['PABSON:NPL:2084'].source)).toEqual({
+      valid: true,
+      canonical: HOLIDAY_SEEDS['PABSON:NPL:2084'].source,
+    });
+  });
+
+  it('rejects unknown seedId, mismatched version, and forged confirmed status on provisional seed', () => {
+    expect(
+      validateHolidaySeedProvenance({ seedId: 'UNKNOWN:SEED:9999', version: '1.0', status: 'confirmed' }),
+    ).toMatchObject({ valid: false, reason: 'UNKNOWN_SEED_ID' });
+
+    expect(
+      validateHolidaySeedProvenance({ seedId: 'PABSON:NPL:2084', version: 'made-up', status: 'provisional' }),
+    ).toMatchObject({ valid: false, reason: 'VERSION_MISMATCH' });
+
+    expect(
+      validateHolidaySeedProvenance({
+        seedId: 'PABSON:NPL:2084',
+        version: '2084.0-provisional',
+        status: 'confirmed',
+      }),
+    ).toMatchObject({ valid: false, reason: 'STATUS_MISMATCH' });
   });
 });

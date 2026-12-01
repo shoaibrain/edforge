@@ -242,26 +242,29 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
     expect(yearsAfter).toHaveLength(1);
   });
 
-  it('RO-01a: apply creates BS 2084 planning year + 3 paired terms + cloned winter bell, and re-run is idempotent', async () => {
-    const applied = await ayService.rolloverAcademicYear(
-      schoolId,
-      year2083Id,
-      { dryRun: false },
-      adminCtx,
+  it('RO-01a + R1: concurrent apply creates strictly 1 BS 2084 year + 3 paired terms/sessions + 1 cloned bell with deterministic IDs, and re-run is idempotent', async () => {
+    // Fire two concurrent rollover calls against real DynamoDB Local
+    const [r1, r2] = await Promise.all([
+      ayService.rolloverAcademicYear(schoolId, year2083Id, { dryRun: false }, adminCtx),
+      ayService.rolloverAcademicYear(schoolId, year2083Id, { dryRun: false }, adminCtx),
+    ]);
+
+    expect(r1.dryRun).toBe(false);
+    expect(r2.dryRun).toBe(false);
+    expect(r1.targetYear.yearId).toBeDefined();
+    expect(r1.targetYear.yearId).toBe(r2.targetYear.yearId);
+    expect([r1.summary.yearCreated, r2.summary.yearCreated].filter(Boolean)).toHaveLength(1);
+    expect([r1.alreadyExists, r2.alreadyExists].sort()).toEqual([false, true]);
+    expect(r1.summary.termsCreated + r2.summary.termsCreated).toBe(3);
+    expect(r1.summary.bellSchedulesCreated + r2.summary.bellSchedulesCreated).toBe(1);
+    year2084Id = r1.targetYear.yearId!;
+
+    // Real DDB verification: strictly 1 rolled-over BS 2084 year row
+    const allYears = (await queryPrefix(`SCHOOL#${schoolId}#YEAR#`)).filter(
+      (i) => i.entityType === 'ACADEMIC_YEAR',
     );
+    expect(allYears.filter((y) => y.rolledOverFromYearId === year2083Id)).toHaveLength(1);
 
-    expect(applied.dryRun).toBe(false);
-    expect(applied.alreadyExists).toBe(false);
-    expect(applied.summary).toEqual({
-      yearCreated: true,
-      termsCreated: 3,
-      termsExisting: 0,
-      bellSchedulesCreated: 1,
-      bellSchedulesCarriedForward: 1,
-    });
-    year2084Id = applied.targetYear.yearId!;
-
-    // Real DDB verification: BS 2084 year row
     const ay2084Row = await getRaw(`SCHOOL#${schoolId}#YEAR#${year2084Id}`);
     expect(ay2084Row).toMatchObject({
       status: 'planning',
@@ -271,7 +274,7 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
       endDate: '2028-04-13',
     });
 
-    // Real DDB verification: 3 terms created with paired AcademicSessions and NO stale exam dates
+    // Real DDB verification: strictly 3 terms + strictly 3 paired AcademicSessions for BS 2084
     const terms2084 = await ayService.listGradingPeriods(schoolId, year2084Id, adminCtx);
     expect(terms2084.items).toHaveLength(3);
     const t3 = terms2084.items.find((t) => t.sequence === 3)!;
@@ -279,7 +282,17 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
     expect(t3.examStartDate).toBeUndefined();
     expect(t3.academicSessionId).toBeDefined();
 
-    // Idempotent second run creates zero duplicates
+    const sessions2084 = (await queryPrefix(`SCHOOL#${schoolId}#ACADSESSION#`)).filter(
+      (s) => s.academicYearId === year2084Id,
+    );
+    expect(sessions2084).toHaveLength(3);
+
+    // Strictly 3 bell schedules total (1 open + 1 original winter + strictly 1 cloned winter bell)
+    const bells = await queryPrefix(`SCHOOL#${schoolId}#BELL#`);
+    expect(bells).toHaveLength(3);
+    expect(bells.filter((b) => b.bellScheduleName === 'Winter Bell')).toHaveLength(2);
+
+    // Sequential idempotent re-run creates zero duplicates
     const rerun = await ayService.rolloverAcademicYear(
       schoolId,
       year2083Id,
@@ -295,18 +308,31 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
       bellSchedulesCreated: 0,
       bellSchedulesCarriedForward: 1,
     });
-
-    const allTermsAfterRerun = await ayService.listGradingPeriods(schoolId, year2084Id, adminCtx);
-    expect(allTermsAfterRerun.items).toHaveLength(3);
   });
 
-  it('SEED-01: provisional BS 2084 holiday + block persist provenance and confirmed re-import reconciles moved dates in DDB', async () => {
-    const resolved = resolveHolidaySeed('PABSON', 'NPL', 2084);
-    expect(resolved.appliedFallback).toBe('exact');
-    expect(resolved.seed?.source.status).toBe('provisional');
-    const seed2084 = resolved.seed!;
+  it('SEED-01 + S1 + S2: server-verified provenance, atomic TransactWrite moves & 409 collisions, and operator-edit conflict preservation in real DDB', async () => {
+    const resolved2084 = resolveHolidaySeed('PABSON', 'NPL', 2084);
+    expect(resolved2084.appliedFallback).toBe('exact');
+    expect(resolved2084.seed?.source.status).toBe('provisional');
+    const seed2084 = resolved2084.seed!;
+    const seed2083 = resolveHolidaySeed('PABSON', 'NPL', 2083).seed!;
 
-    // Import provisional Dashain block into BS 2084
+    // S2: forged confirmed provenance on provisional 2084 is rejected with 400 on holiday & block
+    await expect(
+      ayService.createHoliday(
+        schoolId,
+        year2084Id,
+        {
+          name: 'Buddha Jayanti',
+          date: '2027-05-20',
+          holidayType: 'federal',
+          source: { seedId: 'PABSON:NPL:2084', version: '2084.1', status: 'confirmed' },
+        },
+        adminCtx,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+
+    // Import provisional Dashain block into BS 2084 with canonical provisional source
     const dashain = seed2084.blocks.find((b) => b.name === 'Dashain')!;
     const block = await blockService.createBlock(
       {
@@ -325,7 +351,7 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
     const firstDashainDate = await getRaw(`SCHOOL#${schoolId}#DATE#${dashain.startDate}`);
     expect((firstDashainDate as any)?.calendarEvents?.[0]?.source).toEqual(seed2084.source);
 
-    // Import provisional Buddha Jayanti holiday
+    // S1: atomic holiday move + collision protection on real DynamoDB Local
     const buddha = seed2084.singleDay.find((h) => h.name === 'Buddha Jayanti')!;
     const provisionalHoliday = await ayService.createHoliday(
       schoolId,
@@ -341,29 +367,109 @@ describe('Calendar Gate 1 PR 1B (SEED-01 + RO-01a) — DynamoDB Local integratio
     expect(provisionalHoliday.source?.status).toBe('provisional');
     expect(provisionalHoliday.reconciled).toBe('created');
 
-    // Re-import confirmed Buddha Jayanti shifted by +1 day
+    // Create an operator custom holiday on 2027-05-21
+    const foundationDay = await ayService.createHoliday(
+      schoolId,
+      year2084Id,
+      {
+        name: 'School Foundation Day',
+        date: '2027-05-21',
+        holidayType: 'school',
+      },
+      adminCtx,
+    );
+
+    // Attempt to move Buddha Jayanti onto 2027-05-21 -> real DDB TransactWrite cancels -> 409 HOLIDAY_DATE_CONFLICT
+    let collisionErr: any;
+    try {
+      await ayService.createHoliday(
+        schoolId,
+        year2084Id,
+        {
+          name: buddha.name,
+          date: '2027-05-21',
+          holidayType: 'federal',
+          source: seed2084.source,
+        },
+        adminCtx,
+      );
+    } catch (err) {
+      collisionErr = err;
+    }
+    expect(collisionErr?.status).toBe(409);
+    expect(collisionErr?.getResponse?.().errorCode).toBe('HOLIDAY_DATE_CONFLICT');
+    expect(collisionErr?.getResponse?.().details?.conflictingHoliday?.holidayId).toBe(foundationDay.holidayId);
+    // Both rows remain untouched in real DDB
+    expect((await getRaw(`SCHOOL#${schoolId}#YEAR#${year2084Id}#HOLIDAY#${buddha.date}`))?.name).toBe(buddha.name);
+    expect((await getRaw(`SCHOOL#${schoolId}#YEAR#${year2084Id}#HOLIDAY#2027-05-21`))?.name).toBe('School Foundation Day');
+
+    // Move Buddha Jayanti onto a free date (2027-05-22) -> succeeds atomically
     const movedHoliday = await ayService.createHoliday(
       schoolId,
       year2084Id,
       {
         name: buddha.name,
-        date: '2027-05-21',
+        date: '2027-05-22',
         holidayType: 'federal',
-        source: { seedId: 'PABSON:NPL:2084', version: '2084.1', status: 'confirmed' },
+        source: seed2084.source,
       },
       adminCtx,
     );
     expect(movedHoliday.holidayId).toBe(provisionalHoliday.holidayId);
     expect(movedHoliday.reconciled).toBe('moved');
     expect(movedHoliday.movedFrom).toEqual({ date: buddha.date });
-    expect(movedHoliday.source?.status).toBe('confirmed');
-
-    // Real DDB: old date key removed, new date key present, listHolidays has only 1 entry
     expect(await getRaw(`SCHOOL#${schoolId}#YEAR#${year2084Id}#HOLIDAY#${buddha.date}`)).toBeUndefined();
-    expect(await getRaw(`SCHOOL#${schoolId}#YEAR#${year2084Id}#HOLIDAY#2027-05-21`)).toBeDefined();
-    const listed = await ayService.listHolidays(schoolId, year2084Id, adminCtx);
-    expect(listed.items).toHaveLength(1);
-    expect(listed.items[0].source?.status).toBe('confirmed');
+    expect(await getRaw(`SCHOOL#${schoolId}#YEAR#${year2084Id}#HOLIDAY#2027-05-22`)).toBeDefined();
+
+    // S2: operator-edited holiday is never clobbered on provisional -> confirmed re-import (BS 2083)
+    const teejKey = `SCHOOL#${schoolId}#YEAR#${year2083Id}#HOLIDAY#2026-09-14`;
+    await putRaw({
+      tenantId,
+      entityKey: teejKey,
+      entityType: 'HOLIDAY',
+      holidayId: 'hol-teej-edited',
+      yearId: year2083Id,
+      schoolId,
+      name: 'Haritalika Teej',
+      date: '2026-09-14',
+      holidayType: 'federal',
+      affectsStudents: true,
+      affectsStaff: false,
+      source: { seedId: 'PABSON:NPL:2083', version: '2083.0-provisional', status: 'provisional' },
+      createdAt: '2026-01-01T00:00:00Z',
+      createdBy: 'seeder',
+      updatedAt: '2026-02-01T00:00:00Z',
+      updatedBy: 'principal-1',
+      version: 4,
+    });
+
+    const conflictResult = await ayService.createHoliday(
+      schoolId,
+      year2083Id,
+      {
+        name: 'Haritalika Teej',
+        date: '2026-09-15',
+        holidayType: 'federal',
+        affectsStudents: true,
+        affectsStaff: true,
+        source: seed2083.source,
+      },
+      adminCtx,
+    );
+    expect(conflictResult.reconciled).toBe('conflict');
+    expect(conflictResult.affectsStaff).toBe(false);
+    expect(conflictResult.date).toBe('2026-09-14');
+    expect(conflictResult.source).toEqual(seed2083.source);
+    expect(conflictResult.proposedChanges).toEqual(
+      expect.arrayContaining([
+        { field: 'date', currentValue: '2026-09-14', proposedValue: '2026-09-15' },
+        { field: 'affectsStaff', currentValue: false, proposedValue: true },
+      ]),
+    );
+    const teejAfter = await getRaw(teejKey);
+    expect(teejAfter?.affectsStaff).toBe(false);
+    expect(teejAfter?.source).toEqual(seed2083.source);
+    expect(await getRaw(`SCHOOL#${schoolId}#YEAR#${year2083Id}#HOLIDAY#2026-09-15`)).toBeUndefined();
 
     // Real DDB audit rows exist for ACADEMIC_YEAR, GRADING_PERIOD, BELL_SCHEDULE, HOLIDAY, CALENDAR_BLOCK
     const audits = await queryPrefix(`SCHOOL#${schoolId}#AUDIT#`);

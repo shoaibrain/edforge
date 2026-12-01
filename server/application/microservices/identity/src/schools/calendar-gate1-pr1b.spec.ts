@@ -24,7 +24,12 @@
  */
 
 import 'reflect-metadata';
-import { ForbiddenException, BadRequestException, ExecutionContext } from '@nestjs/common';
+import {
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  ExecutionContext,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
   HOLIDAY_SEEDS,
@@ -32,12 +37,22 @@ import {
   bsToGregorian,
 } from '@aibrains/shared-types';
 import { getHolidaysForLocale } from '../data/holidays';
-import { AcademicYearsService } from '../academic-years/academic-years.service';
+import {
+  AcademicYearsService,
+  rolloverTargetYearId,
+  rolloverTermId,
+  rolloverSessionId,
+  rolloverBellScheduleId,
+} from '../academic-years/academic-years.service';
 import { AcademicYearsController } from '../academic-years/academic-years.controller';
+import { AcademicSessionService } from './academic-session.service';
+import { CalendarBlockService } from '../calendar-blocks/calendar-block.service';
+import { CalendarDateService } from './calendar-date.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { DEFAULT_ROLE_PERMISSIONS } from '../common/entities/role-assignment.entity';
 import { matchesPermission } from '../common/utils/permission-matcher';
 import { generateCalendarDatesForRange } from '../common/entities/calendar-date.entity';
+import { computeHolidayFingerprint } from '../common/utils/holiday-seed-provenance';
 import type { RequestContext, GlobalRole, SchoolRole } from '../common/entities/base.entity';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- verify JSON parity
@@ -56,7 +71,108 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
     jwtToken: 'jwt-token',
   };
 
-  describe('SEED-01: Locale reconciliation & provenance propagation', () => {
+  /**
+   * Build an in-memory DynamoDB mock that enforces `attribute_not_exists(entityKey)`
+   * on `putItem` and real atomic `TransactWrite` (`Put` + `Delete` conditions) with
+   * optional async microtask yields so concurrent calls truly race.
+   */
+  function buildAtomicInMemoryDdb(options: { yieldOnReads?: boolean } = {}) {
+    const store = new Map<string, any>();
+    const maybeYield = async () => {
+      if (options.yieldOnReads) {
+        await new Promise((r) => setImmediate(r));
+      }
+    };
+
+    const ddbMock: any = {
+      getTableName: () => 'test-table',
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn(async (_c, _t, key) => {
+        await maybeYield();
+        const found = store.get(key);
+        return found ? JSON.parse(JSON.stringify(found)) : null;
+      }),
+      putItem: jest.fn(async (_c, item, conditionExpr?: string) => {
+        if (conditionExpr === 'attribute_not_exists(entityKey)' && store.has(item.entityKey)) {
+          const err = new Error('The conditional request failed');
+          err.name = 'ConditionalCheckFailedException';
+          throw err;
+        }
+        store.set(item.entityKey, JSON.parse(JSON.stringify(item)));
+      }),
+      updateItem: jest.fn(async (_c, _t, key, _expr, values) => {
+        const item = store.get(key);
+        if (item && values?.[':sid']) item.academicSessionId = values[':sid'];
+        return item ? JSON.parse(JSON.stringify(item)) : null;
+      }),
+      deleteItem: jest.fn(async (_c, _t, key) => {
+        store.delete(key);
+      }),
+      query: jest.fn(async (_c, _t, prefix, filterExpr, exprVals) => {
+        await maybeYield();
+        let items = [...store.values()]
+          .filter((v) => v.entityKey.startsWith(prefix))
+          .map((v) => JSON.parse(JSON.stringify(v)));
+        if (filterExpr === 'entityType = :entityType' && exprVals?.[':entityType']) {
+          items = items.filter((v) => v.entityType === exprVals[':entityType']);
+        }
+        return { items, hasMore: false };
+      }),
+      transactWrite: jest.fn(async (_c, transactItems: any[]) => {
+        // Phase 1: check all conditions atomically before mutating anything
+        const reasons: Array<{ Code: string }> = [];
+        let canceled = false;
+        for (const op of transactItems) {
+          if (op.Put) {
+            const key = op.Put.Item.entityKey;
+            if (op.Put.ConditionExpression === 'attribute_not_exists(entityKey)' && store.has(key)) {
+              reasons.push({ Code: 'ConditionalCheckFailed' });
+              canceled = true;
+            } else {
+              reasons.push({ Code: 'None' });
+            }
+          } else if (op.Delete) {
+            const key = op.Delete.Key.entityKey;
+            const existing = store.get(key);
+            const expectedId = op.Delete.ExpressionAttributeValues?.[':holidayId'];
+            if (
+              op.Delete.ConditionExpression === 'holidayId = :holidayId' &&
+              (!existing || existing.holidayId !== expectedId)
+            ) {
+              reasons.push({ Code: 'ConditionalCheckFailed' });
+              canceled = true;
+            } else {
+              reasons.push({ Code: 'None' });
+            }
+          } else {
+            reasons.push({ Code: 'None' });
+          }
+        }
+        if (canceled) {
+          const err: any = new Error('Transaction cancelled');
+          err.name = 'TransactionCanceledException';
+          err.CancellationReasons = reasons;
+          throw err;
+        }
+        // Phase 2: apply all operations
+        for (const op of transactItems) {
+          if (op.Put) {
+            store.set(op.Put.Item.entityKey, JSON.parse(JSON.stringify(op.Put.Item)));
+          } else if (op.Delete) {
+            store.delete(op.Delete.Key.entityKey);
+          }
+        }
+      }),
+    };
+
+    const auditedMock: any = { emit: jest.fn().mockResolvedValue(undefined) };
+    const svc = new AcademicYearsService(ddbMock, auditedMock);
+    const sessionSvc = new AcademicSessionService(ddbMock, svc, auditedMock);
+    (svc as any).academicSessionService = sessionSvc;
+    return { store, ddbMock, auditedMock, svc, sessionSvc };
+  }
+
+  describe('SEED-01: Locale reconciliation, server-verified provenance (S2), & atomic moves (S1)', () => {
     it('reconciles getHolidaysForLocale("np") and np-2026-2027.json with canonical PABSON:NPL:2083', () => {
       const canonical2083 = expandHolidaySeedToLocaleHolidays(HOLIDAY_SEEDS['PABSON:NPL:2083']);
       const fromLoader = getHolidaysForLocale('np', '2026-04-14', '2027-04-14');
@@ -89,11 +205,7 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
     });
 
     it('generateCalendarDatesForRange stamps holiday/break source provenance onto CalendarDate events', () => {
-      const provenance = {
-        seedId: 'PABSON:NPL:2084',
-        version: '2084.0-provisional',
-        status: 'provisional' as const,
-      };
+      const provenance = HOLIDAY_SEEDS['PABSON:NPL:2084'].source;
       const rows = generateCalendarDatesForRange(
         tenantId,
         schoolA,
@@ -109,116 +221,260 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
       expect(buddhaRow?.calendarEvents[0].source).toEqual(provenance);
     });
 
-    it('AcademicYearsService.createHoliday reconciles provisional -> confirmed in place and reports moved dates', async () => {
-      const store = new Map<string, any>();
-      const ddbMock: any = {
-        getClient: jest.fn().mockResolvedValue({}),
-        putItem: jest.fn(async (_c, item) => {
-          store.set(item.entityKey, item);
-        }),
-        deleteItem: jest.fn(async (_c, _t, key) => {
-          store.delete(key);
-        }),
-        query: jest.fn(async (_c, _t, prefix) => ({
-          items: [...store.values()].filter((v) => v.entityKey.startsWith(prefix)),
-          hasMore: false,
-        })),
-      };
-      const auditedMock: any = { emit: jest.fn().mockResolvedValue(undefined) };
-      const svc = new AcademicYearsService(ddbMock, auditedMock);
+    it('S2: rejects client-forged provenance (confirmed on provisional 2084, fake version, unknown seedId) with 400 across holidays, blocks, and generateCalendar', async () => {
+      const { ddbMock, auditedMock, svc } = buildAtomicInMemoryDdb();
+      const blockSvc = new CalendarBlockService(ddbMock, auditedMock, svc);
+      const calSvc = new CalendarDateService(ddbMock, svc, {} as any, {} as any, auditedMock);
 
-      // 1. Provisional import
-      const created = await svc.createHoliday(
-        schoolA,
-        'ay-2084',
-        {
-          name: 'Buddha Jayanti',
-          date: '2027-05-20',
-          holidayType: 'federal',
-          source: { seedId: 'PABSON:NPL:2084', version: '2084.0-provisional', status: 'provisional' },
-        },
-        adminCtx,
-      );
-      expect(created.reconciled).toBe('created');
-      expect(created.source?.status).toBe('provisional');
+      const forgedCases = [
+        { seedId: 'PABSON:NPL:2084', version: '2084.1', status: 'confirmed' as const },
+        { seedId: 'PABSON:NPL:2084', version: 'made-up', status: 'provisional' as const },
+        { seedId: 'PABSON:NPL:2084', version: '2084.0-provisional', status: 'confirmed' as const },
+        { seedId: 'UNKNOWN:SEED:9999', version: '1.0', status: 'confirmed' as const },
+      ];
 
-      // 2. Confirmed re-import on same date -> status becomes confirmed, holidayId preserved
-      const confirmed = await svc.createHoliday(
-        schoolA,
-        'ay-2084',
-        {
+      for (const forged of forgedCases) {
+        await expect(
+          svc.createHoliday(
+            schoolA,
+            'ay-2084',
+            { name: 'Buddha Jayanti', date: '2027-05-20', holidayType: 'federal', source: forged },
+            adminCtx,
+          ),
+        ).rejects.toThrow(BadRequestException);
+
+        await expect(
+          blockSvc.createBlock(
+            {
+              schoolId: schoolA,
+              academicYearId: 'ay-2084',
+              blockName: 'Dashain',
+              blockDescriptor: 'religious_festival',
+              startDate: '2027-10-06',
+              endDate: '2027-10-14',
+              childEventType: 'break',
+              source: forged,
+            },
+            adminCtx,
+          ),
+        ).rejects.toThrow(BadRequestException);
+
+        await expect(
+          calSvc.generateCalendar(
+            schoolA,
+            'ay-2084',
+            {
+              startDate: '2027-04-15',
+              endDate: '2027-04-20',
+              mode: 'merge',
+              holidays: [{ date: '2027-04-15', name: 'New Year', eventType: 'holiday', source: forged }],
+            },
+            adminCtx,
+          ),
+        ).rejects.toThrow(BadRequestException);
+      }
+
+      expect(ddbMock.putItem).not.toHaveBeenCalled();
+    });
+
+    it('S1: reconciles unmodified provisional -> confirmed in place and atomically moves dates via TransactWrite', async () => {
+      const { store, ddbMock, svc } = buildAtomicInMemoryDdb();
+      const canonical2083 = HOLIDAY_SEEDS['PABSON:NPL:2083'].source;
+
+      // Seed a previously-imported unmodified provisional BS 2083 holiday
+      const existingId = 'hol-buddha-2083';
+      store.set(`SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-04-30`, {
+        tenantId,
+        entityKey: `SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-04-30`,
+        entityType: 'HOLIDAY',
+        holidayId: existingId,
+        yearId: 'ay-2083',
+        schoolId: schoolA,
+        name: 'Buddha Jayanti',
+        date: '2026-04-30',
+        holidayType: 'federal',
+        affectsStudents: true,
+        affectsStaff: true,
+        source: { seedId: 'PABSON:NPL:2083', version: '2083.0-provisional', status: 'provisional' },
+        importedFingerprint: computeHolidayFingerprint({
           name: 'Buddha Jayanti',
-          date: '2027-05-20',
+          date: '2026-04-30',
           holidayType: 'federal',
-          source: { seedId: 'PABSON:NPL:2084', version: '2084.1', status: 'confirmed' },
-        },
-        adminCtx,
-      );
-      expect(confirmed.holidayId).toBe(created.holidayId);
-      expect(confirmed.reconciled).toBe('confirmed');
-      expect(confirmed.source).toEqual({
-        seedId: 'PABSON:NPL:2084',
-        version: '2084.1',
-        status: 'confirmed',
+          affectsStudents: true,
+          affectsStaff: true,
+        }),
+        createdAt: '2026-01-01T00:00:00Z',
+        createdBy: 'user-admin',
+        updatedAt: '2026-01-01T00:00:00Z',
+        updatedBy: 'user-admin',
+        version: 1,
       });
-      expect(confirmed.movedFrom).toBeUndefined();
 
-      // 3. Confirmed re-import with moved lunar date -> old key deleted, new key written, movedFrom returned
+      // 1. Confirmed re-import with shifted date -> atomic TransactWrite (Put + Delete)
       const moved = await svc.createHoliday(
         schoolA,
-        'ay-2084',
+        'ay-2083',
         {
           name: 'Buddha Jayanti',
-          date: '2027-05-21',
+          date: '2026-05-01',
           holidayType: 'federal',
-          source: { seedId: 'PABSON:NPL:2084', version: '2084.2', status: 'confirmed' },
+          source: canonical2083,
         },
         adminCtx,
       );
-      expect(moved.holidayId).toBe(created.holidayId);
-      expect(moved.date).toBe('2027-05-21');
+      expect(moved.holidayId).toBe(existingId);
+      expect(moved.date).toBe('2026-05-01');
       expect(moved.reconciled).toBe('moved');
-      expect(moved.movedFrom).toEqual({ date: '2027-05-20' });
-      expect(store.has(`SCHOOL#${schoolA}#YEAR#ay-2084#HOLIDAY#2027-05-20`)).toBe(false);
-      expect(store.has(`SCHOOL#${schoolA}#YEAR#ay-2084#HOLIDAY#2027-05-21`)).toBe(true);
+      expect(moved.movedFrom).toEqual({ date: '2026-04-30' });
+      expect(moved.source).toEqual(canonical2083);
+      expect(ddbMock.transactWrite).toHaveBeenCalledTimes(1);
+      expect(ddbMock.deleteItem).not.toHaveBeenCalled();
+      expect(store.has(`SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-04-30`)).toBe(false);
+      expect(store.has(`SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-05-01`)).toBe(true);
+
+      // 2. Re-import on same date (provisional -> confirmed in place)
+      store.get(`SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-05-01`).source = {
+        seedId: 'PABSON:NPL:2083',
+        version: '2083.0-provisional',
+        status: 'provisional',
+      };
+      const confirmed = await svc.createHoliday(
+        schoolA,
+        'ay-2083',
+        {
+          name: 'Buddha Jayanti',
+          date: '2026-05-01',
+          holidayType: 'federal',
+          source: canonical2083,
+        },
+        adminCtx,
+      );
+      expect(confirmed.holidayId).toBe(existingId);
+      expect(confirmed.reconciled).toBe('confirmed');
+      expect(confirmed.movedFrom).toBeUndefined();
+    });
+
+    it('S1: atomic move collision returns 409 HOLIDAY_DATE_CONFLICT with both rows and leaves BOTH rows untouched', async () => {
+      const { store, svc } = buildAtomicInMemoryDdb();
+      const canonical2084 = HOLIDAY_SEEDS['PABSON:NPL:2084'].source;
+
+      // Seeded Dashain on 2027-10-06 (unmodified)
+      const dashain = await svc.createHoliday(
+        schoolA,
+        'ay-2084',
+        {
+          name: 'Dashain',
+          date: '2027-10-06',
+          holidayType: 'federal',
+          source: canonical2084,
+        },
+        adminCtx,
+      );
+
+      // Operator custom holiday on 2027-10-05
+      const foundationDay = await svc.createHoliday(
+        schoolA,
+        'ay-2084',
+        {
+          name: 'School Foundation Day',
+          date: '2027-10-05',
+          holidayType: 'school',
+        },
+        adminCtx,
+      );
+
+      // Re-import Dashain moved to 2027-10-05 -> MUST fail 409 HOLIDAY_DATE_CONFLICT
+      let caught: any;
+      try {
+        await svc.createHoliday(
+          schoolA,
+          'ay-2084',
+          {
+            name: 'Dashain',
+            date: '2027-10-05',
+            holidayType: 'federal',
+            source: canonical2084,
+          },
+          adminCtx,
+        );
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ConflictException);
+      const response = caught.getResponse();
+      expect(response.errorCode).toBe('HOLIDAY_DATE_CONFLICT');
+      expect(response.details.movingHoliday.holidayId).toBe(dashain.holidayId);
+      expect(response.details.conflictingHoliday.holidayId).toBe(foundationDay.holidayId);
+      expect(response.details.conflictingHoliday.name).toBe('School Foundation Day');
+
+      // Atomic rollback guarantee: BOTH rows remain completely untouched
+      expect(store.get(`SCHOOL#${schoolA}#YEAR#ay-2084#HOLIDAY#2027-10-05`)?.name).toBe('School Foundation Day');
+      expect(store.get(`SCHOOL#${schoolA}#YEAR#ay-2084#HOLIDAY#2027-10-06`)?.name).toBe('Dashain');
+    });
+
+    it('S2: operator-edited holiday is never clobbered — updates provenance only and returns reconciled="conflict" + proposedChanges', async () => {
+      const { store, svc } = buildAtomicInMemoryDdb();
+      const canonical2083 = HOLIDAY_SEEDS['PABSON:NPL:2083'].source;
+
+      // Simulate Principal-edited Teej row (affectsStaff: false, version: 4)
+      const teejKey = `SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-09-14`;
+      store.set(teejKey, {
+        tenantId,
+        entityKey: teejKey,
+        entityType: 'HOLIDAY',
+        holidayId: 'hol-teej-2083',
+        yearId: 'ay-2083',
+        schoolId: schoolA,
+        name: 'Haritalika Teej',
+        date: '2026-09-14',
+        holidayType: 'federal',
+        affectsStudents: true,
+        affectsStaff: false, // Principal customized: staff still report
+        source: { seedId: 'PABSON:NPL:2083', version: '2083.0-provisional', status: 'provisional' },
+        createdAt: '2026-01-01T00:00:00Z',
+        createdBy: 'seeder',
+        updatedAt: '2026-02-01T00:00:00Z',
+        updatedBy: 'principal-1',
+        version: 4,
+      });
+
+      const res = await svc.createHoliday(
+        schoolA,
+        'ay-2083',
+        {
+          name: 'Haritalika Teej',
+          date: '2026-09-15',
+          holidayType: 'federal',
+          affectsStudents: true,
+          affectsStaff: true,
+          source: canonical2083,
+        },
+        adminCtx,
+      );
+
+      expect(res.reconciled).toBe('conflict');
+      expect(res.holidayId).toBe('hol-teej-2083');
+      // Operator edits preserved!
+      expect(res.affectsStaff).toBe(false);
+      expect(res.date).toBe('2026-09-14');
+      // Provenance updated to canonical confirmed seed
+      expect(res.source).toEqual(canonical2083);
+      // Proposed changes reported for operator review
+      expect(res.proposedChanges).toEqual(
+        expect.arrayContaining([
+          { field: 'date', currentValue: '2026-09-14', proposedValue: '2026-09-15' },
+          { field: 'affectsStaff', currentValue: false, proposedValue: true },
+        ]),
+      );
+      // Old key still holds the operator-edited row; new key was never written
+      expect(store.get(teejKey)?.affectsStaff).toBe(false);
+      expect(store.has(`SCHOOL#${schoolA}#YEAR#ay-2083#HOLIDAY#2026-09-15`)).toBe(false);
     });
   });
 
-  describe('RO-01a: Academic year rollover (dry-run, BS clamping, apply, idempotency)', () => {
-    function buildInMemoryService() {
-      const store = new Map<string, any>();
-      const ddbMock: any = {
-        getTableName: () => 'test-table',
-        getClient: jest.fn().mockResolvedValue({}),
-        getItem: jest.fn(async (_c, _t, key) => store.get(key) ?? null),
-        putItem: jest.fn(async (_c, item) => {
-          store.set(item.entityKey, JSON.parse(JSON.stringify(item)));
-        }),
-        updateItem: jest.fn(async (_c, _t, key, _expr, values) => {
-          const item = store.get(key);
-          if (item && values[':sid']) item.academicSessionId = values[':sid'];
-          return item;
-        }),
-        deleteItem: jest.fn(async (_c, _t, key) => {
-          store.delete(key);
-        }),
-        query: jest.fn(async (_c, _t, prefix, filterExpr, exprVals) => {
-          let items = [...store.values()].filter((v) => v.entityKey.startsWith(prefix));
-          if (filterExpr === 'entityType = :entityType' && exprVals?.[':entityType']) {
-            items = items.filter((v) => v.entityType === exprVals[':entityType']);
-          }
-          return { items, hasMore: false };
-        }),
-      };
-      const auditedMock: any = { emit: jest.fn().mockResolvedValue(undefined) };
-      const svc = new AcademicYearsService(ddbMock, auditedMock);
-      return { store, ddbMock, auditedMock, svc };
-    }
-
-    it('dryRun lists target year, BS-clamped terms (Poush 30 -> Poush 29), schoolWeek, and bellSchedules with ZERO writes', async () => {
-      const { store, ddbMock, auditedMock, svc } = buildInMemoryService();
-      const ay2083Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-
+  describe('RO-01a: Academic year rollover (dry-run, BS clamping, apply, concurrency R1, edge cases)', () => {
+    function seedBs2083School(store: Map<string, any>, ay2083Id: string) {
       store.set('METADATA', { tenantId, entityKey: 'METADATA', entityType: 'TENANT', archetype: 'PABSON' });
       store.set('SETTINGS#WORKSPACE', { tenantId, entityKey: 'SETTINGS#WORKSPACE', calendarSystem: 'bikram_sambat' });
       store.set(`SCHOOL#${schoolA}#CONFIG`, {
@@ -294,6 +550,12 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
         isDefault: false,
         isActive: true,
       });
+    }
+
+    it('dryRun lists target year, BS-clamped terms (Poush 30 -> Poush 29), schoolWeek, and bellSchedules with ZERO writes', async () => {
+      const { store, ddbMock, auditedMock, svc } = buildAtomicInMemoryDdb();
+      const ay2083Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      seedBs2083School(store, ay2083Id);
 
       const dry = await svc.rolloverAcademicYear(schoolA, ay2083Id, { dryRun: true }, adminCtx);
 
@@ -336,9 +598,10 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
 
       // Apply rollover
       const applied = await svc.rolloverAcademicYear(schoolA, ay2083Id, { dryRun: false }, adminCtx);
+      const expectedTargetYearId = rolloverTargetYearId(schoolA, ay2083Id);
       expect(applied.dryRun).toBe(false);
       expect(applied.alreadyExists).toBe(false);
-      expect(applied.targetYear.yearId).toBeDefined();
+      expect(applied.targetYear.yearId).toBe(expectedTargetYearId);
       expect(applied.targetYear.status).toBe('planning');
       expect(applied.targetYear.isCurrent).toBe(false);
       expect(applied.summary).toEqual({
@@ -350,16 +613,18 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
       });
       // Source year remains current & untouched
       expect(store.get(`SCHOOL#${schoolA}#YEAR#${ay2083Id}`).isCurrent).toBe(true);
-      // Audit rows emitted for ACADEMIC_YEAR, GRADING_PERIOD, BELL_SCHEDULE
+      // Audit rows emitted for ACADEMIC_YEAR, GRADING_PERIOD, ACADEMIC_SESSION, BELL_SCHEDULE
       const auditedEntities = auditedMock.emit.mock.calls.map((c: any[]) => c[1].targetEntity);
-      expect(auditedEntities).toEqual(expect.arrayContaining(['ACADEMIC_YEAR', 'GRADING_PERIOD', 'BELL_SCHEDULE']));
+      expect(auditedEntities).toEqual(
+        expect.arrayContaining(['ACADEMIC_YEAR', 'GRADING_PERIOD', 'ACADEMIC_SESSION', 'BELL_SCHEDULE']),
+      );
 
       // Idempotent re-run creates ZERO duplicates
       const putCallsBefore = ddbMock.putItem.mock.calls.length;
       const rerun = await svc.rolloverAcademicYear(schoolA, ay2083Id, { dryRun: false }, adminCtx);
       expect(rerun.alreadyExists).toBe(true);
       expect(rerun.targetYear.action).toBe('already_exists');
-      expect(rerun.targetYear.yearId).toBe(applied.targetYear.yearId);
+      expect(rerun.targetYear.yearId).toBe(expectedTargetYearId);
       expect(rerun.summary).toEqual({
         yearCreated: false,
         termsCreated: 0,
@@ -368,6 +633,82 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
         bellSchedulesCarriedForward: 1,
       });
       expect(ddbMock.putItem.mock.calls.length).toBe(putCallsBefore);
+    });
+
+    it('R1: concurrent rollover calls deduplicate via deterministic UUIDv5 IDs + conditional puts (1 year, 1 term, 1 session, 1 bell clone)', async () => {
+      const { store, svc } = buildAtomicInMemoryDdb({ yieldOnReads: true });
+      const ay2083Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      seedBs2083School(store, ay2083Id);
+
+      // Fire two concurrent rollover calls so both read 0 existing target years before either writes
+      const [r1, r2] = await Promise.all([
+        svc.rolloverAcademicYear(schoolA, ay2083Id, { dryRun: false }, adminCtx),
+        svc.rolloverAcademicYear(schoolA, ay2083Id, { dryRun: false }, adminCtx),
+      ]);
+
+      const expectedYearId = rolloverTargetYearId(schoolA, ay2083Id);
+      const expectedTermId = rolloverTermId(expectedYearId, 3);
+      const expectedSessionId = rolloverSessionId(expectedYearId, 3);
+      const expectedBellId = rolloverBellScheduleId(expectedYearId, 'bell-bounded');
+
+      expect(r1.targetYear.yearId).toBe(expectedYearId);
+      expect(r2.targetYear.yearId).toBe(expectedYearId);
+      expect([r1.summary.yearCreated, r2.summary.yearCreated].filter(Boolean)).toHaveLength(1);
+      expect([r1.alreadyExists, r2.alreadyExists].sort()).toEqual([false, true]);
+      expect(r1.summary.termsCreated + r2.summary.termsCreated).toBe(1);
+      expect(r1.summary.bellSchedulesCreated + r2.summary.bellSchedulesCreated).toBe(1);
+
+      const allYears = [...store.values()].filter((v) => v.entityType === 'ACADEMIC_YEAR');
+      expect(allYears.filter((y) => y.rolledOverFromYearId === ay2083Id)).toHaveLength(1);
+
+      const targetTerms = [...store.values()].filter(
+        (v) => v.entityType === 'TERM' && v.yearId === expectedYearId,
+      );
+      expect(targetTerms).toHaveLength(1);
+      expect(targetTerms[0].termId).toBe(expectedTermId);
+      expect(targetTerms[0].academicSessionId).toBe(expectedSessionId);
+
+      const targetSessions = [...store.values()].filter(
+        (v) => v.entityType === 'ACADEMIC_SESSION' && v.academicYearId === expectedYearId,
+      );
+      expect(targetSessions).toHaveLength(1);
+      expect(targetSessions[0].academicSessionId).toBe(expectedSessionId);
+
+      const targetBells = [...store.values()].filter(
+        (v) => v.entityType === 'BELLSCHEDULE' && v.bellScheduleName === 'Winter Shift',
+      );
+      expect(targetBells).toHaveLength(2); // original + exactly 1 clone
+      expect(targetBells.some((b) => b.bellScheduleId === expectedBellId)).toBe(true);
+    });
+
+    it('R1: maps out-of-range BS >= 2090 converter Error to 400 ROLLOVER_DATE_OUT_OF_RANGE', async () => {
+      const { store, svc } = buildAtomicInMemoryDdb();
+      const ay2090Id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      store.set('SETTINGS#WORKSPACE', { tenantId, entityKey: 'SETTINGS#WORKSPACE', calendarSystem: 'bikram_sambat' });
+      store.set(`SCHOOL#${schoolA}#YEAR#${ay2090Id}`, {
+        tenantId,
+        entityKey: `SCHOOL#${schoolA}#YEAR#${ay2090Id}`,
+        entityType: 'ACADEMIC_YEAR',
+        yearId: ay2090Id,
+        schoolId: schoolA,
+        name: 'BS 2090',
+        startDate: '2033-04-14',
+        endDate: '2034-04-13',
+        status: 'active',
+        isCurrent: true,
+        calendarType: 'annual',
+        createdAt: '2033-04-01T00:00:00Z',
+        updatedAt: '2033-04-01T00:00:00Z',
+      });
+
+      let caught: any;
+      try {
+        await svc.rolloverAcademicYear(schoolA, ay2090Id, { dryRun: true }, adminCtx);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect(caught.getResponse().errorCode).toBe('ROLLOVER_DATE_OUT_OF_RANGE');
     });
   });
 

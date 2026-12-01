@@ -178,6 +178,59 @@ export function resolveHolidaySeed(
   return { seed: null, appliedFallback: 'none' };
 }
 
+export interface HolidaySeedProvenanceValidationResult {
+  valid: boolean;
+  canonical?: HolidaySeedProvenanceInfo;
+  reason?: 'UNKNOWN_SEED_ID' | 'VERSION_MISMATCH' | 'STATUS_MISMATCH';
+  message?: string;
+}
+
+/**
+ * Validate a client-supplied holiday-seed provenance tuple against the
+ * server's canonical `HOLIDAY_SEEDS` registry (S2). Prevents clients from
+ * fabricating seed IDs, versions, or stamping `status: 'confirmed'` onto a
+ * seed that is still provisional.
+ */
+export function validateHolidaySeedProvenance(
+  source: HolidaySeedProvenanceInfo,
+): HolidaySeedProvenanceValidationResult {
+  const seed =
+    HOLIDAY_SEEDS[source.seedId] ??
+    Object.values(HOLIDAY_SEEDS).find((s) => s.source.seedId === source.seedId);
+
+  if (!seed) {
+    return {
+      valid: false,
+      reason: 'UNKNOWN_SEED_ID',
+      message: `Unknown holiday seedId "${source.seedId}".`,
+    };
+  }
+  if (source.version !== seed.source.version) {
+    return {
+      valid: false,
+      canonical: seed.source,
+      reason: 'VERSION_MISMATCH',
+      message:
+        `Holiday seed "${source.seedId}" version "${source.version}" does not match ` +
+        `canonical version "${seed.source.version}".`,
+    };
+  }
+  if (source.status !== seed.source.status) {
+    return {
+      valid: false,
+      canonical: seed.source,
+      reason: 'STATUS_MISMATCH',
+      message:
+        `Holiday seed "${source.seedId}" status "${source.status}" does not match ` +
+        `canonical status "${seed.source.status}".`,
+    };
+  }
+  return {
+    valid: true,
+    canonical: { ...seed.source },
+  };
+}
+
 /**
  * List the (archetype, region, bsYear) keys this build ships seeds
  * for. Used by `GET /holiday-seeds` when called with no query params,

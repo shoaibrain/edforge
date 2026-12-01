@@ -13,7 +13,7 @@ import {
   Optional,
   forwardRef,
 } from '@nestjs/common';
-import { v4 as uuid } from 'uuid';
+import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { queryEveryPage } from '../common/services/query-pages';
@@ -43,6 +43,35 @@ import {
   type DayOfWeek,
 } from '../common/entities/bell-schedule.entity';
 import { resolveSchoolDayNames } from '../common/utils/school-week';
+import {
+  assertValidHolidaySeedProvenance,
+  computeHolidayFingerprint,
+  isHolidayOperatorEdited,
+} from '../common/utils/holiday-seed-provenance';
+
+/**
+ * Deterministic UUIDv5 namespace for RO-01a academic-year rollover entities.
+ * Ensures concurrent rollover requests derive identical targetYearId, termId,
+ * sessionId, and bellScheduleId so DynamoDB conditional puts (`attribute_not_exists`)
+ * deduplicate cleanly without producing duplicate records (R1).
+ */
+export const ROLLOVER_UUID_NAMESPACE = uuidv5('edforge.academic-year.rollover', uuidv5.DNS);
+
+export function rolloverTargetYearId(schoolId: string, sourceYearId: string): string {
+  return uuidv5(`${schoolId}:${sourceYearId}:rollover`, ROLLOVER_UUID_NAMESPACE);
+}
+
+export function rolloverTermId(targetYearId: string, sequence: number): string {
+  return uuidv5(`${targetYearId}:term:${sequence}`, ROLLOVER_UUID_NAMESPACE);
+}
+
+export function rolloverSessionId(targetYearId: string, sequence: number): string {
+  return uuidv5(`${targetYearId}:session:${sequence}`, ROLLOVER_UUID_NAMESPACE);
+}
+
+export function rolloverBellScheduleId(targetYearId: string, sourceBellScheduleId: string): string {
+  return uuidv5(`${targetYearId}:bell:${sourceBellScheduleId}`, ROLLOVER_UUID_NAMESPACE);
+}
 
 export type ExamOverlapWarningCode =
   | 'EXAM_OVERLAPS_HOLIDAY'
@@ -86,6 +115,7 @@ import type {
   GradingPeriodResponseDto,
   CreateHolidayDto,
   HolidayResponseDto,
+  HolidayProposedChange,
   TermType,
   TermDescriptor,
 } from '@aibrains/shared-types';
@@ -844,10 +874,21 @@ export class AcademicYearsService {
       dto.calendarSystem,
     );
 
-    const mapDate = (dateStr: string, preserveMonthEnd: boolean) =>
-      calendarSystem === 'bikram_sambat'
-        ? mapAdDateToNextBsYear(dateStr, { preserveMonthEnd })
-        : mapAdDateToNextGregorianYear(dateStr, { preserveMonthEnd });
+    const mapDate = (dateStr: string, preserveMonthEnd: boolean) => {
+      try {
+        return calendarSystem === 'bikram_sambat'
+          ? mapAdDateToNextBsYear(dateStr, { preserveMonthEnd })
+          : mapAdDateToNextGregorianYear(dateStr, { preserveMonthEnd });
+      } catch (err) {
+        throw new BadRequestException({
+          code: 'ROLLOVER_DATE_OUT_OF_RANGE',
+          errorCode: 'ROLLOVER_DATE_OUT_OF_RANGE',
+          message:
+            `Cannot roll over date "${dateStr}" in ${calendarSystem} calendar: ` +
+            `${(err as Error).message}`,
+        });
+      }
+    };
 
     const mappedYearStart = mapDate(sourceYear.startDate, false);
     const mappedYearEnd = mapDate(sourceYear.endDate, true);
@@ -861,13 +902,13 @@ export class AcademicYearsService {
     );
     const derivedShortName = dto.shortName ?? this.deriveNextShortName(sourceYear.shortName);
 
-    // 1. Check idempotency across existing years for this school.
+    // 1. Check idempotency across existing years for this school using deterministic ID / lineage.
+    const deterministicYearId = rolloverTargetYearId(schoolId, sourceYearId);
     const allYears = await this.yearRows(client, schoolId, context, true);
     const existingTargetYear = allYears.find(
       (y) =>
         y.yearId !== sourceYearId &&
-        (y.rolledOverFromYearId === sourceYearId ||
-          (y.startDate === mappedYearStart.targetAd && y.endDate === mappedYearEnd.targetAd)),
+        (y.yearId === deterministicYearId || y.rolledOverFromYearId === sourceYearId),
     );
 
     if (!existingTargetYear) {
@@ -893,7 +934,8 @@ export class AcademicYearsService {
       }
     }
 
-    const alreadyExists = !!existingTargetYear;
+    let alreadyExists = !!existingTargetYear;
+    const plannedTargetYearId = existingTargetYear?.yearId ?? deterministicYearId;
     const effectiveTargetStart = existingTargetYear?.startDate ?? mappedYearStart.targetAd;
     const effectiveTargetEnd = existingTargetYear?.endDate ?? mappedYearEnd.targetAd;
 
@@ -1004,11 +1046,13 @@ export class AcademicYearsService {
       if (bs.endDate <= sourceYear.endDate && bs.endDate >= sourceYear.startDate) {
         const mappedEff = mapDate(bs.effectiveDate, false).targetAd;
         const mappedEnd = mapDate(bs.endDate, true).targetAd;
+        const expectedCloneId = rolloverBellScheduleId(plannedTargetYearId, bs.bellScheduleId);
         const existingClone = activeBellSchedules.find(
           (other) =>
             other.bellScheduleId !== bs.bellScheduleId &&
-            other.bellScheduleName === bs.bellScheduleName &&
-            other.effectiveDate === mappedEff,
+            (other.bellScheduleId === expectedCloneId ||
+              (other.bellScheduleName === bs.bellScheduleName &&
+                other.effectiveDate === mappedEff)),
         );
         if (existingClone) {
           bellSchedulePlans.push({
@@ -1084,13 +1128,12 @@ export class AcademicYearsService {
       };
     }
 
-    // 5. Apply writes (idempotent — only create missing objects).
+    // 5. Apply writes (concurrently idempotent via deterministic UUIDv5 IDs + conditional puts).
     const now = new Date().toISOString();
-    let targetYearId = existingTargetYear?.yearId;
+    let targetYearId = plannedTargetYearId;
     let yearCreated = false;
 
     if (!existingTargetYear) {
-      targetYearId = uuid();
       const targetYearEntity = createAcademicYearEntity(
         context.tenantId,
         schoolId,
@@ -1114,51 +1157,104 @@ export class AcademicYearsService {
         },
       );
 
-      await this.dynamoDBClient.putItem(client, targetYearEntity, 'attribute_not_exists(entityKey)');
-      yearCreated = true;
-      targetYearPlan.yearId = targetYearId;
+      try {
+        await this.dynamoDBClient.putItem(client, targetYearEntity, 'attribute_not_exists(entityKey)');
+        yearCreated = true;
+        targetYearPlan.yearId = targetYearId;
 
-      await this.auditedWrite.emit(context, {
-        schoolId,
-        targetEntity: 'ACADEMIC_YEAR',
-        targetEntityId: targetYearId,
-        action: 'create',
-        changes: [
-          { field: 'name', oldValue: null, newValue: targetYearEntity.name },
-          { field: 'startDate', oldValue: null, newValue: targetYearEntity.startDate },
-          { field: 'endDate', oldValue: null, newValue: targetYearEntity.endDate },
-          { field: 'status', oldValue: null, newValue: 'planning' },
-          { field: 'isCurrent', oldValue: null, newValue: false },
-          { field: 'rolledOverFromYearId', oldValue: null, newValue: sourceYearId },
-        ],
-      });
+        await this.auditedWrite.emit(context, {
+          schoolId,
+          targetEntity: 'ACADEMIC_YEAR',
+          targetEntityId: targetYearId,
+          action: 'create',
+          changes: [
+            { field: 'name', oldValue: null, newValue: targetYearEntity.name },
+            { field: 'startDate', oldValue: null, newValue: targetYearEntity.startDate },
+            { field: 'endDate', oldValue: null, newValue: targetYearEntity.endDate },
+            { field: 'status', oldValue: null, newValue: 'planning' },
+            { field: 'isCurrent', oldValue: null, newValue: false },
+            { field: 'rolledOverFromYearId', oldValue: null, newValue: sourceYearId },
+          ],
+        });
+      } catch (err: any) {
+        if (err?.name !== 'ConditionalCheckFailedException') {
+          throw err;
+        }
+        // R1: concurrent rollover won the write; re-read and converge cleanly to already_exists.
+        const winner = await this.dynamoDBClient.getItem<AcademicYear>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.academicYear(schoolId, targetYearId),
+          true,
+        );
+        yearCreated = false;
+        alreadyExists = true;
+        targetYearPlan.action = 'already_exists';
+        targetYearPlan.yearId = winner?.yearId ?? targetYearId;
+        if (winner) {
+          targetYearId = winner.yearId;
+          targetYearPlan.name = winner.name;
+          if (winner.shortName !== undefined) targetYearPlan.shortName = winner.shortName;
+          targetYearPlan.startDate = winner.startDate;
+          targetYearPlan.endDate = winner.endDate;
+          targetYearPlan.status = winner.status;
+          targetYearPlan.isCurrent = winner.isCurrent;
+        }
+      }
     }
 
     let termsCreated = 0;
     for (const plan of termPlans) {
       if (plan.action !== 'create') continue;
-      const createdTerm = await this.createGradingPeriod(
-        schoolId,
-        targetYearId!,
-        {
-          name: plan.name,
-          shortName: plan.shortName,
-          termType: plan.termType,
-          sequence: plan.sequence,
-          startDate: plan.startDate,
-          endDate: plan.endDate,
-          gradesDueDate: plan.gradesDueDate,
-          reportCardDate: plan.reportCardDate,
-        },
-        context,
-      );
-      plan.termId = createdTerm.termId;
-      termsCreated++;
+      const deterministicTId = rolloverTermId(targetYearId, plan.sequence);
+      const deterministicSId = rolloverSessionId(targetYearId, plan.sequence);
+      try {
+        const createdTerm = await this.createGradingPeriod(
+          schoolId,
+          targetYearId,
+          {
+            name: plan.name,
+            shortName: plan.shortName,
+            termType: plan.termType,
+            sequence: plan.sequence,
+            startDate: plan.startDate,
+            endDate: plan.endDate,
+            gradesDueDate: plan.gradesDueDate,
+            reportCardDate: plan.reportCardDate,
+          },
+          context,
+          {
+            termId: deterministicTId,
+            academicSessionId: deterministicSId,
+            conditionalPut: true,
+          },
+        );
+        plan.termId = createdTerm.termId;
+        termsCreated++;
+      } catch (err: any) {
+        if (err?.name !== 'ConditionalCheckFailedException') {
+          throw err;
+        }
+        // R1: concurrent rollover already wrote this deterministic term; re-read into already_exists.
+        const existingTerm = await this.dynamoDBClient.getItem<GradingPeriod>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.term(schoolId, targetYearId, deterministicTId),
+          true,
+        );
+        plan.action = 'already_exists';
+        plan.termId = existingTerm?.termId ?? deterministicTId;
+        if (existingTerm) {
+          plan.name = existingTerm.name;
+          plan.startDate = existingTerm.startDate;
+          plan.endDate = existingTerm.endDate;
+        }
+      }
     }
 
     let bellSchedulesCreated = 0;
     for (const item of bellSchedulesToClone) {
-      const newBellId = uuid();
+      const newBellId = rolloverBellScheduleId(targetYearId, item.source.bellScheduleId);
       const clonedBell = createBellScheduleEntity(
         context.tenantId,
         schoolId,
@@ -1183,22 +1279,37 @@ export class AcademicYearsService {
           version: 1,
         },
       );
-      await this.dynamoDBClient.putItem(client, clonedBell, 'attribute_not_exists(entityKey)');
-      bellSchedulePlans[item.planIndex].bellScheduleId = newBellId;
-      bellSchedulesCreated++;
+      try {
+        await this.dynamoDBClient.putItem(client, clonedBell, 'attribute_not_exists(entityKey)');
+        bellSchedulePlans[item.planIndex].bellScheduleId = newBellId;
+        bellSchedulesCreated++;
 
-      await this.auditedWrite.emit(context, {
-        schoolId,
-        targetEntity: 'BELL_SCHEDULE',
-        targetEntityId: newBellId,
-        action: 'create',
-        changes: [
-          { field: 'bellScheduleName', oldValue: null, newValue: clonedBell.bellScheduleName },
-          { field: 'effectiveDate', oldValue: null, newValue: clonedBell.effectiveDate },
-          { field: 'endDate', oldValue: null, newValue: clonedBell.endDate ?? null },
-          { field: 'rolledOverFromBellScheduleId', oldValue: null, newValue: item.source.bellScheduleId },
-        ],
-      });
+        await this.auditedWrite.emit(context, {
+          schoolId,
+          targetEntity: 'BELL_SCHEDULE',
+          targetEntityId: newBellId,
+          action: 'create',
+          changes: [
+            { field: 'bellScheduleName', oldValue: null, newValue: clonedBell.bellScheduleName },
+            { field: 'effectiveDate', oldValue: null, newValue: clonedBell.effectiveDate },
+            { field: 'endDate', oldValue: null, newValue: clonedBell.endDate ?? null },
+            { field: 'rolledOverFromBellScheduleId', oldValue: null, newValue: item.source.bellScheduleId },
+          ],
+        });
+      } catch (err: any) {
+        if (err?.name !== 'ConditionalCheckFailedException') {
+          throw err;
+        }
+        // R1: concurrent rollover already wrote this deterministic bell clone; re-read into already_exists.
+        const existingBell = await this.dynamoDBClient.getItem<BellSchedule>(
+          client,
+          context.tenantId,
+          BellScheduleKeyBuilder.bellSchedule(schoolId, newBellId),
+          true,
+        );
+        bellSchedulePlans[item.planIndex].action = 'already_exists';
+        bellSchedulePlans[item.planIndex].bellScheduleId = existingBell?.bellScheduleId ?? newBellId;
+      }
     }
 
     this.logger.log(
@@ -1330,10 +1441,15 @@ export class AcademicYearsService {
     schoolId: string,
     yearId: string,
     createDto: CreateGradingPeriodDto,
-    context: RequestContext
+    context: RequestContext,
+    options?: {
+      termId?: string;
+      academicSessionId?: string;
+      conditionalPut?: boolean;
+    },
   ): Promise<GradingPeriodWithWarnings> {
     const now = new Date().toISOString();
-    const termId = uuid();
+    const termId = options?.termId ?? uuid();
 
     // Validate year exists
     const year = await this.getAcademicYear(schoolId, yearId, context);
@@ -1347,12 +1463,14 @@ export class AcademicYearsService {
     }
 
     // CF-04: terms within an academic year cannot overlap.
+    // On conditional deterministic rollover retry, exclude our own termId so the
+    // conditional put surfaces ConditionalCheckFailedException for clean dedupe.
     await this.validateNoTermOverlap(
       schoolId,
       yearId,
       createDto.startDate,
       createDto.endDate,
-      undefined,
+      options?.conditionalPut ? termId : undefined,
       context,
     );
 
@@ -1406,7 +1524,11 @@ export class AcademicYearsService {
     );
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    await this.dynamoDBClient.putItem(client, period);
+    await this.dynamoDBClient.putItem(
+      client,
+      period,
+      options?.conditionalPut ? 'attribute_not_exists(entityKey)' : undefined,
+    );
 
     this.logger.log(`Grading period created: ${period.name} (${termId}) for year ${yearId}`);
 
@@ -1464,6 +1586,11 @@ export class AcademicYearsService {
             gradingPeriodIds: [termId],
           },
           context,
+          {
+            ...(options?.academicSessionId ? { sessionId: options.academicSessionId } : {}),
+            ...(options?.conditionalPut ? { conditionalPut: true } : {}),
+            skipAutoPairGradingPeriod: true,
+          },
         );
 
         await this.dynamoDBClient.updateItem(
@@ -1817,16 +1944,22 @@ export class AcademicYearsService {
     createDto: CreateHolidayDto,
     context: RequestContext
   ): Promise<HolidayResponseDto> {
+    // S2: validate client-supplied seed provenance against canonical HOLIDAY_SEEDS.
+    const validatedSource = assertValidHolidaySeedProvenance(createDto.source);
     const now = new Date().toISOString();
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    const incomingAffectsStudents = createDto.affectsStudents !== false;
+    const incomingAffectsStaff = createDto.affectsStaff !== false;
+
     // SEED-01: When re-importing from a holiday seed (e.g. provisional -> confirmed),
     // find any existing holiday in this year from the same seedId + name so we
-    // update provenance in place or move the date key and report `movedFrom`.
+    // reconcile unmodified rows safely without clobbering operator edits.
+    let existingRows: Holiday[] = [];
     let matchedExisting: Holiday | undefined;
-    if (createDto.source) {
+    if (validatedSource) {
       const normalizedName = createDto.name.trim().toLowerCase();
-      const existingRows = await queryEveryPage<Holiday>(
+      existingRows = await queryEveryPage<Holiday>(
         this.dynamoDBClient,
         client,
         context.tenantId,
@@ -1834,27 +1967,101 @@ export class AcademicYearsService {
         'entityType = :entityType',
         { ':entityType': 'HOLIDAY' },
         200,
+        true,
       );
       matchedExisting = existingRows.find(
         (h) =>
-          h.source?.seedId === createDto.source!.seedId &&
+          h.source?.seedId === validatedSource.seedId &&
           h.name.trim().toLowerCase() === normalizedName,
       );
     }
 
-    if (matchedExisting) {
+    if (matchedExisting && validatedSource) {
+      // S2: never clobber operator-edited holiday rows. Update provenance only
+      // and return `reconciled: 'conflict'` plus `proposedChanges`.
+      if (isHolidayOperatorEdited(matchedExisting)) {
+        const proposedChanges: HolidayProposedChange[] = [];
+        if (matchedExisting.date !== createDto.date) {
+          proposedChanges.push({
+            field: 'date',
+            currentValue: matchedExisting.date,
+            proposedValue: createDto.date,
+          });
+        }
+        if ((matchedExisting.endDate ?? null) !== (createDto.endDate ?? null)) {
+          proposedChanges.push({
+            field: 'endDate',
+            currentValue: matchedExisting.endDate ?? null,
+            proposedValue: createDto.endDate ?? null,
+          });
+        }
+        if (matchedExisting.holidayType !== createDto.holidayType) {
+          proposedChanges.push({
+            field: 'holidayType',
+            currentValue: matchedExisting.holidayType,
+            proposedValue: createDto.holidayType,
+          });
+        }
+        if (matchedExisting.affectsStudents !== incomingAffectsStudents) {
+          proposedChanges.push({
+            field: 'affectsStudents',
+            currentValue: matchedExisting.affectsStudents,
+            proposedValue: incomingAffectsStudents,
+          });
+        }
+        if (matchedExisting.affectsStaff !== incomingAffectsStaff) {
+          proposedChanges.push({
+            field: 'affectsStaff',
+            currentValue: matchedExisting.affectsStaff,
+            proposedValue: incomingAffectsStaff,
+          });
+        }
+        if (matchedExisting.name !== createDto.name) {
+          proposedChanges.push({
+            field: 'name',
+            currentValue: matchedExisting.name,
+            proposedValue: createDto.name,
+          });
+        }
+
+        const provenanceOnlyHoliday: Holiday = {
+          ...matchedExisting,
+          source: validatedSource,
+          updatedAt: now,
+          updatedBy: context.userId,
+          version: (matchedExisting.version ?? 1) + 1,
+        };
+
+        await this.dynamoDBClient.putItem(client, provenanceOnlyHoliday);
+
+        await this.auditedWrite.emit(context, {
+          schoolId,
+          targetEntity: 'HOLIDAY',
+          targetEntityId: matchedExisting.holidayId,
+          action: 'update',
+          changes: [
+            { field: 'yearId', oldValue: yearId, newValue: yearId },
+            { field: 'source', oldValue: matchedExisting.source ?? null, newValue: validatedSource },
+            { field: 'reconciled', oldValue: null, newValue: 'conflict' },
+          ],
+        });
+
+        this.logger.log(
+          `Holiday reconcile conflict (operator edits preserved): ${matchedExisting.name} ` +
+          `(${matchedExisting.date}) for year ${yearId}; proposedChanges=${proposedChanges.length}`,
+        );
+
+        return {
+          ...this.toHolidayResponse(provenanceOnlyHoliday),
+          reconciled: 'conflict',
+          proposedChanges,
+        };
+      }
+
       const dateMoved =
         matchedExisting.date !== createDto.date ||
         (matchedExisting.endDate ?? undefined) !== (createDto.endDate ?? undefined);
       const keyChanged = matchedExisting.date !== createDto.date;
-
-      if (keyChanged) {
-        await this.dynamoDBClient.deleteItem(
-          client,
-          context.tenantId,
-          `SCHOOL#${schoolId}#YEAR#${yearId}#HOLIDAY#${matchedExisting.date}`,
-        );
-      }
 
       const reconciledHoliday = createHolidayEntity(
         context.tenantId,
@@ -1866,9 +2073,17 @@ export class AcademicYearsService {
           date: createDto.date,
           endDate: createDto.endDate,
           holidayType: createDto.holidayType,
-          affectsStudents: createDto.affectsStudents !== false,
-          affectsStaff: createDto.affectsStaff !== false,
-          source: createDto.source,
+          affectsStudents: incomingAffectsStudents,
+          affectsStaff: incomingAffectsStaff,
+          source: validatedSource,
+          importedFingerprint: computeHolidayFingerprint({
+            name: createDto.name,
+            date: createDto.date,
+            endDate: createDto.endDate,
+            holidayType: createDto.holidayType,
+            affectsStudents: incomingAffectsStudents,
+            affectsStaff: incomingAffectsStaff,
+          }),
           createdAt: matchedExisting.createdAt,
           createdBy: matchedExisting.createdBy,
           updatedAt: now,
@@ -1877,12 +2092,81 @@ export class AcademicYearsService {
         },
       );
 
-      await this.dynamoDBClient.putItem(client, reconciledHoliday);
+      if (keyChanged) {
+        // S1: atomic move via TransactWrite — Put(newKey, attribute_not_exists(entityKey))
+        // + Delete(oldKey, holidayId = :holidayId). Never clobbers an existing holiday at
+        // the target date and never loses the old row on failure.
+        const oldKey = `SCHOOL#${schoolId}#YEAR#${yearId}#HOLIDAY#${matchedExisting.date}`;
+        const newKey = reconciledHoliday.entityKey;
+        try {
+          await this.dynamoDBClient.transactWrite(client, [
+            {
+              Put: {
+                TableName: this.dynamoDBClient.getTableName(),
+                Item: reconciledHoliday,
+                ConditionExpression: 'attribute_not_exists(entityKey)',
+              },
+            },
+            {
+              Delete: {
+                TableName: this.dynamoDBClient.getTableName(),
+                Key: { tenantId: context.tenantId, entityKey: oldKey },
+                ConditionExpression: 'holidayId = :holidayId',
+                ExpressionAttributeValues: { ':holidayId': matchedExisting.holidayId },
+              },
+            },
+          ]);
+        } catch (err: any) {
+          if (err?.name === 'TransactionCanceledException') {
+            const reasons: Array<{ Code?: string }> = err?.CancellationReasons ?? [];
+            const putFailed = reasons[0]?.Code === 'ConditionalCheckFailed';
+            const deleteFailed = reasons[1]?.Code === 'ConditionalCheckFailed';
+
+            if (putFailed || !deleteFailed) {
+              const conflicting =
+                (await this.dynamoDBClient.getItem<Holiday>(client, context.tenantId, newKey, true)) ??
+                existingRows.find((h) => h.date === createDto.date) ??
+                null;
+              if (putFailed || conflicting) {
+                throw new ConflictException({
+                  code: 'HOLIDAY_DATE_CONFLICT',
+                  errorCode: 'HOLIDAY_DATE_CONFLICT',
+                  message:
+                    `Cannot move holiday "${matchedExisting.name}" from ${matchedExisting.date} to ` +
+                    `${createDto.date}: date is already occupied by "${conflicting?.name ?? 'another holiday'}".`,
+                  details: {
+                    movingHoliday: this.toHolidayResponse(matchedExisting),
+                    conflictingHoliday: conflicting ? this.toHolidayResponse(conflicting) : null,
+                    proposedDate: createDto.date,
+                    ...(createDto.endDate ? { proposedEndDate: createDto.endDate } : {}),
+                  },
+                });
+              }
+            }
+
+            if (deleteFailed) {
+              throw new ConflictException({
+                code: 'HOLIDAY_CONCURRENT_MODIFICATION',
+                errorCode: 'HOLIDAY_CONCURRENT_MODIFICATION',
+                message:
+                  `Holiday "${matchedExisting.name}" (${matchedExisting.holidayId}) changed concurrently during move.`,
+                details: {
+                  holidayId: matchedExisting.holidayId,
+                  expectedDate: matchedExisting.date,
+                },
+              });
+            }
+          }
+          throw err;
+        }
+      } else {
+        await this.dynamoDBClient.putItem(client, reconciledHoliday);
+      }
 
       const reconciledStatus: 'confirmed' | 'updated' | 'moved' = dateMoved
         ? 'moved'
         : matchedExisting.source?.status === 'provisional' &&
-            createDto.source?.status === 'confirmed'
+            validatedSource.status === 'confirmed'
           ? 'confirmed'
           : 'updated';
 
@@ -1899,7 +2183,7 @@ export class AcademicYearsService {
           ...((matchedExisting.endDate ?? null) !== (createDto.endDate ?? null)
             ? [{ field: 'endDate', oldValue: matchedExisting.endDate ?? null, newValue: createDto.endDate ?? null }]
             : []),
-          { field: 'source', oldValue: matchedExisting.source ?? null, newValue: createDto.source ?? null },
+          { field: 'source', oldValue: matchedExisting.source ?? null, newValue: validatedSource },
           { field: 'reconciled', oldValue: null, newValue: reconciledStatus },
         ],
       });
@@ -1935,9 +2219,21 @@ export class AcademicYearsService {
         date: createDto.date,
         endDate: createDto.endDate,
         holidayType: createDto.holidayType,
-        affectsStudents: createDto.affectsStudents !== false,
-        affectsStaff: createDto.affectsStaff !== false,
-        ...(createDto.source ? { source: createDto.source } : {}),
+        affectsStudents: incomingAffectsStudents,
+        affectsStaff: incomingAffectsStaff,
+        ...(validatedSource
+          ? {
+              source: validatedSource,
+              importedFingerprint: computeHolidayFingerprint({
+                name: createDto.name,
+                date: createDto.date,
+                endDate: createDto.endDate,
+                holidayType: createDto.holidayType,
+                affectsStudents: incomingAffectsStudents,
+                affectsStaff: incomingAffectsStaff,
+              }),
+            }
+          : {}),
         createdAt: now,
         createdBy: context.userId,
         updatedAt: now,
@@ -1946,7 +2242,34 @@ export class AcademicYearsService {
       }
     );
 
-    await this.dynamoDBClient.putItem(client, holiday);
+    if (validatedSource) {
+      try {
+        await this.dynamoDBClient.putItem(client, holiday, 'attribute_not_exists(entityKey)');
+      } catch (err: any) {
+        if (err?.name === 'ConditionalCheckFailedException') {
+          const conflicting =
+            (await this.dynamoDBClient.getItem<Holiday>(client, context.tenantId, holiday.entityKey, true)) ??
+            existingRows.find((h) => h.date === createDto.date) ??
+            null;
+          throw new ConflictException({
+            code: 'HOLIDAY_DATE_CONFLICT',
+            errorCode: 'HOLIDAY_DATE_CONFLICT',
+            message:
+              `Cannot import holiday "${createDto.name}" on ${createDto.date}: ` +
+              `date is already occupied by "${conflicting?.name ?? 'another holiday'}".`,
+            details: {
+              movingHoliday: this.toHolidayResponse(holiday),
+              conflictingHoliday: conflicting ? this.toHolidayResponse(conflicting) : null,
+              proposedDate: createDto.date,
+              ...(createDto.endDate ? { proposedEndDate: createDto.endDate } : {}),
+            },
+          });
+        }
+        throw err;
+      }
+    } else {
+      await this.dynamoDBClient.putItem(client, holiday);
+    }
 
     await this.auditedWrite.emit(context, {
       schoolId,
@@ -1959,7 +2282,7 @@ export class AcademicYearsService {
         { field: 'date', oldValue: null, newValue: createDto.date },
         ...(createDto.endDate ? [{ field: 'endDate', oldValue: null, newValue: createDto.endDate }] : []),
         { field: 'holidayType', oldValue: null, newValue: createDto.holidayType },
-        ...(createDto.source ? [{ field: 'source', oldValue: null, newValue: createDto.source }] : []),
+        ...(validatedSource ? [{ field: 'source', oldValue: null, newValue: validatedSource }] : []),
       ],
     });
 
@@ -1967,7 +2290,7 @@ export class AcademicYearsService {
 
     return {
       ...this.toHolidayResponse(holiday),
-      ...(createDto.source ? { reconciled: 'created' as const } : {}),
+      ...(validatedSource ? { reconciled: 'created' as const } : {}),
     };
   }
 

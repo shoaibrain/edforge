@@ -254,6 +254,7 @@ export type {
   HolidaySeedSource,
   HolidaySeedStatusLiteral,
   HolidaySeedProvenanceInfo,
+  HolidaySeedProvenanceValidationResult,
   ExpandedSeedHoliday,
   ResolvedHolidaySeed,
 } from './locale/holiday-seeds';
@@ -262,6 +263,7 @@ export {
   resolveHolidaySeed,
   listHolidaySeedKeys,
   expandHolidaySeedToLocaleHolidays,
+  validateHolidaySeedProvenance,
 } from './locale/holiday-seeds';
 
 // ============================================
