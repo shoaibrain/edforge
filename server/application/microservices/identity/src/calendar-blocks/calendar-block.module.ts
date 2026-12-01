@@ -4,6 +4,9 @@ import { CalendarBlockService } from './calendar-block.service';
 import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
+import { IdentityEventsService } from '../common/services/identity-events.service';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { RolesService } from '../roles/roles.service';
 
 /**
  * Sprint C4 — Multi-Day Event Blocks. Block CRUD + cascade-delete +
@@ -21,7 +24,7 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
  * because the original module only imported AcademicYearsModule.
  *
  * AcademicYearsModule's `forwardRef` provides AcademicYearsService;
- * everything else (DDB client, audit emitter) is re-declared here.
+ * everything else (DDB client, audit emitter, PermissionGuard graph) is re-declared here.
  */
 @Module({
   imports: [forwardRef(() => AcademicYearsModule)],
@@ -29,7 +32,10 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
   providers: [
     CalendarBlockService,
     DynamoDBClientService,
+    IdentityEventsService,
     AuditedWriteService,
+    PermissionGuard,
+    RolesService,
   ],
   exports: [CalendarBlockService],
 })

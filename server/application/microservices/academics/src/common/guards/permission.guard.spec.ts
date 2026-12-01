@@ -205,25 +205,37 @@ describe('PermissionGuard', () => {
     expect(await guard.canActivate(context)).toBe(true);
   });
 
-  it('should prioritize params over query over body for schoolId', async () => {
+  it('should reject conflicting schoolId values across params, query, and body with 400 SCHOOL_ID_MISMATCH (B1)', async () => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({
       resource: 'grades',
       action: 'view',
     });
     identityClient.checkPermission.mockResolvedValue({ allowed: true });
 
-    const context = createMockContext(
+    const conflicting = createMockContext(
       mockUser,
       { schoolId: 'from-params' },
       { schoolId: 'from-query' },
       { schoolId: 'from-body' },
     );
-    await guard.canActivate(context);
+    await expect(guard.canActivate(conflicting)).rejects.toMatchObject({
+      response: { code: 'SCHOOL_ID_MISMATCH' },
+    });
+    expect(identityClient.checkPermission).not.toHaveBeenCalled();
+
+    // Consistent schoolId across params, query, and body is allowed
+    const matching = createMockContext(
+      mockUser,
+      { schoolId: 'school-1' },
+      { schoolId: 'school-1' },
+      { schoolId: 'school-1' },
+    );
+    await expect(guard.canActivate(matching)).resolves.toBe(true);
     expect(identityClient.checkPermission).toHaveBeenCalledWith(
       'user-1',
       'grades',
       'view',
-      'from-params',
+      'school-1',
       expect.any(Object),
     );
   });

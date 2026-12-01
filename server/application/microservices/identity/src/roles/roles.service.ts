@@ -316,6 +316,33 @@ export class RolesService {
   }
 
   /**
+   * Check whether the caller holds `resource:action` at ANY active, unexpired
+   * school assignment (B3b back-compat for tenant-wide reads like GET /holiday-seeds
+   * when legacy callers omit `schoolId`). Queries active role rows directly so it
+   * never throws a spurious 404 when no USER# profile row exists.
+   */
+  async checkPermissionAnySchool(
+    resource: string,
+    action: any,
+    context: RequestContext,
+  ): Promise<{ allowed: boolean; schoolId?: string; reason?: string }> {
+    const rows = await this.activeRoleRows(context.userId, context);
+    for (const row of rows) {
+      const check = await this.checkPermission(
+        { resource, action, schoolId: row.schoolId },
+        context,
+      );
+      if (check.allowed) {
+        return { allowed: true, schoolId: row.schoolId };
+      }
+    }
+    return {
+      allowed: false,
+      reason: `User lacks ${resource}:${action} at any active school`,
+    };
+  }
+
+  /**
    * Whose role rows `context` may read for `targetUserId` (CORE-1.B08,
    * SEC-07): everything for TenantAdmin or oneself; otherwise only the schools
    * where the caller holds an active Principal or VicePrincipal role.

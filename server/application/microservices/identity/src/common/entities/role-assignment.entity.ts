@@ -233,7 +233,8 @@ export function createRoleAssignment(
  */
 export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   Principal: [
-    'calendar:view',
+    'calendar:view,edit',
+    'classwork:view',
     'students:*',
     'teachers:*',
     'staff:*',
@@ -257,7 +258,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'result-cards:*',
   ],
   VicePrincipal: [
-    'calendar:view',
+    'calendar:view,edit',
+    'classwork:view',
     'students:view,edit',
     'teachers:view,edit',
     'staff:view',
@@ -291,6 +293,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Teacher: [
     'calendar:view',
+    'classwork:view',
     'students:view',
     'grades:view,create,edit',
     'attendance:view,create,edit',
@@ -310,6 +313,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Staff: [
     'calendar:view',
+    'classwork:view',
     'students:view',
     'attendance:view',
     'scheduling:view',
@@ -318,6 +322,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Counselor: [
     'calendar:view',
+    'classwork:view',
     'students:view',
     'special-programs:*',
     'scheduling:view',
@@ -329,6 +334,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
   ],
   Student: [
     'calendar:view',
+    'classwork:view',
     'student-portal:grades',
     'student-portal:attendance',
     'student-portal:schedule',
@@ -336,13 +342,13 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'students:view',
     'grades:view',
     'attendance:view',
-    'scheduling:view',
     'courses:view',
     'enrollment:view',
     'billing:view',
   ],
   Parent: [
     'calendar:view',
+    'classwork:view',
     'parent-portal:grades',
     'parent-portal:attendance',
     'parent-portal:schedule',
@@ -350,7 +356,6 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'students:view',
     'grades:view',
     'attendance:view',
-    'scheduling:view',
     'courses:view',
     'enrollment:view',
     // No billing:create (FIN-1.9): it let parents reach staff billing writes

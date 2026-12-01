@@ -60,7 +60,7 @@ export class AcademicSessionController {
    * GET /schools/:schoolId/academic-sessions
    */
   @Get()
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listSessions(
     @Param('schoolId') schoolId: string,
     @Query('academicYearId') academicYearId: string,
@@ -85,7 +85,7 @@ export class AcademicSessionController {
    * GET /schools/:schoolId/academic-sessions/:sessionId
    */
   @Get(':sessionId')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getSession(
     @Param('schoolId') schoolId: string,
     @Param('sessionId') sessionId: string,

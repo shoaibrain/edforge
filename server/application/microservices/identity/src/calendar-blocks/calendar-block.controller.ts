@@ -30,8 +30,8 @@ import { Request } from 'express';
 import { CalendarBlockService } from './calendar-block.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
-import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
-import { GlobalRoleGuard } from '../common/guards/global-role.guard';
+import { RequirePermission } from '../common/decorators/require-permission.decorator';
+import { PermissionGuard } from '../common/guards/permission.guard';
 import {
   CreateCalendarBlockDtoZ,
   UpdateCalendarBlockDtoZ,
@@ -44,14 +44,13 @@ import {
 import { RequestContext } from '../common/entities';
 
 @Controller('calendar-blocks')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class CalendarBlockController {
   constructor(private readonly service: CalendarBlockService) {}
 
   /** POST /calendar-blocks */
   @Post()
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async create(
     @Body() dto: CreateCalendarBlockDtoZ,
     @TenantCredentials() tenant: TenantContext,
@@ -62,6 +61,7 @@ export class CalendarBlockController {
 
   /** GET /calendar-blocks (LIST) */
   @Get()
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Query() rawQuery: Record<string, string>,
     @TenantCredentials() tenant: TenantContext,
@@ -76,6 +76,7 @@ export class CalendarBlockController {
 
   /** GET /calendar-blocks/:blockId */
   @Get(':blockId')
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getOne(
     @Param('blockId') blockId: string,
     @Query('schoolId') schoolId: string,
@@ -87,8 +88,7 @@ export class CalendarBlockController {
 
   /** PATCH /calendar-blocks/:blockId */
   @Patch(':blockId')
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async update(
     @Param('blockId') blockId: string,
     @Query('schoolId') schoolId: string,
@@ -102,8 +102,7 @@ export class CalendarBlockController {
   /** DELETE /calendar-blocks/:blockId */
   @Delete(':blockId')
   @HttpCode(HttpStatus.OK)
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async delete(
     @Param('blockId') blockId: string,
     @Query('schoolId') schoolId: string,

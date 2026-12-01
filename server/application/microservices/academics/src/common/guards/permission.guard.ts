@@ -86,6 +86,12 @@ export class PermissionGuard implements CanActivate {
       throw new ForbiddenException('Authentication required');
     }
 
+    // B1 (IDOR guard): collect every present schoolId across params, query, and
+    // body; reject non-string/array values and reject any disagreement before
+    // authorizing a single source.
+    const schoolIdParam = permission.schoolIdParam || 'schoolId';
+    const schoolId = this.extractConsistentSchoolId(request, schoolIdParam);
+
     // TenantAdmin bypasses all permission checks
     if (user.globalRole === 'TenantAdmin') {
       this.logger.debug(
@@ -93,13 +99,6 @@ export class PermissionGuard implements CanActivate {
       );
       return true;
     }
-
-    // Extract schoolId from route params, query, or body (priority order)
-    const schoolIdParam = permission.schoolIdParam || 'schoolId';
-    const schoolId =
-      request.params?.[schoolIdParam] ||
-      request.query?.[schoolIdParam] ||
-      request.body?.[schoolIdParam];
 
     if (!schoolId) {
       this.logger.warn(
@@ -224,4 +223,41 @@ export class PermissionGuard implements CanActivate {
     }
     this.permissionCache.set(key, { allowed, cachedAt: Date.now() });
   }
+
+  /**
+   * Collects every present schoolId across params, query, and body. Rejects
+   * non-string/array inputs (e.g. repeated query params) and rejects any
+   * disagreement between sources to prevent cross-school IDOR writes (B1).
+   */
+  private extractConsistentSchoolId(
+    request: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
+    schoolIdParam: string,
+  ): string | undefined {
+    const rawValues = [
+      request.params?.[schoolIdParam],
+      request.query?.[schoolIdParam],
+      request.body?.[schoolIdParam],
+    ];
+    const distinct = new Set<string>();
+    for (const raw of rawValues) {
+      if (raw === undefined || raw === null || raw === '') continue;
+      if (typeof raw !== 'string') {
+        throw new BadRequestException({
+          code: 'INVALID_SCHOOL_ID',
+          errorCode: 'INVALID_SCHOOL_ID',
+          message: `Invalid ${schoolIdParam}: expected a single string value.`,
+        });
+      }
+      distinct.add(raw);
+    }
+    if (distinct.size > 1) {
+      throw new BadRequestException({
+        code: 'SCHOOL_ID_MISMATCH',
+        errorCode: 'SCHOOL_ID_MISMATCH',
+        message: `Conflicting ${schoolIdParam} values across request path, query, and body.`,
+      });
+    }
+    return distinct.size === 1 ? [...distinct][0] : undefined;
+  }
 }
+

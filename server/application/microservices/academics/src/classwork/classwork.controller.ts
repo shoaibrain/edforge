@@ -60,7 +60,7 @@ export class ClassworkController {
    */
   @Get()
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  @RequirePermission({ resource: 'classwork', action: 'view' })
   async getSectionClasswork(
     @Query('sectionId') sectionId: string,
     @Query('schoolId') schoolId: string,

@@ -20,6 +20,8 @@
 
 import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { RequirePermission } from '../common/decorators/require-permission.decorator';
+import { PermissionGuard } from '../common/guards/permission.guard';
 import {
   holidaySeedFilterSchema,
   resolveHolidaySeed,
@@ -28,21 +30,27 @@ import {
 } from '@aibrains/shared-types';
 
 @Controller('holiday-seeds')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionGuard)
 export class HolidaySeedController {
   /**
    * Resolve the holiday seed for an (archetype, region, year) tuple.
-   * All three are query params; `year` (BS) is required.
+   * All three are query params; `year` (BS) is required. When `schoolId` is
+   * provided, PermissionGuard enforces school-scoped `calendar:view`; when
+   * omitted (prod FE HolidaysPanel back-compat), any active school role in
+   * the tenant holding `calendar:view` is accepted (B3b / CF-06).
    */
   @Get()
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId', allowAnySchool: true })
   resolve(
     @Query('archetype') archetype?: string,
     @Query('region') region?: string,
     @Query('year') yearRaw?: string,
+    @Query('schoolId') schoolId?: string,
   ): HolidaySeedResponse {
     // Zod-coerce + range-validate the inputs. We keep error reporting
     // narrow + actionable; 400 carries an errorCode the UI can branch on.
     const parsed = holidaySeedFilterSchema.safeParse({
+      schoolId: schoolId || undefined,
       archetype: archetype || undefined,
       region: region || undefined,
       year: yearRaw,

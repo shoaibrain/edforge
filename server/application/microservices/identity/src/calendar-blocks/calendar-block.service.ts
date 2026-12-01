@@ -62,6 +62,12 @@ import {
 } from '../common/entities/base.entity';
 import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { partitionRowsBySource } from '../common/utils/calendar-date-partition';
+import { resolveSchoolDayNames } from '../common/utils/school-week';
+import {
+  isStaffOnlyBlockEventType,
+  resolveViewerScopeFromDynamoDB,
+  type FamilyViewerScope,
+} from '../common/utils/calendar-audience';
 import type {
   CreateCalendarBlockDto,
   UpdateCalendarBlockDto,
@@ -117,19 +123,6 @@ export class CalendarBlockService {
         message: `Block spans ${childDates.length} days; max is ${MAX_BLOCK_DAYS}.`,
       });
     }
-    // Write-path op caps after C4-followup-2:
-    //   Phase 1 (delete system rows): BatchWriteItems auto-chunks at 25,
-    //     so any block length is safe — no IAM ceiling.
-    //   Phase 2 (put block + child rows): TransactWriteItems carries
-    //     1 block + N child puts = N + 1 ops. For MAX_BLOCK_DAYS=45 that's
-    //     46, well under the DDB 100-op transact cap. The cap was halved
-    //     from 90 → 45 in PR #125 to accommodate the (now-abandoned)
-    //     atomic delete+put plan; we leave it at 45 since real operator
-    //     blocks (Dashain=9, Tihar=6, Summer=10) are well below that, and
-    //     it leaves headroom to swing back to atomic mode later (B0.1
-    //     follow-up — would require widening identity IAM to grant
-    //     `dynamodb:DeleteItem` + `dynamodb:TransactWriteItems` on a
-    //     single principal).
     if (childDates.length + 1 > TRANSACT_WRITE_LIMIT) {
       throw new BadRequestException({
         errorCode: 'BLOCK_TOO_LONG',
@@ -163,17 +156,6 @@ export class CalendarBlockService {
 
     // 4. Merge-mode preflight: query existing CalendarDate rows for the
     //    AY + school, then in-memory filter to the block's date range.
-    //    Same operator-vs-system rule as C3.8's `generate-calendar`
-    //    merge mode (memory: `pilot-greenlight-c3-closed-2026-05-17`).
-    //
-    //    Why scan the whole AY rather than just the block range:
-    //    `queryGSI` only supports `eq`/`begins_with` on the GSI1 sort
-    //    key (`CALDATE#{date}`), not a BETWEEN range. The AY-wide query
-    //    returns ≤ 366 rows for the longest AY — well under the GSI
-    //    1MB-per-page response cap. In-memory filter by `schoolId` +
-    //    `childDateSet.has(date)` is O(N) and negligible. If/when we
-    //    extend `queryGSI` to accept BETWEEN on the SK, this falls back
-    //    to a narrower query naturally.
     const childDateSet = new Set(childDates);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existingRows = await this.dynamoDBClient.queryGSI<CalendarDate>(
@@ -228,7 +210,13 @@ export class CalendarBlockService {
       version: 1,
     });
 
-    // 6. Build the N child CalendarDate rows
+    // 6. Build the N child CalendarDate rows using the school's configured week (CF-02)
+    const schoolDays = await resolveSchoolDayNames(
+      this.dynamoDBClient,
+      client,
+      context.tenantId,
+      dto.schoolId,
+    );
     const subEventByDate = new Map<string, string>();
     for (const se of dto.subEvents ?? []) {
       subEventByDate.set(se.date, se.name);
@@ -236,7 +224,7 @@ export class CalendarBlockService {
 
     const childRows: CalendarDate[] = childDates.map((dateStr) => {
       const dayOfWeek = getDayOfWeek(dateStr);
-      const weekend = isWeekend(dateStr);
+      const weekend = isWeekend(dateStr, schoolDays);
       return createCalendarDateEntity(context.tenantId, dto.schoolId, {
         date: dateStr,
         academicYearId: dto.academicYearId,
@@ -382,18 +370,24 @@ export class CalendarBlockService {
     context: RequestContext,
   ): Promise<CalendarBlockResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const familyScope = await resolveViewerScopeFromDynamoDB(
+      this.dynamoDBClient,
+      client,
+      schoolId,
+      context,
+    );
     const block = await this.dynamoDBClient.getItem<CalendarBlock>(
       client,
       context.tenantId,
       CalendarBlockKeyBuilder.calendarBlock(schoolId, blockId),
     );
-    if (!block) {
+    if (!block || (familyScope && isStaffOnlyBlockEventType(block.childEventType))) {
       throw new NotFoundException({
         errorCode: 'BLOCK_NOT_FOUND',
         message: `CalendarBlock ${blockId} not found in school ${schoolId}.`,
       });
     }
-    return this.toResponse(block);
+    return this.toResponse(block, familyScope);
   }
 
   // ------------------------------------------------------------------
@@ -409,6 +403,12 @@ export class CalendarBlockService {
     cursor?: string;
   }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const familyScope = await resolveViewerScopeFromDynamoDB(
+      this.dynamoDBClient,
+      client,
+      filter.schoolId,
+      context,
+    );
 
     const result = await this.dynamoDBClient.queryGSI<CalendarBlock>(
       client,
@@ -423,6 +423,10 @@ export class CalendarBlockService {
     );
 
     let items = result.items;
+
+    if (familyScope) {
+      items = items.filter((b) => !isStaffOnlyBlockEventType(b.childEventType));
+    }
 
     // In-memory secondary filters — small N (typically <50 blocks/AY)
     if (filter.academicYearId) {
@@ -651,7 +655,10 @@ export class CalendarBlockService {
   // Response shaping
   // ------------------------------------------------------------------
 
-  private toResponse(b: CalendarBlock): CalendarBlockResponseDto {
+  private toResponse(
+    b: CalendarBlock,
+    familyScope: FamilyViewerScope | null = null,
+  ): CalendarBlockResponseDto {
     return {
       blockId: b.blockId,
       schoolId: b.schoolId,
@@ -665,7 +672,7 @@ export class CalendarBlockService {
       childDateCount:
         b.childDateCount ?? computeChildDateCount(b.startDate, b.endDate),
       subEvents: b.subEvents,
-      description: b.description,
+      description: familyScope ? undefined : b.description,
       createdAt: b.createdAt,
       createdBy: b.createdBy,
       updatedAt: b.updatedAt,

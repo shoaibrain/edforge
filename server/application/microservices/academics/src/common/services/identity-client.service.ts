@@ -616,6 +616,53 @@ export class IdentityClientService {
   }
 
   /**
+   * CF-04: list active grading periods for an academic year (uses calendar:view).
+   */
+  async getGradingPeriods(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean }>> {
+    try {
+      const response = await this.httpClient.get<{
+        items: Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean }>;
+      }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}/grading-periods`,
+        {},
+        context,
+      );
+      return response.data.items ?? [];
+    } catch (error: any) {
+      if (error?.response?.status === 404) return [];
+      this.handleError(error, 'getGradingPeriods', `${schoolId}/${academicYearId}`);
+      throw error;
+    }
+  }
+
+  /**
+   * B2 / CF-07: record on the academic year in identity (via InternalApiKeyGuard)
+   * that year-end enrollment close completed cleanly, unlocking active -> completed
+   * without making enrollmentsClosedAt client-writable.
+   */
+  async markAcademicYearEnrollmentsClosed(
+    schoolId: string,
+    academicYearId: string,
+    closedAt: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const internalKey = process.env.INTERNAL_API_KEY;
+    if (!internalKey) {
+      throw new Error('INTERNAL_API_KEY is not configured');
+    }
+    await this.httpClient.post(
+      `${this.identityServiceUrl}/internal/academic-years/${academicYearId}/enrollments-closed`,
+      { schoolId, closedAt },
+      { headers: { 'x-internal-api-key': internalKey } },
+      context,
+    );
+  }
+
+  /**
    * Get staff member by ID
    */
   async getStaff(staffId: string, context: RequestContext): Promise<StaffResponse> {

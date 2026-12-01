@@ -1213,17 +1213,20 @@ export class SchoolsService {
     const archetypeStr = tenantRow?.archetype?.toUpperCase() ?? 'GENERIC';
     const config = getActivationRequirements(archetypeStr);
 
+    // CF-08 — resolve the school's current academic year once (paginated) so
+    // year-scoped checks (grading_periods, calendar_generated) evaluate
+    // against the current year instead of stale prior years.
+    const currentYear = await this.findCurrentAcademicYear(schoolId, context);
+
     // Check each requirement.
     const checks: ActivationRequirementCheck[] = [];
     for (const req of config.requirements) {
-      const current = await this.countRequirementResource(req.key, schoolId, context);
-      // Sprint C.4 — grandfather already-active schools through the
-      // bell_schedule check. The tightened predicate (default+multi-period)
-      // is a forward-looking floor for new activations; pre-Sprint-C active
-      // schools (incl. the live Saraswati pilot) keep operating regardless
-      // of whether their default bell-schedule meets the new shape. Without
-      // the grandfather their `canActivate` would silently flip false and
-      // re-activation / status-driven flows would break.
+      const current = await this.countRequirementResource(
+        req.key,
+        schoolId,
+        context,
+        currentYear,
+      );
       const grandfathered =
         req.key === 'bell_schedule' && school.status === 'active';
       checks.push({
@@ -1243,150 +1246,165 @@ export class SchoolsService {
   }
 
   /**
-   * Count the resource backing an activation-requirement key. Each
-   * key has a dedicated DDB query — the prefixes here must match the
-   * entity-key contracts declared on each entity file. Keep in lockstep
-   * with `ActivationRequirementKey` in shared-types.
+   * Resolve the school's current academic year across all pages of
+   * `SCHOOL#${schoolId}#YEAR#` (since TERM and HOLIDAY rows share that prefix).
+   */
+  private async findCurrentAcademicYear(
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<{ yearId?: string; status?: string } | null> {
+    const client = await this.dynamoDBClient.getClient(
+      context.tenantId,
+      context.jwtToken,
+    );
+    const LIMIT = 100;
+    const MAX_PAGES = 10;
+    let exclusiveStartKey: Record<string, any> | undefined = undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.query<{ yearId?: string; status?: string }>(
+        client,
+        context.tenantId,
+        `SCHOOL#${schoolId}#YEAR#`,
+        'entityType = :et AND isCurrent = :true',
+        { ':et': 'ACADEMIC_YEAR', ':true': true },
+        undefined,
+        LIMIT,
+        exclusiveStartKey,
+      );
+      if (result.items.length > 0) {
+        return result.items[0];
+      }
+      if (!result.lastEvaluatedKey) {
+        return null;
+      }
+      exclusiveStartKey = JSON.parse(
+        Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
+      );
+    }
+    this.logger.warn(
+      `current_academic_year check hit MAX_PAGES=${MAX_PAGES} on school ${schoolId}; ` +
+        `assuming no current AY.`,
+    );
+    return null;
+  }
+
+  /**
+   * Count the resource backing an activation-requirement key.
    *
-   * Returns the raw count; the caller computes met/not-met against the
-   * archetype's `minCount`.
+   * CF-08: paginates across DDB pages (since FilterExpression runs after Limit
+   * on shared prefixes) and scopes `grading_periods` and `calendar_generated`
+   * to the current academic year so counts match the planner checklist.
    */
   private async countRequirementResource(
     key: ActivationRequirementKey,
     schoolId: string,
     context: RequestContext,
+    currentYear: { yearId?: string; status?: string } | null,
   ): Promise<number> {
     const client = await this.dynamoDBClient.getClient(
       context.tenantId,
       context.jwtToken,
     );
-    // Cap reads at 100 — every requirement's threshold is well below that
-    // (largest is PABSON terms = 4), so once we see 100 items the check
-    // is trivially satisfied; pagination is unnecessary overhead.
     const LIMIT = 100;
+    const MAX_PAGES = 10;
+    const currentYearId = currentYear?.yearId;
 
     switch (key) {
       case 'academic_year_active': {
-        // SK pattern: SCHOOL#{schoolId}#YEAR#{yearId}. Filter on
-        // entityType + status to count just the active AYs.
-        const result = await this.dynamoDBClient.query(
-          client,
-          context.tenantId,
-          `SCHOOL#${schoolId}#YEAR#`,
-          'entityType = :et AND #s = :st',
-          { ':et': 'ACADEMIC_YEAR', ':st': 'active' },
-          { '#s': 'status' },
-          LIMIT,
-        );
-        return result.items.length;
-      }
-      case 'current_academic_year': {
-        // Sprint 4 / Ticket 4.2b — independent of `academic_year_active`.
-        // A school MUST have exactly one AY with isCurrent=true to anchor
-        // downstream reads (`/academic-years/current`, dashboards,
-        // attendance, grades). Without this gate, a school could pass
-        // `academic_year_active` while leaving `/current` permanently 404
-        // — exactly the Sprint 2 incident (PR #100).
-        //
-        // SK prefix `SCHOOL#{schoolId}#YEAR#` catches AcademicYear rows
-        // AND GradingPeriod TERM rows nested under them (SK pattern:
-        // `SCHOOL#{schoolId}#YEAR#{yearId}#TERM#{termId}`). DDB's `Limit`
-        // caps SCANNED items BEFORE FilterExpression evaluates, so a
-        // single isCurrent=true AY could be pushed past one page by the
-        // surrounding TERM rows. Paginate until found or pages exhausted.
-        // Single-current invariant means there's at most one hit; early-
-        // exit on first match. The sibling cases (`academic_year_active`,
-        // `grading_periods`) share the same shape with LIMIT=100 — safe
-        // at our N=3 schools today, pre-existing; left unchanged to keep
-        // this fix scoped.
-        const MAX_PAGES = 10; // 10 × LIMIT=1000 rows; well beyond V1 scale
+        let count = 0;
         let exclusiveStartKey: Record<string, any> | undefined = undefined;
         for (let page = 0; page < MAX_PAGES; page++) {
           const result = await this.dynamoDBClient.query(
             client,
             context.tenantId,
             `SCHOOL#${schoolId}#YEAR#`,
-            'entityType = :et AND isCurrent = :true',
-            { ':et': 'ACADEMIC_YEAR', ':true': true },
-            undefined,
+            'entityType = :et AND #s = :st',
+            { ':et': 'ACADEMIC_YEAR', ':st': 'active' },
+            { '#s': 'status' },
             LIMIT,
             exclusiveStartKey,
           );
-          if (result.items.length > 0) {
-            return 1;
-          }
-          if (!result.lastEvaluatedKey) {
-            return 0;
-          }
+          count += result.items.length;
+          if (!result.lastEvaluatedKey) break;
           exclusiveStartKey = JSON.parse(
             Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
           );
         }
-        // Pathological page count — should never hit in V1. Log loudly so
-        // we know to revisit the gate (likely time for a dedicated GSI
-        // projection of AY-only rows).
-        this.logger.warn(
-          `current_academic_year check hit MAX_PAGES=${MAX_PAGES} on school ${schoolId}; ` +
-            `assuming no current AY. Investigate row-count growth + GSI projection.`,
-        );
-        return 0;
+        return count;
+      }
+      case 'current_academic_year': {
+        return currentYear ? 1 : 0;
       }
       case 'grading_periods': {
-        // GradingPeriod SK: SCHOOL#{schoolId}#YEAR#{yearId}#TERM#{termId}.
-        // The same `SCHOOL#{schoolId}#YEAR#` prefix also catches the
-        // parent AcademicYear rows, so we filter by entityType.
-        const result = await this.dynamoDBClient.query(
-          client,
-          context.tenantId,
-          `SCHOOL#${schoolId}#YEAR#`,
-          'entityType = :et',
-          { ':et': 'TERM' },
-          undefined,
-          LIMIT,
-        );
-        return result.items.length;
+        if (!currentYearId) return 0;
+        let count = 0;
+        let exclusiveStartKey: Record<string, any> | undefined = undefined;
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const result = await this.dynamoDBClient.query<{ isActive?: boolean }>(
+            client,
+            context.tenantId,
+            `SCHOOL#${schoolId}#YEAR#${currentYearId}#TERM#`,
+            'entityType = :et',
+            { ':et': 'TERM' },
+            undefined,
+            LIMIT,
+            exclusiveStartKey,
+          );
+          count += result.items.filter((t) => t.isActive !== false).length;
+          if (!result.lastEvaluatedKey) break;
+          exclusiveStartKey = JSON.parse(
+            Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
+          );
+        }
+        return count;
       }
       case 'bell_schedule': {
-        // BellSchedule SK: SCHOOL#{schoolId}#BELL#{id}. No entityType
-        // filter needed — the prefix is unique to BellSchedule rows.
-        //
-        // Sprint C.4 — tighten the predicate to match the label "A default
-        // bell schedule": count only rows where `isDefault: true` AND
-        // `periodCount > 1`. The pre-Sprint-C check passed any row, so a
-        // single-period "Regular Day" placeholder satisfied the gate and
-        // schools could activate with a useless schedule. The partition is
-        // tiny (typically <5 bell-schedule rows / school), so an in-memory
-        // filter on the Query result is cheaper than a server-side
-        // FilterExpression (which is applied AFTER Limit on DDB).
-        const result = await this.dynamoDBClient.query<{ isDefault?: boolean; periodCount?: number }>(
-          client,
-          context.tenantId,
-          `SCHOOL#${schoolId}#BELL#`,
-          undefined,
-          undefined,
-          undefined,
-          LIMIT,
-        );
-        return result.items.filter(
-          (b) => b.isDefault === true && (b.periodCount ?? 0) > 1,
-        ).length;
+        let count = 0;
+        let exclusiveStartKey: Record<string, any> | undefined = undefined;
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const result = await this.dynamoDBClient.query<{ isDefault?: boolean; periodCount?: number }>(
+            client,
+            context.tenantId,
+            `SCHOOL#${schoolId}#BELL#`,
+            undefined,
+            undefined,
+            undefined,
+            LIMIT,
+            exclusiveStartKey,
+          );
+          count += result.items.filter(
+            (b) => b.isDefault === true && (b.periodCount ?? 0) > 1,
+          ).length;
+          if (!result.lastEvaluatedKey) break;
+          exclusiveStartKey = JSON.parse(
+            Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
+          );
+        }
+        return count;
       }
       case 'calendar_generated': {
-        // CalendarDate SK: SCHOOL#{schoolId}#DATE#{date}. Any CalendarDate
-        // for this school proves generate-calendar has been run at least
-        // once. A tighter "for the current AY specifically" check is a
-        // future refinement once `current AY` semantics are airtight (S0.1
-        // restored strict isCurrent honoring).
-        const result = await this.dynamoDBClient.query(
-          client,
-          context.tenantId,
-          `SCHOOL#${schoolId}#DATE#`,
-          undefined,
-          undefined,
-          undefined,
-          1, // we only need to know if >=1 exists; no need to count further
-        );
-        return result.items.length;
+        if (!currentYearId) return 0;
+        let exclusiveStartKey: Record<string, any> | undefined = undefined;
+        const DATE_LIMIT = 500;
+        const DATE_MAX_PAGES = 20;
+        for (let page = 0; page < DATE_MAX_PAGES; page++) {
+          const result = await this.dynamoDBClient.query(
+            client,
+            context.tenantId,
+            `SCHOOL#${schoolId}#DATE#`,
+            'entityType = :et AND academicYearId = :ayId',
+            { ':et': 'CALENDARDATE', ':ayId': currentYearId },
+            undefined,
+            DATE_LIMIT,
+            exclusiveStartKey,
+          );
+          if (result.items.length > 0) return result.items.length;
+          if (!result.lastEvaluatedKey) return 0;
+          exclusiveStartKey = JSON.parse(
+            Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
+          );
+        }
+        return 0;
       }
     }
   }

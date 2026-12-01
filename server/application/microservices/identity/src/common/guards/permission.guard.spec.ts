@@ -1,4 +1,4 @@
-import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionGuard } from './permission.guard';
 import { RolesService } from '../../roles/roles.service';
@@ -9,22 +9,33 @@ type Perm = {
   action: string;
   schoolIdParam?: string;
   verifyDynamoRole?: boolean;
+  allowAnySchool?: boolean;
 };
 
-const ctxFor = (user: unknown, params: Record<string, string> = {}): ExecutionContext =>
+const ctxFor = (
+  user: unknown,
+  params: Record<string, unknown> = {},
+  query: Record<string, unknown> = {},
+  body: Record<string, unknown> = {},
+): ExecutionContext =>
   ({
-    switchToHttp: () => ({ getRequest: () => ({ user, params, query: {}, body: {}, headers: {} }) }),
+    switchToHttp: () => ({ getRequest: () => ({ user, params, query, body, headers: {} }) }),
     getHandler: () => undefined,
     getClass: () => undefined,
   }) as unknown as ExecutionContext;
 
 function makeGuard(
   permission: Perm | undefined,
-  opts: { dbUser?: unknown; checkResult?: { allowed: boolean; reason?: string } } = {},
+  opts: {
+    dbUser?: unknown;
+    checkResult?: { allowed: boolean; reason?: string };
+    anySchoolResult?: { allowed: boolean; schoolId?: string; reason?: string };
+  } = {},
 ) {
   const reflector = { getAllAndOverride: jest.fn().mockReturnValue(permission) } as unknown as Reflector;
   const rolesService = {
     checkPermission: jest.fn().mockResolvedValue(opts.checkResult ?? { allowed: true }),
+    checkPermissionAnySchool: jest.fn().mockResolvedValue(opts.anySchoolResult ?? { allowed: false, reason: 'no active role' }),
   } as unknown as RolesService;
   const getItem = jest.fn().mockResolvedValue(opts.dbUser);
   const dynamoDBClient = {
@@ -104,5 +115,79 @@ describe('PermissionGuard (identity)', () => {
   it('denies a non-admin when no school context is resolvable', async () => {
     const { guard } = makeGuard({ resource: 'grades', action: 'view' });
     await expect(guard.canActivate(ctxFor(teacher, {}))).rejects.toThrow(ForbiddenException);
+  });
+
+  // B1 — cross-school IDOR protection when schoolId appears in multiple sources
+  describe('schoolId consistency (B1)', () => {
+    it('rejects query.schoolId vs body.schoolId mismatch with 400 SCHOOL_ID_MISMATCH before checkPermission', async () => {
+      const { guard, rolesService } = makeGuard({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' });
+      await expect(
+        guard.canActivate(ctxFor(teacher, {}, { schoolId: 'school-a' }, { schoolId: 'school-b' })),
+      ).rejects.toMatchObject({ response: { code: 'SCHOOL_ID_MISMATCH' } });
+      expect(rolesService.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('rejects params.schoolId vs body.schoolId mismatch even for TenantAdmin', async () => {
+      const { guard } = makeGuard({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' });
+      await expect(
+        guard.canActivate(ctxFor(admin, { schoolId: 'school-a' }, {}, { schoolId: 'school-b' })),
+      ).rejects.toMatchObject({ response: { code: 'SCHOOL_ID_MISMATCH' } });
+    });
+
+    it('rejects array query.schoolId and non-string body.schoolId with 400 INVALID_SCHOOL_ID', async () => {
+      const { guard } = makeGuard({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' });
+      await expect(
+        guard.canActivate(ctxFor(teacher, {}, { schoolId: ['school-a', 'school-b'] })),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        guard.canActivate(ctxFor(teacher, {}, {}, { schoolId: 12345 })),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_SCHOOL_ID' } });
+    });
+
+    it('allows matching query.schoolId and body.schoolId', async () => {
+      const { guard, rolesService } = makeGuard({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' });
+      await expect(
+        guard.canActivate(ctxFor(teacher, {}, { schoolId: 'school-a' }, { schoolId: 'school-a' })),
+      ).resolves.toBe(true);
+      expect(rolesService.checkPermission).toHaveBeenCalledWith(
+        expect.objectContaining({ schoolId: 'school-a' }),
+        expect.anything(),
+      );
+    });
+  });
+
+  // B3b — tenant-wide read back-compat (allowAnySchool)
+  describe('allowAnySchool (B3b)', () => {
+    it('allows when schoolId is omitted and checkPermissionAnySchool allows', async () => {
+      const { guard, rolesService } = makeGuard(
+        { resource: 'calendar', action: 'view', schoolIdParam: 'schoolId', allowAnySchool: true },
+        { anySchoolResult: { allowed: true, schoolId: 'school-a' } },
+      );
+      await expect(guard.canActivate(ctxFor(teacher, {}, {}))).resolves.toBe(true);
+      expect(rolesService.checkPermissionAnySchool).toHaveBeenCalledWith(
+        'calendar',
+        'view',
+        expect.objectContaining({ userId: 'u-1', tenantId: 'tenant-1' }),
+      );
+    });
+
+    it('denies when schoolId is omitted and checkPermissionAnySchool denies', async () => {
+      const { guard } = makeGuard(
+        { resource: 'calendar', action: 'view', schoolIdParam: 'schoolId', allowAnySchool: true },
+        { anySchoolResult: { allowed: false, reason: 'no active role' } },
+      );
+      await expect(guard.canActivate(ctxFor(teacher, {}, {}))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('still enforces exact school scope when schoolId IS provided', async () => {
+      const { guard, rolesService } = makeGuard(
+        { resource: 'calendar', action: 'view', schoolIdParam: 'schoolId', allowAnySchool: true },
+        { checkResult: { allowed: false, reason: 'no role at school-b' } },
+      );
+      await expect(
+        guard.canActivate(ctxFor(teacher, {}, { schoolId: 'school-b' })),
+      ).rejects.toThrow(ForbiddenException);
+      expect(rolesService.checkPermissionAnySchool).not.toHaveBeenCalled();
+    });
   });
 });

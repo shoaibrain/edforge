@@ -76,13 +76,22 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'scheduling',
   },
   {
-    // Read-only school calendar: academic years, the current year, grading
-    // periods and holidays. Every school role holds it; `scheduling:view`
-    // also opens sections, rosters and classwork, so it is not a substitute.
+    // School calendar: academic years, grading periods, holidays, blocks and
+    // events. Every school role holds `view`; `edit` (C-D6) is held by
+    // TenantAdmin (org-wide), Principal and VicePrincipal (own school).
     resource: 'calendar',
-    actions: ['view'],
-    description: 'School calendar: academic years, grading periods and holidays',
+    actions: ['view', 'edit'],
+    description: 'School calendar: academic years, grading periods, holidays, blocks and events',
     category: 'scheduling',
+  },
+  {
+    // Scoped section classwork & attachment reads (separated from scheduling:view
+    // under BE-PERM-0 so Student/Parent portals read published classwork for their
+    // enrolled sections without holding broad scheduling:view).
+    resource: 'classwork',
+    actions: ['view'],
+    description: 'Section classwork items and attachments',
+    category: 'academic',
   },
   {
     resource: 'reports',

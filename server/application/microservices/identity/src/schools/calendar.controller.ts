@@ -56,7 +56,7 @@ export class CalendarController {
    * GET /schools/:schoolId/calendars
    */
   @Get()
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listCalendars(
     @Param('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
@@ -76,7 +76,7 @@ export class CalendarController {
    * GET /schools/:schoolId/calendars/:calendarId
    */
   @Get(':calendarId')
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async getCalendar(
     @Param('schoolId') schoolId: string,
     @Param('calendarId') calendarId: string,
