@@ -3,12 +3,19 @@
   "region": "NPL",
   "academicYearLabel": "BS 2083",
   "bsYear": 2083,
+  "source": {
+    "seedId": "PABSON:NPL:2083",
+    "version": "2083.1",
+    "status": "confirmed"
+  },
   "generatedFrom": "packages/pilot-fixtures/pilots/pabson-saraswati-bs-2083/holidays-consolidated.json",
-  "notes": "BS→AD conversion via @aibrains/shared-types bsToGregorian. Canonical source is the PABSON Saraswati pilot fixture (academicYearId ay-2083). Regenerate if the fixture changes.",
+  "notes": "BS→AD conversion via @aibrains/shared-types bsToGregorian. Archetype festival blocks live in blocks[]; school-specific vacations live in suggestedBreaks[] as optional picks.",
   "totals": {
-    "blocks": 6,
+    "blocks": 4,
     "singleDay": 13,
-    "blockDays": 36
+    "blockDays": 21,
+    "suggestedBreaks": 2,
+    "suggestedBreakDays": 15
   },
   "blocks": [
     {
@@ -36,6 +43,16 @@
       "eventType": "break"
     },
     {
+      "startDate": "2027-03-22",
+      "endDate": "2027-03-25",
+      "name": "Holi",
+      "category": "religious",
+      "source": "religious_calendar",
+      "eventType": "break"
+    }
+  ],
+  "suggestedBreaks": [
+    {
       "startDate": "2026-07-17",
       "endDate": "2026-07-26",
       "name": "Summer Vacation",
@@ -49,14 +66,6 @@
       "name": "Winter Vacation",
       "category": "school_specific",
       "source": "school_decision",
-      "eventType": "break"
-    },
-    {
-      "startDate": "2027-03-22",
-      "endDate": "2027-03-25",
-      "name": "Holi",
-      "category": "religious",
-      "source": "religious_calendar",
       "eventType": "break"
     }
   ],

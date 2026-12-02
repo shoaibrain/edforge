@@ -1,41 +1,97 @@
 /**
- * Spec for the C3.2 holiday-seed registry.
+ * Spec for the holiday-seed registry (C3.2 + Gate 1 SEED-01).
  *
  * Covers:
- *   - PABSON-NPL-2083 seed loads cleanly and has the expected shape
- *     (6 blocks × 36 block-days + 13 single-day = 49 holiday-days,
- *     matches the canonical PABSON Saraswati fixture).
- *   - resolveHolidaySeed honors the fallback ladder
- *     (exact → country-generic → none).
+ *   - PABSON-NPL-2083 confirmed seed (4 archetype festival blocks × 21 block-days
+ *     + 2 optional suggestedBreaks × 15 days + 13 single-day holidays).
+ *   - PABSON-NPL-2084 provisional seed (status='provisional', 4 festival blocks,
+ *     2 optional suggestedBreaks, 14 single-day holidays in 2027/2028 AD).
+ *   - resolveHolidaySeed honors the fallback ladder (exact → country-generic → none).
  *   - listHolidaySeedKeys enumerates every shipped seed.
- *   - All AD dates parse as valid Gregorian (regression guard for the
- *     bsToGregorian conversion that produced the JSON).
+ *   - expandHolidaySeedToLocaleHolidays expands blocks + singleDay and omits suggestedBreaks.
  */
 
 import {
   HOLIDAY_SEEDS,
+  expandHolidaySeedToLocaleHolidays,
   listHolidaySeedKeys,
   resolveHolidaySeed,
+  validateHolidaySeedProvenance,
 } from './index';
+import { holidaySeedSchema } from '../../schemas/identity/holiday-seed.schema';
 
 describe('HOLIDAY_SEEDS registry', () => {
-  it('ships exactly the PABSON-NPL-2083 seed for V1', () => {
+  it('ships PABSON-NPL-2083 and provisional PABSON-NPL-2084 seeds', () => {
     expect(listHolidaySeedKeys()).toEqual([
       { archetype: 'PABSON', region: 'NPL', bsYear: 2083 },
+      { archetype: 'PABSON', region: 'NPL', bsYear: 2084 },
     ]);
   });
 
-  it('PABSON-NPL-2083 totals match the canonical pilot fixture (6/13/36)', () => {
-    const key = listHolidaySeedKeys()[0];
-    const seed = HOLIDAY_SEEDS[`${key.archetype}:${key.region}:${key.bsYear}`];
-    expect(seed.totals).toEqual({ blocks: 6, singleDay: 13, blockDays: 36 });
-    expect(seed.blocks).toHaveLength(6);
+  it('every shipped seed validates against holidaySeedSchema', () => {
+    for (const seed of Object.values(HOLIDAY_SEEDS)) {
+      const parsed = holidaySeedSchema.safeParse(seed);
+      expect(parsed.success).toBe(true);
+    }
+  });
+
+  it('PABSON-NPL-2083 has confirmed provenance and separates school vacations into suggestedBreaks', () => {
+    const seed = HOLIDAY_SEEDS['PABSON:NPL:2083'];
+    expect(seed.source).toEqual({
+      seedId: 'PABSON:NPL:2083',
+      version: '2083.1',
+      status: 'confirmed',
+    });
+    expect(seed.totals).toEqual({
+      blocks: 4,
+      singleDay: 13,
+      blockDays: 21,
+      suggestedBreaks: 2,
+      suggestedBreakDays: 15,
+    });
+    expect(seed.blocks).toHaveLength(4);
+    expect(seed.blocks.every((b) => b.category !== 'school_specific')).toBe(true);
+    expect(seed.suggestedBreaks).toHaveLength(2);
+    expect(seed.suggestedBreaks!.map((b) => b.name)).toEqual([
+      'Summer Vacation',
+      'Winter Vacation',
+    ]);
     expect(seed.singleDay).toHaveLength(13);
   });
 
-  it('every block has start ≤ end and is in 2026/2027 AD', () => {
+  it('PABSON-NPL-2084 is marked provisional and covers BS 2084 (2027-04-15..2028-04-13 AD)', () => {
+    const seed = HOLIDAY_SEEDS['PABSON:NPL:2084'];
+    expect(seed).toBeDefined();
+    expect(seed.source).toEqual({
+      seedId: 'PABSON:NPL:2084',
+      version: '2084.0-provisional',
+      status: 'provisional',
+    });
+    expect(seed.totals).toEqual({
+      blocks: 4,
+      singleDay: 14,
+      blockDays: 21,
+      suggestedBreaks: 2,
+      suggestedBreakDays: 15,
+    });
+    expect(seed.blocks).toHaveLength(4);
+    expect(seed.suggestedBreaks).toHaveLength(2);
+    expect(seed.singleDay).toHaveLength(14);
+
+    for (const b of [...seed.blocks, ...(seed.suggestedBreaks ?? [])]) {
+      expect(b.startDate >= '2027-04-15' && b.endDate <= '2028-04-13').toBe(true);
+      expect(b.startDate <= b.endDate).toBe(true);
+      expect(b.eventType).toBe('break');
+    }
+    for (const h of seed.singleDay) {
+      expect(h.date >= '2027-04-15' && h.date <= '2028-04-13').toBe(true);
+      expect(h.eventType).toBe('holiday');
+    }
+  });
+
+  it('every block has start ≤ end and is in 2026/2027 AD for BS 2083', () => {
     const seed = HOLIDAY_SEEDS['PABSON:NPL:2083'];
-    for (const b of seed.blocks) {
+    for (const b of [...seed.blocks, ...(seed.suggestedBreaks ?? [])]) {
       expect(b.startDate).toMatch(/^20(26|27)-\d{2}-\d{2}$/);
       expect(b.endDate).toMatch(/^20(26|27)-\d{2}-\d{2}$/);
       expect(b.startDate <= b.endDate).toBe(true);
@@ -43,12 +99,11 @@ describe('HOLIDAY_SEEDS registry', () => {
     }
   });
 
-  it('every single-day holiday is a valid AD date in 2026/2027', () => {
+  it('every single-day holiday is a valid AD date in 2026/2027 for BS 2083', () => {
     const seed = HOLIDAY_SEEDS['PABSON:NPL:2083'];
     for (const h of seed.singleDay) {
       expect(h.date).toMatch(/^20(26|27)-\d{2}-\d{2}$/);
       expect(h.eventType).toBe('holiday');
-      // sanity: month + day in valid range
       const [, m, d] = h.date.split('-').map(Number);
       expect(m).toBeGreaterThanOrEqual(1);
       expect(m).toBeLessThanOrEqual(12);
@@ -57,23 +112,48 @@ describe('HOLIDAY_SEEDS registry', () => {
     }
   });
 
-  it('includes Dashain as the first multi-day block (oldest religious holiday in NPL calendar)', () => {
-    const seed = HOLIDAY_SEEDS['PABSON:NPL:2083'];
-    const dashain = seed.blocks.find((b) => b.name === 'Dashain');
-    expect(dashain).toBeDefined();
-    expect(dashain!.startDate).toBe('2026-10-17'); // BS 2083/07/01
+  it('includes Dashain as the first multi-day block in 2083 and 2084', () => {
+    const dashain2083 = HOLIDAY_SEEDS['PABSON:NPL:2083'].blocks.find((b) => b.name === 'Dashain');
+    expect(dashain2083).toBeDefined();
+    expect(dashain2083!.startDate).toBe('2026-10-17'); // BS 2083/07/01
+
+    const dashain2084 = HOLIDAY_SEEDS['PABSON:NPL:2084'].blocks.find((b) => b.name === 'Dashain');
+    expect(dashain2084).toBeDefined();
+    expect(dashain2084!.startDate).toBe('2027-10-06');
+  });
+
+  it('expandHolidaySeedToLocaleHolidays expands blocks + singleDay with provenance and omits suggestedBreaks', () => {
+    const expanded2083 = expandHolidaySeedToLocaleHolidays(HOLIDAY_SEEDS['PABSON:NPL:2083']);
+    // 21 block days + 13 single-day = 34 unique dates; Summer/Winter Vacation excluded
+    expect(expanded2083).toHaveLength(34);
+    expect(expanded2083.some((h) => h.name === 'Summer Vacation')).toBe(false);
+    expect(expanded2083.some((h) => h.name === 'Winter Vacation')).toBe(false);
+    expect(expanded2083.find((h) => h.date === '2026-10-17')).toMatchObject({
+      name: 'Dashain',
+      source: { seedId: 'PABSON:NPL:2083', status: 'confirmed' },
+    });
+
+    const expanded2084 = expandHolidaySeedToLocaleHolidays(HOLIDAY_SEEDS['PABSON:NPL:2084']);
+    expect(expanded2084).toHaveLength(35); // 21 block days + 14 single-day
+    expect(expanded2084.every((h) => h.source.status === 'provisional')).toBe(true);
   });
 });
 
 describe('resolveHolidaySeed', () => {
-  it("returns 'exact' for the canonical (PABSON, NPL, 2083) tuple", () => {
-    const r = resolveHolidaySeed('PABSON', 'NPL', 2083);
-    expect(r.appliedFallback).toBe('exact');
-    expect(r.seed).toBe(HOLIDAY_SEEDS['PABSON:NPL:2083']);
+  it("returns 'exact' for (PABSON, NPL, 2083) and (PABSON, NPL, 2084)", () => {
+    const r2083 = resolveHolidaySeed('PABSON', 'NPL', 2083);
+    expect(r2083.appliedFallback).toBe('exact');
+    expect(r2083.seed).toBe(HOLIDAY_SEEDS['PABSON:NPL:2083']);
+
+    const r2084 = resolveHolidaySeed('PABSON', 'NPL', 2084);
+    expect(r2084.appliedFallback).toBe('exact');
+    expect(r2084.seed).toBe(HOLIDAY_SEEDS['PABSON:NPL:2084']);
+    expect(r2084.seed?.source.status).toBe('provisional');
   });
 
   it('is case-insensitive on archetype + region', () => {
     expect(resolveHolidaySeed('pabson', 'npl', 2083).appliedFallback).toBe('exact');
+    expect(resolveHolidaySeed('pabson', 'npl', 2084).appliedFallback).toBe('exact');
   });
 
   it("returns 'none' for an unknown archetype + unknown country fallback", () => {
@@ -89,18 +169,44 @@ describe('resolveHolidaySeed', () => {
   });
 
   it("returns 'none' for an unsupported BS year (no seed shipped yet)", () => {
-    const r = resolveHolidaySeed('PABSON', 'NPL', 2084);
+    const r = resolveHolidaySeed('PABSON', 'NPL', 2085);
     expect(r.appliedFallback).toBe('none');
     expect(r.seed).toBeNull();
   });
 
   it("would return 'country' if a GENERIC:NPL:YYYY seed were registered", () => {
-    // None shipped yet — but the path is exercised by passing an
-    // unknown archetype that doesn't shadow the GENERIC lookup.
     const r = resolveHolidaySeed('CBSE_IN', 'NPL', 2083);
-    // CBSE_IN+NPL:2083 doesn't exist; GENERIC+NPL:2083 also doesn't exist
-    // yet; so this currently lands at 'none'. When GENERIC:NPL:2083
-    // ships, this test pins the precedence.
     expect(r.appliedFallback).toBe('none');
+  });
+});
+
+describe('validateHolidaySeedProvenance (S2)', () => {
+  it('accepts canonical PABSON:NPL:2083 and PABSON:NPL:2084 provenance', () => {
+    expect(validateHolidaySeedProvenance(HOLIDAY_SEEDS['PABSON:NPL:2083'].source)).toEqual({
+      valid: true,
+      canonical: HOLIDAY_SEEDS['PABSON:NPL:2083'].source,
+    });
+    expect(validateHolidaySeedProvenance(HOLIDAY_SEEDS['PABSON:NPL:2084'].source)).toEqual({
+      valid: true,
+      canonical: HOLIDAY_SEEDS['PABSON:NPL:2084'].source,
+    });
+  });
+
+  it('rejects unknown seedId, mismatched version, and forged confirmed status on provisional seed', () => {
+    expect(
+      validateHolidaySeedProvenance({ seedId: 'UNKNOWN:SEED:9999', version: '1.0', status: 'confirmed' }),
+    ).toMatchObject({ valid: false, reason: 'UNKNOWN_SEED_ID' });
+
+    expect(
+      validateHolidaySeedProvenance({ seedId: 'PABSON:NPL:2084', version: 'made-up', status: 'provisional' }),
+    ).toMatchObject({ valid: false, reason: 'VERSION_MISMATCH' });
+
+    expect(
+      validateHolidaySeedProvenance({
+        seedId: 'PABSON:NPL:2084',
+        version: '2084.0-provisional',
+        status: 'confirmed',
+      }),
+    ).toMatchObject({ valid: false, reason: 'STATUS_MISMATCH' });
   });
 });

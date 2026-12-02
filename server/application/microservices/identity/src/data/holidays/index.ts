@@ -4,30 +4,56 @@
  * Provides locale-specific public holiday data for calendar generation.
  * Each holiday maps to Ed-Fi CalendarDate with eventType = 'holiday'.
  *
- * Data files are keyed by locale and academic year range.
- * For V1: Nepal (NP) 2026-2027 is the only supported locale.
- * Post-V1: Add additional locale files and register them in LOCALE_HOLIDAY_MAP.
+ * SEED-01: Nepal locale data is derived directly from the canonical
+ * `HOLIDAY_SEEDS` registry in `@aibrains/shared-types` (BS 2083 confirmed +
+ * BS 2084 provisional) so `GET /schools/:schoolId/holidays` and
+ * `GET /holiday-seeds` share a single source of truth and never disagree on
+ * festival dates.
  */
 
+import {
+  HOLIDAY_SEEDS,
+  expandHolidaySeedToLocaleHolidays,
+  type HolidaySeedProvenance,
+} from '@aibrains/shared-types';
+
 export interface LocaleHoliday {
-  date: string;       // YYYY-MM-DD (Gregorian ISO)
-  name: string;       // Human-readable holiday name
-  eventType: string;  // Ed-Fi CalendarEventDescriptor — always 'holiday' for public holidays
+  date: string;                    // YYYY-MM-DD (Gregorian ISO)
+  name: string;                    // Human-readable holiday name
+  eventType: string;               // Ed-Fi CalendarEventDescriptor — always 'holiday' for public holidays
+  source?: HolidaySeedProvenance;  // Seed provenance (provisional vs confirmed)
 }
 
-// Use require() for reliable JSON loading in webpack/CommonJS environment.
-// ESM `import from '*.json'` can produce { default: [...] } in some webpack configs.
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- intentional: ESM JSON import yields { default: … } under some webpack configs (see above)
-const npHolidays2026: LocaleHoliday[] = require('./np-2026-2027.json');
+function buildNepalLocaleHolidays(): LocaleHoliday[] {
+  const seeds = [
+    HOLIDAY_SEEDS['PABSON:NPL:2083'],
+    HOLIDAY_SEEDS['PABSON:NPL:2084'],
+  ].filter(Boolean);
+
+  const byDate = new Map<string, LocaleHoliday>();
+  for (const seed of seeds) {
+    for (const entry of expandHolidaySeedToLocaleHolidays(seed)) {
+      byDate.set(entry.date, {
+        date: entry.date,
+        name: entry.name,
+        eventType: entry.eventType,
+        source: entry.source,
+      });
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+const npHolidays: LocaleHoliday[] = buildNepalLocaleHolidays();
 
 /**
  * Registry of available holiday data by locale code.
  * Add new locales here as data files are created.
  */
 const LOCALE_HOLIDAY_MAP: Record<string, LocaleHoliday[]> = {
-  'np': npHolidays2026,
-  'NP': npHolidays2026,
-  'ne-NP': npHolidays2026,
+  'np': npHolidays,
+  'NP': npHolidays,
+  'ne-NP': npHolidays,
 };
 
 /**

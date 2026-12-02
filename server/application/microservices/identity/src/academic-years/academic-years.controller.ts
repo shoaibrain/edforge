@@ -26,6 +26,7 @@ import {
   CreateAcademicYearDtoZ,
   UpdateAcademicYearDtoZ,
   UpdateAcademicYearStatusDtoZ,
+  RolloverAcademicYearDtoZ,
   CreateGradingPeriodDtoZ,
   UpdateGradingPeriodDtoZ,
   CreateHolidayDtoZ,
@@ -33,6 +34,7 @@ import {
 import type {
   AcademicYearResponseDto,
   AcademicYearListResponseDto,
+  RolloverAcademicYearResponseDto,
   GradingPeriodResponseDto,
   GradingPeriodListResponseDto,
   HolidayResponseDto,
@@ -137,6 +139,23 @@ export class AcademicYearsController {
   ): Promise<AcademicYearResponseDto> {
     const context = this.buildContext(tenant, req);
     return this.academicYearsService.updateAcademicYearStatus(schoolId, yearId, updateDto, context);
+  }
+
+  /**
+   * Roll over an academic year into the next year (RO-01a)
+   * POST /schools/:schoolId/academic-years/:yearId/rollover
+   */
+  @Post(':yearId/rollover')
+  @RequirePermission({ resource: 'scheduling', action: 'create', schoolIdParam: 'schoolId' })
+  async rolloverAcademicYear(
+    @Param('schoolId') schoolId: string,
+    @Param('yearId') yearId: string,
+    @Body() rolloverDto: RolloverAcademicYearDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<RolloverAcademicYearResponseDto> {
+    const context = this.buildContext(tenant, req);
+    return this.academicYearsService.rolloverAcademicYear(schoolId, yearId, rolloverDto, context);
   }
 
   /**

@@ -23,6 +23,7 @@ describe('AcademicYearsController permissions (#1541)', () => {
     'createAcademicYear',
     'setCurrentAcademicYear',
     'updateAcademicYearStatus',
+    'rolloverAcademicYear',
     'updateAcademicYear',
     'createGradingPeriod',
     'updateGradingPeriod',

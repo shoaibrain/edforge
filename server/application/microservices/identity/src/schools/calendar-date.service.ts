@@ -32,6 +32,7 @@ import {
   resolveViewerScopeFromDynamoDB,
   type FamilyViewerScope,
 } from '../common/utils/calendar-audience';
+import { assertValidHolidaySeedProvenance } from '../common/utils/holiday-seed-provenance';
 import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { AcademicSessionService } from './academic-session.service';
 import { CalendarService } from './calendar.service';
@@ -105,6 +106,10 @@ export class CalendarDateService {
     context: RequestContext
   ): Promise<CalendarDateResponseDto> {
     const now = new Date().toISOString();
+    const validatedEvents = createDto.calendarEvents.map((ev) => ({
+      ...ev,
+      ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
+    }));
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Validate academic year exists
@@ -121,7 +126,7 @@ export class CalendarDateService {
       date: createDto.date,
       academicYearId,
       calendarId: createDto.calendarId,
-      calendarEvents: createDto.calendarEvents,
+      calendarEvents: validatedEvents,
       isInstructionalDay: createDto.isInstructionalDay,
       isHoliday: createDto.isHoliday ?? false,
       isWeekend: resolvedIsWeekend,
@@ -385,12 +390,16 @@ export class CalendarDateService {
     const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
 
     if (updateDto.calendarEvents) {
+      const validatedEvents = updateDto.calendarEvents.map((ev) => ({
+        ...ev,
+        ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
+      }));
       updates.push('calendarEvents = :calendarEvents');
-      values[':calendarEvents'] = updateDto.calendarEvents;
+      values[':calendarEvents'] = validatedEvents;
       changes.push({
         field: 'calendarEvents',
         oldValue: existing.calendarEvents.length,
-        newValue: updateDto.calendarEvents.length,
+        newValue: validatedEvents.length,
       });
     }
     if (updateDto.calendarId !== undefined) {
@@ -497,9 +506,20 @@ export class CalendarDateService {
     dates: CalendarDate[],
     context: RequestContext
   ): Promise<{ created: number }> {
+    const validatedDates = dates.map((item) => ({
+      ...item,
+      ...(Array.isArray(item.calendarEvents)
+        ? {
+            calendarEvents: item.calendarEvents.map((ev) => ({
+              ...ev,
+              ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
+            })),
+          }
+        : {}),
+    }));
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    const putRequests = dates.map(item => ({
+    const putRequests = validatedDates.map(item => ({
       PutRequest: { Item: item },
     }));
 
@@ -512,13 +532,13 @@ export class CalendarDateService {
       action: 'create',
       changes: [
         { field: 'academicYearId', oldValue: null, newValue: academicYearId },
-        { field: 'createdCount', oldValue: null, newValue: dates.length },
+        { field: 'createdCount', oldValue: null, newValue: validatedDates.length },
       ],
     });
 
-    this.logger.log(`Bulk created ${dates.length} calendar dates for school ${schoolId}`);
+    this.logger.log(`Bulk created ${validatedDates.length} calendar dates for school ${schoolId}`);
 
-    return { created: dates.length };
+    return { created: validatedDates.length };
   }
 
   /**
@@ -529,6 +549,13 @@ export class CalendarDateService {
     dto: BulkUpdateCalendarDatesDto,
     context: RequestContext
   ): Promise<{ updated: number }> {
+    // S2: fail fast with 400 on invalid provenance before iterating per-date try/catch
+    if (dto.updates.calendarEvents) {
+      for (const ev of dto.updates.calendarEvents) {
+        assertValidHolidaySeedProvenance(ev.source);
+      }
+    }
+
     let updatedCount = 0;
 
     for (const date of dto.dates) {
@@ -641,6 +668,15 @@ export class CalendarDateService {
     // C3.6 — normalize BS-or-AD inputs to AD before the generator runs.
     // `bsToGregorian` (via resolveAdDate) is TZ-safe as of shared-types 0.45.0.
     const ad = normalizeGenerateCalendarDtoToAd(dto);
+    // S2: validate every client-supplied holiday/break provenance against HOLIDAY_SEEDS
+    const validatedHolidays = ad.holidays?.map((h) => ({
+      ...h,
+      ...(h.source ? { source: assertValidHolidaySeedProvenance(h.source) } : {}),
+    }));
+    const validatedBreaks = ad.breaks?.map((b) => ({
+      ...b,
+      ...(b.source ? { source: assertValidHolidaySeedProvenance(b.source) } : {}),
+    }));
     const mode = ad.mode;
     this.logger.log(
       `generateCalendar: schoolId=${schoolId} yearId=${yearId} mode=${mode} ` +
@@ -703,8 +739,8 @@ export class CalendarDateService {
       {
         defaultBellScheduleId: ad.defaultBellScheduleId,
         schoolDays: resolvedSchoolDays,
-        holidays: ad.holidays,
-        breaks: ad.breaks,
+        holidays: validatedHolidays,
+        breaks: validatedBreaks,
       }
     );
 
