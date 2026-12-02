@@ -237,6 +237,18 @@ else
   echo "  FAIL: a loaded SSM value appeared in the output"; FAIL=$((FAIL + 1))
 fi
 
+reset_fixtures
+DIFF_SUMMARY_STATE="$(mktemp -d "$WORK/state.XXXX")"
+DIFF_SUMMARY_OUT="$(env PATH="$WORK/bin:$PATH" FX="$FX" RUNNER_PROFILE=prod PROFILE=prod MODE=diff STACKS=all-basic-ordered \
+  RUNNER_PROJECT_NAME=edforge-deploy-runner FAKE_MANIFEST="CDK_PARAM_STAGE,CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS" \
+  CODEBUILD_RESOLVED_SOURCE_VERSION="$(printf 'a%.0s' {1..40})" EDFORGE_RUNNER_STATE_DIR="$DIFF_SUMMARY_STATE" \
+  bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight >/dev/null && bash '$T/scripts/deploy/codebuild-run.sh' run >/dev/null && bash '$T/scripts/deploy/codebuild-run.sh' diff-summary")"
+if [[ "$DIFF_SUMMARY_OUT" == "shared-infra-stack:+0~1-0:pass;tenant-template-stack-basic:+0~1-0:pass" ]]; then
+  echo "  PASS: diff-summary emits compact sanitized stack counts"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: diff-summary emitted '$DIFF_SUMMARY_OUT'"; FAIL=$((FAIL + 1))
+fi
+
 echo ""
 echo "==> Summary: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

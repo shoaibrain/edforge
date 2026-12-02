@@ -8,6 +8,8 @@ version: 0.2
 
 env:
   shell: bash
+  exported-variables:
+    - DIFF_SUMMARY
   variables:
     PROFILE: ''
     STACKS: 'all-basic-ordered'
@@ -39,6 +41,7 @@ phases:
   post_build:
     commands:
       - bash scripts/deploy/codebuild-run.sh summary
+      - DIFF_SUMMARY="$(bash scripts/deploy/codebuild-run.sh diff-summary)" && export DIFF_SUMMARY
 
 # Kept 30 days in the runner's artifact bucket for byte-level comparisons.
 artifacts:

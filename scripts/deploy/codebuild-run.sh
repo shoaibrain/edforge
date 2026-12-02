@@ -7,6 +7,7 @@
 #   scripts/deploy/codebuild-run.sh packages    # build the workspace packages the deploy imports
 #   scripts/deploy/codebuild-run.sh run         # cdk diff every stack, then deploy if MODE=deploy
 #   scripts/deploy/codebuild-run.sh summary     # sanitized summary for CloudWatch
+#   scripts/deploy/codebuild-run.sh diff-summary # compact stack:+A~M-D:gate string for DIFF_SUMMARY
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
 # Inputs (build env): PROFILE, STACKS, MODE (diff|deploy), GIT_REF, DIFF_BUILD_ID,
@@ -366,12 +367,38 @@ write_checksums() {
   echo "    artifact $(wc -l < "$out" | tr -d ' ') file(s) listed in SHA256SUMS"
 }
 
+# Emits a compact, strictly structured stack diff summary for CodeBuild's
+# exported DIFF_SUMMARY variable: "stack:+A~M-D:pass;...". Contains only stack
+# names, resource counts and gate status (no ARNs, account IDs or raw logs).
+cmd_diff_summary() {
+  [[ -s "$RESULTS" ]] || return 0
+  local label stack rc counts gate_rc gate entries=()
+  while read -r label stack rc; do
+    [[ "$label" == "diff" ]] || continue
+    counts="$(diff_counts "$stack" | tr -d ' ')"
+    gate_rc="$(awk -v s="$stack" '$1=="gate" && $2==s { v=$3 } END { print v }' "$RESULTS")"
+    if [[ -z "$gate_rc" ]]; then
+      gate="pending"
+    elif [[ "$gate_rc" == "0" ]]; then
+      gate="pass"
+    else
+      gate="fail"
+    fi
+    entries+=("${stack}:${counts}:${gate}")
+  done < "$RESULTS"
+  if [[ ${#entries[@]} -gt 0 ]]; then
+    local IFS=';'
+    printf '%s\n' "${entries[*]}"
+  fi
+}
+
 case "${1:-}" in
   preflight) cmd_preflight ;;
   emulation) cmd_emulation ;;
   packages) cmd_packages ;;
   run) cmd_run ;;
   summary) cmd_summary ;;
+  diff-summary) cmd_diff_summary ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|emulation|packages|run|summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac

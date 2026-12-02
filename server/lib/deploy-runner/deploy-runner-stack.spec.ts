@@ -179,6 +179,7 @@ describe('DeployRunnerStack', () => {
   it('adds no webhook resources while the flag is off', () => {
     template.resourceCountIs('AWS::Lambda::Function', 0);
     template.resourceCountIs('AWS::Lambda::Url', 0);
+    template.resourceCountIs('AWS::Events::Rule', 0);
   });
 
   it('refuses the webhook without the project', () => {
@@ -222,6 +223,31 @@ describe('DeployRunnerStack webhook bridge', () => {
       },
     });
     template.hasResourceProperties('AWS::Lambda::Url', { AuthType: 'NONE' });
+  });
+
+  it('wires an EventBridge rule for terminal CodeBuild state changes to the same Lambda', () => {
+    template.resourceCountIs('AWS::Events::Rule', 1);
+    template.hasResourceProperties('AWS::Events::Rule', {
+      Name: 'edforge-deploy-runner-completion-prod',
+      State: 'ENABLED',
+      EventPattern: {
+        source: ['aws.codebuild'],
+        'detail-type': ['CodeBuild Build State Change'],
+        detail: {
+          'project-name': ['edforge-deploy-runner'],
+          'build-status': ['SUCCEEDED', 'FAILED', 'STOPPED'],
+        },
+      },
+      Targets: [
+        Match.objectLike({
+          RetryPolicy: { MaximumRetryAttempts: 2 },
+        }),
+      ],
+    });
+    template.hasResourceProperties('AWS::Lambda::Permission', {
+      Action: 'lambda:InvokeFunction',
+      Principal: 'events.amazonaws.com',
+    });
   });
 
   it('keeps no secret in the template', () => {

@@ -1,5 +1,7 @@
 import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as eventsTargets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
@@ -19,7 +21,9 @@ export interface DeployWebhookBridgeProps {
 }
 
 /**
- * GitHub issue-comment webhook → this function's URL → edforge-deploy-runner.
+ * GitHub issue-comment webhook → this function's URL → edforge-deploy-runner,
+ * plus an EventBridge rule on CodeBuild terminal state changes that posts a
+ * sanitized completion comment back to the control issue.
  * The URL has no AWS auth because GitHub cannot sign requests for AWS; every
  * request must instead carry a valid X-Hub-Signature-256 made with the secret
  * in SSM, from the allowed login on the control issue (see lambda/webhook).
@@ -27,6 +31,7 @@ export interface DeployWebhookBridgeProps {
 export class DeployWebhookBridge extends Construct {
   public readonly fn: lambdaNodejs.NodejsFunction;
   public readonly url: lambda.FunctionUrl;
+  public readonly completionRule: events.Rule;
 
   constructor(scope: Construct, id: string, props: DeployWebhookBridgeProps) {
     super(scope, id);
@@ -120,6 +125,20 @@ export class DeployWebhookBridge extends Construct {
     });
 
     this.url = this.fn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
+
+    this.completionRule = new events.Rule(this, 'BuildCompletionRule', {
+      ruleName: `edforge-deploy-runner-completion-${props.profile}`,
+      description: `Posts sanitized ${props.projectName} completion comments to the GitHub control issue`,
+      eventPattern: {
+        source: ['aws.codebuild'],
+        detailType: ['CodeBuild Build State Change'],
+        detail: {
+          'project-name': [props.projectName],
+          'build-status': ['SUCCEEDED', 'FAILED', 'STOPPED'],
+        },
+      },
+      targets: [new eventsTargets.LambdaFunction(this.fn, { retryAttempts: 2 })],
+    });
 
     new cdk.CfnOutput(scope, 'DeployWebhookUrl', {
       value: this.url.url,
