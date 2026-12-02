@@ -113,7 +113,7 @@ describe('TenantTemplateStack.applyFinancePdfGrant (F.1)', () => {
   });
 
   describe('container.name !== "finance" (negative cases)', () => {
-    it.each(['identity', 'academics', 'rproxy', 'unknown-future-service'])(
+    it.each(['identity', 'academics', 'other-service', 'unknown-future-service'])(
       'is a no-op for container name "%s" — no IAM Policy emitted, no env var set',
       (name) => {
         const { scope, role, info } = buildScopeAndRole();

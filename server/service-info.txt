@@ -1,37 +1,5 @@
 {
-    "_v1_note": "V1 MVP: All 3 services (identity, academics, finance) are deployed for Basic tier. Finance is functionally dormant in V1 but retained to avoid CloudFormation resource deletion on redeployment. Advanced/Premium tiers use <TIER> placeholder which gets replaced with tenantName during CDK synthesis.",
-    "Rproxy": {
-      "name": "rproxy",
-      "image": "<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/rproxy",
-      "memoryLimitMiB": 512,
-      "cpu": 256,
-      "desiredCount": 0,
-      "containerPort": 80,
-      "policy": {
-        "Version": "2012-10-17",
-        "Statement": [
-          {
-            "Effect": "Allow",
-            "Action": [
-              "ssmmessages:CreateControlChannel",
-              "ssmmessages:CreateDataChannel",
-              "ssmmessages:OpenControlChannel",
-              "ssmmessages:OpenDataChannel"
-            ],
-            "Resource": "*"
-          }
-        ]
-      },
-      "portMappings": [{
-        "name": "rproxy",
-        "containerPort": 80,
-        "appProtocol": "ecs.AppProtocol.http",
-        "protocol": "ecs.Protocol.TCP"
-      }],
-      "environment": {
-        "NAMESPACE": "<NAMESPACE>"
-      }
-    },
+    "_v1_note": "V1 BASIC tier serverless deployment: identity, academics, and finance run on AWS Lambda with tier-suffixed DynamoDB tables.",
     "Containers": [
       {
         "name": "identity",
