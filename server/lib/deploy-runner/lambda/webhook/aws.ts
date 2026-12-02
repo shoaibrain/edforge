@@ -6,13 +6,26 @@
 import type { BuildInfo, Deps, StartBuildInput } from './core';
 
 type EnvVar = { name?: string; value?: string };
+type RawPhase = { phaseType?: string; phaseStatus?: string; durationInSeconds?: number };
 type RawBuild = {
   id?: string;
   buildNumber?: number;
   projectName?: string;
   buildStatus?: string;
   resolvedSourceVersion?: string;
+  startTime?: Date | string | number;
+  endTime?: Date | string | number;
   environment?: { environmentVariables?: EnvVar[] };
+  exportedEnvironmentVariables?: EnvVar[];
+  phases?: RawPhase[];
+};
+
+const toEpochMs = (v: Date | string | number | undefined): number | undefined => {
+  if (v === undefined) return undefined;
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.getTime() : undefined;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  const parsed = Date.parse(v);
+  return Number.isFinite(parsed) ? parsed : undefined;
 };
 
 const toBuildInfo = (b: RawBuild): BuildInfo => ({
@@ -21,9 +34,19 @@ const toBuildInfo = (b: RawBuild): BuildInfo => ({
   projectName: b.projectName,
   status: b.buildStatus,
   resolvedSourceVersion: b.resolvedSourceVersion,
+  startTimeMs: toEpochMs(b.startTime),
+  endTimeMs: toEpochMs(b.endTime),
   env: Object.fromEntries(
     (b.environment?.environmentVariables ?? []).map((v) => [v.name ?? '', v.value ?? '']),
   ),
+  exportedEnv: b.exportedEnvironmentVariables
+    ? Object.fromEntries(b.exportedEnvironmentVariables.map((v) => [v.name ?? '', v.value ?? '']))
+    : undefined,
+  phases: b.phases?.map((p) => ({
+    phaseType: p.phaseType,
+    phaseStatus: p.phaseStatus,
+    durationInSeconds: p.durationInSeconds,
+  })),
 });
 
 export function createAwsDeps(projectName: string, repository: string, cacheMs = 5 * 60_000): Deps {
