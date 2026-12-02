@@ -12,7 +12,7 @@
  * - GSI1SK: CALDATE#{date}
  */
 
-import { schoolDayNumbersToNames } from '@aibrains/shared-types';
+import { schoolDayNumbersToNames, type HolidaySeedProvenance } from '@aibrains/shared-types';
 import { BaseEntity } from './base.entity';
 import { DayOfWeek } from './bell-schedule.entity';
 import type { CalendarBlockDescriptor } from './calendar-block.entity';
@@ -78,6 +78,9 @@ export interface CalendarEvent {
 
   // Sprint S1 — auto-sync provenance (server-set only, never operator-set)
   sourceTermId?: string;
+
+  // SEED-01 — holiday-seed provenance (provisional vs confirmed)
+  source?: HolidaySeedProvenance;
 }
 
 // ============================================
@@ -301,27 +304,27 @@ export function generateCalendarDatesForRange(
   options: {
     defaultBellScheduleId?: string;
     schoolDays?: DayOfWeek[];
-    holidays?: { date: string; name: string; eventType: CalendarEventDescriptor }[];
-    breaks?: { startDate: string; endDate: string; name: string; eventType: CalendarEventDescriptor }[];
+    holidays?: { date: string; name: string; eventType: CalendarEventDescriptor; source?: HolidaySeedProvenance }[];
+    breaks?: { startDate: string; endDate: string; name: string; eventType: CalendarEventDescriptor; source?: HolidaySeedProvenance }[];
   } = {}
 ): CalendarDate[] {
   const calendarDates: CalendarDate[] = [];
   const schoolDays = options.schoolDays || ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'];
   
   // Create a set of holiday dates for quick lookup
-  const holidayMap = new Map<string, { name: string; eventType: CalendarEventDescriptor }>();
-  options.holidays?.forEach(h => holidayMap.set(h.date, { name: h.name, eventType: h.eventType }));
+  const holidayMap = new Map<string, { name: string; eventType: CalendarEventDescriptor; source?: HolidaySeedProvenance }>();
+  options.holidays?.forEach(h => holidayMap.set(h.date, { name: h.name, eventType: h.eventType, source: h.source }));
   
   // Create break date ranges
   const breakDates = new Set<string>();
-  const breakInfo = new Map<string, { name: string; eventType: CalendarEventDescriptor }>();
+  const breakInfo = new Map<string, { name: string; eventType: CalendarEventDescriptor; source?: HolidaySeedProvenance }>();
   options.breaks?.forEach(b => {
     const current = new Date(b.startDate + 'T12:00:00Z');
     const end = new Date(b.endDate + 'T12:00:00Z');
     while (current <= end) {
       const dateStr = current.toISOString().split('T')[0];
       breakDates.add(dateStr);
-      breakInfo.set(dateStr, { name: b.name, eventType: b.eventType });
+      breakInfo.set(dateStr, { name: b.name, eventType: b.eventType, source: b.source });
       current.setDate(current.getDate() + 1);
     }
   });
@@ -346,11 +349,21 @@ export function generateCalendarDatesForRange(
       events.push({ eventType: 'non_instructional_day', description: 'Weekend', isAllDay: true });
     } else if (holidayMap.has(dateStr)) {
       const holiday = holidayMap.get(dateStr)!;
-      events.push({ eventType: holiday.eventType, description: holiday.name, isAllDay: true });
+      events.push({
+        eventType: holiday.eventType,
+        description: holiday.name,
+        isAllDay: true,
+        ...(holiday.source ? { source: holiday.source } : {}),
+      });
       isHoliday = true;
     } else if (breakDates.has(dateStr)) {
       const breakData = breakInfo.get(dateStr)!;
-      events.push({ eventType: breakData.eventType, description: breakData.name, isAllDay: true });
+      events.push({
+        eventType: breakData.eventType,
+        description: breakData.name,
+        isAllDay: true,
+        ...(breakData.source ? { source: breakData.source } : {}),
+      });
     } else {
       events.push({ eventType: 'instructional_day', isAllDay: true });
       isInstructionalDay = true;

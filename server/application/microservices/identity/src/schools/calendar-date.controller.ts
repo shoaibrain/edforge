@@ -302,7 +302,12 @@ export class CalendarDateController {
   ): Promise<{
     locale: string;
     supported: boolean;
-    holidays: Array<{ date: string; name: string; eventType: string }>;
+    holidays: Array<{
+      date: string;
+      name: string;
+      eventType: string;
+      source?: { seedId: string; version: string; status: 'provisional' | 'confirmed' };
+    }>;
     supportedLocales: string[];
   }> {
     const supported = hasHolidayData(locale || '');

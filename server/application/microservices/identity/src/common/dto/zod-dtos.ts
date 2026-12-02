@@ -51,6 +51,7 @@ import {
   createAcademicYearSchema,
   updateAcademicYearSchema,
   updateAcademicYearStatusSchema,
+  rolloverAcademicYearSchema,
   createGradingPeriodSchema,
   updateGradingPeriodSchema,
   createHolidaySchema,
@@ -195,6 +196,7 @@ export class RevokeAllSessionsDtoZ extends createZodDto(revokeAllSessionsSchema)
 export class CreateAcademicYearDtoZ extends createZodDto(createAcademicYearSchema) {}
 export class UpdateAcademicYearDtoZ extends createZodDto(updateAcademicYearSchema) {}
 export class UpdateAcademicYearStatusDtoZ extends createZodDto(updateAcademicYearStatusSchema) {}
+export class RolloverAcademicYearDtoZ extends createZodDto(rolloverAcademicYearSchema) {}
 export class CreateGradingPeriodDtoZ extends createZodDto(createGradingPeriodSchema) {}
 export class UpdateGradingPeriodDtoZ extends createZodDto(updateGradingPeriodSchema) {}
 export class CreateHolidayDtoZ extends createZodDto(createHolidaySchema) {}
