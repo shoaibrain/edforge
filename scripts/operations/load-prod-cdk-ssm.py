@@ -187,7 +187,6 @@ def main() -> int:
             "CDK_PARAM_CLIENT_APP_URL",
             "CDK_PARAM_STAGE",
             "CDK_NAG_ENABLED",
-            "CDK_ADV_CLUSTER",
         }
         missing = required - set(keys)
         if missing:

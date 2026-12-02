@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build and push EdForge core application services to ECR
-# Services: identity (ECS), academics (ECS), finance (ECS), rproxy (ECS)
+# Services: identity, academics, finance
 # Note: tenant service is Lambda-based and deployed via CDK
 #
 # Fail-fast + strict unset-var checking so a failed `docker build` does NOT
@@ -12,12 +12,11 @@ set -euo pipefail
 
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
 
-# Core EdForge ECS services only
+# Core EdForge services
 SERVICE_REPOS=(
   "identity"
   "academics"
   "finance"
-  "rproxy"
 )
 
 # Optional: pass a single service name to build/push only that service.
@@ -116,23 +115,18 @@ for SERVICE in "${SERVICE_REPOS[@]}"; do
     ]
   }' 2>/dev/null || echo "Lifecycle policy already set for [$SERVICE]"
 
-  # identity and academics build from monorepo root (Dockerfiles reference server/application/ paths)
-  if [[ "$SERVICE" == "identity" || "$SERVICE" == "academics" || "$SERVICE" == "finance" ]]; then
-    SERVICEECR="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/$SERVICE"
-    CURRENT_DIR=$(pwd)
-    cd ../..
-    echo "Building $SERVICE service from monorepo root..."
-    docker build -t "$SERVICEECR" -f server/application/Dockerfile.$SERVICE .
-    docker tag "$SERVICEECR" "$SERVICEECR:$VERSION_TAG"
-    docker push "$SERVICEECR:$VERSION_TAG"
-    docker tag "$SERVICEECR" "$SERVICEECR:latest"
-    docker push "$SERVICEECR:latest"
-    echo "Pushed: $SERVICEECR:$VERSION_TAG (also tagged :latest)"
-    cd "$CURRENT_DIR"
-  else
-    # rproxy builds from server/application context
-    deploy_service $SERVICE $VERSION_TAG
-  fi
+  # identity, academics, and finance build from monorepo root (Dockerfiles reference server/application/ paths)
+  SERVICEECR="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/$SERVICE"
+  CURRENT_DIR=$(pwd)
+  cd ../..
+  echo "Building $SERVICE service from monorepo root..."
+  docker build -t "$SERVICEECR" -f server/application/Dockerfile.$SERVICE .
+  docker tag "$SERVICEECR" "$SERVICEECR:$VERSION_TAG"
+  docker push "$SERVICEECR:$VERSION_TAG"
+  docker tag "$SERVICEECR" "$SERVICEECR:latest"
+  docker push "$SERVICEECR:latest"
+  echo "Pushed: $SERVICEECR:$VERSION_TAG (also tagged :latest)"
+  cd "$CURRENT_DIR"
 done
 
 cd $CWD

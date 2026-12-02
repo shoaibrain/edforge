@@ -61,19 +61,6 @@ fi
 export REGION=$(aws ec2 describe-availability-zones --output text --query 'AvailabilityZones[0].[RegionName]')  # Region setting
 export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 
-# Create S3 Bucket for provision source.
-source ./utils/update-provision-source.sh
-
-echo "CDK_PARAM_COMMIT_ID exists: $CDK_PARAM_COMMIT_ID"
-
-# Create ECS service linked role.
-ECS_ROLE=$(aws iam list-roles --query 'Roles[?contains(RoleName, `AWSServiceRoleForECS`)].Arn' --output text)
-if [ -z "$ECS_ROLE" ]; then
-    aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com | cat
-else
-    echo "ECS Service linked role exists: $ECS_ROLE"
-fi
-
 export CDK_DISABLE_NOTICES=true
 
 # Preprovision basic infrastructure
@@ -97,8 +84,6 @@ export CDK_PARAM_OFFBOARDING_DETAIL_TYPE='Offboarding'
 export CDK_PARAM_DEPROVISIONING_DETAIL_TYPE=$CDK_PARAM_OFFBOARDING_DETAIL_TYPE
 export CDK_PARAM_TIER="${CDK_PARAM_TIER:-basic}"
 export CDK_PARAM_STAGE="${CDK_PARAM_STAGE:-prod}"
-export CDK_ADV_CLUSTER="${CDK_ADV_CLUSTER:-INACTIVE}"
-export CDK_BASIC_CLUSTER="$CDK_PARAM_STAGE-$CDK_PARAM_TIER"
 
 # Set client app URL if not provided (required for Cognito email templates)
 # Previously CDK_PARAM_NEXTJS_APP_URL — renamed (client app is Vite MFE on Vercel, not NextJS)

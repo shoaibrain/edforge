@@ -15,14 +15,12 @@ import { NagSuppressions } from "cdk-nag";
 export interface TenantInfraNagProps {
   tenantId: string;
   tier: string;
-  advancedCluster: string;
 }
 
 export class TenantTemplateNag extends Construct {
   constructor(scope: Construct, id: string, props: TenantInfraNagProps) {
     super(scope, id);
 
-    const nagEcsPath = `/tenant-template-stack-${props.tenantId}/EcsCluster`;
     const nagPath = `/tenant-template-stack-${props.tenantId}`;
 
     // Cognito suppressions
@@ -31,10 +29,7 @@ export class TenantTemplateNag extends Construct {
     // Lambda suppressions for custom resources
     this.addLambdaSuppressions(props, nagPath);
 
-    // EC2 mode specific suppressions
-
-    // Service suppressions - apply for all cases where services are deployed
-    // This covers: basic tier, premium tier, and advanced tier (both INACTIVE and ACTIVE)
+    // Service suppressions
     this.addServiceSuppressions(props, nagPath);
   }
 
@@ -118,194 +113,6 @@ export class TenantTemplateNag extends Construct {
       );
     } catch (error) {
       console.log("Lambda resource not found, skipping suppression");
-    }
-  }
-
-  private addEc2Suppressions(props: TenantInfraNagProps, nagEcsPath: string) {
-    // ENI Trunking suppressions
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [
-          `${nagEcsPath}/EniTrunking/CustomEniTrunkingRole/Resource`,
-          `${nagEcsPath}/EniTrunking/EC2Role/Resource`,
-        ],
-        [
-          {
-            id: "AwsSolutions-IAM4",
-            reason:
-              "SaaS reference architecture - AWS managed policies acceptable for demo",
-            appliesTo: [
-              "Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role",
-            ],
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("ENI Trunking resources not found, skipping suppressions");
-    }
-
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [`${nagEcsPath}/EniTrunking/CustomEniTrunkingRole/Resource`],
-        [
-          {
-            id: "AwsSolutions-IAM4",
-            reason:
-              "SaaS reference architecture - AWS managed policies acceptable for demo",
-            appliesTo: [
-              "Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
-            ],
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("CustomEniTrunkingRole resource not found, skipping suppression");
-    }
-
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [`${nagEcsPath}/EniTrunking/EC2Role/DefaultPolicy/Resource`],
-        [
-          {
-            id: "AwsSolutions-IAM5",
-            reason:
-              "SaaS reference architecture - Wildcard permissions acceptable for demo",
-            appliesTo: ["Action::ecs:Submit*", "Resource::*"],
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("EC2Role DefaultPolicy resource not found, skipping suppression");
-    }
-
-    // Launch Template Role suppression
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [`${nagEcsPath}/EcsCluster/launchTemplateRole/Resource`],
-        [
-          {
-            id: "AwsSolutions-IAM4",
-            reason:
-              "SaaS reference architecture - AWS managed policies acceptable for demo",
-            appliesTo: [
-              "Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role",
-            ],
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("Launch Template Role resource not found, skipping suppression");
-    }
-
-    // Auto Scaling Group suppressions
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [
-          `${nagEcsPath}/ecs-autoscaleG-${props.tenantId}/DrainECSHook/Function/ServiceRole/Resource`,
-        ],
-        [
-          {
-            id: "AwsSolutions-IAM4",
-            reason:
-              "SaaS reference architecture - AWS managed policies acceptable for demo",
-            appliesTo: [
-              "Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
-            ],
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("Auto Scaling Group DrainECSHook ServiceRole not found, skipping suppression");
-    }
-
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [
-          `${nagEcsPath}/ecs-autoscaleG-${props.tenantId}/DrainECSHook/Function/Resource`,
-        ],
-        [
-          {
-            id: "AwsSolutions-L1",
-            reason:
-              "SaaS reference architecture - Lambda runtime acceptable for demo",
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("Auto Scaling Group DrainECSHook Function not found, skipping suppression");
-    }
-
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [`${nagEcsPath}/ecs-autoscaleG-${props.tenantId}/ASG`],
-        [
-          {
-            id: "AwsSolutions-EC26",
-            reason:
-              "SaaS reference architecture - EBS encryption not required for demo",
-          },
-          {
-            id: "AwsSolutions-AS3",
-            reason:
-              "SaaS reference architecture - Auto Scaling notifications not required for demo",
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("Auto Scaling Group ASG not found, skipping suppression");
-    }
-
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [
-          `${nagEcsPath}/ecs-autoscaleG-${props.tenantId}/DrainECSHook/Function/ServiceRole/DefaultPolicy/Resource`,
-        ],
-        [
-          {
-            id: "AwsSolutions-IAM5",
-            reason:
-              "SaaS reference architecture - Wildcard permissions acceptable for demo",
-            appliesTo: [
-              {
-                regex: "/^Resource::arn:(.*):autoscaling:(.*):(.*)*$/g",
-              },
-              "Resource::*",
-            ],
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("Auto Scaling Group DefaultPolicy not found, skipping suppression");
-    }
-
-    try {
-      NagSuppressions.addResourceSuppressionsByPath(
-        cdk.Stack.of(this),
-        [
-          `${nagEcsPath}/ecs-autoscaleG-${props.tenantId}/LifecycleHookDrainHook/Topic/Resource`,
-        ],
-        [
-          {
-            id: "AwsSolutions-SNS2",
-            reason:
-              "SaaS reference architecture - SNS encryption not required for demo",
-          },
-          {
-            id: "AwsSolutions-SNS3",
-            reason: "SaaS reference architecture - SNS SSL not required for demo",
-          },
-        ]
-      );
-    } catch (error) {
-      console.log("Auto Scaling Group SNS Topic not found, skipping suppression");
     }
   }
 
