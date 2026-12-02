@@ -1,5 +1,4 @@
 import * as cdk from "aws-cdk-lib";
-import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as lambdaNodejs from "aws-cdk-lib/aws-lambda-nodejs";
@@ -20,7 +19,7 @@ import { TenantTemplateNag } from "../cdknag/tenant-template-nag";
 import { addTemplateTag } from "../utilities/helper-functions";
 import { defaultServiceEnvironment } from "../utilities/ecs-utils";
 import { grantApiBInvoke } from "../utilities/api-b-invoke";
-import { FinanceSchedules, FunctionsErrorsAlarm, apiFunctionEnvironment, scheduledFunctionEnvironment, workerFunctionEnvironment } from "./finance-schedules";
+import { FinanceSchedules, FunctionsErrorsAlarm, scheduledFunctionEnvironment, workerFunctionEnvironment } from "./finance-schedules";
 import { ServiceJobsQueue, JobsDlqAlarm } from "./service-jobs-queue";
 import { FinanceReconciliation, parseTenantList } from "../finance-reconciliation/finance-reconciliation";
 import { FinanceErrorRateAlarm } from "./finance-alarms";
@@ -54,17 +53,10 @@ interface TenantTemplateStackProps extends cdk.StackProps {
   commitId: string;
   waveNumber?: string;
   tier: string;
-  advancedCluster: string;
   clientAppUrl: string; // EdForge application URL for email templates
   corsAllowedOrigins: string; // Comma-separated CORS origins (also used for Cognito callback URLs)
   eventBusName: string; // SBT Event Bus Name for microservice domain events
   useFederation: string;
-  /**
-   * CDK_PARAM_API_JOBS_TRANSPORT=sqs — the API functions (API-B, preview) hand
-   * bulk jobs to the queue workers while the containers keep the transport in
-   * service-info: a canary for the worker path before the production flip.
-   */
-  apiJobsTransport?: 'sqs';
   // SES account-email transport (Sprint 2). Threaded as plain strings to the
   // tenant Cognito pool; flag-gated by sesEnabled (default false → COGNITO_DEFAULT).
   sesEnabled?: boolean;
@@ -150,20 +142,8 @@ export class TenantTemplateStack extends cdk.Stack {
     // signal feeds the alarm above.
     new CoreReconcile(this, "CoreReconcile", { tier: props.tier, userPool: identityProvider.tenantUserPool });
 
-    // Configuration values with clear defaults
-
-    // Clear condition variables for better readability
-    const isAdvancedTier = props.tier.toLocaleLowerCase() === "advanced";
-    const isAdvancedActive = props.advancedCluster === "ACTIVE";
-    // V1_DEFERRED: shouldDeployServices is always true for BASIC tier.
-    // For ADVANCED with INACTIVE cluster, services are skipped (cluster-only stack).
-    // This pattern supports a two-phase Advanced deployment:
-    //   Phase 1: Deploy cluster only (INACTIVE)
-    //   Phase 2: Deploy services into existing cluster (ACTIVE)
-    const shouldDeployServices = !isAdvancedTier || isAdvancedActive;
-
-    // Deploy services conditionally
-    if (shouldDeployServices) {
+    // Deploy services configured in service-info.json
+    {
       const data = fs.readFileSync(
         path.resolve(__dirname, "../service-info.json"),
         "utf8"
@@ -219,16 +199,13 @@ export class TenantTemplateStack extends cdk.Stack {
             // C2.6 — outside the VPC the Cloud Map service URLs do not resolve;
             // the function calls its siblings through API-B (shared-infra export).
             environment: withApiBServiceUrls(
-              apiFunctionEnvironment(
-                {
-                  ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
-                  ...(info.environment as unknown as Record<string, string>),
-                  // Nest's enableCors reads CORS_ORIGINS; the containers never needed it
-                  // (the frontend reaches API-A same-origin), a function on API-B does.
-                  ...(props.corsAllowedOrigins ? { CORS_ORIGINS: props.corsAllowedOrigins } : {}),
-                },
-                props.apiJobsTransport,
-              ),
+              {
+                ...defaultServiceEnvironment(this, identityProvider.identityDetails, props.authClaimCheck),
+                ...(info.environment as unknown as Record<string, string>),
+                // Nest's enableCors reads CORS_ORIGINS; the containers never needed it
+                // (the frontend reaches API-A same-origin), a function on API-B does.
+                ...(props.corsAllowedOrigins ? { CORS_ORIGINS: props.corsAllowedOrigins } : {}),
+              },
               cdk.Fn.importValue(API_B_URL_EXPORT),
             ),
             layers: info.name === "finance" ? [sharpLayer] : undefined,
@@ -615,9 +592,9 @@ export class TenantTemplateStack extends cdk.Stack {
     // OOM, timeout) and DLQ depth (retries exhausted; operator redrives via
     // the SQS console). Cost-redesign C0.4 holds the account to ten alarms,
     // and both conditions mean the same thing to the operator: ResultCard
-    // generation halted for an exam. V1: visible in the CW console; SNS
-    // action wiring is V1.5 (see header note above).
-    new cloudwatch.Alarm(this, "ResultBatchLambdaErrorsAlarm", {
+    // generation halted for an exam. Notifies the operator topic when
+    // CDK_PARAM_OPERATOR_TOPIC_ARN is set.
+    const resultBatchAlarm = new cloudwatch.Alarm(this, "ResultBatchLambdaErrorsAlarm", {
       alarmName: `edforge-result-batch-${props.tier.toLowerCase()}`,
       alarmDescription:
         "Result-batch Lambda errored or its DLQ holds events. ResultCard generation halted for the affected exam; check the function log, then redrive the DLQ.",
@@ -642,6 +619,12 @@ export class TenantTemplateStack extends cdk.Stack {
         cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     });
+    TenantTemplateStack.attachOperatorTopicAction(
+      this,
+      resultBatchAlarm,
+      "ResultBatchOperatorTopicRef",
+      process.env.CDK_PARAM_OPERATOR_TOPIC_ARN,
+    );
 
     // CfnOutputs for post-deploy verification
     new cdk.CfnOutput(this, "ResultBatchLambdaArn", {
@@ -727,7 +710,6 @@ export class TenantTemplateStack extends cdk.Stack {
       new TenantTemplateNag(this, "TenantInfraNag", {
         tenantId: props.tenantId,
         tier: props.tier,
-        advancedCluster: props.advancedCluster,
       });
     }
   }
@@ -923,13 +905,29 @@ export class TenantTemplateStack extends cdk.Stack {
     if (!arn) {
       cdk.Annotations.of(scope).addWarningV2(
         "edforge:operator-topic-arn-unset",
-        "CDK_PARAM_OPERATOR_TOPIC_ARN is not set: the service, jobs-DLQ and IEMIS-audit alarms deploy with no SNS action. Set it to the edforge-alerts-operator topic ARN.",
+        "CDK_PARAM_OPERATOR_TOPIC_ARN is not set: the service, jobs-DLQ, IEMIS-audit and result-batch alarms deploy with no SNS action. Set it to the edforge-alerts-operator topic ARN.",
       );
       return;
     }
     if (!/^arn:aws[a-z-]*:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$/.test(arn)) {
       throw new Error(`CDK_PARAM_OPERATOR_TOPIC_ARN is not an SNS topic ARN: ${arn}`);
     }
+  }
+
+  /**
+   * Attach ALARM and OK SNS actions to a CloudWatch alarm when the operator
+   * topic ARN is configured. Matches FunctionsErrorsAlarm's notification shape.
+   */
+  static attachOperatorTopicAction(
+    scope: Construct,
+    alarm: cloudwatch.Alarm,
+    topicRefId: string,
+    topicArn: string | undefined,
+  ): void {
+    if (!topicArn) return;
+    const action = new cwActions.SnsAction(sns.Topic.fromTopicArn(scope, topicRefId, topicArn));
+    alarm.addAlarmAction(action);
+    alarm.addOkAction(action);
   }
 
   static renderAdditionalPolicy(info: ContainerInfo, identityProvider: IdentityProvider): string | undefined {

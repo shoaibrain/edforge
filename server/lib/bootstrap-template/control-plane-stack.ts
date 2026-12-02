@@ -131,6 +131,7 @@ export class ControlPlaneStack extends cdk.Stack {
     this.eventDlq = new EventDlqStack(this, 'EventDLQ', {
       eventBusName: this.eventBusName,
       environment: 'prod',
+      alarmTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN,
     });
 
     // Tenant Seeder Lambda - listens for TenantProvisioned events

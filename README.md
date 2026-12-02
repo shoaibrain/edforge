@@ -30,11 +30,11 @@ practice and the [LICENSE](LICENSE) file for the legal text. The runtime shape
 EdForge is **in active development by a small team** and is being used to power
 its first production pilot. The first public release covers:
 
-- **`BASIC` tier only.** The codebase contains forward-looking scaffolding for
-  `ADVANCED` and `PREMIUM` tiers (tenant-template-stack-advanced, dedicated
-  ECS clusters per tenant, etc.); those paths are intentionally dormant in V1
-  and labelled `V1_DEFERRED` throughout the code. Do not mistake them for dead
-  code.
+- **`BASIC` tier only (serverless).** V1 runs pooled multi-tenant workloads on
+  AWS Lambda + API Gateway + DynamoDB + Cognito with zero fixed-cost NAT, ALB,
+  ECS, or WAF resources. Legacy ECS/EC2, `rproxy`, `ADVANCED`/`PREMIUM` cluster,
+  and CodeBuild script-job scaffolding was pruned once serverless Lambda cutover
+  completed.
 - **One archetype** of operations is shipped: a community/private school
   serving K–12 in a national curriculum, with archetype-aware locale,
   calendar (including [Bikram Sambat](https://en.wikipedia.org/wiki/Vikram_Samvat)
@@ -43,7 +43,7 @@ its first production pilot. The first public release covers:
   data model is multi-region-ready; the deployment is not.
 
 Read this as: the parts you can run today are production-tested; the parts
-labelled deferred or experimental in code are exactly that.
+labelled experimental in code are exactly that.
 
 ---
 
@@ -52,7 +52,7 @@ labelled deferred or experimental in code are exactly that.
 EdForge ships as a monorepo with three deployable surfaces and a handful of
 shared libraries.
 
-### Backend microservices (NestJS on Amazon ECS Fargate)
+### Backend microservices (NestJS on AWS Lambda behind API Gateway)
 
 - **`identity`** — tenant users, roles, school registry, workspace settings
   (locale, calendar, regional defaults), branding, EMIS codes, ABAC.
@@ -60,12 +60,10 @@ shared libraries.
   multi-day events), grade levels, courses, exams, results, gradebook.
 - **`finance`** — fee structures, invoices, payments, ledger, receipts,
   credit notes, refund requests, currency-aware from tenant settings.
-- **`rproxy`** — the NGINX reverse proxy that fronts the per-tier service
-  mesh.
 
-Each service is a NestJS application with its own DynamoDB single-table model
-and emits domain events to Amazon EventBridge for fan-out to analytics and
-cross-service integration.
+Each service is a NestJS application bundled for AWS Lambda with its own
+DynamoDB single-table model and emits domain events to Amazon EventBridge for
+fan-out to analytics and cross-service integration.
 
 ### Frontends
 

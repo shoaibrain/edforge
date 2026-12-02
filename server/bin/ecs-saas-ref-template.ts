@@ -33,7 +33,6 @@ import { isProdAccount } from '../lib/utilities/account-guards';
 import { parseTokenValidityMinutes } from '../lib/utilities/token-validity';
 import { parseMfaRequiredFrom } from '../lib/utilities/mfa-required-from';
 import { parseAuthClaimCheck } from '../lib/utilities/auth-claim-check';
-import { shouldSynthesizeAdvancedTemplate, shouldSynthesizeSbtScriptJobs } from '../lib/utilities/stack-gates';
 import { API_B_URL_EXPORT } from '../lib/utilities/function-names';
 import { ControlPlaneStack } from '../lib/bootstrap-template/control-plane-stack';
 import { SharedInfraStack } from '../lib/shared-infra/shared-infra-stack';
@@ -72,10 +71,6 @@ const defaultStageName = 'prod';
 
 // optional input parameters
 const stageName = process.env.CDK_PARAM_STAGE || defaultStageName;
-
-//A flag to check whether the Advanced cluster is exist.
-//If not exist, value is INACTIVE.
-const advancedCluster = process.env.CDK_ADV_CLUSTER || 'INACTIVE';
 
 // R41.A.hotfix — read account/region directly from CDK_DEFAULT_* env vars
 // instead of `app.account` / `app.region` (which return undefined in this CDK
@@ -204,7 +199,6 @@ const coreAppPlaneStack = new CoreAppPlaneStack(app, 'core-appplane-stack', {
   clientAppUrl: clientAppUrl,
   tenantMappingTable: sharedInfraStack.tenantMappingTable,
   operatorAlertEmail,
-  scriptJobsEnabled: shouldSynthesizeSbtScriptJobs(),
   terminationProtection: stackTerminationProtection,
   env
 });
@@ -239,14 +233,10 @@ const tenantTemplateStack = new TenantTemplateStack(app, `tenant-template-stack-
   tenantMappingTable: sharedInfraStack.tenantMappingTable,
   commitId: commitId,
   tier: tier,
-  advancedCluster: advancedCluster,
   clientAppUrl: clientAppUrl,
   corsAllowedOrigins: corsAllowedOrigins,
   eventBusName: controlPlaneStack.eventBusName, // SBT Event Bus for microservices
   useFederation: useFederation,
-  // Cost-redesign C1.6 — Lambda functions per service alongside ECS. Off by
-  // default; scripts/deploy.sh builds the bundles when the flag is on.
-  apiJobsTransport: process.env.CDK_PARAM_API_JOBS_TRANSPORT === 'sqs' ? 'sqs' : undefined,
   sesEnabled,
   sesFromEmail,
   sesFromName,
@@ -259,53 +249,6 @@ const tenantTemplateStack = new TenantTemplateStack(app, `tenant-template-stack-
   terminationProtection: stackTerminationProtection,
   env
 });
-
-/**
- * V1_DEFERRED: Advanced Tier Template Stack
- *
- * This stack creates the Advanced tier infrastructure template. It is part of the
- * original SBT-AWS ECS SaaS reference architecture multi-tier design.
- *
- * In V1 MVP, only the Basic tier (tenant-template-stack-basic) is actively used.
- * This Advanced template stack is synthesized by CDK but should NOT be deployed
- * independently — it serves as the template for per-tenant Advanced stacks
- * created by provision-tenant.sh during Advanced tier onboarding.
- *
- * Known issues to fix before enabling:
- * 1. CDK Nag suppressions reference legacy service names (orders, products, users)
- *    instead of EdForge services (identity, academics, finance)
- * 2. Advanced cluster reference assumes cluster already exists (ACTIVE mode)
- * 3. Table naming mismatch with TenantSeeder Lambda
- *
- * To re-enable Advanced tier:
- * 1. Fix CDK Nag in tenant-template-nag.ts for EdForge service names
- * 2. Fix TenantSeeder to resolve table names dynamically
- * 3. Test cdk deploy of a per-tenant Advanced stack end-to-end
- * 4. Remove tier guard in provision-tenant.sh
- *
- * Gated behind CDK_PARAM_ADVANCED_TEMPLATE_ENABLED=true (lib/utilities/stack-gates.ts).
- * Synthesized unconditionally, this template was deployed to production where
- * its INACTIVE cluster still ran a t3.micro auto-scaling group around the clock
- * (docs/architecture/cost-redesign/CURRENT_STATE.md §4.1). The deployed stack is
- * deleted by runbook; the code stays.
- */
-if (shouldSynthesizeAdvancedTemplate()) {
-  const advancedTierTempStack = new TenantTemplateStack(app, `tenant-template-stack-advanced`, {
-    tenantId: 'advanced',
-    tenantName: tenantName,
-    stageName: stageName,
-    tenantMappingTable: sharedInfraStack.tenantMappingTable,
-    commitId: commitId,
-    tier: 'advanced',
-    advancedCluster: 'INACTIVE',
-    clientAppUrl: clientAppUrl,
-    corsAllowedOrigins: corsAllowedOrigins,
-    eventBusName: controlPlaneStack.eventBusName, // SBT Event Bus for microservices
-    useFederation: useFederation,
-    env
-  });
-  advancedTierTempStack.addDependency(sharedInfraStack);
-}
 tenantTemplateStack.addDependency(sharedInfraStack);
 
 cdk.Tags.of(tenantTemplateStack).add('TenantId', tenantId);

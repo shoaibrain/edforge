@@ -20,11 +20,13 @@ with the specifics. This file intentionally carries no operator-specific values.
 
 ## Scope of V1
 
-- **`BASIC` tier only.** The codebase contains forward-looking scaffolding for
-  `ADVANCED` and `PREMIUM` tiers — dedicated ECS clusters per tenant,
-  per-tenant Cognito pools, `tenant-template-stack-advanced` — and that
-  scaffolding is intentional `V1_DEFERRED`. Don't mistake the dormant code for
-  dead code; don't delete it as "cleanup."
+- **`BASIC` tier only (serverless).** V1 runs pooled multi-tenant workloads on
+  AWS Lambda + API Gateway + DynamoDB + Cognito with zero fixed-cost NAT, ALB,
+  ECS, or WAF resources. Dormant `ADVANCED`/`PREMIUM` ECS cluster, `rproxy`,
+  `eni-trunking`, and `CDK_PARAM_SBT_SCRIPT_JOBS` CodeBuild script-job
+  scaffolding has been pruned. Do not re-introduce fixed-cost compute or rename
+  the live stateful stacks (`shared-infra-stack`, `controlplane-stack`,
+  `analytics-stack`, `core-appplane-stack`, `tenant-template-stack-basic`).
 - **One archetype** is shipped today (`PABSON` — the Private and Boarding
   Schools Organization Nepal governance body) with a `GENERIC` fallback.
   Future Nepal archetypes are anticipated for distinct governance bodies
@@ -181,7 +183,6 @@ IAM must be in place before new code that uses it runs).
 | Analytics Lambda code ([server/lib/analytics/lambda/](server/lib/analytics/lambda/)) | `analytics-stack` | 1 (CDK bundles Lambdas) |
 | tenant-seeder Lambda ([tenant-seeder-lambda.ts](server/lib/bootstrap-template/tenant-seeder-lambda.ts)) | **`controlplane-stack`** (lambda is instantiated inside ControlPlane, not core-appplane) | 1 |
 | Tenant lifecycle functions ([tenant-lifecycle-lambdas.ts](server/lib/bootstrap-template/tenant-lifecycle-lambdas.ts), handlers under `lambda/tenant-lifecycle/`) | **`controlplane-stack`** (CDK bundles both functions). A stack that stops importing another stack's value deploys **before** that producer; a new value taken from a stack outside the deploy must be an export that already exists — `cdk diff` of the consumer shows neither (cost-redesign Sprint 7). | 1 |
-| Provisioning script ([provision-tenant.sh](server/lib/provision-scripts/provision-tenant.sh)) | Silo-tier path only, synthesizes behind `CDK_PARAM_SBT_SCRIPT_JOBS=true` (cost-redesign Sprint 7): `core-appplane-stack` (script is read from disk at synth via `fs.readFileSync` and embedded in SBT ScriptJob) **PLUS** upload source tarball via [scripts/utils/update-provision-source.sh](scripts/utils/update-provision-source.sh) (CodeBuild downloads it at runtime) | 0 (source tarball first) then 1 |
 | CORS config | `shared-infra-stack` | 1 |
 | Cognito config | `controlplane-stack` | 1 |
 | AdminWeb React code | CodePipeline rebuild via `controlplane-stack` (no direct S3 sync) | 1 |
@@ -312,13 +313,6 @@ no `tenantTag` or the `production` tag is refused (the request must carry
 [scripts/tenant/offboard.ts](scripts/tenant/offboard.ts) sets). A refusal or a
 failure emits the failure event and an email on `edforge-provisioning-alerts`.
 
-The SBT CodeBuild script jobs
-([provision-tenant.sh](server/lib/provision-scripts/provision-tenant.sh),
-[deprovision-tenant.sh](server/lib/provision-scripts/deprovision-tenant.sh),
-[update-provision-source.sh](scripts/utils/update-provision-source.sh)) remain
-in the repo as the deferred silo-tier path and synthesize only with
-`CDK_PARAM_SBT_SCRIPT_JOBS=true` (cost-redesign Sprint 7, C7.3).
-
 ### Known gotcha — lifecycle failures are events, not exceptions
 
 A permanent refusal (wrong tier, production tenant without confirmation) does
@@ -328,8 +322,6 @@ gets an email from `edforge-provisioning-alerts`. Unexpected errors do throw,
 so EventBridge retries them and `edforge-control-plane-functions-errors`
 fires. Verify a tenant's state with
 `TENANT_ID=… EXPECT=provisioned|deprovisioned npx tsx scripts/smoke-tests/tenant-lifecycle-lambda.ts`.
-The old SBT ISSUE-008 note (Step Functions masking CodeBuild failures) only
-applies while the script jobs are enabled.
 
 ## Two orthogonal axes: `status` vs `isActive`
 

@@ -20,11 +20,13 @@ with the specifics. This file intentionally carries no operator-specific values.
 
 ## Scope of V1
 
-- **`BASIC` tier only.** The codebase contains forward-looking scaffolding for
-  `ADVANCED` and `PREMIUM` tiers — dedicated ECS clusters per tenant,
-  per-tenant Cognito pools, `tenant-template-stack-advanced` — and that
-  scaffolding is intentional `V1_DEFERRED`. Don't mistake the dormant code for
-  dead code; don't delete it as "cleanup."
+- **`BASIC` tier only (serverless).** V1 runs pooled multi-tenant workloads on
+  AWS Lambda + API Gateway + DynamoDB + Cognito with zero fixed-cost NAT, ALB,
+  ECS, or WAF resources. Dormant `ADVANCED`/`PREMIUM` ECS cluster, `rproxy`,
+  `eni-trunking`, and `CDK_PARAM_SBT_SCRIPT_JOBS` CodeBuild script-job
+  scaffolding has been pruned. Do not re-introduce fixed-cost compute or rename
+  the live stateful stacks (`shared-infra-stack`, `controlplane-stack`,
+  `analytics-stack`, `core-appplane-stack`, `tenant-template-stack-basic`).
 - **One archetype** is shipped today (`PABSON` — the Private and Boarding
   Schools Organization Nepal governance body) with a `GENERIC` fallback.
   Future Nepal archetypes are anticipated for distinct governance bodies
@@ -170,23 +172,22 @@ IAM must be in place before new code that uses it runs).
 | DDB schema / GSI ([ecs-dynamodb.ts](server/lib/tenant-template/ecs-dynamodb.ts)) | `tenant-template-stack-basic` | 1 (infra) |
 | ABAC DDB action (same file) | `tenant-template-stack-basic` | 1 |
 | IAM policy (non-DDB) in [service-info.txt](server/service-info.txt) | `tenant-template-stack-basic` | 1 |
-| Task def env var in `service-info.txt` | `tenant-template-stack-basic` | 1 |
-| API Gateway route ([tenant-api-prod.json](server/lib/tenant-api-prod.json)) | `shared-infra-stack` | 1 |
-| NestJS controller / service code (identity/academics/finance) | ECR push + ECS rolling update | 2 (app) |
-| Reverse proxy route ([nginx.template](server/application/reverseproxy/nginx.template)) | ECR push + ECS rolling update for rproxy | 2 |
+| Service env var in `service-info.txt` (feeds the functions' environment) | `tenant-template-stack-basic` | 1 |
+| API Gateway route ([tenant-api-prod.json](server/lib/tenant-api-prod.json) + [route-map.json](server/lib/route-map.json), then `npm run openapi:generate`) | `shared-infra-stack` | 1 |
+| NestJS controller / service code (identity/academics/finance) | `tenant-template-stack-basic` (`scripts/deploy.sh` builds the Lambda bundles from the worktree and ships them) | 1 |
 | Analytics Lambda code ([server/lib/analytics/lambda/](server/lib/analytics/lambda/)) | `analytics-stack` | 1 (CDK bundles Lambdas) |
 | tenant-seeder Lambda ([tenant-seeder-lambda.ts](server/lib/bootstrap-template/tenant-seeder-lambda.ts)) | **`controlplane-stack`** (lambda is instantiated inside ControlPlane, not core-appplane) | 1 |
 | Tenant lifecycle functions ([tenant-lifecycle-lambdas.ts](server/lib/bootstrap-template/tenant-lifecycle-lambdas.ts), handlers under `lambda/tenant-lifecycle/`) | **`controlplane-stack`** (CDK bundles both functions). A stack that stops importing another stack's value deploys **before** that producer; a new value taken from a stack outside the deploy must be an export that already exists — `cdk diff` of the consumer shows neither (cost-redesign Sprint 7). | 1 |
-| Provisioning script ([provision-tenant.sh](server/lib/provision-scripts/provision-tenant.sh)) | Silo-tier path only, synthesizes behind `CDK_PARAM_SBT_SCRIPT_JOBS=true` (cost-redesign Sprint 7): `core-appplane-stack` (script is read from disk at synth via `fs.readFileSync` and embedded in SBT ScriptJob) **PLUS** upload source tarball via [scripts/utils/update-provision-source.sh](scripts/utils/update-provision-source.sh) (CodeBuild downloads it at runtime) | 0 (source tarball first) then 1 |
 | CORS config | `shared-infra-stack` | 1 |
 | Cognito config | `controlplane-stack` | 1 |
 | AdminWeb React code | CodePipeline rebuild via `controlplane-stack` (no direct S3 sync) | 1 |
 | Shared types (`@aibrains/shared-types`) — adding exports consumed by **AdminWeb** | `npm publish` the new version, then redeploy `controlplane-stack` so CodePipeline rebuilds AdminWeb. Workspace symlinks are invisible to CodeBuild. | 0 (publish) then 1 |
-| Shared types — ECS-services-only consumers | None (workspace symlink resolves at local `nest build`; no publish needed) | 0 |
-| Tenant locale defaults ([packages/shared-types/src/locale/tenant-locale-defaults.ts](packages/shared-types/src/locale/tenant-locale-defaults.ts)) | Bump + `npm publish` `@aibrains/shared-types`, then **`controlplane-stack`** redeploy (synth-time JSON inlined into tenant-seeder Lambda) + identity ECR push (entity has hand-duplicated copy). | 0 (publish) then 1 then 2 (ECS) |
+| Shared types — service-only consumers | None (workspace symlink resolves at local `nest build` / Lambda bundle time; no publish needed) | 0 |
+| Tenant locale defaults ([packages/shared-types/src/locale/tenant-locale-defaults.ts](packages/shared-types/src/locale/tenant-locale-defaults.ts)) | Bump + `npm publish` `@aibrains/shared-types`, then **`controlplane-stack`** redeploy (synth-time JSON inlined into tenant-seeder Lambda) + `tenant-template-stack-basic` (the identity entity has a hand-duplicated copy). | 0 (publish) then 1 |
 
-**Rule of thumb:** when in doubt, run `npx cdk diff <stack>` first. If the
-diff is empty, no CDK deploy needed — just the ECR push + ECS rolling update.
+**Rule of thumb:** when in doubt, run `npx cdk diff <stack>` first. A service
+code change always shows as a new function asset on `tenant-template-stack-basic`;
+an empty diff means nothing to deploy.
 
 ---
 
@@ -199,7 +200,7 @@ in the multi-hour CFN rollback window instead.
 ### Typecheck
 
 ```bash
-# Backend NestJS service (identity example — substitute academics/finance/rproxy)
+# Backend NestJS service (identity example — substitute academics/finance)
 cd server/application && npx nest build identity
 
 # CDK app (server/bin + server/lib). `nest build` does NOT compile this, and
@@ -307,13 +308,6 @@ no `tenantTag` or the `production` tag is refused (the request must carry
 [scripts/tenant/offboard.ts](scripts/tenant/offboard.ts) sets). A refusal or a
 failure emits the failure event and an email on `edforge-provisioning-alerts`.
 
-The SBT CodeBuild script jobs
-([provision-tenant.sh](server/lib/provision-scripts/provision-tenant.sh),
-[deprovision-tenant.sh](server/lib/provision-scripts/deprovision-tenant.sh),
-[update-provision-source.sh](scripts/utils/update-provision-source.sh)) remain
-in the repo as the deferred silo-tier path and synthesize only with
-`CDK_PARAM_SBT_SCRIPT_JOBS=true` (cost-redesign Sprint 7, C7.3).
-
 ### Known gotcha — lifecycle failures are events, not exceptions
 
 A permanent refusal (wrong tier, production tenant without confirmation) does
@@ -323,8 +317,6 @@ gets an email from `edforge-provisioning-alerts`. Unexpected errors do throw,
 so EventBridge retries them and `edforge-control-plane-functions-errors`
 fires. Verify a tenant's state with
 `TENANT_ID=… EXPECT=provisioned|deprovisioned npx tsx scripts/smoke-tests/tenant-lifecycle-lambda.ts`.
-The old SBT ISSUE-008 note (Step Functions masking CodeBuild failures) only
-applies while the script jobs are enabled.
 
 ## Two orthogonal axes: `status` vs `isActive`
 
@@ -465,33 +457,30 @@ Lambda and the BsDatePicker UI component.
 The following are the failure modes that have bitten the team most often.
 Every one is captured here because each was discovered the hard way.
 
-### Three-way route registration
+### Two-way route registration
 
-Every new API route touches **three** files in lockstep, not one:
+Every new API route touches **two** places in lockstep (plus regenerated OpenAPI):
 
 1. The NestJS controller method (`@Get / @Post / @Patch / @Delete`
    decorator) — what most engineers think of first.
-2. **[server/lib/tenant-api-prod.json](server/lib/tenant-api-prod.json)** —
+2. **[server/lib/tenant-api-prod.json](server/lib/tenant-api-prod.json)** +
+   **[server/lib/route-map.json](server/lib/route-map.json)** (if a new path
+   prefix is added), then run `npm run openapi:generate` to regenerate
+   [server/lib/tenant-api-lambda.json](server/lib/tenant-api-lambda.json) —
    the API Gateway OpenAPI spec is **hand-maintained**, NOT auto-derived
    from the NestJS controllers. A missing route here gives `403 SigV4` on
    the smoke (because API GW falls through to its IAM auth default rather
-   than reaching the Cognito-authed service).
-3. **[server/application/reverseproxy/nginx.template](server/application/reverseproxy/nginx.template)**
-   — only if the path prefix is **new** (e.g., a new top-level resource
-   like `/parents`). Existing prefixes (`/schools`, `/users`, `/tenants`,
-   …) auto-cover sub-paths via their `location ~ ^/<prefix>` block. A
-   missing route here gives `404` from nginx.
+   than reaching the Cognito-authed Lambda).
 
 **Symptom diagnosis post-deploy:**
 
 - `403 SigV4` → API GW route missing.
-- `404` with `nginx/…` server header → rproxy route missing.
 - `404` JSON body from the NestJS service → controller missing or path
   typo'd.
 
-The follow-up route-drift linter in
-[scripts/check-route-drift.ts](scripts/check-route-drift.ts) enforces this
-at build time; run it before any PR that adds an endpoint.
+The route-drift linter in [scripts/check-route-drift.ts](scripts/check-route-drift.ts)
+(`npm run lint:routes`) and `npm run openapi:check` enforce this at build time;
+run both before any PR that adds or modifies an endpoint.
 
 ### Cross-service DDB access needs an IAM grant (sibling of route-drift)
 
