@@ -147,6 +147,25 @@ export class FamilySearchService {
     });
   }
 
+  /**
+   * NET-2 (#752) — `includeMembers=true`: each family's member student ids from
+   * the family-member rows alone, without the roster read `include=members` makes.
+   */
+  async withMemberIds(schoolId: string, families: FamilyListItemDto[], context: RequestContext): Promise<FamilyListItemDto[]> {
+    if (families.length === 0) return [];
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [scope, members] = await Promise.all([
+      this.dataScope.resolveScope(context.userId, schoolId, context),
+      this.members(client, context.tenantId),
+    ]);
+    const idsOf = new Map<string, Set<string>>(families.map((f) => [f.id, new Set()]));
+    for (const m of members) {
+      if (scope.type !== 'school' && !scope.studentIds?.includes(m.studentId)) continue;
+      idsOf.get(m.familyId)?.add(m.studentId);
+    }
+    return families.map((f) => ({ ...f, memberStudentIds: [...idsOf.get(f.id)!].sort() }));
+  }
+
   private families(client: DynamoDBDocumentClient, tenantId: string, schoolId: string): Promise<FamilyEntity[]> {
     return queryEveryPage<FamilyEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDBClient.queryGSI<FamilyEntity>(
