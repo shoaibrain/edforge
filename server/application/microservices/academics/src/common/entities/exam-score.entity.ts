@@ -58,6 +58,9 @@ export interface ExamScore extends BaseEntity {
   // rawScore stays the rolled-up subject total (Σ componentScores when present).
   componentScores?: Record<string, number>;
 
+  // EXM-3 — the student does not sit the paper; rawScore is 0 and the paper is left off the card.
+  notTaking?: boolean;
+
   // Lifecycle
   status: ExamScoreStatus;            // 'entered' allows update; 'locked' rejects
   enteredBy: string;                  // userId
