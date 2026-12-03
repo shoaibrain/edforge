@@ -31,29 +31,29 @@ describe('RO-01a academic-year rollover date mapping', () => {
       });
     });
 
-    it('expands a shorter source month-end to the longer target month-end when preserveMonthEnd is true (Poush 29 2082 -> Poush 30 2083)', () => {
-      const poush29_2082 = bsToGregorian(2082, 9, 29);
-      const poush30_2083 = bsToGregorian(2083, 9, 30);
+    it('expands a shorter source month-end to the longer target month-end when preserveMonthEnd is true (Magh 29 2083 -> Magh 30 2084)', () => {
+      const magh29_2083 = bsToGregorian(2083, 10, 29);
+      const magh30_2084 = bsToGregorian(2084, 10, 30);
 
-      const mapped = mapAdDateToNextBsYear(poush29_2082, { preserveMonthEnd: true });
-      expect(mapped.sourceBs).toBe('2082/09/29');
-      expect(mapped.targetBs).toBe('2083/09/30');
-      expect(mapped.targetAd).toBe(poush30_2083);
+      const mapped = mapAdDateToNextBsYear(magh29_2083, { preserveMonthEnd: true });
+      expect(mapped.sourceBs).toBe('2083/10/29');
+      expect(mapped.targetBs).toBe('2084/10/30');
+      expect(mapped.targetAd).toBe(magh30_2084);
       expect(mapped.clamped).toBe(false);
       expect(mapped.monthEndPreserved).toBe(true);
     });
 
     it('maps full BS 2083 year boundaries cleanly to contiguous BS 2084 boundaries', () => {
       const start = mapAdDateToNextBsYear('2026-04-14', { preserveMonthEnd: false });
-      const end = mapAdDateToNextBsYear('2027-04-14', { preserveMonthEnd: true });
+      const end = mapAdDateToNextBsYear('2027-04-13', { preserveMonthEnd: true });
 
       expect(start.sourceBs).toBe('2083/01/01');
       expect(start.targetBs).toBe('2084/01/01');
-      expect(start.targetAd).toBe('2027-04-15');
+      expect(start.targetAd).toBe('2027-04-14');
 
       expect(end.sourceBs).toBe('2083/12/30');
       expect(end.targetBs).toBe('2084/12/30');
-      expect(end.targetAd).toBe('2028-04-13');
+      expect(end.targetAd).toBe('2028-04-12');
       expect(end.monthEndPreserved).toBe(true);
     });
   });

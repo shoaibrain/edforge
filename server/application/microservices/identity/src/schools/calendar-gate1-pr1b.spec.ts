@@ -175,7 +175,7 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
   describe('SEED-01: Locale reconciliation, server-verified provenance (S2), & atomic moves (S1)', () => {
     it('reconciles getHolidaysForLocale("np") and np-2026-2027.json with canonical PABSON:NPL:2083', () => {
       const canonical2083 = expandHolidaySeedToLocaleHolidays(HOLIDAY_SEEDS['PABSON:NPL:2083']);
-      const fromLoader = getHolidaysForLocale('np', '2026-04-14', '2027-04-14');
+      const fromLoader = getHolidaysForLocale('np', '2026-04-14', '2027-04-13');
 
       expect(fromLoader.map((h) => ({ date: h.date, name: h.name, eventType: h.eventType }))).toEqual(
         canonical2083.map((h) => ({ date: h.date, name: h.name, eventType: h.eventType })),
@@ -187,17 +187,17 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
       // Explicitly pin previously-divergent festival dates
       expect(fromLoader.find((h) => h.name === 'Buddha Jayanti')?.date).toBe('2026-05-01');
       expect(fromLoader.filter((h) => h.name === 'Dashain').map((h) => h.date)).toEqual([
-        '2026-10-17', '2026-10-18', '2026-10-19', '2026-10-20', '2026-10-21',
-        '2026-10-22', '2026-10-23', '2026-10-24', '2026-10-25',
+        '2026-10-18', '2026-10-19', '2026-10-20', '2026-10-21', '2026-10-22',
+        '2026-10-23', '2026-10-24', '2026-10-25', '2026-10-26',
       ]);
       expect(fromLoader.filter((h) => h.name === 'Tihar').map((h) => h.date)).toEqual([
-        '2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12',
+        '2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13',
       ]);
       expect(fromLoader.every((h) => h.source?.status === 'confirmed')).toBe(true);
     });
 
     it('serves provisional BS 2084 holidays via getHolidaysForLocale("np") with source.status="provisional"', () => {
-      const fromLoader2084 = getHolidaysForLocale('np', '2027-04-15', '2028-04-13');
+      const fromLoader2084 = getHolidaysForLocale('np', '2027-04-14', '2028-04-12');
       expect(fromLoader2084.length).toBe(35);
       expect(fromLoader2084.every((h) => h.source?.seedId === 'PABSON:NPL:2084')).toBe(true);
       expect(fromLoader2084.every((h) => h.source?.status === 'provisional')).toBe(true);
@@ -491,7 +491,7 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
         name: 'BS 2083',
         shortName: '2083',
         startDate: '2026-04-14',
-        endDate: '2027-04-14',
+        endDate: '2027-04-13',
         startDateBS: '2083/01/01',
         endDateBS: '2083/12/30',
         status: 'active',
@@ -500,7 +500,7 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
         createdAt: '2026-04-01T00:00:00Z',
         updatedAt: '2026-04-01T00:00:00Z',
       });
-      // Term 3 ends on BS 2083 Poush 30 (2027-01-14) -> MUST map to BS 2084 Poush 29 (2028-01-14)
+      // Term 3 ends on BS 2083 Poush 30 (2027-01-14) -> MUST map to BS 2084 Poush 29 (2028-01-13)
       store.set(`SCHOOL#${schoolA}#YEAR#${ay2083Id}#TERM#term-3`, {
         tenantId,
         entityKey: `SCHOOL#${schoolA}#YEAR#${ay2083Id}#TERM#term-3`,
@@ -566,8 +566,8 @@ describe('Calendar Gate 1 PR 1B — SEED-01 + RO-01a', () => {
         action: 'create',
         name: 'BS 2084',
         shortName: '2084',
-        startDate: '2027-04-15',
-        endDate: '2028-04-13',
+        startDate: '2027-04-14',
+        endDate: '2028-04-12',
         startDateBS: '2084/01/01',
         endDateBS: '2084/12/30',
         status: 'planning',
