@@ -12,6 +12,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   NotFoundException,
   BadRequestException,
   ConflictException,
@@ -21,6 +22,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { ResultCard } from '../common/entities/result-card.entity';
+import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import {
   Exam,
   createExamEntity,
@@ -57,6 +61,7 @@ export class ExamsService {
     private readonly eventsService: AcademicsEventsService,
     private readonly identityClient: IdentityClientService,
     private readonly tenantMetadataReader: TenantMetadataReaderService,
+    @Optional() private readonly audit?: AcademicAuditService,
   ) {}
 
   // ============================================================================
@@ -399,6 +404,18 @@ export class ExamsService {
       });
     }
 
+    const closeOverride = dto.targetStatus === 'closed' ? await this.closeOverrideReason(existing, dto, context) : undefined;
+    if (dto.targetStatus === 'published' && !dto.acknowledgeIncompleteRemarks) {
+      const missingRemarksCount = await this.countCardsMissingRemarks(client, examId);
+      if (missingRemarksCount > 0) {
+        throw new ConflictException({
+          errorCode: 'EXAM_PUBLISH_INCOMPLETE_REMARKS',
+          message: `${missingRemarksCount} result card(s) have no class-teacher remark or conduct; acknowledge to publish anyway`,
+          missingRemarksCount,
+        });
+      }
+    }
+
     const now = new Date().toISOString();
     // P1c — closing an exam kicks off result generation; mark it pending so the
     // FE shows "results pending" until the result-batch Lambda writes the cards
@@ -423,15 +440,18 @@ export class ExamsService {
       setClauses.push('resultGenerationStatus = :rgs');
       values[':rgs'] = 'pending';
     }
-    const updated = await this.dynamoDBClient.updateItem<Exam>(
-      client,
-      context.tenantId,
-      entityKey,
-      `SET ${setClauses.join(', ')}`,
-      values,
-      'version = :currentVersion',
-      { '#status': 'status' },
-    );
+    const updateExpression = `SET ${setClauses.join(', ')}`;
+    const updated = closeOverride
+      ? await this.closeWithAudit(client, context, existing, entityKey, updateExpression, values, closeOverride)
+      : await this.dynamoDBClient.updateItem<Exam>(
+        client,
+        context.tenantId,
+        entityKey,
+        updateExpression,
+        values,
+        'version = :currentVersion',
+        { '#status': 'status' },
+      );
 
     this.eventsService.publishExamStatusTransitioned(
       context.tenantId,
@@ -443,6 +463,62 @@ export class ExamsService {
     ).catch(err => this.logger.error('Failed to publish ExamStatusTransitioned event', err));
 
     return examEntityToDto(updated);
+  }
+
+  /** EXM-1 — the override reason when an exam closes before its endDate (tenant zone), else undefined. */
+  private async closeOverrideReason(exam: Exam, dto: ExamStatusTransitionDto, context: RequestContext): Promise<string | undefined> {
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (today >= exam.endDate) return undefined;
+    if (!dto.overrideReason) {
+      throw new ConflictException({
+        errorCode: 'EXAM_CLOSE_BEFORE_END_DATE',
+        message: `The exam ends on ${exam.endDate}; give an overrideReason (10+ characters) to close it early`,
+        endDate: exam.endDate,
+      });
+    }
+    return dto.overrideReason;
+  }
+
+  private async closeWithAudit(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    exam: Exam,
+    entityKey: string,
+    updateExpression: string,
+    values: Record<string, unknown>,
+    reason: string,
+  ): Promise<Exam> {
+    if (!this.audit) throw new Error('ExamsService: AcademicAuditService is not provided');
+    await this.audit.commit(client, context, [{
+      Update: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: updateExpression,
+        ExpressionAttributeValues: values,
+        ExpressionAttributeNames: { '#status': 'status' },
+        ConditionExpression: 'version = :currentVersion',
+      },
+    }], [{
+      schoolId: exam.schoolId,
+      action: 'EXAM_CLOSED_EARLY',
+      target: { type: 'exam', id: exam.examId },
+      before: { status: exam.status },
+      after: { status: 'closed', endDate: exam.endDate },
+      reason,
+    }]);
+    return (await this.dynamoDBClient.getItem<Exam>(client, context.tenantId, entityKey, true)) as Exam;
+  }
+
+  /** EXM-2 — live result cards of the exam with no class-teacher remark or no conduct. */
+  private async countCardsMissingRemarks(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, examId: string): Promise<number> {
+    const cards = await queryEveryPage<ResultCard>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ResultCard>(
+        client, 'GSI3', `exam#${examId}`, 'result-card#', 'begins_with',
+        undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    return cards.filter((c) => c.isActive !== false && (!c.classTeacherRemark?.trim() || !c.conduct?.trim())).length;
   }
 
   // ============================================================================
