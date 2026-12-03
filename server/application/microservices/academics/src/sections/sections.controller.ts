@@ -60,6 +60,7 @@ import {
   SectionResponseDto,
   StudentSectionResponseDto,
   SectionRosterResponseDto,
+  SectionsSummaryResponseDto,
 } from '@aibrains/shared-types';
 import {
   BatchEnrollStudentsInSectionDtoZ,
@@ -80,6 +81,7 @@ import {
 import { SectionRulesService } from './section-rules.service';
 import { SectionLifecycleService } from './section-lifecycle.service';
 import { SectionRosterPdfService } from './section-roster-pdf.service';
+import { SectionsSummaryService } from './sections-summary.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -100,6 +102,7 @@ export class SectionsController {
     private readonly sectionRules: SectionRulesService,
     private readonly lifecycle: SectionLifecycleService,
     private readonly rosterPdf: SectionRosterPdfService,
+    private readonly summaryService: SectionsSummaryService,
   ) {}
 
   /**
@@ -167,6 +170,26 @@ export class SectionsController {
       total: result.total,
       ...(result.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * NET-1 — every open classroom with its student count, the day's attendance
+   * and the term's gradebook, in one request.
+   * GET /academics/sections/summary?schoolId=xxx&termId=xxx&date=yyyy-mm-dd&academicYearId=xxx
+   */
+  @Get('summary')
+  @UseGuards(PermissionGuard, AcademicAggregatesStaffOnlyGuard)
+  @RequirePermission({ resource: 'scheduling', action: 'view' })
+  async getSectionsSummary(
+    @Query('schoolId') schoolId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Query('termId') termId?: string,
+    @Query('date') date?: string,
+    @Query('academicYearId') academicYearId?: string,
+  ): Promise<SectionsSummaryResponseDto> {
+    this.logger.log(`GET /academics/sections/summary — schoolId=${schoolId} termId=${termId || '[none]'} date=${date || '[today]'}`);
+    return this.summaryService.summary({ schoolId, termId: termId || undefined, date: date || undefined, academicYearId: academicYearId || undefined }, this.buildContext(tenant, req));
   }
 
   /**
