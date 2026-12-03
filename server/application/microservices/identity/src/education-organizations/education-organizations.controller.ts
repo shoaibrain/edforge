@@ -18,7 +18,6 @@ import {
   Req,
   HttpCode,
   HttpStatus,
-  NotFoundException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { EducationOrganizationsService } from './education-organizations.service';
@@ -82,19 +81,16 @@ export class EducationOrganizationsController {
 
   /**
    * Get the tenant's State Education Agency
-   * GET /education-organizations/sea
+   * GET /education-organizations/sea — `{ item: null }` when none is set up (ST-4).
    */
   @Get('sea')
   async getSEA(
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SeaResponseDto> {
+  ): Promise<SeaResponseDto | { item: null }> {
     const context = this.buildContext(tenant, req);
     const sea = await this.edOrgService.getSEA(context);
-    if (!sea) {
-      throw new NotFoundException('No State Education Agency configured for this tenant');
-    }
-    return sea;
+    return sea ?? { item: null };
   }
 
   /**
