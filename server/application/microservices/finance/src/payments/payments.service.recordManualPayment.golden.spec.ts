@@ -289,6 +289,27 @@ describe('GOLDEN — single-target recordManualPayment transact composition (pre
     expect(acctUpdate.ExpressionAttributeValues[':toOpening']).toBe(500);
   });
 
+  it.each([
+    ['esewa', 'eSewa'],
+    ['khalti', 'Khalti'],
+    ['fonepay', 'Fonepay'],
+    ['connectips', 'connectIPS'],
+  ])('FIT-6: a %s payment is recorded by hand like cash, with its wallet reference as the transaction id', async (gateway, label) => {
+    const { service, mocks } = buildService();
+    mocks.invoicesService.getEntity.mockResolvedValue(makeInvoice());
+    mocks.dynamoDBClient.getItem.mockResolvedValue(makeAccount());
+
+    const dto: any = { invoiceId: INVOICE_ID, gateway, amount: 2000, referenceNumber: 'WALLET-123' };
+    await service.recordManualPayment(SCHOOL_ID, dto, ctx);
+
+    const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
+    const payment = items[0].Put.Item as PaymentEntity;
+    expect(payment).toMatchObject({ gateway, status: 'completed', gatewayTransactionId: 'WALLET-123', receiptNumber: 'RCP-2026-0042' });
+    expect(payment.gatewaySessionId).toBeUndefined();
+    expect(mocks.studentAccountsService.buildCompositeLedgerTransactItems.mock.calls[0][1][0].description)
+      .toBe(`Payment RCP-2026-0042 via ${label} · invoice INV-2026-0001`);
+  });
+
   it('idempotency-key hit short-circuits: returns existing row DTO, zero writes', async () => {
     const { service, mocks } = buildService();
     const existing: Partial<PaymentEntity> = {
