@@ -127,6 +127,7 @@ type Visible = ((row: Pick<ExamScore, 'examCourseId' | 'studentId'>) => boolean)
 interface ScoreFields {
   rawScore: number;
   componentScores?: Record<string, number>;
+  notTaking?: boolean;
   correlationId?: string;
 }
 
@@ -166,13 +167,16 @@ export class ExamScoresService {
 
     const exam = await this.writableExam(client, context, schoolId, examId, 'record scores');
 
-    if (dto.rawScore > examCourse.maxMarks) {
+    const notTaking = dto.notTaking === true;
+    const rawScore = notTaking ? 0 : dto.rawScore ?? 0;
+    const componentScores = notTaking ? undefined : dto.componentScores;
+    if (rawScore > examCourse.maxMarks) {
       throw new BadRequestException({
         errorCode: 'SCORE_EXCEEDS_MAX',
-        message: `rawScore (${dto.rawScore}) exceeds ExamCourse.maxMarks (${examCourse.maxMarks})`,
+        message: `rawScore (${rawScore}) exceeds ExamCourse.maxMarks (${examCourse.maxMarks})`,
       });
     }
-    validateComponentScores(dto.rawScore, dto.componentScores, examCourse);
+    validateComponentScores(rawScore, componentScores, examCourse);
 
     const enrollments = await this.resolveEnrollments(
       client, context, schoolId, exam.academicYearId, [dto.enrollmentId],
@@ -183,12 +187,12 @@ export class ExamScoresService {
     const visible = await this.visibility(client, context, schoolId, examId);
     if (visible && !visible({ examCourseId: dto.examCourseId, studentId })) throw outOfScope();
 
-    const fields: ScoreFields = { rawScore: dto.rawScore, componentScores: dto.componentScores, correlationId: dto.correlationId };
+    const fields: ScoreFields = { rawScore, componentScores, notTaking, correlationId: dto.correlationId };
     const rows = await this.pairRows(client, context.tenantId, schoolId, examId, dto.examCourseId, dto.enrollmentId);
     const current = newestExamScore(rows.filter(isLive));
     if (current) {
       const updated = await this.applyUpdate(client, context, current, fields, false);
-      this.publishUpdated(context, updated, ['rawScore', 'componentScores']);
+      this.publishUpdated(context, updated, ['rawScore', 'componentScores', 'notTaking']);
       return examScoreEntityToDto(updated);
     }
 
@@ -205,8 +209,9 @@ export class ExamScoresService {
         studentId,
         academicYearId: enrollment?.academicYearId ?? exam.academicYearId,
         termId: exam.termId,
-        rawScore: dto.rawScore,
-        componentScores: dto.componentScores,
+        rawScore,
+        componentScores,
+        ...(notTaking && { notTaking: true }),
         status: 'entered',
         enteredBy: context.userId,
         enteredAt: now,
@@ -228,7 +233,7 @@ export class ExamScoresService {
       const holder = await this.dynamoDBClient.getItem<ExamScore>(client, context.tenantId, entity.entityKey, true);
       if (!holder) throw err;
       const updated = await this.applyUpdate(client, context, holder, fields, !isLive(holder));
-      this.publishUpdated(context, updated, ['rawScore', 'componentScores']);
+      this.publishUpdated(context, updated, ['rawScore', 'componentScores', 'notTaking']);
       return examScoreEntityToDto(updated);
     }
 
@@ -239,7 +244,7 @@ export class ExamScoresService {
       dto.examCourseId,
       dto.enrollmentId,
       schoolId,
-      dto.rawScore,
+      rawScore,
     ).catch(err => this.logger.error('Failed to publish ExamScoreRecorded event', err));
 
     return examScoreEntityToDto(entity);
@@ -336,8 +341,13 @@ export class ExamScoresService {
     const existing = await this.liveScore(client, context, schoolId, examId, examScoreId);
     await this.writableExam(client, context, schoolId, examId, 'update scores');
 
-    const rawScore = dto.rawScore ?? existing.rawScore;
-    const componentScores = dto.componentScores ?? existing.componentScores;
+    // Entering marks on a not-taking score takes it back.
+    const notTaking = dto.notTaking ?? (dto.rawScore !== undefined ? false : existing.notTaking === true);
+    if (!notTaking && existing.notTaking && dto.rawScore === undefined) {
+      throw new BadRequestException({ errorCode: 'SCORE_REQUIRED', message: 'rawScore is required to mark a not-taking paper as taken' });
+    }
+    const rawScore = notTaking ? 0 : dto.rawScore ?? existing.rawScore;
+    const componentScores = notTaking ? undefined : dto.componentScores ?? existing.componentScores;
     const examCourse = await this.dynamoDBClient.getItem<ExamCourse>(
       client,
       context.tenantId,
@@ -356,7 +366,7 @@ export class ExamScoresService {
     const visible = await this.visibility(client, context, schoolId, examId);
     if (visible && !visible(existing)) throw outOfScope();
 
-    const updated = await this.applyUpdate(client, context, existing, { rawScore, componentScores }, false);
+    const updated = await this.applyUpdate(client, context, existing, { rawScore, componentScores, notTaking }, false);
     this.publishUpdated(context, updated, Object.keys(dto));
     return examScoreEntityToDto(updated);
   }
@@ -449,13 +459,15 @@ export class ExamScoresService {
           message: `ExamCourse ${s.examCourseId} not found in exam ${examId}`,
         });
       }
-      if (s.rawScore > ec.maxMarks) {
+      if (s.notTaking) continue;
+      const rawScore = s.rawScore ?? 0;
+      if (rawScore > ec.maxMarks) {
         throw new BadRequestException({
           errorCode: 'SCORE_EXCEEDS_MAX',
-          message: `Score ${s.rawScore} exceeds maxMarks ${ec.maxMarks} for ExamCourse ${s.examCourseId}`,
+          message: `Score ${rawScore} exceeds maxMarks ${ec.maxMarks} for ExamCourse ${s.examCourseId}`,
         });
       }
-      validateComponentScores(s.rawScore, s.componentScores, ec);
+      validateComponentScores(rawScore, s.componentScores, ec);
     }
 
     const enrollments = await this.resolveEnrollments(
@@ -490,7 +502,13 @@ export class ExamScoresService {
       let updated = 0;
 
       const transactItems = chunkScores.map(s => {
-        const fields: ScoreFields = { rawScore: s.rawScore, componentScores: s.componentScores, correlationId: dto.correlationId };
+        const notTaking = s.notTaking === true;
+        const fields: ScoreFields = {
+          rawScore: notTaking ? 0 : s.rawScore ?? 0,
+          componentScores: notTaking ? undefined : s.componentScores,
+          notTaking,
+          correlationId: dto.correlationId,
+        };
         const deterministicId = examScoreIdFor(examId, s.examCourseId, s.enrollmentId);
         const target = liveByPair.get(pairKey(s.examCourseId, s.enrollmentId)) ?? byId.get(deterministicId);
         if (target) {
@@ -510,8 +528,9 @@ export class ExamScoresService {
             studentId: enrollments.get(s.enrollmentId)?.studentId ?? 'unknown',
             academicYearId: exam.academicYearId,
             termId: exam.termId,
-            rawScore: s.rawScore,
-            componentScores: s.componentScores,
+            rawScore: fields.rawScore,
+            componentScores: fields.componentScores,
+            ...(notTaking && { notTaking: true }),
             status: 'entered',
             enteredBy: context.userId,
             enteredAt: now,
@@ -695,6 +714,12 @@ export class ExamScoresService {
       values[':componentScores'] = fields.componentScores;
     } else {
       remove.push('componentScores');
+    }
+    if (fields.notTaking) {
+      set.push('notTaking = :notTaking');
+      values[':notTaking'] = true;
+    } else {
+      remove.push('notTaking');
     }
     if (fields.correlationId) {
       set.push('correlationId = :correlationId');
