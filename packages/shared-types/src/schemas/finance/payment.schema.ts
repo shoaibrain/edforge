@@ -8,7 +8,7 @@
  */
 
 import { z } from 'zod';
-import { paymentStatusEnum, paymentGatewayEnum, currencyEnum, moneyAmount } from './common';
+import { paymentStatusEnum, paymentGatewayEnum, manualPaymentGatewayEnum, currencyEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
 
 /** True for a `YYYY-MM-DD` string naming a date that exists (rejects 2026-02-30). */
@@ -417,7 +417,7 @@ export const initiatePaymentResponseSchema = z.object({
 export type InitiatePaymentResponse = z.infer<typeof initiatePaymentResponseSchema>;
 
 // ============================================================================
-// RECORD MANUAL PAYMENT (cash, bank_transfer, cheque)
+// RECORD MANUAL PAYMENT (cash, bank_transfer, cheque, record-only wallets)
 // ============================================================================
 
 /**
@@ -506,7 +506,7 @@ export const recordManualPaymentSchema = z.object({
   applications: z.array(manualPaymentApplicationInputSchema).min(1).max(20).optional(),
   /** EPIC-FB FB-4.1 — optional family stamp for reporting/rollups. */
   familyId: uuidSchema.optional(),
-  gateway: z.enum(['cash', 'bank_transfer', 'cheque']),
+  gateway: manualPaymentGatewayEnum,
   amount: moneyAmount(),
   /**
    * Optional. Always inherited from the referenced invoice(s); when
