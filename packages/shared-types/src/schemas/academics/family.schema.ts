@@ -202,6 +202,8 @@ export type FamilyListInclude = (typeof FAMILY_LIST_INCLUDES)[number];
 export const familyListItemSchema = familyResponseSchema.extend({
   children: z.array(familyChildSchema).optional(),
   guardians: z.array(guardianDirectoryItemSchema).optional(),
+  /** NET-2 (#752) — with `?includeMembers=true`, the family's member student ids. */
+  memberStudentIds: z.array(z.string()).optional(),
 });
 export type FamilyListItemDto = z.infer<typeof familyListItemSchema>;
 

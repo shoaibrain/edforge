@@ -117,3 +117,33 @@ describe('FamilySearchService.withMembers — the families list with include=mem
     expect(directory.roster).not.toHaveBeenCalled();
   });
 });
+
+describe('FamilySearchService.withMemberIds — the families list with includeMembers=true (NET-2, #752)', () => {
+  const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'User' } as any;
+  const dto = (familyId: string) => ({ id: familyId, schoolId: SCHOOL, name: `${familyId} family`, primaryContact: { name: 'x' }, createdBy: 'x', createdAt: 'x', updatedAt: 'x' }) as any;
+  const members = [{ familyId: 'f1', studentId: 'b' }, { familyId: 'f1', studentId: 'a' }, { familyId: 'f2', studentId: 'c' }, { familyId: 'elsewhere', studentId: 'a' }];
+  function build(scope: any = { type: 'school', role: 'Principal' }) {
+    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn().mockResolvedValue({ items: members, hasMore: false }) };
+    const directory: any = { roster: jest.fn() };
+    return { svc: new FamilySearchService(ddb, { resolveScope: jest.fn().mockResolvedValue(scope) } as any, directory), ddb, directory };
+  }
+
+  it('gives each family its sorted member student ids from the member rows, with no roster read', async () => {
+    const { svc, directory } = build();
+    const items = await svc.withMemberIds(SCHOOL, [dto('f1'), dto('f2'), dto('f3')], ctx);
+    expect(items.map((i) => [i.id, i.memberStudentIds])).toEqual([['f1', ['a', 'b']], ['f2', ['c']], ['f3', []]]);
+    expect(directory.roster).not.toHaveBeenCalled();
+  });
+
+  it('keeps to a class scope', async () => {
+    const { svc } = build({ type: 'class', role: 'Teacher', studentIds: ['b'] });
+    const [f1] = await svc.withMemberIds(SCHOOL, [dto('f1')], ctx);
+    expect(f1.memberStudentIds).toEqual(['b']);
+  });
+
+  it('an empty page reads nothing', async () => {
+    const { svc, ddb } = build();
+    expect(await svc.withMemberIds(SCHOOL, [], ctx)).toEqual([]);
+    expect(ddb.query).not.toHaveBeenCalled();
+  });
+});
