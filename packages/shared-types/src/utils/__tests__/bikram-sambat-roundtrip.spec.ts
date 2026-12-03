@@ -81,6 +81,6 @@ describe('gregorianToBs — TZ fix (date-only ISO anchored to noon-local)', () =
     expect(gregorianToBs('2026-04-14')).toEqual({ year: 2083, month: 1, day: 1 });
     expect(gregorianToBs('2026-04-16')).toEqual({ year: 2083, month: 1, day: 3 });
     expect(gregorianToBs('2026-07-16')).toEqual({ year: 2083, month: 3, day: 32 });
-    expect(gregorianToBs('2027-04-14')).toEqual({ year: 2083, month: 12, day: 30 });
+    expect(gregorianToBs('2027-04-13')).toEqual({ year: 2083, month: 12, day: 30 });
   });
 });
