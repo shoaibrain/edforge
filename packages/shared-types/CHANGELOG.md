@@ -6,6 +6,21 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.109.0] — prepared 2026-12-03 (publish is an owner action)
+
+Bulk PR 1 (#752). Consumers on `^0.108.x` must bump: a caret on 0.x does not cross minors.
+
+### Fixed
+- `bikram-sambat`: BS 2082 and 2083 month lengths corrected to `[31,31,32,31,31,31,30,29,30,29,30,30]` (2083 was 366 days). 1 Baishakh 2084 is now 2027-04-14. The PABSON 2083/2084 holiday fixtures were re-derived from their BS dates.
+
+### Added
+- `examStatusTransitionSchema`: `overrideReason` (10–500 chars) to close an exam before its end date, and `acknowledgeIncompleteRemarks` to publish with result cards missing remark or conduct.
+- Exam scores: `notTaking` on create, bulk, update and response; `rawScore` is optional when `notTaking` is true.
+- `manualPaymentGatewayEnum` (`cash`, `bank_transfer`, `cheque`, `esewa`, `khalti`, `fonepay`, `connectips`) used by `recordManualPaymentSchema`.
+- Finance dashboard summary: `previousBalanceOutstanding` and `previousBalanceAccounts`.
+- `sections-summary.schema`: `sectionsSummaryQuerySchema`, `sectionSummaryItemSchema`, `sectionsSummaryResponseSchema`.
+- `familyListItemSchema.memberStudentIds`.
+
 ## [0.108.0] — prepared 2026-11-29 (publish is an owner action)
 
 Opt-in fee structures and student fee assignments (#1589). Consumers on `^0.107.x` must bump: a caret on 0.x does not cross minors.
