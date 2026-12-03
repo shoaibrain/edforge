@@ -11,7 +11,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ExamsService } from './exams.service';
-import { examPatternKeySchema, getArchetypeDefaults } from '@aibrains/shared-types';
+import { examPatternKeySchema, examStatusTransitionSchema, getArchetypeDefaults } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities/base.entity';
 
 const ctx: RequestContext = {
@@ -194,7 +194,7 @@ const ACTIVE_EXAM = {
 };
 const TOMBSTONED_EXAM = { ...ACTIVE_EXAM, isActive: false };
 
-function makeServiceWith(ddb: any, events: any = {}) {
+function makeServiceWith(ddb: any, events: any = {}, audit?: any) {
   return new ExamsService(
     ddb,
     {
@@ -202,8 +202,9 @@ function makeServiceWith(ddb: any, events: any = {}) {
       publishExamStatusTransitioned: jest.fn(async () => undefined),
       ...events,
     } as any,
-    {} as any,
+    { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu') } as any,
     { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    audit,
   );
 }
 
@@ -306,6 +307,76 @@ describe('ExamsService.transitionStatus result-generation backbone (P1c)', () =>
     const [, , , updateExpr, exprValues] = updateItem.mock.calls[0] as any[];
     expect(updateExpr).not.toContain('resultGenerationStatus');
     expect(exprValues[':rgs']).toBeUndefined();
+  });
+});
+
+describe('ExamsService.transitionStatus close and publish guards (EXM-1, EXM-2)', () => {
+  const FUTURE_END = { ...ACTIVE_EXAM, status: 'in_progress' as const, endDate: '2999-01-01' };
+  const CLOSED = { ...ACTIVE_EXAM, status: 'closed' as const };
+  const card = (classTeacherRemark: string | null, conduct: string | null, isActive = true) => ({ classTeacherRemark, conduct, isActive });
+
+  it('refuses to close before endDate without an overrideReason, and writes nothing', async () => {
+    const updateItem = jest.fn();
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => FUTURE_END), updateItem });
+    await expect(service.transitionStatus('e1', 's1', { targetStatus: 'closed' } as any, ctx)).rejects.toMatchObject({
+      response: { errorCode: 'EXAM_CLOSE_BEFORE_END_DATE', endDate: '2999-01-01' },
+    });
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
+  it('closes early with an overrideReason in one transaction with an audit row', async () => {
+    const updateItem = jest.fn();
+    const commit = jest.fn(async () => 'committed');
+    const getItem = jest.fn<any>().mockResolvedValueOnce(FUTURE_END).mockResolvedValueOnce({ ...FUTURE_END, status: 'closed' });
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem, updateItem, getTableName: () => 'tbl' }, {}, { commit });
+    const out = await service.transitionStatus('e1', 's1', { targetStatus: 'closed', overrideReason: 'Board moved the last paper' } as any, ctx);
+    expect(out.status).toBe('closed');
+    expect(updateItem).not.toHaveBeenCalled();
+    const [, , items, events] = commit.mock.calls[0] as any[];
+    expect(items[0].Update.ExpressionAttributeValues[':rgs']).toBe('pending');
+    expect(events[0]).toMatchObject({ action: 'EXAM_CLOSED_EARLY', target: { type: 'exam' }, reason: 'Board moved the last paper' });
+  });
+
+  it('closes on or after endDate without a reason or an audit row', async () => {
+    const updateItem = jest.fn(async () => ({ ...ACTIVE_EXAM, status: 'closed' }));
+    const commit = jest.fn();
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => ({ ...ACTIVE_EXAM, status: 'in_progress' })), updateItem }, {}, { commit });
+    await service.transitionStatus('e1', 's1', { targetStatus: 'closed' } as any, ctx);
+    expect(updateItem).toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('refuses to publish while live result cards lack a remark or conduct', async () => {
+    const updateItem = jest.fn();
+    const queryGSI = jest.fn(async () => ({ items: [card('Good', 'A'), card(null, 'A'), card('Fine', ' '), card(null, null, false)], hasMore: false }));
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => CLOSED), updateItem, queryGSI });
+    await expect(service.transitionStatus('e1', 's1', { targetStatus: 'published' } as any, ctx)).rejects.toMatchObject({
+      response: { errorCode: 'EXAM_PUBLISH_INCOMPLETE_REMARKS', missingRemarksCount: 2 },
+    });
+    expect((queryGSI.mock.calls[0] as any[]).slice(1, 4)).toEqual(['GSI3', 'exam#e1', 'result-card#']);
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
+  it('publishes with acknowledgeIncompleteRemarks without counting cards', async () => {
+    const updateItem = jest.fn(async () => ({ ...CLOSED, status: 'published' }));
+    const queryGSI = jest.fn();
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => CLOSED), updateItem, queryGSI });
+    await service.transitionStatus('e1', 's1', { targetStatus: 'published', acknowledgeIncompleteRemarks: true } as any, ctx);
+    expect(queryGSI).not.toHaveBeenCalled();
+    expect(updateItem).toHaveBeenCalled();
+  });
+
+  it('publishes when every live card has a remark and conduct', async () => {
+    const updateItem = jest.fn(async () => ({ ...CLOSED, status: 'published' }));
+    const queryGSI = jest.fn(async () => ({ items: [card('Good', 'A'), card(null, null, false)], hasMore: false }));
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => CLOSED), updateItem, queryGSI });
+    await service.transitionStatus('e1', 's1', { targetStatus: 'published' } as any, ctx);
+    expect(updateItem).toHaveBeenCalled();
+  });
+
+  it('the transition schema wants an overrideReason of 10+ characters', () => {
+    expect(examStatusTransitionSchema.safeParse({ targetStatus: 'closed', overrideReason: 'too short' }).success).toBe(false);
+    expect(examStatusTransitionSchema.safeParse({ targetStatus: 'closed', overrideReason: 'long enough reason' }).success).toBe(true);
   });
 });
 
