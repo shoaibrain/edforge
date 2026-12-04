@@ -38,13 +38,23 @@ export interface HttpResponse {
   body: string;
 }
 
+export interface BuildPhaseInfo {
+  phaseType?: string;
+  phaseStatus?: string;
+  durationInSeconds?: number;
+}
+
 export interface BuildInfo {
   id: string;
   number?: number;
   projectName?: string;
   status?: string;
   resolvedSourceVersion?: string;
+  startTimeMs?: number;
+  endTimeMs?: number;
   env: Record<string, string>;
+  exportedEnv?: Record<string, string>;
+  phases?: BuildPhaseInfo[];
 }
 
 export interface StartBuildInput {
@@ -64,7 +74,12 @@ export interface Deps {
 
 // Keep in step with ALLOWED_STACKS / normalize_stacks in scripts/deploy/codebuild-run.sh;
 // the runner validates again in preflight.
-const ALLOWED_STACKS = ['shared-infra-stack', 'tenant-template-stack-basic', 'analytics-stack', 'core-appplane-stack'];
+export const ALLOWED_STACKS = [
+  'shared-infra-stack',
+  'tenant-template-stack-basic',
+  'analytics-stack',
+  'core-appplane-stack',
+];
 const PRESETS: Record<string, string[]> = {
   'all-basic-ordered': ['shared-infra-stack', 'tenant-template-stack-basic'],
   identity: ['tenant-template-stack-basic'],

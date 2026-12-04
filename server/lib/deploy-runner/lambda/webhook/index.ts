@@ -1,4 +1,10 @@
 import { createAwsDeps } from './aws';
+import {
+  handleBuildStateChange,
+  isCodeBuildStateChangeEvent,
+  type CodeBuildStateChangeEvent,
+  type CompletionResult,
+} from './completion';
 import { configFromEnv, handleRequest, type Deps, type HttpResponse } from './core';
 
 interface FunctionUrlEvent {
@@ -10,16 +16,31 @@ interface FunctionUrlEvent {
 
 let deps: Deps | undefined;
 
-export const handler = async (event: FunctionUrlEvent): Promise<HttpResponse> => {
+export const handler = async (
+  event: FunctionUrlEvent | CodeBuildStateChangeEvent,
+): Promise<HttpResponse | CompletionResult> => {
   const cfg = configFromEnv(process.env);
   deps ??= createAwsDeps(cfg.projectName, cfg.repository);
+
+  if (isCodeBuildStateChangeEvent(event)) {
+    try {
+      return await handleBuildStateChange(event, cfg, deps);
+    } catch (err) {
+      console.log(`completion error: ${(err as Error).name}`);
+      throw err;
+    }
+  }
+
+  const httpEvent = event as FunctionUrlEvent;
   const headers = Object.fromEntries(
-    Object.entries(event.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+    Object.entries(httpEvent.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
   );
-  const body = event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : (event.body ?? '');
+  const body = httpEvent.isBase64Encoded
+    ? Buffer.from(httpEvent.body ?? '', 'base64').toString('utf8')
+    : (httpEvent.body ?? '');
   try {
     return await handleRequest(
-      { method: event.requestContext?.http?.method ?? 'GET', headers, body },
+      { method: httpEvent.requestContext?.http?.method ?? 'GET', headers, body },
       cfg,
       deps,
     );
