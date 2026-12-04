@@ -72,7 +72,7 @@ describe('checkAgreements (FIN-AG.3)', () => {
   });
 
   it('a window stored in BS is also read as BS (S5)', () => {
-    expect(bsReadWindow({ effectiveFrom: '2082-04-01', effectiveTo: '2083-03-31' })).toEqual({ from: '2025-07-16', to: '2026-07-15' });
+    expect(bsReadWindow({ effectiveFrom: '2082-04-01', effectiveTo: '2083-03-31' })).toEqual({ from: '2025-07-17', to: '2026-07-15' });
     expect(bsReadWindow({ effectiveFrom: '2026-09-01', effectiveTo: '2027-06-30' })).toBeUndefined();
     const found = checkAgreements(rows({
       agreements: [agreement({ effectiveFrom: '2082-04-01', effectiveTo: '2083-03-31' })],
