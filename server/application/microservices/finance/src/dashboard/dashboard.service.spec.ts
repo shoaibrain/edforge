@@ -73,8 +73,8 @@ describe('DashboardService.fetchAllEntities — base64 cursor decode (hotfix 202
     ddb.queryGSI.mockResolvedValue({ items: [], hasMore: false });
 
     await expect(service.getSummary(SCHOOL, CTX)).resolves.toBeDefined();
-    // 3 calls total: INVOICE + PAYMENT + (FB-5.5) AGREEMENT#active# prefix
-    expect(ddb.queryGSI).toHaveBeenCalledTimes(3);
+    // INVOICE + PAYMENT + (FB-5.5) AGREEMENT#active# + (FIN-2) BILLING_ACCOUNT
+    expect(ddb.queryGSI).toHaveBeenCalledTimes(4);
   });
 
   it('multi-page result — second queryGSI call receives the DECODED cursor, not the raw base64 string', async () => {
@@ -493,6 +493,38 @@ describe('DashboardService — money collected against previous balances', () =>
     expect(summary.previousBalanceCollected).toBe(1500);
     expect(summary.totalCollected).toBe(2000);
     expect(summary.collectionRate).toBe(100);
+  });
+});
+
+describe('DashboardService — FIN-2 previous dues still owed', () => {
+  it('sums opening balance left on each account, beside and never inside invoiced outstanding', async () => {
+    const ddb = makeMockDdb();
+    const service = new DashboardService(ddb as never);
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
+      const prefix = args[3] as string;
+      if (prefix === 'INVOICE') {
+        return { items: [makeInvoiceItem({ status: 'issued', grandTotal: 2000, amountPaid: 0, amountDue: 2000 })], hasMore: false };
+      }
+      if (prefix === 'BILLING_ACCOUNT') {
+        return {
+          items: [
+            { entityType: 'BILLING_ACCOUNT', openingBalance: 5000, openingBalanceSettled: 1500 },
+            { entityType: 'BILLING_ACCOUNT', openingBalance: 800 },
+            { entityType: 'BILLING_ACCOUNT', openingBalance: 300, openingBalanceSettled: 300 },
+            { entityType: 'BILLING_ACCOUNT', openingBalance: 100, openingBalanceSettled: 400 },
+            { entityType: 'BILLING_ACCOUNT', balance: 900 },
+          ],
+          hasMore: false,
+        };
+      }
+      return { items: [], hasMore: false };
+    });
+
+    const summary = await service.getSummary(SCHOOL, CTX);
+
+    expect(summary.previousBalanceOutstanding).toBe(4300);
+    expect(summary.previousBalanceAccounts).toBe(2);
+    expect(summary.outstanding).toBe(2000);
   });
 });
 

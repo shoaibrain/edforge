@@ -870,3 +870,39 @@ describe('TermAggregationService.aggregateTermResults', () => {
     expect(out.perEnrollment[0].termGpa).toBeCloseTo(3.6, 2);
   });
 });
+
+describe('TermAggregationService — EXM-3 not-taking papers', () => {
+  const service = new TermAggregationService();
+
+  it('leaves a not-taking paper off the card: no NG, out of the denominator, the student still ranks', () => {
+    const ec1 = buildExamCourse('ec-1', 'c-math', 100);
+    const ec2 = buildExamCourse('ec-2', 'c-eng', 100);
+    const out = service.aggregateTermResults({
+      exam: buildExam(),
+      examCourses: [ec1, ec2],
+      examScores: [
+        buildExamScore('s-1', 'ec-1', 'enroll-1', 80),
+        buildExamScore('s-2', 'ec-2', 'enroll-1', 0, { notTaking: true }),
+      ],
+      enrollments: new Map([['enroll-1', buildEnrollment('enroll-1', 'student-real-1')]]),
+      gradingPolicy: buildGradingPolicy(),
+      isTerminalExam: false,
+    });
+    const row = out.perEnrollment[0];
+    expect(row.courseScores.map((c) => c.examCourseId)).toEqual(['ec-1']);
+    expect(row.courseScores[0].notGraded).toBeUndefined();
+    expect([row.totalScore, row.totalMaxMarks, row.percentage, row.classRank]).toEqual([80, 100, 80, 1]);
+  });
+
+  it('a student taking no paper gets no card', () => {
+    const out = service.aggregateTermResults({
+      exam: buildExam(),
+      examCourses: [buildExamCourse('ec-1', 'c-math', 100)],
+      examScores: [buildExamScore('s-1', 'ec-1', 'enroll-1', 0, { notTaking: true })],
+      enrollments: new Map([['enroll-1', buildEnrollment('enroll-1', 'student-real-1')]]),
+      gradingPolicy: buildGradingPolicy(),
+      isTerminalExam: false,
+    });
+    expect(out.perEnrollment).toHaveLength(0);
+  });
+});

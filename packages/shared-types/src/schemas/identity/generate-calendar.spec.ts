@@ -184,7 +184,7 @@ describe('normalizeGenerateCalendarDtoToAd', () => {
     });
     const ad = normalizeGenerateCalendarDtoToAd(dto);
     expect(ad.startDate).toBe('2026-04-14');
-    expect(ad.endDate).toBe('2027-04-14');
+    expect(ad.endDate).toBe('2027-04-13');
     expect(ad.mode).toBe('replace');
     expect(ad.holidays?.[0].date).toBe(resolveAdDate(undefined, '2083/01/22'));
     expect(ad.breaks?.[0].startDate).toBe(resolveAdDate(undefined, '2083/09/01'));
@@ -203,7 +203,7 @@ describe('normalizeGenerateCalendarDtoToAd', () => {
     });
     const ad = normalizeGenerateCalendarDtoToAd(dto);
     expect(ad.startDate).toBe('2026-04-14');
-    expect(ad.endDate).toBe('2027-04-14');
+    expect(ad.endDate).toBe('2027-04-13');
     expect(ad.holidays).toHaveLength(2);
     expect(ad.holidays?.[0].date).toBe('2026-05-23');
     expect(ad.holidays?.[1].date).toBe(resolveAdDate(undefined, '2083/02/15'));

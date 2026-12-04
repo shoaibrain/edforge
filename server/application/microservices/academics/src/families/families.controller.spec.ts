@@ -190,6 +190,22 @@ describe('GET families ?include=members (W1C-2.7, #1556)', () => {
     expect(search.withMembers).toHaveBeenCalledWith('s1', page.items, expect.objectContaining({ tenantId: 't' }));
   });
 
+  it('includeMembers=true adds member student ids without the roster read (NET-2, #752)', async () => {
+    const { controller, search } = build();
+    (search as any).withMemberIds = jest.fn(async (_s: string, items: any[]) => items.map((i) => ({ ...i, memberStudentIds: ['st1'] })));
+    const res = await controller.listFamilies('s1', undefined, undefined, undefined, undefined, tenant, req, 'true');
+    expect(res).toEqual({ items: [{ id: 'f1', memberStudentIds: ['st1'] }], hasMore: false });
+    expect(search.withMembers).not.toHaveBeenCalled();
+  });
+
+  it('includeMembers=true composes with include=members', async () => {
+    const { controller } = build();
+    const c: any = controller;
+    c.familySearch.withMemberIds = jest.fn(async (_s: string, items: any[]) => items.map((i) => ({ ...i, memberStudentIds: [] })));
+    const res = await controller.listFamilies('s1', undefined, undefined, undefined, 'members', tenant, req, 'true');
+    expect(res.items[0]).toEqual({ id: 'f1', children: [], guardians: [], memberStudentIds: [] });
+  });
+
   it('any other include is 400 FAMILY_LIST_INCLUDE_INVALID', async () => {
     const { controller } = build();
     const err = await controller.listFamilies('s1', undefined, undefined, undefined, 'guardians', tenant, req).catch((e) => e);

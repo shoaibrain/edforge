@@ -102,3 +102,26 @@ describe('B13 — explicit NG', () => {
     expect(out.perEnrollment.find((r) => r.enrollmentId === 'e10')!.courseScores[0].rawScore).toBe(70);
   });
 });
+
+describe('EXM-3 — a paper the student does not take', () => {
+  it('is left off the card: no NG, no max marks, and the rest still grades', () => {
+    const out = aggregateTermResults({
+      exam: { examId: 'x', schoolId: 's', termId: 't', academicYearId: 'ay' },
+      examCourses: [papers[0], papers[1]],
+      examScores: [
+        { examCourseId: 'p-math', enrollmentId: 'e9', rawScore: 80 },
+        { examCourseId: 'p-opt', enrollmentId: 'e9', rawScore: 0, notTaking: true },
+        { examCourseId: 'p-math', enrollmentId: 'e10', rawScore: 0, notTaking: true },
+        { examCourseId: 'p-opt', enrollmentId: 'e10', rawScore: 0, notTaking: true },
+      ],
+      enrollments: new Map(enrollmentRows.map((e) => [e.enrollmentId, { enrollmentId: e.enrollmentId, studentId: e.studentId }])),
+      gradingPolicy: { policyId: 'p', letterGrades: NEB_POLICY.letterGrades as never },
+      isTerminalExam: false,
+    });
+    const nine = out.perEnrollment.find((r) => r.enrollmentId === 'e9')!;
+    expect(nine.courseScores.map((c) => c.examCourseId)).toEqual(['p-math']);
+    expect(nine.courseScores.some((c) => c.notGraded)).toBe(false);
+    expect([nine.totalScore, nine.totalMaxMarks, nine.percentage]).toEqual([80, 100, 80]);
+    expect(out.perEnrollment.find((r) => r.enrollmentId === 'e10')).toBeUndefined();
+  });
+});

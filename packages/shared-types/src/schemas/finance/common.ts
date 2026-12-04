@@ -103,6 +103,22 @@ export const OFFLINE_GATEWAYS: ReadonlySet<PaymentGateway> = new Set([
   'cheque',
 ]);
 
+/**
+ * FIT-6 — methods a cashier may record by hand: the offline ones plus the
+ * Nepal wallets, recorded after the money arrived (no gateway redirect or
+ * verification; `referenceNumber` carries the wallet's transaction id).
+ */
+export const manualPaymentGatewayEnum = z.enum([
+  'cash',
+  'bank_transfer',
+  'cheque',
+  'esewa',
+  'khalti',
+  'fonepay',
+  'connectips',
+]);
+export type ManualPaymentGateway = z.infer<typeof manualPaymentGatewayEnum>;
+
 // ============================================================================
 // LEDGER ENUMS
 // ============================================================================

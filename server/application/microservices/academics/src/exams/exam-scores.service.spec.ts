@@ -6,6 +6,7 @@
  */
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ExamScoresService, examScoreIdFor, newestExamScore } from './exam-scores.service';
+import { bulkExamScoreSchema, createExamScoreSchema, updateExamScoreSchema } from '@aibrains/shared-types';
 
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j' } as any;
 const exam = { examId: 'x', schoolId: 's', status: 'in_progress', academicYearId: 'ay', termId: 'tm' };
@@ -166,6 +167,49 @@ describe('B10 — PATCH and DELETE', () => {
   it('DELETE refuses a locked score and a deleted one', async () => {
     await expect(make({ score: row({ status: 'locked' }) }).svc.deleteScore('x', 'old', 's', ctx)).rejects.toBeInstanceOf(ConflictException);
     await expect(make({ score: row({ isActive: false }) }).svc.deleteScore('x', 'old', 's', ctx)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('EXM-3 — not taking', () => {
+  it('a new not-taking score is put with rawScore 0, no components and the flag', async () => {
+    const { svc, ddb } = make();
+    const out = await svc.recordScore('x', 's', { examCourseId: 'c', enrollmentId: 'e1', notTaking: true }, ctx);
+    expect(ddb.putItem).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ rawScore: 0, notTaking: true, componentScores: undefined }), 'attribute_not_exists(entityKey)');
+    expect(out).toMatchObject({ rawScore: 0, notTaking: true });
+  });
+
+  it('marking an existing score not taking sets the flag and drops its components', async () => {
+    const { svc, ddb } = make({ rows: [row({ componentScores: { TH: 5, PR: 5 } })] });
+    await svc.recordScore('x', 's', { examCourseId: 'c', enrollmentId: 'e1', notTaking: true }, ctx);
+    const [, , , expr, values] = ddb.updateItem.mock.calls[0];
+    expect(expr).toContain('notTaking = :notTaking');
+    expect(expr).toMatch(/REMOVE .*componentScores/);
+    expect(values).toMatchObject({ ':rawScore': 0, ':notTaking': true });
+  });
+
+  it('PATCH with marks takes a not-taking score back; PATCH without marks to taken is 400', async () => {
+    const { svc, ddb } = make({ score: row({ rawScore: 0, notTaking: true }) });
+    await svc.updateScore('x', 'old', 's', { rawScore: 55 }, ctx);
+    expect(ddb.updateItem.mock.calls[0][3]).toMatch(/REMOVE .*notTaking/);
+    expect(ddb.updateItem.mock.calls[0][4][':rawScore']).toBe(55);
+    const err = await make({ score: row({ rawScore: 0, notTaking: true }) }).svc.updateScore('x', 'old', 's', { notTaking: false } as any, ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ errorCode: 'SCORE_REQUIRED' });
+  });
+
+  it('bulk writes a not-taking score without checking marks', async () => {
+    const { svc, ddb } = make();
+    await svc.recordBulk('x', 's', { correlationId: 'k', scores: [{ examCourseId: 'c', enrollmentId: 'e1', notTaking: true }] } as any, ctx);
+    expect(ddb.transactWrite.mock.calls[0][1][0].Put.Item).toMatchObject({ rawScore: 0, notTaking: true });
+  });
+
+  it('the schemas want marks unless notTaking, and no marks with it', () => {
+    const base = { examCourseId: '11111111-1111-4111-8111-111111111111', enrollmentId: '22222222-2222-4222-8222-222222222222' };
+    expect(createExamScoreSchema.safeParse(base).success).toBe(false);
+    expect(createExamScoreSchema.safeParse({ ...base, notTaking: true }).success).toBe(true);
+    expect(createExamScoreSchema.safeParse({ ...base, notTaking: true, rawScore: 4 }).success).toBe(false);
+    expect(createExamScoreSchema.safeParse({ ...base, rawScore: 4 }).success).toBe(true);
+    expect(updateExamScoreSchema.safeParse({ notTaking: false }).success).toBe(false);
+    expect(bulkExamScoreSchema.safeParse({ correlationId: '33333333-3333-4333-8333-333333333333', scores: [{ ...base, notTaking: true }] }).success).toBe(true);
   });
 });
 

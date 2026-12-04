@@ -134,6 +134,10 @@ export const examStatusTransitionSchema = z.object({
   // Audit-log enrichment; operator can record why they transitioned (e.g.
   // "exam postponed due to weather").
   notes: z.string().max(500).optional(),
+  // Closing before the exam's endDate needs a reason; it is audited.
+  overrideReason: z.string().trim().min(10).max(500).optional(),
+  // Publishing while result cards lack a remark or conduct needs this.
+  acknowledgeIncompleteRemarks: z.boolean().optional(),
 });
 
 export type ExamStatusTransitionDto = z.infer<typeof examStatusTransitionSchema>;

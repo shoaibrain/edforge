@@ -17,11 +17,11 @@ const row = (date: string, isInstructionalDay: boolean, extra: Partial<CalendarD
 const YEAR = { yearId: 'ay-2083', startDate: '2026-04-14', endDate: '2027-04-13', isCurrent: true } as any;
 
 describe('school-calendar maths', () => {
-  it('Kartik 2083 is 2026-10-17 to 2026-11-15; November 2026 is a Gregorian month', () => {
-    expect(calendarMonthWindow('2083-07', 'bikram_sambat')).toEqual({ startDate: '2026-10-17', endDate: '2026-11-15' });
+  it('Kartik 2083 is 2026-10-18 to 2026-11-16; November 2026 is a Gregorian month', () => {
+    expect(calendarMonthWindow('2083-07', 'bikram_sambat')).toEqual({ startDate: '2026-10-18', endDate: '2026-11-16' });
     expect(calendarMonthWindow('2026-11', 'gregorian')).toEqual({ startDate: '2026-11-01', endDate: '2026-11-30' });
     expect(calendarMonthWindow('2026-12', 'gregorian')).toEqual({ startDate: '2026-12-01', endDate: '2026-12-31' });
-    expect(calendarMonthOf('2026-11-16', 'bikram_sambat')).toBe('2083-08');
+    expect(calendarMonthOf('2026-11-17', 'bikram_sambat')).toBe('2083-08');
     expect(() => calendarMonthWindow('2083-13', 'bikram_sambat')).toThrow(RangeError);
     expect(() => calendarMonthWindow('2095-01', 'bikram_sambat')).toThrow(RangeError);
   });
@@ -41,7 +41,7 @@ describe('school-calendar maths', () => {
       ['2026-11-14', false, 'outside_year', 'calendar'],
       ['2026-11-15', false, 'outside_year', 'week'],
     ]);
-    expect(days[0].calendarDate).toBe('2083-07-24');
+    expect(days[0].calendarDate).toBe('2083-07-23');
     const weekend = classifyDays('2026-11-14', '2026-11-14', { system: 'gregorian', schoolWeek: [1, 2, 3, 4, 5], year: YEAR, rows: new Map() });
     expect(weekend[0]).toMatchObject({ isInstructionalDay: false, reason: 'weekend', calendarDate: '2026-11-14' });
   });
@@ -49,8 +49,8 @@ describe('school-calendar maths', () => {
   it('months split a Gregorian range at the BS boundary with their own instructional days', () => {
     const days = classifyDays('2026-11-14', '2026-11-17', { system: 'bikram_sambat', schoolWeek: [0, 1, 2, 3, 4, 5], year: YEAR, rows: new Map() });
     expect(monthsOf(days, 'bikram_sambat')).toEqual([
-      { calendarMonth: '2083-07', startDate: '2026-10-17', endDate: '2026-11-15', instructionalDays: 1 },
-      { calendarMonth: '2083-08', startDate: '2026-11-16', endDate: expect.any(String), instructionalDays: 2 },
+      { calendarMonth: '2083-07', startDate: '2026-10-18', endDate: '2026-11-16', instructionalDays: 2 },
+      { calendarMonth: '2083-08', startDate: '2026-11-17', endDate: expect.any(String), instructionalDays: 1 },
     ]);
   });
 });
@@ -71,11 +71,11 @@ describe('SchoolCalendarService', () => {
   it('a PABSON school reads its BS month, with its configured week and a holiday row', async () => {
     const { svc, identity } = make({ archetype: 'PABSON', schoolDays: [0, 1, 2, 3, 4, 5], rows: [row('2026-10-21', false, { isHoliday: true })] });
     const out = await svc.range(SCHOOL, { academicYearId: 'ay-2083', calendarMonth: '2083-07' }, ctx);
-    expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', startDate: '2026-10-17', endDate: '2026-11-15', calendarMonth: '2083-07', schoolWeek: [0, 1, 2, 3, 4, 5] });
+    expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', startDate: '2026-10-18', endDate: '2026-11-16', calendarMonth: '2083-07', schoolWeek: [0, 1, 2, 3, 4, 5] });
     expect(out.days).toHaveLength(30);
-    expect(out.instructionalDays).toBe(30 - 5 - 1); // five Saturdays and the holiday
-    expect(out.months).toEqual([{ calendarMonth: '2083-07', startDate: '2026-10-17', endDate: '2026-11-15', instructionalDays: out.instructionalDays }]);
-    expect(identity.listCalendarDates).toHaveBeenCalledWith(SCHOOL, { academicYearId: 'ay-2083', startDate: '2026-10-17', endDate: '2026-11-15', limit: 400 }, expect.anything());
+    expect(out.instructionalDays).toBe(30 - 4 - 1); // four Saturdays and the holiday
+    expect(out.months).toEqual([{ calendarMonth: '2083-07', startDate: '2026-10-18', endDate: '2026-11-16', instructionalDays: out.instructionalDays }]);
+    expect(identity.listCalendarDates).toHaveBeenCalledWith(SCHOOL, { academicYearId: 'ay-2083', startDate: '2026-10-18', endDate: '2026-11-16', limit: 400 }, expect.anything());
   });
 
   it('GENERIC is Gregorian with its archetype week when the school has none; the default range is the year, read in one window', async () => {

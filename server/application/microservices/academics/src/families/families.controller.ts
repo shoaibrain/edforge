@@ -98,8 +98,9 @@ export class FamiliesController {
   }
 
   /**
-   * GET /academics/schools/:schoolId/families?namePrefix=…&limit=…&cursor=…&include=members
+   * GET /academics/schools/:schoolId/families?namePrefix=…&limit=…&cursor=…&include=members&includeMembers=true
    * W1C-2.7 (#1556) — `include=members` embeds each family's children and guardians.
+   * NET-2 (#752) — `includeMembers=true` adds `memberStudentIds` to each family.
    */
   @Get()
   @UseGuards(PermissionGuard, FamiliesStaffOnlyGuard)
@@ -112,6 +113,7 @@ export class FamiliesController {
     @Query('include') include: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('includeMembers') includeMembers?: string,
   ): Promise<FamilyListResponseDto> {
     if (include !== undefined && !(FAMILY_LIST_INCLUDES as readonly string[]).includes(include)) {
       throw new BadRequestException({
@@ -130,8 +132,9 @@ export class FamiliesController {
     }
     const context = buildContext(tenant, req);
     const page = await this.familiesService.listFamilies(schoolId, { namePrefix, limit, cursor }, context);
-    if (include !== 'members') return page;
-    return { ...page, items: await this.familySearch.withMembers(schoolId, page.items, context) };
+    const items = include === 'members' ? await this.familySearch.withMembers(schoolId, page.items, context) : page.items;
+    if (includeMembers !== 'true') return include === 'members' ? { ...page, items } : page;
+    return { ...page, items: await this.familySearch.withMemberIds(schoolId, items, context) };
   }
 
   /**

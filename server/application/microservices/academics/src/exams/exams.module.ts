@@ -27,6 +27,7 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { DataScopeService } from '../common/services/data-scope.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
@@ -42,6 +43,7 @@ import { StandardAlignmentService } from '../standards/standard-alignment.servic
     DataScopeService,
     PermissionGuard,
     StandardAlignmentService,
+    AcademicAuditService,
   ],
   exports: [ExamsService, ExamCoursesService, ExamScoresService],
 })
