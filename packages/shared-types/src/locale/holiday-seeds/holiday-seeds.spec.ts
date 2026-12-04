@@ -59,7 +59,7 @@ describe('HOLIDAY_SEEDS registry', () => {
     expect(seed.singleDay).toHaveLength(13);
   });
 
-  it('PABSON-NPL-2084 is marked provisional and covers BS 2084 (2027-04-15..2028-04-13 AD)', () => {
+  it('PABSON-NPL-2084 is marked provisional and covers BS 2084 (2027-04-14..2028-04-12 AD)', () => {
     const seed = HOLIDAY_SEEDS['PABSON:NPL:2084'];
     expect(seed).toBeDefined();
     expect(seed.source).toEqual({
@@ -79,12 +79,12 @@ describe('HOLIDAY_SEEDS registry', () => {
     expect(seed.singleDay).toHaveLength(14);
 
     for (const b of [...seed.blocks, ...(seed.suggestedBreaks ?? [])]) {
-      expect(b.startDate >= '2027-04-15' && b.endDate <= '2028-04-13').toBe(true);
+      expect(b.startDate >= '2027-04-14' && b.endDate <= '2028-04-12').toBe(true);
       expect(b.startDate <= b.endDate).toBe(true);
       expect(b.eventType).toBe('break');
     }
     for (const h of seed.singleDay) {
-      expect(h.date >= '2027-04-15' && h.date <= '2028-04-13').toBe(true);
+      expect(h.date >= '2027-04-14' && h.date <= '2028-04-12').toBe(true);
       expect(h.eventType).toBe('holiday');
     }
   });
@@ -115,11 +115,11 @@ describe('HOLIDAY_SEEDS registry', () => {
   it('includes Dashain as the first multi-day block in 2083 and 2084', () => {
     const dashain2083 = HOLIDAY_SEEDS['PABSON:NPL:2083'].blocks.find((b) => b.name === 'Dashain');
     expect(dashain2083).toBeDefined();
-    expect(dashain2083!.startDate).toBe('2026-10-17'); // BS 2083/07/01
+    expect(dashain2083!.startDate).toBe('2026-10-18'); // BS 2083/07/01
 
     const dashain2084 = HOLIDAY_SEEDS['PABSON:NPL:2084'].blocks.find((b) => b.name === 'Dashain');
     expect(dashain2084).toBeDefined();
-    expect(dashain2084!.startDate).toBe('2027-10-06');
+    expect(dashain2084!.startDate).toBe('2027-10-05');
   });
 
   it('expandHolidaySeedToLocaleHolidays expands blocks + singleDay with provenance and omits suggestedBreaks', () => {
@@ -128,7 +128,7 @@ describe('HOLIDAY_SEEDS registry', () => {
     expect(expanded2083).toHaveLength(34);
     expect(expanded2083.some((h) => h.name === 'Summer Vacation')).toBe(false);
     expect(expanded2083.some((h) => h.name === 'Winter Vacation')).toBe(false);
-    expect(expanded2083.find((h) => h.date === '2026-10-17')).toMatchObject({
+    expect(expanded2083.find((h) => h.date === '2026-10-18')).toMatchObject({
       name: 'Dashain',
       source: { seedId: 'PABSON:NPL:2083', status: 'confirmed' },
     });

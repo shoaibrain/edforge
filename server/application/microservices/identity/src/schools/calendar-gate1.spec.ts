@@ -724,7 +724,7 @@ describe('CF-05 — CalendarDate range reads, bsMonth, B3a Gregorian month shim,
       service.listCalendarDates(SCHOOL_ID, { bsMonth: '2083-08', from: '2026-11-01' }, adminCtx),
     ).rejects.toMatchObject({ response: { code: 'INVALID_DATE_RANGE' } });
 
-    const dates = ['2026-11-15', '2026-11-16', '2026-11-17', '2026-11-18', '2026-12-16'];
+    const dates = ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-12-16'];
     ddb.query.mockResolvedValue({
       items: dates.map((d) => ({
         tenantId: TENANT_ID,
@@ -747,9 +747,9 @@ describe('CF-05 — CalendarDate range reads, bsMonth, B3a Gregorian month shim,
       hasMore: false,
     });
 
-    // bsMonth=2083-08 is Mangsir 2083 (2026-11-16..2026-12-15) -> 3 matching rows (16, 17, 18)
+    // bsMonth=2083-08 is Mangsir 2083 (2026-11-17..2026-12-15) -> 3 matching rows (17, 18, 19)
     const page1 = await service.listCalendarDates(SCHOOL_ID, { bsMonth: '2083-08', limit: 2 }, adminCtx);
-    expect(page1.items.map((i) => i.date)).toEqual(['2026-11-16', '2026-11-17']);
+    expect(page1.items.map((i) => i.date)).toEqual(['2026-11-17', '2026-11-18']);
     expect(page1.hasMore).toBe(true);
     expect(page1.lastEvaluatedKey).toBeTruthy();
 
@@ -758,7 +758,7 @@ describe('CF-05 — CalendarDate range reads, bsMonth, B3a Gregorian month shim,
       { bsMonth: '2083-08', limit: 2, cursor: page1.lastEvaluatedKey },
       adminCtx,
     );
-    expect(page2.items.map((i) => i.date)).toEqual(['2026-11-18']);
+    expect(page2.items.map((i) => i.date)).toEqual(['2026-11-19']);
     expect(page2.hasMore).toBe(false);
     expect(page2.lastEvaluatedKey).toBeUndefined();
   });

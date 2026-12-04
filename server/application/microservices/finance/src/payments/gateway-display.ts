@@ -10,6 +10,8 @@ const GATEWAY_DISPLAY: Record<string, string> = {
   cheque: 'Cheque',
   esewa: 'eSewa',
   khalti: 'Khalti',
+  fonepay: 'Fonepay',
+  connectips: 'connectIPS',
   stripe: 'Card',
   card: 'Card',
 };

@@ -17,6 +17,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
+import { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { todayIsoDate } from '../common/mappers/invoice.mapper';
 import { subMoney } from '../common/utils/money';
@@ -95,6 +96,14 @@ export interface DashboardSummary {
    * labels this one "Invoiced outstanding".
    */
   outstandingSource: 'invoices';
+  /**
+   * FIN-2: previous dues (opening balances) still owed today, Σ
+   * `openingBalance − openingBalanceSettled` over billing accounts. Never part
+   * of `outstanding`, and not narrowed by the date filters.
+   */
+  previousBalanceOutstanding: number;
+  /** FIN-2: students who still owe a previous balance. */
+  previousBalanceAccounts: number;
   /**
    * FIN-8.10 (F-14): a read stopped at `MAX_ITEMS` with rows left, so every
    * figure is partial. The walk is newest sort key first, so the oldest rows
@@ -203,15 +212,27 @@ export class DashboardService {
 
     // Fetch all invoices, payments, and (FB-5.5) stored-active agreement
     // rows in parallel
-    const [invoiceRead, paymentRead, agreementRead] = await Promise.all([
+    const [invoiceRead, paymentRead, agreementRead, accountRead] = await Promise.all([
       this.fetchAllEntities<InvoiceEntity>(client, gsi1pk, 'INVOICE'),
       this.fetchAllEntities<PaymentEntity>(client, gsi1pk, 'PAYMENT'),
       this.fetchActiveAgreements(client, gsi1pk),
+      this.fetchAllEntities<BillingAccountEntity>(client, gsi1pk, 'BILLING_ACCOUNT'),
     ]);
     const allInvoices = invoiceRead.items;
     const allPayments = paymentRead.items;
     const activeAgreementRows = agreementRead.items;
-    const truncated = invoiceRead.truncated || paymentRead.truncated || agreementRead.truncated;
+    const truncated = invoiceRead.truncated || paymentRead.truncated || agreementRead.truncated || accountRead.truncated;
+
+    let previousBalanceOutstanding = 0;
+    let previousBalanceAccounts = 0;
+    for (const account of accountRead.items) {
+      if (account.openingBalance == null) continue;
+      const remaining = Math.max(0, subMoney(account.openingBalance, account.openingBalanceSettled ?? 0));
+      if (remaining > 0) {
+        previousBalanceOutstanding += remaining;
+        previousBalanceAccounts++;
+      }
+    }
 
     // FIN-8.14 (F-14): "invoiced" is keyed on the school's day of issue (the
     // ledger debit's date), not the billing date a draft was created with.
@@ -493,6 +514,8 @@ export class DashboardService {
       previousBalanceCollected: roundMoney(previousBalanceCollected),
       outstanding: roundMoney(outstanding),
       outstandingSource: 'invoices',
+      previousBalanceOutstanding: roundMoney(previousBalanceOutstanding),
+      previousBalanceAccounts,
       truncated,
       overdue: roundMoney(overdue),
       collectionRate,

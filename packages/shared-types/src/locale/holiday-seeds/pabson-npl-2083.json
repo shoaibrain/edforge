@@ -19,32 +19,32 @@
   },
   "blocks": [
     {
-      "startDate": "2026-10-17",
-      "endDate": "2026-10-25",
+      "startDate": "2026-10-18",
+      "endDate": "2026-10-26",
       "name": "Dashain",
       "category": "religious",
       "source": "religious_calendar",
       "eventType": "break"
     },
     {
-      "startDate": "2026-11-07",
-      "endDate": "2026-11-12",
+      "startDate": "2026-11-08",
+      "endDate": "2026-11-13",
       "name": "Tihar",
       "category": "religious",
       "source": "religious_calendar",
       "eventType": "break"
     },
     {
-      "startDate": "2026-11-14",
-      "endDate": "2026-11-15",
+      "startDate": "2026-11-15",
+      "endDate": "2026-11-16",
       "name": "Chhath",
       "category": "religious",
       "source": "religious_calendar",
       "eventType": "break"
     },
     {
-      "startDate": "2027-03-22",
-      "endDate": "2027-03-25",
+      "startDate": "2027-03-21",
+      "endDate": "2027-03-24",
       "name": "Holi",
       "category": "religious",
       "source": "religious_calendar",
@@ -134,7 +134,7 @@
       "eventType": "holiday"
     },
     {
-      "date": "2026-12-13",
+      "date": "2026-12-14",
       "name": "Bibah Panchami",
       "category": "religious",
       "source": "religious_calendar",
@@ -148,14 +148,14 @@
       "eventType": "holiday"
     },
     {
-      "date": "2027-02-20",
+      "date": "2027-02-19",
       "name": "Democracy Day",
       "category": "national",
       "source": "national_gazette",
       "eventType": "holiday"
     },
     {
-      "date": "2027-03-07",
+      "date": "2027-03-06",
       "name": "Maha Shivaratri",
       "category": "religious",
       "source": "religious_calendar",

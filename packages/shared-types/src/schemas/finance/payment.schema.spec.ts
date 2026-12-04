@@ -617,6 +617,15 @@ describe('recordManualPaymentSchema — FB-4.1 single-target back-compat + multi
     idempotencyKey: '44444444-4444-4444-8444-444444444444',
   };
 
+  it.each(['esewa', 'khalti', 'fonepay', 'connectips'])('FIT-6: %s can be recorded by hand with a reference', (gateway) => {
+    expect(recordManualPaymentSchema.parse({ ...LEGACY_SINGLE_TARGET, gateway, referenceNumber: 'TXN-77' }).gateway).toBe(gateway);
+  });
+
+  it('FIT-6: a redirect-only gateway still cannot be recorded by hand', () => {
+    expect(recordManualPaymentSchema.safeParse({ ...LEGACY_SINGLE_TARGET, gateway: 'stripe' }).success).toBe(false);
+    expect(recordManualPaymentSchema.safeParse({ ...LEGACY_SINGLE_TARGET, gateway: 'fonepay_qr' }).success).toBe(false);
+  });
+
   it('back-compat: the pre-FB single-invoice request shape parses unchanged', () => {
     const parsed = recordManualPaymentSchema.parse(LEGACY_SINGLE_TARGET);
     expect(parsed.invoiceId).toBe(INVOICE_1);

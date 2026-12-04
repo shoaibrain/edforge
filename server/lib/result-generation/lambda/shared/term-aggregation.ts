@@ -56,6 +56,8 @@ export interface AggExamScore {
   examCourseId: string;
   enrollmentId: string;
   rawScore: number;
+  /** EXM-3 — the student does not sit the paper; it is left off the card. */
+  notTaking?: boolean;
   /** P1.5b — per-component marks keyed by component code. */
   componentScores?: Record<string, number>;
   /** B10 — a deleted score (`false`) counts as absent; of two rows for one paper the newest wins. */
@@ -430,16 +432,16 @@ export function aggregateTermResults(input: TermAggregationInput): TermAggregati
   const perEnrollment: AggregatedEnrollmentRow[] = [];
 
   for (const [enrollmentId, enrollment] of enrollments.entries()) {
-    const papers = input.isEligible
-      ? examCourses.filter((ec) => input.isEligible!(enrollmentId, ec.examCourseId))
-      : examCourses;
+    const enrollmentScores = scoresByEnrollment.get(enrollmentId);
+    // EXM-3 — a paper the student does not take is left off, like one they are not eligible for.
+    const papers = examCourses.filter((ec) =>
+      (!input.isEligible || input.isEligible(enrollmentId, ec.examCourseId))
+      && !enrollmentScores?.get(ec.examCourseId)?.notTaking);
     if (papers.length === 0 && examCourses.length > 0) continue;
 
     const courseScores: AggregatedCourseScore[] = [];
     let totalScore = 0;
     let totalMaxMarks = 0;
-
-    const enrollmentScores = scoresByEnrollment.get(enrollmentId);
 
     for (const ec of papers) {
       const score = enrollmentScores?.get(ec.examCourseId);

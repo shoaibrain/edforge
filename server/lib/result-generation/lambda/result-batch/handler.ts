@@ -518,6 +518,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       enrollmentId: string;
       rawScore: number;
       componentScores?: Record<string, number>;
+      notTaking?: boolean;
       isActive: boolean;
       updatedAt?: string;
       version?: number;
@@ -535,6 +536,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
         enrollmentId: s.enrollmentId,
         rawScore: s.rawScore,
         componentScores: s.componentScores,
+        notTaking: s.notTaking,
         updatedAt: s.updatedAt,
         version: s.version,
       }));

@@ -77,18 +77,33 @@ export type ComponentScoresDto = z.infer<typeof componentScoresSchema>;
  *   - enrollmentId exists + active in the school
  *   - rawScore ≤ ExamCourse.maxMarks (dynamic; not checked at schema layer)
  */
+/**
+ * EXM-3 — `notTaking: true` records that the student does not sit the paper:
+ * no rawScore, and the paper is left off the result card (no NG, not in the
+ * denominator), like an excused gradebook mark.
+ */
+const notTakingRefinement = (s: { rawScore?: number; notTaking?: boolean; componentScores?: unknown }, ctx: z.RefinementCtx) => {
+  if (s.notTaking && (s.rawScore !== undefined || s.componentScores !== undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rawScore'], message: 'a not-taking score carries no marks' });
+  }
+  if (!s.notTaking && s.rawScore === undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rawScore'], message: 'rawScore is required unless notTaking is true' });
+  }
+};
+
 export const createExamScoreSchema = z.object({
   examCourseId: z.string().uuid(),
   enrollmentId: z.string().uuid(),
   // Min only at schema layer; ExamCourse.maxMarks bound enforced server-side.
-  rawScore: z.number().min(0).max(1000),
+  rawScore: z.number().min(0).max(1000).optional(),
+  notTaking: z.boolean().optional(),
   // P1.5b — optional per-component marks. When present, rawScore must equal the
   // sum (enforced server-side against the ExamCourse component definition).
   componentScores: componentScoresSchema.optional(),
   // Optional correlation marker (single writes can opt-in to track origin;
   // bulk writes always carry it).
   correlationId: z.string().uuid().optional(),
-});
+}).superRefine(notTakingRefinement);
 
 export type CreateExamScoreDto = z.infer<typeof createExamScoreSchema>;
 
@@ -105,6 +120,15 @@ export const updateExamScoreSchema = z.object({
   rawScore: z.number().min(0).max(1000).optional(),
   // B10 — applied with rawScore; Σ componentScores must equal the resulting rawScore.
   componentScores: componentScoresSchema.optional(),
+  // EXM-3 — true marks the paper not taken (marks cleared); false needs rawScore.
+  notTaking: z.boolean().optional(),
+}).superRefine((s, ctx) => {
+  if (s.notTaking === true && (s.rawScore !== undefined || s.componentScores !== undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rawScore'], message: 'a not-taking score carries no marks' });
+  }
+  if (s.notTaking === false && s.rawScore === undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['rawScore'], message: 'rawScore is required when notTaking is false' });
+  }
 });
 
 export type UpdateExamScoreDto = z.infer<typeof updateExamScoreSchema>;
@@ -131,9 +155,10 @@ export const bulkExamScoreSchema = z.object({
     z.object({
       examCourseId: z.string().uuid(),
       enrollmentId: z.string().uuid(),
-      rawScore: z.number().min(0).max(1000),
+      rawScore: z.number().min(0).max(1000).optional(),
+      notTaking: z.boolean().optional(),
       componentScores: componentScoresSchema.optional(),
-    }),
+    }).superRefine(notTakingRefinement),
   )
     .min(1, { message: 'scores array must contain at least 1 entry' })
     .max(EXAM_SCORE_BULK_MAX_TOTAL, {
@@ -188,6 +213,8 @@ export const examScoreResponseSchema = z.object({
 
   rawScore: z.number(),
   componentScores: componentScoresSchema.optional(),
+  // EXM-3 — true when the student does not sit the paper (rawScore is 0).
+  notTaking: z.boolean().optional(),
   status: examScoreStatusSchema,
 
   correlationId: z.string().uuid().optional(),
