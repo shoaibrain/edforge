@@ -80,7 +80,8 @@ describe('StudentAccountsService — keyed lookup + summary', () => {
         EntityKeyBuilder.billingAccount(SCHOOL_ID, 'stu-late'),
       );
       // The GSI1 page scan — the thing that hid the editor — must not run.
-      expect(ddb.queryGSI).not.toHaveBeenCalled();
+      // The only index read is this student's own invoices (#1612 overdueAmount).
+      expect(ddb.queryGSI.mock.calls.map((c: unknown[]) => [c[1], c[2]])).toEqual([['GSI2', 'TENANT#tenant-x#STUDENT#stu-late']]);
       expect(res.items).toHaveLength(1);
       expect(res.items[0].id).toBe('acc-late');
       expect(res.hasMore).toBe(false);
