@@ -25,6 +25,7 @@ export function examEntityToDto(entity: Exam): ExamResponseDto {
     resultGenerationStatus: entity.resultGenerationStatus,
     resultsGeneratedAt: entity.resultsGeneratedAt,
     lastGenerationError: entity.lastGenerationError,
+    ...(entity.publishedAt && { publishedAt: entity.publishedAt }),
     version: entity.version,
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,

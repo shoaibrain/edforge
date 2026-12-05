@@ -21,6 +21,7 @@ import { BillingAccountEntity } from '../common/entities/billing-account.entity'
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { todayIsoDate } from '../common/mappers/invoice.mapper';
 import { subMoney } from '../common/utils/money';
+import { addDays, daysBetween } from '../common/utils/school-days';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -67,6 +68,17 @@ export interface AgingBucket {
   minDays: number;
   maxDays: number | null;
   count: number;
+  amount: number;
+  /** Distinct student accounts with an invoice in the bucket. */
+  accountCount: number;
+}
+
+/** Open invoices due from today through the next six days (school timezone), not yet overdue. */
+export interface DueSoonBucket {
+  from: string;
+  to: string;
+  count: number;
+  accountCount: number;
   amount: number;
 }
 
@@ -148,7 +160,18 @@ export interface DashboardSummary {
   paymentsByGateway: Record<string, number>;
   byGradeLevel: GradeLevelBreakdown[];
   byFeeType: FeeTypeBreakdown[];
+  /** Σ amount of the completed payments counted in `paymentsByGateway`, by the same gateway keys. */
+  paymentsByGatewayAmount: Record<string, number>;
   agingReport: AgingBucket[];
+  /** Kept out of `agingReport` so clients that sum or chart its buckets are unchanged. */
+  agingDueNext7Days: DueSoonBucket;
+  /**
+   * #1610 — distinct student accounts with an open invoice more than 30 days
+   * past due, as of `asOf` (today in the school's timezone). NOW-state: not
+   * narrowed by the date filters. Previous dues (opening balances) carry no
+   * due date and are not counted; see `previousBalanceAccounts`.
+   */
+  overdueAccounts: { over30: number; asOf: string };
   monthlyCollections: MonthlyCollection[];
   recentPayments: Array<{
     id: string;
@@ -158,6 +181,8 @@ export interface DashboardSummary {
     receiptNumber?: string;
     paidAt?: string;
     createdAt: string;
+    /** The payer's grade, snapshotted on the payment. */
+    gradeLevel?: string;
   }>;
   recentInvoices: Array<{
     id: string;
@@ -181,6 +206,8 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /** Max items per entity type to prevent runaway queries */
 const MAX_ITEMS = 10_000;
+
+const OPEN_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
 
 @Injectable()
 export class DashboardService {
@@ -291,15 +318,21 @@ export class DashboardService {
     const gradeMap = new Map<string, GradeLevelBreakdown>();
     const feeTypeMap = new Map<string, FeeTypeBreakdown>();
 
+    // Day boundaries for aging and the account counts are the school's day.
+    const tz = (await this.identityClient?.getTenantTimezone(context).catch(() => null)) || 'UTC';
+    const todayLocal = localIsoDate(tz);
+
     // Aging buckets: current, 1-30, 31-60, 61-90, 90+
-    const now = Date.now();
     const agingBuckets: AgingBucket[] = [
-      { label: 'Current', minDays: 0, maxDays: 0, count: 0, amount: 0 },
-      { label: '1-30 days', minDays: 1, maxDays: 30, count: 0, amount: 0 },
-      { label: '31-60 days', minDays: 31, maxDays: 60, count: 0, amount: 0 },
-      { label: '61-90 days', minDays: 61, maxDays: 90, count: 0, amount: 0 },
-      { label: '90+ days', minDays: 91, maxDays: null, count: 0, amount: 0 },
+      { label: 'Current', minDays: 0, maxDays: 0, count: 0, amount: 0, accountCount: 0 },
+      { label: '1-30 days', minDays: 1, maxDays: 30, count: 0, amount: 0, accountCount: 0 },
+      { label: '31-60 days', minDays: 31, maxDays: 60, count: 0, amount: 0, accountCount: 0 },
+      { label: '61-90 days', minDays: 61, maxDays: 90, count: 0, amount: 0, accountCount: 0 },
+      { label: '90+ days', minDays: 91, maxDays: null, count: 0, amount: 0, accountCount: 0 },
     ];
+    const bucketAccounts = agingBuckets.map(() => new Set<string>());
+    const dueSoon: DueSoonBucket = { from: todayLocal, to: addDays(todayLocal, 6), count: 0, accountCount: 0, amount: 0 };
+    const dueSoonAccounts = new Set<string>();
 
     for (const inv of invoices) {
       if (inv.status in invoicesByStatus) {
@@ -395,19 +428,22 @@ export class DashboardService {
       }
 
       // S3-T5: Aging report — only for overdue/unpaid invoices
-      if (['issued', 'partially_paid', 'overdue'].includes(inv.status) && inv.dueDate) {
-        const dueDateMs = new Date(inv.dueDate).getTime();
-        const daysOverdue = Math.max(0, Math.floor((now - dueDateMs) / (1000 * 60 * 60 * 24)));
+      if (OPEN_STATUSES.has(inv.status) && inv.dueDate) {
+        const daysPastDue = daysBetween(inv.dueDate, todayLocal);
+        const daysOverdue = Math.max(0, daysPastDue);
 
-        for (const bucket of agingBuckets) {
-          const inRange = bucket.maxDays === null
-            ? daysOverdue >= bucket.minDays
-            : daysOverdue >= bucket.minDays && daysOverdue <= bucket.maxDays;
-          if (inRange) {
-            bucket.count++;
-            bucket.amount += inv.amountDue;
-            break;
-          }
+        const i = agingBuckets.findIndex(
+          (b) => daysOverdue >= b.minDays && (b.maxDays === null || daysOverdue <= b.maxDays),
+        );
+        if (i >= 0) {
+          agingBuckets[i].count++;
+          agingBuckets[i].amount += inv.amountDue;
+          bucketAccounts[i].add(inv.studentId);
+        }
+        if (daysPastDue <= 0 && daysPastDue > -7) {
+          dueSoon.count++;
+          dueSoon.amount += inv.amountDue;
+          dueSoonAccounts.add(inv.studentId);
         }
       }
     }
@@ -416,8 +452,9 @@ export class DashboardService {
       ? Math.round((totalCollected / totalInvoiced) * 10000) / 100
       : 0;
 
-    // Compute payment aggregates by gateway (count per gateway)
+    // Compute payment aggregates by gateway (count and amount per gateway)
     const paymentsByGateway: Record<string, number> = {};
+    const paymentsByGatewayAmount: Record<string, number> = {};
     const completedPayments = payments.filter(p => p.status === 'completed');
 
     // S3-T6: Monthly collection summary
@@ -430,6 +467,7 @@ export class DashboardService {
       }
       const gateway = pay.gateway || 'unknown';
       paymentsByGateway[gateway] = (paymentsByGateway[gateway] || 0) + 1;
+      paymentsByGatewayAmount[gateway] = (paymentsByGatewayAmount[gateway] || 0) + pay.amount;
 
       // Aggregate by month
       const payDate = pay.paidAt || pay.createdAt;
@@ -462,6 +500,7 @@ export class DashboardService {
         receiptNumber: p.receiptNumber || undefined,
         paidAt: p.paidAt || undefined,
         createdAt: p.createdAt,
+        ...(p.gradeLevel && { gradeLevel: p.gradeLevel }),
       }));
 
     // Recent invoices (last 10 by creation date)
@@ -485,8 +524,6 @@ export class DashboardService {
     // W1C-2.3 (#1552 Phase 1) — today's collections in the tenant's timezone
     // (NOW-state, independent of from/to range filters). Includes completed and
     // partially_refunded payments net of refundedAmount.
-    const tz = (await this.identityClient?.getTenantTimezone(context).catch(() => null)) || 'UTC';
-    const todayLocal = localIsoDate(tz);
     const cashTodayByMethod: Record<string, number> = {};
     let cashTodayTotal = 0;
     let cashTodayCount = 0;
@@ -541,6 +578,9 @@ export class DashboardService {
         lastPaymentAt: cashTodayLastAt,
       },
       paymentsByGateway,
+      paymentsByGatewayAmount: Object.fromEntries(
+        Object.entries(paymentsByGatewayAmount).map(([gateway, amount]) => [gateway, roundMoney(amount)]),
+      ),
       byGradeLevel: [...gradeMap.values()]
         .map(g => ({
           ...g,
@@ -556,7 +596,9 @@ export class DashboardService {
           collectedAmount: roundMoney(f.collectedAmount),
         }))
         .sort((a, b) => b.totalAmount - a.totalAmount),
-      agingReport: agingBuckets.map(b => ({ ...b, amount: roundMoney(b.amount) })),
+      agingReport: agingBuckets.map((b, i) => ({ ...b, amount: roundMoney(b.amount), accountCount: bucketAccounts[i].size })),
+      agingDueNext7Days: { ...dueSoon, amount: roundMoney(dueSoon.amount), accountCount: dueSoonAccounts.size },
+      overdueAccounts: { over30: overdueAccounts30(allInvoices, todayLocal), asOf: todayLocal },
       monthlyCollections: [...monthlyMap.values()]
         .map(m => ({
           ...m,
@@ -653,4 +695,19 @@ export class DashboardService {
 
     return { items: allItems, truncated: false };
   }
+}
+
+/**
+ * #1610 — distinct student accounts (one per student per school) with an
+ * open invoice that still owes money and fell due more than 30 school days
+ * before `today`.
+ */
+export function overdueAccounts30(invoices: InvoiceEntity[], today: string): number {
+  const accounts = new Set<string>();
+  for (const inv of invoices) {
+    if (OPEN_STATUSES.has(inv.status) && inv.amountDue > 0 && inv.dueDate && daysBetween(inv.dueDate, today) > 30) {
+      accounts.add(inv.studentId);
+    }
+  }
+  return accounts.size;
 }

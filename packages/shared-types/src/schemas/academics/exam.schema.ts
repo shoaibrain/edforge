@@ -189,6 +189,12 @@ export const examResponseSchema = z.object({
   resultsGeneratedAt: isoDateSchema.optional(),
   lastGenerationError: z.string().max(2000).optional(),
 
+  // #1612 — when the exam was published (set on the transition to
+  // `published`; absent for exams published before it was recorded).
+  publishedAt: isoDateSchema.optional(),
+  // #1612 — the exam's papers (exam subjects). List items only.
+  papersTotal: z.number().int().min(0).optional(),
+
   // P1d — `isActive` (soft-delete flag) is intentionally NOT in the response
   // DTO. It is an internal existence axis (orthogonal to `status`); reads filter
   // it server-side. Ed-Fi expresses "ended" via association end-dates, not a

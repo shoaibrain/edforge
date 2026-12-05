@@ -63,6 +63,17 @@ export const billingAccountResponseSchema = z.object({
   studentFullName: z.string().optional(),
   /** Student's current grade level (academics `currentGradeLevel`). */
   gradeLevel: z.string().optional(),
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Read-time from the school's open invoices (list only) — NOT stored
+  // ──────────────────────────────────────────────────────────────────────────
+  // `balance` includes amounts not yet due and previous dues. These two
+  // cover invoices only: `overdueAmount` is the part of the open invoices
+  // past due today (school timezone), `openInvoiceCount` how many invoices
+  // still owe money. Previous dues stay in `openingBalanceRemaining`. Both
+  // are omitted when the invoices cannot be read.
+  overdueAmount: z.number().nonnegative().optional(),
+  openInvoiceCount: z.number().int().nonnegative().optional(),
 });
 
 export type BillingAccount = z.infer<typeof billingAccountResponseSchema>;

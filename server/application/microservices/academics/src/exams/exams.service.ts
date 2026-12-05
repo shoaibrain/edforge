@@ -24,6 +24,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { ResultCard } from '../common/entities/result-card.entity';
+import { type ExamCourse, examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import {
   Exam,
@@ -219,11 +220,44 @@ export class ExamsService {
       exclusiveStartKey,
     );
 
+    const papers = await this.papersByExam(client, context.tenantId, schoolId, result.items);
     return {
-      items: result.items.map(examEntityToDto),
+      items: result.items.map((exam) => ({
+        ...examEntityToDto(exam),
+        ...(papers && { papersTotal: papers.get(exam.examId) ?? 0 }),
+      })),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
+  }
+
+  /**
+   * #1612 — how many papers each exam has: one school-wide read of the
+   * exam-course rows (GSI1 `exam-course#` prefix), not one per exam. Left out
+   * (undefined) when the read fails.
+   */
+  private async papersByExam(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    schoolId: string,
+    exams: Exam[],
+  ): Promise<Map<string, number> | undefined> {
+    if (exams.length === 0) return new Map();
+    try {
+      const rows = await queryEveryPage<Pick<ExamCourse, 'examId'>>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<ExamCourse>(
+          client, 'GSI1', examCourseSchoolGsi1pk(tenantId, schoolId), 'exam-course#', 'begins_with',
+          undefined, undefined, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      });
+      const counts = new Map<string, number>();
+      for (const row of rows) counts.set(row.examId, (counts.get(row.examId) ?? 0) + 1);
+      return counts;
+    } catch (err) {
+      this.logger.warn(`listExams: papers of school ${schoolId} unavailable; papersTotal left out: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   // ============================================================================
@@ -439,6 +473,10 @@ export class ExamsService {
     if (closing) {
       setClauses.push('resultGenerationStatus = :rgs');
       values[':rgs'] = 'pending';
+    }
+    if (dto.targetStatus === 'published') {
+      setClauses.push('publishedAt = :publishedAt');
+      values[':publishedAt'] = now;
     }
     const updateExpression = `SET ${setClauses.join(', ')}`;
     const updated = closeOverride
