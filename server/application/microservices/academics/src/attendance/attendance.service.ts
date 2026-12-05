@@ -66,6 +66,7 @@ import {
   MIN_RECORDED_SCHOOL_DAYS,
   PLATFORM_ATTENDANCE_COUNTING_POLICY,
   type AttendanceCountingPolicy,
+  type AttendancePolicy,
   type SchoolCalendarDay,
   type AttendanceBreakdownsDto as AttendanceBreakdowns,
 } from '@aibrains/shared-types';
@@ -90,13 +91,14 @@ interface SectionCompletion {
     courseName: string;
     studentCount: number;
     recordedCount: number;
+    presentCount?: number;
     isComplete: boolean;
     takenBy?: string;
     takenAt?: string;
     /** ACAD-7.B08: the classroom meets on the date (school day + timetable); absent with no timetable. */
     meetsToday?: boolean;
     keepsDailyRegister?: boolean;
-    /** POL-A5 under acadRegisterSections: the classroom is due to register that day. */
+    /** The classroom is due to register that day (POL-A5 under acadRegisterSections, else the school's attendance policy). */
     expected?: boolean;
   }>;
   /** The classroom reads failed; the counts are not zero, they are unknown. */
@@ -331,7 +333,7 @@ export class AttendanceService {
   // Option C: Keyed by "tenantId#studentId" → { name, cachedAt }
   private readonly studentNameCache = new Map<string, StudentNameCacheEntry>();
 
-  private readonly policyCache = new Map<string, { policy: AttendanceCountingPolicy; at: number }>();
+  private readonly policyCache = new Map<string, { policy: AttendanceCountingPolicy; mode: AttendancePolicy; at: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -1353,7 +1355,7 @@ export class AttendanceService {
 
     // Task 1.6: Convert grade aggregation to DTO format
     if (gradeLevelAgg.size > 0) {
-      const byGradeLevel: Record<string, { total: number; present: number; absent: number; rate: number }> = {};
+      const byGradeLevel: Record<string, { total: number; present: number; absent: number; rate: number; recordedCount: number }> = {};
       // Also include grades from enrollment that may have no attendance records yet
       for (const enrollment of enrolledStudents) {
         const grade = enrollment.gradeLevel || 'Unclassified';
@@ -1372,6 +1374,7 @@ export class AttendanceService {
           present: data.present,
           absent: data.absent,
           rate: gradeTotal > 0 ? Math.round((data.present / gradeTotal) * 100 * 100) / 100 : 0,
+          recordedCount: data.total,
         };
       }
       summary.byGradeLevel = byGradeLevel;
@@ -1586,15 +1589,20 @@ export class AttendanceService {
 
   /** The school's counting policy (archetype default until schools can override it). */
   private async countingPolicy(schoolId: string, context: RequestContext): Promise<AttendanceCountingPolicy> {
-    if (!this.policyResolver) return PLATFORM_ATTENDANCE_COUNTING_POLICY;
+    return (await this.resolvedPolicy(schoolId, context)).policy;
+  }
+
+  /** The school's counting policy and attendance mode; no mode without a resolver. */
+  private async resolvedPolicy(schoolId: string, context: RequestContext): Promise<{ policy: AttendanceCountingPolicy; mode?: AttendancePolicy }> {
+    if (!this.policyResolver) return { policy: PLATFORM_ATTENDANCE_COUNTING_POLICY };
     // The trend loop asks once per day; resolve once per school per minute.
     const key = `${context.tenantId}:${schoolId}`;
     const hit = this.policyCache.get(key);
-    if (hit && Date.now() - hit.at < POLICY_CACHE_TTL_MS) return hit.policy;
-    const { countingPolicy } = await this.policyResolver.resolveEffectivePolicy(schoolId, context);
+    if (hit && Date.now() - hit.at < POLICY_CACHE_TTL_MS) return hit;
+    const { countingPolicy, effectiveMode } = await this.policyResolver.resolveEffectivePolicy(schoolId, context);
     if (this.policyCache.size >= 500) this.policyCache.clear();
-    this.policyCache.set(key, { policy: countingPolicy, at: Date.now() });
-    return countingPolicy;
+    this.policyCache.set(key, { policy: countingPolicy, mode: effectiveMode, at: Date.now() });
+    return { policy: countingPolicy, mode: effectiveMode };
   }
 
   /**
@@ -1920,7 +1928,7 @@ export class AttendanceService {
     const ninetyDaysAgoStr = ninetyDaysAgo.toISOString().split('T')[0];
 
     // ---- Run 3 independent tracks in parallel ----
-    const [trendTrack, sectionCompletion, alertsResult, dayStatus, breakdowns] = await Promise.all([
+    const [trendTrack, sectionCompletion, alertsResult, dayStatus, breakdowns, effectiveMode] = await Promise.all([
 
       // Track A: 30-day trend + academic year avg + today's summary
       (async () => {
@@ -1995,11 +2003,16 @@ export class AttendanceService {
 
       // ACAD-7.B07 (#1247.6): by grade and by weekday over the trend window.
       this.breakdowns(client, schoolId, academicYearId, thirtyDaysAgoStr, date, context),
+
+      this.resolvedPolicy(schoolId, context).then((p) => p.mode).catch((err) => {
+        this.logger.warn(`overview attendance mode unavailable for ${schoolId}: ${(err as Error).message}`);
+        return undefined;
+      }),
     ]);
 
     // Destructure parallel results
     const { trend, todaySummary, periodAverages } = trendTrack;
-    await this.applyRegisterPolicy(sectionCompletion, dayStatus, context.tenantId);
+    await this.applyRegisterPolicy(sectionCompletion, dayStatus, context.tenantId, effectiveMode);
     const atRiskStudents = alertsResult.alerts;
     const totalAtRiskCount = alertsResult.totalAtRiskCount;
 
@@ -2051,6 +2064,7 @@ export class AttendanceService {
       dayOfWeekPattern,
       ...dayStatus,
       ...(breakdowns && { breakdowns }),
+      ...(effectiveMode && { effectiveMode }),
     };
 
     // Cache the result
@@ -2064,15 +2078,31 @@ export class AttendanceService {
    * `acadRegisterSections` (POL-A5 recommended default, off until signed),
    * only the classrooms due to register count towards the day's totals, so a
    * subject classroom is not reported missing.
+   *
+   * With the flag off, `expected` still follows the school's attendance mode
+   * (#1611 T-1) but the totals are left as they are: under `daily_presence`
+   * only the register classrooms are due (every meeting classroom when the
+   * school designates none); under `per_section_granular` every meeting
+   * classroom is.
    */
-  private async applyRegisterPolicy(completion: SectionCompletion, day: { isInstructionalDay?: boolean }, tenantId: string): Promise<void> {
+  private async applyRegisterPolicy(
+    completion: SectionCompletion,
+    day: { isInstructionalDay?: boolean },
+    tenantId: string,
+    mode?: AttendancePolicy,
+  ): Promise<void> {
     if (completion.unavailable) return;
     if (day.isInstructionalDay === false) for (const s of completion.sections) if (s.meetsToday !== undefined) s.meetsToday = false;
-    if (!(await academicFlagOn('acadRegisterSections', tenantId))) return;
-    const due = registerDue(completion.sections);
-    completion.sections.forEach((s, i) => { s.expected = due[i]; });
-    completion.totalSections = due.filter(Boolean).length;
-    completion.sectionsWithAttendance = completion.sections.filter((s, i) => due[i] && s.isComplete).length;
+    if (await academicFlagOn('acadRegisterSections', tenantId)) {
+      const due = registerDue(completion.sections);
+      completion.sections.forEach((s, i) => { s.expected = due[i]; });
+      completion.totalSections = due.filter(Boolean).length;
+      completion.sectionsWithAttendance = completion.sections.filter((s, i) => due[i] && s.isComplete).length;
+      return;
+    }
+    if (!mode) return;
+    const due = mode === 'daily_presence' ? registerDue(completion.sections) : completion.sections.map((s) => s.meetsToday !== false);
+    completion.sections.forEach((s, i) => { s.expected = day.isInstructionalDay !== false && due[i]; });
   }
 
   /**
@@ -2154,10 +2184,15 @@ export class AttendanceService {
       result.totalSections = sections.length;
 
       const recordedBySection = new Map<string, Set<string>>();
-      for (const record of dayRecords) {
-        const ids = recordedBySection.get(record.sectionId) ?? new Set<string>();
+      const attendingBySection = new Map<string, Set<string>>();
+      const add = (bySection: Map<string, Set<string>>, record: SectionAttendance) => {
+        const ids = bySection.get(record.sectionId) ?? new Set<string>();
         ids.add(record.studentId);
-        recordedBySection.set(record.sectionId, ids);
+        bySection.set(record.sectionId, ids);
+      };
+      for (const record of dayRecords) {
+        add(recordedBySection, record);
+        if (record.status !== 'absent' && record.status !== 'excused') add(attendingBySection, record);
       }
       const markers = new Map(
         (await this.dynamoDBClient.batchGetItems<SectionAttendanceTaken>(
@@ -2176,6 +2211,8 @@ export class AttendanceService {
           const roster = new Set(rosters[j].map(e => e.studentId));
           const recorded = recordedBySection.get(section.sectionId) ?? new Set<string>();
           const recordedCount = [...roster].filter(id => recorded.has(id)).length;
+          const attending = attendingBySection.get(section.sectionId) ?? new Set<string>();
+          const presentCount = [...roster].filter(id => attending.has(id)).length;
           const isComplete = roster.size > 0 && recordedCount >= roster.size;
           if (isComplete) result.sectionsWithAttendance++;
           const marker = markers.get(section.sectionId);
@@ -2185,6 +2222,7 @@ export class AttendanceService {
             courseName: section.courseName || section.courseCode || 'Section',
             studentCount: roster.size,
             recordedCount,
+            presentCount,
             isComplete,
             ...(marker?.takenBy && { takenBy: marker.takenBy }),
             ...(marker?.takenAt && { takenAt: marker.takenAt }),

@@ -6,6 +6,18 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.110.0] — prepared 2026-12-05 (publish is an owner action)
+
+Phone experience backend, Tier 1 and 2 (frontend #756; #1610, #1611, #1612). Every addition is an optional response field. Consumers on `^0.109.x` must bump: a caret on 0.x does not cross minors.
+
+### Added
+- `attendanceOverviewResponseSchema`: `effectiveMode` (the school's attendance policy) and `sectionCompletion.sections[].presentCount`.
+- `dailyAttendanceSummarySchema.byGradeLevel[grade].recordedCount`.
+- `staffSummarySchema.byAccessStatusScope` (`'on_staff'`): `byAccessStatus` now counts people on staff only.
+- Finance dashboard summary: `overdueAccounts { over30, asOf }`, `agingReport[].accountCount`, `agingDueNext7Days` (`dueSoonBucketSchema`), `paymentsByGatewayAmount`, `recentPayments[].gradeLevel`.
+- `billingAccountResponseSchema`: `overdueAmount` and `openInvoiceCount` (list items).
+- `examResponseSchema`: `publishedAt` and `papersTotal` (list items).
+
 ## [0.109.0] — prepared 2026-12-03 (publish is an owner action)
 
 Bulk PR 1 (#752). Consumers on `^0.108.x` must bump: a caret on 0.x does not cross minors.
