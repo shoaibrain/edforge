@@ -24,11 +24,6 @@ describe('TenantTemplateStack.applyFinanceDirectReadGrant (CORE-3.B07/3.B08)', (
     const role = new iam.Role(scope, 'AbacRoleUnderTest', { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com') });
     const info: ContainerInfo = {
       name,
-      image: 'placeholder',
-      memoryLimitMiB: 512,
-      cpu: 256,
-      containerPort: 3010,
-      portMappings: [],
       environment: { TABLE_NAME: `edforge-${name}-basic` },
     };
     TenantTemplateStack.applyFinanceDirectReadGrant(scope, info, role, 'BASIC');
