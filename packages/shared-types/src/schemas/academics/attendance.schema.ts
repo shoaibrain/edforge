@@ -6,6 +6,7 @@
 
 import { z } from 'zod';
 import { dayStatusSchema } from './school-calendar.schema';
+import { attendancePolicySchema } from '../common-policies';
 import { 
   isoDateSchema,
   dateSchema,
@@ -285,6 +286,8 @@ export const dailyAttendanceSummarySchema = z.object({
     present: z.number().int().min(0),
     absent: z.number().int().min(0),
     rate: z.number().min(0).max(100),
+    /** Students of the grade with a school-day record for the date; 0 means the grade has no marks yet. */
+    recordedCount: z.number().int().min(0).optional(),
   })).optional(),
 });
 
@@ -378,6 +381,8 @@ export const attendanceOverviewResponseSchema = dayStatusSchema.partial().extend
       courseName: z.string(),
       studentCount: z.number().int().min(0),
       recordedCount: z.number().int().min(0),
+      /** Rostered students recorded as attending (any status but absent or excused). */
+      presentCount: z.number().int().min(0).optional(),
       isComplete: z.boolean(),
       takenBy: z.string().optional(),
       takenAt: z.string().optional(),
@@ -415,6 +420,14 @@ export const attendanceOverviewResponseSchema = dayStatusSchema.partial().extend
     avgAbsent: z.number().min(0),
   })),
   breakdowns: attendanceBreakdownsSchema.optional(),
+  /**
+   * The school's attendance policy in force. `expected` on each classroom
+   * follows it: under `daily_presence` only the register classrooms are due
+   * (every meeting classroom when none is designated); under
+   * `per_section_granular` every meeting classroom is. Omitted when the
+   * policy cannot be resolved.
+   */
+  effectiveMode: attendancePolicySchema.optional(),
 });
 
 export type AttendanceOverviewResponseDto = z.infer<typeof attendanceOverviewResponseSchema>;
