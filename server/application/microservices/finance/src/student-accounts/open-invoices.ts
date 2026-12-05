@@ -1,0 +1,80 @@
+import { addMoney } from '../common/utils/money';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
+import type { InvoiceEntity } from '../common/entities/invoice.entity';
+
+/** Open invoices still owing money: GSI1SK is `INVOICE#{status}#{dueDate}` and follows every status change. */
+const OPEN_STATUSES = ['issued', 'partially_paid', 'overdue'] as const;
+const PAGE_SIZE = 1000;
+/** Per read: 20 pages of 1,000 open invoices. Past that the figures are left out, not reported short. */
+const MAX_PAGES = 20;
+const PROJECTION = '#studentId, #schoolId, #status, #amountDue, #dueDate';
+const PROJECTION_NAMES = {
+  '#studentId': 'studentId',
+  '#schoolId': 'schoolId',
+  '#status': 'status',
+  '#amountDue': 'amountDue',
+  '#dueDate': 'dueDate',
+};
+
+export type OpenInvoiceRow = Pick<InvoiceEntity, 'studentId' | 'schoolId' | 'status' | 'amountDue' | 'dueDate'>;
+
+export interface OpenInvoiceTotals {
+  /** Σ amountDue of the open invoices that fell due before today (school day). */
+  overdueAmount: number;
+  openInvoiceCount: number;
+}
+
+/** Per student, the school's open invoices that still owe money and the part of it past due on `today`. */
+export function openInvoiceTotals(rows: OpenInvoiceRow[], schoolId: string, today: string): Map<string, OpenInvoiceTotals> {
+  const totals = new Map<string, OpenInvoiceTotals>();
+  for (const inv of rows) {
+    if (inv.schoolId !== schoolId || !(OPEN_STATUSES as readonly string[]).includes(inv.status) || !(inv.amountDue > 0)) continue;
+    const t = totals.get(inv.studentId) ?? { overdueAmount: 0, openInvoiceCount: 0 };
+    t.openInvoiceCount++;
+    if (inv.dueDate && inv.dueDate.slice(0, 10) < today) t.overdueAmount = addMoney(t.overdueAmount, inv.amountDue);
+    totals.set(inv.studentId, t);
+  }
+  return totals;
+}
+
+type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
+
+async function readAll(
+  ddb: DynamoDBClientService,
+  client: Client,
+  index: string,
+  pk: string,
+  skPrefix: string,
+): Promise<OpenInvoiceRow[] | undefined> {
+  const rows: OpenInvoiceRow[] = [];
+  let cursor: ReturnType<typeof decodeCursor>;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const result = await ddb.queryGSI<OpenInvoiceRow>(
+      client, index, pk, skPrefix, 'begins_with', undefined, undefined, PROJECTION_NAMES, PAGE_SIZE, true, cursor, undefined, PROJECTION,
+    );
+    rows.push(...result.items);
+    if (!result.lastEvaluatedKey) return rows;
+    cursor = decodeCursor(result.lastEvaluatedKey);
+  }
+  return undefined;
+}
+
+/**
+ * The open invoices behind a page of accounts: one student's invoices when
+ * the page is one keyed account, otherwise the school's open invoices by
+ * status prefix. A fixed number of queries per page, never one per account.
+ * Undefined when a read hits its page ceiling.
+ */
+export async function readOpenInvoices(
+  ddb: DynamoDBClientService,
+  client: Client,
+  context: RequestContext,
+  schoolId: string,
+  studentId?: string,
+): Promise<OpenInvoiceRow[] | undefined> {
+  if (studentId) return readAll(ddb, client, 'GSI2', GSIKeyBuilder.studentScope(context.tenantId, studentId), 'INVOICE#');
+  const pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+  const reads = await Promise.all(OPEN_STATUSES.map((status) => readAll(ddb, client, 'GSI1', pk, `INVOICE#${status}#`)));
+  return reads.some((r) => r === undefined) ? undefined : reads.flat() as OpenInvoiceRow[];
+}

@@ -31,6 +31,7 @@ import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { clampLimit, searchTerm, localIsoDate } from '@app/common-utils';
 import { decodeWalk, encodeWalk, matchStudents, resumeAt, searchableStudents } from '../common/search/finance-search';
+import { openInvoiceTotals, readOpenInvoices } from './open-invoices';
 import type {
   BillingAccount,
   StudentAccountSummary,
@@ -215,6 +216,37 @@ export class StudentAccountsService {
     });
   }
 
+  /**
+   * #1612 — each account's `overdueAmount` (the part of its open invoices
+   * past due today, school day) and `openInvoiceCount`. Previous dues are
+   * not invoices and stay in `openingBalanceRemaining`. Fail-soft: a failed
+   * or ceilinged read leaves both out rather than reporting zero.
+   */
+  private async withOpenInvoices(
+    items: BillingAccount[],
+    schoolId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    studentId?: string,
+  ): Promise<BillingAccount[]> {
+    if (items.length === 0) return items;
+    try {
+      const [rows, timeZone] = await Promise.all([
+        readOpenInvoices(this.dynamoDBClient, client, context, schoolId, studentId),
+        this.identityClient.getTenantTimezone(context).catch(() => null),
+      ]);
+      if (!rows) {
+        this.logger.warn(`list: open invoices of school ${schoolId} past the read ceiling; overdueAmount left out`);
+        return items;
+      }
+      const totals = openInvoiceTotals(rows, schoolId, localIsoDate(timeZone));
+      return items.map((a) => ({ ...a, ...(totals.get(a.studentId) ?? { overdueAmount: 0, openInvoiceCount: 0 }) }));
+    } catch (err) {
+      this.logger.warn(`list: open invoices of school ${schoolId} unavailable; overdueAmount left out: ${err instanceof Error ? err.message : String(err)}`);
+      return items;
+    }
+  }
+
   async list(
     schoolId: string,
     context: RequestContext,
@@ -248,7 +280,9 @@ export class StudentAccountsService {
       );
       const items = entity ? [billingAccountEntityToDto(entity)] : [];
       return {
-        items: await this.enrichWithStudentDirectory(items, schoolId, context),
+        items: await this.withOpenInvoices(
+          await this.enrichWithStudentDirectory(items, schoolId, context), schoolId, context, client, options.studentId,
+        ),
         hasMore: false,
       };
     }
@@ -273,7 +307,9 @@ export class StudentAccountsService {
     );
     return {
       ...page,
-      items: await this.enrichWithStudentDirectory(page.items.map(billingAccountEntityToDto), schoolId, context),
+      items: await this.withOpenInvoices(
+        await this.enrichWithStudentDirectory(page.items.map(billingAccountEntityToDto), schoolId, context), schoolId, context, client,
+      ),
     };
   }
 
@@ -317,7 +353,9 @@ export class StudentAccountsService {
     const hasMore = next < students.length;
     const last = students[next - 1];
     return {
-      items: await this.enrichWithStudentDirectory(items.map(billingAccountEntityToDto), schoolId, context),
+      items: await this.withOpenInvoices(
+        await this.enrichWithStudentDirectory(items.map(billingAccountEntityToDto), schoolId, context), schoolId, context, client,
+      ),
       lastEvaluatedKey: hasMore && last ? encodeWalk({ k: last.key, id: last.id, x: true }) : undefined,
       hasMore,
       ...(hasMore && items.length < options.limit ? { partial: true } : {}),
