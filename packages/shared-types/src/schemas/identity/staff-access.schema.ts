@@ -20,6 +20,11 @@ export type StaffSummaryQueryDto = z.infer<typeof staffSummaryQuerySchema>;
  * Counts over every staff member with an active assignment at the school,
  * each key present (zero when none), so the directory KPIs need no list
  * page. `total` counts each staff member once.
+ *
+ * `byAccessStatus` counts only people on staff: anyone whose employment has
+ * ended (terminated, resigned, retired) is left out of it, as
+ * `byAccessStatusScope: 'on_staff'` says. A response without the scope
+ * comes from an older backend that counted everyone.
  */
 export const staffSummarySchema = z.object({
   schoolId: z.string().uuid(),
@@ -27,6 +32,7 @@ export const staffSummarySchema = z.object({
   byEmploymentStatus: countsBy(employmentStatusSchema),
   byEmploymentType: countsBy(employmentTypeSchema),
   byAccessStatus: countsBy(staffAccessStatusSchema),
+  byAccessStatusScope: z.literal('on_staff').optional(),
 });
 export type StaffSummaryDto = z.infer<typeof staffSummarySchema>;
 

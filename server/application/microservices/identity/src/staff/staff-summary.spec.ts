@@ -15,28 +15,42 @@ import { staffSummary } from './staff-summary';
 const SCHOOL = '33333333-3333-4333-8333-333333333333';
 
 describe('staffSummary (CORE-7.B05)', () => {
-  it('counts each staff member once per breakdown, every key present (contract)', () => {
+  it('counts each staff member once per breakdown, every key present; access statuses only for people on staff (contract)', () => {
     const summary = staffSummary(SCHOOL, [
       ...Array.from({ length: 7 }, () => ({ employmentStatus: 'active', employmentType: 'full_time', accessStatus: 'active' as const })),
       { employmentStatus: 'terminated', employmentType: 'full_time', accessStatus: 'disabled' },
       { employmentStatus: 'terminated', employmentType: 'part_time', accessStatus: 'disabled' },
       { employmentStatus: 'resigned', employmentType: 'contract' },
       { employmentStatus: 'on_leave', employmentType: 'full_time', accessStatus: 'invited' },
+      { employmentStatus: 'retired', employmentType: 'full_time', accessStatus: 'active' },
+      { employmentStatus: 'suspended', employmentType: 'full_time', accessStatus: 'disabled' },
     ]);
     expect(staffSummarySchema.parse(summary)).toEqual({
       schoolId: SCHOOL,
-      total: 11,
-      byEmploymentStatus: { active: 7, on_leave: 1, suspended: 0, terminated: 2, retired: 0, resigned: 1 },
-      byEmploymentType: { full_time: 9, part_time: 1, contract: 1, temporary: 0, volunteer: 0 },
-      byAccessStatus: { none: 1, invited: 1, active: 7, disabled: 2 },
+      total: 13,
+      byEmploymentStatus: { active: 7, on_leave: 1, suspended: 1, terminated: 2, retired: 1, resigned: 1 },
+      byEmploymentType: { full_time: 11, part_time: 1, contract: 1, temporary: 0, volunteer: 0 },
+      byAccessStatus: { none: 0, invited: 1, active: 7, disabled: 1 },
+      byAccessStatusScope: 'on_staff',
     });
+  });
+
+  it('someone who has left and still signs in is not counted as signing in', () => {
+    const summary = staffSummary(SCHOOL, [
+      { employmentStatus: 'resigned', accessStatus: 'active' },
+      { employmentStatus: 'terminated' },
+      { employmentStatus: 'active', accessStatus: 'invited' },
+      { accessStatus: 'none' },
+    ]);
+    expect(summary.total).toBe(4);
+    expect(summary.byAccessStatus).toEqual({ none: 1, invited: 1, active: 0, disabled: 0 });
   });
 
   it('an empty school is all zeros; an unknown value is not counted under any key', () => {
     const summary = staffSummary(SCHOOL, [{ employmentStatus: 'legacy-value', employmentType: undefined, accessStatus: 'none' }]);
     expect(summary.total).toBe(1);
     expect(Object.values(summary.byEmploymentStatus).reduce((a, b) => a + b, 0)).toBe(0);
-    expect(staffSummary(SCHOOL, []).byAccessStatus).toEqual({ none: 0, invited: 0, active: 0, disabled: 0 });
+    expect(staffSummary(SCHOOL, [])).toMatchObject({ total: 0, byAccessStatus: { none: 0, invited: 0, active: 0, disabled: 0 }, byAccessStatusScope: 'on_staff' });
   });
 });
 
@@ -59,7 +73,7 @@ describe('GET /staff/summary (CORE-7.B05)', () => {
   it('TenantAdmin gets the school summary from the directory population, with access statuses', async () => {
     const { call, staffService } = build([]);
     await expect(call('TenantAdmin')).resolves.toMatchObject({
-      total: 2, byEmploymentStatus: { active: 1, terminated: 1 }, byEmploymentType: { full_time: 1, contract: 1 }, byAccessStatus: { active: 1, none: 1 },
+      total: 2, byEmploymentStatus: { active: 1, terminated: 1 }, byEmploymentType: { full_time: 1, contract: 1 }, byAccessStatus: { active: 1, none: 0 }, byAccessStatusScope: 'on_staff',
     });
     expect(staffService.schoolStaff).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ tenantId: 't1' }));
   });
