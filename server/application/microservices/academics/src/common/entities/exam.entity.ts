@@ -73,6 +73,7 @@ export interface Exam extends BaseEntity {
   // the FE can show "results pending / failed" instead of an empty/zeroed card.
   resultGenerationStatus?: 'pending' | 'generated' | 'failed';
   resultsGeneratedAt?: string;        // ISO; set on 'generated'
+  publishedAt?: string;               // ISO; set on the transition to 'published'
   lastGenerationError?: string;       // set on 'failed'
 
   // Status
