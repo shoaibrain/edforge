@@ -32,9 +32,25 @@ export const agingBucketSchema = z.object({
   maxDays: z.number().int().nullable(),
   count: z.number().int(),
   amount: z.number(),
+  // Distinct student accounts with an invoice in the bucket (`count` counts
+  // invoices). Optional: absent from an older backend.
+  accountCount: z.number().int().optional(),
 });
 
 export type AgingBucket = z.infer<typeof agingBucketSchema>;
+
+// Open invoices due from `from` (today, school timezone) through `to` (six
+// days later), not yet overdue. Kept out of `agingReport` so clients that sum
+// or chart its buckets are unchanged.
+export const dueSoonBucketSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  count: z.number().int(),
+  accountCount: z.number().int(),
+  amount: z.number(),
+});
+
+export type DueSoonBucket = z.infer<typeof dueSoonBucketSchema>;
 
 export const monthlyCollectionSchema = z.object({
   month: z.string(), // YYYY-MM
@@ -70,10 +86,23 @@ export const dashboardSummarySchema = z.object({
   overdue: z.number(),
   collectionRate: z.number(),
   invoicesByStatus: z.record(z.number()),
+  // Completed payments per gateway: `paymentsByGateway` counts them,
+  // `paymentsByGatewayAmount` sums their amounts under the same keys.
+  // Optional: absent from an older backend.
   paymentsByGateway: z.record(z.number()),
+  paymentsByGatewayAmount: z.record(z.number()).optional(),
   byGradeLevel: z.array(gradeLevelBreakdownSchema),
   byFeeType: z.array(feeTypeBreakdownSchema),
   agingReport: z.array(agingBucketSchema),
+  agingDueNext7Days: dueSoonBucketSchema.optional(),
+  // #1610: distinct student accounts with an open invoice more than 30 days
+  // past due as of `asOf` (today, school timezone). Not narrowed by the date
+  // filters. Previous dues (opening balances) have no due date and are not
+  // counted. Optional: absent from an older backend.
+  overdueAccounts: z.object({
+    over30: z.number().int(),
+    asOf: z.string(),
+  }).optional(),
   monthlyCollections: z.array(monthlyCollectionSchema),
   recentPayments: z.array(z.object({
     id: z.string(),
@@ -83,6 +112,8 @@ export const dashboardSummarySchema = z.object({
     receiptNumber: z.string().optional(),
     paidAt: z.string().optional(),
     createdAt: z.string(),
+    // The payer's grade, snapshotted on the payment.
+    gradeLevel: z.string().optional(),
   })),
   recentInvoices: z.array(z.object({
     id: z.string(),
