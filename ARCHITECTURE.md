@@ -7,20 +7,21 @@ companion to [README.md](README.md) for evaluators, contributors, and
 self-hosters.
 
 > **Scope.** This document describes the V1 BASIC tier — the only tier that
-> ships running today. Forward-looking scaffolding for `ADVANCED` and
-> `PREMIUM` tiers exists in the codebase (`tenant-template-stack-advanced`,
-> dedicated ECS clusters, per-tenant Cognito pools), but it is labelled
-> `V1_DEFERRED` and is intentionally dormant. Treat dormant ≠ dead.
+> ships running today. V1 runs pooled multi-tenant workloads on pay-per-use
+> AWS serverless primitives (Lambda, API Gateway, DynamoDB, Cognito,
+> EventBridge, SQS) with zero fixed-cost NAT, ALB, NLB, ECS, or `rproxy`
+> infrastructure.
 
 ---
 
 ## Bird's-eye view
 
-EdForge is a **multi-tenant SaaS** deployed into a single AWS account, with a
-**control plane** that manages tenants and an **application plane** that runs
-each tenant's workloads. The two planes communicate via Amazon EventBridge:
-SBT events (`onboardingRequest`, `provisionSuccess`, etc.) drive tenant
-lifecycle from the control plane into the per-tier infrastructure.
+EdForge is a **multi-tenant serverless SaaS** deployed into a single AWS
+account per environment, with a **control plane** that manages tenants and an
+**application plane** that runs each tenant's workloads. The two planes
+communicate via Amazon EventBridge: SBT lifecycle events
+(`sbt_aws_onboardingRequest`, `sbt_aws_provisionSuccess`, etc.) drive tenant
+provisioning and deprovisioning.
 
 ```
                     ┌────────────────────────────────────────────────────┐
@@ -33,107 +34,106 @@ lifecycle from the control plane into the per-tier infrastructure.
                     │                                  │                    │
                     │   ┌──────────────────┐    SBT EventBridge bus         │
                     │   │ System-admin     │    (onboarding, provision,     │
-                    │   │ Cognito pool     │     deprovision events)        │
-                    │   └──────────────────┘                                │
+                    │   │ Cognito pool     │     deprovision, domain events)│
+                    │   └──────────────────┘           │                    │
+                    │   ┌──────────────────────────────┴──────────────┐    │
+                    │   │ Tenant lifecycle Lambdas + tenant-seeder    │    │
+                    │   │ (Cognito user/group, alert topic, DDB seed) │    │
+                    │   └─────────────────────────────────────────────┘    │
                     └────────────────────────────────────┬─────────────────┘
                                                           │
                                                           ▼
         ┌──────────────────────────────────────────────────────────────────┐
         │                          APPLICATION PLANE                         │
         │                                                                     │
-        │  ┌─────────────────┐   ┌─────────────────────────────────────┐     │
-        │  │ SBT             │   │   Shared infrastructure              │     │
-        │  │ ApplicationPlane│ → │   • VPC + multi-AZ subnets          │     │
-        │  │ (Provisioning + │   │   • ALB + NLB + API Gateway          │     │
-        │  │  Deprovisioning │   │   • Tenant-mapping DDB                │     │
-        │  │  CodeBuild jobs)│   │   • Lambda authorizer                 │     │
-        │  └─────────────────┘   └─────────────────────────────────────┘     │
-        │                                                                     │
-        │  ┌────────────────────── BASIC tier (pool) ──────────────────────┐ │
+        │  ┌───────────────────────────────────────────────────────────┐     │
+        │  │ Shared infrastructure (API-B)                             │     │
+        │  │ • API Gateway REST API (TenantAPILambda)                  │     │
+        │  │ • Python Lambda Authorizer (JWT + issuer verification)    │     │
+        │  │ • Tenant-mapping DDB · SES identity · AdminWeb CloudFront │     │
+        │  └──────────────────────────┬────────────────────────────────┘     │
+        │                             │ stage-variable Lambda proxy          │
+        │                             ▼                                      │
+        │  ┌────────────────────── BASIC tier (pooled) ────────────────────┐ │
         │  │                                                                │ │
-        │  │   ECS cluster (Fargate)                                        │ │
-        │  │     ├── identity   (NestJS, per-service DDB)                   │ │
-        │  │     ├── academics  (NestJS, per-service DDB)                   │ │
-        │  │     ├── finance    (NestJS, per-service DDB)                   │ │
-        │  │     └── rproxy     (NGINX request routing)                     │ │
+        │  │   AWS Lambda (Node.js 22, NestJS bundles + SQS workers)        │ │
+        │  │     ├── identity   (HTTP + jobs/outbox + DDB table)            │ │
+        │  │     ├── academics  (HTTP + SQS worker + reconcile + DDB table) │ │
+        │  │     └── finance    (HTTP + SQS worker + schedules + DDB table) │ │
         │  │                                                                │ │
-        │  │   Tenant Cognito pool, ABAC roles, post-auth trigger Lambda    │ │
-        │  │   Service domain events → EventBridge → analytics fan-out      │ │
+        │  │   Tenant Cognito pool, ABAC roles (TVM), post-auth trigger     │ │
+        │  │   Service domain events → EventBridge → analytics + result     │ │
         │  └────────────────────────────────────────────────────────────────┘ │
         └──────────────────────────────────────────────────────────────────┘
 ```
 
-Each tenant in `BASIC` is logically separated by an ABAC partition key on
-shared DynamoDB tables, served by shared ECS services. The
-`ADVANCED`/`PREMIUM` tiers (dormant) would add dedicated services and
-dedicated clusters per tenant; the CDK stack scaffolding is present.
+Each tenant in `BASIC` is logically isolated by an ABAC partition key
+(`aws:PrincipalTag/tenant`) enforced via DynamoDB `LeadingKeys` conditions on
+shared single-table DynamoDB tables, served by pooled Lambda functions.
 
 ---
 
 ## CDK stack topology
 
 The application is defined as five [AWS CDK](https://aws.amazon.com/cdk/)
-stacks. They deploy in this order; explicit `addDependency` calls in
-`server/bin/ecs-saas-ref-template.ts` enforce the ordering.
+stacks in `server/bin/ecs-saas-ref-template.ts` (plus a standalone
+`edforge-deploy-runner` stack in `server/bin/deploy-runner.ts`). Explicit
+`addDependency` calls enforce deploy ordering:
 
 ```
 shared-infra-stack
-   ├── VPC + multi-AZ subnets
-   ├── ALB (per-tier listener) + NLB
-   ├── API Gateway (REST API, Cognito authorizer, OpenAPI from
-   │   server/lib/tenant-api-prod.json)
-   ├── Tenant-mapping DDB table
-   ├── CloudFront distribution for AdminWeb
-   ├── Lambda layers (shared runtime deps)
-   └── EventDLQ sub-stack (poison-pill capture for SBT events)
+   ├── API Gateway (TenantAPILambda / API-B, generated from
+   │   server/lib/tenant-api-prod.json + server/lib/route-map.json)
+   ├── Python Lambda Authorizer + shared Python layer
+   ├── Tenant-mapping DDB table (RETAIN + prod deletion protection)
+   ├── CloudFront distribution + S3 logs bucket for AdminWeb
+   └── Optional SES sending identity + reputation alarms
 
 controlplane-stack   (depends on shared-infra-stack)
    ├── System-admin Cognito user pool
-   ├── SBT EventBus (tenant lifecycle events)
-   ├── Control Plane API
-   ├── AdminWeb S3 source bucket + CodePipeline (rebuilds AdminWeb
-   │   from `client/AdminWeb/` on every deploy)
-   └── tenant-seeder Lambda (writes per-tenant METADATA + SETTINGS rows
-       to the identity service's DDB table after provision)
+   ├── SBT EventBus + Control Plane API (`@cdklabs/sbt-aws`)
+   ├── EventDLQ sub-stack (poison-pill capture for EventBridge)
+   ├── TenantLifecycleLambdas (provisioner + deprovisioner)
+   ├── TenantSeederLambda (writes METADATA + SETTINGS rows to identity DDB)
+   └── AdminWeb S3 source bucket + CodePipeline (builds `client/AdminWeb/`)
 
 analytics-stack   (depends on controlplane-stack)
-   ├── Write-path Lambdas (consume EventBridge, write to analytics DDB)
-   ├── Read-path Lambdas (serve analytics queries via API Gateway)
-   ├── Analytics DDB (RETAIN — survives stack destroy)
-   ├── Operator-alert SNS topic
-   └── CloudWatch dashboards
+   ├── Write-path & read-path Lambdas (EventBridge fan-out + API-B queries)
+   ├── Analytics DDB tables (RETAIN + prod deletion protection)
+   ├── S3 buckets (pdf-assets, pdfs output, reports-staging)
+   └── Operator-alert SNS topic + CloudWatch dashboards/alarms
 
 core-appplane-stack   (depends on analytics-stack)
-   ├── SBT ApplicationPlane
-   ├── ProvisioningScriptJob (CodeBuild)
-   ├── DeprovisioningScriptJob (CodeBuild)
-   └── CloudWatch alarms for CodeBuild failures
+   └── ProvisioningAlertTopic SNS topic (notified by lifecycle Lambdas)
 
 tenant-template-stack-basic   (depends on shared-infra-stack)
-   ├── ECS cluster (Fargate) — one cluster shared by all BASIC tenants
-   ├── ECS services: identity, academics, finance, rproxy
-   ├── Per-service DynamoDB tables (RETAIN)
-   ├── Tenant Cognito user pool
-   ├── Post-auth trigger Lambda (injects tenant context into JWT claims)
-   └── ABAC IAM roles
-
-tenant-template-stack-advanced   (defined but NOT deployed in V1)
-   └── Same shape as -basic, but with the V1_DEFERRED hooks for
-       per-tenant cluster + per-tenant Cognito pool isolation.
+   ├── Lambda HTTP services: identity, academics, finance (Node.js 22 bundles)
+   ├── Async Lambdas: identity-jobs, academics-worker (SQS), finance-worker (SQS),
+   │   finance-scheduled (EventBridge Scheduler), result-batch, reconcile jobs
+   ├── Sharp Lambda layer (finance logo/PDF processing)
+   ├── Per-service DynamoDB tables (RETAIN + PITR + prod deletion protection)
+   ├── Tenant Cognito user pool + post-auth trigger Lambda
+   ├── ABAC IAM roles (Token Vending Machine) + Secrets Manager internal keys
+   └── CloudWatch alarms (held within the 10-alarm free-tier budget)
 ```
 
-`scripts/deploy.sh` wraps `cdk deploy` with the guardrails the deploy
-ladder expects: SHA stamping, log tee, `cdk-nag` toggle, and a pre-flight
-check for unsubstituted placeholders in `server/lib/service-info.json`
-(generated at deploy time from `server/service-info.txt`).
+`scripts/deploy.sh` wraps `cdk deploy` with the guardrails the deploy ladder
+expects: SHA stamping, log tee, `cdk-nag` toggle, `service-info.json`
+regeneration from `server/service-info.txt`, and Lambda bundle compilation +
+verification (`scripts/build-lambda.sh` + `scripts/ci/check-lambda-bundle.sh`).
+Production deploys run on the in-account `edforge-deploy-runner` CodeBuild
+project (`scripts/deploy-cloud.sh`).
 
 ---
 
 ## Backend services
 
-Each ECS service is a [NestJS](https://nestjs.com/) application packaged as
-a single Docker image, pushed to ECR by `scripts/build-application.sh`, and
-deployed as a service in the per-tier ECS cluster. There are four:
+Each core backend service is a [NestJS](https://nestjs.com/) application
+bundled with esbuild into a Node.js 22 AWS Lambda package by
+`scripts/build-lambda.sh` (`dist-lambda/<service>/index.js`) and invoked
+directly by API Gateway (API-B) via stage-variable proxy integrations. There
+are three core domain services (plus the `analytics` Lambdas in
+`analytics-stack`):
 
 ### `identity`
 
@@ -170,9 +170,10 @@ The academic year. Owns:
   (incl. archetype-specific extensions like `ECD/PPC` for early childhood
   in Nepal); courses extend the Ed-Fi course descriptor.
 - **Exams + results** — exam subsystem (component-based, weighted), result
-  cards, grading policies, gradebook.
-- **Enrolment** — student-section enrolments, in-process IEMIS bulk
-  imports.
+  cards (generated asynchronously by `result-batch` Lambda on `exam.closed`),
+  grading policies, gradebook.
+- **Enrolment** — student-section enrolments, SQS-backed IEMIS bulk imports
+  (`academics-worker`).
 
 ### `finance`
 
@@ -186,17 +187,18 @@ The money. Owns:
 - **Ledger** — per-school running balance; appended on every payment,
   void, refund.
 - **Credit notes + refund requests** — non-cash adjustments with audit.
+- **Scheduled timers & bulk PDFs** — EventBridge Scheduler (`finance-scheduled`)
+  for recurring billing/overdue/sweep jobs and an SQS worker (`finance-worker`
+  with the Sharp layer) for bulk invoice/receipt PDF exports.
 
-### `rproxy`
+### Request routing (API-B)
 
-NGINX in a container. Routes tenant-API requests to the right backend
-service based on URL prefix (`/users`, `/schools`, `/academics/*`,
-`/finance/*`, …). All cross-service request shape lives in
-`server/application/reverseproxy/nginx.template`; adding a new
-top-level URL prefix requires editing this file (in addition to the
-NestJS controller and the `server/lib/tenant-api-prod.json` OpenAPI
-spec — the **three-way route registration** is one of EdForge's
-common-edit traps).
+API Gateway (`TenantAPILambda`) routes each URL prefix directly to the
+corresponding Lambda function (`identity`, `academics`, `finance`, or
+`analytics`) using stage variables resolved from `server/lib/route-map.json`
+and `server/lib/tenant-api-prod.json` via `npm run openapi:generate` (which
+produces `server/lib/tenant-api-lambda.json`). There is no reverse proxy
+container (`rproxy` was retired in Cost-Redesign Sprint 6).
 
 ---
 
@@ -513,42 +515,37 @@ simulation locally.
 
 ## Local development
 
-Backend services have a local-development loop via
+Backend services run locally against emulated AWS storage via
 `server/docker-compose.local.yml`:
 
-- **LocalStack** — fakes AWS APIs (DynamoDB, SQS, SNS, EventBridge).
-- **DynamoDB Local** — table CRUD without network round-trip.
-- **identity + academics** — services run in containers with `NODE_ENV`
-  set to local; auth is configurable via `SKIP_ABAC` (currently dead, on
-  the cleanup list).
-
-The local loop today covers identity + academics. **finance** and
-**rproxy** are not yet in the compose file — adding them is a tracked
-follow-up. Clone-and-run completeness is a public roadmap item; until
-then, a full evaluation requires deploying to a real AWS account.
+- **LocalStack** — emulates AWS APIs (EventBridge, Cognito, STS, IAM).
+- **DynamoDB Local** — local table CRUD without network round-trips.
+- **Services** — run directly with Node (`npm run dev:identity`,
+  `npm run dev:academics`, or `npm run invoke:local`) rather than Docker
+  service containers.
 
 ---
 
 ## Production deployment
 
-EdForge deploys to a **single AWS account per environment**. Multi-account
-or multi-region deployments are V1_DEFERRED. The deploy steps are:
+EdForge deploys to a **single AWS account and region per environment**.
+Production deploys execute inside the target AWS account via the
+`edforge-deploy-runner` CodeBuild project (`scripts/deploy-cloud.sh`),
+which runs mandatory `cdk diff` gates and pre/post health checks:
 
 1. CDK bootstrap the target account / region (one-time per environment).
-2. Set environment variables (account ID, region, tenant frontend URL,
-   CORS origins, system-admin email, etc.) in `server/.env.<profile>`.
-3. Deploy the stacks in dependency order via `scripts/deploy.sh`:
-   shared-infra → controlplane → analytics → core-appplane →
-   tenant-template-basic.
-4. Build + push the ECR images via `scripts/build-application.sh`.
-5. Force an ECS rolling update for each service to pick up the new
-   images.
-6. Provision the first tenant via the AdminWeb UI (or the
-   control-plane API directly).
+2. Store environment configuration (CORS origins, tenant frontend URL,
+   system-admin email, etc.) in `server/.env.<profile>` or SSM Parameter Store.
+3. Deploy the stacks in dependency order via `scripts/deploy.sh` (or
+   `edforge-deploy-runner`):
+   `shared-infra-stack` → `controlplane-stack` → `analytics-stack` →
+   `core-appplane-stack` → `tenant-template-stack-basic`.
+   The wrapper compiles and verifies the Lambda bundles for `identity`,
+   `academics`, and `finance` plus the Sharp layer before synthesizing.
+4. Provision the first tenant via the AdminWeb UI or `scripts/tenant/`.
 
-Every CDK deploy needs `cdk diff` first; mutating an export that another
-stack imports is a known failure mode and the deploy must be staged in
-two passes (e.g., temporarily decoupling via SSM).
+Every CDK deploy requires `cdk diff` first with **0 stateful replacements**;
+mutating an export that another stack imports must be staged in two passes.
 
 Specifics of regions, account IDs, and per-environment settings are
 **not** in this document — those live in operator-private configuration
