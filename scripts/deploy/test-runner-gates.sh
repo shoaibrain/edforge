@@ -45,6 +45,7 @@ chmod +x "$T/scripts/deploy.sh" "$T/scripts/operations/aws-monitor-check.sh"
 # Stand-in for the aws CLI.
 cat > "$WORK/bin/aws" <<'EOF'
 #!/usr/bin/env bash
+echo "$*" >> "$FX/aws-calls"
 a=" $* "
 arg() { echo "$a" | sed -E "s/.* $1 ([^ ]+).*/\1/"; }
 case "$1 $2" in
@@ -81,6 +82,28 @@ esac
 EOF
 chmod +x "$WORK/bin/aws"
 
+# Stand-in for npx running the post-deploy smoke. It echoes its secret inputs
+# on purpose, so the redaction is tested, and fails if the env file is still
+# on disk while it runs.
+cat > "$WORK/bin/npx" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FX/npx-calls"
+for v in EDFORGE_API_BASE SMOKE_USER_POOL_ID SMOKE_CLIENT_ID SMOKE_USERNAME SMOKE_PASSWORD SMOKE_SCHOOL_ID SMOKE_TENANT_NAME; do
+  [[ -n "${!v:-}" ]] || { echo "stub: $v is unset"; exit 3; }
+done
+[[ ! -e "$EDFORGE_RUNNER_STATE_DIR/smoke.env" ]] || { echo "stub: smoke.env still on disk"; exit 3; }
+echo "debug $SMOKE_PASSWORD $SMOKE_USERNAME $SMOKE_TENANT_NAME $EDFORGE_API_BASE"
+[[ -n "${FAKE_SMOKE_SILENT:-}" ]] && exit 0
+if [[ -n "${FAKE_SMOKE_FAIL:-}" ]]; then
+  echo "  FAIL academics GET /academics/sections 500"
+  echo "SMOKE_RESULT passed=2 total=3"
+  exit 1
+fi
+echo "  pass identity GET /users/me 200"
+echo "SMOKE_RESULT passed=3 total=3"
+EOF
+chmod +x "$WORK/bin/npx"
+
 FX="$WORK/fx"
 export FX
 API_OUT='{"Outputs":{"ApiUrl":{"Value":{"Ref":"Api"},"Export":{"Name":"E-Api"}}}}'
@@ -90,7 +113,11 @@ reset_fixtures() {
   cat > "$FX/ssm.json" <<'EOF'
 {"/edforge/prod/cdk/CDK_PARAM_SYSTEM_ADMIN_EMAIL": "ops-mailbox",
  "/edforge/prod/cdk/CDK_PARAM_CORS_ALLOWED_ORIGINS": "https://app.example",
- "/edforge/prod/cdk/CDK_PARAM_STAGE": "prod"}
+ "/edforge/prod/cdk/CDK_PARAM_STAGE": "prod",
+ "/edforge/prod/smoke/USERNAME": "smoke-login-fixture",
+ "/edforge/prod/smoke/PASSWORD": "Pa55-smoke-fixture",
+ "/edforge/prod/smoke/SCHOOL_ID": "school-fixture-id",
+ "/edforge/prod/smoke/TENANT_NAME": "qa-tenant-fixture"}
 EOF
   for s in shared-infra-stack tenant-template-stack-basic; do
     printf 'Resources\n[~] AWS::Lambda::Function Fn Fn1 \n' > "$FX/$s.diff"
@@ -98,7 +125,8 @@ EOF
   done
   echo "$API_OUT" > "$FX/shared-infra-stack.new.json"
   echo "$API_OUT" > "$FX/shared-infra-stack.deployed.json"
-  echo '{"Stacks":[{"Outputs":[{"OutputKey":"ApiUrl","ExportName":"E-Api"}]}]}' > "$FX/shared-infra-stack.describe.json"
+  echo '{"Stacks":[{"Outputs":[{"OutputKey":"ApiUrl","ExportName":"E-Api"},{"OutputKey":"TenantApiLambdaUrl","OutputValue":"https://api-fixture.example.test/prod"}]}]}' > "$FX/shared-infra-stack.describe.json"
+  echo '{"Stacks":[{"Outputs":[{"OutputKey":"TenantUserpoolId","OutputValue":"ap-south-1_PoolFixture"},{"OutputKey":"UserPoolClientId","OutputValue":"client-fixture-id"}]}]}' > "$FX/tenant-template-stack-basic.describe.json"
 }
 
 # run_case <name> <expected rc: 0|nonzero> <expected output regex> [ENV=value ...]
@@ -224,6 +252,64 @@ run_case "an alarm before the deploy deploys nothing" nonzero "unhealthy before 
 reset_fixtures
 run_case "deploy with a looser IAM flag than its diff build is refused" nonzero "ALLOW_IAM_CHANGES differs" \
   MODE=deploy DIFF_BUILD_ID=edforge-deploy-runner:abc ALLOW_IAM_CHANGES=true
+
+# check <name> <bash condition>
+check() {
+  if eval "$2"; then echo "  PASS: $1"; PASS=$((PASS + 1)); else echo "  FAIL: $1"; FAIL=$((FAIL + 1)); fi
+}
+# receipt <state dir> [MODE]: the DEPLOY_RECEIPT the build would export.
+receipt() {
+  env MODE="${2:-deploy}" EDFORGE_RUNNER_STATE_DIR="$1" bash "$T/scripts/deploy/codebuild-run.sh" receipt
+}
+DEPLOY_ENV=(MODE=deploy DIFF_BUILD_ID=edforge-deploy-runner:abc)
+SMOKE_LEAF_NAMES="/edforge/prod/smoke/USERNAME /edforge/prod/smoke/PASSWORD /edforge/prod/smoke/SCHOOL_ID /edforge/prod/smoke/TENANT_NAME"
+
+reset_fixtures
+SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
+run_case "deploy ends with a passing read-only smoke" 0 "SMOKE_RESULT passed=3 total=3" "${DEPLOY_ENV[@]}" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE"
+check "the smoke ran once" '[[ "$(wc -l < "$FX/npx-calls")" -eq 1 ]] && grep -q "post-deploy-readonly.ts" "$FX/npx-calls"'
+check "smoke reads exactly the profile's four smoke leaves" '[[ "$(grep "/smoke/" "$FX/aws-calls")" == "ssm get-parameters --names $SMOKE_LEAF_NAMES --with-decryption --output json" ]]'
+check "smoke result is recorded" 'grep -qx "smoke post-deploy 0 3/3" "$SMOKE_STATE/results"'
+check "no smoke env or output file is left behind" '[[ ! -e "$SMOKE_STATE/smoke.env" && ! -e "$SMOKE_STATE/smoke.out" ]]'
+check "receipt is GREEN" '[[ "$(receipt "$SMOKE_STATE")" == "health=ok;smoke=3/3;verdict=GREEN" ]]'
+
+reset_fixtures
+SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
+run_case "a failing smoke fails the deploy build" nonzero "post-deploy smoke failed" "${DEPLOY_ENV[@]}" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE" FAKE_SMOKE_FAIL=1
+check "receipt is RED after a failing smoke" '[[ "$(receipt "$SMOKE_STATE")" == "health=ok;smoke=2/3;verdict=RED" ]]'
+
+reset_fixtures
+run_case "a smoke that prints no result fails the deploy build" nonzero "post-deploy smoke failed" "${DEPLOY_ENV[@]}" FAKE_SMOKE_SILENT=1
+
+reset_fixtures
+python3 - "$FX/ssm.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d.pop("/edforge/prod/smoke/PASSWORD"); json.dump(d, open(p, "w"))
+PY
+SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
+run_case "missing smoke config fails the deploy build" nonzero "smoke config missing: SMOKE_PASSWORD" "${DEPLOY_ENV[@]}" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE"
+check "the smoke did not run without its config" '[[ ! -e "$FX/npx-calls" ]]'
+check "receipt is RED with smoke=missing" '[[ "$(receipt "$SMOKE_STATE")" == "health=ok;smoke=missing;verdict=RED" ]]'
+
+reset_fixtures
+SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
+run_case "an alarm stops the deploy before the smoke" nonzero "unhealthy after shared-infra-stack" "${DEPLOY_ENV[@]}" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE" FAKE_ALARM_ON_CALL=2
+check "no smoke after a failed health check" '[[ ! -e "$FX/npx-calls" ]]'
+check "receipt is RED without a smoke" '[[ "$(receipt "$SMOKE_STATE")" == "health=unhealthy;smoke=n/a;verdict=RED" ]]'
+
+reset_fixtures
+SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
+run_case "MODE=diff never runs the smoke" 0 "MODE=diff: no deploy" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE"
+check "MODE=diff reads no smoke parameter and calls no smoke" '! grep -q "/smoke/" "$FX/aws-calls" && [[ ! -e "$FX/npx-calls" ]]'
+check "MODE=diff emits no receipt" '[[ -z "$(receipt "$SMOKE_STATE" diff)" ]]'
+
+reset_fixtures
+SMOKE_OUT="$(env PATH="$WORK/bin:$PATH" FX="$FX" RUNNER_PROFILE=prod PROFILE=prod STACKS=all-basic-ordered "${DEPLOY_ENV[@]}" \
+  RUNNER_PROJECT_NAME=edforge-deploy-runner FAKE_MANIFEST="CDK_PARAM_STAGE,CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS" \
+  CODEBUILD_RESOLVED_SOURCE_VERSION="$(printf 'a%.0s' {1..40})" EDFORGE_RUNNER_STATE_DIR="$(mktemp -d "$WORK/state.XXXX")" \
+  bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight && bash '$T/scripts/deploy/codebuild-run.sh' run" 2>&1)" || true
+check "smoke secrets, ids and the API host never reach the output" \
+  '! grep -qE "Pa55-smoke-fixture|smoke-login-fixture|qa-tenant-fixture|school-fixture-id|api-fixture\.example\.test|PoolFixture|client-fixture-id" <<< "$SMOKE_OUT" && grep -q "^debug <redacted>" <<< "$SMOKE_OUT"'
 
 reset_fixtures
 run_case "secrets never reach the output" 0 "gate env: OK"

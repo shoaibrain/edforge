@@ -23,6 +23,7 @@ const DIFF_ENTRY_RE = /^([a-z0-9-]+):(?:\+(\d+)~(\d+)-(\d+)|(n\/a)):(pass|fail|p
 const SAFE_PHASE_RE = /^[A-Z0-9_]{1,32}$/;
 const SAFE_REF_RE = /^[A-Za-z0-9._/-]{1,64}$/;
 const SAFE_RAW_STACKS_RE = /^[a-z0-9,-]{1,128}$/;
+const DEPLOY_RECEIPT_RE = /^health=(ok|unhealthy|n\/a);smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
 
 export interface CodeBuildStateChangeEvent {
   source?: string;
@@ -38,6 +39,12 @@ export interface DiffSummaryEntry {
   stack: string;
   counts: string;
   gate: 'pass' | 'fail' | 'pending';
+}
+
+export interface DeployReceipt {
+  health: 'ok' | 'unhealthy' | 'n/a';
+  smoke: string;
+  verdict: 'GREEN' | 'RED';
 }
 
 export interface CompletionResult {
@@ -124,6 +131,16 @@ export function parseDiffSummary(raw: string | undefined): DiffSummaryEntry[] {
   return entries;
 }
 
+/**
+ * Parses CodeBuild's exported `DEPLOY_RECEIPT`
+ * ("health=ok;smoke=7/7;verdict=GREEN"). Anything else is dropped.
+ */
+export function parseDeployReceipt(raw: string | undefined): DeployReceipt | null {
+  const match = DEPLOY_RECEIPT_RE.exec((raw ?? '').trim());
+  if (!match) return null;
+  return { health: match[1] as DeployReceipt['health'], smoke: match[2], verdict: match[3] as DeployReceipt['verdict'] };
+}
+
 /** Belt-and-suspenders DR-021 guard: strips ARNs, 12-digit account IDs, and emails. */
 export function sanitizeComment(text: string): string {
   return text
@@ -180,6 +197,16 @@ export function formatCompletionComment(
     `**${mode}** build ${num} \`${buildId}\` · ${statusPart} · duration \`${duration}\``,
     metaParts.join(' · '),
   ];
+
+  if (mode === 'deploy') {
+    const receipt = parseDeployReceipt(build.exportedEnv?.DEPLOY_RECEIPT);
+    // A build that did not succeed is RED whatever its receipt says.
+    const verdict = status === 'SUCCEEDED' && receipt ? receipt.verdict : 'RED';
+    lines.push(
+      '',
+      `Health: \`${receipt?.health ?? 'n/a'}\` · Smoke: \`${receipt?.smoke ?? 'n/a'}\` · Verdict: **${verdict}**`,
+    );
+  }
 
   if (mode === 'diff' && status === 'SUCCEEDED') {
     const diffEntries = parseDiffSummary(build.exportedEnv?.DIFF_SUMMARY);

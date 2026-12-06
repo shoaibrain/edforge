@@ -4,6 +4,7 @@ import {
   formatDuration,
   handleBuildStateChange,
   isCodeBuildStateChangeEvent,
+  parseDeployReceipt,
   parseDiffSummary,
   sanitizeComment,
 } from './completion';
@@ -147,6 +148,14 @@ describe('parseDiffSummary and sanitizeComment', () => {
     ]);
   });
 
+  it('parses only a strictly structured deploy receipt', () => {
+    expect(parseDeployReceipt('health=ok;smoke=7/7;verdict=GREEN')).toEqual({ health: 'ok', smoke: '7/7', verdict: 'GREEN' });
+    expect(parseDeployReceipt('health=ok;smoke=missing;verdict=RED')).toEqual({ health: 'ok', smoke: 'missing', verdict: 'RED' });
+    expect(parseDeployReceipt('health=ok;smoke=7/7;verdict=GREEN;note=arn:aws:iam::x')).toBeNull();
+    expect(parseDeployReceipt('health=ok;smoke=https://host;verdict=GREEN')).toBeNull();
+    expect(parseDeployReceipt(undefined)).toBeNull();
+  });
+
   it('redacts accidental ARNs, 12-digit account ids, and emails', () => {
     const text = `arn:aws:iam::${SAMPLE_ACCOUNT}:role/x acct ${SAMPLE_ACCOUNT} user@example.invalid`;
     const clean = sanitizeComment(text);
@@ -207,6 +216,47 @@ describe('handleBuildStateChange', () => {
     expect(body).toContain('**SUCCEEDED**');
     expect(body).toContain('Diff build: `edforge-deploy-runner:diff-001`');
     expect(body).not.toContain('/deploy run');
+  });
+
+  it('reports the deploy receipt as a GREEN verdict with health and smoke counts', async () => {
+    const build = runnerBuild(
+      { exportedEnv: { DIFF_SUMMARY: '', DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN' } },
+      { MODE: 'deploy', DIFF_BUILD_ID: 'edforge-deploy-runner:diff-001' },
+    );
+    const { deps, comments } = fakeDeps([build]);
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(comments[0].body).toContain('Health: `ok` · Smoke: `7/7` · Verdict: **GREEN**');
+  });
+
+  it('reports a failed smoke as RED', async () => {
+    const build = runnerBuild(
+      { status: 'FAILED', exportedEnv: { DEPLOY_RECEIPT: 'health=ok;smoke=6/7;verdict=RED' } },
+      { MODE: 'deploy' },
+    );
+    const { deps, comments } = fakeDeps([build]);
+    await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, deps);
+    expect(comments[0].body).toContain('Health: `ok` · Smoke: `6/7` · Verdict: **RED**');
+  });
+
+  it('forces RED when the build did not succeed or the receipt is missing or malformed', async () => {
+    const stale = runnerBuild(
+      { status: 'FAILED', exportedEnv: { DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN' } },
+      { MODE: 'deploy' },
+    );
+    const a = fakeDeps([stale]);
+    await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, a.deps);
+    expect(a.comments[0].body).toContain('Verdict: **RED**');
+
+    const malformed = runnerBuild({ exportedEnv: { DEPLOY_RECEIPT: 'verdict=GREEN' } }, { MODE: 'deploy' });
+    const b = fakeDeps([malformed]);
+    await handleBuildStateChange(stateEvent(), cfg, b.deps);
+    expect(b.comments[0].body).toContain('Health: `n/a` · Smoke: `n/a` · Verdict: **RED**');
+  });
+
+  it('adds no receipt line to diff builds', async () => {
+    const { deps, comments } = fakeDeps([runnerBuild()]);
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(comments[0].body).not.toContain('Verdict:');
   });
 
   it('surfaces only the failed phase name on FAILED and handles STOPPED cleanly', async () => {
