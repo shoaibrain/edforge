@@ -115,7 +115,9 @@ export class PermissionGuard implements CanActivate {
         `${request.method} ${request.path}`,
       );
 
-      throw new BadRequestException('Missing required parameter: schoolId');
+      throw new BadRequestException(
+        `Missing required parameter: ${schoolIdParam} (pass ?${schoolIdParam}=<schoolId> query parameter)`,
+      );
     }
 
     // Check permission cache first

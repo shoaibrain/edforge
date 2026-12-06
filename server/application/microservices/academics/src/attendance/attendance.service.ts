@@ -23,7 +23,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, queryEveryPage, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
+import { decodeKey, encodeKey, localIsoDate, queryEveryPage, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
@@ -54,6 +54,7 @@ import {
   ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
+  StudentListAttendanceRateDto,
   BulkAttendanceResponseDto,
   PresenceLockResponseDto,
   StudentMonthlyAttendanceAggregateDto,
@@ -225,6 +226,52 @@ export function weighSchoolDays(
     if (r.status === 'absent') absent++;
   }
   return { attended, absent, recorded: records.length, rate: attendanceRate(attended, records.length) ?? 0 };
+}
+
+/**
+ * Per-student attendance rate summary matching `getStudentTrends` and
+ * `attendanceBreakdowns` under the school's resolved attendance policy.
+ *
+ * - Under `daily_presence`: at most 1 mark per student per day (if multiple
+ *   records share a date, the best policy weight for that date wins).
+ * - Under `per_section_granular` (or default): every record is weighed by the
+ *   counting policy (`weighSchoolDays`).
+ *
+ * Returns `{ studentId, presentDays: 0, recordedDays: 0, rate: null }` when no
+ * days were recorded (never a misleading 0% rate).
+ */
+export function computeStudentAttendanceRate(
+  studentId: string,
+  records: ReadonlyArray<Pick<SchoolAttendance, 'date' | 'status'>>,
+  policy: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
+  mode?: AttendancePolicy,
+): StudentListAttendanceRateDto {
+  if (records.length === 0) {
+    return { studentId, presentDays: 0, recordedDays: 0, rate: null };
+  }
+  if (mode === 'daily_presence') {
+    const bestByDate = new Map<string, number>();
+    for (const r of records) {
+      const weight = attendanceRateWeight(r.status, policy);
+      bestByDate.set(r.date, Math.max(bestByDate.get(r.date) ?? 0, weight));
+    }
+    let attended = 0;
+    for (const w of bestByDate.values()) attended += w;
+    const recordedDays = bestByDate.size;
+    return {
+      studentId,
+      presentDays: Math.round(attended * 10) / 10,
+      recordedDays,
+      rate: attendanceRate(attended, recordedDays),
+    };
+  }
+  const stats = weighSchoolDays(records, policy);
+  return {
+    studentId,
+    presentDays: Math.round(stats.attended * 10) / 10,
+    recordedDays: stats.recorded,
+    rate: attendanceRate(stats.attended, stats.recorded),
+  };
 }
 
 export function addDaysUTC(date: string, days: number): string {
@@ -1887,6 +1934,157 @@ export class AttendanceService {
       `getStudentTrends: requested=${options.all ? 'all' : requestedSet.size}, days=${dates.length}, records=${relevant.length}, withData=${Object.keys(trends).length}, unavailable=${unavailable.length}`,
     );
     return unavailable.length ? { trends, partial: true, unavailableDates: unavailable.sort() } : { trends };
+  }
+
+  /**
+   * School-wide per-student attendance rates for `GET /academics/students?include=attendanceRate`
+   * (edforge#1615).
+   *
+   * Zero per-student N+1 reads: queries `GSI3` (`SCH_ATTEND#`) once per date in
+   * the resolved window (batched 10 dates at a time, every page), applies
+   * `DataScopeService.filterByStudentScope`, and computes `{ studentId,
+   * presentDays, recordedDays, rate }` using the school's resolved attendance
+   * mode (`daily_presence` vs `per_section_granular`) and counting policy,
+   * anchored to the school's timezone via `localIsoDate`.
+   */
+  async getStudentRates(
+    schoolId: string,
+    options: {
+      studentIds?: string[];
+      academicYearId?: string;
+      termId?: string;
+      startDate?: string;
+      endDate?: string;
+      scope?: DataScope;
+      now?: Date;
+    },
+    context: RequestContext,
+  ): Promise<{
+    rates: Map<string, StudentListAttendanceRateDto>;
+    partial: boolean;
+    unavailableDates?: string[];
+  }> {
+    if (options.studentIds && options.studentIds.length === 0) {
+      return { rates: new Map(), partial: false };
+    }
+
+    const { startDate, endDate } = await this.resolveStudentRatesWindow(schoolId, options, context);
+    if (!startDate || !endDate || startDate > endDate) {
+      return { rates: new Map(), partial: false };
+    }
+
+    const dates = enumerateDatesUTC(startDate, endDate);
+    if (dates.length === 0) {
+      return { rates: new Map(), partial: false };
+    }
+
+    const [client, resolved, scope] = await Promise.all([
+      this.dynamoDBClient.getClient(context.tenantId, context.jwtToken),
+      this.resolvedPolicy(schoolId, context),
+      options.scope ? Promise.resolve(options.scope) : this.dataScopeService.resolveScope(context.userId, schoolId, context),
+    ]);
+
+    const FETCH_BATCH_SIZE = 10;
+    const allRecords: SchoolAttendance[] = [];
+    const unavailable: string[] = [];
+    for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
+      const batch = dates.slice(i, i + FETCH_BATCH_SIZE);
+      const batchResults = await Promise.all(
+        batch.map(async (date) => {
+          try {
+            return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
+              const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
+                client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
+                undefined, undefined, undefined, pageSize, true, startKey,
+              );
+              return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+            }, 1000);
+          } catch (err) {
+            this.logger.warn(`getStudentRates: GSI3 query failed for date=${date}: ${err}`);
+            unavailable.push(date);
+            return [];
+          }
+        }),
+      );
+      for (const items of batchResults) allRecords.push(...items);
+    }
+
+    const scopedRecords = this.dataScopeService.filterByStudentScope(scope, allRecords);
+    const requestedSet = options.studentIds ? new Set(options.studentIds.filter(Boolean)) : undefined;
+    const byStudent = new Map<string, SchoolAttendance[]>();
+    for (const r of scopedRecords) {
+      if (requestedSet && !requestedSet.has(r.studentId)) continue;
+      if (options.academicYearId && r.academicYearId && r.academicYearId !== options.academicYearId) continue;
+      const arr = byStudent.get(r.studentId);
+      if (arr) arr.push(r);
+      else byStudent.set(r.studentId, [r]);
+    }
+
+    const rates = new Map<string, StudentListAttendanceRateDto>();
+    for (const [studentId, recs] of byStudent) {
+      rates.set(studentId, computeStudentAttendanceRate(studentId, recs, resolved.policy, resolved.mode));
+    }
+
+    this.logger.debug(
+      `getStudentRates: schoolId=${schoolId} mode=${resolved.mode ?? 'default'} window=${startDate}..${endDate} days=${dates.length} withData=${rates.size} unavailable=${unavailable.length}`,
+    );
+    return {
+      rates,
+      partial: unavailable.length > 0,
+      ...(unavailable.length ? { unavailableDates: unavailable.sort() } : {}),
+    };
+  }
+
+  /**
+   * Resolve the inclusive `[startDate, endDate]` attendance rate window anchored
+   * to the school's local timezone (never UTC server clock).
+   */
+  private async resolveStudentRatesWindow(
+    schoolId: string,
+    options: { academicYearId?: string; termId?: string; startDate?: string; endDate?: string; now?: Date },
+    context: RequestContext,
+  ): Promise<{ startDate: string; endDate: string }> {
+    if (options.startDate && options.endDate) {
+      return { startDate: options.startDate, endDate: options.endDate };
+    }
+    const httpContext = {
+      tenantId: context.tenantId,
+      userId: context.userId,
+      jwtToken: context.jwtToken,
+      userRole: context.role,
+    } as unknown as RequestContext;
+    const timeZone = await this.identityClient?.getTenantTimezone?.(httpContext).catch(() => null) ?? null;
+    const schoolToday = localIsoDate(timeZone, options.now);
+
+    if (options.startDate) {
+      return { startDate: options.startDate, endDate: schoolToday };
+    }
+    if (options.endDate) {
+      return { startDate: addDaysUTC(options.endDate, -30), endDate: options.endDate };
+    }
+
+    if (options.termId && options.academicYearId) {
+      const periods = await this.identityClient?.getGradingPeriods?.(schoolId, options.academicYearId, httpContext)
+        .catch(() => []) ?? [];
+      const term = periods.find((p) => p.termId === options.termId);
+      if (term?.startDate) {
+        const start = term.startDate.slice(0, 10);
+        const rawEnd = term.endDate ? term.endDate.slice(0, 10) : schoolToday;
+        return { startDate: start, endDate: rawEnd < schoolToday ? rawEnd : schoolToday };
+      }
+    }
+
+    if (options.academicYearId) {
+      const year = await this.identityClient?.getAcademicYear?.(schoolId, options.academicYearId, httpContext)
+        .catch(() => null) ?? null;
+      if (year?.startDate) {
+        const start = year.startDate.slice(0, 10);
+        const rawEnd = year.endDate ? year.endDate.slice(0, 10) : schoolToday;
+        return { startDate: start, endDate: rawEnd < schoolToday ? rawEnd : schoolToday };
+      }
+    }
+
+    return { startDate: addDaysUTC(schoolToday, -30), endDate: schoolToday };
   }
 
   // ============================================

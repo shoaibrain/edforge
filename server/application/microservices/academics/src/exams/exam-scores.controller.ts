@@ -85,9 +85,7 @@ export class ExamScoresController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<BulkExamScoreResponseDto> {
-    if (!schoolId) {
-      throw new BadRequestException('schoolId query parameter is required');
-    }
+    requireSchool(schoolId);
     this.logger.log(`POST /academics/exams/${examId}/scores/bulk — schoolId=${schoolId} count=${dto.scores.length} correlationId=${dto.correlationId}`);
     return this.examScoresService.recordBulk(examId, schoolId, dto, this.buildContext(tenant, req));
   }
@@ -105,9 +103,7 @@ export class ExamScoresController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ExamScoreListResponseDto> {
-    if (!schoolId) {
-      throw new BadRequestException('schoolId query parameter is required');
-    }
+    requireSchool(schoolId);
     const parsedLimit = limit ? Math.max(1, Math.min(250, parseInt(limit, 10))) : 100;
     this.logger.log(`GET /academics/exams/${examId}/scores — schoolId=${schoolId} filters=${[examCourseId && 'examCourse', enrollmentId && 'enrollment'].filter(Boolean).join(',') || '[none]'}`);
     return this.examScoresService.listScoresInSchool(
@@ -183,6 +179,6 @@ export class ExamScoresController {
 
 function requireSchool(schoolId: string): void {
   if (!schoolId) {
-    throw new BadRequestException('schoolId query parameter is required');
+    throw new BadRequestException('schoolId query parameter (?schoolId=) is required');
   }
 }

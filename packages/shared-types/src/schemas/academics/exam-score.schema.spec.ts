@@ -11,6 +11,7 @@
  */
 
 import {
+  examScoreQuerySchema,
   examScoreStatusSchema,
   createExamScoreSchema,
   updateExamScoreSchema,
@@ -23,6 +24,22 @@ import {
 } from './exam-score.schema';
 
 describe('ExamScore schemas (A.3.4 + A.3.7 + A.3.9 + A.3.10)', () => {
+  // ============================================
+  // Query contract (?schoolId=)
+  // ============================================
+  describe('examScoreQuerySchema (?schoolId=)', () => {
+    it('accepts a valid schoolId UUID', () => {
+      expect(
+        examScoreQuerySchema.safeParse({ schoolId: '11111111-1111-1111-1111-111111111111' }).success,
+      ).toBe(true);
+    });
+
+    it('rejects missing or non-UUID schoolId', () => {
+      expect(examScoreQuerySchema.safeParse({}).success).toBe(false);
+      expect(examScoreQuerySchema.safeParse({ schoolId: 'not-a-uuid' }).success).toBe(false);
+    });
+  });
+
   // ============================================
   // Constants
   // ============================================

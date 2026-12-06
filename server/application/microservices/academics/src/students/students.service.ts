@@ -25,7 +25,7 @@ import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
-import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -71,7 +71,7 @@ import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
-import { DataScopeService } from '../common/services/data-scope.service';
+import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { rosterMatchesSearch } from './student-search';
 import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
@@ -696,11 +696,24 @@ export class StudentsService {
       search?: string;
       sort?: StudentListSort;
     },
-    options: { linkedOnly?: boolean; withTotal?: boolean } = {},
+    options: {
+      linkedOnly?: boolean;
+      withTotal?: boolean;
+      include?: StudentListInclude[];
+      academicYearId?: string;
+      termId?: string;
+      startDate?: string;
+      endDate?: string;
+    } = {},
   ): Promise<PaginatedResult<StudentListItemDto>> {
     this.logger.debug(
-      `listStudents: entry, schoolId=${schoolId}, limit=${limit}, hasSearch=${!!filters?.search}, scopeFilters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`,
+      `listStudents: entry, schoolId=${schoolId}, limit=${limit}, hasSearch=${!!filters?.search}, include=${options.include?.join(',') || 'none'}, scopeFilters=${JSON.stringify({ gradeLevel: filters?.gradeLevel, status: filters?.status })}`,
     );
+
+    const includes = new Set<StudentListInclude>(options.include ?? []);
+    if (includes.size > 0) {
+      await this.assertEnrichmentPermissions(schoolId, includes, context);
+    }
 
     // Resolve data scope for row-level security (Teacher → section-scoped).
     // `linkedOnly` narrows to the caller's own children or self, whatever
@@ -729,6 +742,8 @@ export class StudentsService {
     }
     const pageLimit = clampLimit(limit);
 
+    let pageResult: PaginatedResult<StudentListItemDto>;
+
     if (scope.type === 'student' && scope.studentIds?.length) {
       const linkedTerm = toSearchTerm(filters?.search);
       const linked: Student[] = [];
@@ -745,108 +760,310 @@ export class StudentsService {
       const items = linked.slice(offset, offset + pageLimit);
       const next = offset + items.length;
       const hasMore = next < linked.length;
-      return {
+      pageResult = {
         items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
         lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
         hasMore,
         ...((filters?.sort || options.withTotal) && { total: linked.length }),
       };
-    }
-
-    // Query by school using GSI1
-    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    
-    // Build filter expression
-    let filterExpression = 'entityType = :entityType';
-    const expressionValues: Record<string, any> = {
-      ':entityType': 'STUDENT',
-    };
-
-    if (filters?.gradeLevel) {
-      filterExpression += ' AND currentGradeLevel = :gradeLevel';
-      expressionValues[':gradeLevel'] = filters.gradeLevel;
-    }
-
-    if (filters?.status) {
-      filterExpression += ' AND #status = :status';
-      expressionValues[':status'] = filters.status;
-    }
-
-    const searchTerm = toSearchTerm(filters?.search);
-    const phones = seesFullContact(scope.role, context.role);
-
-    if (filters?.sort || options.withTotal) {
-      return this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
-        cursor: lastEvaluatedKey,
-        limit: pageLimit,
-        filters: filters ?? {},
-        match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
-        role: scope.role,
-      });
-    }
-
-    const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
-
-    // A grade or status filter applies after Limit, so it reads through the
-    // filling path below too.
-    if (!searchTerm && !scopeIds && !filters?.gradeLevel && !filters?.status) {
-      const result = await this.dynamoDBClient.queryGSI<Student>(
-        client,
-        'GSI1',
-        gsi1pk,
-        'STUDENT#',
-        'begins_with',
-        filterExpression,
-        expressionValues,
-        filters?.status ? { '#status': 'status' } : undefined,
-        pageLimit,
-        true,
-        exclusiveStartKey
-      );
-      return {
-        items: result.items.map(s => this.toStudentListItem(s, scope.role)),
-        lastEvaluatedKey: result.lastEvaluatedKey,
-        hasMore: result.hasMore,
+    } else {
+      // Query by school using GSI1
+      const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+      
+      // Build filter expression
+      let filterExpression = 'entityType = :entityType';
+      const expressionValues: Record<string, any> = {
+        ':entityType': 'STUDENT',
       };
+
+      if (filters?.gradeLevel) {
+        filterExpression += ' AND currentGradeLevel = :gradeLevel';
+        expressionValues[':gradeLevel'] = filters.gradeLevel;
+      }
+
+      if (filters?.status) {
+        filterExpression += ' AND #status = :status';
+        expressionValues[':status'] = filters.status;
+      }
+
+      const searchTerm = toSearchTerm(filters?.search);
+      const phones = seesFullContact(scope.role, context.role);
+
+      if (filters?.sort || options.withTotal) {
+        pageResult = await this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
+          cursor: lastEvaluatedKey,
+          limit: pageLimit,
+          filters: filters ?? {},
+          match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
+          role: scope.role,
+        });
+      } else {
+        const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
+
+        // A grade or status filter applies after Limit, so it reads through the
+        // filling path below too.
+        if (!searchTerm && !scopeIds && !filters?.gradeLevel && !filters?.status) {
+          const result = await this.dynamoDBClient.queryGSI<Student>(
+            client,
+            'GSI1',
+            gsi1pk,
+            'STUDENT#',
+            'begins_with',
+            filterExpression,
+            expressionValues,
+            filters?.status ? { '#status': 'status' } : undefined,
+            pageLimit,
+            true,
+            exclusiveStartKey
+          );
+          pageResult = {
+            items: result.items.map(s => this.toStudentListItem(s, scope.role)),
+            lastEvaluatedKey: result.lastEvaluatedKey,
+            hasMore: result.hasMore,
+          };
+        } else {
+          // DynamoDB's Limit applies before the in-memory search and scope checks,
+          // so read on until `limit` rows match and resume after the last one.
+          const page = await queryMatches<Student>({
+            read: async (startKey, pageSize) => {
+              const result = await this.dynamoDBClient.queryGSI<Student>(
+                client,
+                'GSI1',
+                gsi1pk,
+                'STUDENT#',
+                'begins_with',
+                filterExpression,
+                expressionValues,
+                filters?.status ? { '#status': 'status' } : undefined,
+                pageSize,
+                true,
+                startKey,
+              );
+              return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
+            },
+            keyOf: (s) => gsiItemKey('GSI1', s),
+            match: (s) =>
+              (!scopeIds || scopeIds.has(s.studentId)) &&
+              (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
+            limit: pageLimit,
+            startKey: exclusiveStartKey,
+          });
+
+          this.logger.debug(
+            `listStudents: filtered path, scope=${scope.type}, hasSearch=${!!searchTerm}, returned=${page.items.length}, hasMore=${page.hasMore}`,
+          );
+
+          pageResult = {
+            items: page.items.map(s => this.toStudentListItem(s, scope.role)),
+            lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
+            hasMore: page.hasMore,
+            partial: page.partial,
+          };
+        }
+      }
     }
 
-    // DynamoDB's Limit applies before the in-memory search and scope checks,
-    // so read on until `limit` rows match and resume after the last one.
-    const page = await queryMatches<Student>({
-      read: async (startKey, pageSize) => {
-        const result = await this.dynamoDBClient.queryGSI<Student>(
+    if (includes.size === 0 || pageResult.items.length === 0) {
+      return pageResult;
+    }
+
+    return this.enrichStudentList(client, schoolId, pageResult, scope, context, {
+      includes,
+      academicYearId: options.academicYearId,
+      termId: options.termId,
+      startDate: options.startDate,
+      endDate: options.endDate,
+    });
+  }
+
+  /**
+   * Enforce sub-resource permissions when `?include=` asks for sections or
+   * attendance rates on `GET /academics/students`, so roles with `students:view`
+   * but without `scheduling:view` or `attendance:view` (e.g. Nurse) cannot
+   * read those enrichments. TenantAdmin bypasses, matching `PermissionGuard`.
+   */
+  private async assertEnrichmentPermissions(
+    schoolId: string,
+    includes: ReadonlySet<StudentListInclude>,
+    context: RequestContext,
+  ): Promise<void> {
+    if (context.role === 'TenantAdmin') return;
+    const httpContext = {
+      tenantId: context.tenantId,
+      userId: context.userId,
+      jwtToken: context.jwtToken,
+      userRole: context.role,
+    };
+    const checks: Array<{ resource: string; action: string }> = [];
+    if (includes.has('sections')) checks.push({ resource: 'scheduling', action: 'view' });
+    if (includes.has('attendanceRate')) checks.push({ resource: 'attendance', action: 'view' });
+
+    const results = await Promise.all(
+      checks.map(async ({ resource, action }) => ({
+        resource,
+        action,
+        decision: await this.identityClient.checkPermission(context.userId, resource, action, schoolId, httpContext),
+      })),
+    );
+    const denied = results.find((r) => !r.decision?.allowed);
+    if (denied) {
+      throw new ForbiddenException(`Permission denied: ${denied.resource}:${denied.action}`);
+    }
+  }
+
+  /**
+   * Attach opt-in `sections` and/or `attendanceRate` enrichments to a page of
+   * students using school-wide reads (zero per-student or per-section N+1 reads).
+   */
+  private async enrichStudentList(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    pageResult: PaginatedResult<StudentListItemDto>,
+    scope: DataScope,
+    context: RequestContext,
+    opts: {
+      includes: ReadonlySet<StudentListInclude>;
+      academicYearId?: string;
+      termId?: string;
+      startDate?: string;
+      endDate?: string;
+    },
+  ): Promise<PaginatedResult<StudentListItemDto>> {
+    const pageStudentIds = pageResult.items.map((s) => s.studentId);
+    const pageStudentSet = new Set(pageStudentIds);
+
+    const [sectionsByStudent, attendanceResult] = await Promise.all([
+      opts.includes.has('sections')
+        ? this.loadSectionsByStudent(client, schoolId, pageStudentSet, scope, context, opts.academicYearId)
+        : Promise.resolve(undefined),
+      opts.includes.has('attendanceRate')
+        ? this.attendanceService.getStudentRates(
+            schoolId,
+            {
+              studentIds: pageStudentIds,
+              academicYearId: opts.academicYearId,
+              termId: opts.termId,
+              startDate: opts.startDate,
+              endDate: opts.endDate,
+              scope,
+            },
+            context,
+          )
+        : Promise.resolve(undefined),
+    ]);
+
+    const enrichedItems = pageResult.items.map((item) => {
+      const next: StudentListItemDto = { ...item };
+      if (sectionsByStudent) {
+        next.sections = sectionsByStudent.get(item.studentId) ?? [];
+      }
+      if (attendanceResult) {
+        next.attendanceRate = attendanceResult.rates.get(item.studentId) ?? {
+          studentId: item.studentId,
+          presentDays: 0,
+          recordedDays: 0,
+          rate: null,
+        };
+      }
+      return next;
+    });
+
+    return {
+      ...pageResult,
+      items: enrichedItems,
+      ...(pageResult.partial || attendanceResult?.partial ? { partial: true } : {}),
+    };
+  }
+
+  /**
+   * Two school-wide GSI1 reads (`SECTION#` + `SEC_ENROLL#`) grouped by student.
+   * Teacher (`section` scope) sees only sections in `scope.sectionIds`.
+   */
+  private async loadSectionsByStudent(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    pageStudentIds: ReadonlySet<string>,
+    scope: DataScope,
+    context: RequestContext,
+    academicYearId?: string,
+  ): Promise<Map<string, StudentListSectionDto[]>> {
+    const schoolPk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const [sections, enrollments] = await Promise.all([
+      queryEveryPage<CourseSection>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<CourseSection>(
           client,
           'GSI1',
-          gsi1pk,
-          'STUDENT#',
+          schoolPk,
+          'SECTION#',
           'begins_with',
-          filterExpression,
-          expressionValues,
-          filters?.status ? { '#status': 'status' } : undefined,
-          pageSize,
+          `entityType = :type AND isActive = :live${academicYearId ? ' AND academicYearId = :year' : ''}`,
+          { ':type': 'SECTION', ':live': true, ...(academicYearId && { ':year': academicYearId }) },
+          undefined,
+          limit,
           true,
           startKey,
         );
-        return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
-      },
-      keyOf: (s) => gsiItemKey('GSI1', s),
-      match: (s) =>
-        (!scopeIds || scopeIds.has(s.studentId)) &&
-        (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
-      limit: pageLimit,
-      startKey: exclusiveStartKey,
-          });
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      }),
+      queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+          client,
+          'GSI1',
+          schoolPk,
+          'SEC_ENROLL#',
+          'begins_with',
+          'isActive = :live',
+          { ':live': true },
+          undefined,
+          limit,
+          true,
+          startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      }),
+    ]);
 
-    this.logger.debug(
-      `listStudents: filtered path, scope=${scope.type}, hasSearch=${!!searchTerm}, returned=${page.items.length}, hasMore=${page.hasMore}`,
-    );
+    const sectionDtoById = new Map<string, StudentListSectionDto>();
+    for (const s of sections) {
+      if (scope.type === 'section' && !this.dataScopeService.isSectionInScope(scope, s.sectionId)) {
+        continue;
+      }
+      const sectionName =
+        s.sectionName ||
+        `${s.courseName || s.courseCode || ''} ${s.sectionNumber ?? ''}`.trim() ||
+        s.sectionNumber;
+      sectionDtoById.set(s.sectionId, {
+        sectionId: s.sectionId,
+        sectionName,
+        sectionNumber: s.sectionNumber,
+        ...(s.courseId ? { courseId: s.courseId } : {}),
+      });
+    }
 
-    return {
-      items: page.items.map(s => this.toStudentListItem(s, scope.role)),
-      lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
-      hasMore: page.hasMore,
-      partial: page.partial,
-    };
+    const byStudent = new Map<string, Map<string, StudentListSectionDto>>();
+    for (const e of enrollments) {
+      if (!pageStudentIds.has(e.studentId)) continue;
+      const sec = sectionDtoById.get(e.sectionId);
+      if (!sec) continue;
+      let studentSections = byStudent.get(e.studentId);
+      if (!studentSections) {
+        studentSections = new Map();
+        byStudent.set(e.studentId, studentSections);
+      }
+      studentSections.set(sec.sectionId, sec);
+    }
+
+    const result = new Map<string, StudentListSectionDto[]>();
+    for (const [studentId, secMap] of byStudent) {
+      const sorted = [...secMap.values()].sort(
+        (a, b) =>
+          a.sectionName.localeCompare(b.sectionName) ||
+          a.sectionNumber.localeCompare(b.sectionNumber) ||
+          a.sectionId.localeCompare(b.sectionId),
+      );
+      result.set(studentId, sorted);
+    }
+    return result;
   }
 
   /**

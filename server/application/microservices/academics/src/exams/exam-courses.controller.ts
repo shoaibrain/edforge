@@ -19,6 +19,7 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   UseGuards,
   Req,
   HttpCode,
@@ -58,6 +59,7 @@ export class ExamCoursesController {
     @Body() dto: CreateExamCourseDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('schoolId') _schoolId?: string, // optional; PermissionGuard enforces consistency with body.schoolId
   ): Promise<ExamCourseResponseDto> {
     this.logger.log(`POST /academics/exams/${examId}/courses — courseId=${dto.courseId} maxMarks=${dto.maxMarks}`);
     return this.examCoursesService.addExamCourse(examId, dto, this.buildContext(tenant, req));
@@ -70,6 +72,7 @@ export class ExamCoursesController {
     @Param('examId') examId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('schoolId') _schoolId?: string, // extracted by PermissionGuard for non-TenantAdmin
   ): Promise<ExamCourseListResponseDto> {
     this.logger.log(`GET /academics/exams/${examId}/courses`);
     return this.examCoursesService.listExamCourses(examId, this.buildContext(tenant, req));
@@ -83,6 +86,7 @@ export class ExamCoursesController {
     @Param('examCourseId') examCourseId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('schoolId') _schoolId?: string, // extracted by PermissionGuard for non-TenantAdmin
   ): Promise<ExamCourseResponseDto> {
     return this.examCoursesService.getExamCourse(examId, examCourseId, this.buildContext(tenant, req));
   }
@@ -96,9 +100,10 @@ export class ExamCoursesController {
     @Body() dto: UpdateExamCourseDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('schoolId') schoolId?: string, // optional for TenantAdmin; verified by PermissionGuard and service when supplied
   ): Promise<ExamCourseResponseDto> {
     this.logger.log(`PATCH /academics/exams/${examId}/courses/${examCourseId} — updatedFields=${Object.keys(dto).join(',')}`);
-    return this.examCoursesService.updateExamCourse(examId, examCourseId, dto, this.buildContext(tenant, req));
+    return this.examCoursesService.updateExamCourse(examId, examCourseId, dto, this.buildContext(tenant, req), schoolId || undefined);
   }
 
   @Delete(':examCourseId')
@@ -110,9 +115,10 @@ export class ExamCoursesController {
     @Param('examCourseId') examCourseId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('schoolId') schoolId?: string, // optional for TenantAdmin; verified by PermissionGuard and service when supplied
   ): Promise<void> {
     this.logger.log(`DELETE /academics/exams/${examId}/courses/${examCourseId}`);
-    return this.examCoursesService.removeExamCourse(examId, examCourseId, this.buildContext(tenant, req));
+    return this.examCoursesService.removeExamCourse(examId, examCourseId, this.buildContext(tenant, req), schoolId || undefined);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
