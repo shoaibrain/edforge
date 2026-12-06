@@ -9,6 +9,7 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import * as express from 'express';
 import { StructuredLogger } from '@app/logger';
+import { flushPendingWork } from '@app/common-utils';
 import { IdentityModule } from './identity.module';
 import { configureApp } from './app-setup';
 
@@ -46,7 +47,19 @@ export async function buildHandler(): Promise<ProxyHandler> {
 
 export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
-  return cached(event, context, callback);
+  try {
+    return await cached(event, context, callback);
+  } finally {
+    await flushPendingWork();
+  }
 };
 
-export { jobsHandler } from './jobs/identity-jobs';
+import { jobsHandler as rawJobsHandler } from './jobs/identity-jobs';
+
+export const jobsHandler: typeof rawJobsHandler = async (event) => {
+  try {
+    return await rawJobsHandler(event);
+  } finally {
+    await flushPendingWork();
+  }
+};
