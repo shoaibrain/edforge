@@ -64,10 +64,23 @@ def test_context_carries_the_verified_claims(monkeypatch):
     assert all(isinstance(v, str) for v in context.values())
 
 
-def test_response_omits_dead_api_key_plumbing(monkeypatch):
-    response = call(monkeypatch, dict(CLAIMS))
+@pytest.mark.parametrize('tier,expected_tier,expected_path', [
+    (None, 'basic', 'basic'),
+    ('basic', 'basic', 'basic'),
+    ('advanced', 'advanced', 'tenant-1'),
+    ('premium', 'premium', 'tenant-1'),
+])
+def test_response_omits_dead_api_key_plumbing(monkeypatch, tier, expected_tier, expected_path):
+    claims = dict(CLAIMS)
+    if tier is None:
+        del claims['custom:tenantTier']
+    else:
+        claims['custom:tenantTier'] = tier
+    response = call(monkeypatch, claims)
     assert 'usageIdentifierKey' not in response
     assert 'apiKey' not in response['context']
+    assert response['context']['tenantTier'] == expected_tier
+    assert response['context']['tenantPath'] == expected_path
     assert not hasattr(tenant_authorizer, 'apigateway_client')
     assert not hasattr(tenant_authorizer, 'get_api_key_value')
 

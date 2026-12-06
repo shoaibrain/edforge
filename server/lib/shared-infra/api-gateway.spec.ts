@@ -42,8 +42,9 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3 / Wave 2A
     template.resourceCountIs('AWS::ApiGateway::UsagePlan', 0);
   });
 
-  it('runs the authorizer on python3.12 with tracing, CORS origins, and zero dead tier API key env vars', () => {
+  it('runs the authorizer on python3.12 with tracing, CORS origins, unset FunctionName (R41.A), and zero dead tier API key env vars', () => {
     template.hasResourceProperties('AWS::Lambda::Function', Match.objectLike({
+      FunctionName: Match.absent(),
       Runtime: 'python3.12',
       TracingConfig: { Mode: 'Active' },
       Environment: {
