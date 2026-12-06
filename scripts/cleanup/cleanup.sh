@@ -146,16 +146,6 @@ if [ ! -z "$delete_markers" ] && [ "$delete_markers" -gt 0 ]; then
 fi
 
 
-echo "$(date) force deleting all ECS services..."
-for cluster in $(aws ecs list-clusters --query 'clusterArns[*]' --output text --no-cli-pager 2>/dev/null || echo ""); do
-    if [[ -n "$cluster" ]]; then
-        cluster_name=$(basename "$cluster")
-        echo "$(date) deleting all services in cluster: $cluster_name"
-        aws ecs list-services --cluster "$cluster_name" --query 'serviceArns[*]' --output text --no-cli-pager 2>/dev/null | \
-            xargs -r -n1 -P10 -I{} aws ecs delete-service --cluster "$cluster_name" --service {} --force --no-cli-pager 2>/dev/null || true
-    fi
-done
-
 echo "$(date) cleaning up tenants..."
 STACK_STATUS_FILTER="CREATE_COMPLETE ROLLBACK_COMPLETE UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE IMPORT_COMPLETE IMPORT_ROLLBACK_COMPLETE"
 
@@ -174,10 +164,7 @@ else
             aws cloudformation delete-stack --stack-name "$stack_name"
             echo "$(date) waiting for stack delete operation to complete..."
             aws cloudformation wait stack-delete-complete --stack-name "$stack_name" || {
-                echo "$(date) stack delete failed for $stack_name, retrying after ECS cleanup..."
-                # Force delete ECS services if stack deletion failed
-                cluster_name="prod-$(echo "$stack_name" | cut -d '-' -f5-)"
-                aws ecs list-services --cluster "$cluster_name" --query 'serviceArns[*]' --output text --no-cli-pager 2>/dev/null | xargs -r -n1 -I{} aws ecs delete-service --cluster "$cluster_name" --service {} --force --no-cli-pager 2>/dev/null || true
+                echo "$(date) stack delete failed for $stack_name, retrying..."
                 sleep 10
                 aws cloudformation delete-stack --stack-name "$stack_name" 2>/dev/null || true
             }
@@ -252,16 +239,9 @@ echo "$(date) running Cognito User Pool cleanup..."
 "$PROJECT_ROOT/scripts/cleanup/cleanup-cognito.sh" || echo "$(date) Cognito cleanup failed, continuing..."
 
 
-# Clean up SSM parameters (API keys created by CDK)
-echo "$(date) cleaning up SSM parameters..."
-for PARAM in apiKeyBasicTierKeyId apiKeyBasicTierValue apiKeyAdvancedTierKeyId apiKeyAdvancedTierValue apiKeyPremiumTierKeyId apiKeyPremiumTierValue; do
-  echo "$(date) deleting SSM parameter: $PARAM"
-  aws ssm delete-parameter --name "$PARAM" 2>/dev/null || echo "$(date) $PARAM already deleted or not found"
-done
-
 # Clean up CloudWatch log groups
 echo "$(date) cleaning up CloudWatch log groups..."
-for PREFIX in "tenant-template-stack-" "/aws/codebuild/provisioningScript" "/aws/codebuild/deprovisioningScript" "/aws/codebuild/AdminWebUi" "/aws/lambda/controlplane-stack" "/aws/lambda/shared-infra-stack" "shared-infra-stack-ApiGateway" "shared-infra-stack-sbtecs"; do
+for PREFIX in "tenant-template-stack-" "/aws/codebuild/provisioningScript" "/aws/codebuild/deprovisioningScript" "/aws/codebuild/AdminWebUi" "/aws/lambda/controlplane-stack" "/aws/lambda/shared-infra-stack" "shared-infra-stack-ApiGateway"; do
   for LOG_GROUP in $(aws logs describe-log-groups --log-group-name-prefix "$PREFIX" --query 'logGroups[*].logGroupName' --output text 2>/dev/null); do
     if [[ -n "$LOG_GROUP" && "$LOG_GROUP" != "None" ]]; then
       echo "$(date) deleting log group: $LOG_GROUP"
@@ -330,18 +310,5 @@ shared-infra-stack-TenantMappingTable*)
 else
     echo "$(date) skipping DDB delete pass: ACCOUNT_ID ($ACCOUNT_ID) is not the UAT account"
 fi
-
-#delete ecr repositories
-SERVICE_REPOS=("identity" "academics" "finance")
-for SERVICE in "${SERVICE_REPOS[@]}"; do
-  echo "Repository [$SERVICE] checking..."
-  REPO_EXISTS=$(aws ecr describe-repositories --repository-names "$SERVICE" --query 'repositories[0].repositoryUri' --output text --no-cli-pager 2>/dev/null || echo "NOT_FOUND")
-  if [ "$REPO_EXISTS" != "NOT_FOUND" ] && [ "$REPO_EXISTS" != "None" ]; then
-    echo "Repository [$REPO_EXISTS] is deleting..."
-    aws ecr delete-repository --repository-name "$SERVICE" --force --no-cli-pager 2>/dev/null || echo "Failed to delete repository [$SERVICE]"
-  else
-    echo "Repository [$SERVICE] does not exist"
-  fi
-done
 
 echo "$(date) cleanup completed!"
