@@ -65,6 +65,14 @@ import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_STUDENT_RATES_WINDOW_DAYS = 366;
+
+function inclusiveDaysUTC(startDate: string, endDate: string): number {
+  const start = Date.parse(`${startDate}T00:00:00Z`);
+  const end = Date.parse(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(start) || Number.isNaN(end)) return Number.NaN;
+  return Math.floor((end - start) / 86_400_000) + 1;
+}
 
 // Type aliases for list responses
 interface StudentListResponseDto {
@@ -191,12 +199,22 @@ export class StudentsController {
         meta: { fields: ['endDate'] },
       });
     }
-    if (startDate && endDate && startDate > endDate) {
-      throw new BadRequestException({
-        code: 'INVALID_DATE_RANGE',
-        message: 'startDate must be on or before endDate',
-        meta: { startDate, endDate },
-      });
+    if (startDate && endDate) {
+      if (startDate > endDate) {
+        throw new BadRequestException({
+          code: 'INVALID_DATE_RANGE',
+          message: 'startDate must be on or before endDate',
+          meta: { startDate, endDate },
+        });
+      }
+      const spanDays = inclusiveDaysUTC(startDate, endDate);
+      if (Number.isNaN(spanDays) || spanDays > MAX_STUDENT_RATES_WINDOW_DAYS) {
+        throw new BadRequestException({
+          code: 'INVALID_DATE_RANGE',
+          message: `Date range must not exceed ${MAX_STUDENT_RATES_WINDOW_DAYS} days`,
+          meta: { startDate, endDate, maxDays: MAX_STUDENT_RATES_WINDOW_DAYS },
+        });
+      }
     }
     const context = this.buildContext(tenant, req);
     context.schoolId = schoolId;

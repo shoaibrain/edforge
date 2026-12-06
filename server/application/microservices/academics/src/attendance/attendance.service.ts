@@ -82,6 +82,9 @@ import { deriveNonInstructionalReason, meetsOn, registerDue } from '../common/sc
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 
 const POLICY_CACHE_TTL_MS = 60_000;
+const STUDENT_RATES_CACHE_TTL_MS = 60_000;
+const STUDENT_RATES_CACHE_MAX_SIZE = 50;
+export const MAX_STUDENT_RATES_WINDOW_DAYS = 366;
 
 interface SectionCompletion {
   totalSections: number;
@@ -381,6 +384,7 @@ export class AttendanceService {
   private readonly studentNameCache = new Map<string, StudentNameCacheEntry>();
 
   private readonly policyCache = new Map<string, { policy: AttendanceCountingPolicy; mode: AttendancePolicy; at: number }>();
+  private readonly studentRatesWindowCache = new Map<string, { records: SchoolAttendance[]; cachedAt: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -1941,11 +1945,12 @@ export class AttendanceService {
    * (edforge#1615).
    *
    * Zero per-student N+1 reads: queries `GSI3` (`SCH_ATTEND#`) once per date in
-   * the resolved window (batched 10 dates at a time, every page), applies
-   * `DataScopeService.filterByStudentScope`, and computes `{ studentId,
-   * presentDays, recordedDays, rate }` using the school's resolved attendance
-   * mode (`daily_presence` vs `per_section_granular`) and counting policy,
-   * anchored to the school's timezone via `localIsoDate`.
+   * the resolved window (batched 10 dates at a time, every page; capped at
+   * `MAX_STUDENT_RATES_WINDOW_DAYS` = 366 days). Complete reads (`unavailable.length === 0`)
+   * are cached per `(tenantId, schoolId, startDate, endDate)` for 60s (bounded
+   * LRU, max 50 entries) so paginated student list calls avoid repeating
+   * school-wide scans. `DataScopeService.filterByStudentScope`, `academicYearId`,
+   * and `studentIds` filtering always run AFTER cache lookup.
    */
   async getStudentRates(
     schoolId: string,
@@ -1973,40 +1978,70 @@ export class AttendanceService {
       return { rates: new Map(), partial: false };
     }
 
+    const spanMs = Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`);
+    const spanDays = Number.isNaN(spanMs) ? Number.NaN : Math.floor(spanMs / 86_400_000) + 1;
+    if (Number.isNaN(spanDays) || spanDays > MAX_STUDENT_RATES_WINDOW_DAYS) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE_RANGE',
+        message: `Date range must not exceed ${MAX_STUDENT_RATES_WINDOW_DAYS} days`,
+        meta: { startDate, endDate, maxDays: MAX_STUDENT_RATES_WINDOW_DAYS },
+      });
+    }
+
     const dates = enumerateDatesUTC(startDate, endDate);
     if (dates.length === 0) {
       return { rates: new Map(), partial: false };
     }
 
-    const [client, resolved, scope] = await Promise.all([
-      this.dynamoDBClient.getClient(context.tenantId, context.jwtToken),
+    const [resolved, scope] = await Promise.all([
       this.resolvedPolicy(schoolId, context),
       options.scope ? Promise.resolve(options.scope) : this.dataScopeService.resolveScope(context.userId, schoolId, context),
     ]);
 
-    const FETCH_BATCH_SIZE = 10;
-    const allRecords: SchoolAttendance[] = [];
+    const cacheKey = `${context.tenantId}:${schoolId}:${startDate}:${endDate}`;
+    const now = Date.now();
+    const cached = this.studentRatesWindowCache.get(cacheKey);
+    let allRecords: SchoolAttendance[];
     const unavailable: string[] = [];
-    for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
-      const batch = dates.slice(i, i + FETCH_BATCH_SIZE);
-      const batchResults = await Promise.all(
-        batch.map(async (date) => {
-          try {
-            return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
-              const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-                client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
-                undefined, undefined, undefined, pageSize, true, startKey,
-              );
-              return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-            }, 1000);
-          } catch (err) {
-            this.logger.warn(`getStudentRates: GSI3 query failed for date=${date}: ${err}`);
-            unavailable.push(date);
-            return [];
-          }
-        }),
-      );
-      for (const items of batchResults) allRecords.push(...items);
+
+    if (cached && now - cached.cachedAt < STUDENT_RATES_CACHE_TTL_MS) {
+      // Refresh LRU position
+      this.studentRatesWindowCache.delete(cacheKey);
+      this.studentRatesWindowCache.set(cacheKey, cached);
+      allRecords = cached.records;
+    } else {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const fetched: SchoolAttendance[] = [];
+      const FETCH_BATCH_SIZE = 10;
+      for (let i = 0; i < dates.length; i += FETCH_BATCH_SIZE) {
+        const batch = dates.slice(i, i + FETCH_BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map(async (date) => {
+            try {
+              return await queryEveryPage<SchoolAttendance>(async (startKey, pageSize) => {
+                const r = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
+                  client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
+                  undefined, undefined, undefined, pageSize, true, startKey,
+                );
+                return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+              }, 1000);
+            } catch (err) {
+              this.logger.warn(`getStudentRates: GSI3 query failed for date=${date}: ${err}`);
+              unavailable.push(date);
+              return [];
+            }
+          }),
+        );
+        for (const items of batchResults) fetched.push(...items);
+      }
+      allRecords = fetched;
+      if (unavailable.length === 0) {
+        if (this.studentRatesWindowCache.size >= STUDENT_RATES_CACHE_MAX_SIZE) {
+          const oldest = this.studentRatesWindowCache.keys().next().value;
+          if (oldest !== undefined) this.studentRatesWindowCache.delete(oldest);
+        }
+        this.studentRatesWindowCache.set(cacheKey, { records: allRecords, cachedAt: now });
+      }
     }
 
     const scopedRecords = this.dataScopeService.filterByStudentScope(scope, allRecords);

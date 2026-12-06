@@ -626,4 +626,201 @@ describe('GET /academics/students opt-in enrichments (edforge#1615)', () => {
       },
     );
   });
+
+  it('rejects startDate..endDate > 366 days with 400 INVALID_DATE_RANGE in both controller and service (366 days allowed)', async () => {
+    const listStudents = jest.fn().mockResolvedValue({ items: [], hasMore: false });
+    const controller = new (StudentsController as any)({ listStudents }) as StudentsController;
+    const req = { headers: { authorization: 'Bearer jwt' } } as any;
+
+    // 367 inclusive days (leap year + 1 day) -> 400 INVALID_DATE_RANGE
+    await expect(
+      controller.listStudents(
+        SCHOOL_ID, '50', '', '', '', '', '', undefined as any, '', 'attendanceRate',
+        '', '', '2024-01-01', '2025-01-01', adminCtx, req,
+      ),
+    ).rejects.toMatchObject({ response: { code: 'INVALID_DATE_RANGE' } });
+    expect(listStudents).not.toHaveBeenCalled();
+
+    // Exact 366 inclusive days (full leap year) -> allowed
+    await controller.listStudents(
+      SCHOOL_ID, '50', '', '', '', '', '', undefined as any, '', 'attendanceRate',
+      '', '', '2024-01-01', '2024-12-31', adminCtx, req,
+    );
+    expect(listStudents).toHaveBeenCalledTimes(1);
+
+    // Defensive service guard in AttendanceService.getStudentRates (0 DDB reads)
+    const { attendanceService, queryGSI } = buildHarness({});
+    await expect(
+      attendanceService.getStudentRates(
+        SCHOOL_ID,
+        { studentIds: ['00000000-0000-0000-0000-000000000001'], startDate: '2024-01-01', endDate: '2025-01-01' },
+        adminCtx,
+      ),
+    ).rejects.toMatchObject({ response: { code: 'INVALID_DATE_RANGE' } });
+    expect(queryGSI).not.toHaveBeenCalled();
+  });
+
+  it('paginated Page 2 reuses 60s enrichment caches with 0 extra DDB reads while preserving distinct teachers DataScopes', async () => {
+    const s1 = makeStudent('00000000-0000-0000-0000-000000000001', 'Asha', 'Adhikari');
+    const s2 = makeStudent('00000000-0000-0000-0000-000000000002', 'Bina', 'Basnet');
+    const s3 = makeStudent('00000000-0000-0000-0000-000000000003', 'Chitra', 'Chhetri');
+    const sec1 = makeSection('10000000-0000-0000-0000-000000000001', '001', '20000000-0000-0000-0000-000000000001', {
+      sectionName: 'Math 1',
+    });
+    const sec2 = makeSection('10000000-0000-0000-0000-000000000002', '002', '20000000-0000-0000-0000-000000000002', {
+      sectionName: 'Science 2',
+    });
+
+    const { studentsService, queryGSI, dataScope } = buildHarness({
+      students: [s1, s2, s3],
+      sections: [sec1, sec2],
+      secEnrollments: [
+        makeEnrollment(s1.studentId, sec1.sectionId),
+        makeEnrollment(s1.studentId, sec2.sectionId),
+        makeEnrollment(s2.studentId, sec2.sectionId),
+        makeEnrollment(s3.studentId, sec1.sectionId),
+      ],
+      attendanceByDate: {
+        '2026-06-10': [
+          makeAttendance(s1.studentId, '2026-06-10', 'present'),
+          makeAttendance(s2.studentId, '2026-06-10', 'absent'),
+          makeAttendance(s3.studentId, '2026-06-10', 'present'),
+        ],
+        '2026-06-11': [
+          makeAttendance(s1.studentId, '2026-06-11', 'present'),
+          makeAttendance(s2.studentId, '2026-06-11', 'present'),
+          makeAttendance(s3.studentId, '2026-06-11', 'absent'),
+        ],
+      },
+      permissions: { 'scheduling:view': true, 'attendance:view': true },
+    });
+
+    const enrichOpts = {
+      include: ['sections', 'attendanceRate'] as ('sections' | 'attendanceRate')[],
+      academicYearId: YEAR_ID,
+      startDate: '2026-06-10',
+      endDate: '2026-06-11',
+    };
+
+    // Page 1 (admin): warms both caches (1 SECTION#, 1 SEC_ENROLL#, 2 SCH_ATTEND# reads)
+    const page1 = await studentsService.listStudents(SCHOOL_ID, adminCtx, 2, undefined, { sort: 'name' }, enrichOpts);
+    expect(page1.items.map((i) => i.studentId)).toEqual([s1.studentId, s2.studentId]);
+    expect(page1.hasMore).toBe(true);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SECTION#')).toHaveLength(1);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SEC_ENROLL#')).toHaveLength(1);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SCH_ATTEND#')).toHaveLength(2);
+
+    // Page 2 (admin): reuses both caches with 0 additional enrichment DDB reads
+    const page2 = await studentsService.listStudents(SCHOOL_ID, adminCtx, 2, page1.lastEvaluatedKey, { sort: 'name' }, enrichOpts);
+    expect(page2.items.map((i) => i.studentId)).toEqual([s3.studentId]);
+    expect(page2.items[0].sections).toEqual([
+      { sectionId: sec1.sectionId, sectionName: 'Math 1', sectionNumber: '001', courseId: sec1.courseId },
+    ]);
+    expect(page2.items[0].attendanceRate).toEqual({
+      studentId: s3.studentId,
+      presentDays: 1,
+      recordedDays: 2,
+      rate: 50,
+    });
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SECTION#')).toHaveLength(1);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SEC_ENROLL#')).toHaveLength(1);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SCH_ATTEND#')).toHaveLength(2);
+
+    // Teacher A (only sec1 / s1) and Teacher B (only sec2 / s2) share the warm caches
+    // with 0 extra enrichment DDB reads, while DataScope isolation stays strict.
+    dataScope.resolveScope.mockResolvedValueOnce({
+      type: 'section',
+      schoolId: SCHOOL_ID,
+      role: 'Teacher',
+      sectionIds: [sec1.sectionId],
+      studentIds: [s1.studentId],
+    });
+    const teacherARes = await studentsService.listStudents(
+      SCHOOL_ID,
+      { ...teacherCtx, userId: 'teacher-a' },
+      50,
+      undefined,
+      { sort: 'name' },
+      enrichOpts,
+    );
+    expect(teacherARes.items.map((i) => i.studentId)).toEqual([s1.studentId]);
+    expect(teacherARes.items[0].sections?.map((s) => s.sectionId)).toEqual([sec1.sectionId]);
+    expect(teacherARes.items[0].attendanceRate).toEqual({ studentId: s1.studentId, presentDays: 2, recordedDays: 2, rate: 100 });
+
+    dataScope.resolveScope.mockResolvedValueOnce({
+      type: 'section',
+      schoolId: SCHOOL_ID,
+      role: 'Teacher',
+      sectionIds: [sec2.sectionId],
+      studentIds: [s2.studentId],
+    });
+    const teacherBRes = await studentsService.listStudents(
+      SCHOOL_ID,
+      { ...teacherCtx, userId: 'teacher-b' },
+      50,
+      undefined,
+      { sort: 'name' },
+      enrichOpts,
+    );
+    expect(teacherBRes.items.map((i) => i.studentId)).toEqual([s2.studentId]);
+    expect(teacherBRes.items[0].sections?.map((s) => s.sectionId)).toEqual([sec2.sectionId]);
+    expect(teacherBRes.items[0].attendanceRate).toEqual({ studentId: s2.studentId, presentDays: 1, recordedDays: 2, rate: 50 });
+
+    // Still strictly 1 SECTION#, 1 SEC_ENROLL#, and 2 SCH_ATTEND# DDB reads total across all 4 calls!
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SECTION#')).toHaveLength(1);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SEC_ENROLL#')).toHaveLength(1);
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SCH_ATTEND#')).toHaveLength(2);
+  });
+
+  it('partial/failed attendance date reads are NOT cached so a subsequent retry queries DDB and recovers', async () => {
+    const s1 = makeStudent('00000000-0000-0000-0000-000000000001', 'Asha', 'Tamang');
+    const failDates = ['2026-06-11'];
+    const { studentsService, queryGSI } = buildHarness({
+      students: [s1],
+      attendanceByDate: {
+        '2026-06-10': [makeAttendance(s1.studentId, '2026-06-10', 'present')],
+        '2026-06-11': [makeAttendance(s1.studentId, '2026-06-11', 'absent')],
+      },
+      failDates,
+    });
+
+    // First call hits transient failure on 2026-06-11 -> partial: true, NOT cached
+    const first = await studentsService.listStudents(
+      SCHOOL_ID,
+      adminCtx,
+      50,
+      undefined,
+      {},
+      { include: ['attendanceRate'], startDate: '2026-06-10', endDate: '2026-06-11' },
+    );
+    expect(first.partial).toBe(true);
+    expect(first.items[0].attendanceRate).toEqual({ studentId: s1.studentId, presentDays: 1, recordedDays: 1, rate: 100 });
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SCH_ATTEND#')).toHaveLength(2);
+
+    // Transient failure resolves -> second call MUST query DDB again and return complete 2-day rate
+    failDates.length = 0;
+    const second = await studentsService.listStudents(
+      SCHOOL_ID,
+      adminCtx,
+      50,
+      undefined,
+      {},
+      { include: ['attendanceRate'], startDate: '2026-06-10', endDate: '2026-06-11' },
+    );
+    expect(second.partial).toBeUndefined();
+    expect(second.items[0].attendanceRate).toEqual({ studentId: s1.studentId, presentDays: 1, recordedDays: 2, rate: 50 });
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SCH_ATTEND#')).toHaveLength(4);
+
+    // Third call hits the now-complete cache -> 0 additional SCH_ATTEND# reads
+    const third = await studentsService.listStudents(
+      SCHOOL_ID,
+      adminCtx,
+      50,
+      undefined,
+      {},
+      { include: ['attendanceRate'], startDate: '2026-06-10', endDate: '2026-06-11' },
+    );
+    expect(third.items[0].attendanceRate).toEqual({ studentId: s1.studentId, presentDays: 1, recordedDays: 2, rate: 50 });
+    expect(queryGSI.mock.calls.filter((c) => c[3] === 'SCH_ATTEND#')).toHaveLength(4);
+  });
 });

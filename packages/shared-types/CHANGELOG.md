@@ -6,6 +6,14 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.111.0] — prepared 2026-12-06 (publish is an owner action)
+
+Students list opt-in enrichment (#1615) and exam `?schoolId=` query contract alignment. Every addition is strictly optional/additive. Consumers on `^0.110.x` must bump: a caret on 0.x does not cross minors.
+
+### Added
+- `student.schema`: `STUDENT_LIST_INCLUDES` (`sections`, `attendanceRate`), `studentListIncludeSchema`, `studentListSectionSchema`, `studentListAttendanceRateSchema`, and optional `sections` and `attendanceRate` fields on `studentListItemSchema` (inherited by `studentListItemLimitedSchema`).
+- `exam-score.schema`: `examScoreQuerySchema` (`{ schoolId: uuid }`) and explicit `?schoolId=` query contract documentation on exam-score create/update/bulk schemas.
+
 ## [0.110.0] — prepared 2026-12-05 (publish is an owner action)
 
 Phone experience backend, Tier 1 and 2 (frontend #756; #1610, #1611, #1612). Every addition is an optional response field. Consumers on `^0.109.x` must bump: a caret on 0.x does not cross minors.
