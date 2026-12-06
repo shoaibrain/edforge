@@ -33,7 +33,7 @@ export class AnalyticsNag extends Construct {
       {
         id: 'AwsSolutions-L1',
         reason:
-          'Aggregator and rollup Lambdas use Node.js 20.x runtime. Node 20 is a current LTS and matches the repo-wide standard (see tenant-seeder-lambda.ts on Node 22.x — the analytics stack will move to 22 in the next runtime upgrade pass, batched with the rest of the fleet).',
+          'Analytics Lambdas pin Node.js 22.x, the repo-wide runtime. CDK framework helper functions take their runtime from aws-cdk-lib (guarded by utilities/framework-runtimes.spec.ts).',
       },
       {
         id: 'AwsSolutions-SQS3',

@@ -77,11 +77,11 @@ const stageName = process.env.CDK_PARAM_STAGE || defaultStageName;
 // version → Stack falls back to AWS::AccountId / AWS::Region pseudo-params →
 // `Stack.of(this).region` returns a CDK token at synth time).
 //
-// R41.A's `api-gateway.ts` needs literal region/account at synth so the
+// API-B (`api-gateway-lambda.ts`) needs literal region/account at synth so the
 // imported API GW Swagger's authorizer URI carries a valid ARN at import
 // time (API GW rejects ${stageVariables.*} or token markers in the
 // region/account portions of authorizerUri). Reading the env vars
-// directly gives us literal strings; the api-gateway.ts guard throws if
+// directly gives us literal strings; the api-gateway-lambda.ts guard throws if
 // they're unset.
 //
 // The deploy wrapper (scripts/deploy.sh) exports these from the
@@ -106,7 +106,7 @@ const clientAppUrl = process.env.CDK_PARAM_CLIENT_APP_URL || 'https://edforge.ap
 // Example shape (substitute your own deployment URLs):
 //   'https://<your-tenant-frontend>,http://localhost:3000'
 // This value is injected into the API Gateway OpenAPI spec at synth
-// time via placeholder substitution in api-gateway.ts and is also
+// time via placeholder substitution in api-gateway-lambda.ts and is also
 // passed to analytics-stack for the pdfAssetsBucket CORS rule.
 //
 // Hard requirement: the env var must be explicitly set (via .env.<profile>
