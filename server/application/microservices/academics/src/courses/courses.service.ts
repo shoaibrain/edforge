@@ -24,7 +24,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, academicFlag, academicFlagOn } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlag, academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
@@ -530,14 +530,25 @@ export class CoursesService {
       Object.keys(patch),
     ).catch(err => this.logger.error('Failed to publish CourseUpdated event', err));
 
-    // Propagate course name changes to denormalized sections (non-blocking)
+    // Propagate course name changes to denormalized sections before returning
+    // so Lambda does not freeze the execution environment mid-propagation (#1528).
     if (dto.courseName) {
-      this.propagateCourseNameToSections(
-        client, context.tenantId, schoolId, courseId,
-        dto.courseName,
-        existing.courseCode,
-        context.userId,
-      ).catch((err: any) => this.logger.error('Failed to propagate course name to sections', err));
+      try {
+        await this.propagateCourseNameToSections(
+          client,
+          context.tenantId,
+          schoolId,
+          courseId,
+          dto.courseName,
+          existing.courseCode,
+          context.userId,
+        );
+      } catch (err: unknown) {
+        this.logger.error(
+          `Failed to propagate course name to sections for course ${courseId}`,
+          err instanceof Error ? err.stack : String(err),
+        );
+      }
     }
 
     return withWarnings(courseEntityToDto(updated), warnings);
@@ -718,11 +729,13 @@ export class CoursesService {
   }
 
   /**
-   * Propagate updated course name to all denormalized sections.
-   * Best-effort — failures are logged but don't block the course update.
+   * Propagate updated course name to every denormalized section across all
+   * GSI1 pages (#1528). Awaited by `updateCourse` so Lambda does not freeze
+   * mid-propagation; per-section failures are logged and isolated so remaining
+   * sections still update.
    */
   private async propagateCourseNameToSections(
-    client: any,
+    client: DynamoDBDocumentClient,
     tenantId: string,
     schoolId: string,
     courseId: string,
@@ -730,39 +743,64 @@ export class CoursesService {
     courseCode: string,
     userId: string,
   ): Promise<void> {
-    const result = await this.dynamoDBClient.queryGSI<CourseSection>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(tenantId, schoolId),
-      `SECTION#${courseId}#`,
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      500,
-    );
+    const sections = await queryEveryPage<CourseSection>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client,
+        'GSI1',
+        GSIKeyBuilder.schoolScope(tenantId, schoolId),
+        `SECTION#${courseId}#`,
+        'begins_with',
+        undefined,
+        undefined,
+        undefined,
+        limit,
+        true,
+        startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
     const now = new Date().toISOString();
-    for (const section of result.items) {
+    let updatedCount = 0;
+    let failedCount = 0;
+
+    for (const section of sections) {
       try {
         await this.dynamoDBClient.updateItem(
           client,
           tenantId,
           EntityKeyBuilder.section(schoolId, section.sectionId),
-          'SET courseName = :courseName, courseCode = :courseCode, updatedAt = :updatedAt, updatedBy = :updatedBy',
+          'SET courseName = :courseName, courseCode = :courseCode, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc',
           {
             ':courseName': courseName,
             ':courseCode': courseCode,
             ':updatedAt': now,
             ':updatedBy': userId,
+            ':zero': 0,
+            ':inc': 1,
           },
+          undefined,
+          { '#version': 'version' },
         );
-      } catch (err: any) {
-        this.logger.error(`Failed to propagate course name to section ${section.sectionId}`, err);
+        updatedCount++;
+      } catch (err: unknown) {
+        failedCount++;
+        this.logger.error(
+          `Failed to propagate course name to section ${section.sectionId} for course ${courseId}`,
+          err instanceof Error ? err.stack : String(err),
+        );
       }
     }
 
-    this.logger.log(`Propagated course name to ${result.items.length} sections for course ${courseId}`);
+    if (failedCount > 0) {
+      this.logger.warn(
+        `Propagated course name to ${updatedCount}/${sections.length} sections (${failedCount} failed) for course ${courseId}`,
+      );
+    } else {
+      this.logger.log(
+        `Propagated course name to ${updatedCount} sections for course ${courseId}`,
+      );
+    }
   }
 }
 
