@@ -266,7 +266,7 @@ health() {
 load_smoke_inputs() {
   # shellcheck disable=SC2086
   python3 - "$PROFILE" "$1" "$REDACT_VALUES" $SMOKE_LEAVES <<'PY'
-import json, os, subprocess, sys
+import json, os, shlex, subprocess, sys
 from urllib.parse import urlparse
 
 profile, env_file, redact_file, *leaves = sys.argv[1:]
@@ -303,7 +303,7 @@ with open(redact_file, "a", encoding="utf-8") as fh:
     fh.write("".join(f"{v}\n" for v in sorted(secrets, key=len, reverse=True)))
 fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write("".join(f"export {k}={json.dumps(v)}\n" for k, v in values.items()))
+    fh.write("".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items()))
 print(f"    smoke inputs: {', '.join(values)}")
 PY
 }

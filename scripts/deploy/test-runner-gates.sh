@@ -93,6 +93,7 @@ for v in EDFORGE_API_BASE SMOKE_USER_POOL_ID SMOKE_CLIENT_ID SMOKE_USERNAME SMOK
 done
 [[ ! -e "$EDFORGE_RUNNER_STATE_DIR/smoke.env" ]] || { echo "stub: smoke.env still on disk"; exit 3; }
 echo "debug $SMOKE_PASSWORD $SMOKE_USERNAME $SMOKE_TENANT_NAME $EDFORGE_API_BASE"
+printf '%s' "$SMOKE_PASSWORD" > "$FX/smoke-password-seen"
 [[ -n "${FAKE_SMOKE_SILENT:-}" ]] && exit 0
 if [[ -n "${FAKE_SMOKE_FAIL:-}" ]]; then
   echo "  FAIL academics GET /academics/sections 500"
@@ -277,6 +278,19 @@ reset_fixtures
 SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
 run_case "a failing smoke fails the deploy build" nonzero "post-deploy smoke failed" "${DEPLOY_ENV[@]}" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE" FAKE_SMOKE_FAIL=1
 check "receipt is RED after a failing smoke" '[[ "$(receipt "$SMOKE_STATE")" == "health=ok;smoke=2/3;verdict=RED" ]]'
+
+reset_fixtures
+python3 - "$FX/ssm.json" "$FX" <<'PY2'
+import json, sys
+p, fx = sys.argv[1:]
+d = json.load(open(p))
+d["/edforge/prod/smoke/PASSWORD"] = "Pa55-smoke-fixture" + '$HOME`touch ' + fx + '/pwned`$(touch ' + fx + '/pwned)"\'\\'
+json.dump(d, open(p, "w"))
+open(fx + "/smoke-password-expected", "w").write(d["/edforge/prod/smoke/PASSWORD"])
+PY2
+SMOKE_STATE="$(mktemp -d "$WORK/state.XXXX")"
+run_case "a smoke password with shell metacharacters passes" 0 "SMOKE_RESULT passed=3 total=3" "${DEPLOY_ENV[@]}" EDFORGE_RUNNER_STATE_DIR="$SMOKE_STATE"
+check "the smoke receives a password with \$, backticks and quotes literally" 'cmp -s "$FX/smoke-password-expected" "$FX/smoke-password-seen" && [[ ! -e "$FX/pwned" ]]'
 
 reset_fixtures
 run_case "a smoke that prints no result fails the deploy build" nonzero "post-deploy smoke failed" "${DEPLOY_ENV[@]}" FAKE_SMOKE_SILENT=1
