@@ -98,6 +98,12 @@ export class DeployRunnerStack extends cdk.Stack {
               ],
             }),
             new iam.PolicyStatement({
+              // The post-deploy smoke's test-tenant sign-in (codebuild-run.sh smoke).
+              sid: 'ReadProfileSmokeParameters',
+              actions: ['ssm:GetParameters'],
+              resources: [`arn:${partition}:ssm:*:${account}:parameter/edforge/${props.profile}/smoke/*`],
+            }),
+            new iam.PolicyStatement({
               sid: 'CloudFormationReadDuringDeploy',
               actions: [
                 'cloudformation:DescribeStacks',

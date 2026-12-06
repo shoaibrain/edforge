@@ -3,13 +3,16 @@
 # scripts/deploy-cloud.sh. Every stack is diffed first; MODE=deploy also needs
 # DIFF_BUILD_ID of a succeeded MODE=diff build for the same commit and stacks.
 # Operator config is read from SSM /edforge/<PROFILE>/cdk/* and never echoed;
-# all deploy output is redacted before it reaches CloudWatch.
+# all deploy output is redacted before it reaches CloudWatch. A deploy build
+# ends with a read-only smoke; DEPLOY_RECEIPT carries its GREEN/RED verdict to
+# the completion comment on the control issue.
 version: 0.2
 
 env:
   shell: bash
   exported-variables:
     - DIFF_SUMMARY
+    - DEPLOY_RECEIPT
   variables:
     PROFILE: ''
     STACKS: 'all-basic-ordered'
@@ -42,6 +45,7 @@ phases:
     commands:
       - bash scripts/deploy/codebuild-run.sh summary
       - DIFF_SUMMARY="$(bash scripts/deploy/codebuild-run.sh diff-summary)" && export DIFF_SUMMARY
+      - DEPLOY_RECEIPT="$(bash scripts/deploy/codebuild-run.sh receipt)" && export DEPLOY_RECEIPT
 
 # Kept 30 days in the runner's artifact bucket for byte-level comparisons.
 artifacts:

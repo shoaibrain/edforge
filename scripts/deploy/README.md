@@ -13,6 +13,7 @@ runner has been validated on non-prod and prod.
 | Log redaction | [redact-stream.pl](redact-stream.pl) |
 | Operator CLI | [scripts/deploy-cloud.sh](../deploy-cloud.sh) |
 | Operator config in SSM | [seed-cdk-ssm.sh](seed-cdk-ssm.sh) → `/edforge/<profile>/cdk/*` |
+| Post-deploy smoke | [post-deploy-readonly.ts](../smoke-tests/post-deploy-readonly.ts), inputs in `/edforge/<profile>/smoke/*` |
 | Comment trigger (optional) | [webhook-bridge.ts](../../server/lib/deploy-runner/webhook-bridge.ts) + [lambda/webhook](../../server/lib/deploy-runner/lambda/webhook/core.ts) |
 | Build artifacts | Runner stack bucket: each build's bundles, sharp layer and `SHA256SUMS`, kept 30 days |
 
@@ -77,13 +78,14 @@ before anything deploys:
 | IAM | Any IAM resource, IAM statement or security group change unless `--allow-iam-changes` |
 | Exports | An exported output may change or stop being exported (definition changed, output or its `Export` removed, or it references a replaced resource) and another stack imports it |
 | Health | Deploy builds only: `aws-monitor-check.sh` shows an alarm in ALARM or a disabled event source mapping before the first stack or after any stack. Diff builds print it for information |
+| Smoke | Deploy builds only, after the last stack's health check: the smoke config is missing or incomplete, or the read-only smoke does not pass every probe |
 
 Pass `--allow-iam-changes` or `--allow-ddb-changes` to the diff only after you
 have read those changes. The deploy takes the flags from its diff build.
 
-Still with the operator, outside the runner: the signed-in smoke test on the
-internal test tenant (no tokens go into CodeBuild) and the sanitized
-`docs/deploys/INDEX.md` entry, checked with `npm run lint:deploy-evidence`.
+Still with the operator, outside the runner: any smoke deeper than the
+post-deploy one, and the sanitized `docs/deploys/INDEX.md` entry, checked with
+`npm run lint:deploy-evidence`.
 
 After changing `server/.env.<profile>`, re-run `seed-cdk-ssm.sh`. It also
 rewrites `/edforge/<profile>/cdk/_MANIFEST`, the key-name list the env gate
@@ -92,6 +94,55 @@ checks.
 Each stack is diffed with `--exclusively`, so its log and gates cover that stack only.
 
 Offline test of all gates: `bash scripts/deploy/test-runner-gates.sh`.
+
+## Post-deploy smoke and receipt
+
+A deploy build ends by running
+[post-deploy-readonly.ts](../smoke-tests/post-deploy-readonly.ts) against the
+internal test tenant, once every stack has deployed and passed its health
+check.
+- It signs in that tenant's TenantAdmin with `USER_PASSWORD_AUTH`.
+- It refuses any tenant whose name differs from `TENANT_NAME`, or whose tag is
+  not internal-dev.
+- It sends GETs only: identity, academics and finance on one school.
+- The build fails, so the verdict is RED, when the smoke fails, prints no
+  result, or its config is missing.
+
+Its inputs:
+- `/edforge/<profile>/smoke/{USERNAME,PASSWORD,SCHOOL_ID,TENANT_NAME}`
+  (SecureString). The role can read this path and nothing else under
+  `/edforge/<profile>/` besides `cdk/*`.
+- `TenantApiLambdaUrl`, `TenantUserpoolId` and `UserPoolClientId` from the
+  stack outputs.
+
+How the inputs are handled:
+- They go to a mode-600 env file, which is sourced and then deleted before the
+  smoke starts.
+- Every value, and the API host, is added to the redaction list.
+- The smoke prints only route templates, status codes and times, and checks
+  its own output.
+
+`post_build` exports `DEPLOY_RECEIPT`
+(`health=ok;smoke=7/7;verdict=GREEN`). The webhook bridge's completion
+comment on the control issue adds `Health · Smoke · Verdict`, so no GitHub
+token enters CodeBuild. A build that did not succeed is always RED.
+
+Setup, in this order (a deploy build without the config is RED):
+1. Diff, review, then deploy the runner stack. It adds the
+   `ReadProfileSmokeParameters` statement and the receipt line in the
+   completion function:
+   `./scripts/deploy.sh edforge-deploy-runner <profile> --diff-only`, then the
+   same without `--diff-only`.
+2. With an identity that can write SSM, store each leaf as a SecureString:
+   `aws ssm put-parameter --type SecureString --name /edforge/<profile>/smoke/<LEAF> --value <value>`.
+   - `USERNAME` / `PASSWORD`: a TenantAdmin of the internal test tenant, never
+     the pilot. It must sign in with a password alone (no MFA, no pending
+     password change).
+   - `SCHOOL_ID`: one of that tenant's schools.
+   - `TENANT_NAME`: the tenant's name, exactly.
+3. Run `npm run smoke:post-deploy` once by hand with the same values in the
+   environment (`EDFORGE_API_BASE`, `SMOKE_USER_POOL_ID`, `SMOKE_CLIENT_ID`,
+   `SMOKE_<LEAF>`), then start the next runner deploy.
 
 ## Deploying from a GitHub comment (optional)
 
@@ -139,7 +190,8 @@ off and redeploying removes the function and its URL.
 - The role `edforge-deploy-runner-<profile>` is the production deploy
   identity. Only CodeBuild in its own account can assume it. It can only
   assume the CDK bootstrap roles (which do every CloudFormation, S3 and ECR
-  write), read `/cdk-bootstrap/*` and `/edforge/<profile>/cdk/*`, describe
+  write), read `/cdk-bootstrap/*`, `/edforge/<profile>/cdk/*` and
+  `/edforge/<profile>/smoke/*`, describe
   CloudFormation and list export importers, read its own builds, write its
   own logs, run the read-only health check and use the GitHub connection. All of it is inline on the role, so nothing is granted in a
   later step. It carries the same explicit deny on DynamoDB data,
