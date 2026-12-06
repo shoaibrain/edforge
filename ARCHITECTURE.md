@@ -99,14 +99,14 @@ controlplane-stack   (depends on shared-infra-stack)
 
 analytics-stack   (depends on controlplane-stack)
    ├── Write-path & read-path Lambdas (EventBridge fan-out + API-B queries)
-   ├── Analytics DDB tables (RETAIN + prod deletion protection)
-   ├── S3 buckets (pdf-assets, pdfs output, reports-staging)
+   ├── Analytics DDB tables (RETAIN + prod deletion protection) + AggregatorDLQ
+   ├── S3 buckets (pdf-assets, pdfs output, reports-staging, export, reporting-archive)
    └── Operator-alert SNS topic + CloudWatch dashboards/alarms
 
 core-appplane-stack   (depends on analytics-stack)
    └── ProvisioningAlertTopic SNS topic (notified by lifecycle Lambdas)
 
-tenant-template-stack-basic   (depends on shared-infra-stack)
+tenant-template-stack-basic   (depends on shared-infra-stack and controlplane-stack)
    ├── Lambda HTTP services: identity, academics, finance (Node.js 22 bundles)
    ├── Async Lambdas: identity-jobs, academics-worker (SQS), finance-worker (SQS),
    │   finance-scheduled (EventBridge Scheduler), result-batch, reconcile jobs
@@ -147,8 +147,11 @@ The tenant boundary. Owns:
   is the same `409 EMAIL_IN_USE` whether the account is in this tenant or
   another, so no response reveals that an address is used elsewhere
   (POL-01, CORE-8.B11). Per-tenant usernames are a later change.
-- **Schools** — each tenant has one or more schools; school-level config
-  (calendar system, locale, branding) lives here.
+- **Schools** — each tenant has one or more schools; school profile,
+  operator-chosen `enabledGradeLevels`, academic structure, and school
+  branding live here (regional settings — currency, timezone, calendar,
+  locale — are inherited from tenant `WorkspaceSettings` and cannot be
+  overridden per school).
 - **Workspace settings** — tenant-level settings (locale, calendar,
   currency, regional defaults) sourced from archetype + country defaults
   at provision time, mutable afterward at tenant-admin level.
@@ -170,7 +173,8 @@ The academic year. Owns:
   (incl. archetype-specific extensions like `ECD/PPC` for early childhood
   in Nepal); courses extend the Ed-Fi course descriptor.
 - **Exams + results** — exam subsystem (component-based, weighted), result
-  cards (generated asynchronously by `result-batch` Lambda on `exam.closed`),
+  cards (generated asynchronously by `result-batch` Lambda on
+  `ExamStatusTransitioned` with `detail.toStatus === 'closed'`),
   grading policies, gradebook.
 - **Enrolment** — student-section enrolments, SQS-backed IEMIS bulk imports
   (`academics-worker`).
@@ -206,8 +210,12 @@ container (`rproxy` was retired in Cost-Redesign Sprint 6).
 
 EdForge uses **DynamoDB single-table design per service**: every service
 has one table whose primary key encodes the entity type and tenant ABAC
-boundary. Cross-service queries do **not** join across tables — they go
-through EventBridge or through HTTP calls to the owning service.
+boundary. Cross-service writes never cross table boundaries (they go through
+EventBridge or signed internal calls); a small set of explicitly granted,
+tenant-bound read paths (such as `academics` `GetItem` on `edforge-identity-*`
+and `finance` TVM-scoped reads via `applyFinanceDirectReadGrant` on
+`edforge-identity-*` and `edforge-academics-*`) read another service's main
+table directly under `dynamodb:LeadingKeys` ABAC enforcement.
 
 ### Tenant boundary on every key
 
@@ -255,19 +263,29 @@ envelope:
 }
 ```
 
-Consumers fan out from a single bus:
+Consumers fan out from the shared SBT EventBridge bus:
 
-- **Analytics write-path Lambda** — projects events into the analytics
-  DDB tables (read by AdminWeb dashboards).
-- **Operator-alert SNS topic** — paged on failure events from any
-  service or from CodeBuild provisioning jobs.
-- **Cross-service projections** — e.g., `identity.user.created` triggers
-  a tenant-seeder Lambda that backfills downstream service rows.
+- **Analytics write-path Lambda** — projects domain events into the
+  analytics DDB tables (with `AggregatorDLQ` in `analytics-stack`).
+- **Alert SNS topics** — `OperatorAlertTopic` (`edforge-alerts-operator` in
+  `analytics-stack`) receives CloudWatch service/analytics alarms;
+  `ProvisioningAlertTopic` (`edforge-provisioning-alerts` in
+  `core-appplane-stack`) receives tenant provisioning/deprovisioning
+  refusals and failures from `TenantLifecycleLambdas`.
+- **Tenant seeding** — `TenantSeederLambda` (`controlplane-stack`) listens
+  for `sbt.application.plane` / `sbt_aws_provisionSuccess` and writes
+  `METADATA` + `SETTINGS#WORKSPACE` rows into `edforge-identity-basic`.
+- **Cross-service & batch consumers** — `result-batch` Lambda consumes
+  `ExamStatusTransitioned` (`toStatus: 'closed'`); signed outbox events
+  (`GuardianUnlinked`, `PortalAccessChanged`, `UserEmailChanged`) route
+  between `academics` and `identity`.
 - **Audit-log archival** — every audit event lands in an immutable
   log GSI partition for compliance.
 
-The `analytics-stack`'s `EventDLQ` sub-stack captures poison-pill events
-that fail every consumer, with CloudWatch alarms on DLQ depth.
+The `controlplane-stack`'s `EventDLQ` sub-stack captures failed EventBridge
+deliveries with a CloudWatch alarm on DLQ activity, while `analytics-stack`
+and individual `tenant-template-stack-basic` consumers maintain their own
+per-consumer DLQs.
 
 ---
 
