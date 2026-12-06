@@ -143,3 +143,66 @@ describe('overview contract', () => {
     expect(() => attendanceOverviewResponseSchema.parse({ ...overview, effectiveMode: 'per_period' })).toThrow();
   });
 });
+
+describe('attendance overview missing date and academicYearId (#1614)', () => {
+  function buildOverviewService(timeZone: string | null = 'Asia/Kathmandu') {
+    const queryGSI = jest.fn<any>().mockResolvedValue({ items: [], hasMore: false });
+    const ddb = {
+      getClient: jest.fn<any>().mockResolvedValue({}),
+      queryGSI,
+      batchGetItems: jest.fn<any>().mockResolvedValue([]),
+    };
+    const identity = {
+      getTenantTimezone: jest.fn<any>().mockResolvedValue(timeZone),
+      getCurrentAcademicYear: jest.fn<any>().mockResolvedValue(null),
+    };
+    const scope = {
+      resolveScope: jest.fn<any>().mockResolvedValue({ type: 'school' }),
+      filterByStudentScope: (_s: any, rows: any[]) => rows,
+      isSectionInScope: () => true,
+    };
+    const svc = new AttendanceService(ddb as never, {} as never, identity as never, scope as never) as any;
+    return { svc, queryGSI, identity };
+  }
+
+  it('defaults missing or empty date to the school local today via localIsoDate(tz)', async () => {
+    const { svc, identity } = buildOverviewService('Asia/Kathmandu');
+    const overviewEmpty = await svc.getAttendanceOverview('sch-1', 'ay-1', '', ctx);
+    expect(identity.getTenantTimezone).toHaveBeenCalledTimes(1);
+    expect(overviewEmpty.todaySummary.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    const overviewUndef = await svc.getAttendanceOverview('sch-1', 'ay-1', undefined, ctx);
+    expect(overviewUndef.todaySummary.date).toBe(overviewEmpty.todaySummary.date);
+  });
+
+  it('omits :yearId filter when academicYearId is missing in sectionCompletion', async () => {
+    const { svc, queryGSI } = buildOverviewService();
+    const out = await svc.sectionCompletion({}, ctx, 'sch-1', undefined, DATE, { type: 'school' });
+
+    expect(out.unavailable).toBeUndefined();
+    const sectionCall = queryGSI.mock.calls.find((c: any[]) => c[3] === 'SECTION#');
+    expect(sectionCall).toBeDefined();
+    const filterExpr = sectionCall![5] as string;
+    const exprValues = sectionCall![6] as Record<string, unknown>;
+    expect(filterExpr).toBe('entityType = :entityType AND isActive = :isActive');
+    expect(exprValues).toEqual({ ':entityType': 'SECTION', ':isActive': true });
+    expect(Object.values(exprValues)).not.toContain(undefined);
+  });
+
+  it('succeeds when both date and academicYearId are omitted', async () => {
+    const { svc, queryGSI } = buildOverviewService('America/New_York');
+    const overview = await svc.getAttendanceOverview('sch-1', undefined, undefined, ctx);
+
+    expect(overview.todaySummary.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(overview.sectionCompletion.unavailable).toBeUndefined();
+    // Verify no GSI query received undefined in ExpressionAttributeValues or ENROLLMENT#undefined#
+    for (const call of queryGSI.mock.calls) {
+      const sk = call[3] as string;
+      const values = call[6] as Record<string, unknown> | undefined;
+      expect(sk).not.toContain('undefined');
+      if (values) {
+        expect(Object.values(values)).not.toContain(undefined);
+      }
+    }
+  });
+});

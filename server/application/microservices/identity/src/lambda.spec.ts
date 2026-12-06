@@ -91,4 +91,34 @@ describe('identity Lambda entry (C1.3)', () => {
       create.mockRestore();
     }
   }, 30_000);
+
+  it('does not resolve before tracked pending emissions settle (#459)', async () => {
+    const { trackPendingWork } = await import('@app/common-utils');
+    let releaseEmission!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseEmission = resolve;
+    });
+    let emissionDone = false;
+    trackPendingWork(
+      gate.then(() => {
+        emissionDone = true;
+      }),
+    );
+
+    let handlerResolved = false;
+    const responsePromise = handler(loadEvent('health-live.json'), context).then((res) => {
+      handlerResolved = true;
+      return res;
+    });
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(handlerResolved).toBe(false);
+    expect(emissionDone).toBe(false);
+
+    releaseEmission();
+    const res = await responsePromise;
+    expect(res.statusCode).toBe(200);
+    expect(emissionDone).toBe(true);
+    expect(handlerResolved).toBe(true);
+  }, 30_000);
 });

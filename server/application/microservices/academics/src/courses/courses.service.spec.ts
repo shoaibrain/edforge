@@ -1042,4 +1042,117 @@ describe('CoursesService', () => {
       expect(exprValues[':stateSubjectCode']).toBeUndefined();
     });
   });
+
+  // ------------------------------------------
+  // #1528 — Course rename propagation to sections
+  // ------------------------------------------
+  describe('course rename propagation (#1528)', () => {
+    it('awaits section propagation before updateCourse resolves', async () => {
+      const existing = makeMockCourseEntity();
+      mockDynamoDBClient.getItem.mockResolvedValue(existing);
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c, _idx, _pk, sk: string) => {
+        if (sk === 'SECTION#course-001#') {
+          return { items: [{ sectionId: 'sec-1' }], hasMore: false };
+        }
+        return { items: [], hasMore: false };
+      });
+
+      let releaseSectionUpdate!: () => void;
+      const sectionUpdateGate = new Promise<void>((resolve) => {
+        releaseSectionUpdate = resolve;
+      });
+
+      mockDynamoDBClient.updateItem
+        .mockResolvedValueOnce(makeMockCourseEntity({ courseName: 'Algebra 1 Honors', version: 2 }))
+        .mockImplementationOnce(async () => {
+          await sectionUpdateGate;
+          return {};
+        });
+
+      let updateResolved = false;
+      const promise = service
+        .updateCourse('course-001', 'school-001', { courseName: 'Algebra 1 Honors' }, mockContext)
+        .then((res) => {
+          updateResolved = true;
+          return res;
+        });
+
+      // Flush microtasks — updateCourse must still be waiting for section propagation
+      await new Promise((r) => setImmediate(r));
+      expect(updateResolved).toBe(false);
+
+      releaseSectionUpdate();
+      const result = await promise;
+      expect(updateResolved).toBe(true);
+      expect(result.courseName).toBe('Algebra 1 Honors');
+      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('paginates across every GSI1 page and bumps version on each section', async () => {
+      const existing = makeMockCourseEntity();
+      mockDynamoDBClient.getItem.mockResolvedValue(existing);
+      mockDynamoDBClient.updateItem
+        .mockResolvedValueOnce(makeMockCourseEntity({ courseName: 'Algebra II', version: 2 }))
+        .mockResolvedValue({});
+
+      const cursor = Buffer.from(JSON.stringify({ entityKey: 'SECTION#school-001#sec-1' })).toString('base64');
+      let sectionPage = 0;
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c, _idx, _pk, sk: string) => {
+        if (sk !== 'SECTION#course-001#') {
+          return { items: [], hasMore: false };
+        }
+        sectionPage++;
+        if (sectionPage === 1) {
+          return { items: [{ sectionId: 'sec-1' }], hasMore: true, lastEvaluatedKey: cursor };
+        }
+        return { items: [{ sectionId: 'sec-2' }, { sectionId: 'sec-3' }], hasMore: false };
+      });
+
+      await service.updateCourse('course-001', 'school-001', { courseName: 'Algebra II' }, mockContext);
+
+      const sectionQueries = mockDynamoDBClient.queryGSI.mock.calls.filter((c) => c[3] === 'SECTION#course-001#');
+      expect(sectionQueries).toHaveLength(2);
+      expect(sectionQueries[1][10]).toEqual({ entityKey: 'SECTION#school-001#sec-1' });
+
+      // 1 course update + 3 section updates across both pages
+      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(4);
+      const sectionCalls = mockDynamoDBClient.updateItem.mock.calls.slice(1);
+      expect(sectionCalls.map((c) => c[2])).toEqual([
+        'SECTION#school-001#sec-1',
+        'SECTION#school-001#sec-2',
+        'SECTION#school-001#sec-3',
+      ]);
+      for (const call of sectionCalls) {
+        expect(call[3]).toContain('#version = if_not_exists(#version, :zero) + :inc');
+        expect(call[4]).toMatchObject({
+          ':courseName': 'Algebra II',
+          ':courseCode': 'MATH101',
+          ':zero': 0,
+          ':inc': 1,
+        });
+        expect(call[6]).toEqual({ '#version': 'version' });
+      }
+    });
+
+    it('isolates per-section update failures and continues updating remaining sections', async () => {
+      const existing = makeMockCourseEntity();
+      mockDynamoDBClient.getItem.mockResolvedValue(existing);
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c, _idx, _pk, sk: string) => {
+        if (sk === 'SECTION#course-001#') {
+          return { items: [{ sectionId: 'sec-1' }, { sectionId: 'sec-2' }], hasMore: false };
+        }
+        return { items: [], hasMore: false };
+      });
+      mockDynamoDBClient.updateItem
+        .mockResolvedValueOnce(makeMockCourseEntity({ courseName: 'Geometry', version: 2 }))
+        .mockRejectedValueOnce(new Error('DDB throttle'))
+        .mockResolvedValueOnce({});
+
+      const result = await service.updateCourse('course-001', 'school-001', { courseName: 'Geometry' }, mockContext);
+
+      expect(result.courseName).toBe('Geometry');
+      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(3);
+      expect(mockDynamoDBClient.updateItem.mock.calls[2][2]).toBe('SECTION#school-001#sec-2');
+    });
+  });
 });

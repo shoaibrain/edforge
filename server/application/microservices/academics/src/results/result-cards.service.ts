@@ -32,6 +32,7 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
+import { trackPendingWork } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -351,16 +352,18 @@ export class ResultCardsService {
     // Sprint D.2.9 — synchronous in-process trigger of the cross-year
     // handoff. Non-terminal exams early-return inside the handler; the
     // handler also swallows its own errors, so this call NEVER fails
-    // the publish path.
-    void this.transitionHandler.handleResultPublished({
-      tenantId: context.tenantId,
-      cardId,
-      enrollmentId: entity.enrollmentId,
-      schoolId: entity.schoolId,
-      termId: entity.termId,
-      examId: entity.examId,
-      isTerminal: entity.isTerminalExam,
-    });
+    // the publish path. Tracked so Lambda drains it before freezing (#459).
+    void trackPendingWork(
+      this.transitionHandler.handleResultPublished({
+        tenantId: context.tenantId,
+        cardId,
+        enrollmentId: entity.enrollmentId,
+        schoolId: entity.schoolId,
+        termId: entity.termId,
+        examId: entity.examId,
+        isTerminal: entity.isTerminalExam,
+      }),
+    );
 
     return resultCardEntityToDto(entity);
   }

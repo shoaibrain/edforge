@@ -67,4 +67,23 @@ describe('seeder SETTINGS write (CORE-13.B07)', () => {
   it('a SETTINGS write that keeps failing throws, so the event is retried', async () => {
     await expect(handlerWith(async (c) => { if (keyOf(c) !== 'METADATA') throw throttled(); return {}; })(event)).rejects.toThrow('slow down');
   });
+
+  it('writes regional, branding, and policies as native DynamoDB Maps (#460)', async () => {
+    let settingsItem: Record<string, Record<string, unknown>> | undefined;
+    await handlerWith(async (c) => {
+      if (keyOf(c) === 'SETTINGS#WORKSPACE') {
+        settingsItem = c.input.Item as unknown as Record<string, Record<string, unknown>>;
+      }
+      return {};
+    })(event);
+
+    expect(settingsItem).toBeDefined();
+    expect(settingsItem!.regional).toHaveProperty('M');
+    expect(settingsItem!.regional).not.toHaveProperty('S');
+    expect(settingsItem!.branding).toEqual({ M: { organizationName: { S: 'Test School' } } });
+    expect(settingsItem!.policies).toEqual({ M: { defaultAttendancePolicy: { S: 'daily_presence' } } });
+    const regionalMap = settingsItem!.regional.M as Record<string, Record<string, unknown>>;
+    expect(regionalMap.defaultTimezone).toEqual({ S: 'America/New_York' });
+    expect(regionalMap.enableDualDateDisplay).toEqual({ BOOL: false });
+  });
 });
