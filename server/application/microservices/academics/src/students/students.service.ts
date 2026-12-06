@@ -118,6 +118,10 @@ const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactiv
 /** Loop guard for `countStudentsByGrade`: 100 pages of 1,000 rows. */
 const GRADE_COUNT_MAX_PAGES = 100;
 
+/** Short-TTL bounded cache for school-wide SECTION# + SEC_ENROLL# reads across paginated list calls. */
+const SCHOOL_SECTIONS_CACHE_TTL_MS = 60_000;
+const SCHOOL_SECTIONS_CACHE_MAX_SIZE = 50;
+
 /**
  * Sanitize a student descriptor value before it lands in an audit-event row.
  *
@@ -152,6 +156,10 @@ export async function registrationLoginEmail(email: string | undefined): Promise
 @Injectable()
 export class StudentsService {
   private readonly logger = new Logger(StudentsService.name);
+  private readonly schoolSectionsCache = new Map<
+    string,
+    { sections: CourseSection[]; enrollments: SectionEnrollment[]; cachedAt: number }
+  >();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -977,7 +985,10 @@ export class StudentsService {
 
   /**
    * Two school-wide GSI1 reads (`SECTION#` + `SEC_ENROLL#`) grouped by student.
-   * Teacher (`section` scope) sees only sections in `scope.sectionIds`.
+   * Raw school-wide rows are cached per `(tenantId, schoolId, academicYearId)`
+   * for 60s (bounded LRU, max 50 entries) so paginated student list calls avoid
+   * repeating full-school scans. `DataScopeService.isSectionInScope` is always
+   * applied AFTER cache lookup so caller isolation is preserved.
    */
   private async loadSectionsByStudent(
     client: DynamoDBDocumentClient,
@@ -987,41 +998,60 @@ export class StudentsService {
     context: RequestContext,
     academicYearId?: string,
   ): Promise<Map<string, StudentListSectionDto[]>> {
-    const schoolPk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const [sections, enrollments] = await Promise.all([
-      queryEveryPage<CourseSection>(async (startKey, limit) => {
-        const page = await this.dynamoDBClient.queryGSI<CourseSection>(
-          client,
-          'GSI1',
-          schoolPk,
-          'SECTION#',
-          'begins_with',
-          `entityType = :type AND isActive = :live${academicYearId ? ' AND academicYearId = :year' : ''}`,
-          { ':type': 'SECTION', ':live': true, ...(academicYearId && { ':year': academicYearId }) },
-          undefined,
-          limit,
-          true,
-          startKey,
-        );
-        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-      }),
-      queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
-        const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
-          client,
-          'GSI1',
-          schoolPk,
-          'SEC_ENROLL#',
-          'begins_with',
-          'isActive = :live',
-          { ':live': true },
-          undefined,
-          limit,
-          true,
-          startKey,
-        );
-        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-      }),
-    ]);
+    const cacheKey = `${context.tenantId}:${schoolId}:${academicYearId ?? '*'}`;
+    const now = Date.now();
+    const cached = this.schoolSectionsCache.get(cacheKey);
+    let sections: CourseSection[];
+    let enrollments: SectionEnrollment[];
+
+    if (cached && now - cached.cachedAt < SCHOOL_SECTIONS_CACHE_TTL_MS) {
+      // Refresh LRU position
+      this.schoolSectionsCache.delete(cacheKey);
+      this.schoolSectionsCache.set(cacheKey, cached);
+      sections = cached.sections;
+      enrollments = cached.enrollments;
+    } else {
+      const schoolPk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+      [sections, enrollments] = await Promise.all([
+        queryEveryPage<CourseSection>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+            client,
+            'GSI1',
+            schoolPk,
+            'SECTION#',
+            'begins_with',
+            `entityType = :type AND isActive = :live${academicYearId ? ' AND academicYearId = :year' : ''}`,
+            { ':type': 'SECTION', ':live': true, ...(academicYearId && { ':year': academicYearId }) },
+            undefined,
+            limit,
+            true,
+            startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        }),
+        queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+            client,
+            'GSI1',
+            schoolPk,
+            'SEC_ENROLL#',
+            'begins_with',
+            'isActive = :live',
+            { ':live': true },
+            undefined,
+            limit,
+            true,
+            startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        }),
+      ]);
+      if (this.schoolSectionsCache.size >= SCHOOL_SECTIONS_CACHE_MAX_SIZE) {
+        const oldest = this.schoolSectionsCache.keys().next().value;
+        if (oldest !== undefined) this.schoolSectionsCache.delete(oldest);
+      }
+      this.schoolSectionsCache.set(cacheKey, { sections, enrollments, cachedAt: now });
+    }
 
     const sectionDtoById = new Map<string, StudentListSectionDto>();
     for (const s of sections) {
