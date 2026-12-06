@@ -8,6 +8,7 @@
 #   scripts/deploy/codebuild-run.sh run         # cdk diff every stack, then deploy if MODE=deploy
 #   scripts/deploy/codebuild-run.sh summary     # sanitized summary for CloudWatch
 #   scripts/deploy/codebuild-run.sh diff-summary # compact stack:+A~M-D:gate string for DIFF_SUMMARY
+#   scripts/deploy/codebuild-run.sh receipt     # health/smoke/verdict string for DEPLOY_RECEIPT
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
 # Inputs (build env): PROFILE, STACKS, MODE (diff|deploy), GIT_REF, DIFF_BUILD_ID,
@@ -19,6 +20,9 @@
 # Every diff passes scripts/deploy/diff-gates.py: no DynamoDB table destroy or
 # replacement ever, other DynamoDB or IAM changes only when the matching ALLOW_*
 # flag is true, and no change to an export another stack imports.
+# A deploy build ends with a read-only smoke on the internal test tenant
+# (scripts/smoke-tests/post-deploy-readonly.ts); a failed or unconfigured smoke
+# fails the build.
 
 set -euo pipefail
 
@@ -41,6 +45,8 @@ ALLOWED_STACKS=(
 REQUIRED_KEYS="CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS"
 # Turns the deferred silo-tier SBT script jobs back on; never from the runner.
 FORBIDDEN_KEYS="CDK_PARAM_SBT_SCRIPT_JOBS"
+# SecureString leaves under /edforge/<PROFILE>/smoke/ (scripts/deploy/README.md).
+SMOKE_LEAVES="USERNAME PASSWORD SCHOOL_ID TENANT_NAME"
 
 fail() {
   echo "FATAL: $*" >&2
@@ -253,6 +259,87 @@ health() {
   echo "health $label 0" >> "$RESULTS"
 }
 
+# Writes the smoke's inputs to a mode-600 env file: the SMOKE_LEAVES from SSM
+# and the API URL, user pool and app client from the stacks' outputs. Every
+# value, and the API host, is appended to REDACT_VALUES first. Prints key
+# names only.
+load_smoke_inputs() {
+  # shellcheck disable=SC2086
+  python3 - "$PROFILE" "$1" "$REDACT_VALUES" $SMOKE_LEAVES <<'PY'
+import json, os, subprocess, sys
+from urllib.parse import urlparse
+
+profile, env_file, redact_file, *leaves = sys.argv[1:]
+
+def aws(*args):
+    res = subprocess.run(["aws", *args, "--output", "json"], capture_output=True, text=True)
+    return json.loads(res.stdout) if res.returncode == 0 and res.stdout.strip() else None
+
+prefix = f"/edforge/{profile}/smoke"
+got = aws("ssm", "get-parameters", "--names", *[f"{prefix}/{l}" for l in leaves], "--with-decryption") or {}
+params = {p["Name"].rsplit("/", 1)[-1]: p.get("Value", "") for p in got.get("Parameters", [])}
+
+def outputs(stack):
+    d = aws("cloudformation", "describe-stacks", "--stack-name", stack) or {}
+    return {o["OutputKey"]: o.get("OutputValue", "") for o in ((d.get("Stacks") or [{}])[0].get("Outputs") or [])}
+
+shared, tenant = outputs("shared-infra-stack"), outputs("tenant-template-stack-basic")
+values = {
+    "EDFORGE_API_BASE": shared.get("TenantApiLambdaUrl", ""),
+    "SMOKE_USER_POOL_ID": tenant.get("TenantUserpoolId", ""),
+    "SMOKE_CLIENT_ID": tenant.get("UserPoolClientId", ""),
+    **{f"SMOKE_{l}": params.get(l, "") for l in leaves},
+}
+missing = [k for k, v in values.items() if not v]
+if missing:
+    print(f"    smoke config missing: {', '.join(missing)}", file=sys.stderr)
+    sys.exit(2)
+
+secrets = {v for v in values.values() if len(v) >= 4}
+host = urlparse(values["EDFORGE_API_BASE"]).hostname
+if host:
+    secrets.add(host)
+with open(redact_file, "a", encoding="utf-8") as fh:
+    fh.write("".join(f"{v}\n" for v in sorted(secrets, key=len, reverse=True)))
+fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write("".join(f"export {k}={json.dumps(v)}\n" for k, v in values.items()))
+print(f"    smoke inputs: {', '.join(values)}")
+PY
+}
+
+# Read-only post-deploy smoke (#1586). Appends
+# "smoke post-deploy <rc> <passed>/<total>|missing" to RESULTS.
+smoke() {
+  local env_file="$STATE_DIR/smoke.env" out="$STATE_DIR/smoke.out" rc result
+  echo ""
+  echo "==> smoke: post-deploy (read-only, internal test tenant)"
+  if ! load_smoke_inputs "$env_file"; then
+    rm -f "$env_file"
+    echo "smoke post-deploy 1 missing" >> "$RESULTS"
+    return 1
+  fi
+  set +e
+  (
+    trap 'rm -f "$env_file"' EXIT
+    # shellcheck disable=SC1090
+    source "$env_file"
+    rm -f "$env_file"
+    cd "$REPO_ROOT" && npx --no-install ts-node --compiler-options '{"module":"commonjs"}' scripts/smoke-tests/post-deploy-readonly.ts
+  ) 2>&1 | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES" | tee "$out"
+  rc=${PIPESTATUS[0]}
+  set -e
+  rm -f "$env_file"
+  result="$(sed -nE 's/^SMOKE_RESULT passed=([0-9]+) total=([0-9]+)$/\1\/\2/p' "$out" | tail -n 1)"
+  rm -f "$out"
+  [[ -n "$result" ]] || result="0/0"
+  if [[ "$rc" -eq 0 ]] && { [[ "${result%/*}" != "${result#*/}" ]] || [[ "$result" == "0/0" ]]; }; then
+    rc=1
+  fi
+  echo "smoke post-deploy $rc $result" >> "$RESULTS"
+  return "$rc"
+}
+
 # run_step <label> <stack> <deploy.sh args...>; appends "<label> <stack> <exit>" to RESULTS.
 run_step() {
   local label="$1" stack="$2" rc
@@ -309,6 +396,7 @@ cmd_run() {
     run_step deploy "$stack" --prebuilt-bundles --exclusively || fail "deploy failed for $stack; later stacks were not deployed"
     health "after-$stack" true || fail "prod is unhealthy after $stack; later stacks were not deployed"
   done
+  smoke || fail "post-deploy smoke failed"
 }
 
 # Counts [+]/[-]/[~] resource lines in the newest raw diff log of a stack.
@@ -331,12 +419,13 @@ cmd_summary() {
   echo "    commit:  ${CODEBUILD_RESOLVED_SOURCE_VERSION:0:12}"
   echo "    build:   ${CODEBUILD_BUILD_NUMBER:-?}"
   if [[ -s "$RESULTS" ]]; then
-    local label stack rc
-    while read -r label stack rc; do
+    local label stack rc extra
+    while read -r label stack rc extra; do
       case "$label" in
         diff) echo "    diff     $stack exit=$rc resources=$(diff_counts "$stack")" ;;
         gate) echo "    gates    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL)" ;;
         health) echo "    health   $stack $([[ "$rc" -eq 0 ]] && echo ok || echo UNHEALTHY)" ;;
+        smoke) echo "    smoke    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL) $extra" ;;
         *) echo "    deploy   $stack exit=$rc" ;;
       esac
     done < "$RESULTS"
@@ -372,8 +461,8 @@ write_checksums() {
 # names, resource counts and gate status (no ARNs, account IDs or raw logs).
 cmd_diff_summary() {
   [[ -s "$RESULTS" ]] || return 0
-  local label stack rc counts gate_rc gate entries=()
-  while read -r label stack rc; do
+  local label stack rc extra counts gate_rc gate entries=()
+  while read -r label stack rc extra; do
     [[ "$label" == "diff" ]] || continue
     counts="$(diff_counts "$stack" | tr -d ' ')"
     gate_rc="$(awk -v s="$stack" '$1=="gate" && $2==s { v=$3 } END { print v }' "$RESULTS")"
@@ -392,6 +481,26 @@ cmd_diff_summary() {
   fi
 }
 
+# Emits the deploy receipt for CodeBuild's exported DEPLOY_RECEIPT variable:
+# "health=ok|unhealthy|n/a;smoke=<passed>/<total>|missing|n/a;verdict=GREEN|RED".
+# GREEN only when every step passed and the smoke ran; MODE=diff emits nothing.
+cmd_receipt() {
+  [[ "${MODE:-}" == "deploy" ]] || return 0
+  local health="n/a" smoke="n/a" verdict="GREEN" label stack rc extra
+  if [[ -s "$RESULTS" ]]; then
+    while read -r label stack rc extra; do
+      [[ "$rc" == "0" ]] || verdict="RED"
+      case "$label" in
+        health) if [[ "$rc" != "0" ]]; then health="unhealthy"; elif [[ "$health" == "n/a" ]]; then health="ok"; fi ;;
+        smoke) smoke="$extra" ;;
+      esac
+    done < "$RESULTS"
+  fi
+  [[ "$smoke" =~ ^([0-9]+/[0-9]+|missing)$ ]] || smoke="n/a"
+  [[ "$smoke" =~ ^[0-9]+/[0-9]+$ ]] || verdict="RED"
+  printf 'health=%s;smoke=%s;verdict=%s\n' "$health" "$smoke" "$verdict"
+}
+
 case "${1:-}" in
   preflight) cmd_preflight ;;
   emulation) cmd_emulation ;;
@@ -399,6 +508,7 @@ case "${1:-}" in
   run) cmd_run ;;
   summary) cmd_summary ;;
   diff-summary) cmd_diff_summary ;;
+  receipt) cmd_receipt ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac

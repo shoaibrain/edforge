@@ -30,6 +30,8 @@
     "nepal-school-e2e.ts",
     "identity-service-flow.ts",
     "parent-portal-smoke.ts",
-    "a1-suite-bodies.spec.ts"
+    "a1-suite-bodies.spec.ts",
+    "post-deploy-readonly.ts",
+    "post-deploy-readonly.spec.ts"
   ]
 }

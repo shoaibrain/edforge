@@ -77,6 +77,22 @@ describe('DeployRunnerStack', () => {
     expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:Scan', 'cognito-idp:Admin*', 'ssm:PutParameter']));
   });
 
+  it('lets the post-deploy smoke read only its profile smoke parameters', () => {
+    const statements = roleStatements(template);
+    const smoke = statements.find((s) => s.Sid === 'ReadProfileSmokeParameters');
+    expect(smoke?.Effect).toBe('Allow');
+    expect(smoke?.Action).toBe('ssm:GetParameters');
+    const resource = JSON.stringify(smoke?.Resource);
+    expect(resource).toContain('parameter/edforge/prod/smoke/*');
+    expect(resource).not.toContain('parameter/edforge/*');
+    expect(resource).not.toContain('parameter/edforge/prod/*');
+
+    const ssmReads = statements.filter((s) => s.Effect === 'Allow' && JSON.stringify(s.Action).includes('ssm:'));
+    expect(ssmReads.map((s) => s.Sid).sort()).toEqual(['ReadProfileCdkParameters', 'ReadProfileSmokeParameters']);
+    const deny = statements.find((s) => s.Sid === 'ExplicitDenyDirectCustomerDataAccess');
+    expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:GetItem', 'dynamodb:Query', 'cognito-idp:ListUsers', 'ssm:DeleteParameter']));
+  });
+
   it('grants the gates only read actions', () => {
     const statements = roleStatements(template);
     const health = statements.find((s) => s.Sid === 'ReadOnlyHealthCheck');
