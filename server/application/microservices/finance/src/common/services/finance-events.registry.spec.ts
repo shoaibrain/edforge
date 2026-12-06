@@ -1,26 +1,25 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EVENT_REGISTRY } from '@aibrains/shared-types';
+import { EVENT_REGISTRY, validateEvent } from '@aibrains/shared-types';
 
 /**
  * FIN-9.6 — no finance eventType reaches EventBridge without a registry
- * schema, except the ones #469 already tracks (they log a WARN and are
- * emitted unvalidated). The list below only shrinks: a new eventType with no
- * schema fails, and so does a listed one that gains a schema and is not
- * removed here. Registering the listed types is #469's work, not this test's.
+ * schema, except the remaining legacy types not yet migrated (they log a WARN
+ * and are emitted unvalidated). The list below only shrinks: a new eventType
+ * with no schema fails, and so does a listed one that gains a schema and is
+ * not removed here.
+ *
+ * #469 registered the five family-billing lifecycle events:
+ *   AgreementCreated, AgreementActivated, InvoiceGenerated,
+ *   InvoiceStatusChanged, PaymentCompleted.
  */
 const UNREGISTERED_TRACKED_BY_469 = [
-  'AgreementActivated',
   'AgreementCancelled',
-  'AgreementCreated',
   'AgreementVersioned',
   'BillingAccountCreated',
   'FeeStructureCreated',
   'FeeStructureUpdated',
   'FeeStructureVersioned',
-  'InvoiceGenerated',
-  'InvoiceStatusChanged',
-  'PaymentCompleted',
   'PaymentFailed',
   'RefundProcessed',
 ];
@@ -66,5 +65,21 @@ describe('finance domain events vs EVENT_REGISTRY (FIN-9.6, #469)', () => {
   it('the #469 list only shrinks: a type that gained a schema, or is no longer emitted, comes off it', () => {
     const emitted = new Set(emittedEventTypes());
     expect(UNREGISTERED_TRACKED_BY_469.filter((t) => registered.has(t) || !emitted.has(t))).toEqual([]);
+  });
+
+  it('validates payloads for all five family-billing finance event types (#469)', () => {
+    const base = { timestamp: '2026-09-06T12:00:00.000Z', tenantId: 'ten-1', schoolId: 'sch-1' };
+    const samples = [
+      { ...base, eventType: 'AgreementCreated', agreementId: 'agr-1', title: '2083 Family Plan' },
+      { ...base, eventType: 'AgreementActivated', agreementId: 'agr-1', studentIds: ['stu-1', 'stu-2'] },
+      { ...base, eventType: 'InvoiceGenerated', invoiceId: 'inv-1', invoiceNumber: 'INV-001', studentId: 'stu-1', grandTotal: 15000 },
+      { ...base, eventType: 'InvoiceStatusChanged', invoiceId: 'inv-1', previousStatus: 'draft', newStatus: 'issued' },
+      { ...base, eventType: 'PaymentCompleted', paymentId: 'pay-1', invoiceId: 'inv-1', amount: 15000, gateway: 'manual' },
+      { ...base, eventType: 'PaymentCompleted', paymentId: 'pay-2', invoiceId: null, amount: 30000, gateway: 'cash' },
+    ];
+    for (const sample of samples) {
+      const result = validateEvent(sample);
+      expect(result.success).toBe(true);
+    }
   });
 });
