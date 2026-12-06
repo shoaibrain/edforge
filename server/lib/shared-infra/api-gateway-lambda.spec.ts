@@ -1,15 +1,16 @@
 import * as fs from 'fs';
 import * as cdk from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
-import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { ApiGatewayLambda } from './api-gateway-lambda';
+import { SharedInfraStack } from './shared-infra-stack';
 import { stageVariableFunctionNames } from '../utilities/function-names';
 
 /**
- * C2.4 — API-B is a second SpecRestApi from the generated spec, with seven
- * stage variables, the shared authorizer referenced (not re-created),
- * compression, binary media types, and its own usage plans on the same keys.
+ * C2.4 / Wave 2A — API-B is the asset-backed SpecRestApi from the generated
+ * spec, with five stage variables, the shared authorizer referenced (not
+ * re-created), compression, binary media types, and zero dead API keys or
+ * usage plans (Sprint 8 Finding E).
  */
 function synth() {
   const app = new cdk.App({ context: { 'aws:cdk:bundling-stacks': [] } });
@@ -17,25 +18,23 @@ function synth() {
   const authorizer = new lambda.Function(stack, 'Authorizer', {
     runtime: lambda.Runtime.PYTHON_3_12, handler: 'index.handler', code: lambda.Code.fromInline('def handler(e, c): pass'),
   });
-  const key = (id: string) => new apigateway.ApiKey(stack, id);
   const api = new ApiGatewayLambda(stack, 'ApiB', {
     stageName: 'prod', corsAllowedOrigins: 'https://app.example.test,https://preview.example.test',
     authorizerFunction: authorizer, functionNames: stageVariableFunctionNames('basic'),
-    apiKeyBasicTier: key('Basic'), apiKeyAdvancedTier: key('Advanced'), apiKeyPremiumTier: key('Premium'),
   });
   return { template: Template.fromStack(stack), api };
 }
 
-describe('ApiGatewayLambda (C2.4)', () => {
+describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
   const { template, api } = synth();
 
-  it('is one asset-backed RestApi named TenantAPILambda with compression and the authorizer as API key source', () => {
+  it('is one asset-backed RestApi named TenantAPILambda with compression and no AUTHORIZER ApiKeySourceType', () => {
     template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
     template.hasResourceProperties('AWS::ApiGateway::RestApi', Match.objectLike({
       Name: 'TenantAPILambda',
       BodyS3Location: Match.objectLike({ Bucket: Match.anyValue(), Key: Match.anyValue() }),
       MinimumCompressionSize: 1024,
-      ApiKeySourceType: 'AUTHORIZER',
+      ApiKeySourceType: Match.absent(),
     }));
     const [props] = Object.values(template.findResources('AWS::ApiGateway::RestApi')).map((r) => r.Properties);
     expect(props.Body).toBeUndefined();
@@ -61,10 +60,10 @@ describe('ApiGatewayLambda (C2.4)', () => {
     }));
   });
 
-  it('binds three usage plans with API-A\'s quotas to its stage, on the given keys', () => {
-    template.resourceCountIs('AWS::ApiGateway::UsagePlan', 3);
-    template.resourceCountIs('AWS::ApiGateway::UsagePlanKey', 3);
-    template.hasResourceProperties('AWS::ApiGateway::UsagePlan', Match.objectLike({ Quota: { Limit: 25000, Period: 'DAY' }, Throttle: { BurstLimit: 50, RateLimit: 50 } }));
+  it('emits zero dead UsagePlans, UsagePlanKeys, or ApiKeys (Sprint 8 Finding E)', () => {
+    template.resourceCountIs('AWS::ApiGateway::UsagePlan', 0);
+    template.resourceCountIs('AWS::ApiGateway::UsagePlanKey', 0);
+    template.resourceCountIs('AWS::ApiGateway::ApiKey', 0);
   });
 
   it('substitutes every placeholder: literal region/account in the URIs, stage-variable markers elsewhere, binary types at the root', () => {
@@ -109,7 +108,32 @@ describe('ApiGatewayLambda (C2.4)', () => {
       stageName: 'prod', corsAllowedOrigins: 'https://x',
       authorizerFunction: new lambda.Function(stack, 'A', { runtime: lambda.Runtime.PYTHON_3_12, handler: 'i.h', code: lambda.Code.fromInline('x') }),
       functionNames: stageVariableFunctionNames('basic'),
-      apiKeyBasicTier: new apigateway.ApiKey(stack, 'B'), apiKeyAdvancedTier: new apigateway.ApiKey(stack, 'Ad'), apiKeyPremiumTier: new apigateway.ApiKey(stack, 'P'),
     })).toThrow(/CDK_DEFAULT_REGION/);
+  });
+});
+
+describe('SharedInfraStack (Wave 2A dead API key / SSM / usage plan removal)', () => {
+  const app = new cdk.App({ context: { 'aws:cdk:bundling-stacks': [] } });
+  const stack = new SharedInfraStack(app, 'shared-infra-stack', {
+    stageName: 'prod',
+    corsAllowedOrigins: 'https://app.example.test',
+    env: { account: '111111111111', region: 'ap-south-1' },
+  });
+  const template = Template.fromStack(stack);
+
+  it('emits zero ApiKeys, UsagePlans, UsagePlanKeys, or tier-key SSM parameters', () => {
+    template.resourceCountIs('AWS::ApiGateway::ApiKey', 0);
+    template.resourceCountIs('AWS::ApiGateway::UsagePlan', 0);
+    template.resourceCountIs('AWS::ApiGateway::UsagePlanKey', 0);
+    template.resourceCountIs('AWS::SSM::Parameter', 0);
+  });
+
+  it('preserves TenantMappingTable (RETAIN) and TenantAPILambda outputs', () => {
+    template.hasResource('AWS::DynamoDB::Table', {
+      DeletionPolicy: 'Retain',
+      UpdateReplacePolicy: 'Retain',
+    });
+    template.hasOutput('TenantApiLambdaRestApiId', { Export: { Name: 'TenantApiLambdaRestApiId' } });
+    template.hasOutput('TenantApiLambdaUrl', { Export: { Name: 'TenantApiLambdaUrl' } });
   });
 });

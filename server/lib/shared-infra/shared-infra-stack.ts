@@ -1,5 +1,4 @@
 import * as cdk from 'aws-cdk-lib';
-import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as path from 'path';
 import { type Construct } from 'constructs';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
@@ -67,98 +66,15 @@ export class SharedInfraStack extends cdk.Stack {
     // tenant-template) already do the right thing.
     super(scope, id, props);
     addTemplateTag(this, 'SharedInfraStack');
-    
-    // Define API Key SSM Parameter Names internally
-    const apiKeySSMParameterNames = {
-      basic: {
-        keyId: 'apiKeyBasicTierKeyId',
-        value: 'apiKeyBasicTierValue'
-      },
-      advanced: {
-        keyId: 'apiKeyAdvancedTierKeyId',
-        value: 'apiKeyAdvancedTierValue'
-      },
-      premium: {
-        keyId: 'apiKeyPremiumTierKeyId',
-        value: 'apiKeyPremiumTierValue'
-      }
-    };
-    
 
     const lambdaEcsSaaSLayers = new PythonLayerVersion(this, 'LambdaEcsSaaSLayers', {
       entry: path.join(__dirname, './layers'),
       compatibleRuntimes: [Runtime.PYTHON_3_12]
     });
 
-    // Generate API Keys automatically in CDK (Best Practice)
-    
-    const basicKey = new apigateway.ApiKey(this, 'BasicTierApiKey', {
-      description: 'API Key for Basic Tier tenants'
-    });
-
-    const advanceKey = new apigateway.ApiKey(this, 'AdvancedTierApiKey', {
-      description: 'API Key for Advanced Tier tenants'
-    });
-
-    const premiumKey = new apigateway.ApiKey(this, 'PremiumTierApiKey', {
-      description: 'API Key for Premium Tier tenants'
-    });
-
-    // Store API Key values in SSM Parameter Store (Secure)
-    new StringParameter(this, 'BasicApiKeyValue', {
-      parameterName: apiKeySSMParameterNames.basic.value,
-      stringValue: basicKey.keyId,
-      description: 'Basic Tier API Key Value'
-    });
-
-    new StringParameter(this, 'AdvancedApiKeyValue', {
-      parameterName: apiKeySSMParameterNames.advanced.value,
-      stringValue: advanceKey.keyId,
-      description: 'Advanced Tier API Key Value'
-    });
-
-    new StringParameter(this, 'PremiumApiKeyValue', {
-      parameterName: apiKeySSMParameterNames.premium.value,
-      stringValue: premiumKey.keyId,
-      description: 'Premium Tier API Key Value'
-    });
-
-    new StringParameter(this, 'BasicApiKeyId', {
-      parameterName: apiKeySSMParameterNames.basic.keyId,
-      stringValue: basicKey.keyId,
-      description: 'Basic Tier API Key ID'
-    });
-
-    new StringParameter(this, 'AdvancedApiKeyId', {
-      parameterName: apiKeySSMParameterNames.advanced.keyId,
-      stringValue: advanceKey.keyId,
-      description: 'Advanced Tier API Key ID'
-    });
-
-    new StringParameter(this, 'PremiumApiKeyId', {
-      parameterName: apiKeySSMParameterNames.premium.keyId,
-      stringValue: premiumKey.keyId,
-      description: 'Premium Tier API Key ID'
-    });
-    
-
-
-    
     this.apiGateway = new ApiGateway(this, 'ApiGateway', {
       lambdaEcsSaaSLayers: lambdaEcsSaaSLayers,
       corsAllowedOrigins: props.corsAllowedOrigins,
-      apiKeyBasicTier: {
-        apiKeyId: basicKey.keyId,
-        value: basicKey.keyId
-      },
-      apiKeyAdvancedTier: {
-        apiKeyId: advanceKey.keyId,
-        value: advanceKey.keyId
-      },
-      apiKeyPremiumTier: {
-        apiKeyId: premiumKey.keyId,
-        value: premiumKey.keyId
-      },
       // FIN-H.3: ships as `warn`; set `enforce` once the AuthorizerIssuerMismatch metric is 0.
       issuerCheck: authorizerIssuerCheck(process.env.CDK_PARAM_AUTHORIZER_ISSUER_CHECK)
     });
@@ -198,22 +114,14 @@ export class SharedInfraStack extends cdk.Stack {
       deletionProtection: isProdAccount(),
     });
 
-    // Create Usage Plans for API rate limiting
-    
-
-    // Cost-redesign C2.4 — API-B beside API-A. Additive: API-A's RestApi,
-    // Stage and Deployment do not change; the authorizer function gains one
-    // resource-policy statement. The pooled BASIC tier's functions are named
-    // deterministically (utilities/function-names.ts), so the stage variables
-    // are literals here and no cross-stack reference is needed.
+    // Cost-redesign C2.4 — API-B on Lambda. The pooled BASIC tier's functions
+    // are named deterministically (utilities/function-names.ts), so the stage
+    // variables are literals here and no cross-stack reference is needed.
     this.apiGatewayLambda = new ApiGatewayLambda(this, 'ApiGatewayLambda', {
       stageName: props.stageName,
       corsAllowedOrigins: props.corsAllowedOrigins,
       authorizerFunction: this.apiGateway.authorizerFunction,
       functionNames: stageVariableFunctionNames('basic'),
-      apiKeyBasicTier: basicKey,
-      apiKeyAdvancedTier: advanceKey,
-      apiKeyPremiumTier: premiumKey,
     });
     new cdk.CfnOutput(this, 'TenantApiLambdaRestApiId', {
       value: this.apiGatewayLambda.restApi.restApiId,
