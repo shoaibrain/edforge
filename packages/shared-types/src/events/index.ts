@@ -25,4 +25,5 @@ export * from './result';
 export * from './reporting';
 export * from './calendar';
 export * from './staff';
+export * from './finance';
 export * from './taxonomy';

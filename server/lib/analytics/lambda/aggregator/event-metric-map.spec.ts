@@ -67,7 +67,11 @@ describe('event-metric-map (Layer 5.1)', () => {
       ['edforge.academics-service', 'GradeRecorded',                 'academics.grade.recorded',          ['role', 'schoolId']],
       ['edforge.academics-service', 'CourseCreated',                 'academics.course.created',          ['role', 'schoolId']],
       ['edforge.academics-service', 'SectionCreated',                'academics.section.created',         ['role', 'schoolId']],
+      ['edforge.finance-service',   'AgreementCreated',              'finance.agreement.created',         ['role', 'schoolId']],
+      ['edforge.finance-service',   'AgreementActivated',            'finance.agreement.activated',       ['role', 'schoolId']],
       ['edforge.finance-service',   'InvoiceGenerated',              'finance.invoice.created',           ['role', 'schoolId']],
+      ['edforge.finance-service',   'InvoiceStatusChanged',          'finance.invoice.status',            ['role', 'schoolId']],
+      ['edforge.finance-service',   'PaymentCompleted',              'finance.payment.success',           ['role', 'schoolId']],
     ];
     it.each(cases)('(%s, %s) → %s', (source, detailType, expectedMetric, expectedDims) => {
       const r = lookupMetric(source, detailType);

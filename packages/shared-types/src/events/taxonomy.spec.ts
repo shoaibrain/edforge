@@ -60,6 +60,12 @@ const PLAN_EVENT_TYPES: EventType[] = [
   'calendar.block_deleted',
   'StaffCreated',
   'StaffAssigned',
+  // Finance — family billing (5, #469)
+  'AgreementCreated',
+  'AgreementActivated',
+  'InvoiceGenerated',
+  'InvoiceStatusChanged',
+  'PaymentCompleted',
 ];
 
 const BASE_ENVELOPE = {
@@ -352,6 +358,46 @@ const HAPPY_PATHS: Record<EventType, Record<string, unknown>> = {
     schoolId: 'school-1',
     assignmentId: 'assign-1',
     role: 'teacher',
+  },
+  AgreementCreated: {
+    ...BASE_ENVELOPE,
+    eventType: 'AgreementCreated',
+    schoolId: 'school-1',
+    agreementId: 'agr-1',
+    title: 'Annual Family Billing Plan',
+  },
+  AgreementActivated: {
+    ...BASE_ENVELOPE,
+    eventType: 'AgreementActivated',
+    schoolId: 'school-1',
+    agreementId: 'agr-1',
+    studentIds: ['student-1', 'student-2'],
+  },
+  InvoiceGenerated: {
+    ...BASE_ENVELOPE,
+    eventType: 'InvoiceGenerated',
+    schoolId: 'school-1',
+    invoiceId: 'inv-1',
+    invoiceNumber: 'INV-2026-0001',
+    studentId: 'student-1',
+    grandTotal: 15000,
+  },
+  InvoiceStatusChanged: {
+    ...BASE_ENVELOPE,
+    eventType: 'InvoiceStatusChanged',
+    schoolId: 'school-1',
+    invoiceId: 'inv-1',
+    previousStatus: 'draft',
+    newStatus: 'issued',
+  },
+  PaymentCompleted: {
+    ...BASE_ENVELOPE,
+    eventType: 'PaymentCompleted',
+    schoolId: 'school-1',
+    paymentId: 'pay-1',
+    invoiceId: null,
+    amount: 15000,
+    gateway: 'manual',
   },
 };
 

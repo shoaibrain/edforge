@@ -85,15 +85,17 @@ export const EVENT_METRIC_MAP: Readonly<Record<MetricKey, MetricMapping>> = Obje
   // ======================================================================
   // edforge.finance-service
   // ======================================================================
-  [k('edforge.finance-service', 'FeeStructureCreated')]:   { metric: 'finance.fee.created',     dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'FeeStructureUpdated')]:   { metric: 'finance.fee.updated',     dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'FeeStructureVersioned')]: { metric: 'finance.fee.versioned',   dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'InvoiceGenerated')]:      { metric: 'finance.invoice.created', dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'InvoiceStatusChanged')]:  { metric: 'finance.invoice.status',  dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'PaymentCompleted')]:      { metric: 'finance.payment.success', dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'PaymentFailed')]:         { metric: 'finance.payment.failure', dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'RefundProcessed')]:       { metric: 'finance.refund.processed', dimensions: ['role', 'schoolId'] },
-  [k('edforge.finance-service', 'BillingAccountCreated')]: { metric: 'finance.account.created', dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'AgreementCreated')]:      { metric: 'finance.agreement.created',   dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'AgreementActivated')]:    { metric: 'finance.agreement.activated', dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'FeeStructureCreated')]:   { metric: 'finance.fee.created',         dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'FeeStructureUpdated')]:   { metric: 'finance.fee.updated',         dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'FeeStructureVersioned')]: { metric: 'finance.fee.versioned',       dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'InvoiceGenerated')]:      { metric: 'finance.invoice.created',     dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'InvoiceStatusChanged')]:  { metric: 'finance.invoice.status',      dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'PaymentCompleted')]:      { metric: 'finance.payment.success',     dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'PaymentFailed')]:         { metric: 'finance.payment.failure',     dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'RefundProcessed')]:       { metric: 'finance.refund.processed',    dimensions: ['role', 'schoolId'] },
+  [k('edforge.finance-service', 'BillingAccountCreated')]: { metric: 'finance.account.created',     dimensions: ['role', 'schoolId'] },
 
   // ======================================================================
   // edforge.identity-service — entity-lifecycle domain events
