@@ -469,13 +469,41 @@ export const guardianListItemSchema = guardianResponseSchema.omit({
 });
 export type GuardianListItemDto = z.infer<typeof guardianListItemSchema>;
 
+export const STUDENT_LIST_INCLUDES = ['sections', 'attendanceRate'] as const;
+export const studentListIncludeSchema = z.enum(STUDENT_LIST_INCLUDES);
+export type StudentListInclude = z.infer<typeof studentListIncludeSchema>;
+
+/** Classroom summary attached to a student list item when `?include=sections`. */
+export const studentListSectionSchema = z.object({
+  sectionId: z.string().uuid(),
+  sectionName: z.string(),
+  sectionNumber: z.string(),
+  courseId: z.string().uuid().optional(),
+});
+export type StudentListSectionDto = z.infer<typeof studentListSectionSchema>;
+
+/** Attendance rate summary attached to a student list item when `?include=attendanceRate`. */
+export const studentListAttendanceRateSchema = z.object({
+  studentId: z.string().uuid(),
+  presentDays: z.number().min(0),
+  recordedDays: z.number().int().min(0),
+  rate: z.number().min(0).max(100).nullable(),
+});
+export type StudentListAttendanceRateDto = z.infer<typeof studentListAttendanceRateSchema>;
+
 /**
  * Student shape for the LIST endpoint — identical to the single-student
  * response except guardians carry no PII (see `guardianListItemSchema`).
+ * Optional `sections` and `attendanceRate` fields are populated only when
+ * requested via `?include=sections` / `?include=attendanceRate`.
  */
 export const studentListItemSchema = studentResponseSchema
   .omit({ guardians: true })
-  .extend({ guardians: z.array(guardianListItemSchema).optional() });
+  .extend({
+    guardians: z.array(guardianListItemSchema).optional(),
+    sections: z.array(studentListSectionSchema).optional(),
+    attendanceRate: studentListAttendanceRateSchema.optional(),
+  });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 
 /** Fields POL-13 keeps off a student list for roles without `students:medical` (CORE-2.B00/B03). */

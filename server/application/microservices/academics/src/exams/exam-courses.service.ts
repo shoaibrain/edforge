@@ -229,6 +229,7 @@ export class ExamCoursesService {
     examCourseId: string,
     dto: UpdateExamCourseDto,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<ExamCourseResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.examCourse(examId, examCourseId);
@@ -238,7 +239,7 @@ export class ExamCoursesService {
       context.tenantId,
       entityKey,
     );
-    if (!existing) {
+    if (!existing || (schoolId && existing.schoolId !== schoolId)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found`);
     }
 
@@ -330,6 +331,7 @@ export class ExamCoursesService {
     examId: string,
     examCourseId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.examCourse(examId, examCourseId);
@@ -339,7 +341,7 @@ export class ExamCoursesService {
       context.tenantId,
       entityKey,
     );
-    if (!existing) {
+    if (!existing || (schoolId && existing.schoolId !== schoolId)) {
       throw new NotFoundException(`ExamCourse ${examCourseId} not found`);
     }
 
