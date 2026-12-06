@@ -100,3 +100,10 @@ paths = [
 # match the placeholder strings (e.g., "<your-aws-account-id>"), so this
 # allowlist is belt-and-suspenders only.
 regexes = ['''<your-[a-z0-9-]+>''']
+
+[[allowlists]]
+description = "Deploy-runner gate test fixture — a fake smoke password; generic-api-key fires on the PASSWORD key name + entropy"
+# test-runner-gates.sh feeds it to a stand-in smoke to prove it is redacted
+# from the runner output (#1586). Targeted by path + the exact literal.
+paths = ['''scripts/deploy/test-runner-gates\.sh''']
+regexes = ['''Pa55-smoke-fixture''']
