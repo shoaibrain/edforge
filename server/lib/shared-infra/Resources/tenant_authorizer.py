@@ -17,35 +17,6 @@ import idp_object_factory
 
 region = os.environ['AWS_REGION']
 sts_client = boto3.client("sts", region_name=region)
-apigateway_client = boto3.client("apigateway", region_name=region)
-
-# api key IDs for different tiers
-premium_tier_api_key_id = os.environ.get('PREMIUM_TIER_API_KEY', '')
-advanced_tier_api_key_id = os.environ.get('ADVANCED_TIER_API_KEY', '')
-basic_tier_api_key_id = os.environ.get('BASIC_TIER_API_KEY', '')
-
-# Cache for API key values to avoid repeated API calls
-api_key_cache = {}
-
-def get_api_key_value(api_key_id):
-    """Get API key value from API key ID, with caching"""
-    if not api_key_id:
-        return ''
-    
-    if api_key_id in api_key_cache:
-        return api_key_cache[api_key_id]
-    
-    try:
-        response = apigateway_client.get_api_key(
-            apiKey=api_key_id,
-            includeValue=True
-        )
-        api_key_value = response.get('value', '')
-        api_key_cache[api_key_id] = api_key_value
-        return api_key_value
-    except Exception as e:
-        logger.error(f"Failed to get API key value for ID {api_key_id}: {str(e)}")
-        return ''
 
 authorizer_access_role = os.environ['AUTHORIZER_ACCESS_ROLE']
 
@@ -85,15 +56,6 @@ def lambda_handler(event, context):
         tenant_tier = response.get("custom:tenantTier", "basic")
         email = response.get("email", "")
 
-    if (tenant_tier.upper() == utils.TenantTier.PREMIUM.value.upper()):
-        api_key = get_api_key_value(premium_tier_api_key_id)
-    elif (tenant_tier.upper() == utils.TenantTier.ADVANCED.value.upper()):
-        api_key = get_api_key_value(advanced_tier_api_key_id)
-    else:
-        # Default to basic tier API key (handles BASIC + any unknown/missing tier)
-        api_key = get_api_key_value(basic_tier_api_key_id)
-
-
     tmp = event['methodArn'].split(':') # arn:aws:execute-api:ap-northeast-2:1234567890:3uweihxqul/prod/GET/orders
     aws_account_id = tmp[4] # 1234567890
 
@@ -117,7 +79,6 @@ def lambda_handler(event, context):
     #   We are generating STS token inside Authorizer to take advantage of the caching behavior of authorizer
     #   Another option is to generate the STS token inside the lambda function itself, as mentioned in this blog post: https://aws.amazon.com/blogs/apn/isolating-saas-tenants-with-dynamically-generated-iam-policies/
     #   Finally, you can also consider creating one Authorizer per microservice in cases where you want the IAM policy specific to that service
-
     iam_policy = auth_manager.getPolicyForUser(
         user_role, utils.Service_Identifier.BUSINESS_SERVICES.value, tenant_id, region, aws_account_id)
 
@@ -156,7 +117,6 @@ def lambda_handler(event, context):
         'userName': user_name,
         'tenantPath': tenantPath,
         'idpDetials': str(idp_details),
-        'apiKey': api_key,
         'userRole': user_role,
         'corsOrigin': cors_origin,
         # Verified claims for integrations that need more than the above
@@ -171,7 +131,6 @@ def lambda_handler(event, context):
     }
 
     authResponse['context'] = context
-    authResponse['usageIdentifierKey'] = api_key
 
     return authResponse
 
