@@ -26,38 +26,41 @@ function synth(issuerCheck?: 'warn' | 'enforce') {
   const construct = new ApiGateway(stack, 'TenantApiGateway', {
     lambdaEcsSaaSLayers: lambdaLayers,
     corsAllowedOrigins: 'https://test.edforge.app',
-    apiKeyBasicTier: { apiKeyId: 'basic-key-id', value: 'basic-key' },
-    apiKeyAdvancedTier: { apiKeyId: 'advanced-key-id', value: 'advanced-key' },
-    apiKeyPremiumTier: { apiKeyId: 'premium-key-id', value: 'premium-key' },
     ...(issuerCheck ? { issuerCheck } : {}),
   });
   return { construct, template: Template.fromStack(stack) };
 }
 
-describe('ApiGateway construct — shared tenant authorizer only (C6.3)', () => {
+describe('ApiGateway construct — shared tenant authorizer only (C6.3 / Wave 2A)', () => {
   const { construct, template } = synth();
 
-  it('creates no REST API, stage, deployment or usage plan', () => {
+  it('creates no REST API, stage, deployment, API key or usage plan', () => {
     template.resourceCountIs('AWS::ApiGateway::RestApi', 0);
     template.resourceCountIs('AWS::ApiGateway::Stage', 0);
     template.resourceCountIs('AWS::ApiGateway::Deployment', 0);
+    template.resourceCountIs('AWS::ApiGateway::ApiKey', 0);
     template.resourceCountIs('AWS::ApiGateway::UsagePlan', 0);
   });
 
-  it('runs the authorizer on python3.12 with tracing, the three tier keys and the CORS origins in its environment', () => {
+  it('runs the authorizer on python3.12 with tracing, CORS origins, unset FunctionName (R41.A), and zero dead tier API key env vars', () => {
     template.hasResourceProperties('AWS::Lambda::Function', Match.objectLike({
+      FunctionName: Match.absent(),
       Runtime: 'python3.12',
       TracingConfig: { Mode: 'Active' },
       Environment: {
-        Variables: Match.objectLike({
+        Variables: {
+          IDP_DETAILS: Match.anyValue(),
           CORS_ALLOWED_ORIGINS: 'https://test.edforge.app',
-          BASIC_TIER_API_KEY: 'basic-key',
-          ADVANCED_TIER_API_KEY: 'advanced-key',
-          PREMIUM_TIER_API_KEY: 'premium-key',
           AUTHORIZER_ACCESS_ROLE: Match.anyValue(),
-        }),
+        },
       },
     }));
+    const fn = Object.values(template.findResources('AWS::Lambda::Function'))
+      .map((r) => r.Properties)
+      .find((p) => p.Environment?.Variables?.IDP_DETAILS);
+    expect(fn.Environment.Variables.BASIC_TIER_API_KEY).toBeUndefined();
+    expect(fn.Environment.Variables.ADVANCED_TIER_API_KEY).toBeUndefined();
+    expect(fn.Environment.Variables.PREMIUM_TIER_API_KEY).toBeUndefined();
     expect(construct.authorizerFunction).toBeDefined();
   });
 
@@ -95,18 +98,12 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3)', () => 
     expect(fn.Timeout).toBe(10);
   });
 
-  it('lets the authorizer read only the three tier API keys (GetApiKey)', () => {
+  it('grants no dead apigateway:* or execute-api:* IAM actions to the authorizer (Sprint 8 Finding E)', () => {
     const statements = Object.values(template.findResources('AWS::IAM::Role'))
       .flatMap((r) => Object.values(r.Properties.Policies ?? []))
       .flatMap((p: any) => p.PolicyDocument.Statement);
     const apigw = statements.filter((s: any) => JSON.stringify(s.Action).includes('apigateway:'));
-    expect(apigw).toHaveLength(1);
-    expect(apigw[0].Action).toBe('apigateway:GET');
-    expect(apigw[0].Resource).toEqual([
-      'arn:aws:apigateway:ap-south-1::/apikeys/basic-key-id',
-      'arn:aws:apigateway:ap-south-1::/apikeys/advanced-key-id',
-      'arn:aws:apigateway:ap-south-1::/apikeys/premium-key-id',
-    ]);
+    expect(apigw).toHaveLength(0);
     expect(JSON.stringify(statements)).not.toContain('execute-api');
   });
 
