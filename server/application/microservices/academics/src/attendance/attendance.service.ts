@@ -1661,6 +1661,7 @@ export class AttendanceService {
    * page (no 500 cap), with each student's grade and name.
    */
   private async yearEnrollments(client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext) {
+    if (!academicYearId) return new Map<string, string>();
     const enrollments = await queryEveryPage<Enrollment>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<Enrollment>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${academicYearId}#`, 'begins_with',
@@ -2132,13 +2133,25 @@ export class AttendanceService {
    */
   async getAttendanceOverview(
     schoolId: string,
-    academicYearId: string,
-    date: string,
+    academicYearId: string | undefined,
+    date: string | undefined,
     context: RequestContext,
   ): Promise<any> {
-    this.logger.debug(`getAttendanceOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
+    const trimmedDate = date?.trim();
+    const effectiveDate = trimmedDate || localIsoDate(
+      await this.identityClient?.getTenantTimezone?.(context).catch(() => null) ?? null,
+    );
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) ||
+      Number.isNaN(Date.parse(`${effectiveDate}T00:00:00Z`))
+    ) {
+      throw new BadRequestException('date query parameter must be in YYYY-MM-DD format');
+    }
+    const effectiveAcademicYearId = academicYearId?.trim() || '';
+
+    this.logger.debug(`getAttendanceOverview: entry, schoolId=${schoolId}, academicYearId=${effectiveAcademicYearId || '[none]'}, date=${effectiveDate}`);
     // Check cache first — include tenantId and userId to prevent cross-tenant/cross-role leakage
-    const cacheKey = `${context.tenantId}:${context.userId}:${schoolId}:${date}:${academicYearId}`;
+    const cacheKey = `${context.tenantId}:${context.userId}:${schoolId}:${effectiveDate}:${effectiveAcademicYearId}`;
     const cached = this.overviewCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < OVERVIEW_CACHE_TTL_MS) {
       this.logger.debug(`getAttendanceOverview: cache HIT`);
@@ -2151,14 +2164,10 @@ export class AttendanceService {
     // Resolve data scope for row-level security (Teacher → section-scoped)
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
 
-    // Pre-compute date strings
-    const thirtyDaysAgo = new Date(date);
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const thirtyDaysAgoStr = thirtyDaysAgo.toISOString().split('T')[0];
-
-    const ninetyDaysAgo = new Date(date);
-    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
-    const ninetyDaysAgoStr = ninetyDaysAgo.toISOString().split('T')[0];
+    // Pre-compute UTC-safe date strings
+    const thirtyDaysAgoStr = addDaysUTC(effectiveDate, -30);
+    const thirtyDaysAgo = new Date(`${thirtyDaysAgoStr}T00:00:00Z`);
+    const ninetyDaysAgoStr = addDaysUTC(effectiveDate, -90);
 
     // ---- Run 3 independent tracks in parallel ----
     const [trendTrack, sectionCompletion, alertsResult, dayStatus, breakdowns, effectiveMode] = await Promise.all([
@@ -2167,7 +2176,7 @@ export class AttendanceService {
       (async () => {
         // Pre-fetch academic year info in parallel with trend
         const [trend, academicYear] = await Promise.all([
-          this.getAttendanceTrend(schoolId, thirtyDaysAgoStr, date, context, academicYearId),
+          this.getAttendanceTrend(schoolId, thirtyDaysAgoStr, effectiveDate, context, effectiveAcademicYearId || undefined),
           this.identityClient.getCurrentAcademicYear(schoolId, context).catch(() => null),
         ]);
 
@@ -2175,7 +2184,7 @@ export class AttendanceService {
         // needs a section-granular call — the trend entries are computed
         // granular-OFF (the chart only needs the rate), so they can't be reused here.
         const todaySummary = await this.getDailyAttendanceSummary(
-          schoolId, date, context, academicYearId, undefined, true,
+          schoolId, effectiveDate, context, effectiveAcademicYearId || undefined, undefined, true,
         );
 
         // Compute period averages
@@ -2189,7 +2198,7 @@ export class AttendanceService {
             const yearStart = new Date(academicYear.startDate);
             if (yearStart < thirtyDaysAgo) {
               const extendedTrend = await this.getAttendanceTrend(
-                schoolId, academicYear.startDate, thirtyDaysAgoStr, context, academicYearId,
+                schoolId, academicYear.startDate, thirtyDaysAgoStr, context, effectiveAcademicYearId || undefined,
               );
               const allDays = [...extendedTrend, ...trend];
               academicYearAvg = allDays.length > 0
@@ -2222,20 +2231,20 @@ export class AttendanceService {
       })(),
 
       // Track B: each classroom's own attendance for the day (ACAD-1.B09)
-      this.sectionCompletion(client, context, schoolId, academicYearId, date, scope),
+      this.sectionCompletion(client, context, schoolId, effectiveAcademicYearId, effectiveDate, scope),
 
       // Track C: At-risk alerts
-      this.getAttendanceAlerts(schoolId, academicYearId, undefined, ninetyDaysAgoStr, date, context)
+      this.getAttendanceAlerts(schoolId, effectiveAcademicYearId, undefined, ninetyDaysAgoStr, effectiveDate, context)
         .catch(error => {
           this.logger.warn(`Failed to compute at-risk students: ${error}`);
           return { alerts: [] as any[], totalAtRiskCount: 0, hasMore: false };
         }),
 
       // ACAD-7.B01 (#1247.3): the day's status from the school calendar.
-      this.dayStatus(schoolId, academicYearId, date, context),
+      this.dayStatus(schoolId, effectiveAcademicYearId, effectiveDate, context),
 
       // ACAD-7.B07 (#1247.6): by grade and by weekday over the trend window.
-      this.breakdowns(client, schoolId, academicYearId, thirtyDaysAgoStr, date, context),
+      this.breakdowns(client, schoolId, effectiveAcademicYearId, thirtyDaysAgoStr, effectiveDate, context),
 
       this.resolvedPolicy(schoolId, context).then((p) => p.mode).catch((err) => {
         this.logger.warn(`overview attendance mode unavailable for ${schoolId}: ${(err as Error).message}`);
@@ -2404,11 +2413,18 @@ export class AttendanceService {
       });
 
     try {
+      const sectionFilter = academicYearId
+        ? 'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId'
+        : 'entityType = :entityType AND isActive = :isActive';
+      const sectionValues: Record<string, unknown> = academicYearId
+        ? { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId }
+        : { ':entityType': 'SECTION', ':isActive': true };
+
       const [allSections, dayRecords, schoolWeek] = await Promise.all([
         gsiPages<CourseSection>(
           'GSI1', partition, 'SECTION#',
-          'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId',
-          { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId },
+          sectionFilter,
+          sectionValues,
         ),
         gsiPages<SectionAttendance>('GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
         this.schoolCalendar ? this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context) : Promise.resolve(undefined),
