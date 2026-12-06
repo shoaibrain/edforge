@@ -47,7 +47,6 @@ class FakeSts:
 def call(monkeypatch, result):
     monkeypatch.setattr(tenant_authorizer, 'idp_authorizer_service', FakeIdp(result))
     monkeypatch.setattr(tenant_authorizer, 'sts_client', FakeSts())
-    monkeypatch.setattr(tenant_authorizer, 'get_api_key_value', lambda key_id: 'api-key')
     monkeypatch.setattr(tenant_authorizer.auth_manager, 'getPolicyForUser', lambda *a: '{}')
     return tenant_authorizer.lambda_handler(
         {'authorizationToken': 'Bearer x.y.z', 'methodArn': 'arn:aws:execute-api:ap-south-1:000000000000:api123/prod/GET/analytics/x', 'headers': {}},
@@ -63,6 +62,27 @@ def test_context_carries_the_verified_claims(monkeypatch):
     assert context['email'] == 'user@example.test'
     assert context['userRole'] == 'TenantAdmin'
     assert all(isinstance(v, str) for v in context.values())
+
+
+@pytest.mark.parametrize('tier,expected_tier,expected_path', [
+    (None, 'basic', 'basic'),
+    ('basic', 'basic', 'basic'),
+    ('advanced', 'advanced', 'tenant-1'),
+    ('premium', 'premium', 'tenant-1'),
+])
+def test_response_omits_dead_api_key_plumbing(monkeypatch, tier, expected_tier, expected_path):
+    claims = dict(CLAIMS)
+    if tier is None:
+        del claims['custom:tenantTier']
+    else:
+        claims['custom:tenantTier'] = tier
+    response = call(monkeypatch, claims)
+    assert 'usageIdentifierKey' not in response
+    assert 'apiKey' not in response['context']
+    assert response['context']['tenantTier'] == expected_tier
+    assert response['context']['tenantPath'] == expected_path
+    assert not hasattr(tenant_authorizer, 'apigateway_client')
+    assert not hasattr(tenant_authorizer, 'get_api_key_value')
 
 
 def test_a_refused_token_is_unauthorized(monkeypatch):

@@ -6,42 +6,31 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
 import * as fs from 'fs';
 import * as path from 'path';
-import { UsagePlans } from './usage-plans';
 
 /** API-B's name; the tenant stack's service alarm reads its 5XXError by this ApiName dimension. */
 export const TENANT_API_LAMBDA_NAME = 'TenantAPILambda';
 
 export interface ApiGatewayLambdaProps {
   stageName: string;
-  /** Still needed: finance stays on the VPC link until Sprint 5. */
   corsAllowedOrigins: string;
   /**
-   * The authorizer API-A already runs (`ApiGateway.authorizerFunction`). It is
+   * The shared tenant authorizer (`ApiGateway.authorizerFunction`). It is
    * referenced, never re-created: its logical ID and physical name must not
    * move (R41.A.hotfix2, the export-lock incident of 2026-05-23).
    */
   authorizerFunction: lambda.IFunction;
   /** Stage variable → deterministic function name (utilities/function-names.ts). */
   functionNames: Record<'identityFn' | 'academicsFn' | 'financeFn' | 'analyticsFn', string>;
-  /** The three tier keys API-A's usage plans already carry; a key may belong to several plans. */
-  apiKeyBasicTier: apigateway.ApiKey;
-  apiKeyAdvancedTier: apigateway.ApiKey;
-  apiKeyPremiumTier: apigateway.ApiKey;
 }
 
 /**
- * API-B — the strangler REST API (cost-redesign C2.4, TARGET §2).
+ * API-B — the serverless REST API (cost-redesign C2.4, TARGET §2).
  *
- * Imports the generated `tenant-api-lambda.json` (C2.2) with the placeholder
- * mechanism API-A uses: request-time values are stage-variable markers, the
- * authorizer URI's region/account are literal at synth. Five stage
- * variables: the authorizer function name (`authorizerFn`) plus
- * one per service function. Each function grants `apigateway.amazonaws.com`
- * invoke scoped to this API's ARN in its own stack (C2.5, C2.7) — the
- * documented requirement for stage-variable-resolved integrations.
- *
- * API-A is untouched by this construct; the only change it sees is one
- * more statement on the authorizer's resource policy.
+ * Imports the generated `tenant-api-lambda.json` (C2.2) with stage-variable
+ * Lambda integrations and literal synth-time region/account in the authorizer
+ * and integration URIs. Five stage variables: the authorizer function name
+ * (`authorizerFn`) plus one per service function. Each function grants
+ * `apigateway.amazonaws.com` invoke scoped to this API's ARN in its own stack.
  */
 export class ApiGatewayLambda extends Construct {
   public readonly restApi: apigateway.SpecRestApi;
@@ -87,8 +76,6 @@ export class ApiGatewayLambda extends Construct {
       restApiName: TENANT_API_LAMBDA_NAME,
       description: 'EdForge tenant API on Lambda (strangler API-B; generated from tenant-api-prod.json + route-map.json)',
       apiDefinition: apigateway.ApiDefinition.fromAsset(this.substitutedSpecPath),
-      // The account-level CloudWatch role already exists (API-A creates it);
-      // a second AWS::ApiGateway::Account in the stack would fight it.
       cloudWatchRole: true,
       minCompressionSize: cdk.Size.kibibytes(1),
       deployOptions: {
@@ -108,7 +95,6 @@ export class ApiGatewayLambda extends Construct {
       },
     });
 
-    (this.restApi.node.defaultChild as apigateway.CfnRestApi).apiKeySourceType = 'AUTHORIZER';
     this.baseUrl = `https://${this.restApi.restApiId}.execute-api.${stack.region}.${stack.urlSuffix}/${props.stageName}`;
 
     new logs.LogRetention(this, 'ExecutionLogRetention', {
@@ -119,15 +105,6 @@ export class ApiGatewayLambda extends Construct {
     props.authorizerFunction.addPermission('ApiBAuthorizerPermission', {
       principal: new iam.ServicePrincipal('apigateway.amazonaws.com'),
       sourceArn: `arn:aws:execute-api:${stack.region}:${stack.account}:${this.restApi.restApiId}/authorizers/*`,
-    });
-
-    // Same quotas as API-A, bound to this stage, same keys — the authorizer's
-    // usageIdentifierKey therefore identifies the tier on both APIs.
-    new UsagePlans(this, 'UsagePlans', {
-      apiGateway: this.restApi,
-      apiKeyBasicTier: props.apiKeyBasicTier,
-      apiKeyAdvancedTier: props.apiKeyAdvancedTier,
-      apiKeyPremiumTier: props.apiKeyPremiumTier,
     });
   }
 }
