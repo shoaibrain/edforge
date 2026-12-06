@@ -975,6 +975,12 @@ export class EnrollmentService {
       }
     }
 
+    // Keep GSI1 sort key in sync with gradeLevel (#1594)
+    if (updateEnrollmentDto.gradeLevel !== undefined) {
+      updates.push('gsi1sk = :gsi1sk');
+      values[':gsi1sk'] = `ENROLLMENT#${academicYearId}#${updateEnrollmentDto.gradeLevel}`;
+    }
+
     // Note: Status changes should go through dedicated methods (withdrawStudent, updateEnrollmentStatus)
     // UpdateEnrollmentDto is for non-status field updates only
 

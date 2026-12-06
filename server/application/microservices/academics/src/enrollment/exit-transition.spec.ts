@@ -200,3 +200,28 @@ describe('the year-end close dry run (W1C-2.5, #1554)', () => {
     await expect(service.closeAcademicYearEnrollments(SCHOOL, YEAR, '2027-03-31', ctx, { dryRun: true })).resolves.toMatchObject({ closed: 1, undecided: 1 });
   });
 });
+
+describe('enrollment gsi1sk stays in sync on gradeLevel change (#1594)', () => {
+  it('rebuilds gsi1sk in the same DynamoDB update when gradeLevel changes', async () => {
+    const { service, ddb } = harness({ version: 7, gradeLevel: '5' });
+    await service.updateEnrollment(SCHOOL, YEAR, STUDENT, { gradeLevel: '6' } as any, ctx);
+
+    const [, , key, expression, values] = ddb.updateItem.mock.calls[0];
+    expect(key).toBe(KEY);
+    expect(expression).toContain('gradeLevel = :gradeLevel');
+    expect(expression).toContain('gsi1sk = :gsi1sk');
+    expect(values).toMatchObject({
+      ':gradeLevel': '6',
+      ':gsi1sk': `ENROLLMENT#${YEAR}#6`,
+    });
+  });
+
+  it('does not touch gsi1sk when gradeLevel is not in the patch', async () => {
+    const { service, ddb } = harness({ version: 7, gradeLevel: '5' });
+    await service.updateEnrollment(SCHOOL, YEAR, STUDENT, { notes: 'Section transfer' } as any, ctx);
+
+    const [, , , expression, values] = ddb.updateItem.mock.calls[0];
+    expect(expression).not.toContain('gsi1sk');
+    expect(values).not.toHaveProperty(':gsi1sk');
+  });
+});
