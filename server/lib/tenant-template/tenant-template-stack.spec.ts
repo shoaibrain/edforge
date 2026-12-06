@@ -46,11 +46,6 @@ describe('TenantTemplateStack.applyFinancePdfGrant (F.1)', () => {
     // Minimum-viable ContainerInfo with the required-by-type fields.
     const info: ContainerInfo = {
       name: 'finance',
-      image: 'placeholder',
-      memoryLimitMiB: 512,
-      cpu: 256,
-      containerPort: 3010,
-      portMappings: [],
       environment: { TABLE_NAME: 'edforge-finance-basic' },
     };
     return { scope, role, info };
@@ -148,7 +143,7 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
   const POOL = `arn:aws:cognito-idp:${REGION}:${ACCOUNT}:userpool/ap-south-1_TESTPOOL`;
 
   const container = (name: string): ContainerInfo =>
-    ({ name, image: 'x', memoryLimitMiB: 512, cpu: 256, containerPort: 3010, portMappings: [], environment: { TABLE_NAME: 'x' } } as unknown as ContainerInfo);
+    ({ name, environment: { TABLE_NAME: 'x' } } as unknown as ContainerInfo);
 
   function harness(name: string, principal: 'ecs' | 'lambda', extraPolicy?: string) {
     const app = new App();

@@ -1,10 +1,9 @@
 /**
- * Cost-redesign C2.6 — service-to-service base URLs for a function outside
- * the VPC. The task definitions carry Cloud Map names
- * (http://identity-api.<ns>.sc:3010) that only resolve inside the VPC; a
- * Lambda must call the other services through API-B instead. Only the
- * variables the container already has are repointed, so a service that
- * never calls finance does not gain a FINANCE_SERVICE_URL.
+ * Cost-redesign C2.6 — service-to-service base URLs for Lambda functions.
+ * `service-info.txt` declares which sibling `*_SERVICE_URL` variables each
+ * service needs (using `<API_B_URL>` markers), and this helper resolves only
+ * the declared keys to the API-B base URL so a service that never calls
+ * another sibling does not gain an extra env var.
  */
 export const SERVICE_URL_KEYS = ['IDENTITY_SERVICE_URL', 'ACADEMICS_SERVICE_URL', 'FINANCE_SERVICE_URL'] as const;
 

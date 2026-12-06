@@ -147,8 +147,8 @@ mv "$SVC_INFO.tmp" "$SVC_INFO"
 echo "    svcinfo: regenerated from service-info.txt" | tee -a "$LOG_FILE"
 echo "" | tee -a "$LOG_FILE"
 
-if grep -qE '<REGION>|<ACCOUNT_ID>|\.dkr\.ecr\.\.amazonaws\.com' "$SVC_INFO"; then
-  echo "FATAL: freshly rendered $SVC_INFO still has <REGION>/<ACCOUNT_ID> or an empty ECR host." | tee -a "$LOG_FILE" >&2
+if grep -qE '<REGION>|<ACCOUNT_ID>' "$SVC_INFO"; then
+  echo "FATAL: freshly rendered $SVC_INFO still has unsubstituted <REGION>/<ACCOUNT_ID> placeholders." | tee -a "$LOG_FILE" >&2
   echo "       service-info.txt is malformed — fix the source template." | tee -a "$LOG_FILE" >&2
   exit 2
 fi
