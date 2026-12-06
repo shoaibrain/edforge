@@ -4,6 +4,14 @@
  * Zod schemas for individual exam-score entries (per student per
  * ExamCourse) and bulk-write payload.
  *
+ * **Query contract (`?schoolId=`):**
+ *   - Every `/academics/exams/:examId/scores*` route (`GET`, `POST`,
+ *     `POST /bulk`, `PATCH /:scoreId`, `DELETE /:scoreId`) requires the
+ *     `?schoolId=<uuid>` query parameter.
+ *   - `schoolId` is intentionally NOT part of the request body schemas below;
+ *     `PermissionGuard` checks school-scoped `exam-scores:enter` / `exams:view`
+ *     permissions against `?schoolId=` and rejects missing `?schoolId=` with 400.
+ *
  * **Architecture: Core Ed-Fi V6 (per `a3-sprint-plan.md` §1.5).**
  *   - `ExamScore` is the Ed-Fi `StudentAssessmentScoreResult` analogue.
  *   - **Keyed by `enrollmentId`, NOT `(studentId, examId)`** per invariant 3.
@@ -21,6 +29,19 @@
 
 import { z } from 'zod';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
+
+// ============================================
+// Query contract (`?schoolId=`)
+// ============================================
+
+/**
+ * Required query parameters for all `/academics/exams/:examId/scores*` routes.
+ * Enforced by `PermissionGuard` (school-scoped ABAC) and controller validation.
+ */
+export const examScoreQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+});
+export type ExamScoreQueryDto = z.infer<typeof examScoreQuerySchema>;
 
 // ============================================
 // Constants — chunking + bulk limits
@@ -71,7 +92,9 @@ export type ComponentScoresDto = z.infer<typeof componentScoresSchema>;
 // ============================================
 
 /**
- * Create-exam-score DTO. Service-layer validates:
+ * Create-exam-score DTO (`POST /academics/exams/:examId/scores?schoolId=<uuid>`).
+ * Pass `schoolId` as the `?schoolId=` query parameter (not in the body).
+ * Service-layer validates:
  *   - examCourseId exists + parent Exam.status ∈ {scheduled, in_progress}
  *     (rejects with EXAM_NOT_SCHEDULED for draft, EXAM_LOCKED for closed/published)
  *   - enrollmentId exists + active in the school
@@ -112,9 +135,11 @@ export type CreateExamScoreDto = z.infer<typeof createExamScoreSchema>;
 // ============================================
 
 /**
- * Update-exam-score DTO. Allowed while ExamScore.status === 'entered'
- * (parent Exam still ∈ {scheduled, in_progress}). Service returns 409
- * SCORE_LOCKED on `status === 'locked'`.
+ * Update-exam-score DTO (`PATCH /academics/exams/:examId/scores/:scoreId?schoolId=<uuid>`).
+ * Pass `schoolId` as the `?schoolId=` query parameter (not in the body).
+ * Allowed while ExamScore.status === 'entered' (parent Exam still ∈
+ * {scheduled, in_progress}). Service returns 409 SCORE_LOCKED on
+ * `status === 'locked'`.
  */
 export const updateExamScoreSchema = z.object({
   rawScore: z.number().min(0).max(1000).optional(),
@@ -138,8 +163,10 @@ export type UpdateExamScoreDto = z.infer<typeof updateExamScoreSchema>;
 // ============================================
 
 /**
- * Bulk payload — operator submits up to 250 scores across an Exam.
- * Service chunks at 100 per DDB transaction.
+ * Bulk payload (`POST /academics/exams/:examId/scores/bulk?schoolId=<uuid>`) —
+ * operator submits up to 250 scores across an Exam. Pass `schoolId` as the
+ * `?schoolId=` query parameter (not in the body). Service chunks at 100 per
+ * DDB transaction.
  *
  * Idempotency: re-POST with same `correlationId` + same (examCourseId,
  * enrollmentId) tuples → safe (returns `{alreadyProcessed: true, ...}`).

@@ -37,10 +37,12 @@ import { StudentWriteSchoolGuard } from './student-write-school.guard';
 import {
   StudentResponseDto,
   StudentListItemDto,
+  StudentListInclude,
   StudentAttendanceSummaryDto,
   StudentSectionResponseDto,
   studentStatusSchema,
   studentListSortSchema,
+  studentListIncludeSchema,
   GuardianLinkResultDto,
   StudentLoginResultDto,
   HistoricalStudentDto,
@@ -61,6 +63,16 @@ import { StrictBody } from '../common/dto/strict-body';
 import { MATCH_REASON_TEXT } from './student-matching';
 import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_STUDENT_RATES_WINDOW_DAYS = 366;
+
+function inclusiveDaysUTC(startDate: string, endDate: string): number {
+  const start = Date.parse(`${startDate}T00:00:00Z`);
+  const end = Date.parse(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(start) || Number.isNaN(end)) return Number.NaN;
+  return Math.floor((end - start) / 86_400_000) + 1;
+}
 
 // Type aliases for list responses
 interface StudentListResponseDto {
@@ -124,6 +136,7 @@ export class StudentsController {
   /**
    * List students for a school
    * GET /academics/students?schoolId=xxx
+   * Opt-in enrichments: `&include=sections,attendanceRate&academicYearId=&termId=&startDate=&endDate=`
    */
   @Get()
   @UseGuards(PermissionGuard)
@@ -138,10 +151,15 @@ export class StudentsController {
     @Query('linked') linked: string,
     @Query('sort') sort: string,
     @Query('total') total: string,
+    @Query('include') include: string,
+    @Query('academicYearId') academicYearId: string,
+    @Query('termId') termId: string,
+    @Query('startDate') startDate: string,
+    @Query('endDate') endDate: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentListResponseDto> {
-    this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} sort=${sort || 'none'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} sort=${sort || 'none'} include=${include || 'none'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const sorted = sort === undefined ? undefined : studentListSortSchema.safeParse(sort);
     if (sorted && !sorted.success) {
       throw new BadRequestException({
@@ -149,6 +167,54 @@ export class StudentsController {
         message: `sort must be one of: ${studentListSortSchema.options.join(', ')}`,
         meta: { sort },
       });
+    }
+    let parsedIncludes: StudentListInclude[] | undefined;
+    if (include !== undefined && include.trim() !== '') {
+      const tokens = [...new Set(include.split(',').map((t) => t.trim()).filter(Boolean))];
+      const validated: StudentListInclude[] = [];
+      for (const token of tokens) {
+        const parsed = studentListIncludeSchema.safeParse(token);
+        if (!parsed.success) {
+          throw new BadRequestException({
+            code: 'STUDENT_LIST_INCLUDE_INVALID',
+            message: `include values must be from: ${studentListIncludeSchema.options.join(', ')}`,
+            meta: { include },
+          });
+        }
+        validated.push(parsed.data);
+      }
+      parsedIncludes = validated;
+    }
+    if (startDate !== undefined && startDate !== '' && !ISO_DAY.test(startDate)) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE',
+        message: 'startDate must be YYYY-MM-DD',
+        meta: { fields: ['startDate'] },
+      });
+    }
+    if (endDate !== undefined && endDate !== '' && !ISO_DAY.test(endDate)) {
+      throw new BadRequestException({
+        code: 'INVALID_DATE',
+        message: 'endDate must be YYYY-MM-DD',
+        meta: { fields: ['endDate'] },
+      });
+    }
+    if (startDate && endDate) {
+      if (startDate > endDate) {
+        throw new BadRequestException({
+          code: 'INVALID_DATE_RANGE',
+          message: 'startDate must be on or before endDate',
+          meta: { startDate, endDate },
+        });
+      }
+      const spanDays = inclusiveDaysUTC(startDate, endDate);
+      if (Number.isNaN(spanDays) || spanDays > MAX_STUDENT_RATES_WINDOW_DAYS) {
+        throw new BadRequestException({
+          code: 'INVALID_DATE_RANGE',
+          message: `Date range must not exceed ${MAX_STUDENT_RATES_WINDOW_DAYS} days`,
+          meta: { startDate, endDate, maxDays: MAX_STUDENT_RATES_WINDOW_DAYS },
+        });
+      }
     }
     const context = this.buildContext(tenant, req);
     context.schoolId = schoolId;
@@ -159,7 +225,15 @@ export class StudentsController {
       limit ? parseInt(limit, 10) : 50,
       cursor,
       { gradeLevel, status, search, sort: sorted?.data },
-      { linkedOnly: linked === 'true', withTotal: total === 'true' },
+      {
+        linkedOnly: linked === 'true',
+        withTotal: total === 'true',
+        include: parsedIncludes,
+        academicYearId: academicYearId || undefined,
+        termId: termId || undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+      },
     );
 
     return {
