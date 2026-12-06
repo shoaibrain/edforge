@@ -16,6 +16,7 @@
 
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { AnalyticsEventsService } from '@app/analytics-events';
+import { trackPendingWork } from '@app/common-utils';
 
 export enum AuditAction {
   // User lifecycle
@@ -198,29 +199,31 @@ export class AuditLoggerService {
     }
 
     // Layer 4.6 bridge: emit AuditLogged analytics event when the bridge
-    // is wired AND ANALYTICS_ENABLED=true. The downstream service gates the
-    // flag itself, so we just call through here — non-blocking, never throws.
+    // is wired AND ANALYTICS_ENABLED=true. Tracked so Lambda flushes before
+    // the container freezes (#459); never blocks callers synchronously or throws.
     if (this.analytics) {
       try {
-        void this.analytics
-          .emitAuditLogged({
-            tenantId: context.tenantId || 'unknown',
-            userId: context.userId || 'unknown',
-            role: this.coerceAuditRole(context.userRole),
-            ...(context.correlationId ? { correlationId: context.correlationId } : {}),
-            metadata: {
-              auditAction: action,
-              auditSeverity: entry.severity,
-              targetType: target.type,
-              targetId: target.id,
-              outcome,
-            },
-          })
-          .catch((err: unknown) =>
-            this.logger.debug(
-              `AuditLogged analytics emit rejected: ${(err as Error).message}`,
+        void trackPendingWork(
+          this.analytics
+            .emitAuditLogged({
+              tenantId: context.tenantId || 'unknown',
+              userId: context.userId || 'unknown',
+              role: this.coerceAuditRole(context.userRole),
+              ...(context.correlationId ? { correlationId: context.correlationId } : {}),
+              metadata: {
+                auditAction: action,
+                auditSeverity: entry.severity,
+                targetType: target.type,
+                targetId: target.id,
+                outcome,
+              },
+            })
+            .catch((err: unknown) =>
+              this.logger.debug(
+                `AuditLogged analytics emit rejected: ${(err as Error).message}`,
+              ),
             ),
-          );
+        );
       } catch (err) {
         this.logger.debug(
           `AuditLogged analytics emit threw sync: ${(err as Error).message}`,

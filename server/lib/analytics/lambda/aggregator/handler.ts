@@ -111,13 +111,16 @@ const tenantSettingsResolver = new DdbTenantSettingsResolver({
   },
 });
 
+const warnedFallbackTenants = new Set<string>();
+
 /**
  * Fetch tenant settings with graceful fallback.
  *
  * Cardinal rule: aggregator must never reject an event because of a settings
  * lookup failure. On TenantSettingsNotFoundError or any backend error, we
  * return null and the caller uses fleet defaults (preserves pre-A-WS1
- * behavior).
+ * behavior). Logged at warn once per tenant per container (#460) so fallback
+ * noise never buries real aggregator errors.
  *
  * Exported for tests; callers elsewhere should use it for consistent
  * fallback semantics.
@@ -128,25 +131,26 @@ export async function tryGetTenantSettings(
   try {
     return await tenantSettingsResolver.get(tenantId);
   } catch (err) {
-    if (err instanceof TenantSettingsNotFoundError) {
-      // Common during onboarding races or test tenants; log at warn but
-      // never block the event.
-      console.warn(
-        JSON.stringify({
-          level: 'warn',
-          msg: 'tenant-settings not found; falling back to fleet defaults',
-          tenantId,
-        }),
-      );
-    } else {
-      console.error(
-        JSON.stringify({
-          level: 'error',
-          msg: 'tenant-settings lookup failed; falling back to fleet defaults',
-          tenantId,
-          error: (err as Error).message,
-        }),
-      );
+    if (!warnedFallbackTenants.has(tenantId)) {
+      warnedFallbackTenants.add(tenantId);
+      if (err instanceof TenantSettingsNotFoundError) {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            msg: 'tenant-settings not found; falling back to fleet defaults',
+            tenantId,
+          }),
+        );
+      } else {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            msg: 'tenant-settings lookup failed; falling back to fleet defaults',
+            tenantId,
+            error: (err as Error).message,
+          }),
+        );
+      }
     }
     return null;
   }
@@ -155,6 +159,7 @@ export async function tryGetTenantSettings(
 /** Exposed for A-WS2.T2: EventBridge handler invalidates the resolver cache. */
 export function invalidateTenantSettings(tenantId: string): void {
   tenantSettingsResolver.invalidate(tenantId);
+  warnedFallbackTenants.delete(tenantId);
 }
 
 const LANDING_TTL_DAYS = 90;

@@ -68,6 +68,13 @@ import {
   calendarBlockDeletedSchema,
 } from './calendar';
 import { staffCreatedSchema, staffAssignedSchema } from './staff';
+import {
+  agreementCreatedSchema,
+  agreementActivatedSchema,
+  invoiceGeneratedSchema,
+  invoiceStatusChangedSchema,
+  paymentCompletedSchema,
+} from './finance';
 
 /**
  * The registry. Keys are the event type discriminator strings; values
@@ -75,7 +82,7 @@ import { staffCreatedSchema, staffAssignedSchema } from './staff';
  * domain fields).
  *
  * `as const` so TypeScript narrows `keyof EVENT_REGISTRY` to the exact
- * 22-element literal union rather than `string`.
+ * literal union rather than `string`.
  */
 export const EVENT_REGISTRY = {
   // School (4)
@@ -118,6 +125,12 @@ export const EVENT_REGISTRY = {
   // Staff (2) — identity's PascalCase types, registered under the emitted names
   StaffCreated: staffCreatedSchema,
   StaffAssigned: staffAssignedSchema,
+  // Finance — family billing (5, #469), registered under the emitted PascalCase names
+  AgreementCreated: agreementCreatedSchema,
+  AgreementActivated: agreementActivatedSchema,
+  InvoiceGenerated: invoiceGeneratedSchema,
+  InvoiceStatusChanged: invoiceStatusChangedSchema,
+  PaymentCompleted: paymentCompletedSchema,
 } as const;
 
 export type EventType = keyof typeof EVENT_REGISTRY;
@@ -160,7 +173,12 @@ export type DomainEvent =
   | z.infer<typeof calendarBlockUpdatedSchema>
   | z.infer<typeof calendarBlockDeletedSchema>
   | z.infer<typeof staffCreatedSchema>
-  | z.infer<typeof staffAssignedSchema>;
+  | z.infer<typeof staffAssignedSchema>
+  | z.infer<typeof agreementCreatedSchema>
+  | z.infer<typeof agreementActivatedSchema>
+  | z.infer<typeof invoiceGeneratedSchema>
+  | z.infer<typeof invoiceStatusChangedSchema>
+  | z.infer<typeof paymentCompletedSchema>;
 
 export type ValidateEventResult =
   | { success: true; data: DomainEvent }

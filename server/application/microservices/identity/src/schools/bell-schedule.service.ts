@@ -36,6 +36,7 @@ import type {
   UpdateBellScheduleDto,
   BellScheduleResponseDto,
   ApplyBellSchedulePresetDto,
+  PeriodType,
 } from '@aibrains/shared-types';
 import {
   validateBellSchedule,
@@ -44,6 +45,34 @@ import {
   computeInstructionalMinutes,
 } from '@aibrains/shared-types';
 import { Tenant } from '../common/entities/tenant.entity';
+
+/**
+ * Exhaustive classification of every Ed-Fi `PeriodType` for school-hours
+ * validation (#461). Only `'instructional'` periods are subject to the
+ * configured class-period duration check; every other period type (including
+ * `'passing'`, `'study_hall'`, `'extracurricular'`) is a non-class break.
+ *
+ * Keyed by `Record<PeriodType, 'class' | 'break'>` so adding a new `PeriodType`
+ * to `@aibrains/shared-types` fails typecheck until classified here.
+ */
+export const PERIOD_TYPE_KIND: Record<PeriodType, 'class' | 'break'> = {
+  instructional: 'class',
+  homeroom: 'break',
+  lunch: 'break',
+  recess: 'break',
+  passing: 'break',
+  assembly: 'break',
+  advisory: 'break',
+  study_hall: 'break',
+  extracurricular: 'break',
+};
+
+export function toSchoolHoursPeriodKind(
+  periodType: PeriodType | undefined,
+): 'class' | 'break' {
+  if (!periodType) return 'class';
+  return PERIOD_TYPE_KIND[periodType] ?? 'break';
+}
 
 @Injectable()
 export class BellScheduleService {
@@ -81,12 +110,11 @@ export class BellScheduleService {
         schoolDays: schoolConfig.schoolDays || [1, 2, 3, 4, 5],
         periodDuration: schoolConfig.periodDuration || 45,
       };
-      const nonClassTypes = new Set(['assembly', 'homeroom', 'recess', 'lunch', 'break', 'advisory']);
       const periods = (createDto.classPeriods as any[]).map((p, i) => ({
         number: i + 1,
         startTime: p.startTime,
         endTime: p.endTime,
-        type: nonClassTypes.has(p.periodType) ? 'break' as const : 'class' as const,
+        type: toSchoolHoursPeriodKind(p.periodType),
         label: p.classPeriodName || `Period ${i + 1}`,
       }));
       // Pass dayType so the validator gates its period-duration uniformity

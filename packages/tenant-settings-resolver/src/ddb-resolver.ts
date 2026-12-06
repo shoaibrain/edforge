@@ -189,14 +189,32 @@ function marshalToWorkspaceSettings(
   };
 }
 
-/** Best-effort recursive AttributeValue → JS object converter for nested M shapes. */
+/**
+ * Best-effort AttributeValue → JS object converter for workspace-settings
+ * sections. Accepts both native DynamoDB Maps (`{ M: ... }`, written by
+ * identity PATCH and updated seeder) and JSON-encoded strings (`{ S: "{...}" }`,
+ * written by legacy tenant-seeder rows) (#460).
+ */
 function unmarshalMap(av?: AttributeValue): Record<string, unknown> | undefined {
-  if (!av || !av.M) return undefined;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(av.M)) {
-    out[k] = unmarshalValue(v);
+  if (!av) return undefined;
+  if (av.M) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(av.M)) {
+      out[k] = unmarshalValue(v);
+    }
+    return out;
   }
-  return out;
+  if (av.S !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(av.S);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function unmarshalValue(av: AttributeValue): unknown {

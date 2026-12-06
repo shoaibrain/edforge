@@ -377,13 +377,32 @@ exports.handler = async (event) => {
     const regional = { ...US_DEFAULTS, ...countryOverrides, ...archetypeOverrides };
     const orgName = tenantName || subdomain || tenantId;
 
+    // Marshal plain JS objects to native DynamoDB AttributeValue Maps so
+    // newly seeded rows match identity PATCH writes and DdbTenantSettingsResolver (#460).
+    const toDynamoAttr = (val) => {
+      if (val === null) return { NULL: true };
+      if (typeof val === 'string') return { S: val };
+      if (typeof val === 'number') return { N: String(val) };
+      if (typeof val === 'boolean') return { BOOL: val };
+      if (Array.isArray(val)) return { L: val.map(toDynamoAttr) };
+      if (typeof val === 'object') return { M: toDynamoMap(val) };
+      return { NULL: true };
+    };
+    const toDynamoMap = (obj) => {
+      const out = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (v !== undefined) out[k] = toDynamoAttr(v);
+      }
+      return out;
+    };
+
     const settingsItem = {
       tenantId: { S: tenantId },
       entityKey: { S: 'SETTINGS#WORKSPACE' },
       entityType: { S: 'WORKSPACE_SETTINGS' },
-      regional: { S: JSON.stringify(regional) },
-      branding: { S: JSON.stringify({ organizationName: orgName }) },
-      policies: { S: JSON.stringify({ defaultAttendancePolicy: 'daily_presence' }) },
+      regional: { M: toDynamoMap(regional) },
+      branding: { M: toDynamoMap({ organizationName: orgName }) },
+      policies: { M: toDynamoMap({ defaultAttendancePolicy: 'daily_presence' }) },
       isLocked: { BOOL: false },
       createdAt: { S: now },
       updatedAt: { S: now },

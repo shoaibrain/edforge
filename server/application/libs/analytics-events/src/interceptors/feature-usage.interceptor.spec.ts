@@ -139,4 +139,71 @@ describe('FeatureUsageInterceptor', () => {
     await lastValueFrom(interceptor.intercept(rpcCtx, handler()));
     expect(emitFeatureUsage).not.toHaveBeenCalled();
   });
+
+  it('awaits FeatureUsage emission before completing the request observable (#459)', async () => {
+    let resolveEmit!: () => void;
+    const emitGate = new Promise<void>((resolve) => {
+      resolveEmit = resolve;
+    });
+    const order: string[] = [];
+    const emitFeatureUsage = jest.fn().mockImplementation(async () => {
+      await emitGate;
+      order.push('emitted');
+    });
+    const svc = {
+      isEnabled: () => true,
+      emitFeatureUsage,
+    } as unknown as AnalyticsEventsService;
+    const interceptor = new FeatureUsageInterceptor(svc);
+
+    let settled = false;
+    const reqPromise = lastValueFrom(
+      interceptor.intercept(ctx(authedReq('POST', '/attendance')), handler({ id: '1' })),
+    ).then((res) => {
+      settled = true;
+      order.push('response');
+      return res;
+    });
+
+    await new Promise((r) => setImmediate(r));
+    expect(settled).toBe(false);
+
+    resolveEmit();
+    const result = await reqPromise;
+    expect(result).toEqual({ id: '1' });
+    expect(order).toEqual(['emitted', 'response']);
+  });
+
+  it('awaits FeatureUsage emission on error path without swallowing the downstream error (#459)', async () => {
+    let resolveEmit!: () => void;
+    const emitGate = new Promise<void>((resolve) => {
+      resolveEmit = resolve;
+    });
+    const order: string[] = [];
+    const emitFeatureUsage = jest.fn().mockImplementation(async () => {
+      await emitGate;
+      order.push('emitted');
+    });
+    const svc = {
+      isEnabled: () => true,
+      emitFeatureUsage,
+    } as unknown as AnalyticsEventsService;
+    const interceptor = new FeatureUsageInterceptor(svc);
+
+    let rejected = false;
+    const reqPromise = lastValueFrom(
+      interceptor.intercept(ctx(authedReq('POST', '/attendance')), handler(null, true)),
+    ).catch((err) => {
+      rejected = true;
+      order.push('error');
+      throw err;
+    });
+
+    await new Promise((r) => setImmediate(r));
+    expect(rejected).toBe(false);
+
+    resolveEmit();
+    await expect(reqPromise).rejects.toThrow('boom');
+    expect(order).toEqual(['emitted', 'error']);
+  });
 });

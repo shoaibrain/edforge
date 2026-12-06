@@ -24,7 +24,19 @@ import {
   Logger,
   NestInterceptor,
 } from '@nestjs/common';
-import { Observable, tap } from 'rxjs';
+import {
+  Observable,
+  catchError,
+  concatMap,
+  from,
+  map,
+  mergeMap,
+  throwError,
+} from 'rxjs';
+import {
+  DEFAULT_PENDING_WORK_FLUSH_TIMEOUT_MS,
+  trackPendingWork,
+} from '@app/common-utils';
 import { AnalyticsEventsService } from '../analytics-events.service';
 import type { AnalyticsEventRole } from '../analytics-event.interface';
 
@@ -95,17 +107,24 @@ export class FeatureUsageInterceptor implements NestInterceptor {
       return next.handle();
     }
 
+    // Await emission (with a tight bounded timeout) before the response
+    // completes so Lambda never freezes mid-PutEvents and sends a stale
+    // SigV4 signature on the next thaw (#459).
     return next.handle().pipe(
-      tap({
-        next: () => this.emit(req, method, action),
-        // On error we still emit: the write was attempted. Metadata marks it
-        // as a failure so dashboards can split success vs failure counts.
-        error: () => this.emit(req, method, action, true),
-      }),
+      concatMap((value) =>
+        from(this.emit(req, method, action, false)).pipe(map(() => value)),
+      ),
+      // On error we still emit: the write was attempted. Metadata marks it
+      // as a failure so dashboards can split success vs failure counts.
+      catchError((err) =>
+        from(this.emit(req, method, action, true)).pipe(
+          mergeMap(() => throwError(() => err)),
+        ),
+      ),
     );
   }
 
-  private emit(
+  private async emit(
     req: {
       url?: string;
       originalUrl?: string;
@@ -123,7 +142,8 @@ export class FeatureUsageInterceptor implements NestInterceptor {
     method: string,
     action: string,
     failed = false,
-  ): void {
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (!this.analytics.isEnabled()) return;
 
@@ -144,28 +164,39 @@ export class FeatureUsageInterceptor implements NestInterceptor {
         ? correlationHeader[0]
         : correlationHeader;
 
-      void this.analytics
-        .emitFeatureUsage({
-          tenantId,
-          userId,
-          role: coerceRole(rawRole),
-          ...(correlationId ? { correlationId } : {}),
-          metadata: {
-            feature,
-            action,
-            httpMethod: method,
-            ...(failed ? { failed: true } : {}),
-          },
-        })
-        .catch((err) =>
-          this.logger.warn(
-            `FeatureUsage emit rejected: ${(err as Error).message}`,
+      const emitPromise = trackPendingWork(
+        this.analytics
+          .emitFeatureUsage({
+            tenantId,
+            userId,
+            role: coerceRole(rawRole),
+            ...(correlationId ? { correlationId } : {}),
+            metadata: {
+              feature,
+              action,
+              httpMethod: method,
+              ...(failed ? { failed: true } : {}),
+            },
+          })
+          .catch((err) =>
+            this.logger.warn(
+              `FeatureUsage emit rejected: ${(err as Error).message}`,
+            ),
           ),
-        );
+      );
+
+      await Promise.race([
+        emitPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, DEFAULT_PENDING_WORK_FLUSH_TIMEOUT_MS);
+        }),
+      ]);
     } catch (err) {
       this.logger.warn(
         `FeatureUsage emit threw synchronously: ${(err as Error).message}`,
       );
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 }
