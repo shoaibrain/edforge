@@ -29,6 +29,28 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-06 — Runner deploy build 28 (`fe73f0d8`): `#1616` ECS/Docker trim, `#1617` dead API keys removal, `#1618` students list enrichment + exam `?schoolId=` contract — Green
+
+- **Scope:**
+  - `#1616` prunes dead ECS/Docker/SBT-workshop scaffolding. It produced no resource change.
+  - `#1617` (Wave 2A) removes the three tier API keys, their usage plans and usage-plan keys, the six SSM parameters that held the key ids and values, the RestApi `ApiKeySourceType`, the authorizer's `*_TIER_API_KEY` environment variables, and its `apigateway:GET` statement and key lookup. No method in the API spec requires an API key: every operation uses only the tenant authorizer.
+  - `#1618` (`#1615` A1) adds opt-in `include=sections,attendanceRate` on `GET /academics/students`, with a 366-day rate window cap and 60 s school-wide caches. A3 makes `?schoolId=` required on the exam scores routes.
+  - `shared-types` 0.111.0 was published to npm separately by the owner.
+- **Diff review:**
+  - Runner build 26 (`MODE=diff`, `all-basic-ordered`) stopped at the IAM gate on the authorizer role's `apigateway:GET` removal, as expected. Nothing was deployed.
+  - Runner build 27 (`--allow-iam-changes`) passed every gate, with the same 31 changed resources as build 26. `shared-infra-stack` was +1 ~4 -16: only the deletions above, the authorizer code and environment update, the RestApi `ApiKeySourceType` removal, and the usual API Deployment swap with its Stage. `tenant-template-stack-basic` was +0 ~10 -0: code-only function updates plus the commit stamp.
+  - No DynamoDB, Cognito or other stateful change. No export at risk.
+- **Deploy (runner build 28, `MODE=deploy`, `DIFF_BUILD_ID` = build 27):** the diff-first gate passed. Health checks passed before the deploy and after each stack. `SUCCEEDED`, about 7.5 minutes.
+- **Validation (internal test tenant, TenantAdmin, never the pilot; read-only GETs on two schools):** every check passed.
+  - Authenticated GETs on identity, academics and finance returned `200` with a freshly issued token.
+  - Students list without `include`: unchanged item keys, with no `sections` or `attendanceRate`.
+  - With `include=sections,attendanceRate&academicYearId=`: `attendanceRate { studentId, presentDays, recordedDays, rate }` on every item (`rate` is `null` when nothing was recorded), and `sections[]` on every item (`[]` when unassigned). Page 2 via `cursor` returned 50 new items with no overlap and the same fields.
+  - A 367-day window returned `400 INVALID_DATE_RANGE`.
+  - Exam scores without `schoolId` returned `400` naming `?schoolId=`. Exam courses with `schoolId` returned `200`.
+- **Alarms:** none in ALARM and no state changes after the deploy. Over the smoke window the authorizer had 0 errors and 0 error log lines, and API Gateway had 0 5xx. The only 3 4xx were the three intended `400` probes, so there were no `401`/`403`s.
+- **Not covered live:** the `REFRESH_TOKEN_AUTH` round trip (Cognito was not changed), a non-TenantAdmin caller on the exam routes, and the `termId` rate window.
+- **Follow-ups:** `scripts/cleanup/cleanup.sh` still names the deleted SSM parameters, which is harmless but stale. Exam courses `GET` leaves `schoolId` optional for TenantAdmin by design.
+
 ### 2026-12-05 — Runner deploy build 25 (`e92e8172`): `#1613` phone backend Tier 1+2 — Green
 
 - **Scope:** Ships `#1613`, optional response fields for the phone experience (frontend #756): attendance overview `effectiveMode`, policy-driven `expected`, `sections[].presentCount`, `byGradeLevel[].recordedCount`; staff summary `byAccessStatusScope: 'on_staff'`, with staff who have left excluded from `byAccessStatus`; finance dashboard `overdueAccounts { over30, asOf }`, `agingReport[].accountCount`, `agingDueNext7Days`, `paymentsByGatewayAmount`, `recentPayments[].gradeLevel`; student-account items `overdueAmount` and `openInvoiceCount`; exam list items `papersTotal` and `publishedAt`. `shared-types` 0.110.0 was published to npm separately by the owner. App code only: no routes, IAM or tables.
