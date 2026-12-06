@@ -22,6 +22,7 @@ import {
   PutEventsRequestEntry,
 } from '@aws-sdk/client-eventbridge';
 import { randomUUID } from 'crypto';
+import { trackPendingWork } from '@app/common-utils';
 import type {
   AnalyticsEvent,
   AnalyticsEventInput,
@@ -146,19 +147,20 @@ export class AnalyticsEventsService {
 
   /**
    * Internal publisher. Builds the full AnalyticsEvent envelope, calls
-   * EventBridge PutEvents, swallows any error. Never throws. Never awaits
-   * anything that could propagate to the caller's hot path.
+   * EventBridge PutEvents, swallows any error, and registers the in-flight
+   * promise with `trackPendingWork` so Lambda handlers drain it before freeze
+   * (#459). Never throws.
    */
-  private async publish(
+  private publish(
     detailType: AnalyticsDetailType,
     input: AnalyticsEventInput,
   ): Promise<void> {
-    if (!this.enabled) return;
+    if (!this.enabled) return Promise.resolve();
     if (!this.eventBusName) {
       this.logger.warn(
         `Skipping ${detailType}: EVENT_BUS_NAME not configured (enabled=true)`,
       );
-      return;
+      return Promise.resolve();
     }
 
     const { feature, action } = DETAIL_TYPE_TO_FEATURE_ACTION[detailType];
@@ -172,27 +174,32 @@ export class AnalyticsEventsService {
       ...input,
     };
 
-    try {
-      const entry: PutEventsRequestEntry = {
-        Source: this.eventSource,
-        DetailType: detailType,
-        Detail: JSON.stringify(event),
-        EventBusName: this.eventBusName,
-        Time: new Date(event.ts),
-      };
-      const result = await this.eventBridge.send(
-        new PutEventsCommand({ Entries: [entry] }),
-      );
-      if (result.FailedEntryCount && result.FailedEntryCount > 0) {
-        this.logger.error(
-          `Analytics event ${detailType} failed: ${JSON.stringify(result.Entries?.[0])}`,
-        );
-      }
-    } catch (err) {
-      // Non-blocking: swallow. Never propagate — would break caller's hot path.
-      this.logger.error(
-        `Analytics event ${detailType} threw: ${(err as Error).message}`,
-      );
-    }
+    const busName = this.eventBusName;
+    return trackPendingWork(
+      (async () => {
+        try {
+          const entry: PutEventsRequestEntry = {
+            Source: this.eventSource,
+            DetailType: detailType,
+            Detail: JSON.stringify(event),
+            EventBusName: busName,
+            Time: new Date(event.ts),
+          };
+          const result = await this.eventBridge.send(
+            new PutEventsCommand({ Entries: [entry] }),
+          );
+          if (result.FailedEntryCount && result.FailedEntryCount > 0) {
+            this.logger.error(
+              `Analytics event ${detailType} failed: ${JSON.stringify(result.Entries?.[0])}`,
+            );
+          }
+        } catch (err) {
+          // Non-blocking: swallow. Never propagate — would break caller's hot path.
+          this.logger.error(
+            `Analytics event ${detailType} threw: ${(err as Error).message}`,
+          );
+        }
+      })(),
+    );
   }
 }

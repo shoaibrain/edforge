@@ -19,6 +19,7 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
+import { trackPendingWork } from '@app/common-utils';
 import {
   type IemisAuditEvent,
   type IemisAuditEventPayload,
@@ -56,7 +57,14 @@ export class IemisAuditLogger {
    * Callers that need the event ID (for linking into a larger workflow)
    * should handle the null case — failing soft.
    */
-  async emit(
+  emit(
+    payload: IemisAuditEventPayload,
+    jwtToken: string,
+  ): Promise<IemisAuditEvent | null> {
+    return trackPendingWork(this.doEmit(payload, jwtToken));
+  }
+
+  private async doEmit(
     payload: IemisAuditEventPayload,
     jwtToken: string,
   ): Promise<IemisAuditEvent | null> {

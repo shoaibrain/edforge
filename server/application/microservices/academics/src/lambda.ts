@@ -9,6 +9,7 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import * as express from 'express';
 import { StructuredLogger } from '@app/logger';
+import { flushPendingWork } from '@app/common-utils';
 import { AcademicsModule } from './academics.module';
 import { configureApp } from './app-setup';
 
@@ -46,10 +47,21 @@ export async function buildHandler(): Promise<ProxyHandler> {
 
 export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
-  return cached(event, context, callback);
+  try {
+    return await cached(event, context, callback);
+  } finally {
+    await flushPendingWork();
+  }
 };
 
 // Cost-redesign C3.11 — the SQS worker function (handler: index.workerHandler) from the same bundle.
-export { workerHandler } from './worker';
+import { workerHandler as rawWorkerHandler } from './worker';
+export const workerHandler: typeof rawWorkerHandler = async (event) => {
+  try {
+    return await rawWorkerHandler(event);
+  } finally {
+    await flushPendingWork();
+  }
+};
 // ACAD-10.B02 — the nightly read-only academic reconciliation (handler: index.reconcileHandler) from the same bundle.
 export { reconcileHandler } from './reconcile/reconcile-handler';

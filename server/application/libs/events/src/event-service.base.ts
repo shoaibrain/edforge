@@ -30,6 +30,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EventBridgeClient, PutEventsCommand, PutEventsRequestEntry } from '@aws-sdk/client-eventbridge';
 import { validateEvent, type DomainEvent } from '@aibrains/shared-types';
+import { trackPendingWork } from '@app/common-utils';
 
 /**
  * Base interface for all domain events
@@ -150,10 +151,15 @@ export abstract class EventServiceBase {
    *   when a registered event's payload doesn't match its schema
    *
    * PERFORMANCE:
-   * - Async/non-blocking
+   * - Async/non-blocking, tracked with `trackPendingWork` so Lambda handlers
+   *   drain in-flight EventBridge calls before freezing (#459).
    * - ~10ms latency typical
    */
-  async publishEvent(event: BaseDomainEvent): Promise<void> {
+  publishEvent(event: BaseDomainEvent): Promise<void> {
+    return trackPendingWork(this.doPublishEvent(event));
+  }
+
+  private async doPublishEvent(event: BaseDomainEvent): Promise<void> {
     const gate = this.validateBeforeEmit(event);
     if (!gate.shouldEmit) {
       await this.handleEventPublishingFailure(event, gate.failure);
@@ -206,7 +212,11 @@ export abstract class EventServiceBase {
    * the DLQ hook individually; the remaining valid + legacy events are
    * chunked and emitted as before.
    */
-  async publishEvents(events: BaseDomainEvent[]): Promise<void> {
+  publishEvents(events: BaseDomainEvent[]): Promise<void> {
+    return trackPendingWork(this.doPublishEvents(events));
+  }
+
+  private async doPublishEvents(events: BaseDomainEvent[]): Promise<void> {
     if (events.length === 0) return;
 
     // Pre-validate each event. Dropped entries don't reach the EventBridge
@@ -261,7 +271,7 @@ export abstract class EventServiceBase {
         this.logger.error('Error publishing event batch:', error);
         // Try to publish events individually
         for (const event of batch) {
-          await this.publishEvent(event);
+          await this.doPublishEvent(event);
         }
       }
     }

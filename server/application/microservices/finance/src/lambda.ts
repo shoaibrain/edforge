@@ -9,6 +9,7 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import * as express from 'express';
 import { StructuredLogger } from '@app/logger';
+import { flushPendingWork } from '@app/common-utils';
 import { FinanceModule } from './finance.module';
 import { configureApp } from './app-setup';
 
@@ -46,10 +47,28 @@ export async function buildHandler(): Promise<ProxyHandler> {
 
 export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
-  return cached(event, context, callback);
+  try {
+    return await cached(event, context, callback);
+  } finally {
+    await flushPendingWork();
+  }
 };
 
 // Cost-redesign C3.3 — the same bundle serves the scheduled function (handler: index.scheduledHandler).
-export { scheduledHandler } from './scheduled';
+import { scheduledHandler as rawScheduledHandler } from './scheduled';
+export const scheduledHandler: typeof rawScheduledHandler = async (event) => {
+  try {
+    return await rawScheduledHandler(event);
+  } finally {
+    await flushPendingWork();
+  }
+};
 // Cost-redesign C3.7 — and the SQS worker function (handler: index.workerHandler).
-export { workerHandler } from './worker';
+import { workerHandler as rawWorkerHandler } from './worker';
+export const workerHandler: typeof rawWorkerHandler = async (event) => {
+  try {
+    return await rawWorkerHandler(event);
+  } finally {
+    await flushPendingWork();
+  }
+};
