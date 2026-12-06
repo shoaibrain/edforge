@@ -131,4 +131,72 @@ describe('DdbTenantSettingsResolver', () => {
     await r.get('tenant-A');
     expect(sendMock).toHaveBeenCalledTimes(2);
   });
+
+  describe('JSON-string and mixed section shapes (#460)', () => {
+    const US_REGIONAL = {
+      defaultTimezone: 'America/New_York',
+      defaultLocale: 'en-US',
+      defaultDateFormat: 'MM/DD/YYYY',
+      defaultTimeFormat: '12h',
+      defaultWeekStartsOn: 'sunday',
+      defaultCurrency: 'USD',
+      defaultCalendarSystem: 'gregorian',
+      enableDualDateDisplay: false,
+      defaultNumberFormat: 'western',
+    };
+
+    it('parses a row whose regional/branding/policies were written as JSON strings by tenant-seeder', async () => {
+      sendMock.mockResolvedValueOnce({
+        Item: {
+          tenantId: { S: 'tenant-us' },
+          entityKey: { S: 'SETTINGS#WORKSPACE' },
+          regional: { S: JSON.stringify(US_REGIONAL) },
+          branding: { S: JSON.stringify({ organizationName: 'Rehearsal Academy' }) },
+          policies: { S: JSON.stringify({ defaultAttendancePolicy: 'daily_presence' }) },
+          isLocked: { BOOL: false },
+        },
+      });
+      const r = new DdbTenantSettingsResolver({ tableName: 'edforge-identity-basic' });
+      const result = await r.get('tenant-us');
+      expect(result.regional.defaultTimezone).toBe('America/New_York');
+      expect(result.regional.defaultCurrency).toBe('USD');
+      expect(result.regional.enableDualDateDisplay).toBe(false);
+      expect(result.branding.organizationName).toBe('Rehearsal Academy');
+      expect(result.policies.defaultAttendancePolicy).toBe('daily_presence');
+    });
+
+    it('parses a mixed row (maps + JSON strings after partial PATCH)', async () => {
+      sendMock.mockResolvedValueOnce({
+        Item: {
+          tenantId: { S: 'tenant-mixed' },
+          entityKey: { S: 'SETTINGS#WORKSPACE' },
+          regional: NEPAL_DDB_ITEM.regional,
+          branding: { S: JSON.stringify({ organizationName: 'Mixed School' }) },
+          policies: { S: JSON.stringify({ defaultAttendancePolicy: 'per_section_granular' }) },
+          isLocked: { BOOL: false },
+        },
+      });
+      const r = new DdbTenantSettingsResolver({ tableName: 'edforge-identity-basic' });
+      const result = await r.get('tenant-mixed');
+      expect(result.regional.defaultTimezone).toBe('Asia/Kathmandu');
+      expect(result.branding.organizationName).toBe('Mixed School');
+      expect(result.policies.defaultAttendancePolicy).toBe('per_section_granular');
+    });
+
+    it('still throws TenantSettingsBackendError on invalid or non-object JSON string', async () => {
+      for (const bad of ['{not-valid-json', '[]', 'null', '"just-a-string"']) {
+        sendMock.mockResolvedValueOnce({
+          Item: {
+            tenantId: { S: 'tenant-bad' },
+            entityKey: { S: 'SETTINGS#WORKSPACE' },
+            regional: { S: bad },
+            branding: { S: '{}' },
+            policies: { S: '{}' },
+          },
+        });
+        const r = new DdbTenantSettingsResolver({ tableName: 'edforge-identity-basic' });
+        await expect(r.get('tenant-bad')).rejects.toBeInstanceOf(TenantSettingsBackendError);
+      }
+    });
+  });
 });

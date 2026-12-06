@@ -741,6 +741,69 @@ describe('aggregator handler — Layer 5.2', () => {
         expect(txs).toHaveLength(1);
       });
     });
+
+    it('parses JSON-string workspace settings and buckets GENERIC/USA event into America/New_York civil day (#460)', async () => {
+      await withEnv({ ANALYTICS_ENABLED: 'true' }, async () => {
+        const handler = freshHandler();
+        ddbSend.mockImplementation(async (cmd: any) => {
+          if (cmd?.constructor?.name === 'GetItemCommand') {
+            return {
+              Item: {
+                tenantId: { S: 'tenant-us' },
+                entityKey: { S: 'SETTINGS#WORKSPACE' },
+                regional: { S: JSON.stringify({ defaultTimezone: 'America/New_York', defaultCurrency: 'USD' }) },
+                branding: { S: JSON.stringify({ organizationName: 'US Rehearsal' }) },
+                policies: { S: JSON.stringify({ defaultAttendancePolicy: 'daily_presence' }) },
+                isLocked: { BOOL: false },
+              },
+            };
+          }
+          return {};
+        });
+        // 22:15 UTC on 2026-09-05 is 18:15 EDT (2026-09-05) in New York,
+        // whereas Kathmandu (UTC+5:45) would already be 2026-09-06.
+        await handler(
+          analyticsEvent({
+            tenantId: 'tenant-us',
+            ts: '2026-09-05T22:15:00.000Z',
+          }) as any,
+        );
+        const txs = callsOf(ddbSend, TransactWriteItemsCommand);
+        expect(txs).toHaveLength(1);
+        const sks = txs[0].input.TransactItems!.map((i) => i.Update?.Key?.SK?.S);
+        expect(sks).toContain('DAY#2026-09-05#auth.login.success');
+      });
+    });
+
+    it('logs settings fallback at warn once per tenant per container instead of error per event (#460)', async () => {
+      await withEnv({ ANALYTICS_ENABLED: 'true' }, async () => {
+        const handler = freshHandler();
+        ddbSend.mockImplementation(async (cmd: any) => {
+          if (cmd?.constructor?.name === 'GetItemCommand') {
+            throw new Error('ddb throttled');
+          }
+          return {};
+        });
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          await handler(analyticsEvent({ eventId: '11111111-2222-3333-4444-555555555551' }) as any);
+          await handler(analyticsEvent({ eventId: '11111111-2222-3333-4444-555555555552' }) as any);
+
+          const fallbackWarns = warnSpy.mock.calls.filter((c) =>
+            String(c[0]).includes('falling back to fleet defaults'),
+          );
+          const fallbackErrors = errSpy.mock.calls.filter((c) =>
+            String(c[0]).includes('falling back to fleet defaults'),
+          );
+          expect(fallbackWarns).toHaveLength(1);
+          expect(fallbackErrors).toHaveLength(0);
+        } finally {
+          warnSpy.mockRestore();
+          errSpy.mockRestore();
+        }
+      });
+    });
   });
 
   describe('Structured logging', () => {
