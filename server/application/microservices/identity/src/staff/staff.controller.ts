@@ -58,6 +58,7 @@ import type {
   StaffLifecycleResultDto,
   StaffAccountResultDto,
   StaffSummaryDto,
+  StaffScheduledChangeResponseDto,
 } from '@aibrains/shared-types';
 import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
@@ -265,6 +266,31 @@ export class StaffController {
     return result.outcome === 'applied'
       ? staffEntityToDto(result.staff)
       : { outcome: 'scheduled', plan: result.plan, scheduledId: result.scheduledId };
+  }
+
+  /** #1555 — the pending future-dated employment change, `{ item: null }` when none is pending. */
+  @Get(':staffId/scheduled-change')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async getScheduledChange(
+    @Param('staffId') staffId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StaffScheduledChangeResponseDto> {
+    return { item: await this.lifecycle.scheduledChange(staffId, this.buildContext(tenant, req)) };
+  }
+
+  /** #1555 — cancel it before it runs. */
+  @Delete(':staffId/scheduled-change')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async cancelScheduledChange(
+    @Param('staffId') staffId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    await this.lifecycle.cancelScheduledChange(staffId, this.buildContext(tenant, req));
   }
 
   // ============================================

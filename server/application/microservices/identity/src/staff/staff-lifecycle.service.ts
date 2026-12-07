@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import type { StaffLifecycleEffect, StaffLifecyclePlanDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
+import type { StaffLifecycleEffect, StaffLifecyclePlanDto, StaffScheduledChangeDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
 import { localIsoDate, type OutboxItem } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -16,7 +16,7 @@ import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects, accountEffectsItem } from './staff-account-effects';
 import { StaffStatusEventPublisher, staffStatusChangedItem } from './staff-status-event';
 import { staffLifecycleOutboxHandlers } from './staff-lifecycle-outbox';
-import { scheduledTransitionItem, scheduledTransitionPut } from './staff-lifecycle-schedule';
+import { scheduledTransitionItem, scheduledTransitionKey, scheduledTransitionPut, type StaffLifecycleScheduledPayload } from './staff-lifecycle-schedule';
 import { createEmploymentHistoryEntity } from '../common/entities/staff-employment-history.entity';
 import { peopleAuditRow } from '../common/services/people-audit.service';
 import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
@@ -325,6 +325,77 @@ export class StaffLifecycleService {
     return { outcome: 'scheduled', plan, scheduledId: item.outboxId };
   }
 
+  /** #1555 — the staff member's pending scheduled change, null when none is pending. 404 for an unknown staff member. */
+  async scheduledChange(staffId: string, context: RequestContext): Promise<StaffScheduledChangeDto | null> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.staffOr404(client, staffId, context);
+    const row = await this.dynamoDBClient.getItem<OutboxItem<StaffLifecycleScheduledPayload>>(client, context.tenantId, scheduledTransitionKey(staffId));
+    if (row?.status !== 'pending') return null;
+    const { employmentStatus, effectiveDate, reason, notes } = row.payload.request;
+    return {
+      scheduledId: row.outboxId,
+      employmentStatus,
+      effectiveDate,
+      ...(reason && { reason }),
+      ...(notes && { notes }),
+      createdAt: row.createdAt,
+      dueAt: row.nextAttemptAt,
+    };
+  }
+
+  /**
+   * #1555 — cancel the pending scheduled change: the row becomes `cancelled`
+   * and leaves the due index (GSI15) in the transaction that writes its
+   * STAFF_EMPLOYMENT_SCHEDULE_CANCELLED audit row, so the sweep never runs it
+   * and a new schedule may replace it. 404 SCHEDULED_CHANGE_NOT_FOUND when
+   * none is pending; 409 SCHEDULED_CHANGE_ALREADY_APPLIED when it ran first.
+   */
+  async cancelScheduledChange(staffId: string, context: RequestContext, now: Date = new Date()): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const staff = await this.staffOr404(client, staffId, context);
+    const key = scheduledTransitionKey(staffId);
+    const notFound = () => new NotFoundException({ code: 'SCHEDULED_CHANGE_NOT_FOUND', message: 'No employment change is scheduled for this staff member' });
+    const row = await this.dynamoDBClient.getItem<OutboxItem<StaffLifecycleScheduledPayload>>(client, context.tenantId, key);
+    if (row?.status !== 'pending') throw notFound();
+
+    const table = this.dynamoDBClient.getTableName();
+    const audit = peopleAuditRow(context, {
+      action: 'STAFF_EMPLOYMENT_SCHEDULE_CANCELLED',
+      target: { type: 'STAFF', id: staffId },
+      subject: { staffId, ...(staff.userId && { userId: staff.userId }) },
+      before: { employmentStatus: row.payload.request.employmentStatus, effectiveDate: row.payload.request.effectiveDate },
+    });
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: key },
+            UpdateExpression: 'SET #status = :cancelled, cancelledAt = :at REMOVE gsi15pk, gsi15sk',
+            ConditionExpression: '#status = :pending',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':cancelled': 'cancelled', ':pending': 'pending', ':at': now.toISOString() },
+          },
+        },
+        { Put: { TableName: table, Item: audit, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ]);
+    } catch (err: unknown) {
+      if (!statusConditionFailed(err)) throw err;
+      const current = await this.dynamoDBClient.getItem<OutboxItem>(client, context.tenantId, key);
+      if (current?.status === 'delivered') {
+        throw new ConflictException({ code: 'SCHEDULED_CHANGE_ALREADY_APPLIED', message: 'The scheduled employment change ran before it could be cancelled' });
+      }
+      throw notFound();
+    }
+    this.logger.log(`Staff employment schedule cancelled: ${staffId}`);
+  }
+
+  private async staffOr404(client: DynamoDBDocumentClient, staffId: string, context: RequestContext): Promise<Staff> {
+    const staff = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(staffId));
+    if (!staff) throw new NotFoundException('Staff member not found');
+    return staff;
+  }
+
   /**
    * CORE-6.B08 (LC-02; POL-07 recommended default A) — archive instead of
    * delete: nothing is removed. Employment must have ended; with
@@ -572,7 +643,7 @@ export class StaffLifecycleService {
   }
 }
 
-/** The first transaction item lost its condition: the staff status (execute) or a pending schedule (schedule). */
+/** The first transaction item lost its condition: the staff status (execute), a pending schedule (schedule, cancel). */
 function statusConditionFailed(err: unknown): boolean {
   const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
   if (e.name === 'ConditionalCheckFailedException') return true;

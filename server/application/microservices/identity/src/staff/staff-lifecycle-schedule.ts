@@ -21,6 +21,10 @@ export function scheduledTransitionId(staffId: string): string {
   return `lifecycle-${staffId}`;
 }
 
+export function scheduledTransitionKey(staffId: string): string {
+  return `OUTBOX#${scheduledTransitionId(staffId)}`;
+}
+
 export function scheduledTransitionItem(
   tenantId: string,
   staffId: string,
