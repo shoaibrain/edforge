@@ -116,6 +116,22 @@ describe('TenantSettingsService', () => {
     });
   });
 
+  describe('getCalendarSystem', () => {
+    it('returns the regional calendar system', async () => {
+      httpClient.get.mockResolvedValueOnce({ data: settingsNpr });
+      await expect(service.getCalendarSystem(ctxA)).resolves.toBe('bikram_sambat');
+      httpClient.get.mockResolvedValueOnce({ data: settingsInr });
+      await expect(service.getCalendarSystem(ctxB)).resolves.toBe('gregorian');
+    });
+
+    it('is gregorian when the setting is missing or identity is unreachable', async () => {
+      httpClient.get.mockResolvedValueOnce({ data: { regional: { defaultCurrency: 'NPR' } } });
+      await expect(service.getCalendarSystem(ctxA)).resolves.toBe('gregorian');
+      httpClient.get.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(service.getCalendarSystem(ctxB)).resolves.toBe('gregorian');
+    });
+  });
+
   describe('error handling', () => {
     it('throws ServiceUnavailableException when the backend fails (no silent fallback)', async () => {
       httpClient.get.mockRejectedValueOnce(new Error('ECONNREFUSED'));

@@ -453,3 +453,103 @@ export const invoiceFilterSchema = z.object({
 });
 
 export type InvoiceFilterDto = z.infer<typeof invoiceFilterSchema>;
+
+// ============================================================================
+// TOTALS (GET /finance/schools/:schoolId/invoices/totals)
+// ============================================================================
+
+export const invoiceTotalsMonthByEnum = z.enum(['due', 'issued']);
+export type InvoiceTotalsMonthBy = z.infer<typeof invoiceTotalsMonthByEnum>;
+
+const invoiceStatusList = z.string().refine(
+  (value) => value.split(',').map((s) => s.trim()).filter(Boolean)
+    .every((s) => invoiceStatusEnum.safeParse(s).success),
+  'Each status must be an invoice status',
+);
+
+/**
+ * Query of `GET …/invoices/totals`: the invoice list's filters, plus
+ * `monthBy` (default `due`). The list (`GET …/invoices`) takes the same
+ * `status` list and date bounds.
+ *
+ * - `status`: one status or a comma list (`issued,partially_paid,overdue`).
+ *   `overdue` also matches `partially_paid` invoices past their due date.
+ * - `dueFrom`/`dueTo`, `issuedFrom`/`issuedTo`: inclusive AD dates on the
+ *   invoice's `dueDate` / `issuedDate`. A bad date is a 400 `INVALID_DATE`; a
+ *   `from` after its `to`, 400 `INVALID_DATE_RANGE`.
+ */
+export const invoiceTotalsQuerySchema = z.object({
+  status: invoiceStatusList.optional(),
+  studentId: uuidSchema.optional(),
+  academicYear: z.string().optional(),
+  gradeLevel: z.string().optional(),
+  billingSource: z.enum(['agreement', 'standard']).optional(),
+  invoiceNumber: z.string().optional(),
+  search: z.string().optional(),
+  agreementChainId: z.string().optional(),
+  dueFrom: dateSchema.optional(),
+  dueTo: dateSchema.optional(),
+  issuedFrom: dateSchema.optional(),
+  issuedTo: dateSchema.optional(),
+  monthBy: invoiceTotalsMonthByEnum.optional(),
+});
+
+export type InvoiceTotalsQuery = z.infer<typeof invoiceTotalsQuerySchema>;
+
+/**
+ * - `billed`: Σ `grandTotal`, whatever the status.
+ * - `collected`: Σ `amountPaid`.
+ * - `owed`: Σ `amountDue` of open invoices (issued, partially_paid,
+ *   overdue) only; a draft, paid, cancelled or written-off invoice owes 0.
+ */
+export const invoiceTotalsFigureSchema = z.object({
+  count: z.number().int(),
+  billed: z.number(),
+  collected: z.number(),
+  owed: z.number(),
+});
+
+export type InvoiceTotalsFigure = z.infer<typeof invoiceTotalsFigureSchema>;
+
+/**
+ * Totals of every invoice the list returns for the same filters.
+ *
+ * - `byStatus`: by stored status, one row per status (zeros included), so the
+ *   rows never overlap and add up to `count`. A past-due `partially_paid`
+ *   invoice is under `partially_paid` here, although `status=overdue` lists it.
+ * - `open`: issued + partially_paid + overdue.
+ * - `late`: open invoices due before `asOf` (the school's today), as the
+ *   dashboard's aging report counts them.
+ * - `byMonth`: by due month (`monthBy=due`) or issue month (`monthBy=issued`)
+ *   in the school's calendar: `month` is `YYYY-MM` in that calendar,
+ *   `startDate`/`endDate` its first and last AD days. An invoice the calendar
+ *   cannot place is left out.
+ * - `byPeriod`: non-cancelled invoices by billing period (normalized label)
+ *   and grade. `invoices` counts drafts too; `drafts` is how many of them are
+ *   still drafts. Invoices with no billing period are left out.
+ * - `truncated`: the read stopped at its budget, so every figure is partial.
+ */
+export const invoiceTotalsResponseSchema = invoiceTotalsFigureSchema.extend({
+  schoolId: z.string(),
+  asOf: dateSchema,
+  calendarSystem: z.enum(['bikram_sambat', 'gregorian']),
+  monthBy: invoiceTotalsMonthByEnum,
+  byStatus: z.array(invoiceTotalsFigureSchema.extend({ status: invoiceStatusEnum })),
+  open: invoiceTotalsFigureSchema,
+  late: invoiceTotalsFigureSchema,
+  byMonth: z.array(invoiceTotalsFigureSchema.extend({
+    month: z.string().regex(/^\d{4}-\d{2}$/),
+    startDate: dateSchema,
+    endDate: dateSchema,
+  })),
+  byPeriod: z.array(z.object({
+    billingPeriodKey: z.string(),
+    gradeLevel: z.string().optional(),
+    invoices: z.number().int(),
+    students: z.number().int(),
+    drafts: z.number().int(),
+  })),
+  truncated: z.boolean(),
+});
+
+export type InvoiceTotalsResponse = z.infer<typeof invoiceTotalsResponseSchema>;
