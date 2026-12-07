@@ -23,6 +23,7 @@
  * `event.date` for ad-hoc invocation.
  */
 
+import { createHash } from 'crypto';
 import {
   DynamoDBClient,
   QueryCommand,
@@ -439,6 +440,21 @@ async function hasRecentWriteEvents(
   return count > 0;
 }
 
+// The aggregator accepts only UUID eventIds and dedupes on them, so the id is
+// a UUID v5 of tenant + week: the same week's replay keeps the same id (#1522).
+const DORMANT_EVENT_NAMESPACE = Buffer.from('6f1c2a7e8d3b4c5aa9e0b1d2c3f4a5b6', 'hex');
+
+export function dormantEventId(tenantId: string, weekKey: string): string {
+  const hash = createHash('sha1')
+    .update(DORMANT_EVENT_NAMESPACE)
+    .update(`dormant:${tenantId}:${weekKey}`)
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 async function maybeEmitDormancy(
   tenantId: string,
   targetDate: Date,
@@ -488,7 +504,7 @@ async function maybeEmitDormancy(
             EventBusName: EVENT_BUS_NAME,
             Detail: JSON.stringify({
               schemaVersion: 1,
-              eventId: `dormant-${tenantId}-${weekKey}`,
+              eventId: dormantEventId(tenantId, weekKey),
               ts: new Date().toISOString(),
               tenantId,
               tenantTier: 'BASIC',
