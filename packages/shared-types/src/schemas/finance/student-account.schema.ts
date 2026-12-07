@@ -63,6 +63,11 @@ export const billingAccountResponseSchema = z.object({
   studentFullName: z.string().optional(),
   /** Student's current grade level (academics `currentGradeLevel`). */
   gradeLevel: z.string().optional(),
+  /**
+   * The student's academics `status` (`active`, `graduated`, `withdrawn`, …);
+   * list only. Absent when the student is not in the school's roster.
+   */
+  studentStatus: z.string().optional(),
 
   // ──────────────────────────────────────────────────────────────────────────
   // Read-time from the school's open invoices (list only) — NOT stored
@@ -163,6 +168,11 @@ export const studentAccountFilterSchema = z.object({
   studentId: uuidSchema.optional(),
   hasOutstandingBalance: z.coerce.boolean().optional(),
   searchTerm: z.string().max(100).optional(),
+  /**
+   * `active`: only accounts of students the school's roster has as `active`.
+   * On the list and the summary; a student missing from the roster is left out.
+   */
+  enrollment: z.enum(['active']).optional(),
 });
 
 export type StudentAccountFilterDto = z.infer<typeof studentAccountFilterSchema>;
