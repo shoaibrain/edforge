@@ -538,10 +538,11 @@ describe('bulkPreview — detail=lines', () => {
     expect(rows[S2]).toMatchObject({
       status: 'duplicate',
       enrollmentType: 'returning',
-      duplicateInvoice: { invoiceId: 'inv-paid', invoiceNumber: 'INV-inv-paid' },
+      duplicateInvoice: { invoiceId: 'inv-paid', invoiceNumber: 'INV-inv-paid', status: 'paid' },
       lines: [],
       total: 0,
     });
+    expect(res.duplicates).toEqual([{ studentId: S2, invoiceId: 'inv-paid', invoiceNumber: 'INV-inv-paid', status: 'paid' }]);
     // FIN-AG.5: the agreement already priced tuition this term, so it is
     // dropped and the uncovered lab fee still bills.
     expect(rows[S3]).toMatchObject({ status: 'billable', total: 300 });

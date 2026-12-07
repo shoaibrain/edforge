@@ -15,6 +15,7 @@
 
 import { ConflictException, Logger, ServiceUnavailableException, NotFoundException } from '@nestjs/common';
 import { InvoicesService } from './invoices.service';
+import type { InvoiceStatus } from '@aibrains/shared-types';
 
 const SCHOOL_ID = 'school-uuid';
 const S1 = '11111111-1111-4111-8111-111111111111';
@@ -75,7 +76,10 @@ function buildService(opts: { fees?: any[]; grades?: Record<string, string> } = 
 }
 
 /** Existing invoices by student: the bulk duplicate check's answer. */
-function stubDuplicates(service: InvoicesService, byStudent: Record<string, { invoiceId: string; invoiceNumber: string }>) {
+function stubDuplicates(
+  service: InvoicesService,
+  byStudent: Record<string, { invoiceId: string; invoiceNumber: string; status: InvoiceStatus }>,
+) {
   return jest
     .spyOn(service, 'findBulkDuplicate')
     .mockImplementation(async (studentId) => byStudent[studentId] ?? null);
@@ -99,18 +103,18 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('InvoicesService.bulkPreview — duplicates', () => {
-  it('names each already-billed student with the invoice that bills them; the count is the list length', async () => {
+  it('names each already-billed student with the invoice that bills them and its status; the count is the list length', async () => {
     const { service } = buildService();
     const findSpy = stubDuplicates(service, {
-      [S1]: { invoiceId: 'inv-a', invoiceNumber: 'INV-0001' },
-      [S3]: { invoiceId: 'inv-c', invoiceNumber: 'INV-0003' },
+      [S1]: { invoiceId: 'inv-a', invoiceNumber: 'INV-0001', status: 'draft' },
+      [S3]: { invoiceId: 'inv-c', invoiceNumber: 'INV-0003', status: 'partially_paid' },
     });
 
     const res = await service.bulkPreview(SCHOOL_ID, bulkDto([S1, S2, S3]), ctx);
 
     expect(res.duplicates).toEqual([
-      { studentId: S1, invoiceId: 'inv-a', invoiceNumber: 'INV-0001' },
-      { studentId: S3, invoiceId: 'inv-c', invoiceNumber: 'INV-0003' },
+      { studentId: S1, invoiceId: 'inv-a', invoiceNumber: 'INV-0001', status: 'draft' },
+      { studentId: S3, invoiceId: 'inv-c', invoiceNumber: 'INV-0003', status: 'partially_paid' },
     ]);
     expect(res.duplicateCount).toBe(2);
     expect(res.eligibleCount).toBe(1);
@@ -128,12 +132,12 @@ describe('InvoicesService.bulkPreview — duplicates', () => {
     const { service } = buildService();
     jest.spyOn(service, 'findBulkDuplicate').mockImplementation(async (studentId) => {
       if (studentId === S2) throw new Error('scan failed');
-      return studentId === S1 ? { invoiceId: 'inv-a', invoiceNumber: 'INV-0001' } : null;
+      return studentId === S1 ? { invoiceId: 'inv-a', invoiceNumber: 'INV-0001', status: 'issued' } : null;
     });
 
     const res = await service.bulkPreview(SCHOOL_ID, bulkDto([S1, S2, S3]), ctx);
 
-    expect(res.duplicates).toEqual([{ studentId: S1, invoiceId: 'inv-a', invoiceNumber: 'INV-0001' }]);
+    expect(res.duplicates).toEqual([{ studentId: S1, invoiceId: 'inv-a', invoiceNumber: 'INV-0001', status: 'issued' }]);
     expect(res.duplicateCount).toBe(1);
   });
 
@@ -155,7 +159,7 @@ describe('InvoicesService.generateBulk (sync) — invoiceIds + skippedStudents',
       fees: [FEE_GRADE_2],
       grades: { [S1]: '2', [S2]: '2', [S3]: '9', [S4]: '2' },
     });
-    stubDuplicates(service, { [S2]: { invoiceId: 'inv-existing', invoiceNumber: 'INV-0002' } });
+    stubDuplicates(service, { [S2]: { invoiceId: 'inv-existing', invoiceNumber: 'INV-0002', status: 'issued' } });
     jest.spyOn(service, 'generate').mockImplementation(async (_s, dto) => {
       if (dto.studentId === S4) {
         throw new ConflictException({

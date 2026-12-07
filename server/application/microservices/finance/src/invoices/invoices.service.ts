@@ -90,6 +90,7 @@ import type {
   InvoiceBlocker,
   InvoiceNotice,
   InvoicePreviewLine,
+  InvoiceStatus,
   InvoicePreviewResponse,
   InvoiceTotalsMonthBy,
   InvoiceTotalsResponse,
@@ -1072,7 +1073,7 @@ const PREVIEW_CONCURRENCY = 10;
  */
 export type BulkStudentResolution =
   | { status: 'no_applicable_fees' }
-  | { status: 'duplicate'; invoiceId: string; invoiceNumber: string }
+  | { status: 'duplicate'; invoiceId: string; invoiceNumber: string; invoiceStatus: InvoiceStatus }
   | { status: 'billable'; applicableFeeIds: string[] };
 
 /**
@@ -5652,7 +5653,7 @@ export class InvoicesService {
     resolutions.forEach((r, i) => {
       const studentId = studentIds[i];
       if (r?.status === 'duplicate') {
-        duplicates.push({ studentId, invoiceId: r.invoiceId, invoiceNumber: r.invoiceNumber });
+        duplicates.push({ studentId, invoiceId: r.invoiceId, invoiceNumber: r.invoiceNumber, status: r.invoiceStatus });
       } else if (r?.status === 'no_applicable_fees') {
         noApplicableFeeIds.add(studentId);
       } else if (r?.status === 'billable') {
@@ -5821,7 +5822,11 @@ export class InvoicesService {
       if (resolution.status === 'duplicate') {
         rows[i] = skipped({
           status: 'duplicate',
-          duplicateInvoice: { invoiceId: resolution.invoiceId, invoiceNumber: resolution.invoiceNumber },
+          duplicateInvoice: {
+            invoiceId: resolution.invoiceId,
+            invoiceNumber: resolution.invoiceNumber,
+            status: resolution.invoiceStatus,
+          },
         });
         return;
       }
@@ -6156,7 +6161,14 @@ export class InvoicesService {
       context,
       families,
     );
-    if (duplicate) return { status: 'duplicate', ...duplicate };
+    if (duplicate) {
+      return {
+        status: 'duplicate',
+        invoiceId: duplicate.invoiceId,
+        invoiceNumber: duplicate.invoiceNumber,
+        invoiceStatus: duplicate.status,
+      };
+    }
 
     return { status: 'billable', applicableFeeIds };
   }
@@ -6912,7 +6924,7 @@ export class InvoicesService {
     },
     context: RequestContext,
     families: FeeFamilies,
-  ): Promise<{ invoiceId: string; invoiceNumber: string } | null> {
+  ): Promise<{ invoiceId: string; invoiceNumber: string; status: InvoiceStatus } | null> {
     const idsOf = (frequency: string) =>
       applicableFees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
     const oneTimeIds = idsOf('one_time');
@@ -6928,13 +6940,15 @@ export class InvoicesService {
       dto.customLineItems,
       families,
     );
-    if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber };
+    if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber, status: period.status };
 
     const [yearlyBilled] = [
       ...findBilledOneTimeFees(invoices, oneTimeIds, dto.academicYear, families, dto.academicYearId).values(),
       ...findBilledAnnualFees(invoices, annualIds, dto.academicYear, families, dto.academicYearId).values(),
     ];
-    return yearlyBilled ? { invoiceId: yearlyBilled.invoiceId, invoiceNumber: yearlyBilled.invoiceNumber } : null;
+    return yearlyBilled
+      ? { invoiceId: yearlyBilled.invoiceId, invoiceNumber: yearlyBilled.invoiceNumber, status: yearlyBilled.status }
+      : null;
   }
 
   /**
