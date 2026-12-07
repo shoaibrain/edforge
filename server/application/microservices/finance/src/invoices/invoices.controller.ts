@@ -514,7 +514,7 @@ export class InvoicesController {
     // #477 — students no requested fee structure applies to.
     noApplicableFeesCount?: number;
     // Each student counted in duplicateCount, with the invoice that already
-    // bills them for this period. Same check, so length === duplicateCount.
+    // bills them for this period and its status. Same check, so length === duplicateCount.
     duplicates?: BulkPreviewDuplicate[];
     // detail=lines only.
     totals?: BulkPreviewTotals;

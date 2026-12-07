@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import type { BulkSkippedStudent } from '@aibrains/shared-types';
+import type { BulkSkippedStudent, InvoiceStatus } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
 
 /** What a bulk run produced: every draft it created, and every student it passed over (the job result). */
@@ -13,6 +13,8 @@ export interface BulkPreviewDuplicate {
   studentId: string;
   invoiceId: string;
   invoiceNumber: string;
+  /** The status of that invoice, e.g. a draft the operator can still issue. */
+  status: InvoiceStatus;
 }
 
 /**

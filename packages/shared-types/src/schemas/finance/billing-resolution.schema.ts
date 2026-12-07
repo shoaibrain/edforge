@@ -158,7 +158,12 @@ export const bulkPreviewStudentDetailSchema = z.object({
   status: bulkPreviewStudentStatusEnum.optional(),
   gradeLevel: z.string().nullable().optional(),
   enrollmentType: enrollmentTypeEnum.nullable().optional(),
-  duplicateInvoice: z.object({ invoiceId: z.string(), invoiceNumber: z.string() }).optional(),
+  /** The invoice that already bills the student; `status` is that invoice's status. */
+  duplicateInvoice: z.object({
+    invoiceId: z.string(),
+    invoiceNumber: z.string(),
+    status: invoiceStatusEnum.optional(),
+  }).optional(),
   /** What the student's invoice would carry. Empty unless `status` is billable or agreement_blocked. */
   lines: z.array(invoicePreviewLineSchema).optional(),
   /** The invoice total; 0 unless `status` is billable. */
