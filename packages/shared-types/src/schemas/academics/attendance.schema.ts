@@ -483,6 +483,8 @@ export const chronicAbsenceResponseSchema = z.object({
   tooNewCount: z.number().int().min(0),
   chronicThresholdPct: z.number().min(0).max(100),
   minimumRecordedDays: z.number().int().min(0),
+  /** School days (instructional) from startDate to endDate inclusive; null when the school calendar could not be read. */
+  schoolDays: z.number().int().min(0).nullable().optional(),
   hasMore: z.boolean(),
   lastEvaluatedKey: z.string().optional(),
   partial: z.literal(true).optional(),
