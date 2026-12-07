@@ -3,6 +3,7 @@ import {
   Get, Post,
   Body, Param, Query, Res,
   UseGuards, Req,
+  BadRequestException,
   ForbiddenException,
   ConflictException,
   PayloadTooLargeException,
@@ -13,6 +14,7 @@ import { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { PaymentsService, type PaymentListPage } from './payments.service';
 import { PaymentsSummaryService } from './payments-summary.service';
+import { FamilyBillingService } from '../family-billing/family-billing.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -53,6 +55,7 @@ export class PaymentsController {
 
     private readonly jobsDispatcher: JobsDispatcherService,
     private readonly paymentsSummaryService: PaymentsSummaryService,
+    private readonly familyBillingService: FamilyBillingService,
   ) {}
 
   // =========================================================================
@@ -137,8 +140,31 @@ export class PaymentsController {
     @Req() req: Request,
     // Receipt number (`RCP…`), invoice number (`INV…`), or a student name or number.
     @Query('search') search?: string,
+    // The payments of one student, or of every member of a family; one of these or `search`.
+    @Query('studentId') studentId?: string,
+    @Query('familyId') familyId?: string,
   ): Promise<PaymentListPage> {
     const context = buildRequestContext(tenant, req, schoolId);
+
+    const scopes = [studentId, familyId, search].filter((v) => typeof v === 'string' && v.trim() !== '');
+    if ((studentId?.trim() || familyId?.trim()) && scopes.length > 1) {
+      throw new BadRequestException({
+        code: FinanceErrors.PAYMENT_FILTER_CONFLICT,
+        message: 'Give at most one of studentId, familyId and search.',
+      });
+    }
+    if (studentId?.trim() || familyId?.trim()) {
+      const studentIds = studentId?.trim()
+        ? [studentId.trim()]
+        : (await this.familyBillingService.resolveFamilyMembersOrThrow(schoolId, familyId!.trim(), context))
+          .members.map((m) => m.studentId);
+      return this.paymentsService.listByStudents(schoolId, studentIds, context, {
+        status, gateway,
+        gradeLevel: gradeLevel?.trim() ? gradeLevel : undefined,
+        limit: limit ? parseInt(limit, 10) : undefined,
+        cursor,
+      });
+    }
 
     // Sprint B.2 — gradeLevel filter routes to GSI14. Mirror of
     // invoices.controller#list. Sparse on the index — payments without

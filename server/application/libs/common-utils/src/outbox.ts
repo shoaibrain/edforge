@@ -12,7 +12,8 @@ import { recordIamFailure } from './iam-metrics';
  *
  * A pending item is also in the sparse GSI15 (`gsi15pk = PENDING#OUTBOX`,
  * `gsi15sk = nextAttemptAt`), the same index the job janitors use, so the
- * sweep is one Query across tenants. Delivered and dead items leave it.
+ * sweep is one Query across tenants. Delivered, dead and cancelled items
+ * leave it; only a pending item is ever delivered.
  *
  * Handlers must be idempotent: an item can be delivered twice (a sweep that
  * races a dispatch, or a redelivered message), and a replay after delivery
@@ -23,7 +24,7 @@ export const OUTBOX_MAX_ATTEMPTS = 6;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_CAP_MS = 60 * 60_000;
 
-export type OutboxStatus = 'pending' | 'delivered' | 'dead';
+export type OutboxStatus = 'pending' | 'delivered' | 'dead' | 'cancelled';
 
 export interface OutboxItem<P extends Record<string, unknown> = Record<string, unknown>> {
   tenantId: string;
@@ -39,6 +40,7 @@ export interface OutboxItem<P extends Record<string, unknown> = Record<string, u
   lastError?: string;
   deliveredAt?: string;
   deadAt?: string;
+  cancelledAt?: string;
   gsi15pk?: string;
   gsi15sk?: string;
 }

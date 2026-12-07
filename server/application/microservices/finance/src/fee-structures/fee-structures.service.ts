@@ -1,4 +1,6 @@
-import { Injectable, Logger, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable, Logger, NotFoundException, ConflictException, BadRequestException, ServiceUnavailableException,
+} from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { buildAuditPut, pickAuditFields } from '../common/entities/finance-ledger-audit.entity';
@@ -13,9 +15,15 @@ import { feeStructureEntityToDto } from '../common/mappers/fee-structure.mapper'
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-structure-identity';
 import { buildFeeFamilies, type FeeFamilies } from './fee-families';
+import { summarizeFeeUsage } from './fee-usage';
+import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
+import { localIsoDate } from '@app/common-utils';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
-import type { FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto } from '@aibrains/shared-types';
+import type {
+  FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto, FeeStructureUsageResponse,
+} from '@aibrains/shared-types';
 
 /**
  * Resolve the array of grade codes a fee structure can be assigned to for
@@ -97,10 +105,15 @@ function isConditionalCancel(err: unknown): boolean {
 const CATALOG_PAGE_SIZE = 200;
 const CATALOG_MAX_PAGES = 50;
 
+const USAGE_CACHE_TTL_MS = 60_000;
+const USAGE_CACHE_MAX_ENTRIES = 200;
+
 @Injectable()
 export class FeeStructuresService {
   private readonly logger = new Logger(FeeStructuresService.name);
   private readonly auditLogger = new AuditLoggerService('finance-service');
+  usageLimits = { pageSize: 500, maxInvoices: 10_000, maxPages: 40, timeBudgetMs: 15_000 };
+  private readonly usageCache = new Map<string, { value: FeeStructureUsageResponse; at: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -285,6 +298,137 @@ export class FeeStructuresService {
     const rows: FeeStructureEntity[] = [];
     for (const year of years) rows.push(...(await this.readCatalogForYear(schoolId, year, false, context)));
     return buildFeeFamilies(rows, fees.map(fs => fs.feeStructureId));
+  }
+
+  /**
+   * What each fee family of the year billed (see `fee-usage.ts`). The year is
+   * its label, or its id resolved through identity. The year's invoices are
+   * read once, up to `usageLimits` (then `truncated`), and the answer is kept
+   * for USAGE_CACHE_TTL_MS.
+   */
+  async usage(
+    schoolId: string,
+    year: { academicYear?: string; academicYearId?: string },
+    context: RequestContext,
+  ): Promise<FeeStructureUsageResponse> {
+    const academicYear = await this.resolveYearLabel(schoolId, year, context);
+    const key = `${context.tenantId}:${schoolId}:${academicYear}`;
+    const cached = this.usageCache.get(key);
+    if (cached && Date.now() - cached.at < USAGE_CACHE_TTL_MS) return cached.value;
+
+    const [catalog, invoiceRead, agreements] = await Promise.all([
+      this.readCatalogForYear(schoolId, academicYear, false, context),
+      this.readYearInvoices(schoolId, academicYear, context),
+      this.readLiveAgreements(schoolId, context),
+    ]);
+    const value: FeeStructureUsageResponse = {
+      schoolId,
+      academicYear,
+      items: summarizeFeeUsage(catalog, invoiceRead.items, agreements),
+      truncated: invoiceRead.truncated,
+    };
+    if (this.usageCache.size >= USAGE_CACHE_MAX_ENTRIES) {
+      this.usageCache.delete(this.usageCache.keys().next().value!);
+    }
+    this.usageCache.set(key, { value, at: Date.now() });
+    return value;
+  }
+
+  private async resolveYearLabel(
+    schoolId: string,
+    year: { academicYear?: string; academicYearId?: string },
+    context: RequestContext,
+  ): Promise<string> {
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    const label = text(year.academicYear);
+    if (label) return label;
+    const yearId = text(year.academicYearId);
+    if (!yearId) {
+      throw new BadRequestException({
+        code: FinanceErrors.ACADEMIC_YEAR_REQUIRED,
+        message: 'academicYear or academicYearId is required',
+      });
+    }
+    const years = await this.identityClient.getAcademicYears(schoolId, context);
+    if (!years) {
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The academic year could not be looked up; try again',
+      });
+    }
+    const found = years.find((y) => y.yearId === yearId);
+    if (!found) {
+      throw new BadRequestException({
+        code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND,
+        message: `Academic year ${yearId} not found for this school`,
+      });
+    }
+    return found.name;
+  }
+
+  private async readYearInvoices(
+    schoolId: string,
+    academicYear: string,
+    context: RequestContext,
+  ): Promise<{ items: InvoiceEntity[]; truncated: boolean }> {
+    const { pageSize, maxInvoices, maxPages, timeBudgetMs } = this.usageLimits;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const started = Date.now();
+    const items: InvoiceEntity[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const result = await this.dynamoDBClient.queryGSI<InvoiceEntity>(
+        client,
+        'GSI1',
+        gsi1pk,
+        'INVOICE#',
+        'begins_with',
+        'academicYear = :academicYear',
+        { ':academicYear': academicYear },
+        undefined,
+        pageSize,
+        true,
+        decodeCursor(cursor),
+      );
+      items.push(...result.items);
+      if (!result.lastEvaluatedKey) return { items, truncated: false };
+      cursor = result.lastEvaluatedKey;
+      if (items.length >= maxInvoices || Date.now() - started >= timeBudgetMs) break;
+    }
+    this.logger.warn(`usage: schoolId=${schoolId} stopped at ${items.length} invoices; figures are partial`);
+    return { items, truncated: true };
+  }
+
+  /** Agreements live on the school's today; undefined when they could not be read. */
+  private async readLiveAgreements(
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<BillingAgreementEntity[] | undefined> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+      const tz = (await this.identityClient.getTenantTimezone(context).catch(() => null)) || 'UTC';
+      const today = localIsoDate(tz);
+      const rows: BillingAgreementEntity[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < this.usageLimits.maxPages; page++) {
+        const result = await this.dynamoDBClient.queryGSI<BillingAgreementEntity>(
+          client, 'GSI1', gsi1pk, 'AGREEMENT#active#', 'begins_with',
+          undefined, undefined, undefined, this.usageLimits.pageSize, true, decodeCursor(cursor),
+        );
+        rows.push(...result.items);
+        if (!result.lastEvaluatedKey) {
+          return rows.filter((a) => a.isActive !== false && a.effectiveFrom <= today && today <= a.effectiveTo);
+        }
+        cursor = result.lastEvaluatedKey;
+      }
+      this.logger.warn(`usage: schoolId=${schoolId} active agreements past ${this.usageLimits.maxPages} pages; counts left out`);
+      return undefined;
+    } catch (err: unknown) {
+      this.logger.warn(`usage: agreements unread: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+      return undefined;
+    }
   }
 
   private async readCatalogForYear(

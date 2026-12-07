@@ -14,7 +14,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { Readable } from 'stream';
-import { InvoicesService, PreviewBillingSource } from './invoices.service';
+import { InvoicesService, PreviewBillingSource, readsGradeIndex, type InvoiceDateRange } from './invoices.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -24,7 +24,14 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ, CreateChargeAdjustmentDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
-import { bulkPdfExportSchema, customLineItemSchema, type BulkPdfExportDto } from '@aibrains/shared-types';
+import {
+  bulkPdfExportSchema,
+  customLineItemSchema,
+  invoiceStatusEnum,
+  invoiceTotalsMonthByEnum,
+  type BulkPdfExportDto,
+  type InvoiceTotalsMonthBy,
+} from '@aibrains/shared-types';
 import { buildRequestContext, type IdempotencyClaim } from '../common/entities/base.entity';
 import type {
   BulkGenerateSyncResult,
@@ -33,6 +40,7 @@ import type {
   CustomLineItem,
   Invoice,
   InvoicePreviewResponse,
+  InvoiceTotalsResponse,
 } from '@aibrains/shared-types';
 import type { InvoiceProvenanceDto } from './invoices.service';
 import type { BulkPreviewDuplicate } from './bulk-generate-result';
@@ -113,6 +121,74 @@ function listQueryParts(raw: unknown): string[] | undefined {
       ? Object.values(raw)
       : undefined;
   return items?.every((item) => typeof item === 'string') ? items : undefined;
+}
+
+/**
+ * `status` on an invoice list: one status, or a comma list or repeated
+ * parameter (`issued,partially_paid,overdue`) whose values must each be an
+ * invoice status (400 INVALID_INVOICE_STATUS). A single value is checked only
+ * when `strict`: on the list it keeps its old meaning, where an unknown one
+ * matches nothing.
+ */
+export function parseInvoiceStatusQuery(raw: unknown, strict = false): string | string[] | undefined {
+  const values = parseListQuery('status', raw);
+  if (!values) return undefined;
+  if (values.length === 1 && !strict) return values[0];
+  const unknown = values.filter((value) => !invoiceStatusEnum.safeParse(value).success);
+  if (unknown.length > 0) {
+    throw new BadRequestException({
+      code: FinanceErrors.INVALID_INVOICE_STATUS,
+      message: `Unknown invoice status ${unknown.map((v) => `'${v}'`).join(', ')}; expected ${invoiceStatusEnum.options.join(', ')}`,
+    });
+  }
+  return values.length === 1 ? values[0] : values;
+}
+
+function isIsoDate(value: string): boolean {
+  const day = new Date(`${value}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(day.getTime()) && day.toISOString().startsWith(value);
+}
+
+/**
+ * Inclusive `dueFrom`/`dueTo` and `issuedFrom`/`issuedTo` of an invoice list:
+ * each a YYYY-MM-DD date (400 INVALID_DATE), each `from` on or before its
+ * `to` (400 INVALID_DATE_RANGE). Absent or empty bounds are left out.
+ */
+export function parseInvoiceDateRange(raw: Record<keyof InvoiceDateRange, unknown>): InvoiceDateRange {
+  const range: InvoiceDateRange = {};
+  for (const field of ['dueFrom', 'dueTo', 'issuedFrom', 'issuedTo'] as const) {
+    const value = raw[field];
+    if (value === undefined || value === '') continue;
+    if (typeof value !== 'string' || !isIsoDate(value)) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE,
+        message: `${field} must be a date (YYYY-MM-DD); got ${JSON.stringify(value)}`,
+      });
+    }
+    range[field] = value;
+  }
+  for (const [from, to] of [['dueFrom', 'dueTo'], ['issuedFrom', 'issuedTo']] as const) {
+    const [start, end] = [range[from], range[to]];
+    if (start && end && start > end) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: `${from} (${start}) must be on or before ${to} (${end})`,
+      });
+    }
+  }
+  return range;
+}
+
+/** A list search: an invoice number (`INV…`) narrows by number; anything else is a student name or number. */
+function listSearch(
+  search: string | undefined,
+  invoiceNumber: string | undefined,
+): { invoiceNumber?: string; search?: string } {
+  const number = numberSearch(search);
+  return {
+    invoiceNumber: invoiceNumber || (number?.kind === 'invoice' ? number.prefix : undefined),
+    search: number ? undefined : searchTerm(search),
+  };
 }
 
 /**
@@ -223,7 +299,8 @@ export class InvoicesController {
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
-    @Query('status') status: string,
+    // One status or a list (`issued,partially_paid,overdue`).
+    @Query('status') statusRaw: unknown,
     @Query('studentId') studentId: string,
     @Query('academicYear') academicYear: string,
     @Query('gradeLevel') gradeLevel: string,
@@ -239,8 +316,15 @@ export class InvoicesController {
     @Query('search') search?: string,
     // Invoices priced by one agreement version chain (a filter, pages filled).
     @Query('agreementChainId') agreementChainIdRaw?: string,
+    // Inclusive YYYY-MM-DD bounds on dueDate / issuedDate.
+    @Query('dueFrom') dueFrom?: string,
+    @Query('dueTo') dueTo?: string,
+    @Query('issuedFrom') issuedFrom?: string,
+    @Query('issuedTo') issuedTo?: string,
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
+    const status = parseInvoiceStatusQuery(statusRaw);
+    const dates = parseInvoiceDateRange({ dueFrom, dueTo, issuedFrom, issuedTo });
     const billingSource = (billingSourceRaw || undefined) as
       | 'agreement'
       | 'standard'
@@ -254,9 +338,7 @@ export class InvoicesController {
     // &gradeLevel=X previously leaked every grade-X invoice school-wide
     // to a parent who owned any one student).
     const scopedStudentId = studentId;
-    const number = numberSearch(search);
-    const numberPrefix = invoiceNumber || (number?.kind === 'invoice' ? number.prefix : undefined);
-    const nameTerm = number ? undefined : searchTerm(search);
+    const { invoiceNumber: numberPrefix, search: nameTerm } = listSearch(search, invoiceNumber);
     if (tenant.globalRole !== 'TenantAdmin') {
       const access = await this.identityClient.getFinanceAccess(schoolId, context);
       if (access === 'none') {
@@ -270,7 +352,7 @@ export class InvoicesController {
         if (scopedStudentId) {
           await this.identityClient.enforceStudentOwnership(scopedStudentId, schoolId, context);
           return familyPage(await this.invoicesService.listForStudents(schoolId, [scopedStudentId], context, {
-            status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
+            status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
             limit: limit ? parseInt(limit, 10) : 50,
             cursor,
           }));
@@ -286,7 +368,7 @@ export class InvoicesController {
         }
         // Query per-student via GSI2 and merge results
         return familyPage(await this.invoicesService.listForStudents(schoolId, linkedStudentIds, context, {
-          status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
+          status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
           limit: limit ? parseInt(limit, 10) : 50,
           cursor,
         }));
@@ -305,9 +387,9 @@ export class InvoicesController {
     // grade becomes a filter on it in list() instead.
     // A name search reads each matched student's own partition, where the
     // grade is a filter, so it does not route to GSI14.
-    if (gradeLevel && gradeLevel.trim() && !scopedStudentId && !nameTerm) {
+    if (readsGradeIndex({ gradeLevel, studentId: scopedStudentId, search: nameTerm })) {
       return this.invoicesService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix,
+        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, ...dates,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       });
@@ -315,13 +397,55 @@ export class InvoicesController {
 
     return this.invoicesService.list(schoolId, context, {
       status, studentId: scopedStudentId, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel,
-      search: nameTerm,
+      search: nameTerm, ...dates,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
   }
 
   // Static routes MUST be defined before dynamic :id routes in NestJS
+
+  /**
+   * Totals of every invoice `GET …/invoices` returns for the same filters
+   * (see `invoiceTotalsResponseSchema`), plus `monthBy=due|issued` for
+   * `byMonth`. Finance staff only, like the school-wide list.
+   */
+  @Get('totals')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async totals(
+    @Param('schoolId') schoolId: string,
+    @Query('status') statusRaw: unknown,
+    @Query('studentId') studentId: string | undefined,
+    @Query('academicYear') academicYear: string | undefined,
+    @Query('gradeLevel') gradeLevel: string | undefined,
+    @Query('billingSource') billingSource: string | undefined,
+    @Query('invoiceNumber') invoiceNumber: string | undefined,
+    @Query('search') search: string | undefined,
+    @Query('agreementChainId') agreementChainId: string | undefined,
+    @Query('dueFrom') dueFrom: string | undefined,
+    @Query('dueTo') dueTo: string | undefined,
+    @Query('issuedFrom') issuedFrom: string | undefined,
+    @Query('issuedTo') issuedTo: string | undefined,
+    @Query('monthBy') monthBy: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<InvoiceTotalsResponse> {
+    if (monthBy !== undefined && !invoiceTotalsMonthByEnum.safeParse(monthBy).success) {
+      throw new BadRequestException(`Unknown monthBy "${monthBy}"; expected "due" or "issued".`);
+    }
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.invoicesService.totals(schoolId, context, {
+      status: parseInvoiceStatusQuery(statusRaw, true),
+      studentId: studentId || undefined,
+      academicYear: academicYear || undefined,
+      gradeLevel: gradeLevel || undefined,
+      billingSource: (billingSource || undefined) as 'agreement' | 'standard' | undefined,
+      agreementChainId: agreementChainId?.trim() || undefined,
+      ...listSearch(search, invoiceNumber || undefined),
+      ...parseInvoiceDateRange({ dueFrom, dueTo, issuedFrom, issuedTo }),
+    }, monthBy as InvoiceTotalsMonthBy | undefined);
+  }
 
   /**
    * Bulk Ops Sprint C.6 — read-only preview backing the wizard
@@ -390,7 +514,7 @@ export class InvoicesController {
     // #477 — students no requested fee structure applies to.
     noApplicableFeesCount?: number;
     // Each student counted in duplicateCount, with the invoice that already
-    // bills them for this period. Same check, so length === duplicateCount.
+    // bills them for this period and its status. Same check, so length === duplicateCount.
     duplicates?: BulkPreviewDuplicate[];
     // detail=lines only.
     totals?: BulkPreviewTotals;

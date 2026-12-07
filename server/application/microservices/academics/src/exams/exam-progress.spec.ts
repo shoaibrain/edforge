@@ -60,6 +60,74 @@ describe('listExams papersTotal', () => {
   });
 });
 
+describe('listExams result-card counts', () => {
+  const E3 = '66666666-6666-4666-8666-666666666666';
+  const list = (...items: any[]) => jest.fn<any>(async (_c: any, _i: string, _pk: string, sk: string) => (sk === 'exam#' ? { items, hasMore: false } : { items: [], hasMore: false }));
+  const cardsOf = (pages: Record<string, any[][]>, fail: string[] = []) => jest.fn<any>(async (cmd: any) => {
+    const examId = cmd.params.ExpressionAttributeValues[':pk'].replace('exam#', '');
+    if (fail.includes(examId)) throw new Error('throttled');
+    const index = cmd.params.ExclusiveStartKey?.page ?? 0;
+    const examPages = pages[examId] ?? [[]];
+    return { Items: examPages[index], LastEvaluatedKey: index + 1 < examPages.length ? { page: index + 1 } : undefined };
+  });
+  const run = (queryGSI: any, send: any) => service({ queryGSI, getClient: jest.fn<any>().mockResolvedValue({ send }), getTableName: () => 'tbl' }).listExams('s1', ctx);
+
+  it('tallies live draft and published cards of generated exams over every page; other exams are untouched', async () => {
+    const send = cardsOf({
+      [E1]: [
+        [{ status: 'draft', isActive: true }, { status: 'published', isActive: true }, { status: 'draft', isActive: false }],
+        [{ status: 'draft' }, { status: 'published', isActive: true }],
+      ],
+      [E3]: [[]],
+    });
+    const out = await run(list(
+      exam(E1, { status: 'closed', resultGenerationStatus: 'generated' }),
+      exam(E2, { status: 'closed', resultGenerationStatus: 'pending' }),
+      exam(E3, { status: 'published', resultGenerationStatus: 'generated' }),
+    ), send);
+    expect(out.items.map((e) => [e.examId, e.resultCardsDraftCount, e.resultCardsPublishedCount])).toEqual([
+      [E1, 2, 2],
+      [E2, undefined, undefined],
+      [E3, 0, 0],
+    ]);
+    expect(out.items[1]).not.toHaveProperty('resultCardsDraftCount');
+    const reads = send.mock.calls.map((c: any) => c[0].params);
+    expect(reads.map((r: any) => r.ExpressionAttributeValues[':pk'])).toEqual([`exam#${E1}`, `exam#${E3}`, `exam#${E1}`]);
+    expect(reads[0]).toMatchObject({ TableName: 'tbl', IndexName: 'GSI3', ProjectionExpression: '#status, isActive', ExpressionAttributeValues: { ':sk': 'result-card#' } });
+    for (const item of out.items) expect(examResponseSchema.parse(item)).toEqual(item);
+  });
+
+  it('a failed count read leaves both counts out for that exam only', async () => {
+    const send = cardsOf({ [E2]: [[{ status: 'published', isActive: true }]] }, [E1]);
+    const out = await run(list(
+      exam(E1, { status: 'closed', resultGenerationStatus: 'generated' }),
+      exam(E2, { status: 'closed', resultGenerationStatus: 'generated' }),
+    ), send);
+    expect(out.items[0]).not.toHaveProperty('resultCardsDraftCount');
+    expect(out.items[0]).not.toHaveProperty('resultCardsPublishedCount');
+    expect(out.items[1]).toMatchObject({ resultCardsDraftCount: 0, resultCardsPublishedCount: 1, papersTotal: 0 });
+  });
+
+  it('reads at most five exams at a time, and none when no exam is generated', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const send = jest.fn<any>(async () => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      inFlight--;
+      return { Items: [] };
+    });
+    const exams = Array.from({ length: 12 }, (_, i) => exam(`exam-${i}`, { status: 'closed', resultGenerationStatus: 'generated' }));
+    await run(list(...exams), send);
+    expect(send).toHaveBeenCalledTimes(12);
+    expect(peak).toBeLessThanOrEqual(5);
+
+    const none = jest.fn<any>();
+    await run(list(exam(E1, { status: 'closed', resultGenerationStatus: 'failed' })), none);
+    expect(none).not.toHaveBeenCalled();
+  });
+});
+
 describe('transitionStatus publishedAt', () => {
   it('publishing stamps publishedAt; any other transition does not', async () => {
     const publish = jest.fn<any>(async () => exam(E1, { status: 'published', publishedAt: 'x' }));

@@ -4,6 +4,11 @@
  * Response types for the aggregated dashboard overview endpoint.
  */
 
+import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
+
+export const DASHBOARD_INCLUDES = ['trend', 'alerts'] as const;
+export type DashboardInclude = (typeof DASHBOARD_INCLUDES)[number];
+
 export interface DashboardEnrollmentSummary {
   totalEnrolled: number;
   byGradeLevel: Record<string, number>;
@@ -38,6 +43,12 @@ export interface DashboardOverviewDto {
 
   /** Today's attendance summary */
   attendance: DashboardAttendanceSummary | null;
+
+  /** include=trend: what GET /academics/attendance/trend returns for the 30 days to `date`. */
+  attendanceTrend?: DailyAttendanceSummaryDto[];
+
+  /** include=alerts: the at-risk total GET /academics/attendance/alerts reports for the 90 days to `date`; left out when that read is partial or fails. */
+  alertCount?: number;
 
   /** Internal: whether this response was served from cache */
   _cached: boolean;

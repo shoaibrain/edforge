@@ -58,6 +58,7 @@ import type {
   StaffLifecycleResultDto,
   StaffAccountResultDto,
   StaffSummaryDto,
+  StaffScheduledChangeResponseDto,
 } from '@aibrains/shared-types';
 import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
@@ -168,7 +169,7 @@ export class StaffController {
     }
     const rows = await this.staffService.schoolStaff(query.schoolId, context);
     const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
-    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, accessStatus: access[i].accessStatus })));
+    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, assignment: r.assignment, accessStatus: access[i].accessStatus })));
   }
 
   @Get('by-email')
@@ -265,6 +266,35 @@ export class StaffController {
     return result.outcome === 'applied'
       ? staffEntityToDto(result.staff)
       : { outcome: 'scheduled', plan: result.plan, scheduledId: result.scheduledId };
+  }
+
+  /**
+   * #1555 — the pending future-dated change the PATCH above scheduled, `{ item: null }`
+   * when none is pending. On this path rather than its own to stay inside the API GW
+   * resource budget (quota L-01C8A9E0).
+   */
+  @Get(':staffId/employment-status')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async getScheduledChange(
+    @Param('staffId') staffId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StaffScheduledChangeResponseDto> {
+    return { item: await this.lifecycle.scheduledChange(staffId, this.buildContext(tenant, req)) };
+  }
+
+  /** #1555 — cancel the pending scheduled change before it runs. */
+  @Delete(':staffId/employment-status')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async cancelScheduledChange(
+    @Param('staffId') staffId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<void> {
+    await this.lifecycle.cancelScheduledChange(staffId, this.buildContext(tenant, req));
   }
 
   // ============================================

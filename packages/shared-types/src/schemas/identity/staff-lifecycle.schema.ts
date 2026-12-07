@@ -9,7 +9,7 @@
  */
 
 import { z } from 'zod';
-import { dateSchema } from '../common';
+import { dateSchema, isoDateSchema } from '../common';
 import { employmentStatusSchema } from './staff.schema';
 
 // ============================================
@@ -60,6 +60,33 @@ export const staffLifecycleResultSchema = z.object({
   scheduledId: z.string().optional(),
 });
 export type StaffLifecycleResultDto = z.infer<typeof staffLifecycleResultSchema>;
+
+// ============================================
+// Scheduled change (#1555)
+// ============================================
+
+/**
+ * The pending future-dated change of `GET /staff/:staffId/employment-status`;
+ * `scheduledId` is the `scheduledId` the PATCH returned. `dueAt` is when it
+ * runs next: the start of `effectiveDate` in the tenant's timezone, later
+ * after a failed attempt.
+ */
+export const staffScheduledChangeSchema = z.object({
+  scheduledId: z.string(),
+  employmentStatus: employmentStatusSchema,
+  effectiveDate: dateSchema,
+  reason: z.string().optional(),
+  notes: z.string().optional(),
+  createdAt: isoDateSchema,
+  dueAt: isoDateSchema,
+});
+export type StaffScheduledChangeDto = z.infer<typeof staffScheduledChangeSchema>;
+
+/** `item` is null when nothing is pending (none was scheduled, it ran, or it was cancelled). */
+export const staffScheduledChangeResponseSchema = z.object({
+  item: staffScheduledChangeSchema.nullable(),
+});
+export type StaffScheduledChangeResponseDto = z.infer<typeof staffScheduledChangeResponseSchema>;
 
 /** `?dryRun=true` returns the plan only. */
 export const staffLifecycleQuerySchema = z.object({

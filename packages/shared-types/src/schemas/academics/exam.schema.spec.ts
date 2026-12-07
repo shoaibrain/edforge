@@ -226,24 +226,32 @@ describe('Exam schemas (A.3.2 + A.3.8 + A.3.10)', () => {
   // examResponseSchema (smoke — shape only)
   // ============================================
   describe('examResponseSchema', () => {
+    const response = {
+      examId: '99999999-9999-9999-9999-999999999999',
+      schoolId: '11111111-1111-1111-1111-111111111111',
+      tenantId: 'tenant-001',
+      examName: 'Term 1 Final',
+      academicYearId: '22222222-2222-2222-2222-222222222222',
+      termId: '33333333-3333-3333-3333-333333333333',
+      examType: 'terminal',
+      startDate: '2026-06-01',
+      endDate: '2026-06-15',
+      status: 'scheduled',
+      isActive: true,
+      version: 1,
+      createdAt: '2026-05-22T10:00:00.000Z',
+      updatedAt: '2026-05-22T10:00:00.000Z',
+    };
+
     it('accepts a full response shape', () => {
-      const r = examResponseSchema.safeParse({
-        examId: '99999999-9999-9999-9999-999999999999',
-        schoolId: '11111111-1111-1111-1111-111111111111',
-        tenantId: 'tenant-001',
-        examName: 'Term 1 Final',
-        academicYearId: '22222222-2222-2222-2222-222222222222',
-        termId: '33333333-3333-3333-3333-333333333333',
-        examType: 'terminal',
-        startDate: '2026-06-01',
-        endDate: '2026-06-15',
-        status: 'scheduled',
-        isActive: true,
-        version: 1,
-        createdAt: '2026-05-22T10:00:00.000Z',
-        updatedAt: '2026-05-22T10:00:00.000Z',
-      });
-      expect(r.success).toBe(true);
+      expect(examResponseSchema.safeParse(response).success).toBe(true);
+    });
+
+    it('accepts result-card counts on a list item and rejects negative or fractional ones', () => {
+      const generated = { ...response, status: 'closed', resultGenerationStatus: 'generated' };
+      expect(examResponseSchema.parse({ ...generated, resultCardsDraftCount: 3, resultCardsPublishedCount: 0 })).toMatchObject({ resultCardsDraftCount: 3, resultCardsPublishedCount: 0 });
+      expect(examResponseSchema.safeParse({ ...generated, resultCardsDraftCount: -1 }).success).toBe(false);
+      expect(examResponseSchema.safeParse({ ...generated, resultCardsPublishedCount: 1.5 }).success).toBe(false);
     });
   });
 });

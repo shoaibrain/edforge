@@ -67,6 +67,7 @@ function buildController(overrides: {
     {} as any,
     new JobsDispatcherService({}), // C3.7 — inline transport, as before
   {} as any,
+  {} as any,
 );
   return { controller, paymentsService, identityClient };
 }

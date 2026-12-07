@@ -63,6 +63,7 @@ staff GET /finance/schools/:schoolId/families/:familyId/open-invoices
 staff GET /finance/schools/:schoolId/families/:familyId/summary
 staff GET /finance/schools/:schoolId/invoices/bulk-preview
 staff GET /finance/schools/:schoolId/invoices/export
+staff GET /finance/schools/:schoolId/invoices/totals
 staff GET /finance/schools/:schoolId/payments
 staff GET /finance/schools/:schoolId/payments/export
 staff GET /finance/schools/:schoolId/payments/summary
@@ -73,6 +74,7 @@ staff GET /finance/schools/:schoolId/student-accounts/summary
 staff GET /finance/schools/:schoolId/students/:studentId/billable-fees
 staff GET /finance/schools/:schoolId/students/:studentId/fee-assignments
 staff GET /finance/schools/:schoolId/fee-structures/:feeStructureId/assignments
+staff GET /finance/schools/:schoolId/fee-structures/usage
 staff GET /finance/students/:studentId/agreements/summary
 
 # School configuration (no family's money)

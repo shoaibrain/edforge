@@ -5,7 +5,9 @@
  * staff member has then, recording when it ran; one no longer allowed is
  * skipped, not retried.
  */
-import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { staffScheduledChangeResponseSchema } from '@aibrains/shared-types';
+import { createAccessHarness, PERSONAS, roleTable } from '../../../../test/access-harness';
 import { LifecycleTable } from './staff-lifecycle-table.fixture';
 import { RoleSyncService } from '../roles/role-sync.service';
 import { StaffLifecycleService } from './staff-lifecycle.service';
@@ -125,5 +127,135 @@ describe('staff "today" is the school\'s day (#1545)', () => {
   it('with no tenant timezone, today stays the UTC day', async () => {
     const { svc } = setup();
     await expect(svc.execute(STAFF, dto('terminated', '2026-12-01'), admin, KATHMANDU_0030)).resolves.toMatchObject({ outcome: 'scheduled' });
+  });
+});
+
+describe('read and cancel a scheduled staff change (#1555)', () => {
+  beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
+  afterEach(() => jest.restoreAllMocks());
+
+  const controllerFor = (svc: StaffLifecycleService) => new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never);
+  const tenant = { tenantId: T, userId: 'admin-1', globalRole: 'TenantAdmin' } as never;
+  const req = { headers: {} } as never;
+  /** The sparse GSI15 the sweep queries (jest.setup's QueryCommand keeps its input as `params`): rows holding both keys, due by `:now`. */
+  const dueIndex = (table: LifecycleTable) => ({
+    send: async (cmd: { params: { IndexName: string; ExpressionAttributeValues: Record<string, string> } }) => {
+      expect(cmd.params.IndexName).toBe('GSI15');
+      const v = cmd.params.ExpressionAttributeValues;
+      return { Items: [...table.rows.values()].filter((r) => r.gsi15pk === v[':pk'] && typeof r.gsi15sk === 'string' && r.gsi15sk <= v[':now']) };
+    },
+  });
+
+  it('a pending schedule reads back with its request and due time', async () => {
+    const { svc } = setup();
+    await svc.execute(STAFF, { employmentStatus: 'terminated', effectiveDate: '2026-12-01', reason: 'contract ended', notes: 'handover done' } as never, admin, TODAY);
+    const body = await controllerFor(svc).getScheduledChange(STAFF, tenant, req);
+    expect(staffScheduledChangeResponseSchema.parse(body)).toEqual({
+      item: {
+        scheduledId: `lifecycle-${STAFF}`, employmentStatus: 'terminated', effectiveDate: '2026-12-01', reason: 'contract ended', notes: 'handover done',
+        createdAt: TODAY.toISOString(), dueAt: '2026-12-01T00:00:00.000Z',
+      },
+    });
+  });
+
+  it('nothing scheduled, or a schedule that already ran, reads as { item: null }; an unknown staff member is 404', async () => {
+    const { svc, table, handlers, scheduled } = setup();
+    await expect(controllerFor(svc).getScheduledChange(STAFF, tenant, req)).resolves.toEqual({ item: null });
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    await new IdentityOutbox(table as never).deliver(scheduled()! as never, handlers(() => ON_THE_DAY));
+    await expect(controllerFor(svc).getScheduledChange(STAFF, tenant, req)).resolves.toEqual({ item: null });
+    await expect(svc.scheduledChange('nobody', admin)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('cancel: one transaction marks the pending row cancelled, takes it out of the due index and writes the audit row', async () => {
+    const { svc, table, scheduled, like } = setup();
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    const tx = jest.spyOn(table, 'transactWrite');
+    await expect(controllerFor(svc).cancelScheduledChange(STAFF, tenant, req)).resolves.toBeUndefined();
+
+    expect(tx).toHaveBeenCalledTimes(1);
+    const [update, audit] = tx.mock.calls[0][1] as Array<{ Update?: Record<string, any>; Put?: Record<string, any> }>;
+    expect(update.Update).toMatchObject({
+      Key: { tenantId: T, entityKey: `OUTBOX#lifecycle-${STAFF}` },
+      UpdateExpression: 'SET #status = :cancelled, cancelledAt = :at REMOVE gsi15pk, gsi15sk',
+      ConditionExpression: '#status = :pending',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: expect.objectContaining({ ':cancelled': 'cancelled', ':pending': 'pending' }),
+    });
+    expect(audit.Put).toMatchObject({
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+      Item: {
+        entityType: 'PEOPLE_AUDIT', action: 'STAFF_EMPLOYMENT_SCHEDULE_CANCELLED', target: { type: 'STAFF', id: STAFF },
+        subject: { staffId: STAFF, userId: 'u1' }, before: { employmentStatus: 'terminated', effectiveDate: '2026-12-01' }, actor: { userId: 'admin-1' },
+      },
+    });
+    expect(scheduled()).toMatchObject({ status: 'cancelled', cancelledAt: expect.any(String) });
+    expect(scheduled()).not.toHaveProperty('gsi15pk');
+    expect(scheduled()).not.toHaveProperty('gsi15sk');
+    expect(like('AUDIT#PEOPLE#').filter((r) => r.action === 'STAFF_EMPLOYMENT_SCHEDULE_CANCELLED')).toHaveLength(1);
+    await expect(svc.scheduledChange(STAFF, admin)).resolves.toBeNull();
+  });
+
+  it('the sweep\'s due query never picks a cancelled schedule; it would have run it otherwise', async () => {
+    const { svc, table, handlers, staff } = setup();
+    jest.spyOn(table, 'getSystemClient').mockReturnValue(dueIndex(table) as never);
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    await svc.cancelScheduledChange(STAFF, admin);
+    await expect(new IdentityOutbox(table as never).sweep(handlers(() => ON_THE_DAY), ON_THE_DAY))
+      .resolves.toEqual({ delivered: 0, 'already-done': 0, retry: 0, dead: 0, unknown: 0 });
+    expect(staff().employmentStatus).toBe('active');
+
+    const control = setup();
+    jest.spyOn(control.table, 'getSystemClient').mockReturnValue(dueIndex(control.table) as never);
+    await control.svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    await expect(new IdentityOutbox(control.table as never).sweep(control.handlers(() => ON_THE_DAY), ON_THE_DAY)).resolves.toMatchObject({ delivered: 1 });
+    expect(control.staff().employmentStatus).toBe('terminated');
+  });
+
+  it('after a cancel a new schedule replaces the row and is pending again', async () => {
+    const { svc, scheduled } = setup();
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    await svc.cancelScheduledChange(STAFF, admin);
+    await expect(svc.execute(STAFF, dto('resigned', '2026-12-15'), admin, TODAY)).resolves.toMatchObject({ outcome: 'scheduled' });
+    expect(scheduled()).toMatchObject({ status: 'pending', gsi15pk: 'PENDING#OUTBOX', gsi15sk: '2026-12-15T00:00:00.000Z', payload: { request: { employmentStatus: 'resigned' } } });
+    expect(scheduled()).not.toHaveProperty('cancelledAt');
+    await expect(svc.scheduledChange(STAFF, admin)).resolves.toMatchObject({ employmentStatus: 'resigned', effectiveDate: '2026-12-15' });
+  });
+
+  it('nothing pending is 404 SCHEDULED_CHANGE_NOT_FOUND (none, already cancelled, or already run); an unknown staff member is 404', async () => {
+    const { svc, table, handlers, scheduled } = setup();
+    const code = (p: Promise<unknown>) => p.catch((e) => [e.constructor, e.getResponse().code]);
+    await expect(code(svc.cancelScheduledChange(STAFF, admin))).resolves.toEqual([NotFoundException, 'SCHEDULED_CHANGE_NOT_FOUND']);
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    await svc.cancelScheduledChange(STAFF, admin);
+    await expect(code(svc.cancelScheduledChange(STAFF, admin))).resolves.toEqual([NotFoundException, 'SCHEDULED_CHANGE_NOT_FOUND']);
+    await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+    await new IdentityOutbox(table as never).deliver(scheduled()! as never, handlers(() => ON_THE_DAY));
+    await expect(code(svc.cancelScheduledChange(STAFF, admin))).resolves.toEqual([NotFoundException, 'SCHEDULED_CHANGE_NOT_FOUND']);
+    await expect(svc.cancelScheduledChange('nobody', admin)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('a schedule that runs between the read and the cancel is 409 SCHEDULED_CHANGE_ALREADY_APPLIED; one cancelled meanwhile is 404; nothing is written', async () => {
+    for (const [raced, expected] of [['delivered', [ConflictException, 'SCHEDULED_CHANGE_ALREADY_APPLIED']], ['cancelled', [NotFoundException, 'SCHEDULED_CHANGE_NOT_FOUND']]] as const) {
+      const { svc, table, scheduled, like } = setup();
+      await svc.execute(STAFF, dto('terminated'), admin, TODAY);
+      const tx = table.transactWrite.bind(table);
+      jest.spyOn(table, 'transactWrite').mockImplementationOnce(async (...args: Parameters<typeof table.transactWrite>) => {
+        table.rows.set(`${T}|OUTBOX#lifecycle-${STAFF}`, { ...scheduled()!, status: raced });
+        return tx(...args);
+      });
+      const err = await svc.cancelScheduledChange(STAFF, admin).catch((e) => e);
+      expect([err.constructor, err.getResponse().code]).toEqual(expected);
+      expect(scheduled()).toMatchObject({ status: raced });
+      expect(like('AUDIT#PEOPLE#').filter((r) => r.action === 'STAFF_EMPLOYMENT_SCHEDULE_CANCELLED')).toHaveLength(0);
+    }
+  });
+
+  it('role table: both routes are TenantAdmin only, as the employment-status PATCH', async () => {
+    for (const handler of [StaffController.prototype.getScheduledChange, StaffController.prototype.cancelScheduledChange]) {
+      const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
+      const out = await roleTable(h, { controller: StaffController, handler, params: { staffId: STAFF } }, async () => undefined);
+      expect(out).toEqual(Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403])));
+    }
   });
 });

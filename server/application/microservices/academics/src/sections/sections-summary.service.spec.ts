@@ -11,8 +11,12 @@ const enroll = (sectionId: string, studentId: string) => ({ sectionId, studentId
 const attend = (sectionId: string, studentId: string, status: string, over: Record<string, unknown> = {}) => ({ sectionId, studentId, status, ...over });
 const grade = (sectionId: string, studentId: string, over: Record<string, unknown> = {}) => ({ sectionId, studentId, termId: 'term-1', isFinal: false, ...over });
 
-function make(data: { sections?: any[]; enrollments?: any[]; records?: any[]; grades?: any[] }, scope: any = { type: 'school', schoolId: 's' }) {
-  const queryGSI = jest.fn(async (_c: unknown, index: string, pk: string, sk: string) => {
+function make(
+  data: { sections?: any[]; enrollments?: any[]; records?: any[]; grades?: any[] },
+  scope: any = { type: 'school', schoolId: 's' },
+  calendarRange: jest.Mock = jest.fn().mockResolvedValue({ days: [{ date: '2026-12-04', isInstructionalDay: true }] }),
+) {
+  const queryGSI = jest.fn(async (_c: unknown, index: string, pk: string, sk: string, ..._rest: unknown[]) => {
     if (sk === 'SECTION#') return { items: data.sections ?? [], hasMore: false };
     if (sk === 'SEC_ENROLL#') return { items: data.enrollments ?? [], hasMore: false };
     if (sk === 'SEC_ATTEND#') return { items: data.records ?? [], hasMore: false, index, pk };
@@ -25,8 +29,9 @@ function make(data: { sections?: any[]; enrollments?: any[]; records?: any[]; gr
     isStudentInScope: (sc: any, id: string) => sc.type === 'school' || sc.studentIds.includes(id),
   };
   const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
-  const svc = new SectionsSummaryService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, dataScope as any, identity as any);
-  return { svc, queryGSI, identity };
+  const calendar = { range: calendarRange };
+  const svc = new SectionsSummaryService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, dataScope as any, identity as any, calendar as any);
+  return { svc, queryGSI, identity, calendar };
 }
 
 describe('SectionsSummaryService (NET-1)', () => {
@@ -47,22 +52,31 @@ describe('SectionsSummaryService (NET-1)', () => {
   it('counts each classroom\'s roster, the day\'s records of roster students, and the term\'s grades', async () => {
     const { svc, queryGSI } = make(data);
     const out = await svc.summary({ schoolId: 's', termId: 'term-1', date: '2026-12-04' }, ctx);
-    expect(out).toMatchObject({ schoolId: 's', date: '2026-12-04', termId: 'term-1' });
+    expect(out).toMatchObject({ schoolId: 's', date: '2026-12-04', termId: 'term-1', isSchoolDay: true });
     expect(out.items).toEqual([
       {
         sectionId: 'a', studentCount: 3,
         attendance: { recordedCount: 2, byStatus: { present: 1, absent: 1 }, state: 'in_progress' },
-        gradebook: { gradedStudentCount: 2, finalizedCount: 1, passingCount: 1, averagePercentage: 55.5 },
+        gradebook: {
+          gradedStudentCount: 2, finalizedCount: 1, passingCount: 1, averagePercentage: 55.5,
+          assessmentCount: 0, totalCells: 0, enteredCells: 0, blankCount: 0, zeroOnEverythingCount: 0, ready: false,
+        },
       },
       {
         sectionId: 'b', studentCount: 1,
         attendance: { recordedCount: 1, byStatus: { late: 1 }, state: 'complete' },
-        gradebook: { gradedStudentCount: 0, finalizedCount: 0, passingCount: 0, averagePercentage: null },
+        gradebook: {
+          gradedStudentCount: 0, finalizedCount: 0, passingCount: 0, averagePercentage: null,
+          assessmentCount: 0, totalCells: 0, enteredCells: 0, blankCount: 0, zeroOnEverythingCount: 0, ready: false,
+        },
       },
       {
         sectionId: 'empty', studentCount: 0,
         attendance: { recordedCount: 0, byStatus: {}, state: 'empty' },
-        gradebook: { gradedStudentCount: 0, finalizedCount: 0, passingCount: 0, averagePercentage: null },
+        gradebook: {
+          gradedStudentCount: 0, finalizedCount: 0, passingCount: 0, averagePercentage: null,
+          assessmentCount: 0, totalCells: 0, enteredCells: 0, blankCount: 0, zeroOnEverythingCount: 0, ready: false,
+        },
       },
     ]);
     expect(queryGSI).toHaveBeenCalledTimes(4);
@@ -100,6 +114,82 @@ describe('SectionsSummaryService (NET-1)', () => {
     const { svc } = make(data);
     await expect(svc.summary({ schoolId: '' } as any, ctx)).rejects.toBeInstanceOf(BadRequestException);
     await expect(svc.summary({ schoolId: 's', date: '04-12-2026' }, ctx)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  describe('gradebook fill counts', () => {
+    const mark = (assignmentId: string, over: Record<string, unknown> = {}) => ({ assignmentId, assignmentName: assignmentId, assignmentType: 'test', possiblePoints: 10, ...over });
+    const run = async (enrolled: string[], grades: any[]) => {
+      const { svc } = make({ sections: [section('a')], enrollments: enrolled.map((id) => enroll('a', id)), grades });
+      return (await svc.summary({ schoolId: 's', termId: 'term-1', date: '2026-12-04' }, ctx)).items[0].gradebook!;
+    };
+
+    it('counts a roster student with no row and a row missing an assessment as blank cells', async () => {
+      const gb = await run(['s1', 's2', 's3'], [
+        grade('a', 's1', { assignments: [mark('q1', { earnedPoints: 7 }), mark('q2', { earnedPoints: 9 })] }),
+        grade('a', 's2', { assignments: [mark('q1', { earnedPoints: 5 })] }),
+        grade('a', 'left', { assignments: [mark('q9', { earnedPoints: 1 })] }),
+      ]);
+      expect(gb).toMatchObject({ assessmentCount: 2, totalCells: 6, enteredCells: 3, blankCount: 3, ready: false });
+    });
+
+    it('counts excused and missing marks as entered, a mark with no points as blank, and leaves dropped-only assessments out', async () => {
+      const gb = await run(['s1', 's2'], [
+        grade('a', 's1', { assignments: [mark('q1', { isExcused: true }), mark('q2', { earnedPoints: 4 }), mark('q3', { earnedPoints: 2, isDropped: true })] }),
+        grade('a', 's2', { assignments: [mark('q1', { isMissing: true }), mark('q2', {})] }),
+      ]);
+      expect(gb).toMatchObject({ assessmentCount: 2, totalCells: 4, enteredCells: 3, blankCount: 1, ready: false });
+    });
+
+    it('flags a student with zero on every one of two or more scored assessments, not on one', async () => {
+      const gb = await run(['s1', 's2', 's3'], [
+        grade('a', 's1', { assignments: [mark('q1', { earnedPoints: 0 }), mark('q2', { earnedPoints: 0 })] }),
+        grade('a', 's2', { assignments: [mark('q1', { earnedPoints: 0 }), mark('q2', { isExcused: true })] }),
+        grade('a', 's3', { assignments: [mark('q1', { earnedPoints: 0 }), mark('q2', { earnedPoints: 3 })] }),
+      ]);
+      expect(gb.zeroOnEverythingCount).toBe(1);
+    });
+
+    it('is ready when every mark is entered and not everyone is finalized', async () => {
+      const full = (over: Record<string, unknown> = {}) => [
+        grade('a', 's1', { assignments: [mark('q1', { earnedPoints: 7 })], ...over }),
+        grade('a', 's2', { assignments: [mark('q1', { isMissing: true })] }),
+      ];
+      expect((await run(['s1', 's2'], full())).ready).toBe(true);
+      expect((await run(['s1', 's2'], full({ isFinal: true }))).ready).toBe(true);
+      expect((await run(['s1', 's2'], [
+        grade('a', 's1', { assignments: [mark('q1', { earnedPoints: 7 })], isFinal: true }),
+        grade('a', 's2', { assignments: [mark('q1', { isMissing: true })], isFinal: true }),
+      ])).ready).toBe(false);
+      expect((await run(['s1', 's2', 's3'], full())).ready).toBe(false);
+    });
+  });
+
+  it('names each classroom from its row, leaving out names the row lacks', async () => {
+    const { svc } = make({
+      sections: [
+        { ...section('a'), sectionName: 'Class 5 A', sectionNumber: '001', courseId: 'c-1', courseName: 'Mathematics', courseCode: 'MATH-5', primaryTeacherId: 'st-1', primaryTeacherName: 'Teacher One' },
+        { ...section('b'), sectionNumber: '002', courseId: 'c-2', primaryTeacherId: 'st-2', primaryTeacherName: '' },
+      ],
+    });
+    const out = await svc.summary({ schoolId: 's', date: '2026-12-04' }, ctx);
+    expect(out.items[0]).toMatchObject({
+      sectionName: 'Class 5 A', sectionNumber: '001', courseId: 'c-1', courseName: 'Mathematics', courseCode: 'MATH-5', primaryTeacherId: 'st-1', primaryTeacherName: 'Teacher One',
+    });
+    expect(Object.keys(out.items[1]).sort()).toEqual(['attendance', 'courseId', 'gradebook', 'primaryTeacherId', 'sectionId', 'sectionNumber', 'studentCount']);
+  });
+
+  it('says whether the day is a school day from a one-day calendar read, and null when that read fails', async () => {
+    const yes = make(data);
+    expect((await yes.svc.summary({ schoolId: 's', academicYearId: 'ay-1', date: '2026-12-04' }, ctx)).isSchoolDay).toBe(true);
+    expect(yes.calendar.range).toHaveBeenCalledWith('s', { academicYearId: 'ay-1', from: '2026-12-04', to: '2026-12-04' }, ctx);
+
+    const holiday = make(data, undefined, jest.fn().mockResolvedValue({ days: [{ date: '2026-12-04', isInstructionalDay: false, reason: 'holiday' }] }));
+    expect((await holiday.svc.summary({ schoolId: 's', date: '2026-12-04' }, ctx)).isSchoolDay).toBe(false);
+
+    const down = make(data, undefined, jest.fn().mockRejectedValue(new Error('identity unavailable')));
+    const out = await down.svc.summary({ schoolId: 's', termId: 'term-1', date: '2026-12-04' }, ctx);
+    expect(out.isSchoolDay).toBeNull();
+    expect(out.items).toHaveLength(3);
   });
 
   it('dayState', () => {

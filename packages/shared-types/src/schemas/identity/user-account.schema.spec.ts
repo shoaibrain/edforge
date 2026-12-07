@@ -5,6 +5,7 @@ import {
   userInvitationListSchema,
   userListItemSchema,
   userListQuerySchema,
+  userSummarySchema,
 } from './user-account.schema';
 
 const NOW = '2026-11-17T10:00:00.000Z';
@@ -26,6 +27,14 @@ describe('account and invitation schemas (CORE-8.B00)', () => {
     expect(userListItemSchema.parse(item)).toEqual(item);
     expect(userListItemSchema.safeParse({ ...item, accountStatus: undefined }).success).toBe(false);
     expect(userListItemSchema.safeParse({ ...item, schoolRoles: [{ schoolId: 's-1', roles: ['Janitor'] }] }).success).toBe(false);
+  });
+
+  it('the users summary carries a count per account status and the total (#1551)', () => {
+    const summary = { total: 612, invited: 40, expired: 12, active: 548, disabled: 12 };
+    expect(userSummarySchema.parse(summary)).toEqual(summary);
+    expect(Object.keys(userSummarySchema.shape).filter((k) => k !== 'total')).toEqual(accountStatusSchema.options);
+    expect(userSummarySchema.safeParse({ ...summary, expired: undefined }).success).toBe(false);
+    expect(userSummarySchema.safeParse({ ...summary, active: -1 }).success).toBe(false);
   });
 
   it('the list query coerces the limit and validates each filter', () => {

@@ -56,6 +56,24 @@ describe('IdentityClientService.getStudentDirectoryBySchool', () => {
     expect(dir.get('s2')).toEqual({ fullName: 'AAKASH THAPA KSHETRI', firstLastName: 'AAKASH KSHETRI', gradeLevel: '4' });
   });
 
+  it('keeps each student\'s status; the list is read without a status filter', async () => {
+    httpClient.get.mockResolvedValue({
+      data: {
+        items: [
+          { studentId: 's1', fullName: 'A B', status: 'active' },
+          { studentId: 's2', fullName: 'C D', status: 'graduated' },
+          { studentId: 's3', fullName: 'E F' },
+        ],
+      },
+    });
+
+    const dir = await service.getStudentDirectoryBySchool(SCHOOL_ID, ctx());
+
+    expect([...dir].map(([id, e]) => [id, e.status])).toEqual([['s1', 'active'], ['s2', 'graduated'], ['s3', undefined]]);
+    expect(dir.get('s3')).not.toHaveProperty('status');
+    expect(httpClient.get.mock.calls[0][1].params).not.toHaveProperty('status');
+  });
+
   it('caches per tenant+school — a second call issues no new request', async () => {
     httpClient.get.mockResolvedValue({ data: { items: [{ studentId: 's1', fullName: 'A B', currentGradeLevel: '1' }] } });
 

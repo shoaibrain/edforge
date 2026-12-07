@@ -1,4 +1,4 @@
-import { staffResponseSchema } from './staff.schema';
+import { staffResponseSchema, staffRoleSchema } from './staff.schema';
 import { createStaffAccountSchema, staffAccountResultSchema, staffSummaryQuerySchema, staffSummarySchema } from './staff-access.schema';
 
 const SCHOOL = '22222222-2222-4222-8222-222222222222';
@@ -17,6 +17,31 @@ describe('staff access schemas (CORE-7.B00)', () => {
     const missing = Object.fromEntries(Object.entries(summary.byEmploymentStatus).filter(([k]) => k !== 'resigned'));
     expect(staffSummarySchema.safeParse({ ...summary, byEmploymentStatus: missing }).success).toBe(false);
     expect(staffSummarySchema.safeParse({ ...summary, total: -1 }).success).toBe(false);
+  });
+
+  it('byRole and byDepartment are optional; byRole carries every role, byDepartment allows a null department (#1550)', () => {
+    const summary = {
+      schoolId: SCHOOL,
+      total: 3,
+      byEmploymentStatus: { ...zeros(['active', 'on_leave', 'suspended', 'terminated', 'retired', 'resigned']), active: 2, retired: 1 },
+      byEmploymentType: { ...zeros(['full_time', 'part_time', 'contract', 'temporary', 'volunteer']), full_time: 3 },
+      byAccessStatus: { none: 2, invited: 0, active: 0, disabled: 0 },
+    };
+    expect(staffSummarySchema.parse(summary)).toEqual(summary);
+
+    const split = { active: 0, inactive: 0 };
+    const byRole = Object.fromEntries(staffRoleSchema.options.map((r) => [r, split]));
+    const byDepartment = [
+      { departmentId: SCHOOL, departmentName: 'Science', active: 2, inactive: 0 },
+      { departmentId: null, departmentName: null, active: 0, inactive: 1 },
+    ];
+    const full = { ...summary, byRole: { ...byRole, teacher: { active: 2, inactive: 1 } }, byDepartment };
+    expect(staffSummarySchema.parse(full)).toEqual(full);
+
+    const missingTeacher = Object.fromEntries(Object.entries(full.byRole).filter(([r]) => r !== 'teacher'));
+    expect(staffSummarySchema.safeParse({ ...full, byRole: missingTeacher }).success).toBe(false);
+    expect(staffSummarySchema.safeParse({ ...full, byRole: { ...full.byRole, nurse: { active: 1 } } }).success).toBe(false);
+    expect(staffSummarySchema.safeParse({ ...full, byDepartment: [{ ...byDepartment[0], inactive: -1 }] }).success).toBe(false);
   });
 
   it('the summary needs a school', () => {

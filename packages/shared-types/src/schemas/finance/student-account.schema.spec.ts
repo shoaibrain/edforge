@@ -9,6 +9,7 @@
 import {
   billingAccountResponseSchema,
   setOpeningBalanceSchema,
+  studentAccountFilterSchema,
 } from './student-account.schema';
 
 const VALID_RESPONSE_BASE: Record<string, unknown> = {
@@ -126,5 +127,17 @@ describe('billingAccountResponseSchema — PD.0.4 back-compat', () => {
         openingBalance: -100,
       }),
     ).toThrow();
+  });
+});
+
+describe('student account list — enrolled students', () => {
+  it('a list item may carry the student status', () => {
+    expect(billingAccountResponseSchema.parse({ ...VALID_RESPONSE_BASE, studentStatus: 'graduated' }).studentStatus).toBe('graduated');
+    expect(billingAccountResponseSchema.parse(VALID_RESPONSE_BASE).studentStatus).toBeUndefined();
+  });
+
+  it('the filter takes enrollment=active and nothing else', () => {
+    expect(studentAccountFilterSchema.parse({ enrollment: 'active' }).enrollment).toBe('active');
+    expect(studentAccountFilterSchema.safeParse({ enrollment: 'all' }).success).toBe(false);
   });
 });
