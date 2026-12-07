@@ -256,6 +256,8 @@ export const FinanceErrors = {
   // A fee-structure usage request without its year, or with a year id the school does not have.
   ACADEMIC_YEAR_REQUIRED: 'ACADEMIC_YEAR_REQUIRED',
   ACADEMIC_YEAR_NOT_FOUND: 'ACADEMIC_YEAR_NOT_FOUND',
+  // A student-accounts `enrollment` filter other than `active`.
+  INVALID_ENROLLMENT_FILTER: 'INVALID_ENROLLMENT_FILTER',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;

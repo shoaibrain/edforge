@@ -9,7 +9,7 @@ import {
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, type StudentDirectoryEntry } from '../common/services/identity-client.service';
 import {
   BillingAccountEntity,
   BillingAccountLookupEntity,
@@ -47,6 +47,14 @@ import type {
 /** Matched students read per BatchGetItem, and at most per searched page (then a cursor). */
 const ACCOUNT_SEARCH_CHUNK = 100;
 const ACCOUNT_SEARCH_MAX_EXAMINED = 500;
+/** `enrollment` on the account list and summary: only students the roster has as active. */
+export type EnrollmentFilter = 'active';
+
+/** Whether the school's roster has the student as active; a student missing from it is not. */
+export function isEnrolled(directory: ReadonlyMap<string, StudentDirectoryEntry>, studentId: string): boolean {
+  return directory.get(studentId)?.status === 'active';
+}
+
 const SUMMARY_SCAN_PAGE_SIZE = 250;
 const SUMMARY_SCAN_MAX_PAGES = 40;
 
@@ -212,6 +220,7 @@ export class StudentAccountsService {
         ...account,
         studentFullName: entry.fullName ?? account.studentFullName,
         gradeLevel: entry.gradeLevel ?? account.gradeLevel,
+        ...(entry.status ? { studentStatus: entry.status } : {}),
       };
     });
   }
@@ -255,11 +264,13 @@ export class StudentAccountsService {
       /** Student name (any part) or student number; case- and diacritic-insensitive. */
       search?: string;
       hasOutstandingBalance?: boolean;
+      enrollment?: EnrollmentFilter;
       limit?: number;
       cursor?: string;
     } = {},
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const enrolled = await this.enrolledPredicate(schoolId, context, options.enrollment);
 
     // A caller that knows the student wants THAT student's account, not a
     // page of the school. The canonical key is (schoolId, studentId), so
@@ -278,7 +289,7 @@ export class StudentAccountsService {
         context.tenantId,
         EntityKeyBuilder.billingAccount(schoolId, options.studentId),
       );
-      const items = entity ? [billingAccountEntityToDto(entity)] : [];
+      const items = entity && (!enrolled || enrolled(entity.studentId)) ? [billingAccountEntityToDto(entity)] : [];
       return {
         items: await this.withOpenInvoices(
           await this.enrichWithStudentDirectory(items, schoolId, context), schoolId, context, client, options.studentId,
@@ -289,7 +300,7 @@ export class StudentAccountsService {
 
     const limit = clampLimit(options.limit ?? 50);
     const term = searchTerm(options.search);
-    if (term) return this.searchAccounts(schoolId, term, context, client, { ...options, limit });
+    if (term) return this.searchAccounts(schoolId, term, context, client, { ...options, limit, enrolled });
 
     const page = await queryGSIMatches<BillingAccountEntity>(
       this.dynamoDBClient,
@@ -301,6 +312,7 @@ export class StudentAccountsService {
         ...(options.hasOutstandingBalance
           ? { filterExpression: 'balance > :zero', expressionAttributeValues: { ':zero': 0 } }
           : {}),
+        ...(enrolled ? { match: (row: BillingAccountEntity) => enrolled(row.studentId) } : {}),
         limit,
         cursor: options.cursor,
       },
@@ -313,6 +325,16 @@ export class StudentAccountsService {
     };
   }
 
+  private async enrolledPredicate(
+    schoolId: string,
+    context: RequestContext,
+    enrollment: EnrollmentFilter | undefined,
+  ): Promise<((studentId: string) => boolean) | undefined> {
+    if (enrollment !== 'active') return undefined;
+    const directory = await this.identityClient.getStudentDirectoryBySchool(schoolId, context);
+    return (studentId) => isEnrolled(directory, studentId);
+  }
+
   /**
    * Accounts of the students whose name or student number matches `term`:
    * matched on the school roster and billing-account names, then read by key
@@ -323,7 +345,12 @@ export class StudentAccountsService {
     term: string,
     context: RequestContext,
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    options: { hasOutstandingBalance?: boolean; limit: number; cursor?: string },
+    options: {
+      hasOutstandingBalance?: boolean;
+      enrolled?: (studentId: string) => boolean;
+      limit: number;
+      cursor?: string;
+    },
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const students = matchStudents(
       await searchableStudents(
@@ -346,7 +373,13 @@ export class StudentAccountsService {
         next += 1;
         examined += 1;
         const account = byStudent.get(s.id);
-        if (account && (!options.hasOutstandingBalance || (account.balance ?? 0) > 0)) items.push(account);
+        if (
+          account &&
+          (!options.hasOutstandingBalance || (account.balance ?? 0) > 0) &&
+          (!options.enrolled || options.enrolled(account.studentId))
+        ) {
+          items.push(account);
+        }
         if (items.length >= options.limit) break;
       }
     }
@@ -382,9 +415,11 @@ export class StudentAccountsService {
   async getSummary(
     schoolId: string,
     context: RequestContext,
+    options: { enrollment?: EnrollmentFilter } = {},
   ): Promise<StudentAccountSummary> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const enrolled = await this.enrolledPredicate(schoolId, context, options.enrollment);
 
     let totalAccounts = 0;
     let accountsWithBalance = 0;
@@ -410,6 +445,7 @@ export class StudentAccountsService {
       );
 
       for (const entity of result.items) {
+        if (enrolled && !enrolled(entity.studentId)) continue;
         totalAccounts++;
         const paid = entity.totalPaid ?? 0;
         totalPaid = addMoney(totalPaid, paid);
