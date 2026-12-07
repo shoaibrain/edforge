@@ -119,6 +119,7 @@ describe('FinanceJobsService — Sprint D.2', () => {
       const [, item, condition] = dynamoDBClient.putItem.mock.calls[0];
       expect(item.entityType).toBe('FINANCE_JOB');
       expect(item.status).toBe('queued');
+      expect(item.gsi15pk).toBe('QUEUED_JOB#FINANCE_JOB');
       expect(item.counters.requested).toBe(240);
       expect(condition).toBe('attribute_not_exists(entityKey)');
       expect(job.status).toBe('queued');
@@ -488,6 +489,9 @@ describe('FinanceJobsService — Sprint D.2', () => {
       expect(attrValues[':queued']).toBe('queued');
       expect(condition).toBe('#status = :queued');
       expect(attrNames).toEqual({ '#status': 'status' });
+      // Moving to the running partition takes the job off the queued one (#1522).
+      expect(updateExpr).toMatch(/gsi15pk = :runningIndexPk, gsi15sk = :now/);
+      expect(attrValues[':runningIndexPk']).toBe('RUNNING_JOB#FINANCE_JOB');
     });
 
     it('emits a started audit event with the bulk_generate namespace for a bulk_invoice_generate job (PR #341 F5)', async () => {
