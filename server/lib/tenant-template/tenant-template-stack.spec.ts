@@ -146,7 +146,7 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
   const container = (name: string): ContainerInfo =>
     ({ name, environment: { TABLE_NAME: 'x' } } as unknown as ContainerInfo);
 
-  function harness(name: string, principal: 'ecs' | 'lambda', extraPolicy?: string) {
+  function harness(name: string, principal: 'ecs' | 'lambda', extraPolicy?: string, academicsTableArn?: string) {
     const app = new App();
     const scope = new Stack(app, 'GrantsHarness', { env: { account: ACCOUNT, region: REGION } });
     const abacRole = new iam.Role(scope, `${name}-ABACRole`, {
@@ -162,6 +162,7 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
       tableArn: TABLE,
       userPoolArn: POOL,
       identityTableArn: IDENTITY_TABLE,
+      academicsTableArn,
       additionalPolicyJson: extraPolicy,
       additionalPolicyId: `${name}${principal === 'ecs' ? '' : 'Lambda'}AdditionalPolicy`,
     });
@@ -250,6 +251,22 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
         ]),
       }),
     });
+  });
+
+  it('identity given the academics table may Query only its GSI1 and GSI2 (grading-period delete guard)', () => {
+    const { t } = harness('identity', 'lambda', undefined, TABLE);
+    t.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({ Action: 'dynamodb:Query', Resource: [`${TABLE}/index/GSI1`, `${TABLE}/index/GSI2`] }),
+        ]),
+      }),
+    });
+  });
+
+  it('identity without the academics table gets no academics statement', () => {
+    const { t } = harness('identity', 'lambda');
+    expect(JSON.stringify(t.findResources('AWS::IAM::Policy'))).not.toContain('edforge-academics-basic/index/GSI1');
   });
 
   it('finance gets neither the identity-table nor the Cognito statements', () => {

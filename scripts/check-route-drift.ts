@@ -109,7 +109,6 @@ const KNOWN_DRIFT = new Set<string>([]);
 // shared-infra-stack deploy, so they are grandfathered here while ANY NEW
 // unbacked spec method or missing controller method fails CI immediately.
 export const KNOWN_SPEC_ONLY_METHODS = new Set<string>([
-  'DELETE /schools/{}/academic-years/{}/grading-periods/{}',
   'GET /academics/enrollments',
   'GET /schools/{}/academic-years/{}/grading-periods/{}',
   'GET /schools/{}/academic-years/{}/holidays/{}',
