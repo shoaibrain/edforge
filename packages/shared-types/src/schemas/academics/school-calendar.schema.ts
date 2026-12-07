@@ -5,6 +5,7 @@
  * archetype whose calendar system is Bikram Sambat, Gregorian otherwise.
  */
 import { z } from 'zod';
+import { calendarBlockDescriptorSchema, calendarEventDescriptorSchema } from '../identity/calendar-date.schema';
 
 export const SCHOOL_CALENDAR_SYSTEMS = ['bikram_sambat', 'gregorian'] as const;
 export const schoolCalendarSystemSchema = z.enum(SCHOOL_CALENDAR_SYSTEMS);
@@ -26,6 +27,8 @@ export const schoolCalendarDaySchema = z.object({
   reason: nonInstructionalReasonSchema.optional(),
   /** `calendar`: the school's CalendarDate row decided it; `week`: no row, the school week did. */
   source: z.enum(['calendar', 'week']),
+  /** The holiday, closure or event named on the day's CalendarDate row. */
+  name: z.string().optional(),
 });
 export type SchoolCalendarDay = z.infer<typeof schoolCalendarDaySchema>;
 
@@ -39,6 +42,22 @@ export const schoolCalendarMonthSchema = z.object({
 });
 export type SchoolCalendarMonth = z.infer<typeof schoolCalendarMonthSchema>;
 
+export const SCHOOL_CALENDAR_INCLUDES = ['blocks'] as const;
+export const schoolCalendarIncludeSchema = z.enum(SCHOOL_CALENDAR_INCLUDES);
+export type SchoolCalendarInclude = z.infer<typeof schoolCalendarIncludeSchema>;
+
+/** A multi-day calendar block (Dashain, a vacation, an exam window) overlapping the range. */
+export const schoolCalendarBlockSchema = z.object({
+  blockId: z.string(),
+  blockName: z.string(),
+  blockDescriptor: calendarBlockDescriptorSchema,
+  startDate: z.string(),
+  endDate: z.string(),
+  childEventType: calendarEventDescriptorSchema.optional(),
+  childDateCount: z.number().int().min(0).optional(),
+});
+export type SchoolCalendarBlock = z.infer<typeof schoolCalendarBlockSchema>;
+
 export const schoolCalendarResponseSchema = z.object({
   schoolId: z.string(),
   academicYearId: z.string(),
@@ -51,6 +70,8 @@ export const schoolCalendarResponseSchema = z.object({
   instructionalDays: z.number().int().min(0),
   months: z.array(schoolCalendarMonthSchema),
   days: z.array(schoolCalendarDaySchema),
+  /** With `include=blocks`: the blocks overlapping startDate..endDate. */
+  blocks: z.array(schoolCalendarBlockSchema).optional(),
 });
 export type SchoolCalendarResponseDto = z.infer<typeof schoolCalendarResponseSchema>;
 
