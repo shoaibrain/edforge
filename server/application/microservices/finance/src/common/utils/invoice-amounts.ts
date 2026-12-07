@@ -21,3 +21,16 @@ export function settledStatus(amountPaid: number, amountDue: number): 'paid' | '
   return cmpMoney(amountPaid, 0) > 0 ? 'partially_paid' : 'issued';
 }
 
+
+/**
+ * The part of an invoice's `amountPaid` that paid `lines`: the payment spread
+ * over the invoice's lines in proportion to their totals. Unrounded.
+ */
+export function paidShareOfLines(
+  invoice: { grandTotal: number; amountPaid: number },
+  lines: ReadonlyArray<{ total: number }>,
+): number {
+  if (!(invoice.grandTotal > 0)) return 0;
+  const linesTotal = lines.reduce((s, li) => s + li.total, 0);
+  return invoice.amountPaid * (linesTotal / invoice.grandTotal);
+}

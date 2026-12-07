@@ -21,6 +21,7 @@ import { BillingAccountEntity } from '../common/entities/billing-account.entity'
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { todayIsoDate } from '../common/mappers/invoice.mapper';
 import { subMoney } from '../common/utils/money';
+import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
@@ -417,13 +418,7 @@ export class DashboardService {
         for (const ft of types) {
           const entry = feeTypeMap.get(ft)!;
           entry.invoiceCount++;
-          // Proportional collection: distribute amountPaid across fee types by ratio
-          if (inv.grandTotal > 0) {
-            const typeTotal = inv.lineItems
-              .filter(li => (li.feeType || 'other') === ft)
-              .reduce((s, li) => s + li.total, 0);
-            entry.collectedAmount += inv.amountPaid * (typeTotal / inv.grandTotal);
-          }
+          entry.collectedAmount += paidShareOfLines(inv, inv.lineItems.filter(li => (li.feeType || 'other') === ft));
         }
       }
 

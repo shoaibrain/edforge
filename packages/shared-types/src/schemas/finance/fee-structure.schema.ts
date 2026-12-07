@@ -135,3 +135,60 @@ export const feeStructureFilterSchema = z.object({
 });
 
 export type FeeStructureFilterDto = z.infer<typeof feeStructureFilterSchema>;
+
+// ============================================================================
+// USAGE (GET /finance/schools/:schoolId/fee-structures/usage)
+// ============================================================================
+
+/** `academicYear` (the label) or `academicYearId`; one is required. */
+export const feeStructureUsageQuerySchema = z.object({
+  academicYear: z.string().min(1).optional(),
+  academicYearId: z.string().min(1).optional(),
+}).refine((q) => !!q.academicYear || !!q.academicYearId, 'academicYear or academicYearId is required');
+
+export type FeeStructureUsageQuery = z.infer<typeof feeStructureUsageQuerySchema>;
+
+/**
+ * What one fee billed in the year, across every id that is the same fee (its
+ * versions, copies, and a deleted fee with its replacement).
+ *
+ * - `familyId`: the version-chain root of `currentFeeStructureId`, the
+ *   family's live fee (else its latest).
+ * - `invoices`, `students`, `billed`, `paid`: over issued-and-later invoices
+ *   (not drafts, not cancelled) with a line of the fee. `billed` is the sum
+ *   of those lines; `paid` is each invoice's `amountPaid` spread over its
+ *   lines in proportion to their totals. Lines an agreement priced in place of
+ *   the fee are not counted.
+ * - `drafts`, `draftTotal`: draft invoices with a line of the fee, and the
+ *   sum of those lines. `draftsAtOldVersion`: those drafts whose line is not
+ *   the current fee structure (an old price).
+ * - `agreements`: active agreements today whose covered fee types include the
+ *   fee's type. Absent when agreements could not be read.
+ * - `neverBilled`: no invoice and no draft.
+ */
+export const feeStructureUsageItemSchema = z.object({
+  familyId: z.string(),
+  feeStructureIds: z.array(z.string()),
+  currentFeeStructureId: z.string(),
+  invoices: z.number().int(),
+  students: z.number().int(),
+  billed: z.number(),
+  paid: z.number(),
+  drafts: z.number().int(),
+  draftTotal: z.number(),
+  draftsAtOldVersion: z.number().int(),
+  agreements: z.number().int().optional(),
+  neverBilled: z.boolean(),
+});
+
+export type FeeStructureUsageItem = z.infer<typeof feeStructureUsageItemSchema>;
+
+/** Every fee family of the year, unbilled ones included. `truncated`: the invoice read stopped at its budget. */
+export const feeStructureUsageResponseSchema = z.object({
+  schoolId: z.string(),
+  academicYear: z.string(),
+  items: z.array(feeStructureUsageItemSchema),
+  truncated: z.boolean(),
+});
+
+export type FeeStructureUsageResponse = z.infer<typeof feeStructureUsageResponseSchema>;
