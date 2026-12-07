@@ -150,12 +150,12 @@ export async function handler(): Promise<SweepResult> {
   );
   const queued = await sweep(TABLE_NAME, neverStarted, 'queued', nowIso);
 
-  const result: SweepResult = { ...running, queued };
+  const result: SweepResult = { ...running.pass, queued: queued.pass };
 
   console.log('[finance-job-janitor] sweep complete', JSON.stringify(result));
 
-  if (running.marked + queued.marked > 0 || running.errors.length + queued.errors.length > 0) {
-    await publishSnsAlert(orphans, neverStarted, result, cutoffIso);
+  if (result.marked + result.queued.marked > 0 || result.errors.length + result.queued.errors.length > 0) {
+    await publishSnsAlert(running.markedRows, queued.markedRows, result, cutoffIso);
   }
 
   return result;
@@ -166,12 +166,15 @@ async function sweep(
   orphans: OrphanRow[],
   state: OrphanState,
   nowIso: string,
-): Promise<PassResult> {
+): Promise<{ pass: PassResult; markedRows: OrphanRow[] }> {
   const result: PassResult = { scanned: orphans.length, marked: 0, conditionalSkips: 0, errors: [] };
+  const markedRows: OrphanRow[] = [];
   for (const orphan of orphans) {
     const outcome = await markOrphanFailed(tableName, orphan, state, nowIso);
-    if (outcome === 'marked') result.marked += 1;
-    else if (outcome === 'condition-failed') result.conditionalSkips += 1;
+    if (outcome === 'marked') {
+      result.marked += 1;
+      markedRows.push(orphan);
+    } else if (outcome === 'condition-failed') result.conditionalSkips += 1;
     else
       result.errors.push({
         tenantId: orphan.tenantId,
@@ -179,7 +182,7 @@ async function sweep(
         message: outcome.message,
       });
   }
-  return result;
+  return { pass: result, markedRows };
 }
 
 // ============================================================================
@@ -329,8 +332,8 @@ async function detachFromRunningIndex(
 // ============================================================================
 
 async function publishSnsAlert(
-  orphans: OrphanRow[],
-  neverStarted: OrphanRow[],
+  sweptRows: OrphanRow[],
+  neverStartedRows: OrphanRow[],
   result: SweepResult,
   cutoffIso: string,
 ): Promise<void> {
@@ -353,8 +356,8 @@ async function publishSnsAlert(
   const body = {
     summary: result,
     cutoffIso,
-    swept: orphans.slice(0, result.marked).map(describe),
-    neverStarted: neverStarted.slice(0, result.queued.marked).map(describe),
+    swept: sweptRows.map(describe),
+    neverStarted: neverStartedRows.map(describe),
     errors,
   };
 
