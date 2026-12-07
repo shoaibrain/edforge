@@ -9,6 +9,9 @@ set -euo pipefail
 #   1. Caller identity sanity (prints sanitized ARN role/user suffix only — no account ID).
 #   2. Security boundary verification: confirms AccessDenied on prod SSM & DDB Scan.
 #   3. Lambda SQS EventSourceMappings (catches disabled triggers like #1522!).
+#   3b. DynamoDB table health for edforge-* tables: not ACTIVE, KMS key
+#       inaccessible, or archived prints table_health=UNHEALTHY (#1522). A
+#       principal without DescribeTable gets a "skipped" line, never a failure.
 #   4. CloudWatch Alarms state & budget count (cap = 10 per alarm-budget.ts).
 #   5. SQS queue approximate message & DLQ counts.
 #   6. Month-to-date AWS Cost Explorer spend summary (DR-007; portable macOS + Linux).
@@ -48,6 +51,13 @@ print(start, end)
 '
 }
 
+# describe-table JSON -> "table_health=OK" or "table_health=UNHEALTHY <reasons>".
+TABLE_HEALTH_JQ='.Table as $t
+  | [ (if ($t.TableStatus // "") != "ACTIVE" then "status=\($t.TableStatus)" else empty end),
+      (if $t.SSEDescription.InaccessibleEncryptionDateTime then "kms_inaccessible_since=\($t.SSEDescription.InaccessibleEncryptionDateTime)" else empty end),
+      (if $t.ArchivalSummary then "archived=\($t.ArchivalSummary.ArchivalReason // "yes")" else empty end) ] as $r
+  | if ($r | length) == 0 then "table_health=OK" else "table_health=UNHEALTHY \($r | join(" "))" end'
+
 if [[ "$RUN_SELF_TEST" == "true" ]]; then
   command -v aws >/dev/null 2>&1 || { echo "FAIL: aws CLI missing" >&2; exit 1; }
   command -v jq >/dev/null 2>&1 || { echo "FAIL: jq missing" >&2; exit 1; }
@@ -61,7 +71,19 @@ if [[ "$RUN_SELF_TEST" == "true" ]]; then
     echo "FAIL: forbidden write/PII AWS call found in monitor script" >&2
     exit 1
   fi
-  echo "aws-monitor-check self-test OK (aws + jq + python3 present, portable date window ${TEST_START}..${TEST_END}, read-only invariant verified)."
+  # Table-health classifier fixtures (#1522).
+  check_table_health_fixture() {
+    local want="$1" json="$2" got
+    got="$(jq -r "$TABLE_HEALTH_JQ" <<< "$json")"
+    [[ "$got" == "$want" ]] || { echo "FAIL: table health for ${json} -> '${got}', want '${want}'" >&2; exit 1; }
+  }
+  check_table_health_fixture 'table_health=OK' '{"Table":{"TableStatus":"ACTIVE","SSEDescription":{"Status":"ENABLED"}}}'
+  check_table_health_fixture 'table_health=UNHEALTHY status=INACCESSIBLE_ENCRYPTION_CREDENTIALS kms_inaccessible_since=2026-10-06T00:00:00Z' \
+    '{"Table":{"TableStatus":"INACCESSIBLE_ENCRYPTION_CREDENTIALS","SSEDescription":{"Status":"UPDATING","InaccessibleEncryptionDateTime":"2026-10-06T00:00:00Z"}}}'
+  check_table_health_fixture 'table_health=UNHEALTHY status=ARCHIVED archived=INACCESSIBLE_ENCRYPTION_CREDENTIALS' \
+    '{"Table":{"TableStatus":"ARCHIVED","ArchivalSummary":{"ArchivalReason":"INACCESSIBLE_ENCRYPTION_CREDENTIALS"}}}'
+  check_table_health_fixture 'table_health=UNHEALTHY status=UPDATING' '{"Table":{"TableStatus":"UPDATING"}}'
+  echo "aws-monitor-check self-test OK (aws + jq + python3 present, portable date window ${TEST_START}..${TEST_END}, read-only invariant verified, table-health classifier verified)."
   exit 0
 fi
 
@@ -98,6 +120,19 @@ echo "==> 3. Lambda EventSourceMappings (SQS trigger health — #1522 check)"
     | "    total mappings: \($m | length)",
       ($m[] | "    - \(.FunctionArn | split(":") | last): state=\(.State) batch=\(.BatchSize) source=\(.EventSourceArn | split(":") | last)")
   '
+
+echo "==> 3b. DynamoDB table health (edforge-* — #1522 account-suspension check)"
+if TABLES="$("${AWS_BASE[@]}" dynamodb list-tables --output json 2>/dev/null)"; then
+  for table in $(jq -r '.TableNames[] | select(startswith("edforge-"))' <<< "$TABLES"); do
+    if desc="$("${AWS_BASE[@]}" dynamodb describe-table --table-name "$table" --output json 2>/dev/null)"; then
+      echo "    - ${table}: $(jq -r "$TABLE_HEALTH_JQ" <<< "$desc")"
+    else
+      echo "    - ${table}: skipped (describe-table not permitted)"
+    fi
+  done
+else
+  echo "    skipped (list-tables not permitted)"
+fi
 
 echo "==> 4. CloudWatch Alarms (budget cap = 10)"
 "${AWS_BASE[@]}" cloudwatch describe-alarms --output json \

@@ -252,6 +252,24 @@ export class AcademicYearsController {
     return this.academicYearsService.updateGradingPeriod(schoolId, yearId, termId, updateDto, context);
   }
 
+  /**
+   * Delete grading period (refused while exams or marks use it)
+   * DELETE /schools/:schoolId/academic-years/:yearId/grading-periods/:termId
+   */
+  @Delete(':yearId/grading-periods/:termId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission({ resource: 'scheduling', action: 'delete', schoolIdParam: 'schoolId' })
+  async deleteGradingPeriod(
+    @Param('schoolId') schoolId: string,
+    @Param('yearId') yearId: string,
+    @Param('termId') termId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<void> {
+    const context = this.buildContext(tenant, req);
+    return this.academicYearsService.deleteGradingPeriod(schoolId, yearId, termId, context);
+  }
+
   // ============================================
   // Holiday Endpoints
   // ============================================

@@ -100,9 +100,34 @@ aws dynamodb delete-item \
 
 ### Symptom: Job stuck at `queued` for > 5 minutes
 
-The worker never picked up the row after the controller dispatched via `setImmediate`. Cause is usually a process kill immediately after the 202 response but before the worker's `markRunning` DDB update.
+Since the cost redesign (Sprint 6), finance jobs run on the `edforge-finance-worker-<tier>` function, fed by the `edforge-finance-jobs-<tier>` SQS queue. A job that stays `queued` means its message never reached a worker. In the #1522 incident, the cause was the worker's SQS event source mapping, which was left **Disabled** after an AWS account suspension.
 
-Recovery: PR #358 P2's queued-orphan sweep in `StaleFinanceJobSweeper` catches `queued` jobs older than 10 minutes and marks them `failed` at the next service boot. Same 4h sentinel-TTL fallback applies.
+What catches it:
+- **The `edforge-jobs-dlq-<tier>` alarm** fires when a jobs queue's oldest message is more than 30 minutes old, as well as on any DLQ message.
+- **The daily `ops-monitor` workflow** fails on `state=Disabled` (event source mappings) and on `table_health=UNHEALTHY` (tables).
+- **The `finance-job-janitor`** (analytics stack, every 15 minutes) marks jobs still `queued` after 60 minutes as `failed`, with `failureReason` "never-started", and emails the operator topic.
+  - It finds them through GSI15 `QUEUED_JOB#FINANCE_JOB`, which `create` sets.
+  - Jobs created before that key existed are not seen. Mark them failed by hand (§6).
+  - The ECS-era `StaleFinanceJobSweeper` does nothing on Lambda.
+
+Recovery:
+1. Check the mapping: `aws lambda list-event-source-mappings --function-name edforge-finance-worker-<tier>`. If `State` is `Disabled`, either redeploy `tenant-template-stack-basic` (the mappings are synthesized with `Enabled: true`) or enable the mapping by UUID.
+2. Messages still on the queue (one-day retention) run once the mapping is enabled. Jobs whose message expired stay `queued` until the janitor fails them. Ask the operator to submit them again.
+3. If the job was an export, the school's sentinel clears with the job's failure, or at the latest after its 4-hour TTL.
+
+### After an AWS account suspension or reinstatement (#1522)
+
+Suspension can leave resources in a state that a reinstatement does not undo. Work through every item and record the evidence in the incident:
+
+1. **Event source mappings.** Every `edforge-*` worker mapping must be `Enabled`, which you can check in §3 of `aws-monitor-check.sh`. A `Disabled` mapping needs a redeploy of the owning stack.
+2. **DynamoDB tables.** Every `edforge-*` table must be `ACTIVE`, with no `InaccessibleEncryptionDateTime` and no `ArchivalSummary`, which you can check in §3b of `aws-monitor-check.sh`. If a KMS key is inaccessible, restore access to the key. A table that has been archived must be restored from its backup.
+3. **Alarms.** Check that no alarm is stuck in `ALARM` or `INSUFFICIENT_DATA` from the gap.
+4. **Queues and DLQs.**
+   - Check the depth and the oldest-message age of the jobs queues. Inspect each DLQ before redriving it: job messages carry a JWT and expire in one day.
+5. **Data gap.**
+   - Note the window with no writes.
+   - Check the analytics rollups and scheduled finance timers (recurring billing, overdue) for runs that were skipped, then re-run them for the gap if needed.
+6. **Stuck jobs.** Confirm the janitor email (or a query on GSI15 `QUEUED_JOB#FINANCE_JOB` and `RUNNING_JOB#FINANCE_JOB`) shows no job left behind.
 
 ### Symptom: Every bulk export for a specific school fails with the same error
 
@@ -132,7 +157,8 @@ Fixed in PR #366 review commit `373eabb`. If observed post that deploy, escalate
 | Presigned URL TTL | 15 min | `PRESIGN_TTL_SEC` in worker |
 | Active-export sentinel TTL (backstop) | 4 h | `SENTINEL_TTL_HOURS` in `finance-jobs.service.ts` |
 | Stuck-`running`-job auto-recovery | 120 min | `StaleFinanceJobSweeper.STALE_AGE_MS` |
-| Stuck-`queued`-job auto-recovery | 10 min | `StaleFinanceJobSweeper.QUEUED_STALE_AGE_MS` |
+| Stuck-`queued`-job auto-recovery | 60 min | `finance-job-janitor` queued pass (`STALE_THRESHOLD_MIN`, analytics stack) |
+| Jobs-queue stall alarm | 30 min oldest message | `JOBS_QUEUE_STALL_SECONDS` in `service-jobs-queue.ts` |
 | Worker concurrency (renders in flight per task) | 8 | `BULK_PDF_CONCURRENCY` env |
 | S3 lifecycle expiry on PDF-jobs bucket | 7 days | Tag-based rule on `edforge-pdfs-{account}-{region}` |
 

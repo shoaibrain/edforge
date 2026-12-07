@@ -81,6 +81,17 @@ describe('finance-job.entity', () => {
       expect(() => new Date(entity.createdAt).toISOString()).not.toThrow();
     });
 
+    it('puts a queued job on the GSI15 queued partition, keyed by createdAt (#1522)', () => {
+      const entity = createFinanceJobEntity(TENANT, JOB_ID, {
+        schoolId: SCHOOL,
+        operatorId: OPERATOR,
+        jobType: 'bulk_invoice_generate',
+        requested: 1,
+      });
+      expect(entity.gsi15pk).toBe('QUEUED_JOB#FINANCE_JOB');
+      expect(entity.gsi15sk).toBe(entity.createdAt);
+    });
+
     it('plumbs outputFormat through for pdf-export jobs', () => {
       const entity = createFinanceJobEntity(TENANT, JOB_ID, {
         schoolId: SCHOOL,

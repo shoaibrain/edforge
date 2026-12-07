@@ -35,7 +35,7 @@
  * job for that subset.
  */
 
-import { BaseEntity, EntityKeyBuilder } from './base.entity';
+import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { BulkSkippedStudent } from '@aibrains/shared-types';
 
 export type FinanceJobType =
@@ -117,9 +117,9 @@ export interface FinanceJobEntity extends BaseEntity {
   jobType: FinanceJobType;
   status: FinanceJobStatus;
 
-  /** GSI15 (sparse running-jobs index): present only while `status === 'running'`. */
+  /** GSI15 (sparse jobs index): `QUEUED_JOB#…` while queued, `RUNNING_JOB#…` while running, absent once terminal. */
   gsi15pk?: string;
-  /** GSI15 sort key: `startedAt`, so the janitor can range on it. */
+  /** GSI15 sort key: `createdAt` while queued, `startedAt` while running, so the janitor can range on it. */
   gsi15sk?: string;
 
   counters: FinanceJobCounters;
@@ -273,6 +273,8 @@ export function createFinanceJobEntity(
     operatorId: init.operatorId,
     jobType: init.jobType,
     status: 'queued',
+    gsi15pk: GSIKeyBuilder.queuedJob('FINANCE_JOB'),
+    gsi15sk: now,
     counters: {
       requested: init.requested,
       succeeded: 0,

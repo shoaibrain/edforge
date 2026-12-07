@@ -31,6 +31,14 @@
  *   one Query with `gsi15sk < cutoff` returns exactly the stale set for a
  *   fraction of a read unit. The sweep runs every 15 minutes.
  *
+ * Jobs that never start (#1522):
+ *   `create` puts a queued job on GSI15 too, under `QUEUED_JOB#FINANCE_JOB`
+ *   with `gsi15sk = createdAt`; `markRunning` moves it to the running
+ *   partition and every terminal transition REMOVEs the keys. A job still
+ *   queued after the same threshold never reached a worker (the SQS mapping
+ *   was disabled, or the message expired), so a second Query fails it on
+ *   `#status = :queued`. Jobs created before this key existed are not seen.
+ *
  * Why 60 min staleness:
  *   Load test (Sprint I.7) shows 50-invoice ZIP export runs in ~17 s and
  *   projects 800 invoices to ~4.6 min. Merged-PDF variant (Sprint H) will
@@ -95,12 +103,19 @@ interface OrphanRow {
   startedAt?: string;
 }
 
-interface SweepResult {
+interface PassResult {
   scanned: number;
   marked: number;
   conditionalSkips: number;
   errors: Array<{ tenantId: string; entityKey: string; message: string }>;
 }
+
+interface SweepResult extends PassResult {
+  /** Jobs failed because they stayed `queued` past the threshold. */
+  queued: PassResult;
+}
+
+type OrphanState = 'running' | 'queued';
 
 // ============================================================================
 // Handler
@@ -123,41 +138,47 @@ export async function handler(): Promise<SweepResult> {
     `[finance-job-janitor] sweep starting — staleThresholdMin=${STALE_THRESHOLD_MIN}, cutoffIso=${cutoffIso}, table=${TABLE_NAME}`,
   );
 
-  const orphans = await queryOrphanJobs(TABLE_NAME, cutoffIso);
-
+  const orphans = await queryOrphanJobs(TABLE_NAME, RUNNING_JOBS_PK, cutoffIso);
   console.log(
     `[finance-job-janitor] query complete — ${orphans.length} orphan(s) found`,
   );
+  const running = await sweep(TABLE_NAME, orphans, 'running', nowIso);
 
-  let marked = 0;
-  let conditionalSkips = 0;
-  const errors: SweepResult['errors'] = [];
+  const neverStarted = await queryOrphanJobs(TABLE_NAME, QUEUED_JOBS_PK, cutoffIso);
+  console.log(
+    `[finance-job-janitor] queued query complete — ${neverStarted.length} job(s) never started`,
+  );
+  const queued = await sweep(TABLE_NAME, neverStarted, 'queued', nowIso);
 
+  const result: SweepResult = { ...running, queued };
+
+  console.log('[finance-job-janitor] sweep complete', JSON.stringify(result));
+
+  if (running.marked + queued.marked > 0 || running.errors.length + queued.errors.length > 0) {
+    await publishSnsAlert(orphans, neverStarted, result, cutoffIso);
+  }
+
+  return result;
+}
+
+async function sweep(
+  tableName: string,
+  orphans: OrphanRow[],
+  state: OrphanState,
+  nowIso: string,
+): Promise<PassResult> {
+  const result: PassResult = { scanned: orphans.length, marked: 0, conditionalSkips: 0, errors: [] };
   for (const orphan of orphans) {
-    const outcome = await markOrphanFailed(TABLE_NAME, orphan, nowIso);
-    if (outcome === 'marked') marked += 1;
-    else if (outcome === 'condition-failed') conditionalSkips += 1;
+    const outcome = await markOrphanFailed(tableName, orphan, state, nowIso);
+    if (outcome === 'marked') result.marked += 1;
+    else if (outcome === 'condition-failed') result.conditionalSkips += 1;
     else
-      errors.push({
+      result.errors.push({
         tenantId: orphan.tenantId,
         entityKey: orphan.entityKey,
         message: outcome.message,
       });
   }
-
-  const result: SweepResult = {
-    scanned: orphans.length,
-    marked,
-    conditionalSkips,
-    errors,
-  };
-
-  console.log('[finance-job-janitor] sweep complete', JSON.stringify(result));
-
-  if (marked > 0 || errors.length > 0) {
-    await publishSnsAlert(orphans, result, cutoffIso);
-  }
-
   return result;
 }
 
@@ -172,9 +193,12 @@ export async function handler(): Promise<SweepResult> {
  */
 const RUNNING_JOBS_INDEX = 'GSI15';
 const RUNNING_JOBS_PK = 'RUNNING_JOB#FINANCE_JOB';
+/** Mirrors `GSIKeyBuilder.queuedJob('FINANCE_JOB')`. */
+const QUEUED_JOBS_PK = 'QUEUED_JOB#FINANCE_JOB';
 
 async function queryOrphanJobs(
   tableName: string,
+  partition: string,
   cutoffIso: string,
 ): Promise<OrphanRow[]> {
   const orphans: OrphanRow[] = [];
@@ -187,7 +211,7 @@ async function queryOrphanJobs(
         IndexName: RUNNING_JOBS_INDEX,
         KeyConditionExpression: 'gsi15pk = :pk AND gsi15sk < :cutoff',
         ExpressionAttributeValues: {
-          ':pk': RUNNING_JOBS_PK,
+          ':pk': partition,
           ':cutoff': cutoffIso,
         },
         ProjectionExpression:
@@ -221,9 +245,15 @@ async function queryOrphanJobs(
 
 type MarkOutcome = 'marked' | 'condition-failed' | { message: string };
 
+const FAILURE_REASON: Record<OrphanState, string> = {
+  running: `Auto-marked failed by finance-job-janitor — task-killed-during-work (no status update in ${STALE_THRESHOLD_MIN} min)`,
+  queued: `Auto-marked failed by finance-job-janitor — never-started (still queued after ${STALE_THRESHOLD_MIN} min; submit it again)`,
+};
+
 async function markOrphanFailed(
   tableName: string,
   orphan: OrphanRow,
+  state: OrphanState,
   nowIso: string,
 ): Promise<MarkOutcome> {
   try {
@@ -233,12 +263,12 @@ async function markOrphanFailed(
         Key: { tenantId: orphan.tenantId, entityKey: orphan.entityKey },
         UpdateExpression:
           'SET #status = :failed, failureReason = :reason, completedAt = :now, updatedAt = :now, updatedBy = :janitor REMOVE gsi15pk, gsi15sk',
-        ConditionExpression: '#status = :running',
+        ConditionExpression: '#status = :state',
         ExpressionAttributeNames: { '#status': 'status' },
         ExpressionAttributeValues: {
           ':failed': 'failed',
-          ':running': 'running',
-          ':reason': `Auto-marked failed by finance-job-janitor — task-killed-during-work (no status update in ${STALE_THRESHOLD_MIN} min)`,
+          ':state': state,
+          ':reason': FAILURE_REASON[state],
           ':now': nowIso,
           ':janitor': 'system:finance-job-janitor',
         },
@@ -249,9 +279,10 @@ async function markOrphanFailed(
     const err = e as { name?: string; message?: string };
     if (err.name === 'ConditionalCheckFailedException') {
       console.log(
-        `[finance-job-janitor] conditional skip — ${orphan.entityKey} no longer in running state (won by the worker)`,
+        `[finance-job-janitor] conditional skip — ${orphan.entityKey} no longer in ${state} state (won by the worker)`,
       );
-      await detachFromRunningIndex(tableName, orphan);
+      // A queued row that moved on was re-keyed or detached by that transition.
+      if (state === 'running') await detachFromRunningIndex(tableName, orphan);
       return 'condition-failed';
     }
     console.error(
@@ -299,27 +330,32 @@ async function detachFromRunningIndex(
 
 async function publishSnsAlert(
   orphans: OrphanRow[],
+  neverStarted: OrphanRow[],
   result: SweepResult,
   cutoffIso: string,
 ): Promise<void> {
+  const marked = result.marked + result.queued.marked;
+  const errors = [...result.errors, ...result.queued.errors];
   const subject =
-    result.errors.length > 0
-      ? `[EdForge] Finance Job Janitor: ${result.marked} swept, ${result.errors.length} error(s)`
-      : `[EdForge] Finance Job Janitor: ${result.marked} orphan job(s) marked failed`;
+    errors.length > 0
+      ? `[EdForge] Finance Job Janitor: ${marked} swept, ${errors.length} error(s)`
+      : `[EdForge] Finance Job Janitor: ${marked} orphan job(s) marked failed`;
 
+  const describe = (o: OrphanRow) => ({
+    tenantId: o.tenantId,
+    jobId: o.jobId,
+    jobType: o.jobType,
+    schoolId: o.schoolId,
+    operatorId: o.operatorId,
+    createdAt: o.createdAt,
+    startedAt: o.startedAt,
+  });
   const body = {
     summary: result,
     cutoffIso,
-    swept: orphans.slice(0, result.marked).map((o) => ({
-      tenantId: o.tenantId,
-      jobId: o.jobId,
-      jobType: o.jobType,
-      schoolId: o.schoolId,
-      operatorId: o.operatorId,
-      createdAt: o.createdAt,
-      startedAt: o.startedAt,
-    })),
-    errors: result.errors,
+    swept: orphans.slice(0, result.marked).map(describe),
+    neverStarted: neverStarted.slice(0, result.queued.marked).map(describe),
+    errors,
   };
 
   await sns.send(

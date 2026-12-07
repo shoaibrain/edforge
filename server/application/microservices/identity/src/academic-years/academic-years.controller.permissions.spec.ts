@@ -29,8 +29,13 @@ describe('AcademicYearsController permissions (#1541)', () => {
     'updateGradingPeriod',
     'createHoliday',
     'deleteHoliday',
+    'deleteGradingPeriod',
   ] as const)('%s still requires a scheduling write', (method) => {
     expect(required(method)).toMatchObject({ resource: 'scheduling' });
     expect(required(method).action).not.toBe('view');
+  });
+
+  it('deleteGradingPeriod requires scheduling:delete, like the holiday delete', () => {
+    expect(required('deleteGradingPeriod')).toMatchObject({ resource: 'scheduling', action: 'delete', schoolIdParam: 'schoolId' });
   });
 });

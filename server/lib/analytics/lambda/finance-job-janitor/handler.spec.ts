@@ -56,6 +56,8 @@ const ENV = {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  // Reads not set up by a test (the queued pass) find nothing.
+  ddbDocSend.mockResolvedValue({ Items: [] });
   process.env.FINANCE_TABLE_NAME = ENV.FINANCE_TABLE_NAME;
   process.env.ALERT_TOPIC_ARN = ENV.ALERT_TOPIC_ARN;
   process.env.STALE_THRESHOLD_MIN = ENV.STALE_THRESHOLD_MIN;
@@ -79,9 +81,10 @@ describe('finance-job-janitor handler', () => {
       marked: 0,
       conditionalSkips: 0,
       errors: [],
+      queued: { scanned: 0, marked: 0, conditionalSkips: 0, errors: [] },
     });
     expect(snsSend).not.toHaveBeenCalled();
-    expect(ddbDocSend).toHaveBeenCalledTimes(1);
+    expect(ddbDocSend).toHaveBeenCalledTimes(2);
     const scanCall = ddbDocSend.mock.calls[0][0];
     expect(scanCall.constructor.name).toBe('QueryCommand');
   });
@@ -108,7 +111,7 @@ describe('finance-job-janitor handler', () => {
     const { handler } = await import('./handler');
     const result = await handler();
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       scanned: 1,
       marked: 1,
       conditionalSkips: 0,
@@ -118,8 +121,11 @@ describe('finance-job-janitor handler', () => {
     const updateCall = ddbDocSend.mock.calls[1][0];
     expect(updateCall.constructor.name).toBe('UpdateCommand');
     expect((updateCall as UpdateCommand).input.ConditionExpression).toBe(
-      '#status = :running',
+      '#status = :state',
     );
+    expect((updateCall as UpdateCommand).input.ExpressionAttributeValues).toMatchObject({
+      ':state': 'running',
+    });
     expect((updateCall as UpdateCommand).input.UpdateExpression).toContain(
       ':failed',
     );
@@ -171,7 +177,7 @@ describe('finance-job-janitor handler', () => {
     expect(result.scanned).toBe(2);
     expect(result.marked).toBe(2);
 
-    expect(ddbDocSend).toHaveBeenCalledTimes(4);
+    expect(ddbDocSend).toHaveBeenCalledTimes(5);
     const secondScan = ddbDocSend.mock.calls[1][0] as QueryCommand;
     expect(secondScan.input.ExclusiveStartKey).toEqual({
       tenantId: 'tenant-a',
@@ -201,7 +207,7 @@ describe('finance-job-janitor handler', () => {
     const { handler } = await import('./handler');
     const result = await handler();
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       scanned: 1,
       marked: 0,
       conditionalSkips: 1,
@@ -211,7 +217,7 @@ describe('finance-job-janitor handler', () => {
 
     // The row left `running` without dropping its GSI15 keys: the janitor
     // detaches it so the next sweep does not read it again.
-    expect(ddbDocSend).toHaveBeenCalledTimes(3);
+    expect(ddbDocSend).toHaveBeenCalledTimes(4);
     const detach = ddbDocSend.mock.calls[2][0] as UpdateCommand;
     expect(detach.constructor.name).toBe('UpdateCommand');
     expect(detach.input.UpdateExpression).toBe('REMOVE gsi15pk, gsi15sk');
@@ -315,5 +321,63 @@ describe('finance-job-janitor handler', () => {
     const publishCall = snsSend.mock.calls[0][0] as PublishCommand;
     const body = JSON.parse(publishCall.input.Message ?? '{}');
     expect(body.swept[0].jobType).toBe('bulk_receipt_pdf_export');
+  });
+
+  describe('jobs that never started (#1522)', () => {
+    const queuedRow = {
+      tenantId: 'tenant-q',
+      entityKey: 'FINANCE_JOB#job-q',
+      jobId: 'job-q',
+      jobType: 'bulk_invoice_generate',
+      schoolId: 'school-q',
+      createdAt: '2026-05-12T09:00:00.000Z',
+    };
+
+    it('queries the queued partition of GSI15 after the running one', async () => {
+      const { handler } = await import('./handler');
+      await handler();
+      const second = ddbDocSend.mock.calls[1][0] as QueryCommand;
+      expect(second.input.IndexName).toBe('GSI15');
+      expect(second.input.KeyConditionExpression).toBe('gsi15pk = :pk AND gsi15sk < :cutoff');
+      expect(second.input.ExpressionAttributeValues).toMatchObject({ ':pk': 'QUEUED_JOB#FINANCE_JOB' });
+    });
+
+    it('fails a stale queued job only while it is still queued, and reports it', async () => {
+      ddbDocSend
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValueOnce({ Items: [queuedRow] })
+        .mockResolvedValueOnce({});
+      snsSend.mockResolvedValueOnce({});
+
+      const { handler } = await import('./handler');
+      const result = await handler();
+
+      expect(result.marked).toBe(0);
+      expect(result.queued).toEqual({ scanned: 1, marked: 1, conditionalSkips: 0, errors: [] });
+      const update = ddbDocSend.mock.calls[2][0] as UpdateCommand;
+      expect(update.input.Key).toEqual({ tenantId: 'tenant-q', entityKey: 'FINANCE_JOB#job-q' });
+      expect(update.input.ConditionExpression).toBe('#status = :state');
+      expect(update.input.ExpressionAttributeValues).toMatchObject({ ':state': 'queued', ':failed': 'failed' });
+      expect(String(update.input.ExpressionAttributeValues?.[':reason'])).toContain('never-started');
+      expect(update.input.UpdateExpression).toContain('REMOVE gsi15pk, gsi15sk');
+
+      const body = JSON.parse((snsSend.mock.calls[0][0] as PublishCommand).input.Message ?? '{}');
+      expect(body.neverStarted).toEqual([expect.objectContaining({ jobId: 'job-q', schoolId: 'school-q' })]);
+      expect(body.swept).toEqual([]);
+    });
+
+    it('skips a queued job a worker claimed meanwhile, without detaching anything', async () => {
+      ddbDocSend
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValueOnce({ Items: [queuedRow] })
+        .mockRejectedValueOnce(Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' }));
+
+      const { handler } = await import('./handler');
+      const result = await handler();
+
+      expect(result.queued).toEqual({ scanned: 1, marked: 0, conditionalSkips: 1, errors: [] });
+      expect(ddbDocSend).toHaveBeenCalledTimes(3);
+      expect(snsSend).not.toHaveBeenCalled();
+    });
   });
 });
