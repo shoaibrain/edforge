@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnav
 import {
   ARCHETYPE_SCHOOL_DAYS,
   getArchetypeDefaults,
+  type SchoolCalendarBlock,
   type SchoolCalendarDay,
   type SchoolCalendarResponseDto,
   type SchoolCalendarSystem,
@@ -24,6 +25,7 @@ export interface SchoolCalendarQuery {
   calendarMonth?: string;
   from?: string;
   to?: string;
+  includeBlocks?: boolean;
 }
 
 /**
@@ -87,7 +89,10 @@ export class SchoolCalendarService {
     ]);
     const yearBounds = { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) };
     const { startDate, endDate } = this.window(query, system, yearBounds);
-    const days = await this.days(schoolId, year.yearId, startDate, endDate, { system, schoolWeek, year: yearBounds }, context);
+    const [days, blocks] = await Promise.all([
+      this.days(schoolId, year.yearId, startDate, endDate, { system, schoolWeek, year: yearBounds }, context),
+      query.includeBlocks ? this.blocks(schoolId, year.yearId, startDate, endDate, context) : undefined,
+    ]);
     return {
       schoolId,
       academicYearId: year.yearId,
@@ -99,7 +104,34 @@ export class SchoolCalendarService {
       instructionalDays: days.filter((d) => d.isInstructionalDay).length,
       months: monthsOf(days, system),
       days,
+      ...(blocks && { blocks }),
     };
+  }
+
+  /** The calendar blocks overlapping [startDate, endDate], read in full or the call fails. */
+  private async blocks(schoolId: string, academicYearId: string, startDate: string, endDate: string, context: RequestContext): Promise<SchoolCalendarBlock[]> {
+    const page = await this.identityClient
+      .listCalendarBlocks(schoolId, { academicYearId, from: startDate, to: endDate }, this.identityCtx(context))
+      .catch((err: Error) => {
+        this.logger.warn(`calendar blocks unavailable for ${schoolId} ${startDate}..${endDate}: ${err.message}`);
+        return null;
+      });
+    if (!page || page.hasMore) {
+      throw new ServiceUnavailableException({
+        code: 'SCHOOL_CALENDAR_INCOMPLETE',
+        message: 'The school calendar could not be read in full. Retry.',
+        meta: { startDate, endDate, part: 'blocks' },
+      });
+    }
+    return page.items.map((b) => ({
+      blockId: b.blockId,
+      blockName: b.blockName,
+      blockDescriptor: b.blockDescriptor,
+      startDate: b.startDate,
+      endDate: b.endDate,
+      ...(b.childEventType && { childEventType: b.childEventType }),
+      ...(typeof b.childDateCount === 'number' && { childDateCount: b.childDateCount }),
+    }));
   }
 
   /** Every day of [startDate, endDate] classified; identity rows are read in full or the call fails. */
