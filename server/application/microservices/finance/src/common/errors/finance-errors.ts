@@ -258,6 +258,8 @@ export const FinanceErrors = {
   ACADEMIC_YEAR_NOT_FOUND: 'ACADEMIC_YEAR_NOT_FOUND',
   // A student-accounts `enrollment` filter other than `active`.
   INVALID_ENROLLMENT_FILTER: 'INVALID_ENROLLMENT_FILTER',
+  // A payment list given more than one of studentId, familyId and search.
+  PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;

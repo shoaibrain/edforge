@@ -11,6 +11,7 @@ import {
   recordManualPaymentSchema,
   createRefundSchema,
   initiatePaymentSchema,
+  paymentFilterSchema,
   Payment,
 } from './payment.schema';
 
@@ -798,5 +799,13 @@ describe('paymentResponseSchema — resolved payment targets', () => {
       ...VALID_BASE,
       targets: [{ kind: 'fee', studentId: STUDENT, studentName: 'x', amount: 1 }],
     })).toThrow();
+  });
+});
+
+describe('paymentFilterSchema — payments of a family', () => {
+  it('takes an optional familyId', () => {
+    expect(paymentFilterSchema.parse({ familyId: 'family-1' }).familyId).toBe('family-1');
+    expect(paymentFilterSchema.parse({}).familyId).toBeUndefined();
+    expect(paymentFilterSchema.safeParse({ familyId: '' }).success).toBe(false);
   });
 });
