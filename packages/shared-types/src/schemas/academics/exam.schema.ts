@@ -194,6 +194,10 @@ export const examResponseSchema = z.object({
   publishedAt: isoDateSchema.optional(),
   // #1612 — the exam's papers (exam subjects). List items only.
   papersTotal: z.number().int().min(0).optional(),
+  // The exam's live result cards by status. List items of exams whose
+  // results are generated only; absent when the count could not be read.
+  resultCardsDraftCount: z.number().int().min(0).optional(),
+  resultCardsPublishedCount: z.number().int().min(0).optional(),
 
   // P1d — `isActive` (soft-delete flag) is intentionally NOT in the response
   // DTO. It is an internal existence axis (orthogonal to `status`); reads filter

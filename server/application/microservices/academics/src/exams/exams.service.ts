@@ -18,6 +18,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -25,7 +26,7 @@ import { TenantMetadataReaderService } from '../common/services/tenant-metadata-
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { ResultCard } from '../common/entities/result-card.entity';
 import { type ExamCourse, examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
-import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { decodeKey, forEachQueryPage, localIsoDate, queryEveryPage } from '@app/common-utils';
 import {
   Exam,
   createExamEntity,
@@ -52,6 +53,8 @@ import {
   validateTransition,
   isExamTombstoned,
 } from './exam-state-machine';
+
+const RESULT_CARD_COUNT_CONCURRENCY = 5;
 
 @Injectable()
 export class ExamsService {
@@ -220,12 +223,19 @@ export class ExamsService {
       exclusiveStartKey,
     );
 
-    const papers = await this.papersByExam(client, context.tenantId, schoolId, result.items);
+    const [papers, cards] = await Promise.all([
+      this.papersByExam(client, context.tenantId, schoolId, result.items),
+      this.resultCardsByExam(client, result.items),
+    ]);
     return {
-      items: result.items.map((exam) => ({
-        ...examEntityToDto(exam),
-        ...(papers && { papersTotal: papers.get(exam.examId) ?? 0 }),
-      })),
+      items: result.items.map((exam) => {
+        const card = cards.get(exam.examId);
+        return {
+          ...examEntityToDto(exam),
+          ...(papers && { papersTotal: papers.get(exam.examId) ?? 0 }),
+          ...(card && { resultCardsDraftCount: card.draft, resultCardsPublishedCount: card.published }),
+        };
+      }),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -258,6 +268,45 @@ export class ExamsService {
       this.logger.warn(`listExams: papers of school ${schoolId} unavailable; papersTotal left out: ${(err as Error).message}`);
       return undefined;
     }
+  }
+
+  /**
+   * Live result cards by status for each exam whose results are generated:
+   * one exam-scoped read each (GSI3, every page, status and isActive only),
+   * a few at a time. An exam whose read fails is left out.
+   */
+  private async resultCardsByExam(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    exams: Exam[],
+  ): Promise<Map<string, { draft: number; published: number }>> {
+    const generated = exams.filter((e) => e.resultGenerationStatus === 'generated');
+    const counts = new Map<string, { draft: number; published: number }>();
+    for (let i = 0; i < generated.length; i += RESULT_CARD_COUNT_CONCURRENCY) {
+      await Promise.all(generated.slice(i, i + RESULT_CARD_COUNT_CONCURRENCY).map(async ({ examId }) => {
+        try {
+          const tally = { draft: 0, published: 0 };
+          await forEachQueryPage<Pick<ResultCard, 'status' | 'isActive'>>(async (startKey, limit) => {
+            const page = await client.send(new QueryCommand({
+              TableName: this.dynamoDBClient.getTableName(),
+              IndexName: 'GSI3',
+              KeyConditionExpression: 'gsi3pk = :pk AND begins_with(gsi3sk, :sk)',
+              ExpressionAttributeValues: { ':pk': `exam#${examId}`, ':sk': 'result-card#' },
+              ExpressionAttributeNames: { '#status': 'status' },
+              ProjectionExpression: '#status, isActive',
+              Limit: limit,
+              ExclusiveStartKey: startKey,
+            }));
+            return { items: (page.Items ?? []) as Array<Pick<ResultCard, 'status' | 'isActive'>>, lastEvaluatedKey: page.LastEvaluatedKey };
+          }, (items) => {
+            for (const c of items) if (c.isActive !== false && (c.status === 'draft' || c.status === 'published')) tally[c.status]++;
+          });
+          counts.set(examId, tally);
+        } catch (err) {
+          this.logger.warn(`listExams: result cards of exam ${examId} unavailable; counts left out: ${(err as Error).message}`);
+        }
+      }));
+    }
+    return counts;
   }
 
   // ============================================================================
