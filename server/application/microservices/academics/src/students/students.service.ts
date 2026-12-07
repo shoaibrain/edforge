@@ -1589,7 +1589,7 @@ export class StudentsService {
     this.iemisAuditLogger
       .emit(auditPayload, context.jwtToken)
       .catch((err) =>
-        this.logger.error(`iemis.audit.emit_failure type=student.descriptor.edited error=${err?.message ?? err}`),
+        this.logger.error(`iemis.audit.emit_failure type=student.descriptor.edited tenant=${context.tenantId} error=${err?.message ?? err}`),
       );
 
     return this.toStudentResponse(updatedStudent);

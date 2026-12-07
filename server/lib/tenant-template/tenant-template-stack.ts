@@ -45,6 +45,15 @@ import {
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 
+const IEMIS_AUDIT_METRIC = { namespace: "EdForge/IEMIS", metricName: "AuditEmitFailures" } as const;
+
+// The identity ids predate the academics filter (#517); they are kept so the
+// deployed identity filter is not replaced.
+const IEMIS_AUDIT_FILTER_IDS = {
+  identity: { filter: "IemisAuditEmitFailureFilter", logGroup: "IdentityFunctionLogGroup" },
+  academics: { filter: "AcademicsIemisAuditEmitFailureFilter", logGroup: "AcademicsFunctionLogGroup" },
+} as const;
+
 interface TenantTemplateStackProps extends cdk.StackProps {
   stageName: string;
   tenantId: string;
@@ -215,28 +224,26 @@ export class TenantTemplateStack extends cdk.Stack {
           // grants nothing by itself. shared-infra (API-B) deploys first.
           grantApiBInvoke(svc.fn);
           serviceErrorFunctions[info.name] = svc.fn;
+          if (info.name === "identity" || info.name === "academics") {
+            TenantTemplateStack.addIemisAuditEmitFailureFilter(this, info.name, svc.fn, svc.functionName);
+          }
           if (info.name === "identity") {
-            // Sprint 1 S1.12 moved off the container (C6.1): a dropped IEMIS
-            // audit row is compliance-critical, so the filter follows the
-            // identity function's log group. New alarm name — the container
-            // alarm is deleted in the same update and alarm names are unique.
-            const emitFailureFilter = new logs.MetricFilter(this, "IemisAuditEmitFailureFilter", {
-              logGroup: logs.LogGroup.fromLogGroupName(this, "IdentityFunctionLogGroup", `/aws/lambda/${svc.functionName}`),
-              metricNamespace: "EdForge/IEMIS",
-              metricName: "AuditEmitFailures",
-              filterPattern: logs.FilterPattern.literal('"iemis.audit.emit_failure"'),
-              metricValue: "1",
-              defaultValue: 0,
-            });
-            emitFailureFilter.node.addDependency(svc.fn);
+            // Sprint 1 S1.12 moved off the container (C6.1). Both filters feed
+            // the one metric this alarm watches, so it covers both services
+            // without spending a second alarm (C0.4 budget).
             const emitFailureAlarm = new cloudwatch.Alarm(this, "IemisAuditEmitFailuresAlarm", {
               alarmName: `edforge-identity-iemis-audit-emit-failures-${props.tier.toLowerCase()}`,
               alarmDescription:
-                "IEMIS audit events are being dropped due to DDB write failures. " +
-                "Compliance-critical: an operator action has happened but its " +
-                "audit row did not land. Runbook: docs/operations/saraswati-oncall.md " +
-                'section "IEMIS audit emit failures".',
-              metric: emitFailureFilter.metric({ statistic: "Sum", period: cdk.Duration.minutes(5) }),
+                "IEMIS audit events are being dropped due to DDB write failures in the " +
+                "identity or academics function. Compliance-critical: an operator action " +
+                "has happened but its audit row did not land. Runbook: " +
+                'docs/operations/saraswati-oncall.md section "IEMIS audit emit failures".',
+              metric: new cloudwatch.Metric({
+                namespace: IEMIS_AUDIT_METRIC.namespace,
+                metricName: IEMIS_AUDIT_METRIC.metricName,
+                statistic: "Sum",
+                period: cdk.Duration.minutes(5),
+              }),
               threshold: 0,
               evaluationPeriods: 1,
               comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
@@ -928,6 +935,30 @@ export class TenantTemplateStack extends cdk.Stack {
     const action = new cwActions.SnsAction(sns.Topic.fromTopicArn(scope, topicRefId, topicArn));
     alarm.addAlarmAction(action);
     alarm.addOkAction(action);
+  }
+
+  /**
+   * #517 — identity and academics both log `iemis.audit.emit_failure` (each has
+   * its own IemisAuditLogger). One filter per function log group, all feeding
+   * the one metric the IemisAuditEmitFailuresAlarm watches.
+   */
+  static addIemisAuditEmitFailureFilter(
+    scope: Construct,
+    service: keyof typeof IEMIS_AUDIT_FILTER_IDS,
+    fn: lambda.IFunction,
+    functionName: string,
+  ): logs.MetricFilter {
+    const ids = IEMIS_AUDIT_FILTER_IDS[service];
+    const filter = new logs.MetricFilter(scope, ids.filter, {
+      logGroup: logs.LogGroup.fromLogGroupName(scope, ids.logGroup, `/aws/lambda/${functionName}`),
+      metricNamespace: IEMIS_AUDIT_METRIC.namespace,
+      metricName: IEMIS_AUDIT_METRIC.metricName,
+      filterPattern: logs.FilterPattern.literal('"iemis.audit.emit_failure"'),
+      metricValue: "1",
+      defaultValue: 0,
+    });
+    filter.node.addDependency(fn);
+    return filter;
   }
 
   static renderAdditionalPolicy(info: ContainerInfo, identityProvider: IdentityProvider): string | undefined {
