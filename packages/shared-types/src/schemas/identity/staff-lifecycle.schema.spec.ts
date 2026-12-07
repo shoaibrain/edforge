@@ -5,6 +5,8 @@ import {
   staffLifecycleQuerySchema,
   staffLifecycleResultSchema,
   staffResponseSchema,
+  staffScheduledChangeResponseSchema,
+  staffScheduledChangeSchema,
 } from '../../index';
 
 describe('Platform Core S6 contracts (CORE-6.B00)', () => {
@@ -33,6 +35,19 @@ describe('Platform Core S6 contracts (CORE-6.B00)', () => {
   it('a result carries the outcome; scheduled carries the scheduled id', () => {
     expect(staffLifecycleResultSchema.parse({ outcome: 'scheduled', plan, scheduledId: 'sch-1' })).toMatchObject({ outcome: 'scheduled', scheduledId: 'sch-1' });
     expect(staffLifecycleResultSchema.safeParse({ outcome: 'done', plan }).success).toBe(false);
+  });
+
+  it('a scheduled change reads back with its due time, or as null when none is pending (#1555)', () => {
+    const item = {
+      scheduledId: 'lifecycle-staff-1', employmentStatus: 'terminated', effectiveDate: '2026-12-01', reason: 'contract ended',
+      createdAt: '2026-11-17T10:00:00.000Z', dueAt: '2026-11-30T18:15:00.000Z',
+    };
+    expect(staffScheduledChangeResponseSchema.parse({ item })).toEqual({ item });
+    expect(staffScheduledChangeResponseSchema.parse({ item: null })).toEqual({ item: null });
+    expect(staffScheduledChangeSchema.parse({ ...item, reason: undefined }).reason).toBeUndefined();
+    expect(staffScheduledChangeResponseSchema.safeParse({}).success).toBe(false);
+    expect(staffScheduledChangeSchema.safeParse({ ...item, employmentStatus: 'fired' }).success).toBe(false);
+    expect(staffScheduledChangeSchema.safeParse({ ...item, dueAt: '2026-12-01' }).success).toBe(false);
   });
 
   it('dryRun is true only for the string true', () => {

@@ -83,6 +83,15 @@ describe('outbox (CORE-5.B00)', () => {
     expect(dead[0]._aws.CloudWatchMetrics[0].Dimensions).toEqual([['Service']]);
   });
 
+  it('a cancelled item is never run (#1555)', async () => {
+    const item = { ...newOutboxItem('t1', 'K', {}, T0, 'o1'), status: 'cancelled' as const, cancelledAt: T0.toISOString(), gsi15pk: undefined, gsi15sk: undefined };
+    const { store, row } = memoryStore([item]);
+    const handler = jest.fn().mockResolvedValue(undefined);
+    await expect(deliverOutboxItem(store, { K: handler }, 't1', 'OUTBOX#o1', 'identity', () => T0)).resolves.toBe('already-done');
+    expect(handler).not.toHaveBeenCalled();
+    expect(row(item)).toMatchObject({ status: 'cancelled', attempts: 0 });
+  });
+
   it('an item with no handler is retried, not dropped; a missing item is unknown', async () => {
     const item = newOutboxItem('t1', 'NEW_KIND', {}, T0, 'o1');
     const { store } = memoryStore([item]);
