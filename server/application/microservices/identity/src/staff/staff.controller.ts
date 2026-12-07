@@ -168,7 +168,7 @@ export class StaffController {
     }
     const rows = await this.staffService.schoolStaff(query.schoolId, context);
     const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
-    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, accessStatus: access[i].accessStatus })));
+    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, assignment: r.assignment, accessStatus: access[i].accessStatus })));
   }
 
   @Get('by-email')
