@@ -66,7 +66,7 @@ export type StaffLifecycleResultDto = z.infer<typeof staffLifecycleResultSchema>
 // ============================================
 
 /**
- * The pending future-dated change of `GET /staff/:staffId/scheduled-change`;
+ * The pending future-dated change of `GET /staff/:staffId/employment-status`;
  * `scheduledId` is the `scheduledId` the PATCH returned. `dueAt` is when it
  * runs next: the start of `effectiveDate` in the tenant's timezone, later
  * after a failed attempt.

@@ -268,8 +268,12 @@ export class StaffController {
       : { outcome: 'scheduled', plan: result.plan, scheduledId: result.scheduledId };
   }
 
-  /** #1555 — the pending future-dated employment change, `{ item: null }` when none is pending. */
-  @Get(':staffId/scheduled-change')
+  /**
+   * #1555 — the pending future-dated change the PATCH above scheduled, `{ item: null }`
+   * when none is pending. On this path rather than its own to stay inside the API GW
+   * resource budget (quota L-01C8A9E0).
+   */
+  @Get(':staffId/employment-status')
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)
   async getScheduledChange(
@@ -280,8 +284,8 @@ export class StaffController {
     return { item: await this.lifecycle.scheduledChange(staffId, this.buildContext(tenant, req)) };
   }
 
-  /** #1555 — cancel it before it runs. */
-  @Delete(':staffId/scheduled-change')
+  /** #1555 — cancel the pending scheduled change before it runs. */
+  @Delete(':staffId/employment-status')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)
