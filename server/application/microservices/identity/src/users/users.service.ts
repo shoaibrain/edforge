@@ -79,6 +79,7 @@ import type {
   UserListQueryDto,
   UserListPageDto,
   UserSchoolRolesDto,
+  UserSummaryDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 
@@ -1144,6 +1145,27 @@ export class UsersService {
       hasMore: page.hasMore,
       ...(page.partial ? { partial: true } : {}),
     };
+  }
+
+  /**
+   * #1551 — `GET /users/summary`: the users the unfiltered `GET /users` lists,
+   * every page, counted by the account status its `accountStatus` filter
+   * matches (the USER row alone, as the list reads it).
+   */
+  async summary(context: RequestContext): Promise<UserSummaryDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const counts: UserSummaryDto = { total: 0, invited: 0, expired: 0, active: 0, disabled: 0 };
+    const now = new Date();
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<User>(client, context.tenantId, 'USER#', 'entityType = :type', { ':type': 'USER' }, undefined, undefined, startKey);
+      for (const user of page.items) {
+        counts.total += 1;
+        counts[accountStatusOf(user, {}, now)] += 1;
+      }
+      startKey = decodeKey(page.lastEvaluatedKey);
+    } while (startKey);
+    return counts;
   }
 
   /** Each user's live, unexpired roles per school; ten users read at a time. */

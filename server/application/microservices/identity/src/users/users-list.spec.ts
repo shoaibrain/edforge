@@ -4,7 +4,9 @@
  * account-status filter applied on the server; the school filter reads
  * every page and matches any role a row holds.
  */
-import { userListPageSchema } from '@aibrains/shared-types';
+import { accountStatusSchema, userListPageSchema, userSummarySchema } from '@aibrains/shared-types';
+import { createAccessHarness, PERSONAS, roleTable } from '../../../../test/access-harness';
+import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
 const T = 'tenant-a';
@@ -75,5 +77,60 @@ describe('GET /users (CORE-8.B09)', () => {
     const page = await svc.listUsersPage({ limit: 50, schoolId: 's1', role: 'Parent' }, ctx);
     expect(queryGSI).toHaveBeenCalledTimes(2);
     expect(ids(page).sort()).toEqual(['active', 'invited']);
+  });
+});
+
+describe('GET /users/summary (#1551)', () => {
+  const cursor = (n: number) => Buffer.from(JSON.stringify({ n })).toString('base64');
+
+  it('counts every user the list holds by the account status its filter matches; each count equals that filtered list', async () => {
+    const { svc } = build();
+    const summary = await svc.summary(ctx);
+    expect(userSummarySchema.parse(summary)).toEqual({ total: 4, invited: 1, expired: 1, active: 1, disabled: 1 });
+    for (const accountStatus of accountStatusSchema.options) {
+      expect((await svc.listUsersPage({ limit: 50, accountStatus }, ctx)).items).toHaveLength(summary[accountStatus]);
+    }
+  });
+
+  it('reads every page of the population (past 500 users), and never asks Cognito', async () => {
+    const many = Array.from({ length: 1234 }, (_, i) => user(`u${i}`, [
+      { status: 'pending', lastInvitedAt: NOW },
+      { status: 'pending', createdAt: old },
+      { status: 'suspended' },
+      { lastLoginAt: NOW },
+    ][i % 4]));
+    const query = jest.fn(async (_c: unknown, _t: string, _p: string, _f: string, _v: unknown, _n: unknown, _l: unknown, startKey?: { n: number }) => {
+      const from = startKey?.n ?? 0;
+      const next = from + 300 < many.length ? cursor(from + 300) : undefined;
+      return { items: many.slice(from, from + 300), lastEvaluatedKey: next, hasMore: !!next };
+    });
+    const svc = new (UsersService as any)({ getClient: jest.fn().mockResolvedValue({}), query }, {}, {}, {}, {}, {}, {}) as UsersService;
+    const cognito = jest.spyOn(svc as any, 'cognitoState');
+
+    await expect(svc.summary(ctx)).resolves.toEqual({ total: 1234, invited: 309, expired: 309, disabled: 308, active: 308 });
+    expect(query).toHaveBeenCalledTimes(5);
+    expect(query).toHaveBeenNthCalledWith(1, {}, T, 'USER#', 'entityType = :type', { ':type': 'USER' }, undefined, undefined, undefined);
+    expect(query).toHaveBeenNthCalledWith(5, {}, T, 'USER#', 'entityType = :type', { ':type': 'USER' }, undefined, undefined, { n: 1200 });
+    expect(cognito).not.toHaveBeenCalled();
+  });
+
+  it('an invitation older than its validity counts as expired, a disabled row as disabled whatever else it holds', async () => {
+    const rows = [
+      user('lapsed', { status: 'pending', lastInvitedAt: old }),
+      user('reinvited', { status: 'pending', createdAt: old, lastInvitedAt: NOW }),
+      user('locked', { status: 'locked', lastLoginAt: NOW }),
+      user('inactive', { status: 'inactive' }),
+    ];
+    const query = jest.fn().mockResolvedValue({ items: rows, hasMore: false });
+    const svc = new (UsersService as any)({ getClient: jest.fn().mockResolvedValue({}), query }, {}, {}, {}, {}, {}, {}) as UsersService;
+    await expect(svc.summary(ctx)).resolves.toEqual({ total: 4, invited: 1, expired: 1, active: 0, disabled: 2 });
+  });
+
+  it('role table: TenantAdmin only, as GET /users', async () => {
+    const expected = Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403]));
+    for (const handler of [UsersController.prototype.getUsersSummary, UsersController.prototype.listUsers]) {
+      const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
+      expect(await roleTable(h, { controller: UsersController, handler }, async () => undefined)).toEqual(expected);
+    }
   });
 });
