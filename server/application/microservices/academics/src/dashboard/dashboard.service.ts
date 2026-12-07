@@ -8,10 +8,13 @@
  * TTL: 60 seconds (matches attendance overview pattern).
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { AttendanceService } from '../attendance/attendance.service';
+import { addDaysUTC } from '../common/school-calendar';
 import { isEnrolled, readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
 import {
   GSIKeyBuilder,
@@ -25,6 +28,7 @@ import {
   DashboardOverviewDto,
   DashboardEnrollmentSummary,
   DashboardAttendanceSummary,
+  DashboardInclude,
 } from './dashboard.dto';
 
 // ============================================================================
@@ -47,9 +51,13 @@ function getCacheKey(
   academicYearId: string,
   date: string,
   scopeKey: string,
+  includes: ReadonlySet<DashboardInclude>,
 ): string {
-  return `${tenantId}:${schoolId}:${academicYearId}:${date}:${scopeKey}`;
+  return `${tenantId}:${schoolId}:${academicYearId}:${date}:${scopeKey}:${[...includes].sort().join(',')}`;
 }
+
+const TREND_WINDOW_DAYS = 30;
+const ALERTS_WINDOW_DAYS = 90;
 
 // ============================================================================
 // SERVICE
@@ -63,6 +71,7 @@ export class DashboardService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly dataScopeService: DataScopeService,
     private readonly identityClient?: IdentityClientService,
+    private readonly attendanceService?: AttendanceService,
   ) {}
 
   /** CORE-12.B01 — the school's current academic year, when the caller names none. */
@@ -91,7 +100,9 @@ export class DashboardService {
     requestedYearId: string | undefined,
     date: string,
     context: RequestContext,
+    includes: ReadonlySet<DashboardInclude> = new Set(),
   ): Promise<DashboardOverviewDto> {
+    if (includes.size) await this.assertAttendanceView(schoolId, context);
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
     // The overview is computed within the caller's data scope (a Teacher's
@@ -104,6 +115,7 @@ export class DashboardService {
       academicYearId,
       date,
       await this.scopeCacheKey(schoolId, context),
+      includes,
     );
 
     // Check cache
@@ -119,11 +131,13 @@ export class DashboardService {
       context.jwtToken,
     );
 
-    // Run all three queries in parallel
-    const [enrollmentData, sectionsData, attendanceData] = await Promise.all([
+    const windowEnd = includes.size ? await this.windowEnd(date, context) : date;
+    const [enrollmentData, sectionsData, attendanceData, attendanceTrend, alertCount] = await Promise.all([
       this.queryEnrollmentSummary(client, context, schoolId, academicYearId),
       this.queryActiveSectionsCount(client, context, schoolId, academicYearId),
       this.queryAttendanceSummary(client, context, schoolId, date, academicYearId),
+      includes.has('trend') ? this.attendanceTrend(schoolId, windowEnd, context) : undefined,
+      includes.has('alerts') ? this.alertCount(schoolId, academicYearId, windowEnd, context) : undefined,
     ]);
 
     const result: DashboardOverviewDto = {
@@ -133,6 +147,8 @@ export class DashboardService {
       enrollment: enrollmentData,
       activeSectionsCount: sectionsData,
       attendance: attendanceData,
+      ...(attendanceTrend && { attendanceTrend }),
+      ...(alertCount !== undefined && { alertCount }),
       _cached: false,
     };
 
@@ -141,6 +157,54 @@ export class DashboardService {
 
     this.logger.debug(`getOverview: completed, totalEnrolled=${enrollmentData.totalEnrolled}, activeSections=${sectionsData}, attendanceRecorded=${attendanceData?.totalRecorded ?? 0}`);
     return result;
+  }
+
+  // --------------------------------------------------------------------------
+  // Opt-in attendance trend and at-risk count (the Home reads, folded in)
+  // --------------------------------------------------------------------------
+
+  /** attendance:view, as the trend and alerts routes require; TenantAdmin bypasses, as in PermissionGuard. */
+  private async assertAttendanceView(schoolId: string, context: RequestContext): Promise<void> {
+    if (context.role === 'TenantAdmin') return;
+    const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
+    const decision = await this.identityClient?.checkPermission(context.userId, 'attendance', 'view', schoolId, httpContext);
+    if (!decision?.allowed) throw new ForbiddenException('Permission denied: attendance:view');
+  }
+
+  private async windowEnd(date: string, context: RequestContext): Promise<string> {
+    if (date) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        throw new BadRequestException({ code: 'INVALID_DATE', message: 'date must be YYYY-MM-DD', meta: { fields: ['date'] } });
+      }
+      return date;
+    }
+    return localIsoDate(await this.identityClient?.getTenantTimezone(context).catch(() => null) ?? null);
+  }
+
+  private async attendanceTrend(schoolId: string, end: string, context: RequestContext) {
+    try {
+      return await this.attendanceService?.getAttendanceTrend(schoolId, addDaysUTC(end, -TREND_WINDOW_DAYS), end, context);
+    } catch (error) {
+      this.logger.warn(`dashboard attendance trend unavailable for ${schoolId}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  private async alertCount(schoolId: string, academicYearId: string, end: string, context: RequestContext): Promise<number | undefined> {
+    try {
+      const alerts = await this.attendanceService?.getAttendanceAlerts(
+        schoolId, academicYearId, undefined, addDaysUTC(end, -ALERTS_WINDOW_DAYS), end, context, { limit: 1, offset: 0 },
+      );
+      if (!alerts) return undefined;
+      if (alerts.partial) {
+        this.logger.warn(`dashboard alert count partial for ${schoolId}; left out`);
+        return undefined;
+      }
+      return alerts.totalAtRiskCount;
+    } catch (error) {
+      this.logger.warn(`dashboard alert count unavailable for ${schoolId}: ${(error as Error).message}`);
+      return undefined;
+    }
   }
 
   // --------------------------------------------------------------------------
