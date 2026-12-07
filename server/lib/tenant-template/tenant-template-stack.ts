@@ -195,6 +195,7 @@ export class TenantTemplateStack extends cdk.Stack {
           description: "sharp (linux-x64) for the finance logo optimiser",
         });
         const jobDeadLetterQueues: Record<string, sqs.IQueue> = {};
+        const jobQueues: Record<string, sqs.IQueue> = {};
         // D6 — every service function's Errors feed one alarm (C0.4 alarm budget).
         const serviceErrorFunctions: Record<string, lambda.IFunction> = {};
         containerInfo.forEach((info) => {
@@ -304,6 +305,7 @@ export class TenantTemplateStack extends cdk.Stack {
             const workerTimeout = cdk.Duration.seconds(900);
             const jobs = new ServiceJobsQueue(this, "AcademicsJobsQueue", { serviceName: info.name, tier: props.tier, workerTimeout });
             jobDeadLetterQueues[info.name] = jobs.deadLetterQueue;
+            jobQueues[info.name] = jobs.queue;
             const worker = new LambdaService(this, `${info.name}-Worker`, {
               serviceName: info.name,
               tier: props.tier,
@@ -333,7 +335,7 @@ export class TenantTemplateStack extends cdk.Stack {
             });
             jobs.queue.grantConsumeMessages(worker.role);
             serviceErrorFunctions.academicsworker = worker.fn;
-            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
+            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true, enabled: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
             const academicReconcile = new AcademicReconcile(this, "AcademicReconcile", {
@@ -409,6 +411,7 @@ export class TenantTemplateStack extends cdk.Stack {
             const workerTimeout = cdk.Duration.seconds(900);
             const jobs = new ServiceJobsQueue(this, "FinanceJobsQueue", { serviceName: info.name, tier: props.tier, workerTimeout });
             jobDeadLetterQueues[info.name] = jobs.deadLetterQueue;
+            jobQueues[info.name] = jobs.queue;
             const worker = new LambdaService(this, `${info.name}-Worker`, {
               serviceName: info.name,
               tier: props.tier,
@@ -440,7 +443,7 @@ export class TenantTemplateStack extends cdk.Stack {
               additionalPolicyId: `${info.name}WorkerAdditionalPolicy`,
             });
             jobs.queue.grantConsumeMessages(worker.role);
-            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true }));
+            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true, enabled: true }));
             jobs.queue.grantSendMessages(svc.role);
             svc.fn.addEnvironment("FINANCE_JOBS_QUEUE_URL", jobs.queue.queueUrl);
 
@@ -464,7 +467,7 @@ export class TenantTemplateStack extends cdk.Stack {
           });
         });
         if (Object.keys(jobDeadLetterQueues).length > 0) {
-          new JobsDlqAlarm(this, "JobsDlqAlarm", { tier: props.tier, deadLetterQueues: jobDeadLetterQueues });
+          new JobsDlqAlarm(this, "JobsDlqAlarm", { tier: props.tier, deadLetterQueues: jobDeadLetterQueues, jobQueues });
         }
         // D6 — one alarm over the identity, academics and finance functions'
         // Errors plus API-B's 5XXError: a handled 500 is a normal Lambda

@@ -55,9 +55,18 @@ export interface JobsDlqAlarmProps {
   readonly tier: string;
   /** serviceName → its dead-letter queue */
   readonly deadLetterQueues: Record<string, sqs.IQueue>;
+  /** serviceName → its jobs queue, watched for a message left unconsumed (#1522) */
+  readonly jobQueues?: Record<string, sqs.IQueue>;
 }
 
-/** One alarm over every jobs DLQ: any message visible in any of them. */
+/** A job waits at most two worker timeouts (900 s) when the worker is consuming. */
+export const JOBS_QUEUE_STALL_SECONDS = 1800;
+
+/**
+ * One alarm over every jobs DLQ: any message visible in any of them, or a jobs
+ * queue whose oldest message has waited past JOBS_QUEUE_STALL_SECONDS (a
+ * disabled event source mapping or a worker that cannot start never fills a DLQ).
+ */
 export class JobsDlqAlarm extends Construct {
   public readonly alarm: cloudwatch.Alarm;
 
@@ -70,10 +79,18 @@ export class JobsDlqAlarm extends Construct {
       usingMetrics[m] = dlq.metricApproximateNumberOfMessagesVisible({ period: cdk.Duration.minutes(5), statistic: 'Maximum' });
       terms.push(`FILL(${m}, 0)`);
     }
+    const stalled: string[] = [];
+    for (const [svc, queue] of Object.entries(props.jobQueues ?? {})) {
+      const m = `${svc.replace(/[^a-z0-9]/gi, '').toLowerCase()}age`;
+      usingMetrics[m] = queue.metricApproximateAgeOfOldestMessage({ period: cdk.Duration.minutes(5), statistic: 'Maximum' });
+      stalled.push(`FILL(${m}, 0) > ${JOBS_QUEUE_STALL_SECONDS}`);
+    }
+    const dlqSum = terms.join(' + ');
+    const expression = stalled.length > 0 ? `IF(${dlqSum} > 0 OR ${stalled.join(' OR ')}, 1, 0)` : dlqSum;
     this.alarm = new cloudwatch.Alarm(this, 'Alarm', {
       alarmName: `edforge-jobs-dlq-${props.tier.toLowerCase()}`,
-      alarmDescription: 'A message reached a dead-letter queue: a finance or academics job the worker could not run three times (inspect, re-submit, purge; job messages carry a JWT and expire in one day), or an identity event (GuardianUnlinked) that failed for two hours (redrive it to the identity jobs function).',
-      metric: new cloudwatch.MathExpression({ expression: terms.join(' + '), usingMetrics, period: cdk.Duration.minutes(5), label: 'dlq messages' }),
+      alarmDescription: 'A message reached a dead-letter queue: a finance or academics job the worker could not run three times (inspect, re-submit, purge; job messages carry a JWT and expire in one day), or an identity event (GuardianUnlinked) that failed for two hours (redrive it to the identity jobs function). Or a finance or academics jobs queue has held a message for over 30 minutes: check that the worker\'s SQS event source mapping is Enabled and the worker starts (docs/operations/finance-bulk-ops-runbook.md, "Stuck at queued").',
+      metric: new cloudwatch.MathExpression({ expression, usingMetrics, period: cdk.Duration.minutes(5), label: stalled.length > 0 ? 'dlq messages or a stalled jobs queue' : 'dlq messages' }),
       threshold: 0,
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
