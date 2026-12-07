@@ -4,11 +4,12 @@
  */
 
 import { z } from 'zod';
-import { employmentStatusSchema, employmentTypeSchema, staffAccessStatusSchema } from './staff.schema';
+import { employmentStatusSchema, employmentTypeSchema, staffAccessStatusSchema, staffRoleSchema } from './staff.schema';
 
 const count = z.number().int().min(0);
 const countsBy = <T extends [string, ...string[]]>(values: z.ZodEnum<T>) =>
   z.object(Object.fromEntries(values.options.map((v) => [v, count])) as { [K in T[number]]: typeof count });
+const onStaffSplit = z.object({ active: count, inactive: count });
 
 /** `GET /staff/summary?schoolId=` (CORE-7.B05). */
 export const staffSummaryQuerySchema = z.object({
@@ -25,6 +26,12 @@ export type StaffSummaryQueryDto = z.infer<typeof staffSummaryQuerySchema>;
  * ended (terminated, resigned, retired) is left out of it, as
  * `byAccessStatusScope: 'on_staff'` says. A response without the scope
  * comes from an older backend that counted everyone.
+ *
+ * `byRole` and `byDepartment` use the staff member's role and department at
+ * this school (their assignment there, else their own), split into
+ * `active` (on staff) and `inactive` (employment ended). `byDepartment` has a
+ * `departmentId: null` bucket for people without a department and is sorted
+ * by department name, that bucket last.
  */
 export const staffSummarySchema = z.object({
   schoolId: z.string().uuid(),
@@ -33,6 +40,13 @@ export const staffSummarySchema = z.object({
   byEmploymentType: countsBy(employmentTypeSchema),
   byAccessStatus: countsBy(staffAccessStatusSchema),
   byAccessStatusScope: z.literal('on_staff').optional(),
+  byRole: z.object(
+    Object.fromEntries(staffRoleSchema.options.map((r) => [r, onStaffSplit])) as { [K in z.infer<typeof staffRoleSchema>]: typeof onStaffSplit },
+  ).optional(),
+  byDepartment: z.array(onStaffSplit.extend({
+    departmentId: z.string().nullable(),
+    departmentName: z.string().nullable(),
+  })).optional(),
 });
 export type StaffSummaryDto = z.infer<typeof staffSummarySchema>;
 
