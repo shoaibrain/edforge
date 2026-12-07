@@ -228,6 +228,7 @@ export class TenantTemplateStack extends cdk.Stack {
             TenantTemplateStack.addIemisAuditEmitFailureFilter(this, info.name, svc.fn, svc.functionName);
           }
           if (info.name === "identity") {
+            svc.fn.addEnvironment("ACADEMICS_TABLE_NAME", `edforge-academics-${props.tier.toLowerCase()}`);
             // Sprint 1 S1.12 moved off the container (C6.1). Both filters feed
             // the one metric this alarm watches, so it covers both services
             // without spending a second alarm (C0.4 budget).
@@ -457,6 +458,7 @@ export class TenantTemplateStack extends cdk.Stack {
             tableArn: storage.table.tableArn,
             userPoolArn: identityProvider.tenantUserPool.userPoolArn,
             identityTableArn: `arn:aws:dynamodb:${this.region}:${this.account}:table/edforge-identity-${props.tier.toLowerCase()}`,
+            academicsTableArn: `arn:aws:dynamodb:${this.region}:${this.account}:table/edforge-academics-${props.tier.toLowerCase()}`,
             additionalPolicyJson: TenantTemplateStack.renderAdditionalPolicy(info, identityProvider),
             additionalPolicyId: `${info.name}LambdaAdditionalPolicy`,
           });
@@ -998,6 +1000,7 @@ export class TenantTemplateStack extends cdk.Stack {
       tableArn: string;
       userPoolArn: string;
       identityTableArn: string;
+      academicsTableArn?: string;
       additionalPolicyJson?: string;
       additionalPolicyId: string;
     },
@@ -1063,6 +1066,17 @@ export class TenantTemplateStack extends cdk.Stack {
           resources: [opts.userPoolArn],
         })
       );
+      // A grading period is deleted only once no exam or gradebook row in
+      // academics refers to it; those references are read through these indexes.
+      if (opts.academicsTableArn) {
+        opts.role.addToPolicy(
+          new iam.PolicyStatement({
+            effect: iam.Effect.ALLOW,
+            actions: ["dynamodb:Query"],
+            resources: [`${opts.academicsTableArn}/index/GSI1`, `${opts.academicsTableArn}/index/GSI2`],
+          })
+        );
+      }
     }
     if (opts.additionalPolicyJson) {
       opts.role.attachInlinePolicy(

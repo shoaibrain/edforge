@@ -58,6 +58,7 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdempotencyService } from '../common/services/idempotency.service';
 import { S3PresignerService } from '../common/services/s3-presigner.service';
+import { AcademicsTermUsageReaderService } from '../common/services/academics-term-usage-reader.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
@@ -167,6 +168,12 @@ describe('Module wiring contract — DI graph completeness', () => {
   // it must declare it as a local provider; root-module exports do not
   // propagate to child modules.
   // ============================================
+  describe('AcademicYearsModule declares the academics term-usage reader (grading-period delete guard)', () => {
+    it('AcademicYearsModule.providers contains AcademicsTermUsageReaderService', () => {
+      expect(getModuleProviders(AcademicYearsModule)).toContain(AcademicsTermUsageReaderService);
+    });
+  });
+
   describe('Every feature module that uses S3PresignerService declares it as a provider', () => {
     const consumerModules = [
       { module: BrandingModule, name: 'BrandingModule' },
