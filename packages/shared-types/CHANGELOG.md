@@ -6,6 +6,27 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.112.0] — prepared 2026-12-07 (publish is an owner action)
+
+Backend V1 close-out API batch (#1550, #1551, #1555, #1511; frontend #853, #854, #867, #869, #871, #872, #873). Every addition is optional or a new schema. Consumers on `^0.111.x` must bump: a caret on 0.x does not cross minors.
+
+### Added
+- Identity
+  - `staffSummarySchema`: optional `byRole` (`Record<StaffRole, { active, inactive }>`) and `byDepartment` (`{ departmentId, departmentName, active, inactive }[]`, ids and names nullable).
+  - `userSummarySchema` / `UserSummaryDto`: `{ total, invited, expired, active, disabled }` for `GET /users/summary`.
+  - `staffScheduledChangeSchema` / `StaffScheduledChangeDto` (`scheduledId, employmentStatus, effectiveDate, reason?, notes?, createdAt, dueAt`) and `staffScheduledChangeResponseSchema` (`{ item | null }`) for `GET /staff/:staffId/employment-status`.
+- Academics
+  - `sectionSummaryItemSchema`: optional `sectionName`, `sectionNumber`, `courseId`, `courseName`, `courseCode`, `primaryTeacherId`, `primaryTeacherName`; gradebook gains optional `assessmentCount`, `totalCells`, `enteredCells`, `blankCount`, `zeroOnEverythingCount`, `ready`. `sectionsSummaryResponseSchema.isSchoolDay` (`boolean | null`).
+  - `chronicAbsenceResponseSchema.schoolDays` (`number | null`).
+  - `schoolCalendarDaySchema.name`; `schoolCalendarResponseSchema.blocks`; new `SCHOOL_CALENDAR_INCLUDES`, `schoolCalendarIncludeSchema`, `schoolCalendarBlockSchema`.
+  - `examResponseSchema`: `resultCardsDraftCount`, `resultCardsPublishedCount`.
+- Finance
+  - `invoiceTotalsMonthByEnum`, `invoiceTotalsQuerySchema`, `invoiceTotalsFigureSchema`, `invoiceTotalsResponseSchema` for `GET /finance/schools/:schoolId/invoices/totals`.
+  - `feeStructureUsageQuerySchema`, `feeStructureUsageItemSchema`, `feeStructureUsageResponseSchema` for `GET /finance/schools/:schoolId/fee-structures/usage`.
+  - `billing-resolution.schema`: optional `duplicateInvoice.status`.
+  - `billingAccountResponseSchema.studentStatus`; `studentAccountFilterSchema.enrollment` (`'active'`).
+  - `paymentFilterSchema.familyId`.
+
 ## [0.111.0] — prepared 2026-12-06 (publish is an owner action)
 
 Students list opt-in enrichment (#1615) and exam `?schoolId=` query contract alignment. Every addition is strictly optional/additive. Consumers on `^0.110.x` must bump: a caret on 0.x does not cross minors.
