@@ -76,6 +76,8 @@ import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
+import { DashboardService } from '../dashboard/dashboard.service';
+import { AttendanceService } from '../attendance/attendance.service';
 import { StudentsModule } from '../students/students.module';
 import { PromotionRulesModule } from '../promotion-rules/promotion-rules.module';
 import { PromotionModule } from '../promotion/promotion.module';
@@ -203,10 +205,11 @@ describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
     expect(getModuleProviders(SectionsModule)).toEqual(expect.arrayContaining([
       SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, AcademicAuditService,
       AcademicAggregatesStaffOnlyGuard, IdentityClientService, DataScopeService, DynamoDBClientService,
+      SchoolCalendarService, TenantMetadataReaderService,
     ]));
   });
 
-  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, AcademicAggregatesStaffOnlyGuard])(
+  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SchoolCalendarService, AcademicAggregatesStaffOnlyGuard])(
     'every constructor dependency of %p is provided by SectionsModule',
     (provider) => {
       const providers = getModuleProviders(SectionsModule);
@@ -492,6 +495,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(module);
       expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
       expect(providers).toContain(IdentityClientService);
+    });
+
+    it('DashboardModule imports AttendanceModule for the AttendanceService its opt-in trend and alerts use (#873)', () => {
+      expect(Reflect.getMetadata('imports', DashboardModule)).toContain(AttendanceModule);
+      expect(Reflect.getMetadata('exports', AttendanceModule)).toContain(AttendanceService);
+      expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(AttendanceService);
     });
   });
 

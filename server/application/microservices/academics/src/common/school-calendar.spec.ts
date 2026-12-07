@@ -7,7 +7,7 @@
  */
 import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { AttendanceController } from '../attendance/attendance.controller';
-import { calendarMonthWindow, calendarMonthOf, classifyDays, monthsOf } from './school-calendar';
+import { calendarMonthWindow, calendarMonthOf, classifyDays, dayName, monthsOf } from './school-calendar';
 import { SchoolCalendarService } from './services/school-calendar.service';
 import type { CalendarDateResponse } from './services/identity-client.service';
 
@@ -46,6 +46,25 @@ describe('school-calendar maths', () => {
     expect(weekend[0]).toMatchObject({ isInstructionalDay: false, reason: 'weekend', calendarDate: '2026-11-14' });
   });
 
+  it('names a day from its row: a closing event first, then any event, the sub-event, the block', () => {
+    const ev = (eventType: string, description?: string) => ({ eventType, description });
+    expect(dayName(row('d', false, { calendarEvents: [ev('school_program', 'Sports Day'), ev('holiday', 'Constitution Day')] }))).toBe('Constitution Day');
+    expect(dayName(row('d', true, { calendarEvents: [ev('instructional_day'), ev('exam_window', ' First Terminal ')] }))).toBe('First Terminal');
+    expect(dayName(row('d', false, { calendarEvents: [ev('break', '')], subEventName: 'Dashain Day 3', blockName: 'Dashain' }))).toBe('Dashain Day 3');
+    expect(dayName(row('d', false, { calendarEvents: [ev('break')], blockName: 'Dashain' }))).toBe('Dashain');
+    expect(dayName(row('d', true, { calendarEvents: [ev('instructional_day')] }))).toBeUndefined();
+  });
+
+  it('a classified day carries its row\'s name; a day without a row or a name has none', () => {
+    const rows = new Map([
+      ['2026-10-20', row('2026-10-20', false, { calendarEvents: [{ eventType: 'break', description: 'Dashain' }] })],
+      ['2026-10-21', row('2026-10-21', true)],
+    ]);
+    const days = classifyDays('2026-10-19', '2026-10-21', { system: 'gregorian', schoolWeek: [1, 2, 3, 4, 5], year: YEAR, rows });
+    expect(days.map((d) => d.name)).toEqual([undefined, 'Dashain', undefined]);
+    expect('name' in days[0] || 'name' in days[2]).toBe(false);
+  });
+
   it('months split a Gregorian range at the BS boundary with their own instructional days', () => {
     const days = classifyDays('2026-11-14', '2026-11-17', { system: 'bikram_sambat', schoolWeek: [0, 1, 2, 3, 4, 5], year: YEAR, rows: new Map() });
     expect(monthsOf(days, 'bikram_sambat')).toEqual([
@@ -56,12 +75,13 @@ describe('school-calendar maths', () => {
 });
 
 describe('SchoolCalendarService', () => {
-  function make(opts: { archetype?: string; schoolDays?: number[]; rows?: CalendarDateResponse[]; hasMore?: boolean; year?: any } = {}) {
+  function make(opts: { archetype?: string; schoolDays?: number[]; rows?: CalendarDateResponse[]; hasMore?: boolean; year?: any; blocks?: jest.Mock } = {}) {
     const identity = {
       getAcademicYear: jest.fn().mockResolvedValue(opts.year === undefined ? YEAR : opts.year),
       getCurrentAcademicYear: jest.fn().mockResolvedValue(opts.year === undefined ? YEAR : opts.year),
       getSchoolConfiguration: jest.fn().mockResolvedValue(opts.schoolDays ? { schoolDays: opts.schoolDays } : null),
       listCalendarDates: jest.fn().mockResolvedValue({ items: opts.rows ?? [], hasMore: !!opts.hasMore }),
+      listCalendarBlocks: opts.blocks ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }),
     };
     const reader = { getArchetype: jest.fn().mockResolvedValue(opts.archetype) };
     return { svc: new SchoolCalendarService(identity as any, reader as any), identity };
@@ -95,6 +115,64 @@ describe('SchoolCalendarService', () => {
     await expect(make().svc.range(SCHOOL, { from: '2026-11-10', to: '2026-11-01' }, ctx)).rejects.toMatchObject({ status: 400, response: { code: 'INVALID_DATE_RANGE' } });
     await expect(make({ year: null }).svc.range(SCHOOL, {}, ctx)).rejects.toMatchObject({ status: 404, response: { code: 'NO_CURRENT_AY' } });
     await expect(make({ year: null }).svc.range(SCHOOL, { academicYearId: 'x' }, ctx)).rejects.toMatchObject({ status: 404, response: { code: 'ACADEMIC_YEAR_NOT_FOUND' } });
+  });
+
+  describe('include blocks', () => {
+    const dashain = { blockId: 'blk-1', blockName: 'Dashain', blockDescriptor: 'religious_festival', startDate: '2026-10-20', endDate: '2026-10-28', childEventType: 'break', childDateCount: 9, source: { kind: 'x' } };
+    const exams = { blockId: 'blk-2', blockName: 'Terminal exams', blockDescriptor: 'exam_block', startDate: '2026-11-01', endDate: '2026-11-05' };
+
+    it('adds the blocks overlapping the resolved range, read for the year, in the same response as the days', async () => {
+      const blocks = jest.fn().mockResolvedValue({ items: [dashain, exams], hasMore: false });
+      const { svc } = make({ archetype: 'PABSON', blocks });
+      const out = await svc.range(SCHOOL, { academicYearId: 'ay-2083', calendarMonth: '2083-07', includeBlocks: true }, ctx);
+      expect(blocks).toHaveBeenCalledWith(SCHOOL, { academicYearId: 'ay-2083', from: '2026-10-18', to: '2026-11-16' }, expect.objectContaining({ tenantId: 't' }));
+      expect(out.days).toHaveLength(30);
+      expect(out.blocks).toEqual([
+        { blockId: 'blk-1', blockName: 'Dashain', blockDescriptor: 'religious_festival', startDate: '2026-10-20', endDate: '2026-10-28', childEventType: 'break', childDateCount: 9 },
+        { blockId: 'blk-2', blockName: 'Terminal exams', blockDescriptor: 'exam_block', startDate: '2026-11-01', endDate: '2026-11-05' },
+      ]);
+    });
+
+    it('reads no blocks and adds no key without the include', async () => {
+      const blocks = jest.fn();
+      const out = await make({ blocks }).svc.range(SCHOOL, { from: '2026-10-19', to: '2026-10-21' }, ctx);
+      expect(blocks).not.toHaveBeenCalled();
+      expect('blocks' in out).toBe(false);
+    });
+
+    it('refuses with 503 when the blocks cannot be read in full or at all, never an empty list', async () => {
+      const partial = make({ blocks: jest.fn().mockResolvedValue({ items: [dashain], hasMore: true }) });
+      await expect(partial.svc.range(SCHOOL, { calendarMonth: '2026-10', includeBlocks: true }, ctx))
+        .rejects.toMatchObject({ status: 503, response: { code: 'SCHOOL_CALENDAR_INCOMPLETE', meta: { part: 'blocks' } } });
+      const down = make({ blocks: jest.fn().mockRejectedValue(new Error('identity unavailable')) });
+      await expect(down.svc.range(SCHOOL, { calendarMonth: '2026-10', includeBlocks: true }, ctx))
+        .rejects.toMatchObject({ status: 503, response: { code: 'SCHOOL_CALENDAR_INCOMPLETE' } });
+    });
+  });
+});
+
+describe('GET /academics/attendance/school-calendar include', () => {
+  const tenant = { tenantId: 't', userId: 'u', jwtToken: 'j' } as never;
+  const req = { headers: {} } as never;
+  const make = () => {
+    const calendar = { range: jest.fn().mockResolvedValue({ days: [] }) };
+    return { calendar, controller: new AttendanceController({} as never, {} as never, calendar as never, {} as never) };
+  };
+
+  it('include=blocks asks the calendar for blocks; no include asks for none', async () => {
+    const { calendar, controller } = make();
+    await controller.getSchoolCalendar(SCHOOL, undefined, '2083-07', undefined, undefined, tenant, req, ' blocks ,');
+    await controller.getSchoolCalendar(SCHOOL, undefined, '2083-07', undefined, undefined, tenant, req);
+    expect(calendar.range.mock.calls.map((c) => c[1].includeBlocks)).toEqual([true, false]);
+  });
+
+  it('refuses any other include value', async () => {
+    const { calendar, controller } = make();
+    for (const include of ['days', 'blocks,days', 'BLOCKS']) {
+      await expect(controller.getSchoolCalendar(SCHOOL, undefined, '2083-07', undefined, undefined, tenant, req, include))
+        .rejects.toMatchObject({ status: 400, response: { code: 'SCHOOL_CALENDAR_INCLUDE_INVALID' } });
+    }
+    expect(calendar.range).not.toHaveBeenCalled();
   });
 });
 

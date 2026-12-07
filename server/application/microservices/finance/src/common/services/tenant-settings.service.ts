@@ -100,6 +100,19 @@ export class TenantSettingsService {
     return settings.regional.defaultCurrency;
   }
 
+  /**
+   * The calendar the school counts months in. Gregorian when the setting is
+   * missing or identity is unreachable: callers report which one they used.
+   */
+  async getCalendarSystem(context: RequestContext): Promise<'gregorian' | 'bikram_sambat'> {
+    try {
+      const settings = await this.getSettings(context);
+      return settings.regional.defaultCalendarSystem === 'bikram_sambat' ? 'bikram_sambat' : 'gregorian';
+    } catch {
+      return 'gregorian';
+    }
+  }
+
   /** Test-only — clear the cache. */
   invalidate(tenantId?: string): void {
     if (tenantId) {

@@ -1,4 +1,4 @@
-import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from './invoice-amounts';
+import { invoiceAmountCredited, invoiceAmountDue, paidShareOfLines, settledStatus } from './invoice-amounts';
 
 describe('invoice amounts (FIN-5.4)', () => {
   it('reads a missing amountCredited as 0', () => {
@@ -20,5 +20,12 @@ describe('invoice amounts (FIN-5.4)', () => {
     expect(settledStatus(0, 0)).toBe('paid');
     expect(settledStatus(1000, 3000)).toBe('partially_paid');
     expect(settledStatus(0, 4000)).toBe('issued');
+  });
+
+  it('the paid share of some lines follows their part of the total', () => {
+    const invoice = { grandTotal: 4000, amountPaid: 1000 };
+    expect(paidShareOfLines(invoice, [{ total: 3000 }])).toBe(750);
+    expect(paidShareOfLines(invoice, [{ total: 3000 }, { total: 1000 }])).toBe(1000);
+    expect(paidShareOfLines({ grandTotal: 0, amountPaid: 0 }, [{ total: 0 }])).toBe(0);
   });
 });

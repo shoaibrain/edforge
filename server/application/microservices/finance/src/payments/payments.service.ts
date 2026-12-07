@@ -114,6 +114,9 @@ function withDiscountStudents(studentIds: string[], payment: Pick<Payment, 'disc
 
 /** The most of a student's GSI2 a payment search reads per range. */
 const STUDENT_PAYMENT_MAX_PAGES = 10;
+/** Page size of the payments of a student or family: 10 unless asked, at most 50. */
+const STUDENTS_PAYMENT_PAGE_DEFAULT = 10;
+const STUDENTS_PAYMENT_PAGE_MAX = 50;
 
 export interface PaymentListOptions {
   status?: string;
@@ -163,6 +166,36 @@ function paymentListFilter(options: { status?: string; gateway?: string; gradeLe
       (!options.gateway || p.gateway === options.gateway) &&
       (!options.gradeLevel || p.gradeLevel === options.gradeLevel),
   };
+}
+
+const paidTime = (p: Pick<PaymentEntity, 'paidAt' | 'createdAt'>) => p.paidAt ?? p.createdAt;
+
+/** Newest first, then by paymentId: the order of the payments of a student or family. */
+function newestPaymentFirst(
+  a: { paidAt: string; paymentId: string },
+  b: { paidAt: string; paymentId: string },
+): number {
+  return b.paidAt.localeCompare(a.paidAt) || a.paymentId.localeCompare(b.paymentId);
+}
+
+/** The cursor of a payments-of-students page: the last payment's (paidAt, paymentId), base64 JSON. */
+export function encodePaymentPosition(p: { paidAt: string; paymentId: string }): string {
+  return Buffer.from(JSON.stringify({ paidAt: p.paidAt, paymentId: p.paymentId })).toString('base64');
+}
+
+export function decodePaymentPosition(cursor: string | undefined): { paidAt: string; paymentId: string } | undefined {
+  if (!cursor) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8'));
+  } catch {
+    parsed = undefined;
+  }
+  const position = parsed as { paidAt?: unknown; paymentId?: unknown } | undefined;
+  if (typeof position?.paidAt !== 'string' || typeof position.paymentId !== 'string') {
+    throw new BadRequestException({ code: FinanceErrors.INVALID_CURSOR, message: 'Invalid cursor' });
+  }
+  return { paidAt: position.paidAt, paymentId: position.paymentId };
 }
 
 /** Every student a payment names: its own, its previous-balance legs', its invoices'. */
@@ -1547,6 +1580,43 @@ export class PaymentsService {
       lastEvaluatedKey: page.lastEvaluatedKey,
       hasMore: page.hasMore,
       ...(page.partial ? { partial: true } : {}),
+    };
+  }
+
+  /**
+   * The payments of `studentIds` (one student, or a family's members), each
+   * once, newest first by `paidAt` then paymentId, with the list's status,
+   * gateway and grade filters. Pages of `limit` (default 10, at most 50); the
+   * cursor is the last row's (paidAt, paymentId). Items are mapped as the
+   * list maps them, targets included.
+   */
+  async listByStudents(
+    schoolId: string,
+    studentIds: readonly string[],
+    context: RequestContext,
+    options: { status?: string; gateway?: string; gradeLevel?: string; limit?: number; cursor?: string } = {},
+  ): Promise<PaymentListPage> {
+    const after = decodePaymentPosition(options.cursor);
+    const limit = Math.min(STUDENTS_PAYMENT_PAGE_MAX, Math.max(1, Math.floor(options.limit || STUDENTS_PAYMENT_PAGE_DEFAULT)));
+    const { match } = paymentListFilter(options);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const perStudent = await Promise.all(
+      [...new Set(studentIds)].map((id) => this.studentPayments(schoolId, id, context, client)),
+    );
+    const byId = new Map<string, PaymentEntity>();
+    for (const p of perStudent.flat()) if (!byId.has(p.paymentId)) byId.set(p.paymentId, p);
+    const position = (p: PaymentEntity) => ({ paidAt: paidTime(p), paymentId: p.paymentId });
+    const ordered = [...byId.values()]
+      .filter(match)
+      .sort((a, b) => newestPaymentFirst(position(a), position(b)))
+      .filter((p) => !after || newestPaymentFirst(position(p), after) > 0);
+    const rows = ordered.slice(0, limit);
+    const hasMore = ordered.length > limit;
+    const targets = await this.resolveTargets(schoolId, rows, context);
+    return {
+      items: this.toDtosWithTargets(rows, targets),
+      ...(hasMore ? { lastEvaluatedKey: encodePaymentPosition(position(rows[rows.length - 1])) } : {}),
+      hasMore,
     };
   }
 

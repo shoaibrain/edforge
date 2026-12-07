@@ -34,6 +34,10 @@ export class LifecycleTable extends MemoryRoleTable {
     if (cond === 'employmentStatus = :from' && current?.employmentStatus !== values[':from']) {
       throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
     }
+    // #1555 — cancelling a schedule only while it is pending.
+    if (cond === '#status = :pending' && current?.status !== values[':pending']) {
+      throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+    }
     // CORE-8.B07 — an update only of a row that exists.
     if (cond === 'attribute_exists(entityType)' && !current?.entityType) {
       throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });

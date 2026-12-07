@@ -79,6 +79,8 @@ export interface StudentDirectoryEntry {
   firstLastName?: string;
   gradeLevel?: string;
   studentNumber?: string;
+  /** Academics `status`: active, graduated, withdrawn, … */
+  status?: string;
 }
 
 interface RoleAssignmentView {
@@ -1118,6 +1120,7 @@ export class IdentityClientService {
             currentGradeLevel?: string;
             gradeLevel?: string;
             studentNumber?: string;
+            status?: string;
           }>;
           hasMore?: boolean;
           lastEvaluatedKey?: string;
@@ -1138,6 +1141,7 @@ export class IdentityClientService {
             ...(firstLastName && firstLastName !== fullName ? { firstLastName } : {}),
             gradeLevel: s.currentGradeLevel || s.gradeLevel || undefined,
             studentNumber: s.studentNumber || undefined,
+            ...(s.status ? { status: s.status } : {}),
           });
         }
         if (!response.data?.hasMore) break;

@@ -39,6 +39,7 @@ import {
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
   SchoolCalendarResponseDto,
+  schoolCalendarIncludeSchema,
   MonthlyAttendanceReportResponseDto,
   MonthlyReportDownloadsResponseDto,
   monthlyReportFormatSchema,
@@ -98,7 +99,7 @@ export class AttendanceController {
    * instructional status and the school's months (BS for a Bikram Sambat
    * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
    * and `to`, or neither for the whole academic year (default: the current one).
-   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks
    */
   @Get('school-calendar')
   @UseGuards(PermissionGuard)
@@ -111,12 +112,25 @@ export class AttendanceController {
     @Query('to') to: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('include') include?: string,
   ): Promise<SchoolCalendarResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
     if (calendarMonth && (from || to)) {
       throw new BadRequestException({ code: 'INVALID_DATE_RANGE', message: 'Send calendarMonth or from/to, not both.', meta: {} });
     }
-    return this.schoolCalendar.range(schoolId, { academicYearId: academicYearId || undefined, calendarMonth, from, to }, this.buildContext(tenant, req));
+    const includes = new Set((include ?? '').split(',').map((t) => t.trim()).filter(Boolean));
+    if ([...includes].some((t) => !schoolCalendarIncludeSchema.safeParse(t).success)) {
+      throw new BadRequestException({
+        code: 'SCHOOL_CALENDAR_INCLUDE_INVALID',
+        message: `include values must be from: ${schoolCalendarIncludeSchema.options.join(', ')}`,
+        meta: { include },
+      });
+    }
+    return this.schoolCalendar.range(
+      schoolId,
+      { academicYearId: academicYearId || undefined, calendarMonth, from, to, includeBlocks: includes.has('blocks') },
+      this.buildContext(tenant, req),
+    );
   }
 
   /**

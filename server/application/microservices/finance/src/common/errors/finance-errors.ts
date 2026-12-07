@@ -248,6 +248,18 @@ export const FinanceErrors = {
   CONCURRENT_UPDATE: 'CONCURRENT_UPDATE',
   // A list cursor that does not belong to the list it was sent to.
   INVALID_CURSOR: 'INVALID_CURSOR',
+  // A list date bound that is not a YYYY-MM-DD date, or a `from` after its `to`.
+  INVALID_DATE: 'INVALID_DATE',
+  INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
+  // A value of an invoice `status` list that is not an invoice status.
+  INVALID_INVOICE_STATUS: 'INVALID_INVOICE_STATUS',
+  // A fee-structure usage request without its year, or with a year id the school does not have.
+  ACADEMIC_YEAR_REQUIRED: 'ACADEMIC_YEAR_REQUIRED',
+  ACADEMIC_YEAR_NOT_FOUND: 'ACADEMIC_YEAR_NOT_FOUND',
+  // A student-accounts `enrollment` filter other than `active`.
+  INVALID_ENROLLMENT_FILTER: 'INVALID_ENROLLMENT_FILTER',
+  // A payment list given more than one of studentId, familyId and search.
+  PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;

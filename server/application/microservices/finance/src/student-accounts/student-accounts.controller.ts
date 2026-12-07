@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -6,7 +7,8 @@ import {
   UseGuards, Req, Res,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
-import { StudentAccountsService } from './student-accounts.service';
+import { StudentAccountsService, type EnrollmentFilter } from './student-accounts.service';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import { StatementsService } from '../statements/statements.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission } from '@app/auth';
@@ -23,6 +25,16 @@ import type {
   StudentLedgerEntry,
   AccountStatement,
 } from '@aibrains/shared-types';
+
+/** `enrollment` on the account list and summary: absent, or `active`; anything else is a 400. */
+export function parseEnrollmentFilter(raw: unknown): EnrollmentFilter | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  if (raw === 'active') return 'active';
+  throw new BadRequestException({
+    code: FinanceErrors.INVALID_ENROLLMENT_FILTER,
+    message: 'Unknown enrollment filter; the only value is "active".',
+  });
+}
 
 @Controller('finance/schools/:schoolId/student-accounts')
 @UseGuards(JwtAuthGuard)
@@ -50,12 +62,16 @@ export class StudentAccountsController {
     @Req() req: Request,
     /** Student name or student number (at least two characters); pages through every match. */
     @Query('search') search?: string,
+    /** `active`: only students the school's roster has as active. */
+    @Query('enrollment') enrollment?: unknown,
   ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    const enrollmentFilter = parseEnrollmentFilter(enrollment);
     const context = buildRequestContext(tenant, req, schoolId);
     return this.studentAccountsService.list(schoolId, context, {
       studentId: studentId || undefined,
       search,
       hasOutstandingBalance: hasOutstandingBalance === 'true' ? true : undefined,
+      enrollment: enrollmentFilter,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
@@ -74,9 +90,12 @@ export class StudentAccountsController {
     @Param('schoolId') schoolId: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
+    /** `active`: every figure over the students the school's roster has as active. */
+    @Query('enrollment') enrollment?: unknown,
   ): Promise<StudentAccountSummary> {
+    const enrollmentFilter = parseEnrollmentFilter(enrollment);
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.studentAccountsService.getSummary(schoolId, context);
+    return this.studentAccountsService.getSummary(schoolId, context, { enrollment: enrollmentFilter });
   }
 
   @Get(':accountId')

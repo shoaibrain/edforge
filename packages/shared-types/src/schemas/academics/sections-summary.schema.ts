@@ -26,6 +26,13 @@ export const sectionDayAttendanceStateSchema = z.enum(['not_started', 'in_progre
 
 export const sectionSummaryItemSchema = z.object({
   sectionId: z.string(),
+  sectionName: z.string().optional(),
+  sectionNumber: z.string().optional(),
+  courseId: z.string().optional(),
+  courseName: z.string().optional(),
+  courseCode: z.string().optional(),
+  primaryTeacherId: z.string().optional(),
+  primaryTeacherName: z.string().optional(),
   /** Students on the roster (active section enrollments). */
   studentCount: z.number().int().min(0),
   attendance: z.object({
@@ -42,6 +49,17 @@ export const sectionSummaryItemSchema = z.object({
     passingCount: z.number().int().min(0),
     /** Mean numeric grade (0–100) over graded students; null when none. */
     averagePercentage: z.number().nullable(),
+    /** Distinct assessments on the roster's grade rows (dropped marks left out). */
+    assessmentCount: z.number().int().min(0).optional(),
+    /** studentCount × assessmentCount. */
+    totalCells: z.number().int().min(0).optional(),
+    /** Cells scored, excused or marked missing; a student or mark with no entry is blank. */
+    enteredCells: z.number().int().min(0).optional(),
+    blankCount: z.number().int().min(0).optional(),
+    /** Students with two or more scored assessments, every one of them 0. */
+    zeroOnEverythingCount: z.number().int().min(0).optional(),
+    /** Every mark entered and not every student finalized. */
+    ready: z.boolean().optional(),
   }).nullable(),
 });
 export type SectionSummaryItemDto = z.infer<typeof sectionSummaryItemSchema>;
@@ -50,6 +68,8 @@ export const sectionsSummaryResponseSchema = z.object({
   schoolId: z.string(),
   date: isoDay,
   termId: z.string().nullable(),
+  /** Whether `date` is a school day on the school calendar; null when the calendar could not be read. */
+  isSchoolDay: z.boolean().nullable().optional(),
   items: z.array(sectionSummaryItemSchema),
 });
 export type SectionsSummaryResponseDto = z.infer<typeof sectionsSummaryResponseSchema>;

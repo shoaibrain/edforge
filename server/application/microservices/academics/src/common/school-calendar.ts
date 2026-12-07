@@ -33,6 +33,15 @@ export function deriveNonInstructionalReason(cd: CalendarDateResponse): NonInstr
   return 'non_instructional';
 }
 
+const CLOSING_EVENT_TYPES = new Set(['holiday', 'break', 'non_instructional_day', 'student_holiday', 'weather_day', 'teacher_only', 'in_service']);
+
+/** The day's name: an event that closes the school first, then any event, then the sub-event, then the block. */
+export function dayName(cd: CalendarDateResponse): string | undefined {
+  const events = cd.calendarEvents ?? [];
+  const closing = events.filter((e) => CLOSING_EVENT_TYPES.has(e.eventType));
+  return [...closing, ...events].map((e) => e.description).concat(cd.subEventName, cd.blockName).find((n) => !!n?.trim())?.trim();
+}
+
 export function addDaysUTC(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
@@ -91,8 +100,9 @@ export function classifyDays(
   const week = new Set(opts.schoolWeek);
   for (let date = startDate; date <= endDate; date = addDaysUTC(date, 1)) {
     const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-    const base = { date, weekday, calendarDate: calendarDateOf(date, opts.system) };
     const row = opts.rows.get(date);
+    const name = row && dayName(row);
+    const base = { date, weekday, calendarDate: calendarDateOf(date, opts.system), ...(name && { name }) };
     if (date < opts.year.startDate || date > opts.year.endDate) {
       days.push({ ...base, isInstructionalDay: false, reason: 'outside_year', source: row ? 'calendar' : 'week' });
     } else if (row) {

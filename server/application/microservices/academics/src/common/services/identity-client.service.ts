@@ -10,7 +10,7 @@ import { maskEmail } from '@app/logger';
 import { HttpClientService, RequestContext } from '@app/http-client';
 import { recordScopeEmailFallback, scopeEmailFallbackEnabled } from '../utils/scope-metrics';
 
-import { type AttendancePolicy } from '@aibrains/shared-types';
+import { type AttendancePolicy, type CalendarBlockListItemDto } from '@aibrains/shared-types';
 import {
   getDescriptor,
   hasDescriptor,
@@ -161,6 +161,8 @@ export interface CalendarDateResponse {
     isAllDay?: boolean;
     eventType: string;
   }>;
+  blockName?: string;
+  subEventName?: string;
 }
 
 /**
@@ -1134,6 +1136,37 @@ export class IdentityClientService {
       return { items: response.data.items ?? [], hasMore: !!response.data.hasMore };
     } catch (error) {
       this.handleError(error, 'listCalendarDates', schoolId);
+    }
+  }
+
+  /**
+   * The school's calendar blocks of one academic year overlapping [from, to]
+   * (inclusive), every page up to `maxPages`; `hasMore` means pages were left
+   * unread, so the caller must not treat the answer as complete.
+   */
+  async listCalendarBlocks(
+    schoolId: string,
+    query: { academicYearId: string; from: string; to: string },
+    context: RequestContext,
+    maxPages = 10,
+  ): Promise<{ items: CalendarBlockListItemDto[]; hasMore: boolean }> {
+    const items: CalendarBlockListItemDto[] = [];
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < maxPages; page++) {
+        const qs = new URLSearchParams({ schoolId, ...query, limit: '200', ...(cursor && { cursor }) }).toString();
+        const response = await this.httpClient.get<{ items?: CalendarBlockListItemDto[]; hasMore?: boolean; cursor?: string }>(
+          `${this.identityServiceUrl}/calendar-blocks?${qs}`,
+          {},
+          context,
+        );
+        items.push(...(response.data.items ?? []));
+        cursor = response.data.hasMore ? response.data.cursor : undefined;
+        if (!cursor) return { items, hasMore: !!response.data.hasMore };
+      }
+      return { items, hasMore: true };
+    } catch (error) {
+      this.handleError(error, 'listCalendarBlocks', schoolId);
     }
   }
 

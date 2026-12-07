@@ -1806,9 +1806,10 @@ export class AttendanceService {
     page: { limit: number; offset: number },
   ): Promise<ChronicAbsenceResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const [policy, grades] = await Promise.all([
+    const [policy, grades, schoolDays] = await Promise.all([
       this.countingPolicy(schoolId, context),
       this.yearEnrollments(client, schoolId, academicYearId, context),
+      this.schoolDaysIn(schoolId, academicYearId, startDate, endDate, context),
     ]);
     const dates = enumerateDatesUTC(startDate, endDate);
     const { byStudent, partial } = grades.size
@@ -1841,6 +1842,7 @@ export class AttendanceService {
       tooNewCount,
       chronicThresholdPct: policy.chronicThresholdPct,
       minimumRecordedDays: MIN_RECORDED_SCHOOL_DAYS,
+      schoolDays,
       hasMore: next < chronic.length,
       ...(next < chronic.length && { lastEvaluatedKey: encodeKey({ offset: next }) }),
       ...(partial && { partial: true as const }),
@@ -2370,6 +2372,17 @@ export class AttendanceService {
     } catch (err) {
       this.logger.warn(`overview breakdowns unavailable for ${schoolId}: ${(err as Error).message}`);
       return undefined;
+    }
+  }
+
+  /** Instructional days of [from, to] on the school calendar; null when the calendar cannot be read. */
+  private async schoolDaysIn(schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext): Promise<number | null> {
+    if (!this.schoolCalendar) return null;
+    try {
+      return (await this.schoolCalendar.range(schoolId, { academicYearId, from, to }, context)).instructionalDays;
+    } catch (err) {
+      this.logger.warn(`chronic report school days unavailable for ${schoolId} ${from}..${to}: ${(err as Error).message}`);
+      return null;
     }
   }
 

@@ -22,6 +22,7 @@ function setup() {
     {} as any,
     new JobsDispatcherService({}),
     summary as any,
+    {} as any,
   );
   const call = (user: any, from?: string, to?: string) =>
     h.call(
