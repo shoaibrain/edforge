@@ -50,6 +50,7 @@ import type {
   UserTimelinePageDto,
   SendInvitationResultDto,
   UserListPageDto,
+  UserSummaryDto,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -157,6 +158,17 @@ export class UsersController {
     @Req() req: Request,
   ): Promise<UserListPageDto> {
     return this.usersService.listUsersPage(query, this.buildContext(tenant, req));
+  }
+
+  /** #1551 — the `GET /users` population counted by account status. Before `:id`. */
+  @Get('summary')
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async getUsersSummary(
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<UserSummaryDto> {
+    return this.usersService.summary(this.buildContext(tenant, req));
   }
 
   /**

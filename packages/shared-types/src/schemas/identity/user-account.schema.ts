@@ -28,6 +28,19 @@ export type UserListItemDto = z.infer<typeof userListItemSchema>;
 export const userListPageSchema = createPaginatedResponseSchema(userListItemSchema);
 export type UserListPageDto = z.infer<typeof userListPageSchema>;
 
+/**
+ * `GET /users/summary` (#1551): every user `GET /users` lists, counted by the
+ * account status its `accountStatus` filter matches. `total` is their sum.
+ */
+export const userSummarySchema = z.object({
+  total: z.number().int().min(0),
+  invited: z.number().int().min(0),
+  expired: z.number().int().min(0),
+  active: z.number().int().min(0),
+  disabled: z.number().int().min(0),
+});
+export type UserSummaryDto = z.infer<typeof userSummarySchema>;
+
 /** `GET /users` query: every filter is applied on the server; `cursor` is the last page's `lastEvaluatedKey`. */
 export const userListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
