@@ -224,6 +224,27 @@ describe('finance-job-janitor handler', () => {
     expect(detach.input.ConditionExpression).toBe('#status <> :running');
   });
 
+  it('names only the jobs it marked in the alert when an earlier one was skipped', async () => {
+    const row = (jobId: string) => ({
+      tenantId: 'tenant-a',
+      entityKey: `FINANCE_JOB#${jobId}`,
+      jobId,
+      jobType: 'bulk_invoice_generate',
+      createdAt: '2026-05-12T10:00:00.000Z',
+    });
+    ddbDocSend
+      .mockResolvedValueOnce({ Items: [row('raced'), row('stuck')] })
+      .mockRejectedValueOnce(Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' }));
+    snsSend.mockResolvedValueOnce({});
+
+    const { handler } = await import('./handler');
+    const result = await handler();
+
+    expect(result).toMatchObject({ scanned: 2, marked: 1, conditionalSkips: 1, errors: [] });
+    const body = JSON.parse((snsSend.mock.calls[0][0] as PublishCommand).input.Message ?? '{}');
+    expect(body.swept).toEqual([expect.objectContaining({ jobId: 'stuck' })]);
+  });
+
   it('records generic UpdateItem errors and STILL publishes SNS so operator sees the failure', async () => {
     const ddbErr = Object.assign(new Error('ThrottlingException'), {
       name: 'ProvisionedThroughputExceededException',
@@ -364,6 +385,21 @@ describe('finance-job-janitor handler', () => {
       const body = JSON.parse((snsSend.mock.calls[0][0] as PublishCommand).input.Message ?? '{}');
       expect(body.neverStarted).toEqual([expect.objectContaining({ jobId: 'job-q', schoolId: 'school-q' })]);
       expect(body.swept).toEqual([]);
+    });
+
+    it('reports only the queued jobs it failed when an earlier one was claimed', async () => {
+      ddbDocSend
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValueOnce({ Items: [{ ...queuedRow, jobId: 'claimed', entityKey: 'FINANCE_JOB#claimed' }, queuedRow] })
+        .mockRejectedValueOnce(Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' }));
+      snsSend.mockResolvedValueOnce({});
+
+      const { handler } = await import('./handler');
+      const result = await handler();
+
+      expect(result.queued).toEqual({ scanned: 2, marked: 1, conditionalSkips: 1, errors: [] });
+      const body = JSON.parse((snsSend.mock.calls[0][0] as PublishCommand).input.Message ?? '{}');
+      expect(body.neverStarted).toEqual([expect.objectContaining({ jobId: 'job-q' })]);
     });
 
     it('skips a queued job a worker claimed meanwhile, without detaching anything', async () => {
