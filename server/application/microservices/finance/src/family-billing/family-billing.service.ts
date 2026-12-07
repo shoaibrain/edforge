@@ -109,7 +109,7 @@ export class FamilyBillingService {
    * FAMILY_NOT_FOUND; members unenumerable → 503
    * FAMILY_MEMBERS_UNAVAILABLE (distinct, retryable).
    */
-  private async resolveFamilyMembersOrThrow(
+  async resolveFamilyMembersOrThrow(
     schoolId: string,
     familyId: string,
     context: RequestContext,

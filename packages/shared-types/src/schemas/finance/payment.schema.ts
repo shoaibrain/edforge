@@ -782,6 +782,8 @@ export const paymentFilterSchema = z.object({
   gateway: paymentGatewayEnum.optional(),
   invoiceId: uuidSchema.optional(),
   studentId: uuidSchema.optional(),
+  /** The payments of every member of this family. Not with `studentId` or `search`. */
+  familyId: z.string().min(1).optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
 });
