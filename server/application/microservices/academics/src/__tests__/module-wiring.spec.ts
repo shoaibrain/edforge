@@ -76,6 +76,8 @@ import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
+import { DashboardService } from '../dashboard/dashboard.service';
+import { AttendanceService } from '../attendance/attendance.service';
 import { StudentsModule } from '../students/students.module';
 import { PromotionRulesModule } from '../promotion-rules/promotion-rules.module';
 import { PromotionModule } from '../promotion/promotion.module';
@@ -493,6 +495,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(module);
       expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
       expect(providers).toContain(IdentityClientService);
+    });
+
+    it('DashboardModule imports AttendanceModule for the AttendanceService its opt-in trend and alerts use (#873)', () => {
+      expect(Reflect.getMetadata('imports', DashboardModule)).toContain(AttendanceModule);
+      expect(Reflect.getMetadata('exports', AttendanceModule)).toContain(AttendanceService);
+      expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(AttendanceService);
     });
   });
 

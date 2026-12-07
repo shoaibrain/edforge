@@ -6,6 +6,7 @@
  */
 
 import {
+  BadRequestException,
   Controller,
   Get,
   Query,
@@ -18,7 +19,7 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { DashboardService } from './dashboard.service';
-import { DashboardOverviewDto } from './dashboard.dto';
+import { DASHBOARD_INCLUDES, DashboardInclude, DashboardOverviewDto } from './dashboard.dto';
 import { RequestContext } from '../common/entities';
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
@@ -36,7 +37,8 @@ export class DashboardController {
    * Returns enrollment summary, active sections count, and today's
    * attendance summary in a single response.
    *
-   * GET /academics/dashboard/overview?schoolId=X&academicYearId=Y&date=Z
+   * GET /academics/dashboard/overview?schoolId=X&academicYearId=Y&date=Z&include=trend,alerts
+   * `include` (opt-in, needs attendance:view) adds the attendance trend and the at-risk count.
    */
   @Get('overview')
   @UseGuards(AcademicAggregatesStaffOnlyGuard)
@@ -48,7 +50,16 @@ export class DashboardController {
     @Query('date') date: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('include') include?: string,
   ): Promise<DashboardOverviewDto> {
+    const includes = new Set((include ?? '').split(',').map((t) => t.trim()).filter(Boolean));
+    if ([...includes].some((t) => !(DASHBOARD_INCLUDES as readonly string[]).includes(t))) {
+      throw new BadRequestException({
+        code: 'DASHBOARD_INCLUDE_INVALID',
+        message: `include values must be from: ${DASHBOARD_INCLUDES.join(', ')}`,
+        meta: { include },
+      });
+    }
     const context = this.buildContext(tenant, req);
     const start = Date.now();
 
@@ -57,6 +68,7 @@ export class DashboardController {
       academicYearId,
       date,
       context,
+      includes as Set<DashboardInclude>,
     );
 
     this.logger.log(
