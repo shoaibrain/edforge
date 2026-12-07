@@ -8,12 +8,12 @@ import {
 import { Request } from 'express';
 import { FeeStructuresService } from './fee-structures.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { TenantCredentials, RequirePermission } from '@app/auth';
+import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
-import type { FeeStructure } from '@aibrains/shared-types';
+import type { FeeStructure, FeeStructureUsageResponse } from '@aibrains/shared-types';
 
 @Controller('finance/schools/:schoolId/fee-structures')
 @UseGuards(JwtAuthGuard)
@@ -54,6 +54,20 @@ export class FeeStructuresController {
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
+  }
+
+  @Get('usage')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async usage(
+    @Param('schoolId') schoolId: string,
+    @Query('academicYear') academicYear: string,
+    @Query('academicYearId') academicYearId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<FeeStructureUsageResponse> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.feeStructuresService.usage(schoolId, { academicYear, academicYearId }, context);
   }
 
   @Get(':id')

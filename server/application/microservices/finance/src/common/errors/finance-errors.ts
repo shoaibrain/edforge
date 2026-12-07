@@ -253,6 +253,9 @@ export const FinanceErrors = {
   INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
   // A value of an invoice `status` list that is not an invoice status.
   INVALID_INVOICE_STATUS: 'INVALID_INVOICE_STATUS',
+  // A fee-structure usage request without its year, or with a year id the school does not have.
+  ACADEMIC_YEAR_REQUIRED: 'ACADEMIC_YEAR_REQUIRED',
+  ACADEMIC_YEAR_NOT_FOUND: 'ACADEMIC_YEAR_NOT_FOUND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;
