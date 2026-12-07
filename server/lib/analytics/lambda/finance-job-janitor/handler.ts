@@ -117,6 +117,12 @@ interface SweepResult extends PassResult {
 
 type OrphanState = 'running' | 'queued';
 
+interface PassOutcome {
+  result: PassResult;
+  /** The rows this pass actually failed, in sweep order. */
+  markedJobs: OrphanRow[];
+}
+
 // ============================================================================
 // Handler
 // ============================================================================
@@ -150,12 +156,15 @@ export async function handler(): Promise<SweepResult> {
   );
   const queued = await sweep(TABLE_NAME, neverStarted, 'queued', nowIso);
 
-  const result: SweepResult = { ...running, queued };
+  const result: SweepResult = { ...running.result, queued: queued.result };
 
   console.log('[finance-job-janitor] sweep complete', JSON.stringify(result));
 
-  if (running.marked + queued.marked > 0 || running.errors.length + queued.errors.length > 0) {
-    await publishSnsAlert(orphans, neverStarted, result, cutoffIso);
+  if (
+    result.marked + result.queued.marked > 0 ||
+    result.errors.length + result.queued.errors.length > 0
+  ) {
+    await publishSnsAlert(running.markedJobs, queued.markedJobs, result, cutoffIso);
   }
 
   return result;
@@ -166,20 +175,25 @@ async function sweep(
   orphans: OrphanRow[],
   state: OrphanState,
   nowIso: string,
-): Promise<PassResult> {
+): Promise<PassOutcome> {
   const result: PassResult = { scanned: orphans.length, marked: 0, conditionalSkips: 0, errors: [] };
+  const markedJobs: OrphanRow[] = [];
   for (const orphan of orphans) {
     const outcome = await markOrphanFailed(tableName, orphan, state, nowIso);
-    if (outcome === 'marked') result.marked += 1;
-    else if (outcome === 'condition-failed') result.conditionalSkips += 1;
-    else
+    if (outcome === 'marked') {
+      result.marked += 1;
+      markedJobs.push(orphan);
+    } else if (outcome === 'condition-failed') {
+      result.conditionalSkips += 1;
+    } else {
       result.errors.push({
         tenantId: orphan.tenantId,
         entityKey: orphan.entityKey,
         message: outcome.message,
       });
+    }
   }
-  return result;
+  return { result, markedJobs };
 }
 
 // ============================================================================
@@ -329,8 +343,8 @@ async function detachFromRunningIndex(
 // ============================================================================
 
 async function publishSnsAlert(
-  orphans: OrphanRow[],
-  neverStarted: OrphanRow[],
+  sweptJobs: OrphanRow[],
+  neverStartedJobs: OrphanRow[],
   result: SweepResult,
   cutoffIso: string,
 ): Promise<void> {
@@ -353,8 +367,8 @@ async function publishSnsAlert(
   const body = {
     summary: result,
     cutoffIso,
-    swept: orphans.slice(0, result.marked).map(describe),
-    neverStarted: neverStarted.slice(0, result.queued.marked).map(describe),
+    swept: sweptJobs.map(describe),
+    neverStarted: neverStartedJobs.map(describe),
     errors,
   };
 

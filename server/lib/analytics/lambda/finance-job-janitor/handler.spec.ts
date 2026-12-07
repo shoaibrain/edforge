@@ -323,6 +323,75 @@ describe('finance-job-janitor handler', () => {
     expect(body.swept[0].jobType).toBe('bulk_receipt_pdf_export');
   });
 
+  describe('alert names only the jobs a pass actually marked', () => {
+    const condErr = () =>
+      Object.assign(new Error('Conditional check failed'), {
+        name: 'ConditionalCheckFailedException',
+      });
+    const row = (jobId: string) => ({
+      tenantId: `tenant-${jobId}`,
+      entityKey: `FINANCE_JOB#${jobId}`,
+      jobId,
+      jobType: 'bulk_invoice_generate',
+      createdAt: '2026-05-12T09:00:00.000Z',
+    });
+    const alertBody = () =>
+      JSON.parse((snsSend.mock.calls[0][0] as PublishCommand).input.Message ?? '{}');
+
+    it('running pass: a conditional skip before a marked job leaves the skipped job out of swept', async () => {
+      ddbDocSend
+        .mockResolvedValueOnce({ Items: [row('skipped'), row('marked')] })
+        .mockRejectedValueOnce(condErr())
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce({});
+      snsSend.mockResolvedValueOnce({});
+
+      const { handler } = await import('./handler');
+      const result = await handler();
+
+      expect(result).toEqual({
+        scanned: 2,
+        marked: 1,
+        conditionalSkips: 1,
+        errors: [],
+        queued: { scanned: 0, marked: 0, conditionalSkips: 0, errors: [] },
+      });
+      const publish = snsSend.mock.calls[0][0] as PublishCommand;
+      expect(publish.input.Subject).toBe(
+        '[EdForge] Finance Job Janitor: 1 orphan job(s) marked failed',
+      );
+      const body = alertBody();
+      expect(body.swept).toEqual([
+        expect.objectContaining({ tenantId: 'tenant-marked', jobId: 'marked' }),
+      ]);
+      expect(body.neverStarted).toEqual([]);
+      expect(body.summary).toEqual(result);
+    });
+
+    it('queued pass: a conditional skip before a marked job leaves the skipped job out of neverStarted', async () => {
+      ddbDocSend
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValueOnce({ Items: [row('claimed'), row('stale')] })
+        .mockRejectedValueOnce(condErr())
+        .mockResolvedValueOnce({});
+      snsSend.mockResolvedValueOnce({});
+
+      const { handler } = await import('./handler');
+      const result = await handler();
+
+      expect(result.queued).toEqual({ scanned: 2, marked: 1, conditionalSkips: 1, errors: [] });
+      const publish = snsSend.mock.calls[0][0] as PublishCommand;
+      expect(publish.input.Subject).toBe(
+        '[EdForge] Finance Job Janitor: 1 orphan job(s) marked failed',
+      );
+      const body = alertBody();
+      expect(body.neverStarted).toEqual([
+        expect.objectContaining({ tenantId: 'tenant-stale', jobId: 'stale' }),
+      ]);
+      expect(body.swept).toEqual([]);
+    });
+  });
+
   describe('jobs that never started (#1522)', () => {
     const queuedRow = {
       tenantId: 'tenant-q',
