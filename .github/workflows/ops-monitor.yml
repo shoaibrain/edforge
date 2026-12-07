@@ -2,8 +2,9 @@ name: Daily Prod Health (Read-Only OIDC)
 
 # Automated Production Health Monitoring (DR-007, DR-021, DR-027, DR-037).
 # - Runs daily at 02:15 UTC (08:00 NPT) or on-demand via read-only OIDC (zero PII, zero writes).
-# - Fails loudly (triggers GitHub alert) if any SQS worker is Disabled (#1522)
-#   or any CloudWatch alarm is in ALARM state.
+# - Fails loudly (triggers GitHub alert) if any SQS worker is Disabled (#1522),
+#   any edforge-* DynamoDB table is unhealthy (not ACTIVE, KMS key inaccessible,
+#   archived), or any CloudWatch alarm is in ALARM state.
 
 on:
   schedule:
@@ -49,6 +50,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if echo "$OUT" | grep -q 'state=Disabled'; then
             echo "::error::Disabled SQS EventSourceMapping detected (#1522)!"
+            exit 1
+          fi
+          if echo "$OUT" | grep -q 'table_health=UNHEALTHY'; then
+            echo "::error::DynamoDB table not healthy (not ACTIVE, KMS key inaccessible or archived) (#1522)!"
             exit 1
           fi
           if echo "$OUT" | grep -q 'state=ALARM'; then

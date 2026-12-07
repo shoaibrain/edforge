@@ -52,6 +52,7 @@ import {
   ConditionalCheckFailedException,
 } from '@aws-sdk/client-dynamodb';
 import { PutEventsCommand } from '@aws-sdk/client-eventbridge';
+import { dormantEventId } from './handler';
 
 const BASE_ENV = {
   ANALYTICS_TABLE_NAME: 'edforge-analytics',
@@ -333,7 +334,18 @@ describe('rollup handler (6.3)', () => {
           tenantId: 't1',
           action: 'dormant.transition',
         });
+        // #1522: the aggregator dead-letters any eventId that is not a UUID.
+        expect(detail.eventId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+        expect(detail.eventId).toBe(dormantEventId('t1', detail.metadata.weekKey));
       });
+    });
+
+    it('dormantEventId is a stable UUID v5 per tenant and week', () => {
+      const id = dormantEventId('t1', '2026-W15');
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(dormantEventId('t1', '2026-W15')).toBe(id);
+      expect(dormantEventId('t1', '2026-W16')).not.toBe(id);
+      expect(dormantEventId('t2', '2026-W15')).not.toBe(id);
     });
 
     it('does NOT emit when recent activity exists', async () => {

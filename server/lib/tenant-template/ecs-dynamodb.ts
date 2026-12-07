@@ -305,6 +305,8 @@ export class EcsDynamoDB extends Construct {
     // (succeeded, failed, janitor sweep) REMOVEs them, so the index holds
     // only rows that are running right now — a handful of items, never the
     // job history. The janitors Query it with `gsi15sk < :cutoff`.
+    // Finance jobs also sit here while queued (`QUEUED_JOB#FINANCE_JOB`,
+    // `gsi15sk = createdAt`), so the finance janitor finds jobs that never start.
     this.table.addGlobalSecondaryIndex({
       indexName: 'GSI15',
       partitionKey: { name: 'gsi15pk', type: dynamodb.AttributeType.STRING },

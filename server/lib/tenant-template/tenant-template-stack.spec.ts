@@ -1,6 +1,7 @@
 import { App, Stack } from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { TenantTemplateStack } from './tenant-template-stack';
 import type { ContainerInfo } from '../interfaces/container-info';
 
@@ -145,7 +146,7 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
   const container = (name: string): ContainerInfo =>
     ({ name, environment: { TABLE_NAME: 'x' } } as unknown as ContainerInfo);
 
-  function harness(name: string, principal: 'ecs' | 'lambda', extraPolicy?: string) {
+  function harness(name: string, principal: 'ecs' | 'lambda', extraPolicy?: string, academicsTableArn?: string) {
     const app = new App();
     const scope = new Stack(app, 'GrantsHarness', { env: { account: ACCOUNT, region: REGION } });
     const abacRole = new iam.Role(scope, `${name}-ABACRole`, {
@@ -161,6 +162,7 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
       tableArn: TABLE,
       userPoolArn: POOL,
       identityTableArn: IDENTITY_TABLE,
+      academicsTableArn,
       additionalPolicyJson: extraPolicy,
       additionalPolicyId: `${name}${principal === 'ecs' ? '' : 'Lambda'}AdditionalPolicy`,
     });
@@ -251,6 +253,22 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
     });
   });
 
+  it('identity given the academics table may Query only its GSI1 and GSI2 (grading-period delete guard)', () => {
+    const { t } = harness('identity', 'lambda', undefined, TABLE);
+    t.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({ Action: 'dynamodb:Query', Resource: [`${TABLE}/index/GSI1`, `${TABLE}/index/GSI2`] }),
+        ]),
+      }),
+    });
+  });
+
+  it('identity without the academics table gets no academics statement', () => {
+    const { t } = harness('identity', 'lambda');
+    expect(JSON.stringify(t.findResources('AWS::IAM::Policy'))).not.toContain('edforge-academics-basic/index/GSI1');
+  });
+
   it('finance gets neither the identity-table nor the Cognito statements', () => {
     const { t } = harness('finance', 'lambda');
     const docs = Object.values(t.findResources('AWS::IAM::Policy')).map(
@@ -268,5 +286,46 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
     t.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: Match.objectLike({ Statement: [Match.objectLike({ Action: 'ssmmessages:OpenDataChannel' })] }),
     });
+  });
+});
+
+describe('TenantTemplateStack.addIemisAuditEmitFailureFilter (#517)', () => {
+  function harness() {
+    const app = new App();
+    const scope = new Stack(app, 'IemisFilterHarness', { env: { account: '123456789012', region: 'ap-south-1' } });
+    for (const service of ['identity', 'academics'] as const) {
+      const fn = new lambda.Function(scope, `${service}-fn`, {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        handler: 'index.handler',
+        code: lambda.Code.fromInline('exports.handler = async () => undefined;'),
+      });
+      TenantTemplateStack.addIemisAuditEmitFailureFilter(scope, service, fn, `edforge-${service}-basic-api`);
+    }
+    return Template.fromStack(scope);
+  }
+
+  it('watches the identity and the academics function log groups', () => {
+    const t = harness();
+    t.resourceCountIs('AWS::Logs::MetricFilter', 2);
+    for (const service of ['identity', 'academics']) {
+      t.hasResourceProperties('AWS::Logs::MetricFilter', {
+        LogGroupName: `/aws/lambda/edforge-${service}-basic-api`,
+        FilterPattern: '"iemis.audit.emit_failure"',
+      });
+    }
+  });
+
+  it('feeds both into the one metric the IEMIS alarm watches', () => {
+    const filters = Object.values(harness().findResources('AWS::Logs::MetricFilter'));
+    const transforms = filters.map((f) => (f as { Properties: { MetricTransformations: unknown[] } }).Properties.MetricTransformations);
+    for (const t of transforms) {
+      expect(t).toEqual([{ MetricNamespace: 'EdForge/IEMIS', MetricName: 'AuditEmitFailures', MetricValue: '1', DefaultValue: 0 }]);
+    }
+  });
+
+  it('keeps the identity filter under its deployed construct id', () => {
+    const ids = Object.keys(harness().findResources('AWS::Logs::MetricFilter'));
+    expect(ids.some((id) => id.startsWith('IemisAuditEmitFailureFilter'))).toBe(true);
+    expect(ids.some((id) => id.startsWith('AcademicsIemisAuditEmitFailureFilter'))).toBe(true);
   });
 });

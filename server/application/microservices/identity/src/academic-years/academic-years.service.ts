@@ -20,6 +20,7 @@ import { queryEveryPage } from '../common/services/query-pages';
 import { claimSingleHolder } from '../common/services/single-holder';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { AcademicSessionService } from '../schools/academic-session.service';
+import { AcademicsTermUsageReaderService } from '../common/services/academics-term-usage-reader.service';
 import {
   AcademicYear,
   GradingPeriod,
@@ -137,6 +138,8 @@ export class AcademicYearsService {
     private readonly auditedWrite: AuditedWriteService,
     @Optional() @Inject(forwardRef(() => AcademicSessionService))
     private readonly academicSessionService?: AcademicSessionService,
+    @Optional()
+    private readonly termUsageReader?: AcademicsTermUsageReaderService,
   ) {}
 
   // ============================================
@@ -1639,8 +1642,9 @@ export class AcademicYearsService {
     );
 
     // #1547: a removed period is stored with isActive false and stays hidden unless asked for.
+    // A deleted one is never listed.
     const sorted = result.items
-      .filter(p => includeInactive || p.isActive !== false)
+      .filter(p => !p.deletedAt && (includeInactive || p.isActive !== false))
       .sort((a, b) => a.sequence - b.sequence);
 
     return {
@@ -1667,7 +1671,7 @@ export class AcademicYearsService {
       EntityKeyBuilder.term(schoolId, yearId, termId)
     );
 
-    if (!period) {
+    if (!period || period.deletedAt) {
       throw new NotFoundException('Grading period not found');
     }
 
@@ -1927,6 +1931,96 @@ export class AcademicYearsService {
     return updateWarnings.length > 0
       ? { ...baseResponse, warnings: updateWarnings }
       : baseResponse;
+  }
+
+  /**
+   * Delete a grading period. Refused while an exam or a gradebook row in
+   * academics refers to it, and in a completed or archived year. The row is
+   * kept with isActive false and deletedAt, its exam-window calendar events are
+   * cleared, and its academic session is left as is (course offerings use it).
+   */
+  async deleteGradingPeriod(
+    schoolId: string,
+    yearId: string,
+    termId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const key = EntityKeyBuilder.term(schoolId, yearId, termId);
+    const period = await this.dynamoDBClient.getItem<GradingPeriod>(client, context.tenantId, key);
+    if (!period || period.deletedAt) {
+      throw new NotFoundException('Grading period not found');
+    }
+
+    const year = await this.getAcademicYear(schoolId, yearId, context);
+    if (year && (year.status === 'completed' || year.status === 'archived')) {
+      throw new ConflictException({
+        code: 'ACADEMIC_YEAR_CLOSED',
+        errorCode: 'ACADEMIC_YEAR_CLOSED',
+        message: `A grading period of a ${year.status} academic year cannot be deleted.`,
+      });
+    }
+
+    if (!this.termUsageReader) {
+      throw new Error('AcademicsTermUsageReaderService is not provided');
+    }
+    const usage = await this.termUsageReader.termUsage(context.tenantId, schoolId, termId);
+    if (usage.exams || usage.grades || !usage.verified) {
+      throw new ConflictException({
+        code: 'GRADING_PERIOD_IN_USE',
+        errorCode: 'GRADING_PERIOD_IN_USE',
+        message: usage.verified
+          ? 'This grading period has exams or marks. Retire it instead (isActive false).'
+          : 'Could not confirm that this grading period has no marks. Retire it instead (isActive false).',
+        meta: { exams: usage.exams, grades: usage.grades, verified: usage.verified },
+      });
+    }
+
+    const now = new Date().toISOString();
+    try {
+      await this.dynamoDBClient.updateItem(
+        client,
+        context.tenantId,
+        key,
+        'SET isActive = :false, deletedAt = :now, deletedBy = :by, updatedAt = :now, updatedBy = :by',
+        { ':false': false, ':now': now, ':by': context.userId },
+        'attribute_exists(entityKey) AND attribute_not_exists(deletedAt)',
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new NotFoundException('Grading period not found');
+      }
+      throw err;
+    }
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'GRADING_PERIOD',
+      targetEntityId: termId,
+      action: 'delete',
+      changes: [
+        { field: 'yearId', oldValue: yearId, newValue: null },
+        { field: 'name', oldValue: period.name, newValue: null },
+        { field: 'startDate', oldValue: period.startDate, newValue: null },
+        { field: 'endDate', oldValue: period.endDate, newValue: null },
+      ],
+    });
+
+    if (period.examStartDate && period.examEndDate) {
+      await this.syncExamWindowEvents(
+        schoolId,
+        yearId,
+        termId,
+        period.name,
+        period.examStartDate,
+        period.examEndDate,
+        undefined,
+        undefined,
+        context,
+      );
+    }
+
+    this.logger.log(`Grading period deleted: ${termId}`);
   }
 
   // ============================================

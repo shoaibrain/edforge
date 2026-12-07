@@ -286,6 +286,13 @@ export const GSIKeyBuilder = {
    */
   runningJob: (entityType: 'FINANCE_JOB'): string => `RUNNING_JOB#${entityType}`,
 
+  /**
+   * GSI15PK while a job waits for a worker: set with `gsi15sk = createdAt` at
+   * create; `markRunning` overwrites it with `runningJob`. The janitor fails
+   * jobs left here past its threshold (#1522).
+   */
+  queuedJob: (entityType: 'FINANCE_JOB'): string => `QUEUED_JOB#${entityType}`,
+
   /** GSI1PK: School scope */
   schoolScope: (tenantId: string, schoolId: string): string =>
     `TENANT#${tenantId}#SCHOOL#${schoolId}`,

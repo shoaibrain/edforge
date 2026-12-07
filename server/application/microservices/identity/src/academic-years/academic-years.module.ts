@@ -8,6 +8,7 @@ import { InternalAcademicYearsController } from './internal-academic-years.contr
 import { AcademicYearsService } from './academic-years.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
+import { AcademicsTermUsageReaderService } from '../common/services/academics-term-usage-reader.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
@@ -30,6 +31,7 @@ import { CalendarModule } from '../schools/calendar.module';
     AcademicYearsService,
     DynamoDBClientService,
     AuditedWriteService,
+    AcademicsTermUsageReaderService,
     // P0 authz — AcademicYearsController gated by PermissionGuard + `scheduling:*`.
     // RolesService injects DynamoDBClientService (above) + IdentityEventsService.
     IdentityEventsService,

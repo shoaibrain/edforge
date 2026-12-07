@@ -95,6 +95,9 @@ export interface GradingPeriod extends BaseEntity {
 
   // Status
   isActive: boolean;
+  // Set by DELETE: the period stays stored (isActive false) but is never listed again.
+  deletedAt?: string;
+  deletedBy?: string;
 
   // Academic Session Link (Ed-Fi: GradingPeriod → Session)
   academicSessionId?: string;

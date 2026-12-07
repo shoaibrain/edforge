@@ -135,12 +135,12 @@ ECS services: Console → ECS → Clusters → `prod-basic` → Services (identi
 
 ### 3.8 `edforge-iemis-audit-emit-failures-*` (CRITICAL)
 
-**Meaning:** The identity service tried to write an IEMIS audit event to DynamoDB and the write failed. Every dropped event represents a real operator action whose record did NOT land in the audit log — **compliance-critical** under Nepal Individual Privacy Act 2075 + FERPA audit requirements. One alarm instance per tenant template deploy (`-saraswati`, `-testtenant007`, …).
+**Meaning:** The identity or the academics service tried to write an IEMIS audit event to DynamoDB and the write failed. Every dropped event represents a real operator action whose record did NOT land in the audit log — **compliance-critical** under Nepal Individual Privacy Act 2075 + FERPA audit requirements. One alarm instance per tenant template deploy (`-saraswati`, `-testtenant007`, …).
 
-The alarm is the structured log line `iemis.audit.emit_failure ...` emitted by `IemisAuditLogger.emit()` in `server/application/microservices/identity/src/common/services/iemis-audit-logger.service.ts` when the underlying DDB putItem throws. The logger is fail-open by design (the business operation must not be blocked), so the alarm is the only signal that events are being lost.
+The alarm is the structured log line `iemis.audit.emit_failure ...` emitted by `IemisAuditLogger.emit()` when the underlying DDB putItem throws. Each service has its own logger: `server/application/microservices/identity/src/common/services/iemis-audit-logger.service.ts` and `server/application/microservices/academics/src/common/services/iemis-audit-logger.service.ts` (academics carries the `student.descriptor.edited` events that feed Flash I). The loggers are fail-open by design (the business operation must not be blocked), so the alarm is the only signal that events are being lost.
 
 **Triage:**
-1. CloudWatch Logs Insights on the identity log group:
+1. CloudWatch Logs Insights on both function log groups (`/aws/lambda/edforge-identity-<tier>-api` and `/aws/lambda/edforge-academics-<tier>-api`):
    ```
    fields @timestamp, @message
    | filter @message like /iemis\.audit\.emit_failure/
@@ -158,7 +158,7 @@ The alarm is the structured log line `iemis.audit.emit_failure ...` emitted by `
 - If the failure cause is identified and fixed, document the gap window in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}` (start / end timestamps + event types that would have landed) for subsequent DSAR queries in Sprint 13.
 - If the cause is code-level (shared-types drift), roll back the identity image per section 5 and redeploy a fixed build.
 
-**Alarm design:** threshold `> 0` over a 5-min evaluation period. Metric filter on the identity log group matches the literal phrase `iemis.audit.emit_failure` (single-quoted in CDK as `"iemis.audit.emit_failure"`). Namespace `EdForge/IEMIS`, metric name `AuditEmitFailures`. See `server/lib/tenant-template/services.ts` section "Sprint 1 S1.12".
+**Alarm design:** threshold `> 0` over a 5-min evaluation period. One metric filter per function log group (identity and academics) matches the literal phrase `iemis.audit.emit_failure` (single-quoted in CDK as `"iemis.audit.emit_failure"`); both feed namespace `EdForge/IEMIS`, metric name `AuditEmitFailures`, which the one alarm watches. See `TenantTemplateStack.addIemisAuditEmitFailureFilter` in `server/lib/tenant-template/tenant-template-stack.ts`.
 
 ---
 
