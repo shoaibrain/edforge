@@ -91,9 +91,13 @@ import type {
   InvoiceNotice,
   InvoicePreviewLine,
   InvoicePreviewResponse,
+  InvoiceTotalsMonthBy,
+  InvoiceTotalsResponse,
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
+import { summarizeInvoiceTotals } from './invoice-totals';
+import { addDays } from '../common/utils/school-days';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import { FeeAssignmentResolver, NO_ASSIGNED_FEES, type FeeAssignmentMemo } from '../fee-assignments/fee-assignment.resolver';
@@ -1082,10 +1086,61 @@ export function createEnrollmentTypeMemo(): EnrollmentTypeMemo {
   return new Map();
 }
 
+/** Inclusive due and issue date bounds (YYYY-MM-DD) of an invoice list. */
+export interface InvoiceDateRange {
+  dueFrom?: string;
+  dueTo?: string;
+  issuedFrom?: string;
+  issuedTo?: string;
+}
+
+/** The staff invoice list's filters, as the controller normalizes them. */
+export type InvoiceListFilters = InvoiceDateRange & {
+  status?: string | string[];
+  studentId?: string;
+  academicYear?: string;
+  gradeLevel?: string;
+  billingSource?: 'agreement' | 'standard';
+  agreementChainId?: string;
+  /** Invoice-number prefix. */
+  invoiceNumber?: string;
+  /** Normalized student name or number term. */
+  search?: string;
+};
+
+/**
+ * Whether the staff list reads the grade's own index (GSI14): a grade with no
+ * student and no name search, which each read the student's partition instead.
+ */
+export function readsGradeIndex(filters: Pick<InvoiceListFilters, 'gradeLevel' | 'studentId' | 'search'>): boolean {
+  return !!filters.gradeLevel?.trim() && !filters.studentId && !filters.search;
+}
+
+/** How long a school's invoice totals are reused for the same filters. */
+const TOTALS_CACHE_TTL_MS = 60_000;
+const TOTALS_CACHE_MAX_ENTRIES = 200;
+
+/** The cache key of `totals`: tenant, school and the filters, in a fixed order. */
+export function invoiceTotalsCacheKey(
+  tenantId: string,
+  schoolId: string,
+  filters: InvoiceListFilters,
+  monthBy: InvoiceTotalsMonthBy,
+): string {
+  const normalized = Object.entries({ ...filters, monthBy })
+    .filter(([, value]) => value !== undefined && value !== '')
+    .map(([name, value]) => [name, Array.isArray(value) ? [...value].sort() : value] as const)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return `${tenantId}:${schoolId}:${JSON.stringify(normalized)}`;
+}
+
 @Injectable()
 export class InvoicesService {
   private readonly logger = new Logger(InvoicesService.name);
   private readonly auditLogger = new AuditLoggerService('finance-service');
+  /** What `totals` reads before it stops and reports `truncated`, well inside the API's 29 s. */
+  totalsLimits = { pageSize: 500, maxInvoices: 10_000, maxPages: 40, timeBudgetMs: 15_000 };
+  private readonly totalsCache = new Map<string, { value: InvoiceTotalsResponse; at: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -3009,14 +3064,31 @@ export class InvoicesService {
    * begins_with 'INVOICE'), so pagination cursors are untouched — no
    * two-query merge needed. Past-due `issued` rows still reach the stored
    * set via the sweep, exactly as before.
+   *
+   * A list of statuses matches any of them, `overdue` with the same meaning.
    */
   private pushStatusFilter(
-    status: string,
+    statusOrList: string | string[],
     filterParts: string[],
     filterValues: Record<string, any>,
     filterNames: Record<string, string>,
   ): void {
     filterNames['#status'] = 'status';
+    if (Array.isArray(statusOrList) && statusOrList.length > 1) {
+      const keys = statusOrList.map((value, i) => {
+        filterValues[`:status${i}`] = value;
+        return `:status${i}`;
+      });
+      const matches = [`#status IN (${keys.join(', ')})`];
+      if (statusOrList.includes('overdue')) {
+        matches.push('(#status = :partiallyPaid AND dueDate < :today)');
+        filterValues[':partiallyPaid'] = 'partially_paid';
+        filterValues[':today'] = todayIsoDate();
+      }
+      filterParts.push(`(${matches.join(' OR ')})`);
+      return;
+    }
+    const status = Array.isArray(statusOrList) ? statusOrList[0] : statusOrList;
     if (status === 'overdue') {
       filterParts.push(
         '(#status = :status OR (#status = :partiallyPaid AND dueDate < :today))',
@@ -3049,6 +3121,30 @@ export class InvoicesService {
       throw new BadRequestException(
         `Invalid billingSource '${billingSource}' — expected 'agreement' or 'standard'`,
       );
+    }
+  }
+
+  /** Inclusive due and issue date bounds; the upper bound also holds a timestamp on that day. */
+  private pushDateRangeFilter(
+    range: InvoiceDateRange,
+    filterParts: string[],
+    filterValues: Record<string, unknown>,
+  ): void {
+    if (range.dueFrom) {
+      filterParts.push('dueDate >= :dueFrom');
+      filterValues[':dueFrom'] = range.dueFrom;
+    }
+    if (range.dueTo) {
+      filterParts.push('dueDate < :dueBefore');
+      filterValues[':dueBefore'] = addDays(range.dueTo, 1);
+    }
+    if (range.issuedFrom) {
+      filterParts.push('issuedDate >= :issuedFrom');
+      filterValues[':issuedFrom'] = range.issuedFrom;
+    }
+    if (range.issuedTo) {
+      filterParts.push('issuedDate < :issuedBefore');
+      filterValues[':issuedBefore'] = addDays(range.issuedTo, 1);
     }
   }
 
@@ -3085,8 +3181,9 @@ export class InvoicesService {
   async list(
     schoolId: string,
     context: RequestContext,
-    options: {
-      status?: string;
+    options: InvoiceDateRange & {
+      /** One status, or a list matching any of them. */
+      status?: string | string[];
       studentId?: string;
       academicYear?: string;
       /** FB-5.5 — see pushBillingSourceFilter. */
@@ -3176,9 +3273,9 @@ export class InvoicesService {
     return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })) };
   }
 
-  /** The status, academic year and billing source filters of a school-wide read (GSI1 or GSI3). */
-  private buildSchoolListFilter(options: {
-    status?: string;
+  /** The status, academic year, billing source and date filters of a school-wide read (GSI1 or GSI3). */
+  private buildSchoolListFilter(options: InvoiceDateRange & {
+    status?: string | string[];
     academicYear?: string;
     billingSource?: 'agreement' | 'standard';
     agreementChainId?: string;
@@ -3200,11 +3297,70 @@ export class InvoicesService {
       filterParts.push('agreementChainId = :agreementChainId');
       filterValues[':agreementChainId'] = options.agreementChainId;
     }
+    this.pushDateRangeFilter(options, filterParts, filterValues);
     return {
       expression: filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
       values: Object.keys(filterValues).length > 0 ? filterValues : undefined,
       names: Object.keys(filterNames).length > 0 ? filterNames : undefined,
     };
+  }
+
+  /**
+   * Totals of every invoice the staff list returns for `filters`: the list's
+   * own reads, paged to the end or to `totalsLimits` (`truncated`). Reused
+   * for TOTALS_CACHE_TTL_MS per tenant, school and filters.
+   */
+  async totals(
+    schoolId: string,
+    context: RequestContext,
+    filters: InvoiceListFilters,
+    monthBy: InvoiceTotalsMonthBy = 'due',
+  ): Promise<InvoiceTotalsResponse> {
+    const key = invoiceTotalsCacheKey(context.tenantId, schoolId, filters, monthBy);
+    const cached = this.totalsCache.get(key);
+    if (cached && Date.now() - cached.at < TOTALS_CACHE_TTL_MS) return cached.value;
+
+    const [read, asOf, calendarSystem] = await Promise.all([
+      this.readStaffList(schoolId, context, filters),
+      this.schoolToday(context),
+      this.tenantSettings.getCalendarSystem(context),
+    ]);
+    const value: InvoiceTotalsResponse = {
+      schoolId,
+      asOf,
+      calendarSystem,
+      monthBy,
+      ...summarizeInvoiceTotals(read.items, { asOf, calendarSystem, monthBy }),
+      truncated: read.truncated,
+    };
+    if (this.totalsCache.size >= TOTALS_CACHE_MAX_ENTRIES) {
+      this.totalsCache.delete(this.totalsCache.keys().next().value!);
+    }
+    this.totalsCache.set(key, { value, at: Date.now() });
+    return value;
+  }
+
+  private async readStaffList(
+    schoolId: string,
+    context: RequestContext,
+    filters: InvoiceListFilters,
+  ): Promise<{ items: Invoice[]; truncated: boolean }> {
+    const { pageSize, maxInvoices, maxPages, timeBudgetMs } = this.totalsLimits;
+    const started = Date.now();
+    const items: Invoice[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const options = { ...filters, limit: pageSize, cursor };
+      const result = readsGradeIndex(filters)
+        ? await this.listBySchoolAndGrade(schoolId, filters.gradeLevel!, context, options)
+        : await this.list(schoolId, context, options);
+      items.push(...result.items);
+      if (!result.hasMore || !result.lastEvaluatedKey) return { items, truncated: result.hasMore };
+      cursor = result.lastEvaluatedKey;
+      if (items.length >= maxInvoices || Date.now() - started >= timeBudgetMs) break;
+    }
+    this.logger.warn(`totals: schoolId=${schoolId} stopped at ${items.length} invoices; figures are partial`);
+    return { items, truncated: true };
   }
 
   /**
@@ -3237,8 +3393,8 @@ export class InvoicesService {
     term: string,
     context: RequestContext,
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
-    options: {
-      status?: string;
+    options: InvoiceDateRange & {
+      status?: string | string[];
       academicYear?: string;
       billingSource?: 'agreement' | 'standard';
       agreementChainId?: string;
@@ -3309,8 +3465,8 @@ export class InvoicesService {
     schoolId: string,
     gradeLevel: string,
     context: RequestContext,
-    options: {
-      status?: string;
+    options: InvoiceDateRange & {
+      status?: string | string[];
       academicYear?: string;
       /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
@@ -3361,6 +3517,7 @@ export class InvoicesService {
       filterParts.push('begins_with(invoiceNumber, :invoiceNumber)');
       filterValues[':invoiceNumber'] = options.invoiceNumber.trim();
     }
+    this.pushDateRangeFilter(options, filterParts, filterValues);
 
     const result = await this.queryInvoicesPage(
       client,
@@ -3390,8 +3547,8 @@ export class InvoicesService {
     schoolId: string,
     studentIds: string[],
     context: RequestContext,
-    options: {
-      status?: string;
+    options: InvoiceDateRange & {
+      status?: string | string[];
       academicYear?: string;
       /** FB-5.5 — see pushBillingSourceFilter. */
       billingSource?: 'agreement' | 'standard';
@@ -3479,8 +3636,8 @@ export class InvoicesService {
    * partition already scopes the read, so an invoice number narrows here
    * rather than routing to GSI3, which would widen the read to the school.
    */
-  private buildStudentListFilter(options: {
-    status?: string;
+  private buildStudentListFilter(options: InvoiceDateRange & {
+    status?: string | string[];
     academicYear?: string;
     billingSource?: 'agreement' | 'standard';
     agreementChainId?: string;
@@ -3517,6 +3674,7 @@ export class InvoicesService {
       filterParts.push('gradeLevel = :gradeLevel');
       filterValues[':gradeLevel'] = options.gradeLevel.trim();
     }
+    this.pushDateRangeFilter(options, filterParts, filterValues);
 
     return {
       expression: filterParts.length > 0 ? filterParts.join(' AND ') : undefined,

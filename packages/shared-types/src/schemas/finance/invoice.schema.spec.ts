@@ -14,6 +14,8 @@ import {
   bulkGenerateInvoiceSchema,
   generateInvoiceSchema,
   updateInvoiceSchema,
+  invoiceTotalsQuerySchema,
+  invoiceTotalsResponseSchema,
 } from './invoice.schema';
 
 const VALID_BASE: Record<string, unknown> = {
@@ -412,5 +414,41 @@ describe('FIN-3.14 — invoice discount and custom-line amounts have at most two
     const lineItemId = '00000000-0000-4000-8000-000000000004';
     expect(updateInvoiceSchema.safeParse({ discounts: [{ lineItemId, amount: 5.25 }] }).success).toBe(true);
     expect(updateInvoiceSchema.safeParse({ discounts: [{ lineItemId, amount: 5.255 }] }).success).toBe(false);
+  });
+});
+
+describe('invoice totals', () => {
+  it('query: a status list of known statuses, inclusive date bounds and monthBy', () => {
+    const parsed = invoiceTotalsQuerySchema.parse({
+      status: 'issued,partially_paid,overdue',
+      dueFrom: '2026-04-14',
+      dueTo: '2026-05-14',
+      monthBy: 'issued',
+    });
+    expect(parsed.status).toBe('issued,partially_paid,overdue');
+    expect(invoiceTotalsQuerySchema.safeParse({ status: 'issued,late' }).success).toBe(false);
+    expect(invoiceTotalsQuerySchema.safeParse({ dueFrom: '14/04/2026' }).success).toBe(false);
+    expect(invoiceTotalsQuerySchema.safeParse({ monthBy: 'paid' }).success).toBe(false);
+  });
+
+  it('response: figures, every status, month bounds and billing periods', () => {
+    const figure = { count: 1, billed: 1500, collected: 500, owed: 1000 };
+    const zero = { count: 0, billed: 0, collected: 0, owed: 0 };
+    const parsed = invoiceTotalsResponseSchema.parse({
+      schoolId: '33333333-3333-4333-8333-333333333333',
+      asOf: '2026-05-20',
+      calendarSystem: 'bikram_sambat',
+      monthBy: 'due',
+      ...figure,
+      byStatus: [{ status: 'partially_paid', ...figure }, { status: 'draft', ...zero }],
+      open: figure,
+      late: zero,
+      byMonth: [{ month: '2083-02', startDate: '2026-05-15', endDate: '2026-06-14', ...figure }],
+      byPeriod: [{ billingPeriodKey: 'jestha 2083', gradeLevel: '4', invoices: 1, students: 1, drafts: 0 }],
+      truncated: false,
+    });
+    expect(parsed.byPeriod[0].gradeLevel).toBe('4');
+    expect(invoiceTotalsResponseSchema.safeParse({ ...parsed, calendarSystem: 'hijri' }).success).toBe(false);
+    expect(invoiceTotalsResponseSchema.safeParse({ ...parsed, byStatus: [{ status: 'late', ...zero }] }).success).toBe(false);
   });
 });

@@ -248,6 +248,11 @@ export const FinanceErrors = {
   CONCURRENT_UPDATE: 'CONCURRENT_UPDATE',
   // A list cursor that does not belong to the list it was sent to.
   INVALID_CURSOR: 'INVALID_CURSOR',
+  // A list date bound that is not a YYYY-MM-DD date, or a `from` after its `to`.
+  INVALID_DATE: 'INVALID_DATE',
+  INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
+  // A value of an invoice `status` list that is not an invoice status.
+  INVALID_INVOICE_STATUS: 'INVALID_INVOICE_STATUS',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;
