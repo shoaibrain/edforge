@@ -203,10 +203,11 @@ describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
     expect(getModuleProviders(SectionsModule)).toEqual(expect.arrayContaining([
       SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, AcademicAuditService,
       AcademicAggregatesStaffOnlyGuard, IdentityClientService, DataScopeService, DynamoDBClientService,
+      SchoolCalendarService, TenantMetadataReaderService,
     ]));
   });
 
-  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, AcademicAggregatesStaffOnlyGuard])(
+  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SchoolCalendarService, AcademicAggregatesStaffOnlyGuard])(
     'every constructor dependency of %p is provided by SectionsModule',
     (provider) => {
       const providers = getModuleProviders(SectionsModule);
