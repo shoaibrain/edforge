@@ -817,3 +817,52 @@ describe('SecurityService — getSecurityOverview password date (#1546)', () => 
     expect((await overview({ status: 'pending' })).passwordLastChangedAt).toBeUndefined();
   });
 });
+
+describe('SecurityService — getSecurityOverview reads two-step from Cognito (R4B-6 BA1)', () => {
+  let service: SecurityService;
+  let mockDynamoDBClient: any;
+  const context: RequestContext = {
+    userId: 'user-1', username: 'u1', tenantId: 'tenant-1', email: 'u1@example.com', globalRole: 'TenantUser' as GlobalRole, jwtToken: 'jwt',
+  };
+  const user = { userId: 'user-1', email: 'u1@example.com', cognitoUsername: 'cog-u1', status: 'active', mfaEnabled: false };
+
+  beforeEach(() => {
+    mockDynamoDBClient = {
+      getClient: jest.fn().mockResolvedValue({ send: jest.fn() }),
+      getItem: jest.fn().mockResolvedValue(user),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
+    service = new SecurityService(mockDynamoDBClient as DynamoDBClientService);
+  });
+
+  it('is on when Cognito lists an MFA setting, with its method, asking for the target user', async () => {
+    global.__mocks__.cognito.mockResolvedValueOnce({ UserMFASettingList: ['SOFTWARE_TOKEN_MFA'] });
+    const out = await service.getSecurityOverview('user-1', context);
+    expect(out.mfaEnabled).toBe(true);
+    expect(out.mfaMethod).toBe('totp');
+    expect(global.__mocks__.cognito.mock.calls[0][0]).toMatchObject({ type: 'AdminGetUserCommand', params: { UserPoolId: 'test-pool-id', Username: 'cog-u1' } });
+    expect(out.recommendations).not.toContain('Enable two-factor authentication for enhanced security');
+  });
+
+  it('is on when only PreferredMfaSetting is set', async () => {
+    global.__mocks__.cognito.mockResolvedValueOnce({ PreferredMfaSetting: 'SMS_MFA' });
+    const out = await service.getSecurityOverview('user-1', context);
+    expect(out).toMatchObject({ mfaEnabled: true, mfaMethod: 'sms' });
+  });
+
+  it('is off when Cognito has neither, whatever the user row says', async () => {
+    mockDynamoDBClient.getItem.mockResolvedValue({ ...user, mfaEnabled: true });
+    global.__mocks__.cognito.mockResolvedValueOnce({ UserMFASettingList: [] });
+    const out = await service.getSecurityOverview('user-1', context);
+    expect(out.mfaEnabled).toBe(false);
+    expect(out.mfaMethod).toBeUndefined();
+    expect(out.recommendations).toContain('Enable two-factor authentication for enhanced security');
+  });
+
+  it('is null, never a fake false, when Cognito cannot be read', async () => {
+    global.__mocks__.cognito.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'AccessDeniedException' }));
+    const out = await service.getSecurityOverview('user-1', context);
+    expect(out.mfaEnabled).toBeNull();
+    expect(out.recommendations).not.toContain('Enable two-factor authentication for enhanced security');
+  });
+});

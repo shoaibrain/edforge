@@ -12,6 +12,7 @@ import {
   dateSchema,
   isoDateSchema,
   addressSchema,
+  addressLandmarkSchema,
   createPaginatedResponseSchema
 } from '../common';
 import { iemisStaffIdSchema } from '../../identity/iemis-codes';
@@ -153,6 +154,7 @@ export const staffAddressSchema = z.object({
   municipality: z.string().max(100).optional(),
   district: z.string().max(100).optional(),
   province: z.string().max(100).optional(),
+  landmark: addressLandmarkSchema.optional(),
 });
 export type StaffAddress = z.infer<typeof staffAddressSchema>;
 
@@ -349,6 +351,10 @@ export const staffResponseSchema = z.object({
   appointmentType: appointmentTypeSchema.optional(),
   appointmentDate: z.string().optional(),
 
+  /** R4B-6 — present when the staff member has a photo; `photoUrl` changes with it. */
+  photoVersion: z.string().optional(),
+  photoUrl: z.string().optional(),
+
   // Metadata
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -377,6 +383,8 @@ export const staffDirectoryItemSchema = staffResponseSchema
     departmentName: true,
     title: true,
     status: true,
+    photoVersion: true,
+    photoUrl: true,
   })
   .extend({ projection: z.literal('directory') });
 export type StaffDirectoryItemDto = z.infer<typeof staffDirectoryItemSchema>;

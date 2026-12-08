@@ -51,6 +51,18 @@ GET /sessions/user/:userId
 DELETE /sessions/:id
 POST /sessions/revoke-all
 POST /sessions/user/:userId/revoke-all
+# R4B-6 profile photos — profile-photo.service: assertCanManage (self or TenantAdmin;
+# a staff member is "self" through staff.userId) on POST/PATCH/DELETE; user GET is
+# self-or-TenantAdmin in read(); staff GET runs StaffPhotoReadGuard (TenantAdmin, self,
+# else StaffReadGuard — the guard on GET /staff/:staffId).
+POST /users/:userId/photo
+PATCH /users/:userId/photo
+DELETE /users/:userId/photo
+GET /users/:userId/photo
+POST /staff/:staffId/photo
+PATCH /staff/:staffId/photo
+DELETE /staff/:staffId/photo
+GET /staff/:staffId/photo
 
 # ── In-handler enforced: role-assignment delegation (verified in roles.service) ─
 # Authorization is TenantAdmin OR school-Principal, with seniority-based
@@ -144,6 +156,21 @@ GET /academics/dashboard/overview
 # GetItem in the guard OR restructuring the URL to include schoolId (which
 # would defeat the deep-link ergonomic from MVP.5's 409 body's runningJobId).
 GET /finance/jobs/:jobId
+
+# #1628 R4B-7: the school logo bytes, readable on the same terms as
+# GET /schools/:schoolId/branding (listed above).
+GET /schools/:schoolId/logo
+
+# #1628 R4B-9: the caller's own calendar feeds. CalendarFeedsService requires
+# an active role assignment at the school (or TenantAdmin) to create one, and
+# lists or revokes only the caller's own.
+GET /calendar-feeds
+POST /calendar-feeds
+DELETE /calendar-feeds
+# The feed itself: no JWT, a 256-bit secret in the path (stored as sha256),
+# school-level dates only, re-checked against the owner's access on every
+# fetch, throttled at the API Gateway method (5/s, burst 10).
+GET /calendar-feeds/:token
 
 # #1628 R4B-4: TenantAdmin may change any field; anyone else may change only
 # attendanceBacklogDays, and only with a live Principal role assignment at

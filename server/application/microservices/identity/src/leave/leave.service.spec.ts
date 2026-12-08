@@ -197,3 +197,20 @@ describe('LeaveService.listSchoolLeave', () => {
     expect(r.truncated).toBe(true);
   });
 });
+
+describe('LeaveService.schoolLeaveCounts (R4B-9)', () => {
+  it('counts distinct approved staff per day inside the range, with no names', async () => {
+    const queryGSI = jest.fn().mockResolvedValue({
+      items: [
+        makeLeave({ leaveId: 'a', staffId: 's1', staffName: 'Anita', startDate: '2026-11-14', endDate: '2026-11-17', status: 'approved' }),
+        makeLeave({ leaveId: 'b', staffId: 's2', staffName: 'Bikash', startDate: '2026-11-17', endDate: '2026-11-17', status: 'approved' }),
+      ],
+      hasMore: false,
+    });
+    const svc = new LeaveService({ getClient: jest.fn().mockResolvedValue({}), queryGSI } as any, { publishEvent: jest.fn() } as any);
+    const r = await svc.schoolLeaveCounts('sch', { from: '2026-11-16', to: '2026-12-15' }, ctx);
+    expect(queryGSI.mock.calls[0][6]).toEqual(expect.objectContaining({ ':status': 'approved' }));
+    expect(r).toEqual({ items: [{ date: '2026-11-16', count: 1 }, { date: '2026-11-17', count: 2 }], truncated: false });
+    expect(JSON.stringify(r)).not.toMatch(/Anita|Bikash|s1|s2/);
+  });
+});

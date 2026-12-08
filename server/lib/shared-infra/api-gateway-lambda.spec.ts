@@ -70,7 +70,7 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
     const body = fs.readFileSync(api.substitutedSpecPath, 'utf8');
     expect(body).not.toMatch(/\{\{[A-Za-z_]+\}\}/);
     const spec = JSON.parse(body);
-    expect(spec['x-amazon-apigateway-binary-media-types']).toEqual(['application/pdf', 'application/zip', 'application/octet-stream']);
+    expect(spec['x-amazon-apigateway-binary-media-types']).toEqual(['application/pdf', 'application/zip', 'application/octet-stream', 'image/*']);
     expect(spec.info.title).toBe('TenantAPILambda');
     expect(spec.basePath).toBe('/prod');
     expect(spec.securityDefinitions.sharedApigatewayTenantApiAuthorizer['x-amazon-apigateway-authorizer'].authorizerUri)
@@ -84,7 +84,7 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
         else if (i.type === 'http_proxy') { http++; }
       }
     }
-    expect({ aws, http, mock }).toEqual({ aws: 530, http: 0, mock: 382 });
+    expect({ aws, http, mock }).toEqual({ aws: 537, http: 0, mock: 383 });
     expect(body).toContain("'https://app.example.test'");
   });
 
@@ -99,6 +99,15 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
   it('keeps access logs a week and sets a month on the execution log group', () => {
     template.hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 7 });
     template.hasResourceProperties('Custom::LogRetention', { RetentionInDays: 30, LogGroupName: Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith([Match.stringLikeRegexp('^API-Gateway-Execution-Logs_')])]) }) });
+  });
+
+  it('throttles the unauthenticated calendar feed method (R4B-9) and keeps ERROR logging with no data trace on every method', () => {
+    const [stage] = Object.values(template.findResources('AWS::ApiGateway::Stage')).map((r) => r.Properties);
+    expect(stage.MethodSettings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false }),
+      { ResourcePath: '/~1calendar-feeds~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
+    ]));
+    expect(stage.MethodSettings).toHaveLength(2);
   });
 
   it('refuses to synthesize without a bound environment (region/account must be literal)', () => {

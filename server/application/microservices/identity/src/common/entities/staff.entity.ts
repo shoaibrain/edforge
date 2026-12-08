@@ -76,6 +76,7 @@ export interface StaffAddress {
   municipality?: string;
   district?: string;
   province?: string;
+  landmark?: string;
 }
 
 // ============================================
@@ -149,6 +150,9 @@ export interface Staff extends BaseEntity {
   phone?: string;
   addresses?: StaffAddress[];
   telephones?: StaffTelephone[];
+  /** R4B-6 — S3 key of the profile photo and its version (the key's uuid). */
+  photoKey?: string;
+  photoVersion?: string;
   
   // Employment
   primarySchoolId: string;

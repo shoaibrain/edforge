@@ -28,6 +28,8 @@ import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { S3PresignerService } from '../common/services/s3-presigner.service';
+import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
+import type { CachedImage } from '../common/utils/cached-image-response';
 import { EntityKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { School } from '../common/entities/school.entity';
 import { computeFieldChanges } from '../common/entities/audit.entity';
@@ -41,10 +43,12 @@ import {
   PresignedUploadResponse,
   UpdateBrandingRequest,
   extensionFor,
+  logoVersionOf,
 } from './branding.types';
 import type { SchoolBrandingDto } from '@aibrains/shared-types';
 
 const PRESIGN_PUT_EXPIRY_SECONDS = 300;
+const LOGO_TYPE_BY_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml' };
 
 @Injectable()
 export class BrandingService {
@@ -54,7 +58,29 @@ export class BrandingService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly s3Presigner: S3PresignerService,
     private readonly auditedWrite: AuditedWriteService,
+    private readonly objectStorage: TenantObjectStorageService,
   ) {}
+
+  // ============================================================
+  // GET /schools/:schoolId/logo?v=
+  // ============================================================
+  /** R4B-7 — the school's current logo version, or 404 when it has no uploaded logo. */
+  async getLogoVersion(schoolId: string, context: RequestContext): Promise<{ key: string; version: string }> {
+    const school = await this.loadSchool(schoolId, context);
+    const key = school.branding?.logoS3Key;
+    if (!key) throw new NotFoundException({ code: 'SCHOOL_LOGO_NOT_FOUND', message: 'This school has no logo' });
+    return { key, version: logoVersionOf(key) };
+  }
+
+  /** R4B-7 — the logo's bytes, read with the caller's tenant-vended credentials. 404 when the object is gone. */
+  async getLogo(key: string, version: string, context: RequestContext): Promise<CachedImage> {
+    const object = await this.objectStorage.get(context.jwtToken, key);
+    if (!object) throw new NotFoundException({ code: 'SCHOOL_LOGO_NOT_FOUND', message: 'This school has no logo' });
+    const contentType = object.contentType && ASSET_MIME_ALLOWLIST.logo.includes(object.contentType)
+      ? object.contentType
+      : LOGO_TYPE_BY_EXT[key.slice(key.lastIndexOf('.') + 1).toLowerCase()] ?? 'application/octet-stream';
+    return { bytes: object.bytes, contentType, version };
+  }
 
   // ============================================================
   // GET /schools/:schoolId/branding

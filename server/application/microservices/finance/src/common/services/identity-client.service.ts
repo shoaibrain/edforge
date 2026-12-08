@@ -444,7 +444,7 @@ export class IdentityClientService {
    * real 404 from a transport/5xx blip. That's fine for display-name
    * fallback (invoice rendering uses schoolId as fallback either way) but
    * NOT for cache-poisoning-sensitive callers like PermissionGuard's
-   * existence check — use `schoolExists` instead, which discriminates.
+   * existence check — use `probeSchool` instead, which discriminates.
    */
   async getSchoolName(schoolId: string, context: RequestContext): Promise<string | null> {
     const cacheKey = `${context.tenantId}:${schoolId}`;
@@ -528,10 +528,11 @@ export class IdentityClientService {
    * transport / 5xx / timeout so the caller can fail-closed for *this*
    * request without poisoning a 60s "missing" cache.
    *
-   *  - 2xx response → `true` (school resolves; we don't require a non-empty
+   *  - 2xx response → `exists: true`, plus `archived` from the school's
+   *    status (R4B-8) (school resolves; we don't require a non-empty
    *    name because a school technically being persisted but missing a
    *    name attribute still means "exists in this tenant")
-   *  - HTTP 404 → `false` (identity-confirmed missing — cacheable)
+   *  - HTTP 404 → `exists: false` (identity-confirmed missing — cacheable)
    *  - HTTP 403 → throws (not a "missing" answer — could be a tenancy
    *    mismatch; caller should NOT cache as missing because a future
    *    correctly-scoped request might succeed)
@@ -542,16 +543,16 @@ export class IdentityClientService {
    * `getSchoolName` has a non-guard caller (invoices.service.ts) that
    * relies on the swallow-to-null behavior for display-name fallback.
    */
-  async schoolExists(schoolId: string, context: RequestContext): Promise<boolean> {
+  async probeSchool(schoolId: string, context: RequestContext): Promise<{ exists: boolean; archived: boolean }> {
     try {
-      await this.httpClient.get(
+      const response = await this.httpClient.get<{ status?: string }>(
         `${this.identityServiceUrl}/schools/${schoolId}`,
         {},
         { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
       );
-      return true;
+      return { exists: true, archived: response.data?.status === 'archived' };
     } catch (error: any) {
-      if (error?.response?.status === 404) return false;
+      if (error?.response?.status === 404) return { exists: false, archived: false };
       throw error;
     }
   }

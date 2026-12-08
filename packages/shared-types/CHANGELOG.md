@@ -6,6 +6,24 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.114.1] — prepared 2026-12-08 (publish is an owner action)
+
+Round 4 V1 close-out, Wave 2 (#1628). Additive only: new optional fields and new schemas. Consumers on `^0.114.0` pick it up.
+
+### Added
+- Common
+  - `addressLandmarkSchema`; optional `landmark` (max 120) on `addressSchema`. An address is anchored by `street1` or by `wardNumber` + `municipality` (#498).
+- Identity
+  - User address: `province`, `district`, `municipality`, `wardNumber`, `landmark`. User, staff and current-user responses: `photoVersion`, `photoUrl`. Photo upload and complete schemas.
+  - Staff address `landmark`.
+  - School: `archived` status, `transitionSchoolStatusSchema`, `schoolStatusFilterSchema`, `schoolPurgeCountsSchema`, `schoolPurgeResponseSchema`, address `landmark`, response `logoVersion`.
+  - `calendar.schema`: calendar feed list and create DTOs.
+- Academics
+  - `school-calendar.schema`: optional `terms`, `exams`, `fees`, `leave` layers (each nullable when its read failed).
+
+### Changed
+- `securityOverviewSchema.mfaEnabled` is nullable: `null` when the two-step state could not be read.
+
 ## [0.114.0] — prepared 2026-12-08 (publish is an owner action)
 
 Round 4 V1 close-out, Wave 1 (#1628). Every response addition is optional or a new schema. Consumers on `^0.113.x` must bump.

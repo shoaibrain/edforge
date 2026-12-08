@@ -32,6 +32,7 @@ describe('school audit-log writers (CORE-10.B02)', () => {
     'external-reporting/reporting-snapshot.service.ts',
     'schools/academic-session.service.ts',
     'schools/calendar-date.service.ts',
+    'schools/school-purge.service.ts',
     'schools/schools.service.ts',
   ])('%s passes the request context to AuditedWriteService.emit', (file) => {
     const source = fs.readFileSync(path.join(SRC, file), 'utf8');
@@ -48,6 +49,7 @@ describe('school audit-log writers (CORE-10.B02)', () => {
       'external-reporting/reporting-snapshot.service.ts',
       'schools/academic-session.service.ts',
       'schools/calendar-date.service.ts',
+      'schools/school-purge.service.ts',
       'schools/schools.service.ts',
     ]);
   });

@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   BadRequestException,
   NotFoundException,
+  ConflictException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionGuard } from './permission.guard';
@@ -65,7 +66,7 @@ describe('Finance PermissionGuard', () => {
     identityClient = {
       checkPermission: jest.fn(),
       getSchoolName: jest.fn().mockResolvedValue('Some School'),
-      schoolExists: jest.fn().mockResolvedValue(true),
+      probeSchool: jest.fn().mockResolvedValue({ exists: true, archived: false }),
     } as any;
 
     const module: TestingModule = await Test.createTestingModule({
@@ -192,7 +193,7 @@ describe('Finance PermissionGuard', () => {
     it('rejects unknown schoolId with 404 even when operator has billing:view on their tenant', async () => {
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
       identityClient.checkPermission.mockResolvedValue({ allowed: true });
-      (identityClient.schoolExists as jest.Mock).mockResolvedValue(false);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: false, archived: false });
 
       await expect(
         guard.canActivate(createMockContext(mockUser, { schoolId: FAKE_SCHOOL })),
@@ -205,12 +206,12 @@ describe('Finance PermissionGuard', () => {
     it('passes when schoolId exists', async () => {
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
       identityClient.checkPermission.mockResolvedValue({ allowed: true });
-      (identityClient.schoolExists as jest.Mock).mockResolvedValue(true);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: true, archived: false });
 
       expect(
         await guard.canActivate(createMockContext(mockUser, { schoolId: REAL_SCHOOL })),
       ).toBe(true);
-      expect(identityClient.schoolExists).toHaveBeenCalledWith(
+      expect(identityClient.probeSchool).toHaveBeenCalledWith(
         REAL_SCHOOL,
         expect.objectContaining({ tenantId: 'tenant-1' }),
       );
@@ -219,7 +220,7 @@ describe('Finance PermissionGuard', () => {
     it('skips school-existence check when no schoolId is extractable (e.g. non-school-scoped routes)', async () => {
       // A decorator that declares a schoolIdParam pointing at a key not
       // present anywhere in the request — guard reaches its own
-      // BadRequest path BEFORE the existence check, so schoolExists
+      // BadRequest path BEFORE the existence check, so probeSchool
       // MUST NOT be called.
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({
         resource: 'billing',
@@ -230,15 +231,15 @@ describe('Finance PermissionGuard', () => {
       await expect(
         guard.canActivate(createMockContext(mockUser, { schoolId: REAL_SCHOOL })),
       ).rejects.toThrow(BadRequestException);
-      expect(identityClient.schoolExists).not.toHaveBeenCalled();
+      expect(identityClient.probeSchool).not.toHaveBeenCalled();
     });
 
     it('treats identity transport error as not-found (fail-closed) AND does NOT cache it — next request re-hits identity', async () => {
       // PR #338 P1 review fix-up. Previously the guard used getSchoolName
       // which collapses transport errors and real 404s to the same null
       // return — so a transient identity blip would poison the 60s
-      // schoolExists cache as "missing" and turn every subsequent
-      // request into a spurious 404. Fixed by switching to schoolExists,
+      // probeSchool cache as "missing" and turn every subsequent
+      // request into a spurious 404. Fixed by switching to probeSchool,
       // which THROWS on transport-class failures. The guard must:
       //   (1) fail this request closed (404), AND
       //   (2) skip the cache so the next request can recover when
@@ -247,7 +248,7 @@ describe('Finance PermissionGuard', () => {
       identityClient.checkPermission.mockResolvedValue({ allowed: true });
 
       // First request — identity is down (transport error).
-      (identityClient.schoolExists as jest.Mock).mockRejectedValueOnce(
+      (identityClient.probeSchool as jest.Mock).mockRejectedValueOnce(
         new Error('ECONNREFUSED identity-api'),
       );
       await expect(
@@ -255,14 +256,14 @@ describe('Finance PermissionGuard', () => {
       ).rejects.toThrow(NotFoundException);
 
       // Identity recovers — confirms the school exists.
-      (identityClient.schoolExists as jest.Mock).mockResolvedValueOnce(true);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValueOnce({ exists: true, archived: false });
 
       // Second request must re-hit identity (NOT serve a stale cached
       // "missing") and succeed.
       expect(
         await guard.canActivate(createMockContext(mockUser, { schoolId: REAL_SCHOOL })),
       ).toBe(true);
-      expect(identityClient.schoolExists).toHaveBeenCalledTimes(2);
+      expect(identityClient.probeSchool).toHaveBeenCalledTimes(2);
     });
 
     it('caches identity-confirmed MISSING — repeated requests within TTL serve from cache (no extra identity calls)', async () => {
@@ -272,13 +273,13 @@ describe('Finance PermissionGuard', () => {
       // identity on repeated probes of a non-existent school.
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
       identityClient.checkPermission.mockResolvedValue({ allowed: true });
-      (identityClient.schoolExists as jest.Mock).mockResolvedValue(false);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: false, archived: false });
 
       const ctx = () => createMockContext(mockUser, { schoolId: FAKE_SCHOOL });
 
       await expect(guard.canActivate(ctx())).rejects.toThrow(NotFoundException);
       await expect(guard.canActivate(ctx())).rejects.toThrow(NotFoundException);
-      expect(identityClient.schoolExists).toHaveBeenCalledTimes(1);
+      expect(identityClient.probeSchool).toHaveBeenCalledTimes(1);
     });
 
     it('TenantAdmin does NOT bypass the school-existence check', async () => {
@@ -288,18 +289,18 @@ describe('Finance PermissionGuard', () => {
       // separate contract ("URL must reference a real school") and runs
       // regardless of role.
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
-      (identityClient.schoolExists as jest.Mock).mockResolvedValue(false);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: false, archived: false });
 
       await expect(
         guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: FAKE_SCHOOL })),
       ).rejects.toThrow(NotFoundException);
       expect(identityClient.checkPermission).not.toHaveBeenCalled();
-      expect(identityClient.schoolExists).toHaveBeenCalled();
+      expect(identityClient.probeSchool).toHaveBeenCalled();
     });
 
     it('TenantAdmin passes when school exists', async () => {
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
-      (identityClient.schoolExists as jest.Mock).mockResolvedValue(true);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: true, archived: false });
 
       expect(
         await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: REAL_SCHOOL })),
@@ -317,18 +318,18 @@ describe('Finance PermissionGuard', () => {
       expect(
         await guard.canActivate(createMockContext(mockUser, { schoolId: 'not-a-uuid' })),
       ).toBe(true);
-      expect(identityClient.schoolExists).not.toHaveBeenCalled();
+      expect(identityClient.probeSchool).not.toHaveBeenCalled();
     });
 
     it('memoizes school-existence within TTL — repeated calls hit identity once', async () => {
       jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
       identityClient.checkPermission.mockResolvedValue({ allowed: true });
-      (identityClient.schoolExists as jest.Mock).mockResolvedValue(true);
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: true, archived: false });
       const ctx = () => createMockContext(mockUser, { schoolId: REAL_SCHOOL });
 
       expect(await guard.canActivate(ctx())).toBe(true);
       expect(await guard.canActivate(ctx())).toBe(true);
-      expect(identityClient.schoolExists).toHaveBeenCalledTimes(1);
+      expect(identityClient.probeSchool).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -355,6 +356,35 @@ describe('Finance PermissionGuard', () => {
       // logs. Repeated denied attempts within the cache window therefore produce a
       // single audit entry, undercounting denial attempts in the breach trail.
       expect(mockLogPermissionDenied).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('R4B-8 — archived school', () => {
+    const SCHOOL = '11111111-2222-3333-4444-555555555555';
+
+    it('refuses a TenantAdmin write at an archived school with 409, from the existing school probe', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'create' });
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: true, archived: true });
+      const err: any = await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL })).catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(err.getResponse()).toMatchObject({ code: 'SCHOOL_ARCHIVED' });
+      await expect(guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).rejects.toThrow(ConflictException);
+      expect(identityClient.probeSchool).toHaveBeenCalledTimes(1);
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('still serves reads at an archived school', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
+      (identityClient.probeSchool as jest.Mock).mockResolvedValue({ exists: true, archived: true });
+      expect(await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).toBe(true);
+    });
+
+    it('maps identity\'s SCHOOL_ARCHIVED to 409 for a non-admin write and does not cache it as a denial', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'edit' });
+      identityClient.checkPermission.mockResolvedValueOnce({ allowed: false, reason: 'SCHOOL_ARCHIVED' }).mockResolvedValueOnce({ allowed: true });
+      await expect(guard.canActivate(createMockContext(mockUser, { schoolId: SCHOOL }))).rejects.toThrow(ConflictException);
+      expect(await guard.canActivate(createMockContext(mockUser, { schoolId: SCHOOL }))).toBe(true);
+      expect(identityClient.checkPermission).toHaveBeenCalledTimes(2);
     });
   });
 });

@@ -23,10 +23,13 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
+import { cachedImageHeaders, sendCachedImage } from '../common/utils/cached-image-response';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
@@ -61,6 +64,36 @@ export class BrandingController {
   ): Promise<BrandingResponse> {
     const context = this.buildContext(tenant, req);
     return this.brandingService.getBranding(schoolId, context);
+  }
+
+  /**
+   * R4B-7 — the logo's bytes at a URL that stays the same until the logo
+   * changes: `?v=` naming the current version is cached for a year
+   * (`private, immutable`); anything else revalidates against the ETag. Same
+   * access as GET /branding. The client sends an `Accept` naming the image
+   * type: API Gateway decodes the base64 body only then.
+   */
+  @Get(':schoolId/logo')
+  async getLogo(
+    @Param('schoolId') schoolId: string,
+    @Query('v') v: unknown,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    const context = this.buildContext(tenant, req);
+    const requested = typeof v === 'string' ? v : undefined;
+    const { key, version } = await this.brandingService.getLogoVersion(schoolId, context);
+    const headers = cachedImageHeaders(version, requested);
+    if (req.headers['if-none-match']?.split(',').some((t) => t.trim().replace(/^W\//, '') === headers.ETag)) {
+      res.set(headers).status(304).end();
+      return;
+    }
+    const image = await this.brandingService.getLogo(key, version, context);
+    if (image.contentType === 'image/svg+xml') {
+      res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    }
+    sendCachedImage(req, res, image, requested);
   }
 
   /**

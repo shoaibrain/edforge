@@ -84,3 +84,31 @@ export type CalendarResponseDto = z.infer<typeof calendarResponseSchema>;
 
 export const calendarListResponseSchema = createPaginatedResponseSchema(calendarResponseSchema);
 export type CalendarListResponseDto = z.infer<typeof calendarListResponseSchema>;
+
+// ============================================================================
+// R4B-9 — read-only calendar subscription feed (ICS)
+// ============================================================================
+
+export const createCalendarFeedSchema = z.object({ schoolId: z.string().min(1) }).strict();
+export type CreateCalendarFeedDto = z.infer<typeof createCalendarFeedSchema>;
+
+export const revokeCalendarFeedQuerySchema = z.object({ schoolId: z.string().min(1) });
+export type RevokeCalendarFeedQueryDto = z.infer<typeof revokeCalendarFeedQuerySchema>;
+
+/** One of the caller's live feeds. The token is never listed: it is shown once, when created or rotated. */
+export const calendarFeedListItemSchema = z.object({
+  schoolId: z.string(),
+  createdAt: z.string(),
+  lastRotatedAt: z.string().nullable(),
+});
+export type CalendarFeedListItemDto = z.infer<typeof calendarFeedListItemSchema>;
+
+export const calendarFeedListResponseSchema = z.object({ items: z.array(calendarFeedListItemSchema) });
+export type CalendarFeedListResponseDto = z.infer<typeof calendarFeedListResponseSchema>;
+
+/** `feedUrl` is relative to the tenant API base URL. */
+export const calendarFeedCreatedSchema = z.object({
+  feedUrl: z.string().regex(/^\/calendar-feeds\/[A-Za-z0-9_-]{43}\.ics$/),
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+export type CalendarFeedCreatedDto = z.infer<typeof calendarFeedCreatedSchema>;

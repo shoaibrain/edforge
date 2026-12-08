@@ -25,6 +25,7 @@ export interface ContainerInfo {
     FINANCE_CHARGE_ADJUSTMENTS_ENABLED?: string  // FIN-5.5 — finance-only; "true" enables charge adjustments (and, later, refund-with-adjustment and credit-note apply). Default "false".
     FINANCE_COUNTER_DISCOUNTS_ENABLED?: string  // #1484 — finance-only; "true" enables fee-line discounts while taking a payment. Default "false".
     IDENTITY_TABLE_NAME?: string  // CORE-3.B07 — finance-only; identity table finance reads academic years from (applyFinanceDirectReadGrant).
-    ACADEMICS_TABLE_NAME?: string  // CORE-3.B08 — finance-only; academics table finance reads enrollment rows from (applyFinanceDirectReadGrant).
+    ACADEMICS_TABLE_NAME?: string  // CORE-3.B08 — finance: academics table finance reads enrollment rows from (applyFinanceDirectReadGrant); R4B-8 — identity: academics table a setup-school purge deletes from (applyIdentitySchoolPurgeGrant).
+    FINANCE_TABLE_NAME?: string  // R4B-8 — identity-only; finance table a setup-school purge deletes from (applyIdentitySchoolPurgeGrant).
   }
 }

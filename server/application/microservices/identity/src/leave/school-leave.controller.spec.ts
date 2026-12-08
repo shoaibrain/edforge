@@ -6,9 +6,12 @@ const tenant = { userId: 'u', tenantId: 't', email: 'e', globalRole: 'User', use
 const req = { headers: { authorization: 'Bearer jwt' } } as any;
 const range = { from: '2026-11-16', to: '2026-12-15' };
 
-function build(lead: string[]) {
-  const leaveService = { listSchoolLeave: jest.fn().mockResolvedValue({ items: [], truncated: false }) };
-  const scope = { leadSchools: jest.fn().mockResolvedValue(new Set(lead)) };
+function build(lead: string[], staff: string[] = []) {
+  const leaveService = {
+    listSchoolLeave: jest.fn().mockResolvedValue({ items: [], truncated: false }),
+    schoolLeaveCounts: jest.fn().mockResolvedValue({ items: [{ date: '2026-11-20', count: 2 }], truncated: false }),
+  };
+  const scope = { leadSchools: jest.fn().mockResolvedValue(new Set(lead)), staffSchools: jest.fn().mockResolvedValue(new Set(staff)) };
   return { ctrl: new SchoolLeaveController(leaveService as any, scope as any), leaveService, scope };
 }
 
@@ -29,6 +32,26 @@ describe('SchoolLeaveController', () => {
     const { ctrl, scope } = build([]);
     await ctrl.listSchoolLeave('sch', range, { ...tenant, globalRole: 'TenantAdmin' }, req);
     expect(scope.leadSchools).not.toHaveBeenCalled();
+  });
+});
+
+describe('SchoolLeaveController view=counts (R4B-9 calendar leave layer)', () => {
+  it('gives any staff role at the school the per-day counts, without names', async () => {
+    const { ctrl, leaveService } = build([], ['sch']);
+    await expect(ctrl.listSchoolLeave('sch', { ...range, view: 'counts' } as any, tenant, req)).resolves.toEqual({ items: [{ date: '2026-11-20', count: 2 }], truncated: false });
+    expect(leaveService.schoolLeaveCounts).toHaveBeenCalledWith('sch', range, expect.objectContaining({ tenantId: 't' }));
+    expect(leaveService.listSchoolLeave).not.toHaveBeenCalled();
+  });
+
+  it('refuses someone with no staff role at the school (a parent or student)', async () => {
+    const { ctrl, leaveService } = build([], ['other']);
+    await expect(ctrl.listSchoolLeave('sch', { ...range, view: 'counts' } as any, tenant, req)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(leaveService.schoolLeaveCounts).not.toHaveBeenCalled();
+  });
+
+  it('accepts view=counts and nothing else', () => {
+    expect(schoolLeaveQuerySchema.safeParse({ ...range, view: 'counts' }).success).toBe(true);
+    expect(schoolLeaveQuerySchema.safeParse({ ...range, view: 'names' }).success).toBe(false);
   });
 });
 

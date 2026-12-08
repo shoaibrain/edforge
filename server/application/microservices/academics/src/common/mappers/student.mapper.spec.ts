@@ -595,6 +595,26 @@ describe('mapGuardianDtoToEntity — a guardian address is mapped by the same fu
   });
 });
 
+describe('R4B-6 — the address landmark round-trips (student, guardian, PATCH)', () => {
+  const address = { wardNumber: '9', municipality: 'Godawari', district: 'Lalitpur', landmark: 'Behind the ward office' };
+
+  it('student and guardian addresses keep the landmark on create and back out through the DTO', () => {
+    const dto = { ...baseDto([baseGuardian({ address } as never)]), contactInfo: { address } } as unknown as CreateStudentDto;
+    const entity = createStudentDtoToEntity(dto);
+    expect(entity.address?.landmark).toBe('Behind the ward office');
+    expect(entity.guardians?.[0]?.address?.landmark).toBe('Behind the ward office');
+
+    const out = studentEntityToDto({ ...entity, studentId: 's-1', createdAt: 'x', updatedAt: 'x' } as Student) as any;
+    expect(out.contactInfo.address.landmark).toBe('Behind the ward office');
+    expect(out.guardians[0].address.landmark).toBe('Behind the ward office');
+  });
+
+  it('a PATCH writes the landmark and strips markup from it', () => {
+    const updates = updateStudentDtoToEntity({ contactInfo: { address: { ...address, landmark: '<b>Near</b> the temple' } } } as never);
+    expect(updates.address?.landmark).toBe('Near the temple');
+  });
+});
+
 describe('studentListItemForRole — POL-13 list projection (CORE-2.B03)', () => {
   const entity = {
     tenantId: 't-1',

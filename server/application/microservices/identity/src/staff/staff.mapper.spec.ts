@@ -285,3 +285,23 @@ describe('staffDtoToDirectoryItem (CORE-2.B06, POL-03)', () => {
     expect(staffDirectoryItemSchema.safeParse(staffDtoToDirectoryItem(withUuids)).success).toBe(true);
   });
 });
+
+describe('R4B-6 — staff address landmark and photo', () => {
+  it('keeps the address landmark', () => {
+    const dto = staffEntityToDto(makeStaff({ addresses: [{ wardNumber: '9', municipality: 'Godawari', landmark: 'Near the temple' }] }));
+    expect(dto.addresses?.[0]?.landmark).toBe('Near the temple');
+  });
+
+  it('surfaces photoVersion/photoUrl (not the key) on the full record and the directory item', () => {
+    const dto = staffEntityToDto(makeStaff({ photoKey: 'tenants/t-1/staff/s-1/photo/v1.jpg', photoVersion: 'v1' }));
+    expect(dto).toMatchObject({ photoVersion: 'v1', photoUrl: '/staff/s-1/photo?v=v1' });
+    expect(dto).not.toHaveProperty('photoKey');
+    expect(staffDtoToDirectoryItem(dto)).toMatchObject({ photoVersion: 'v1', photoUrl: '/staff/s-1/photo?v=v1' });
+  });
+
+  it('carries no photo fields without a photo', () => {
+    const dto = staffEntityToDto(makeStaff());
+    expect(dto).not.toHaveProperty('photoUrl');
+    expect(staffDtoToDirectoryItem(dto)).not.toHaveProperty('photoUrl');
+  });
+});

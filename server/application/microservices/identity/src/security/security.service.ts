@@ -47,6 +47,7 @@ import type {
   LoginHistoryEntryDto,
   LoginHistoryResponseDto,
   DeviceType,
+  MfaMethod,
 } from '@aibrains/shared-types';
 
 /**
@@ -148,14 +149,14 @@ export class SecurityService {
       new Date(s.refreshTokenExpiresAt) > now
     );
 
-    // Calculate security score
-    const { score, recommendations } = this.calculateSecurityScore(user, activeSessions.length);
+    const mfa = await this.readCognitoMfa(user);
+    const { score, recommendations } = this.calculateSecurityScore(user, activeSessions.length, mfa.enabled);
 
     return {
       userId: user.userId,
       email: user.email,
-      mfaEnabled: user.mfaEnabled || false,
-      mfaMethod: undefined, // Would come from Cognito if enabled
+      mfaEnabled: mfa.enabled,
+      mfaMethod: mfa.method,
       lastLoginAt: user.lastLoginAt,
       lastLoginIp: user.lastLoginIp,
       lastLoginDevice: undefined,
@@ -953,19 +954,43 @@ export class SecurityService {
   }
 
   /**
+   * R4B-6 (BA1) — two-step state as Cognito holds it: on when the user has an
+   * MFA method set up or a preferred one. Null when Cognito cannot be asked,
+   * never a guessed false.
+   */
+  private async readCognitoMfa(user: User): Promise<{ enabled: boolean | null; method?: MfaMethod }> {
+    try {
+      const out = await this.cognitoClient.send(
+        new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername || user.email }),
+      );
+      const methods = out.UserMFASettingList ?? [];
+      const preferred = out.PreferredMfaSetting;
+      const setting = preferred || methods[0];
+      const method: MfaMethod | undefined =
+        setting === 'SOFTWARE_TOKEN_MFA' ? 'totp' : setting === 'SMS_MFA' ? 'sms' : undefined;
+      return { enabled: methods.length > 0 || !!preferred, method };
+    } catch (err) {
+      const name = err instanceof Error ? err.name : 'unknown';
+      this.logger.warn(`Cognito MFA read failed (${name}); mfaEnabled reported as null`);
+      return { enabled: null };
+    }
+  }
+
+  /**
    * Calculate security score based on user settings
    */
   private calculateSecurityScore(
     user: User,
-    activeSessionCount: number
+    activeSessionCount: number,
+    mfaEnabled: boolean | null,
   ): { score: number; recommendations: string[] } {
     let score = 50; // Base score
     const recommendations: string[] = [];
 
     // MFA enabled: +30 points
-    if (user.mfaEnabled) {
+    if (mfaEnabled) {
       score += 30;
-    } else {
+    } else if (mfaEnabled === false) {
       recommendations.push('Enable two-factor authentication for enhanced security');
     }
 

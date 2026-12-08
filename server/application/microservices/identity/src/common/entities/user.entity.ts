@@ -42,7 +42,15 @@ export interface User extends BaseEntity {
     state?: string;
     postalCode?: string;
     country?: string;
+    province?: string;
+    district?: string;
+    municipality?: string;
+    wardNumber?: string;
+    landmark?: string;
   };
+  /** R4B-6 — S3 key of the profile photo and its version (the key's uuid). */
+  photoKey?: string;
+  photoVersion?: string;
   
   // Staff Bridge
   staffId?: string;  // Linked Staff entity ID
