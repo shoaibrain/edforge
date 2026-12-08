@@ -42,7 +42,7 @@ export const schoolCalendarMonthSchema = z.object({
 });
 export type SchoolCalendarMonth = z.infer<typeof schoolCalendarMonthSchema>;
 
-export const SCHOOL_CALENDAR_INCLUDES = ['blocks'] as const;
+export const SCHOOL_CALENDAR_INCLUDES = ['blocks', 'terms', 'exams', 'fees', 'leave'] as const;
 export const schoolCalendarIncludeSchema = z.enum(SCHOOL_CALENDAR_INCLUDES);
 export type SchoolCalendarInclude = z.infer<typeof schoolCalendarIncludeSchema>;
 
@@ -58,6 +58,47 @@ export const schoolCalendarBlockSchema = z.object({
 });
 export type SchoolCalendarBlock = z.infer<typeof schoolCalendarBlockSchema>;
 
+/** A term (grading period) of the academic year overlapping the range, with its exam window when set. */
+export const schoolCalendarTermSchema = z.object({
+  termId: z.string(),
+  name: z.string(),
+  startDate: z.string(),
+  endDate: z.string(),
+  examStartDate: z.string().optional(),
+  examEndDate: z.string().optional(),
+});
+export type SchoolCalendarTerm = z.infer<typeof schoolCalendarTermSchema>;
+
+/** An exam of the school whose window overlaps the range (`exams:view`). */
+export const schoolCalendarExamSchema = z.object({
+  examId: z.string(),
+  examName: z.string(),
+  examType: z.string(),
+  status: z.string(),
+  termId: z.string(),
+  startDate: z.string(),
+  endDate: z.string(),
+});
+export type SchoolCalendarExam = z.infer<typeof schoolCalendarExamSchema>;
+
+/** A due date projected from a fee structure's schedule (frequency + fixed day of month), not from invoices (`billing:view`). */
+export const schoolCalendarFeeDueSchema = z.object({
+  date: z.string(),
+  feeStructureId: z.string(),
+  name: z.string(),
+  feeType: z.string(),
+  frequency: z.string(),
+});
+export type SchoolCalendarFeeDue = z.infer<typeof schoolCalendarFeeDueSchema>;
+
+/** Approved staff leave on one day: the count for every staff role, the names for the school's leaders only. */
+export const schoolCalendarLeaveDaySchema = z.object({
+  date: z.string(),
+  count: z.number().int().min(0),
+  staff: z.array(z.object({ staffId: z.string(), staffName: z.string() })).optional(),
+});
+export type SchoolCalendarLeaveDay = z.infer<typeof schoolCalendarLeaveDaySchema>;
+
 export const schoolCalendarResponseSchema = z.object({
   schoolId: z.string(),
   academicYearId: z.string(),
@@ -72,6 +113,14 @@ export const schoolCalendarResponseSchema = z.object({
   days: z.array(schoolCalendarDaySchema),
   /** With `include=blocks`: the blocks overlapping startDate..endDate. */
   blocks: z.array(schoolCalendarBlockSchema).optional(),
+  /**
+   * The layers below follow one rule: absent when not asked for or when the
+   * caller may not see it, `null` when it could not be read, a list otherwise.
+   */
+  terms: z.array(schoolCalendarTermSchema).nullable().optional(),
+  exams: z.array(schoolCalendarExamSchema).nullable().optional(),
+  fees: z.array(schoolCalendarFeeDueSchema).nullable().optional(),
+  leave: z.array(schoolCalendarLeaveDaySchema).nullable().optional(),
 });
 export type SchoolCalendarResponseDto = z.infer<typeof schoolCalendarResponseSchema>;
 

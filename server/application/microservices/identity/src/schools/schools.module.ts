@@ -16,6 +16,8 @@ import { AuthModule } from '@app/auth';
 import { RolesModule } from '../roles/roles.module';
 import { UsersModule } from '../users/users.module';
 import { MasterScheduleModule } from './master-schedule.module';
+import { SchoolPurgeService } from './school-purge.service';
+import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 
 @Module({
   // C.3 — import MasterScheduleModule so SchoolsService can call
@@ -29,7 +31,15 @@ import { MasterScheduleModule } from './master-schedule.module';
   // per module — must be declared here even though IdentityModule also
   // provides it (children don't inherit root providers). Same prod-down
   // incident as AcademicYearsModule 2026-05-14.
-  providers: [SchoolsService, DynamoDBClientService, IdentityEventsService, AuditedWriteService],
+  providers: [
+    SchoolsService,
+    DynamoDBClientService,
+    IdentityEventsService,
+    AuditedWriteService,
+    // R4B-8 — purge of a `setup` school (DELETE /schools/:schoolId).
+    SchoolPurgeService,
+    TenantObjectStorageService,
+  ],
   exports: [SchoolsService],
 })
 export class SchoolsModule {}

@@ -47,8 +47,43 @@ export const schoolStatusSchema = z.enum([
   'setup',
   'suspended',
   'closed',
+  'archived',
 ]);
 export type SchoolStatus = z.infer<typeof schoolStatusSchema>;
+
+/** R4B-8 — body of `PATCH /schools/:schoolId/status`. */
+export const transitionSchoolStatusSchema = z.object({
+  status: schoolStatusSchema,
+});
+export type TransitionSchoolStatusDto = z.infer<typeof transitionSchoolStatusSchema>;
+
+/**
+ * R4B-8 — `GET /schools?status=` : one status or a comma list. Absent means
+ * every status except `archived`.
+ */
+export const schoolStatusFilterSchema = z
+  .string()
+  .max(100)
+  .transform((raw) => [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))])
+  .pipe(z.array(schoolStatusSchema).min(1));
+export type SchoolStatusFilter = z.infer<typeof schoolStatusFilterSchema>;
+
+/** R4B-8 — what `DELETE /schools/:schoolId` on a `setup` school found (dry run) or removed. */
+export const schoolPurgeCountsSchema = z.object({
+  identity: z.number().int().min(0),
+  roleAssignments: z.number().int().min(0),
+  academics: z.number().int().min(0),
+  finance: z.number().int().min(0),
+  s3Objects: z.number().int().min(0),
+});
+export type SchoolPurgeCounts = z.infer<typeof schoolPurgeCountsSchema>;
+
+export const schoolPurgeResponseSchema = z.object({
+  dryRun: z.boolean(),
+  deleted: z.boolean().optional(),
+  counts: schoolPurgeCountsSchema,
+});
+export type SchoolPurgeResponseDto = z.infer<typeof schoolPurgeResponseSchema>;
 
 export const academicCalendarTypeSchema = z.enum(['semester', 'quarter', 'trimester', 'annual']);
 export type AcademicCalendarType = z.infer<typeof academicCalendarTypeSchema>;
@@ -200,6 +235,8 @@ export const schoolAddressSchema = z.object({
   province: z.string().max(100).optional(),
   // Generic international field
   region: z.string().max(100).optional(),
+  /** R4B-6 — free text that locates an address without a street ("behind the ward office"). */
+  landmark: z.string().trim().max(120).optional(),
   // Coordinates
   latitude: z.number().min(-90).max(90).optional(),
   longitude: z.number().min(-180).max(180).optional(),
@@ -455,6 +492,12 @@ export const schoolResponseSchema = z.object({
   staffCount: z.number().int().min(0).optional(),
   teacherCount: z.number().int().min(0).optional(),
   logoUrl: z.string().optional(),
+  /**
+   * R4B-7 — on `GET /schools` items with an uploaded logo: the logo's version,
+   * and `logoUrl` is then `/schools/{schoolId}/logo?v={logoVersion}`, a URL
+   * that stays the same until the logo changes.
+   */
+  logoVersion: z.string().optional(),
   /** Sprint C.0.5 — surfaced in GET so AdminWeb + Shell editor can read it. */
   branding: schoolBrandingSchema.optional(),
 

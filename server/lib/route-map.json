@@ -16,6 +16,7 @@
     "iemis": { "target": "lambda", "fn": "identityFn" },
     "holiday-seeds": { "target": "lambda", "fn": "identityFn" },
     "calendar-blocks": { "target": "lambda", "fn": "identityFn" },
+    "calendar-feeds": { "target": "lambda", "fn": "identityFn" },
     "archetype-defaults": { "target": "lambda", "fn": "identityFn" },
     "reporting": { "target": "lambda", "fn": "identityFn" },
     "audit": { "target": "lambda", "fn": "identityFn" },

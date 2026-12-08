@@ -600,10 +600,10 @@ export class IdentityClientService {
     schoolId: string,
     academicYearId: string,
     context: RequestContext,
-  ): Promise<Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean }>> {
+  ): Promise<Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean; examStartDate?: string; examEndDate?: string }>> {
     try {
       const response = await this.httpClient.get<{
-        items: Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean }>;
+        items: Array<{ termId: string; name: string; startDate: string; endDate: string; isActive?: boolean; examStartDate?: string; examEndDate?: string }>;
       }>(
         `${this.identityServiceUrl}/schools/${schoolId}/academic-years/${academicYearId}/grading-periods`,
         {},
@@ -1167,6 +1167,39 @@ export class IdentityClientService {
       return { items, hasMore: true };
     } catch (error) {
       this.handleError(error, 'listCalendarBlocks', schoolId);
+    }
+  }
+
+  /**
+   * R4B-9 — the school's approved staff leave overlapping [from, to]. `names`
+   * is the leaders' read (TenantAdmin, Principal, VicePrincipal) with each
+   * leave row; `counts` is the per-day count any staff role may read.
+   * `truncated` means rows were left unread.
+   */
+  async listSchoolLeave(
+    schoolId: string,
+    query: { from: string; to: string; view: 'names' | 'counts' },
+    context: RequestContext,
+  ): Promise<{ rows?: Array<{ staffId: string; staffName: string; startDate: string; endDate: string }>; days?: Array<{ date: string; count: number }>; truncated: boolean }> {
+    try {
+      const qs = new URLSearchParams({
+        from: query.from,
+        to: query.to,
+        status: 'approved',
+        ...(query.view === 'counts' && { view: 'counts' }),
+      }).toString();
+      const response = await this.httpClient.get<{ items?: Array<Record<string, any>>; truncated?: boolean }>(
+        `${this.identityServiceUrl}/schools/${schoolId}/leave?${qs}`,
+        {},
+        context,
+      );
+      const items = response.data.items ?? [];
+      const truncated = !!response.data.truncated;
+      return query.view === 'counts'
+        ? { days: items.map((d) => ({ date: String(d.date), count: Number(d.count) })), truncated }
+        : { rows: items.map((l) => ({ staffId: String(l.staffId), staffName: String(l.staffName ?? ''), startDate: String(l.startDate), endDate: String(l.endDate) })), truncated };
+    } catch (error) {
+      this.handleError(error, 'listSchoolLeave', schoolId);
     }
   }
 

@@ -219,6 +219,8 @@ export class UsersController {
       defaultSchoolId: currentUser.user.preferences?.defaultSchoolId,
       lastLoginAt: dynamoUser?.lastLoginAt || undefined,
       mfaEnabled: dynamoUser?.mfaEnabled || undefined,
+      photoVersion: dynamoUser?.photoVersion,
+      photoUrl: dynamoUser?.photoUrl,
       createdAt: dynamoUser?.createdAt || new Date().toISOString(),
       updatedAt: dynamoUser?.updatedAt || new Date().toISOString(),
     };

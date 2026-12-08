@@ -82,6 +82,13 @@ const EXEMPT_PATHS = new Set<string>([
   // it to the API GW spec would expose a redundant public liveness probe
   // with no consumer. (Slice 2, BH-2.1.)
   '/auth/health',
+
+  // #1628 out-of-V1: texting guardians of absent students stays unshown; its
+  // spec paths were removed to free API Gateway resource nodes.
+  '/messages/guardians/absence',
+  '/messages/guardians/absence/template',
+  '/messages/guardians/absence/{sendId}',
+  '/messages/consents',
 ]);
 
 // Known drift — routes missing from the OpenAPI doc, tolerated so the

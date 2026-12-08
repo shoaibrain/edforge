@@ -24,6 +24,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { BrandingService } from './branding.service';
+import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { S3PresignerService } from '../common/services/s3-presigner.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -35,6 +36,7 @@ describe('BrandingService', () => {
   let mockDynamoDBClient: any;
   let mockS3Presigner: any;
   let mockAuditedWrite: any;
+  let mockObjectStorage: any;
 
   const TENANT_ID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
   const SCHOOL_ID = '3c28654f-c623-449b-8211-67c729784d37';
@@ -88,6 +90,7 @@ describe('BrandingService', () => {
     mockAuditedWrite = {
       emit: jest.fn().mockResolvedValue(undefined),
     };
+    mockObjectStorage = { get: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -95,6 +98,7 @@ describe('BrandingService', () => {
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
         { provide: S3PresignerService, useValue: mockS3Presigner },
         { provide: AuditedWriteService, useValue: mockAuditedWrite },
+        { provide: TenantObjectStorageService, useValue: mockObjectStorage },
       ],
     }).compile();
 
@@ -383,6 +387,38 @@ describe('BrandingService', () => {
         'mock-jwt-token',
         `${tenantKeyPrefix}/logo/new-uuid.png`,
       );
+    });
+  });
+
+  // ============================================================
+  // R4B-7 — GET /schools/:schoolId/logo
+  // ============================================================
+  describe('logo (R4B-7)', () => {
+    const LOGO_UUID = '9b2f7a7e-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
+    const logoKey = `tenants/${TENANT_ID}/schools/${SCHOOL_ID}/branding/logo/${LOGO_UUID}.png`;
+
+    it('versions the logo by the uuid in its stored key', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockSchoolWithoutBranding, branding: { logoS3Key: logoKey } });
+      await expect(service.getLogoVersion(SCHOOL_ID, mockContext)).resolves.toEqual({ key: logoKey, version: LOGO_UUID });
+    });
+
+    it('404s a school with no uploaded logo', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
+      await expect(service.getLogoVersion(SCHOOL_ID, mockContext)).rejects.toThrow(NotFoundException);
+    });
+
+    it('reads the bytes with the caller token and keeps an allowlisted content type', async () => {
+      mockObjectStorage.get.mockResolvedValue({ bytes: Buffer.from('png'), contentType: 'image/png' });
+      const image = await service.getLogo(logoKey, LOGO_UUID, mockContext);
+      expect(mockObjectStorage.get).toHaveBeenCalledWith('mock-jwt-token', logoKey);
+      expect(image).toEqual({ bytes: Buffer.from('png'), contentType: 'image/png', version: LOGO_UUID });
+    });
+
+    it('falls back to the key extension when S3 reports no allowlisted type, and 404s a missing object', async () => {
+      mockObjectStorage.get.mockResolvedValueOnce({ bytes: Buffer.from('x'), contentType: 'text/html' });
+      await expect(service.getLogo(logoKey, LOGO_UUID, mockContext)).resolves.toMatchObject({ contentType: 'image/png' });
+      mockObjectStorage.get.mockResolvedValueOnce(null);
+      await expect(service.getLogo(logoKey, LOGO_UUID, mockContext)).rejects.toThrow(NotFoundException);
     });
   });
 });

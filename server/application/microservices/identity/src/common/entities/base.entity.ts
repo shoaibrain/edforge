@@ -92,7 +92,7 @@ export type TenantStatus = 'active' | 'inactive' | 'suspended' | 'trial';
 /**
  * School status
  */
-export type SchoolStatus = 'active' | 'inactive' | 'setup' | 'suspended' | 'closed';
+export type SchoolStatus = 'active' | 'inactive' | 'setup' | 'suspended' | 'closed' | 'archived';
 
 /**
  * Academic year status

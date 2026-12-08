@@ -11,7 +11,7 @@ import {
   EntityKeyBuilder,
   SchoolStatus,
 } from './base.entity';
-import type { SchoolTypeDescriptor, SchoolBrandingDto } from '@aibrains/shared-types';
+import type { SchoolTypeDescriptor, SchoolBrandingDto, SchoolAddressDto } from '@aibrains/shared-types';
 
 /**
  * School entity stored in DynamoDB
@@ -49,6 +49,8 @@ export interface School extends BaseEntity {
   
   // Status
   status: SchoolStatus;
+  /** R4B-8 — the status an archived school returns to when unarchived; removed on unarchive. */
+  statusBeforeArchive?: SchoolStatus;
   
   // Configuration
   timezone: string;
@@ -181,10 +183,46 @@ export interface SchoolAddress {
   province?: string;
   // Generic international field
   region?: string;
+  landmark?: string;
+  timezone?: string;
+  /** The DTO carries `latitude`/`longitude` flat; see `schoolAddressDtoToEntity`. */
   coordinates?: {
     latitude: number;
     longitude: number;
   };
+}
+
+/**
+ * R4B-6 — the DTO's flat `latitude`/`longitude` become `coordinates{}`. A lone
+ * latitude or longitude is dropped: one coordinate locates nothing.
+ */
+export function schoolAddressDtoToEntity(dto: SchoolAddressDto): SchoolAddress;
+export function schoolAddressDtoToEntity(dto: SchoolAddressDto | undefined): SchoolAddress | undefined;
+export function schoolAddressDtoToEntity(dto: SchoolAddressDto | undefined): SchoolAddress | undefined {
+  if (!dto) return undefined;
+  const { latitude, longitude, ...rest } = dto;
+  const address: SchoolAddress = { ...rest };
+  if (typeof latitude === 'number' && typeof longitude === 'number') {
+    address.coordinates = { latitude, longitude };
+  }
+  return address;
+}
+
+/**
+ * R4B-6 — `coordinates{}` back to the DTO's flat fields. Rows written before
+ * the mapping existed stored the DTO as-is, so flat values are read as a
+ * fallback.
+ */
+export function schoolAddressEntityToDto(address: SchoolAddress | undefined): SchoolAddressDto | undefined {
+  if (!address) return undefined;
+  const { coordinates, ...rest } = address as SchoolAddress & { latitude?: number; longitude?: number };
+  const latitude = coordinates?.latitude ?? rest.latitude;
+  const longitude = coordinates?.longitude ?? rest.longitude;
+  return {
+    ...rest,
+    ...(typeof latitude === 'number' && { latitude }),
+    ...(typeof longitude === 'number' && { longitude }),
+  } as SchoolAddressDto;
 }
 
 /**

@@ -68,10 +68,18 @@ import { RolesService } from '../roles/roles.service';
 import { AuthModule } from '../auth/auth.module';
 import { SecurityModule } from '../security/security.module';
 import { IdentityModule } from '../identity.module';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { SchoolPurgeService } from '../schools/school-purge.service';
+import { SchoolArchivedInterceptor } from '../common/guards/school-archived';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
 import { PeopleAuditReader } from '../roles/people-audit.reader';
 import { RolesModule } from '../roles/roles.module';
+import { ProfilePhotosModule } from '../profile-photos/profile-photos.module';
+import { ProfilePhotoService } from '../profile-photos/profile-photo.service';
+import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
+import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
+import { CalendarFeedsModule } from '../calendar-feeds/calendar-feeds.module';
+import { CalendarFeedsService } from '../calendar-feeds/calendar-feeds.service';
 
 /**
  * Read the `@Module({ providers: [...] })` metadata from a NestJS module
@@ -288,6 +296,19 @@ describe('Module wiring contract — DI graph completeness', () => {
     );
   });
 
+  describe('ProfilePhotosModule declares its DI graph (R4B-6)', () => {
+    it('providers contain the photo service, its storage, DynamoDB and both read guards', () => {
+      const providers = getModuleProviders(ProfilePhotosModule);
+      for (const p of [ProfilePhotoService, TenantObjectStorageService, DynamoDBClientService, StaffReadGuard, StaffPhotoReadGuard]) {
+        expect(providers).toContain(p);
+      }
+    });
+
+    it('IdentityModule imports ProfilePhotosModule', () => {
+      expect(getModuleImports(IdentityModule)).toContain(ProfilePhotosModule);
+    });
+  });
+
   // ============================================
   // SR.2 (Identity & Access #424) — SessionRevokedGuard is a root-level
   // APP_GUARD that 401s a revoked session. It injects DynamoDBClientService;
@@ -397,6 +418,41 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
       const providers = getModuleProviders(RolesModule);
       expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
+    });
+  });
+
+  describe('Calendar feeds wiring (R4B-9)', () => {
+    it('IdentityModule imports CalendarFeedsModule', () => {
+      expect(getModuleImports(IdentityModule)).toContain(CalendarFeedsModule);
+    });
+
+    it('CalendarFeedsModule.providers contains CalendarFeedsService and every constructor dependency of it', () => {
+      const providers = getModuleProviders(CalendarFeedsModule);
+      expect(providers).toContain(CalendarFeedsService);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', CalendarFeedsService) ?? [];
+      expect(deps).toEqual([DynamoDBClientService]);
+      for (const dep of deps) expect(providers).toContain(dep);
+    });
+  });
+
+  describe('School retire / logo wiring (R4B-7, R4B-8)', () => {
+    it('SchoolsModule.providers contains SchoolPurgeService and every constructor dependency of it', () => {
+      const providers = getModuleProviders(SchoolsModule);
+      expect(providers).toContain(SchoolPurgeService);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', SchoolPurgeService) ?? [];
+      expect(deps).toEqual([DynamoDBClientService, AuditedWriteService, TenantObjectStorageService]);
+      for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('BrandingModule.providers contains TenantObjectStorageService (logo bytes)', () => {
+      expect(getModuleProviders(BrandingModule)).toContain(TenantObjectStorageService);
+    });
+
+    it('IdentityModule registers SchoolArchivedInterceptor as an APP_INTERCEPTOR with its DI (DynamoDBClientService)', () => {
+      const providers = getModuleProviders(IdentityModule);
+      const interceptors = providers.filter((p: any) => p && p.provide === APP_INTERCEPTOR).map((p: any) => p.useClass);
+      expect(interceptors).toContain(SchoolArchivedInterceptor);
       expect(providers).toContain(DynamoDBClientService);
     });
   });

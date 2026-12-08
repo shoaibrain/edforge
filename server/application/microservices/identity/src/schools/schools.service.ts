@@ -9,6 +9,8 @@ import {
   ConflictException,
   BadRequestException,
   ForbiddenException,
+  InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { flaggedRefusal, academicFlag } from '@app/common-utils';
@@ -17,9 +19,13 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { BellScheduleService } from './bell-schedule.service';
 import { RolesService } from '../roles/roles.service';
-import { 
-  School, 
+import { SchoolPurgeService } from './school-purge.service';
+import { schoolArchivedError } from '../common/guards/school-archived';
+import {
+  School,
   createSchoolEntity,
+  schoolAddressDtoToEntity,
+  schoolAddressEntityToDto,
 } from '../common/entities/school.entity';
 import {
   Department,
@@ -33,7 +39,9 @@ import {
   EntityKeyBuilder,
   RequestContext,
   PaginatedResult,
+  SchoolStatus,
 } from '../common/entities/base.entity';
+import { logoUrlOf, logoVersionOf } from '../branding/branding.types';
 import type {
   CreateSchoolDto,
   UpdateSchoolDto,
@@ -43,6 +51,7 @@ import type {
   DepartmentResponseDto,
   UpdateSchoolConfigDto,
   SchoolConfigResponseDto,
+  SchoolPurgeResponseDto,
 } from '@aibrains/shared-types';
 import {
   coerceAttendancePolicy,
@@ -139,7 +148,7 @@ export function schoolEntityToDto(school: School): SchoolResponseDto {
     phone: school.phone,
     email: school.email,
     website: school.website,
-    address: school.address,
+    address: schoolAddressEntityToDto(school.address),
     principalName: school.principalName,
     principalEmail: school.principalEmail,
     status: school.status,
@@ -182,6 +191,21 @@ export function schoolEntityToDto(school: School): SchoolResponseDto {
   };
 }
 
+/**
+ * R4B-7 — a `GET /schools` item names its uploaded logo by version and a
+ * cacheable URL, from the stored key alone (no S3 call per school). A school
+ * with no uploaded logo keeps whatever legacy `logoUrl` it carries.
+ */
+function withListLogo(school: School): SchoolResponseDto {
+  const dto = schoolEntityToDto(school);
+  const key = school.branding?.logoS3Key;
+  if (!key) return dto;
+  const logoVersion = logoVersionOf(key);
+  return { ...dto, logoVersion, logoUrl: logoUrlOf(school.schoolId, logoVersion) };
+}
+
+const ARCHIVE_SOURCES: readonly SchoolStatus[] = ['active', 'suspended', 'inactive'];
+
 @Injectable()
 export class SchoolsService {
   private readonly logger = new Logger(SchoolsService.name);
@@ -192,6 +216,7 @@ export class SchoolsService {
     private readonly auditedWrite: AuditedWriteService,
     private readonly bellScheduleService: BellScheduleService,
     private readonly rolesService: RolesService,
+    @Optional() private readonly schoolPurge?: SchoolPurgeService,
   ) {}
 
   /**
@@ -479,7 +504,7 @@ export class SchoolsService {
         phone: createDto.phone,
         email: createDto.email,
         website: createDto.website,
-        address: createDto.address as any,
+        address: schoolAddressDtoToEntity(createDto.address),
         principalName: createDto.principalName,
         principalEmail: createDto.principalEmail,
         status: 'setup',
@@ -645,7 +670,8 @@ export class SchoolsService {
   async listSchools(
     context: RequestContext,
     limit: number = 50,
-    leaId?: string
+    leaId?: string,
+    statuses?: readonly SchoolStatus[],
   ): Promise<PaginatedResult<SchoolResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -684,15 +710,19 @@ export class SchoolsService {
     // after the slice would leak the existence of other schools through the
     // counts even while withholding their rows.
     const readable = await this.resolveReadableSchoolIds(context);
-    const visibleSchools =
-      readable === null ? allSchools : allSchools.filter(s => readable.has(s.schoolId));
+    // R4B-8 — archived schools are hidden unless `?status=` names them.
+    const wanted = (status: SchoolStatus | undefined) =>
+      statuses ? statuses.includes(status ?? 'setup') : status !== 'archived';
+    const visibleSchools = allSchools.filter(
+      s => (readable === null || readable.has(s.schoolId)) && wanted(s.status),
+    );
 
     // Application-level pagination
     const hasMore = visibleSchools.length > limit;
     const returnSchools = hasMore ? visibleSchools.slice(0, limit) : visibleSchools;
 
     return {
-      items: returnSchools.map(s => schoolEntityToDto(s)),
+      items: returnSchools.map(s => withListLogo(s)),
       lastEvaluatedKey: undefined,
       hasMore,
     };
@@ -816,7 +846,7 @@ export class SchoolsService {
 
     if (updateDto.address) {
       updates.push('#address = :address');
-      values[':address'] = updateDto.address;
+      values[':address'] = schoolAddressDtoToEntity(updateDto.address);
       names['#address'] = 'address';
     }
 
@@ -1062,7 +1092,7 @@ export class SchoolsService {
    */
   async transitionStatus(
     schoolId: string,
-    newStatus: string,
+    newStatus: SchoolStatus,
     context: RequestContext
   ): Promise<SchoolResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -1076,16 +1106,34 @@ export class SchoolsService {
       throw new NotFoundException('School not found');
     }
 
-    const VALID_TRANSITIONS: Record<string, string[]> = {
+    const currentStatus: SchoolStatus = school.status || 'setup';
+    // R4B-8 — an archived school returns to the status it was archived from,
+    // or to inactive. A `setup` school is deleted, not archived.
+    const unarchiveTo: SchoolStatus[] = [
+      ...new Set<SchoolStatus>([
+        ...(school.statusBeforeArchive && ARCHIVE_SOURCES.includes(school.statusBeforeArchive)
+          ? [school.statusBeforeArchive]
+          : []),
+        'inactive',
+      ]),
+    ];
+    const VALID_TRANSITIONS: Record<SchoolStatus, SchoolStatus[]> = {
       setup: ['active'],
-      active: ['suspended', 'inactive', 'closed'],
-      suspended: ['active'],
-      inactive: ['active'],
+      active: ['suspended', 'inactive', 'closed', 'archived'],
+      suspended: ['active', 'archived'],
+      inactive: ['active', 'archived'],
       closed: [],
+      archived: unarchiveTo,
     };
 
-    const currentStatus = school.status || 'setup';
     const allowed = VALID_TRANSITIONS[currentStatus] || [];
+
+    if ((newStatus === 'archived' || currentStatus === 'archived') && context.globalRole !== 'TenantAdmin') {
+      throw new ForbiddenException({
+        code: 'SCHOOL_ARCHIVE_FORBIDDEN',
+        message: 'Only a TenantAdmin can archive or unarchive a school',
+      });
+    }
 
     if (!allowed.includes(newStatus)) {
       throw new BadRequestException(
@@ -1137,19 +1185,32 @@ export class SchoolsService {
     }
 
     const now = new Date().toISOString();
+    const values: Record<string, unknown> = {
+      ':status': newStatus,
+      ':updatedAt': now,
+      ':updatedBy': context.userId,
+      ':inc': 1,
+    };
+    const names: Record<string, string> = {
+      '#status': 'status', '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy', '#version': 'version',
+    };
+    let updateExpression = 'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = #version + :inc';
+    if (newStatus === 'archived') {
+      updateExpression += ', #statusBeforeArchive = :statusBeforeArchive';
+      values[':statusBeforeArchive'] = currentStatus;
+      names['#statusBeforeArchive'] = 'statusBeforeArchive';
+    } else if (currentStatus === 'archived') {
+      updateExpression += ' REMOVE #statusBeforeArchive';
+      names['#statusBeforeArchive'] = 'statusBeforeArchive';
+    }
     const updatedSchool = await this.dynamoDBClient.updateItem<School>(
       client,
       context.tenantId,
       EntityKeyBuilder.school(schoolId),
-      'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = #version + :inc',
-      {
-        ':status': newStatus,
-        ':updatedAt': now,
-        ':updatedBy': context.userId,
-        ':inc': 1,
-      },
+      updateExpression,
+      values,
       undefined,
-      { '#status': 'status', '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy', '#version': 'version' }
+      names,
     );
 
     this.logger.log(`School ${schoolId} status: ${currentStatus} → ${newStatus}`);
@@ -1468,12 +1529,19 @@ export class SchoolsService {
   }
 
   /**
-   * Delete school (soft delete)
+   * Delete a school.
+   *
+   * R4B-8 — a `setup` school is purged completely (`SchoolPurgeService`): a
+   * dry run unless the caller passes `dryRun=false`, so a bare DELETE only
+   * reports what would go. Any other status keeps the old behaviour (active /
+   * suspended → inactive; inactive / closed → 400), and asking for a purge
+   * (`dryRun` given) of a school not in `setup` is refused.
    */
   async deleteSchool(
     schoolId: string,
-    context: RequestContext
-  ): Promise<void> {
+    context: RequestContext,
+    dryRun?: boolean,
+  ): Promise<SchoolPurgeResponseDto | void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = await this.dynamoDBClient.getItem<School>(
       client,
@@ -1487,57 +1555,60 @@ export class SchoolsService {
 
     const currentStatus = school.status || 'setup';
 
+    if (currentStatus === 'archived') {
+      throw schoolArchivedError();
+    }
+
+    if (currentStatus === 'setup') {
+      if (!this.schoolPurge) {
+        throw new InternalServerErrorException('School purge is not wired');
+      }
+      const result = await this.schoolPurge.purge(schoolId, dryRun ?? true, context);
+      if (!result.dryRun) {
+        this.eventsService.publishSchoolUpdated(
+          context.tenantId,
+          schoolId,
+          ['deleted']
+        ).catch(err => this.logger.error('Failed to publish SchoolDeleted event', err));
+      }
+      return result;
+    }
+
+    if (dryRun !== undefined) {
+      throw new ConflictException({
+        code: 'SCHOOL_PURGE_REQUIRES_SETUP',
+        message: `Only a school in setup can be purged; this school is ${currentStatus}`,
+      });
+    }
+
     if (currentStatus === 'inactive' || currentStatus === 'closed') {
       throw new BadRequestException(`School is already ${currentStatus} and cannot be deleted`);
     }
 
-    if (currentStatus === 'setup') {
-      // Hard-delete: permanently remove school entity and its config
-      await this.dynamoDBClient.deleteItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.school(schoolId)
-      );
-      // Also remove school config if it exists
-      await this.dynamoDBClient.deleteItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.schoolConfig(schoolId)
-      ).catch(() => { /* config may not exist yet */ });
+    // Soft-delete: transition active/suspended → inactive
+    await this.dynamoDBClient.updateItem(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.school(schoolId),
+      'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = #version + :inc',
+      {
+        ':status': 'inactive',
+        ':updatedAt': new Date().toISOString(),
+        ':updatedBy': context.userId,
+        ':inc': 1,
+        ':currentVersion': school.version || 0,
+      },
+      '#version = :currentVersion',
+      { '#status': 'status', '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy', '#version': 'version' }
+    );
 
-      this.logger.log(`School hard-deleted (setup): ${schoolId}`);
+    this.logger.log(`School soft-deleted (${currentStatus} → inactive): ${schoolId}`);
 
-      this.eventsService.publishSchoolUpdated(
-        context.tenantId,
-        schoolId,
-        ['deleted']
-      ).catch(err => this.logger.error('Failed to publish SchoolDeleted event', err));
-    } else {
-      // Soft-delete: transition active/suspended → inactive
-      await this.dynamoDBClient.updateItem(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.school(schoolId),
-        'SET #status = :status, #updatedAt = :updatedAt, #updatedBy = :updatedBy, #version = #version + :inc',
-        {
-          ':status': 'inactive',
-          ':updatedAt': new Date().toISOString(),
-          ':updatedBy': context.userId,
-          ':inc': 1,
-          ':currentVersion': school.version || 0,
-        },
-        '#version = :currentVersion',
-        { '#status': 'status', '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy', '#version': 'version' }
-      );
-
-      this.logger.log(`School soft-deleted (${currentStatus} → inactive): ${schoolId}`);
-
-      this.eventsService.publishSchoolUpdated(
-        context.tenantId,
-        schoolId,
-        ['status', 'deleted']
-      ).catch(err => this.logger.error('Failed to publish SchoolUpdated event', err));
-    }
+    this.eventsService.publishSchoolUpdated(
+      context.tenantId,
+      schoolId,
+      ['status', 'deleted']
+    ).catch(err => this.logger.error('Failed to publish SchoolUpdated event', err));
   }
 
   // toSchoolResponse private method removed in Sprint A.22 — replaced by the

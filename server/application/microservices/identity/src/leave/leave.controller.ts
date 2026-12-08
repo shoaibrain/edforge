@@ -171,7 +171,7 @@ const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 const MAX_RANGE_DAYS = 400;
 
 export const schoolLeaveQuerySchema = z
-  .object({ from: isoDay, to: isoDay, status: leaveStatusSchema.optional() })
+  .object({ from: isoDay, to: isoDay, status: leaveStatusSchema.optional(), view: z.enum(['counts']).optional() })
   .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
   .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= MAX_RANGE_DAYS, {
     message: `the range can span at most ${MAX_RANGE_DAYS} days`,
@@ -198,7 +198,7 @@ export class SchoolLeaveController {
     @Query() query: SchoolLeaveQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<{ items: LeaveRequestResponseDto[]; truncated: boolean }> {
+  ): Promise<{ items: LeaveRequestResponseDto[]; truncated: boolean } | { items: Array<{ date: string; count: number }>; truncated: boolean }> {
     const context: RequestContext = {
       userId: tenant.userId,
       tenantId: tenant.tenantId,
@@ -207,6 +207,14 @@ export class SchoolLeaveController {
       jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
       username: tenant.username,
     };
+    // R4B-9 — the calendar's leave layer: approved leave as a count per day,
+    // no names, for anyone holding a staff role at the school.
+    if (query.view === 'counts') {
+      if (context.globalRole !== 'TenantAdmin' && !(await this.scope.staffSchools(context)).has(schoolId)) {
+        throw new ForbiddenException('Only the school\'s staff can read its leave counts');
+      }
+      return this.leaveService.schoolLeaveCounts(schoolId, { from: query.from as string, to: query.to as string }, context);
+    }
     if (context.globalRole !== 'TenantAdmin' && !(await this.scope.leadSchools(context)).has(schoolId)) {
       throw new ForbiddenException('Only an admin or the school\'s principal or vice principal can read its leave');
     }

@@ -18,6 +18,7 @@ import { BrandingController } from './branding.controller';
 import { BrandingService } from './branding.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { S3PresignerService } from '../common/services/s3-presigner.service';
+import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -38,6 +39,7 @@ import { AuthModule } from '@app/auth';
     BrandingService,
     DynamoDBClientService,
     S3PresignerService,
+    TenantObjectStorageService, // R4B-7 — logo bytes for GET /schools/:schoolId/logo
     AuditedWriteService,
     IdentityEventsService,
     PermissionGuard,

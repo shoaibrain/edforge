@@ -559,6 +559,7 @@ function mapAddressDtoToEntity(dto: any): EntityAddress {
     municipality: sanitizeField(dto.municipality),
     district: sanitizeField(dto.district),
     province: sanitizeField(dto.province),
+    landmark: sanitizeField(dto.landmark),
   };
 }
 

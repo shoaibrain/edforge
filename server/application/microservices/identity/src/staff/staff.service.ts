@@ -47,6 +47,7 @@ import type {
   StaffDirectoryItemDto,
   StaffFilterDto,
 } from '@aibrains/shared-types';
+import { photoFieldsOf } from '../profile-photos/photo-url';
 
 /**
  * Pure entity→DTO mapper. Extracted as a module-level function (rather than
@@ -94,6 +95,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     maritalStatus: staff.maritalStatus,
     appointmentType: staff.appointmentType,
     appointmentDate: staff.appointmentDate,
+    ...photoFieldsOf({ kind: 'staff', id: staff.staffId }, staff),
     createdAt: staff.createdAt,
     updatedAt: staff.updatedAt,
   };
@@ -120,6 +122,7 @@ export function staffDtoToDirectoryItem(staff: StaffResponseDto): StaffDirectory
     departmentName: staff.departmentName,
     title: staff.title,
     status: staff.status,
+    ...(staff.photoVersion && { photoVersion: staff.photoVersion, photoUrl: staff.photoUrl }),
     projection: 'directory',
   };
 }
