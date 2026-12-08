@@ -157,6 +157,12 @@ export const guardianSchema = z.object({
   isLegalGuardian: z.boolean().optional(),
   isLocalGuardian: z.boolean().optional(),
   isEmergencyContact: z.boolean().optional(),
+  /**
+   * #1625 — the Ed-Fi Contact this row projects. The server stamps it; a
+   * client sends it on a new guardian only to link an existing Contact (a
+   * sibling's parent) instead of creating a new one.
+   */
+  contactId: z.string().uuid().optional(),
 });
 
 export type GuardianDto = z.infer<typeof guardianSchema>;
