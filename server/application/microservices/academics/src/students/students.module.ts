@@ -40,6 +40,7 @@ import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
 import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { ContactsService } from './contacts/contacts.service';
 import { SharedContactsService } from './shared-contacts';
 import { SharedContactsController } from './shared-contacts.controller';
 import { ImportMappingsService } from './import-mappings';
@@ -81,6 +82,8 @@ import { ImportMappingsController } from './import-mappings.controller';
     StudentMergeService,
     // ACAD-6.B02 — one guardian shared by siblings.
     SharedContactsService,
+    // #1625 — Ed-Fi Contact + StudentContactAssociation.
+    ContactsService,
     // ACAD-6.B08 — saved import column mappings.
     ImportMappingsService,
   ],

@@ -106,13 +106,13 @@ describe('createFamilySchema', () => {
     expect(createFamilySchema.parse(VALID_CREATE).schoolId).toBe(SCHOOL_ID);
   });
 
-  it('requires schoolId, name, and primaryContact', () => {
+  it('requires schoolId and name; primaryContact may give way to payerContactId (#1625, service requires one)', () => {
     const { schoolId: _s, ...noSchool } = VALID_CREATE;
     const { name: _n, ...noName } = VALID_CREATE;
     const { primaryContact: _p, ...noContact } = VALID_CREATE;
     expect(createFamilySchema.safeParse(noSchool).success).toBe(false);
     expect(createFamilySchema.safeParse(noName).success).toBe(false);
-    expect(createFamilySchema.safeParse(noContact).success).toBe(false);
+    expect(createFamilySchema.safeParse({ ...noContact, payerContactId: SCHOOL_ID }).success).toBe(true);
   });
 
   it('rejects notes > 500', () => {

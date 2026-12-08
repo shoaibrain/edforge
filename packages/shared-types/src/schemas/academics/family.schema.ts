@@ -47,6 +47,11 @@ export const familyResponseSchema = z.object({
   /** Operator-facing family label, e.g. "Adhikari family". */
   name: z.string().min(1).max(120),
   primaryContact: familyPrimaryContactSchema,
+  /**
+   * #1625 — the Contact (`contact.schema`) who pays for this family. When set,
+   * `primaryContact` is kept in sync with that Contact on every Contact edit.
+   */
+  payerContactId: uuidSchema.optional(),
   notes: z.string().max(500).optional(),
 
   // P1d — `isActive` (soft-delete flag) is intentionally NOT in the response
@@ -63,10 +68,16 @@ export type FamilyResponseDto = z.infer<typeof familyResponseSchema>;
 // Create / Update
 // ============================================
 
+/**
+ * #1625 — give `primaryContact`, or `payerContactId` and the server derives
+ * `primaryContact` from that Contact. One of the two is required (checked by
+ * the service, so the schema stays a plain object for its DTO class).
+ */
 export const createFamilySchema = z.object({
   schoolId: uuidSchema,
   name: z.string().min(1).max(120),
-  primaryContact: familyPrimaryContactSchema,
+  primaryContact: familyPrimaryContactSchema.optional(),
+  payerContactId: uuidSchema.optional(),
   notes: z.string().max(500).optional(),
 });
 
@@ -79,10 +90,41 @@ export type CreateFamilyDto = z.infer<typeof createFamilySchema>;
 export const updateFamilySchema = z.object({
   name: z.string().min(1).max(120).optional(),
   primaryContact: familyPrimaryContactSchema.optional(),
+  /** #1625 — a Contact id links the payer; `null` unlinks it and keeps `primaryContact` as typed. */
+  payerContactId: uuidSchema.nullable().optional(),
   notes: z.string().max(500).optional(),
 });
 
 export type UpdateFamilyDto = z.infer<typeof updateFamilySchema>;
+
+// ============================================
+// Detail (#1625)
+// ============================================
+
+/**
+ * One adult across the family's children, gathered from their guardians:
+ * by Contact when the guardian row carries `contactId`, else by the
+ * directory key. `isPayer` marks the family's `payerContactId`.
+ */
+export const familyGuardianSummarySchema = z.object({
+  key: z.string(),
+  contactId: z.string().optional(),
+  firstName: z.string(),
+  lastName: z.string(),
+  phone: z.string().optional(),
+  email: z.string().optional(),
+  contactMasked: z.boolean(),
+  relationships: z.array(z.string()),
+  studentIds: z.array(z.string()),
+  isPayer: z.boolean(),
+});
+export type FamilyGuardianSummaryDto = z.infer<typeof familyGuardianSummarySchema>;
+
+/** `GET /academics/schools/:schoolId/families/:familyId` — the family, its member children and their guardians. */
+export const familyDetailResponseSchema = familyResponseSchema.extend({
+  guardians: z.array(familyGuardianSummarySchema),
+});
+export type FamilyDetailResponseDto = z.infer<typeof familyDetailResponseSchema>;
 
 // ============================================
 // Membership

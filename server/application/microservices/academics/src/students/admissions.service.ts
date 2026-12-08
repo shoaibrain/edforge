@@ -12,9 +12,10 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import { createFamilyEntity, createFamilyMemberEntity, type FamilyEntity, type FamilyMemberEntity } from '../common/entities/family.entity';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { StudentsService } from './students.service';
+import { assertTransactionFits } from './contacts/contact-rows';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
-type Part = 'student' | 'outbox' | 'enrollment' | 'studentUpdate' | 'family' | 'member';
+type Part = 'student' | 'outbox' | 'enrollment' | 'studentUpdate' | 'family' | 'member' | 'contacts';
 
 /** A UUID derived from the admission's request id, so a retry names the same rows. */
 export function stableId(tenantId: string, requestId: string, part: string): string {
@@ -29,6 +30,7 @@ const CONFLICTS: Record<Part, { code: string; message: string }> = {
   studentUpdate: { code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry' },
   family: { code: 'FAMILY_CHANGED', message: 'The family was removed or changed meanwhile' },
   member: { code: 'STUDENT_IN_OTHER_FAMILY', message: 'The student joined a family meanwhile' },
+  contacts: { code: 'STUDENT_CHANGED', message: 'A linked guardian record changed meanwhile; read it again and retry' },
 };
 
 /**
@@ -109,6 +111,7 @@ export class AdmissionsService {
       enrollment = built.enrollment;
       push('student', { Put: { TableName: table, Item: student, ConditionExpression: 'attribute_not_exists(entityKey)' } });
       push('outbox', ...(plan.queued ?? []).map((item) => this.students.outboxPut(item) as TransactItem));
+      push('contacts', ...plan.contactItems);
       push('enrollment', { Put: { TableName: table, Item: enrollment, ConditionExpression: 'attribute_not_exists(entityKey)' } });
       event = {
         schoolId,
@@ -126,6 +129,7 @@ export class AdmissionsService {
     const familyId = dto.family ? await this.familyItems(client, context, schoolId, student, dto, ids?.familyId, push) : undefined;
     if (familyId) event = { ...event, after: { ...event.after, familyId } };
 
+    assertTransactionFits(items.length + 1, student.studentId);
     let outcome: 'committed' | 'already-recorded';
     try {
       outcome = await this.audit.commit(client, context, items, [event]);

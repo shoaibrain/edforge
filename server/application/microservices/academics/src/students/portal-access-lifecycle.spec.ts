@@ -86,6 +86,18 @@ describe('a withdrawal or graduation ends access after the window (CORE-11.B01)'
     expect(ddb.queryGSI.mock.calls[0][6]).toEqual({ ':tenantId': T, ':schoolId': 'school-old' });
   });
 
+  it('ending a link also clears the guardian\'s Contact login when no sibling is still linked (#1625)', async () => {
+    const C = 'c1c1c1c1-0000-4000-8000-000000000001';
+    const withContact = { ...student, guardians: [{ ...student.guardians[0], contactId: C }, ...student.guardians.slice(1)] };
+    const { handler, ddb } = expiry(withContact, [{ tenantId: T, schoolId: 'school-old', status: 'withdrawn' }]);
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key === `CONTACT#${C}` ? { contactId: C, loginUserId: withContact.guardians[0].userId } : withContact));
+    ddb.queryGSI.mockImplementation(async (_c: unknown, _i: string, pk: string) => ({ items: pk === `CONTACT#${C}` ? [] : [{ tenantId: T, schoolId: 'school-old', status: 'withdrawn' }] }));
+    (ddb as any).batchGetItems = jest.fn().mockResolvedValue([]);
+    await expect(handler.handle(due(), new Date('2027-01-30T00:00:00Z'))).resolves.toBe('ended');
+    const items = ddb.transactWrite.mock.calls[0][1];
+    expect(items[items.length - 1].Update).toMatchObject({ Key: { tenantId: T, entityKey: `CONTACT#${C}` }, ConditionExpression: 'loginUserId = :uid' });
+  });
+
   it('a student still gone: guardians unlinked (rows deleted, userId cleared) and every grant ended, in one write', async () => {
     const { handler, ddb } = expiry(student, [{ tenantId: T, schoolId: 'school-old', status: 'withdrawn' }]);
     await expect(handler.handle(due(), new Date('2027-01-30T00:00:00Z'))).resolves.toBe('ended');

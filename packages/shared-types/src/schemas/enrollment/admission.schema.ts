@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 import { createStudentSchema } from '../academics/student.schema';
-import { createFamilySchema } from '../academics/family.schema';
+import { createFamilySchema, familyPrimaryContactSchema } from '../academics/family.schema';
 import { createEnrollmentSchema } from './enrollment.schema';
 
 /** The year's enrollment: `POST /academics/enrollments` without the ids the path and the student supply. */
@@ -15,7 +15,7 @@ export const admissionEnrollmentSchema = createEnrollmentSchema.omit({ studentId
 /** Join an existing family of the school, or create one, in the same transaction. */
 export const admissionFamilySchema = z.union([
   z.object({ familyId: z.string().uuid(), relationshipNote: z.string().max(200).optional() }).strict(),
-  z.object({ create: createFamilySchema.omit({ schoolId: true }), relationshipNote: z.string().max(200).optional() }).strict(),
+  z.object({ create: createFamilySchema.omit({ schoolId: true, payerContactId: true }).extend({ primaryContact: familyPrimaryContactSchema }), relationshipNote: z.string().max(200).optional() }).strict(),
 ]);
 
 export const admissionSchema = z

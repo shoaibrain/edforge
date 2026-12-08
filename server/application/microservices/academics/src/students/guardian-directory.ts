@@ -13,6 +13,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
+import { normaliseEmail, normalisePhone } from './contacts/contact-match';
 
 const DEFAULT_LIMIT = 50;
 /** Students no longer at the school; their guardians are not listed. */
@@ -21,11 +22,6 @@ const GONE = new Set(['withdrawn', 'graduated', 'transferred', 'inactive']);
 const FULL_CONTACT_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff', 'Accountant', 'Counselor', 'Nurse']);
 const LINK_RANK: Record<GuardianLinkStatus, number> = { linked: 0, invited: 1, failed: 2, missing: 3 };
 
-export const normaliseEmail = (email: string | undefined): string | undefined => email?.trim().toLowerCase() || undefined;
-export const normalisePhone = (phone: string | undefined): string | undefined => {
-  const digits = phone?.replace(/\D/g, '');
-  return digits && digits.length >= 7 ? digits : undefined;
-};
 
 /**
  * ACAD-5.B02 (ADR-09) — whether a typed phone matches a stored one, both
@@ -50,13 +46,13 @@ export function maskPhone(phone: string | undefined): string | undefined {
 }
 
 /**
- * The same person across a school's students: by the shared contact the
- * school linked (ACAD-6.B02), else by normalised email, else by normalised
+ * The same person across a school's students: by the Contact the row
+ * projects (#1625), else by the shared contact the school linked (ACAD-6.B02), else by normalised email, else by normalised
  * phone, else the guardian row alone. Hashed, so the key carries
  * no contact detail.
  */
-export function guardianKey(tenantId: string, g: Pick<Guardian, 'email' | 'phone' | 'guardianId' | 'contactUniqueId'>, studentId: string): string {
-  const basis = g.contactUniqueId ? `c:${g.contactUniqueId}` : normaliseEmail(g.email) ? `e:${normaliseEmail(g.email)}` : normalisePhone(g.phone) ? `p:${normalisePhone(g.phone)}` : `g:${studentId}:${g.guardianId}`;
+export function guardianKey(tenantId: string, g: Pick<Guardian, 'email' | 'phone' | 'guardianId' | 'contactUniqueId' | 'contactId'>, studentId: string): string {
+  const basis = g.contactId ? `c:${g.contactId}` : g.contactUniqueId ? `c:${g.contactUniqueId}` : normaliseEmail(g.email) ? `e:${normaliseEmail(g.email)}` : normalisePhone(g.phone) ? `p:${normalisePhone(g.phone)}` : `g:${studentId}:${g.guardianId}`;
   return createHash('sha256').update(`${tenantId}|${basis}`).digest('hex').slice(0, 24);
 }
 
