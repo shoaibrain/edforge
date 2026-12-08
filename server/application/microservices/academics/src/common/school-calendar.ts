@@ -175,3 +175,74 @@ export function registerDue(
   const designated = sections.some((s) => s.keepsDailyRegister === true);
   return sections.map((s) => (designated ? s.keepsDailyRegister === true : true) && s.meetsToday !== false);
 }
+
+/** The fee-structure fields the calendar's fee layer reads (finance table, main key FEE_STRUCTURE#{schoolId}#…). */
+export interface FeeScheduleRow {
+  feeStructureId: string;
+  name: string;
+  feeType: string;
+  frequency: string;
+  effectiveFrom: string;
+  effectiveTo?: string | null;
+  dueDateRule?: { type: string; dayOfMonth?: number } | null;
+}
+
+const FEE_PERIOD_MONTHS: Record<string, number> = { monthly: 1, quarterly: 3, annual: 12, one_time: 0 };
+
+/**
+ * The due dates a fee's schedule puts in [from, to]. Only a fixed day of the
+ * month is a school-wide date; `on_enrollment` and `days_after_enrollment`
+ * differ per student, so they add none. The first due date is the fee's day on
+ * or after `effectiveFrom`, then one per period while the fee is in effect.
+ */
+export function feeDueDates(fee: FeeScheduleRow, from: string, to: string): string[] {
+  const period = FEE_PERIOD_MONTHS[fee.frequency];
+  if (fee.dueDateRule?.type !== 'fixed_day_of_month' || period === undefined) return [];
+  const start = fee.effectiveFrom?.slice(0, 10);
+  if (!start || !/^\d{4}-\d{2}-\d{2}$/.test(start)) return [];
+  const end = [to, fee.effectiveTo?.slice(0, 10)].filter((d): d is string => !!d).sort()[0];
+  const day = Math.min(Math.max(fee.dueDateRule.dayOfMonth ?? 1, 1), 28);
+  let year = Number(start.slice(0, 4));
+  let month = Number(start.slice(5, 7));
+  if (Number(start.slice(8, 10)) > day) month += 1;
+  const dates: string[] = [];
+  for (let i = 0; i < 400; i++) {
+    year += Math.floor((month - 1) / 12);
+    month = ((month - 1) % 12) + 1;
+    const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (date > end) break;
+    if (date >= from) dates.push(date);
+    if (period === 0) break;
+    month += period;
+  }
+  return dates;
+}
+
+export interface LeaveRow {
+  staffId: string;
+  staffName?: string;
+  startDate: string;
+  endDate: string;
+}
+
+/** Approved leave as one entry per day of [from, to] with anyone away: the count, and the names when `withNames`. */
+export function leaveDays(rows: readonly LeaveRow[], from: string, to: string, withNames: boolean): Array<{ date: string; count: number; staff?: Array<{ staffId: string; staffName: string }> }> {
+  const byDate = new Map<string, Map<string, string>>();
+  for (const r of rows) {
+    const first = r.startDate.slice(0, 10) > from ? r.startDate.slice(0, 10) : from;
+    const last = r.endDate.slice(0, 10) < to ? r.endDate.slice(0, 10) : to;
+    for (let d = first; d <= last; d = addDaysUTC(d, 1)) {
+      const staff = byDate.get(d) ?? new Map<string, string>();
+      staff.set(r.staffId, r.staffName ?? '');
+      byDate.set(d, staff);
+    }
+  }
+  return [...byDate.keys()].sort().map((date) => {
+    const staff = byDate.get(date)!;
+    return {
+      date,
+      count: staff.size,
+      ...(withNames && { staff: [...staff].map(([staffId, staffName]) => ({ staffId, staffName })).sort((a, b) => a.staffName.localeCompare(b.staffName)) }),
+    };
+  });
+}

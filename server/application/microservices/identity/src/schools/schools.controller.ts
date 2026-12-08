@@ -15,8 +15,11 @@ import {
   Req,
   HttpCode,
   HttpStatus,
+  BadRequestException,
+  Res,
 } from '@nestjs/common';
-import { Request } from 'express';
+import { Request, Response } from 'express';
+import { schoolStatusFilterSchema } from '@aibrains/shared-types';
 import { SchoolsService } from './schools.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -27,6 +30,7 @@ import {
   CreateDepartmentDtoZ,
   UpdateDepartmentDtoZ,
   UpdateSchoolConfigDtoZ,
+  TransitionSchoolStatusDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   SchoolResponseDto,
@@ -35,12 +39,15 @@ import type {
   DepartmentListResponseDto,
   SchoolConfigResponseDto,
   ActivationRequirementsResponse,
+  SchoolPurgeResponseDto,
+  SchoolStatusFilter,
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
+import { AllowArchivedSchool } from '../common/guards/school-archived';
 
 /**
  * Sprint C Gap 2 — authorization model for school lifecycle:
@@ -82,19 +89,34 @@ export class SchoolsController {
    * List all schools
    * GET /schools
    * Supports optional ?leaId= filter to list schools under a specific LEA
+   * R4B-8: archived schools are left out unless `?status=` (one status or a
+   * comma list) names them.
    */
   @Get()
   async listSchools(
     @Query('limit') limit: string,
     @Query('leaId') leaId: string,
+    @Query('status') status: unknown,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<SchoolListResponseDto> {
     const context = this.buildContext(tenant, req);
+    let statuses: SchoolStatusFilter | undefined;
+    if (status !== undefined && status !== '') {
+      const parsed = schoolStatusFilterSchema.safeParse(status);
+      if (!parsed.success) {
+        throw new BadRequestException({
+          code: 'INVALID_SCHOOL_STATUS_FILTER',
+          message: 'status must be one or more of active, inactive, setup, suspended, closed, archived, comma-separated',
+        });
+      }
+      statuses = parsed.data;
+    }
     const result = await this.schoolsService.listSchools(
       context,
       limit ? parseInt(limit, 10) : 50,
-      leaId || undefined
+      leaId || undefined,
+      statuses,
     );
     return {
       items: result.items,
@@ -281,9 +303,10 @@ export class SchoolsController {
    */
   @Patch(':schoolId/status')
   @RequireGlobalRole('TenantAdmin')
+  @AllowArchivedSchool()
   async transitionStatus(
     @Param('schoolId') schoolId: string,
-    @Body() body: { status: string },
+    @Body() body: TransitionSchoolStatusDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<SchoolResponseDto> {
@@ -379,18 +402,31 @@ export class SchoolsController {
 
   /**
    * Delete school
-   * DELETE /schools/:schoolId
+   * DELETE /schools/:schoolId?dryRun=true|false
+   *
+   * R4B-8: a `setup` school answers 200 with the purge counts — a dry run
+   * unless `dryRun=false`. Other statuses keep the old 204 behaviour, and
+   * refuse `dryRun` (409 SCHOOL_PURGE_REQUIRES_SETUP).
    */
   @Delete(':schoolId')
-  @HttpCode(HttpStatus.NO_CONTENT)
   @RequireGlobalRole('TenantAdmin')
   async deleteSchool(
     @Param('schoolId') schoolId: string,
+    @Query('dryRun') dryRun: unknown,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<void> {
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<SchoolPurgeResponseDto | void> {
     const context = this.buildContext(tenant, req);
-    return this.schoolsService.deleteSchool(schoolId, context);
+    let dryRunFlag: boolean | undefined;
+    if (dryRun === 'true') dryRunFlag = true;
+    else if (dryRun === 'false') dryRunFlag = false;
+    else if (dryRun !== undefined) {
+      throw new BadRequestException({ code: 'INVALID_DRY_RUN', message: 'dryRun must be true or false' });
+    }
+    const result = await this.schoolsService.deleteSchool(schoolId, context, dryRunFlag);
+    res.status(result ? HttpStatus.OK : HttpStatus.NO_CONTENT);
+    return result;
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

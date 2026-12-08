@@ -3,6 +3,7 @@
  */
 
 import { recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard } from '@app/common-utils';
+import { isReadAction, SCHOOL_ARCHIVED } from '../common/guards/school-archived';
 import {
   Injectable,
   Logger,
@@ -770,6 +771,21 @@ export class RolesService {
     checkPermissionDto: CheckPermissionDto,
     context: RequestContext
   ): Promise<CheckPermissionResponseDto> {
+    // R4B-8 — an archived school refuses every write, TenantAdmin's included.
+    // Checked first, so any other answer for a write also says "not archived";
+    // the academics and finance guards rely on that.
+    if (checkPermissionDto.schoolId && !isReadAction(checkPermissionDto.action)) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const school = await this.dynamoDBClient.getItem<{ status?: string }>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.school(checkPermissionDto.schoolId),
+      );
+      if (school?.status === 'archived') {
+        return { allowed: false, reason: SCHOOL_ARCHIVED };
+      }
+    }
+
     // TenantAdmin has full access
     if (context.globalRole === 'TenantAdmin') {
       return { allowed: true };

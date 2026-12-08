@@ -12,7 +12,7 @@ import { StaffService } from '../staff/staff.service';
 import { RoleSyncService } from '../roles/role-sync.service';
 import { RequestContext, GlobalRole } from '../common/entities/base.entity';
 import { AdminEnableUserCommand } from '@aws-sdk/client-cognito-identity-provider';
-import type { UpdateUserDto } from '@aibrains/shared-types';
+import { updateUserSchema, type UpdateUserDto } from '@aibrains/shared-types';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -249,6 +249,36 @@ describe('UsersService', () => {
 
       await expect(service.updateUser('nonexistent', { firstName: 'Jane' }, mockContext))
         .rejects.toThrow(NotFoundException);
+    });
+
+    it('R4B-6: persists and returns the Nepal address fields and landmark (the global pipe used to strip them)', async () => {
+      const address = {
+        street: 'Tole 3', province: 'Bagmati', district: 'Lalitpur', municipality: 'Godawari',
+        wardNumber: '9', landmark: '  Behind the ward office ', country: 'NPL',
+      };
+      const parsed = updateUserSchema.parse({ address });
+      expect(parsed.address).toEqual({ ...address, landmark: 'Behind the ward office' });
+
+      mockDynamoDBClientService.getItem.mockResolvedValue(mockUser);
+      mockDynamoDBClientService.updateItem.mockImplementation(async (_c, _t, _k, _expr, values) => ({ ...mockUser, address: values[':address'] }));
+
+      const result = await service.updateUser('user-123', parsed, mockContext);
+
+      const values = mockDynamoDBClientService.updateItem.mock.calls[0][4];
+      expect(values[':address']).toEqual(parsed.address);
+      expect(result.address).toEqual(parsed.address);
+    });
+
+    it('R4B-6: a user address longer than the student/staff limits is refused', () => {
+      expect(updateUserSchema.safeParse({ address: { wardNumber: '12345678901' } }).success).toBe(false);
+      expect(updateUserSchema.safeParse({ address: { landmark: 'x'.repeat(121) } }).success).toBe(false);
+    });
+
+    it('R4B-6: the response carries photoVersion and photoUrl when the user has a photo', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValue({ ...mockUser, photoKey: 'tenants/tenant-123/users/user-123/photo/v1.png', photoVersion: 'v1' });
+      const result = await service.getUser('user-123', mockContext);
+      expect(result).toMatchObject({ photoVersion: 'v1', photoUrl: '/users/user-123/photo?v=v1' });
+      expect(result).not.toHaveProperty('photoKey');
     });
 
     it('should return unchanged user when no updates provided', async () => {

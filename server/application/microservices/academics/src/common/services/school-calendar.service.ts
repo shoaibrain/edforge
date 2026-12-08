@@ -1,16 +1,22 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import {
   ARCHETYPE_SCHOOL_DAYS,
   getArchetypeDefaults,
   type SchoolCalendarBlock,
   type SchoolCalendarDay,
+  type SchoolCalendarExam,
+  type SchoolCalendarFeeDue,
+  type SchoolCalendarLeaveDay,
   type SchoolCalendarResponseDto,
   type SchoolCalendarSystem,
+  type SchoolCalendarTerm,
 } from '@aibrains/shared-types';
 import { IdentityClientService, type AcademicYearResponse, type CalendarDateResponse } from './identity-client.service';
 import { TenantMetadataReaderService } from './tenant-metadata-reader.service';
+import { DynamoDBClientService } from './dynamodb-client.service';
 import { resolveArchetypeOrDegrade } from './resolve-archetype';
-import { addDaysUTC, calendarMonthWindow, classifyDays, monthsOf } from '../school-calendar';
+import { addDaysUTC, calendarMonthWindow, classifyDays, feeDueDates, leaveDays, monthsOf, type FeeScheduleRow } from '../school-calendar';
 import type { RequestContext } from '../entities/base.entity';
 
 const FALLBACK_SCHOOL_WEEK = [1, 2, 3, 4, 5];
@@ -19,6 +25,10 @@ const CALENDAR_READ_DAYS = 370;
 const CALENDAR_READ_LIMIT = 400;
 const MAX_RANGE_DAYS = 732;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LAYER_MAX_PAGES = 20;
+const LEADER_ROLES = new Set(['Principal', 'VicePrincipal']);
+const NON_STAFF_ROLES = new Set(['Parent', 'Student']);
+const financeTable = () => process.env.FINANCE_TABLE_NAME || 'edforge-finance-basic';
 
 export interface SchoolCalendarQuery {
   academicYearId?: string;
@@ -26,7 +36,13 @@ export interface SchoolCalendarQuery {
   from?: string;
   to?: string;
   includeBlocks?: boolean;
+  includeTerms?: boolean;
+  includeExams?: boolean;
+  includeFees?: boolean;
+  includeLeave?: boolean;
 }
+
+type Layer<T> = T[] | null | undefined;
 
 /**
  * ACAD-7.B01 (#1247.3, #1250.1; ADR-04) — one school calendar for every
@@ -43,6 +59,7 @@ export class SchoolCalendarService {
   constructor(
     private readonly identityClient: IdentityClientService,
     private readonly tenantMetadataReader: TenantMetadataReaderService,
+    @Optional() private readonly dynamoDBClient?: DynamoDBClientService,
   ) {}
 
   async calendarSystem(tenantId: string): Promise<SchoolCalendarSystem> {
@@ -89,9 +106,13 @@ export class SchoolCalendarService {
     ]);
     const yearBounds = { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) };
     const { startDate, endDate } = this.window(query, system, yearBounds);
-    const [days, blocks] = await Promise.all([
+    const [days, blocks, terms, exams, fees, leave] = await Promise.all([
       this.days(schoolId, year.yearId, startDate, endDate, { system, schoolWeek, year: yearBounds }, context),
       query.includeBlocks ? this.blocks(schoolId, year.yearId, startDate, endDate, context) : undefined,
+      query.includeTerms ? this.terms(schoolId, year.yearId, startDate, endDate, context) : undefined,
+      query.includeExams ? this.exams(schoolId, startDate, endDate, context) : undefined,
+      query.includeFees ? this.fees(schoolId, startDate, endDate, context) : undefined,
+      query.includeLeave ? this.leave(schoolId, startDate, endDate, context) : undefined,
     ]);
     return {
       schoolId,
@@ -105,7 +126,162 @@ export class SchoolCalendarService {
       months: monthsOf(days, system),
       days,
       ...(blocks && { blocks }),
+      ...(terms !== undefined && { terms }),
+      ...(exams !== undefined && { exams }),
+      ...(fees !== undefined && { fees }),
+      ...(leave !== undefined && { leave }),
     };
+  }
+
+  /** The year's terms overlapping the range; `null` when identity cannot answer. */
+  private async terms(schoolId: string, academicYearId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarTerm>> {
+    try {
+      const periods = await this.identityClient.getGradingPeriods(schoolId, academicYearId, this.identityCtx(context));
+      return periods
+        .filter((t) => t.isActive !== false && t.startDate.slice(0, 10) <= endDate && t.endDate.slice(0, 10) >= startDate)
+        .map((t) => ({
+          termId: t.termId,
+          name: t.name,
+          startDate: t.startDate.slice(0, 10),
+          endDate: t.endDate.slice(0, 10),
+          ...(t.examStartDate && { examStartDate: t.examStartDate.slice(0, 10) }),
+          ...(t.examEndDate && { examEndDate: t.examEndDate.slice(0, 10) }),
+        }))
+        .sort((a, b) => a.startDate.localeCompare(b.startDate));
+    } catch (err) {
+      this.logger.warn(`calendar terms unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** The school's live exams whose window overlaps the range (`exams:view`). */
+  private async exams(schoolId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarExam>> {
+    if (!(await this.allowed('exams', 'view', schoolId, context))) return undefined;
+    try {
+      const rows = await this.queryAll(
+        await this.tenantClient(context),
+        this.dynamoDBClient!.getTableName(),
+        context.tenantId,
+        `EXAM#${schoolId}#`,
+        'entityType = :entityType AND isActive = :active AND startDate <= :to AND endDate >= :from',
+        { ':entityType': 'EXAM', ':active': true, ':from': startDate, ':to': endDate },
+      );
+      return rows
+        .map((e) => ({
+          examId: String(e.examId),
+          examName: String(e.examName),
+          examType: String(e.examType),
+          status: String(e.status),
+          termId: String(e.termId ?? ''),
+          startDate: String(e.startDate).slice(0, 10),
+          endDate: String(e.endDate).slice(0, 10),
+        }))
+        .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.examName.localeCompare(b.examName));
+    } catch (err) {
+      this.logger.warn(`calendar exams unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Fee due dates from the school's fee schedules (fee structures), never from
+   * invoices (`billing:view`). Read from the finance table through the
+   * tenant-tagged session (TenantTemplateStack.applyAcademicsFinanceReadGrant).
+   */
+  private async fees(schoolId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarFeeDue>> {
+    if (!(await this.allowed('billing', 'view', schoolId, context))) return undefined;
+    try {
+      const rows = await this.queryAll(
+        await this.tenantClient(context),
+        financeTable(),
+        context.tenantId,
+        `FEE_STRUCTURE#${schoolId}#`,
+        'entityType = :entityType AND isActive = :active AND attribute_not_exists(deletedAt) AND attribute_not_exists(duplicateOfFeeStructureId)',
+        { ':entityType': 'FEE_STRUCTURE', ':active': true },
+      );
+      const out: SchoolCalendarFeeDue[] = [];
+      for (const fee of rows as unknown as FeeScheduleRow[]) {
+        for (const date of feeDueDates(fee, startDate, endDate)) {
+          out.push({ date, feeStructureId: fee.feeStructureId, name: fee.name, feeType: fee.feeType, frequency: fee.frequency });
+        }
+      }
+      return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+    } catch (err) {
+      this.logger.warn(`calendar fee due dates unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Approved staff leave per day: names for TenantAdmin and the school's
+   * Principal / VicePrincipal, counts for any other staff role, nothing for a
+   * parent or student. Identity enforces the same split on its read.
+   */
+  private async leave(schoolId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarLeaveDay>> {
+    let view: 'names' | 'counts';
+    try {
+      if (context.role === 'TenantAdmin') {
+        view = 'names';
+      } else {
+        const role = await this.identityClient.getUserRole(context.userId, schoolId, this.identityCtx(context), context.email, context.emailVerified);
+        const roles = role ? (role.roles ?? [role.role]) : [];
+        if (roles.some((r) => LEADER_ROLES.has(r))) view = 'names';
+        else if (roles.some((r) => !NON_STAFF_ROLES.has(r))) view = 'counts';
+        else return undefined;
+      }
+    } catch (err) {
+      this.logger.warn(`calendar leave unavailable for ${schoolId}: role read failed: ${(err as Error).message}`);
+      return null;
+    }
+    try {
+      const read = await this.identityClient.listSchoolLeave(schoolId, { from: startDate, to: endDate, view }, this.identityCtx(context));
+      if (read.truncated) return null;
+      if (view === 'counts') return (read.days ?? []).filter((d) => d.count > 0).sort((a, b) => a.date.localeCompare(b.date));
+      return leaveDays(read.rows ?? [], startDate, endDate, true);
+    } catch (err) {
+      this.logger.warn(`calendar leave unavailable for ${schoolId}: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** A per-layer permission check, as PermissionGuard decides it (TenantAdmin bypasses; fail-closed). */
+  private async allowed(resource: string, action: string, schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    const decision = await this.identityClient.checkPermission(context.userId, resource, action, schoolId, {
+      tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
+    } as unknown as RequestContext);
+    return !!decision?.allowed;
+  }
+
+  private async tenantClient(context: RequestContext): Promise<DynamoDBDocumentClient> {
+    if (!this.dynamoDBClient) throw new Error('DynamoDB client not wired');
+    return this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /** Every main-table row under the prefix that passes the filter, or a throw. */
+  private async queryAll(
+    client: DynamoDBDocumentClient,
+    tableName: string,
+    tenantId: string,
+    skPrefix: string,
+    filter: string,
+    values: Record<string, unknown>,
+  ): Promise<Record<string, unknown>[]> {
+    const items: Record<string, unknown>[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    for (let page = 0; page < LAYER_MAX_PAGES; page++) {
+      const result = await client.send(new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: 'tenantId = :tenantId AND begins_with(entityKey, :skPrefix)',
+        FilterExpression: filter,
+        ExpressionAttributeValues: { ':tenantId': tenantId, ':skPrefix': skPrefix, ...values },
+        ExclusiveStartKey: startKey,
+      }));
+      items.push(...((result.Items ?? []) as Record<string, unknown>[]));
+      startKey = result.LastEvaluatedKey;
+      if (!startKey) return items;
+    }
+    throw new Error(`${skPrefix.split('#')[0]} read unfinished after ${LAYER_MAX_PAGES} pages`);
   }
 
   /** The calendar blocks overlapping [startDate, endDate], read in full or the call fails. */

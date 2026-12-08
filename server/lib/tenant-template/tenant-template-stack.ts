@@ -892,6 +892,8 @@ export class TenantTemplateStack extends cdk.Stack {
     // no-op for non-finance containers; the if-guard lives inside it.
     TenantTemplateStack.applyFinancePdfGrant(this, info, abacRole);
     TenantTemplateStack.applyFinanceDirectReadGrant(this, info, abacRole, tier);
+    TenantTemplateStack.applyIdentitySchoolPurgeGrant(this, info, abacRole, tier);
+    TenantTemplateStack.applyAcademicsFinanceReadGrant(this, info, abacRole, tier);
 
     // Add environment variables for TokenVendingMachine
     info.environment = info.environment || {};
@@ -1326,5 +1328,94 @@ export class TenantTemplateStack extends cdk.Stack {
       );
       info.environment[envName] = table;
     }
+  }
+
+  /**
+   * R4B-9 — the academics school-calendar read lays fee due dates from the
+   * school's fee structures (`FEE_STRUCTURE#{schoolId}#…`) over the range. It
+   * reads them from the finance table through its TVM session: read-only,
+   * main table only (no index), and held to the session's tenant by
+   * `dynamodb:LeadingKeys`. The table name follows the tier rule.
+   */
+  static applyAcademicsFinanceReadGrant(
+    scope: Construct,
+    info: ContainerInfo,
+    abacRole: iam.IRole,
+    tier: string,
+  ): void {
+    if (info.name !== 'academics') {
+      return;
+    }
+    const stack = cdk.Stack.of(scope);
+    const table = `edforge-finance-${tier.toLowerCase()}`;
+    abacRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['dynamodb:GetItem', 'dynamodb:Query'],
+        resources: [`arn:aws:dynamodb:${stack.region}:${stack.account}:table/${table}`],
+        conditions: {
+          'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['${aws:PrincipalTag/tenant}'] },
+        },
+      }),
+    );
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    info.environment.FINANCE_TABLE_NAME = table;
+  }
+
+  /**
+   * R4B-8 — identity purges a `setup` school (`DELETE /schools/:id`,
+   * `SchoolPurgeService`) through its TVM session: it queries and deletes the
+   * school's rows in the academics and finance main tables (no index), held
+   * to the session's tenant by `dynamodb:LeadingKeys`, and lists and deletes
+   * the school's objects under the tenant-tagged prefixes of the PDF-assets
+   * bucket. The bucket name and its existing `PDF_ASSETS_BUCKET` env var come
+   * from the identity block above; the table names follow the tier rule.
+   */
+  static applyIdentitySchoolPurgeGrant(
+    scope: Construct,
+    info: ContainerInfo,
+    abacRole: iam.IRole,
+    tier: string,
+  ): void {
+    if (info.name !== 'identity') {
+      return;
+    }
+    const stack = cdk.Stack.of(scope);
+    const tables: Record<'ACADEMICS_TABLE_NAME' | 'FINANCE_TABLE_NAME', string> = {
+      ACADEMICS_TABLE_NAME: `edforge-academics-${tier.toLowerCase()}`,
+      FINANCE_TABLE_NAME: `edforge-finance-${tier.toLowerCase()}`,
+    };
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    abacRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem', 'dynamodb:DeleteItem'],
+        resources: Object.values(tables).map((t) => `arn:aws:dynamodb:${stack.region}:${stack.account}:table/${t}`),
+        conditions: {
+          'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['${aws:PrincipalTag/tenant}'] },
+        },
+      }),
+    );
+    info.environment.ACADEMICS_TABLE_NAME = tables.ACADEMICS_TABLE_NAME;
+    info.environment.FINANCE_TABLE_NAME = tables.FINANCE_TABLE_NAME;
+    const bucket = `edforge-pdf-assets-${stack.account}-${stack.region}`;
+    const prefixes = ['schools', 'academics/students', 'academics/classwork'].map(
+      (p) => `tenants/\${aws:PrincipalTag/tenant}/${p}/*`,
+    );
+    abacRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['s3:ListBucket'],
+        resources: [`arn:aws:s3:::${bucket}`],
+        conditions: { StringLike: { 's3:prefix': prefixes } },
+      }),
+    );
+    abacRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['s3:DeleteObject'],
+        resources: prefixes.map((p) => `arn:aws:s3:::${bucket}/${p}`),
+      }),
+    );
   }
 }

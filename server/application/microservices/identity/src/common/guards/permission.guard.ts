@@ -13,6 +13,7 @@ import {
   PERMISSION_KEY,
   RequiredPermission,
 } from '../decorators/require-permission.decorator';
+import { SCHOOL_ARCHIVED, schoolArchivedError } from './school-archived';
 
 /**
  * Guard that checks resource-level permissions via RolesService.checkPermission().
@@ -107,6 +108,7 @@ export class PermissionGuard implements CanActivate {
     );
 
     if (!result.allowed) {
+      if (result.reason === SCHOOL_ARCHIVED) throw schoolArchivedError();
       this.logger.warn(
         `Permission denied: user ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,

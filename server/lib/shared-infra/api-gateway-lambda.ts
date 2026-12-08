@@ -10,6 +10,10 @@ import * as path from 'path';
 /** API-B's name; the tenant stack's service alarm reads its 5XXError by this ApiName dimension. */
 export const TENANT_API_LAMBDA_NAME = 'TenantAPILambda';
 
+/** R4B-9 — the unauthenticated ICS feed route's method-settings key and stage throttle. */
+export const CALENDAR_FEED_THROTTLE_KEY = '/calendar-feeds/{token}/GET';
+export const CALENDAR_FEED_THROTTLE = { rateLimit: 5, burstLimit: 10 };
+
 export interface ApiGatewayLambdaProps {
   stageName: string;
   corsAllowedOrigins: string;
@@ -87,6 +91,14 @@ export class ApiGatewayLambda extends Construct {
         }),
         methodOptions: {
           '/*/*': { dataTraceEnabled: false, loggingLevel: apigateway.MethodLoggingLevel.ERROR },
+          // R4B-9 — the calendar feed has no authorizer (its secret is in the path), so it
+          // gets its own method throttle against token guessing and runaway subscribers.
+          [CALENDAR_FEED_THROTTLE_KEY]: {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: CALENDAR_FEED_THROTTLE.rateLimit,
+            throttlingBurstLimit: CALENDAR_FEED_THROTTLE.burstLimit,
+          },
         },
         variables: {
           authorizerFn: props.authorizerFunction.functionName,

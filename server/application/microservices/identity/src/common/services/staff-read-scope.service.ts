@@ -39,6 +39,25 @@ export class StaffReadScopeService {
     return schools.some((s) => leadSchools.has(s));
   }
 
+  /** Schools where the caller holds an active, unexpired role other than Parent or Student (R4B-9 leave counts). */
+  async staffSchools(context: RequestContext): Promise<Set<string>> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const result = await this.dynamoDBClient.query<RoleAssignment>(
+      client,
+      context.tenantId,
+      `USER#${context.userId}#ROLE#`,
+      'isActive = :isActive',
+      { ':isActive': true },
+    );
+    const now = new Date();
+    return new Set(
+      result.items
+        .filter((r) => !r.expiresAt || new Date(r.expiresAt) > now)
+        .filter((r) => effectiveSchoolRoles(r).some((x) => x !== 'Parent' && x !== 'Student'))
+        .map((r) => r.schoolId),
+    );
+  }
+
   /** Schools where the caller holds an active, unexpired Principal or VicePrincipal role. */
   async leadSchools(context: RequestContext): Promise<Set<string>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);

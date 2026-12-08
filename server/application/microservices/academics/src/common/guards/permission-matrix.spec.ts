@@ -206,16 +206,19 @@ describe('Permission Matrix', () => {
       globalRole: 'TenantAdmin',
     };
 
+    // R4B-8: the RBAC check is bypassed; a write still asks identity once
+    // whether the school is archived (remembered per school for a minute).
     it.each(ALL_ENDPOINT_PERMISSIONS)(
-      'TenantAdmin should access $resource:$action without HTTP call',
+      'TenantAdmin should access $resource:$action (reads without an HTTP call)',
       async ({ resource, action }) => {
         jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource, action });
+        identityClient.checkPermission.mockResolvedValue({ allowed: true });
         const context = createMockContext(adminUser);
 
         const result = await guard.canActivate(context);
 
         expect(result).toBe(true);
-        expect(identityClient.checkPermission).not.toHaveBeenCalled();
+        expect(identityClient.checkPermission).toHaveBeenCalledTimes(['view', 'export'].includes(action) ? 0 : 1);
       },
     );
   });

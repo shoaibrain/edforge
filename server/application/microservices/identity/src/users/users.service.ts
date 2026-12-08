@@ -82,6 +82,7 @@ import type {
   UserSummaryDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
+import { photoFieldsOf } from '../profile-photos/photo-url';
 
 @Injectable()
 export class UsersService {
@@ -1597,6 +1598,7 @@ export class UsersService {
       ...(user.lastInvitedAt && { lastInvitedAt: user.lastInvitedAt }),
       lastLoginAt: user.lastLoginAt,
       mfaEnabled: user.mfaEnabled,
+      ...photoFieldsOf({ kind: 'users', id: user.userId }, user),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };

@@ -329,3 +329,66 @@ describe('TenantTemplateStack.addIemisAuditEmitFailureFilter (#517)', () => {
     expect(ids.some((id) => id.startsWith('AcademicsIemisAuditEmitFailureFilter'))).toBe(true);
   });
 });
+
+describe('TenantTemplateStack.applyIdentitySchoolPurgeGrant (R4B-8)', () => {
+  const ACCOUNT = '123456789012';
+  const REGION = 'ap-south-1';
+  const BUCKET = `edforge-pdf-assets-${ACCOUNT}-${REGION}`;
+  const TAG = '${aws:PrincipalTag/tenant}';
+
+  function harness(name: string): { scope: Stack; role: iam.Role; info: ContainerInfo } {
+    const scope = new Stack(new App(), 'PurgeGrantHarness', { env: { account: ACCOUNT, region: REGION } });
+    const role = new iam.Role(scope, 'AbacRoleUnderTest', { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com') });
+    return { scope, role, info: { name, environment: { TABLE_NAME: `edforge-${name}-basic` } } };
+  }
+
+  it('grants identity Query/BatchWriteItem/DeleteItem on the academics and finance main tables, tenant-bound by LeadingKeys', () => {
+    const { scope, role, info } = harness('identity');
+    TenantTemplateStack.applyIdentitySchoolPurgeGrant(scope, info, role, 'BASIC');
+    Template.fromStack(scope).hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Effect: 'Allow',
+            Action: ['dynamodb:Query', 'dynamodb:BatchWriteItem', 'dynamodb:DeleteItem'],
+            Resource: [
+              `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/edforge-academics-basic`,
+              `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/edforge-finance-basic`,
+            ],
+            Condition: { 'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': [TAG] } },
+          }),
+        ]),
+      },
+    });
+    expect(info.environment.ACADEMICS_TABLE_NAME).toBe('edforge-academics-basic');
+    expect(info.environment.FINANCE_TABLE_NAME).toBe('edforge-finance-basic');
+  });
+
+  it('grants ListBucket only on the school prefixes and DeleteObject only under them, in the caller\'s tenant', () => {
+    const { scope, role, info } = harness('identity');
+    TenantTemplateStack.applyIdentitySchoolPurgeGrant(scope, info, role, 'BASIC');
+    const prefixes = ['schools', 'academics/students', 'academics/classwork'].map((p) => `tenants/${TAG}/${p}/*`);
+    Template.fromStack(scope).hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 's3:ListBucket',
+            Resource: `arn:aws:s3:::${BUCKET}`,
+            Condition: { StringLike: { 's3:prefix': prefixes } },
+          }),
+          Match.objectLike({
+            Action: 's3:DeleteObject',
+            Resource: prefixes.map((p) => `arn:aws:s3:::${BUCKET}/${p}`),
+          }),
+        ]),
+      },
+    });
+  });
+
+  it.each(['academics', 'finance'])('is a no-op for %s', (name) => {
+    const { scope, role, info } = harness(name);
+    TenantTemplateStack.applyIdentitySchoolPurgeGrant(scope, info, role, 'BASIC');
+    Template.fromStack(scope).resourceCountIs('AWS::IAM::Policy', 0);
+    expect(info.environment.FINANCE_TABLE_NAME).toBeUndefined();
+  });
+});

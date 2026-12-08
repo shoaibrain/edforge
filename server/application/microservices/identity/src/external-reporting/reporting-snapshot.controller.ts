@@ -36,6 +36,7 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
+import { AllowArchivedSchool } from '../common/guards/school-archived';
 import {
   createReportingSnapshotSchema,
   listReportingSnapshotsQuerySchema,
@@ -82,6 +83,7 @@ export class ReportingSnapshotController {
   }
 
   /** POST /reporting/snapshots/preflight — Sprint E.1.5 */
+  @AllowArchivedSchool()
   @Post('preflight')
   @RequireGlobalRole('TenantAdmin')
   @UseGuards(GlobalRoleGuard)

@@ -11,6 +11,7 @@ import {
   phoneSchema,
   urlSchema,
   isoDateSchema,
+  addressLandmarkSchema,
   createPaginatedResponseSchema
 } from '../common';
 import { staffRoleSchema } from './staff.schema';
@@ -47,6 +48,12 @@ export const userAddressSchema = z.object({
   state: z.string().max(50).optional(),
   postalCode: z.string().max(20).optional(),
   country: z.string().max(50).optional(),
+  // Same shapes and limits as the student/staff Nepal extension fields.
+  province: z.string().max(100).optional(),
+  district: z.string().max(100).optional(),
+  municipality: z.string().max(100).optional(),
+  wardNumber: z.string().max(10).optional(),
+  landmark: addressLandmarkSchema.optional(),
 });
 
 export type UserAddressDto = z.infer<typeof userAddressSchema>;
@@ -112,6 +119,9 @@ export const userResponseSchema = z.object({
   lastInvitedAt: isoDateSchema.optional(),
   lastLoginAt: isoDateSchema.optional(),
   mfaEnabled: z.boolean().optional(),
+  /** R4B-6 — present when the user has a photo; `photoUrl` changes with it. */
+  photoVersion: z.string().optional(),
+  photoUrl: z.string().optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
@@ -342,6 +352,8 @@ export const currentUserProfileSchema = z.object({
   defaultSchoolId: z.string().optional(),
   lastLoginAt: isoDateSchema.optional(),
   mfaEnabled: z.boolean().optional(),
+  photoVersion: z.string().optional(),
+  photoUrl: z.string().optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
@@ -359,3 +371,44 @@ export const schoolUserLookupResponseSchema = z.object({
   accountStatus: userStatusSchema,
 });
 export type SchoolUserLookupResponseDto = z.infer<typeof schoolUserLookupResponseSchema>;
+
+// ============================================
+// Profile photo (R4B-6) — users and staff
+// ============================================
+
+export const PROFILE_PHOTO_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const PROFILE_PHOTO_MAX_BYTES = 2 * 1024 * 1024;
+
+/** POST /users/:id/photo, POST /staff/:staffId/photo */
+export const profilePhotoUploadRequestSchema = z.object({
+  contentType: z.enum(PROFILE_PHOTO_CONTENT_TYPES),
+  size: z.number().int().positive().max(PROFILE_PHOTO_MAX_BYTES),
+}).strict();
+export type ProfilePhotoUploadRequestDto = z.infer<typeof profilePhotoUploadRequestSchema>;
+
+export const profilePhotoUploadResponseSchema = z.object({
+  uploadUrl: z.string(),
+  key: z.string(),
+  /** Headers the PUT must carry; they are signed into the URL. */
+  headers: z.record(z.string()).optional(),
+  expiresIn: z.number().int(),
+});
+export type ProfilePhotoUploadResponseDto = z.infer<typeof profilePhotoUploadResponseSchema>;
+
+/** PATCH /users/:id/photo, PATCH /staff/:staffId/photo */
+export const profilePhotoCompleteRequestSchema = z.object({
+  key: z.string().min(1).max(512),
+}).strict();
+export type ProfilePhotoCompleteRequestDto = z.infer<typeof profilePhotoCompleteRequestSchema>;
+
+export const profilePhotoResponseSchema = z.object({
+  photoVersion: z.string(),
+  photoUrl: z.string(),
+});
+export type ProfilePhotoResponseDto = z.infer<typeof profilePhotoResponseSchema>;
+
+/** GET /users/:id/photo?v=, GET /staff/:staffId/photo?v= */
+export const profilePhotoQuerySchema = z.object({
+  v: z.string().max(64).optional(),
+});
+export type ProfilePhotoQueryDto = z.infer<typeof profilePhotoQuerySchema>;

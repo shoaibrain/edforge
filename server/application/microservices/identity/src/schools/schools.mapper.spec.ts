@@ -106,7 +106,7 @@ describe('schoolEntityToDto — Sprint A.22 Nepal address round-trip', () => {
     expect(dto.address.country).toBe('NPL');
   });
 
-  it('preserves coordinates alongside Nepal fields', () => {
+  it('surfaces stored coordinates as the DTO\'s flat latitude/longitude alongside Nepal fields (R4B-6)', () => {
     const dto = schoolEntityToDto(
       makeSchool({
         address: {
@@ -120,8 +120,9 @@ describe('schoolEntityToDto — Sprint A.22 Nepal address round-trip', () => {
       }),
     ) as any;
 
-    expect(dto.address.coordinates.latitude).toBeCloseTo(28.2096, 4);
-    expect(dto.address.coordinates.longitude).toBeCloseTo(83.9856, 4);
+    expect(dto.address.latitude).toBeCloseTo(28.2096, 4);
+    expect(dto.address.longitude).toBeCloseTo(83.9856, 4);
+    expect(dto.address.coordinates).toBeUndefined();
     expect(dto.address.district).toBe('Kaski');
   });
 

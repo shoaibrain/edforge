@@ -188,6 +188,7 @@ export interface Address {
   municipality?: string;
   district?: string;
   province?: string;
+  landmark?: string;
 }
 
 /**

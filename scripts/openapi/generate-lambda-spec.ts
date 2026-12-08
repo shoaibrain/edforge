@@ -32,7 +32,7 @@ export type Spec = Json & { paths: Record<string, PathItem> };
 export type RouteMap = { prefixes: Record<string, { target: 'lambda'; fn: string } | { target: 'vpclink' }> };
 export type Additions = { paths: Record<string, { fn: string; methods: string[] }> };
 
-export const BINARY_MEDIA_TYPES = ['application/pdf', 'application/zip', 'application/octet-stream'];
+export const BINARY_MEDIA_TYPES = ['application/pdf', 'application/zip', 'application/octet-stream', 'image/*'];
 export const STAGE_VARIABLE_FUNCTIONS = ['identityFn', 'academicsFn', 'financeFn', 'analyticsFn'] as const;
 const AUTHORIZER_SECURITY = [{ sharedApigatewayTenantApiAuthorizer: [] as string[] }];
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head']);
