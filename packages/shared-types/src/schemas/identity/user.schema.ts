@@ -319,6 +319,8 @@ export const schoolAssignmentSchema = z.object({
   role: z.string(), // Allow any string to support custom roles
   /** Every role held at the school; `role` is the most senior of them. */
   roles: z.array(z.string()).optional(),
+  /** The school's lifecycle status (#1628 R4B-1). */
+  schoolStatus: z.string().optional(),
 });
 
 export type SchoolAssignmentDto = z.infer<typeof schoolAssignmentSchema>;
@@ -348,6 +350,9 @@ export const currentUserProfileSchema = z.object({
   status: userStatusSchema,
   tenantId: z.string(),
   tenantName: z.string().optional(),
+  /** The tenant's archetype (e.g. PABSON, GENERIC), readable by every member (#1628 R4B-1). */
+  archetype: z.string().optional(),
+  /** Schools the user can work in: `inactive`, `closed` and `archived` schools are left out. */
   assignments: z.array(schoolAssignmentSchema),
   defaultSchoolId: z.string().optional(),
   lastLoginAt: isoDateSchema.optional(),

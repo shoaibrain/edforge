@@ -17,7 +17,7 @@ import { IdentityClientService } from './identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../entities/base.entity';
 import type { CourseSection } from '../entities/course.entity';
 import { requestedRoleContext } from '../role-context';
-import { staffOnDate } from '../../sections/section-staff';
+import { teachesOnDate } from '../../sections/section-staff';
 
 const STAFF_ROLES = new Set(['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff']);
 
@@ -64,6 +64,6 @@ export class SectionStaffAuthorityService {
     );
     if (!section || section.isActive === false || section.schoolId !== request.schoolId) return false;
     if (request.courseId && section.courseId !== request.courseId) return false;
-    return staffOnDate(section, today).some((s) => s.staffId === staffId);
+    return teachesOnDate(section, staffId, today);
   }
 }

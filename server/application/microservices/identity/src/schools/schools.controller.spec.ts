@@ -31,7 +31,6 @@ describe('SchoolsController — RBAC decorator contract', () => {
     'createSchool',
     'updateSchool',
     'deleteSchool',
-    'updateConfiguration',
     'transitionStatus',
     'createDepartment',
     'updateDepartment',
@@ -53,6 +52,8 @@ describe('SchoolsController — RBAC decorator contract', () => {
     // S0.6 — read-only view of the activation gate. Any authenticated user
     // can see the checklist; only TenantAdmin can flip the school to active.
     'getActivationRequirements',
+    // #1628 R4B-4: the service lets a Principal change `attendanceBacklogDays` only.
+    'updateConfiguration',
   ] as const;
 
   /**

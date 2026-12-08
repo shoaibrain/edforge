@@ -186,9 +186,10 @@ export class SchoolsController {
   /**
    * Update school configuration
    * Patch /schools/:schoolId/configuration
+   * TenantAdmin changes any field; the school's Principal only
+   * `attendanceBacklogDays` (#1628 R4B-4, enforced in the service).
    */
   @Patch(':schoolId/configuration')
-  @RequireGlobalRole('TenantAdmin')
   async updateConfiguration(
     @Param('schoolId') schoolId: string,
     @Body() updateDto: UpdateSchoolConfigDtoZ,

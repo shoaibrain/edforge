@@ -834,6 +834,36 @@ export class IdentityClientService {
     return { allowed: false, reason: 'Permission check unavailable' };
   }
 
+  /** #1628 R4B-12: the caller holds `resource:action` at any of their active schools. Fail-closed. */
+  async checkPermissionAnySchool(
+    userId: string,
+    resource: string,
+    action: string,
+    context: RequestContext,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    for (let attempt = 0; attempt <= this.MAX_RETRIES; attempt++) {
+      try {
+        const response = await Promise.race([
+          this.httpClient.post<{ allowed: boolean; reason?: string }>(
+            `${this.identityServiceUrl}/users/${userId}/roles/permissions/check`,
+            { resource, action, anySchool: true },
+            {},
+            context,
+          ),
+          this.timeoutPromise<never>(this.REQUEST_TIMEOUT),
+        ]);
+        return response.data;
+      } catch (error: any) {
+        if (attempt === this.MAX_RETRIES) {
+          this.logger.error(`checkPermissionAnySchool FAILED for ${userId}: ${resource}:${action}`, { status: error.response?.status });
+          return { allowed: false, reason: 'Permission check unavailable — access denied (fail-closed)' };
+        }
+        await this.sleep(this.BACKOFF_BASE * Math.pow(2, attempt));
+      }
+    }
+    return { allowed: false, reason: 'Permission check unavailable' };
+  }
+
   /**
    * Get a user's role at a specific school.
    * Used by DataScopeService to determine row-level access.
@@ -1071,7 +1101,7 @@ export class IdentityClientService {
   async getSchoolConfiguration(
     schoolId: string,
     context: RequestContext,
-  ): Promise<{ startTime?: string; endTime?: string; schoolDays?: number[]; periodDuration?: number; attendancePolicy?: AttendancePolicy } | null> {
+  ): Promise<{ startTime?: string; endTime?: string; schoolDays?: number[]; periodDuration?: number; attendancePolicy?: AttendancePolicy; attendanceBacklogDays?: number } | null> {
     try {
       const response = await this.httpClient.get<any>(
         `${this.identityServiceUrl}/schools/${schoolId}/configuration`,

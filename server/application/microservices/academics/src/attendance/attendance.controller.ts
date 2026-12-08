@@ -33,6 +33,7 @@ import {
   AttendanceAlertsResponseDto,
   ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
+  AttendanceBacklogResponseDto,
   StudentAttendanceSummaryDto,
   BulkAttendanceResponseDto,
   AttendancePolicyResponseDto,
@@ -77,21 +78,14 @@ export class AttendanceController {
    */
   @Get('policy')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'attendance', action: 'view' })
+  @RequirePermission({ resource: 'attendance', action: 'view', allowAnySchool: true })
   async getAttendancePolicy(
-    @Query('schoolId') schoolId: string,
+    @Query('schoolId') schoolId: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<AttendancePolicyResponseDto> {
-    // The PermissionGuard rejects a missing schoolId for non-admins, but
-    // TenantAdmin bypasses that guard. Without this check the resolver's
-    // graceful degradation would return 200 with schoolId: undefined, violating
-    // attendancePolicyResponseSchema (schoolId is required).
-    if (!schoolId) {
-      throw new BadRequestException('schoolId query parameter is required');
-    }
     const context = this.buildContext(tenant, req);
-    return this.attendancePolicyResolver.resolveEffectivePolicy(schoolId, context);
+    return this.attendancePolicyResolver.resolveEffectivePolicy(schoolId || undefined, context);
   }
 
   /**
@@ -280,8 +274,11 @@ export class AttendanceController {
   }
 
   /**
-   * Get attendance for a date
-   * GET /academics/attendance?schoolId=xxx&date=yyyy-mm-dd
+   * A day's attendance records.
+   * GET /academics/attendance?schoolId=&date=[&status=absent,late][&include=guardianContact]
+   *   [&teacher=me|&sectionId=][&limit=][&cursor=]
+   * Leaders read the school; a teacher's scope keeps them to their students
+   * (#1628 R4B-3). Guardian phones are returned, never logged.
    */
   @Get()
   @UseGuards(PermissionGuard)
@@ -291,15 +288,30 @@ export class AttendanceController {
     @Query('date') date: string,
     @Query('limit') limit: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('cursor') cursor?: string,
+    @Query('status') status?: string,
+    @Query('include') include?: string,
+    @Query('teacher') teacher?: string,
+    @Query('sectionId') sectionId?: string,
   ): Promise<AttendanceListResponseDto> {
-    this.logger.log(`GET /academics/attendance — schoolId=${schoolId} date=${date} limit=${limit || '100'}`);
+    this.logger.log(
+      `GET /academics/attendance — schoolId=${schoolId} date=${date} limit=${limit || '100'} status=${status || '[all]'} include=${include || '[none]'} teacher=${teacher || '[none]'} sectionId=${sectionId ? '[provided]' : '[none]'} cursor=${cursor ? '[provided]' : '[none]'}`,
+    );
     const context = this.buildContext(tenant, req);
-    const result = await this.attendanceService.getAttendanceByDate(
-      schoolId,
-      date,
+    const parsedLimit = limit ? parseInt(limit, 10) : undefined;
+    const result = await this.attendanceService.listAttendance(
+      {
+        schoolId,
+        date,
+        limit: parsedLimit !== undefined && Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+        cursor: cursor || undefined,
+        status: status || undefined,
+        include: include || undefined,
+        teacher: (teacher || undefined) as 'me' | undefined,
+        sectionId: sectionId || undefined,
+      },
       context,
-      limit ? parseInt(limit, 10) : 100
     );
 
     return {
@@ -312,6 +324,7 @@ export class AttendanceController {
   /**
    * Get daily attendance summary
    * GET /academics/attendance/summary?schoolId=xxx&date=yyyy-mm-dd&academicYearId=xxx
+   * With `view=backlog[&teacher=me]`, the attendance backlog instead (#1628 R4B-4).
    */
   @Get('summary')
   @UseGuards(PermissionGuard)
@@ -323,10 +336,20 @@ export class AttendanceController {
     @Query('date') date: string,
     @Query('academicYearId') academicYearId: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<DailyAttendanceSummaryDto> {
-    this.logger.log(`GET /academics/attendance/summary — schoolId=${schoolId} date=${date} academicYearId=${academicYearId || '[none]'}`);
+    @Req() req: Request,
+    @Query('view') view?: string,
+    @Query('teacher') teacher?: string,
+  ): Promise<DailyAttendanceSummaryDto | AttendanceBacklogResponseDto> {
+    this.logger.log(`GET /academics/attendance/summary — schoolId=${schoolId} date=${date} academicYearId=${academicYearId || '[none]'} view=${view || '[daily]'}`);
     const context = this.buildContext(tenant, req);
+    if (view !== undefined) {
+      if (view !== 'backlog') throw new BadRequestException({ code: 'INVALID_VIEW', message: "view must be 'backlog'", meta: { fields: ['view'] } });
+      if (teacher !== undefined && teacher !== 'me') {
+        throw new BadRequestException({ code: 'INVALID_TEACHER', message: "teacher must be 'me'", meta: { fields: ['teacher'] } });
+      }
+      if (!schoolId) throw new BadRequestException({ code: 'SCHOOL_ID_REQUIRED', message: 'schoolId is required', meta: {} });
+      return this.attendanceService.attendanceBacklog(schoolId, { teacher: teacher as 'me' | undefined, academicYearId: academicYearId || undefined }, context);
+    }
     // Display surface → include the section-sourced granular overlay.
     return this.attendanceService.getDailyAttendanceSummary(schoolId, date, context, academicYearId || undefined, undefined, true);
   }

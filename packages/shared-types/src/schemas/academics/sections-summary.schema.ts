@@ -15,6 +15,10 @@ export const sectionsSummaryQuerySchema = z.object({
   date: isoDay.optional(),
   /** Only the classrooms of this year. */
   academicYearId: z.string().min(1).optional(),
+  /** #1628 R4B-1: only the classrooms the caller teaches on `date`. */
+  teacher: z.literal('me').optional(),
+  /** #1628 R4B-2: comma list of optional blocks; `classwork` adds each classroom's classwork health. */
+  include: z.string().optional(),
 });
 export type SectionsSummaryQueryDto = z.infer<typeof sectionsSummaryQuerySchema>;
 
@@ -23,6 +27,29 @@ export type SectionsSummaryQueryDto = z.infer<typeof sectionsSummaryQuerySchema>
  * `complete`: every student on the roster; `empty`: no students.
  */
 export const sectionDayAttendanceStateSchema = z.enum(['not_started', 'in_progress', 'complete', 'empty']);
+
+/** #1628 R4B-1: the caller's place on a classroom on a date. */
+export const teachingRoleSchema = z.enum(['primary', 'co', 'staff']);
+export type TeachingRole = z.infer<typeof teachingRoleSchema>;
+
+/**
+ * #1628 R4B-2: one classroom's classwork. Every figure is null when it could
+ * not be computed (a failed read, or no term for `hasAnyThisTerm`), never 0.
+ */
+export const sectionClassworkSummarySchema = z.object({
+  /** Items by status (draft, scheduled, published). */
+  byStatus: z.record(z.number().int().min(0)).nullable(),
+  /** Items by type (assignment, quiz, material, question). */
+  byType: z.record(z.number().int().min(0)).nullable(),
+  /** Scheduled or published items due from `date` through the next 6 days. */
+  dueNext7Days: z.number().int().min(0).nullable(),
+  topicsCount: z.number().int().min(0).nullable(),
+  /** The latest publish time; null when nothing is published. */
+  lastPublishedAt: z.string().nullable(),
+  /** Whether any item falls in the classroom's term (due date, else publish or create date); null when no term resolves. */
+  hasAnyThisTerm: z.boolean().nullable(),
+});
+export type SectionClassworkSummaryDto = z.infer<typeof sectionClassworkSummarySchema>;
 
 export const sectionSummaryItemSchema = z.object({
   sectionId: z.string(),
@@ -61,6 +88,10 @@ export const sectionSummaryItemSchema = z.object({
     /** Every mark entered and not every student finalized. */
     ready: z.boolean().optional(),
   }).nullable(),
+  /** With `teacher=me`: the caller's place on the classroom. */
+  teachingRole: teachingRoleSchema.optional(),
+  /** With `include=classwork`; null when the school's classwork could not be read. */
+  classwork: sectionClassworkSummarySchema.nullable().optional(),
 });
 export type SectionSummaryItemDto = z.infer<typeof sectionSummaryItemSchema>;
 

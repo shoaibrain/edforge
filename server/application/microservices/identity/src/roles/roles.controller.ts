@@ -174,6 +174,13 @@ export class RolesController {
     @Req() req: Request
   ): Promise<CheckPermissionResponseDto> {
     const context = this.buildContext(tenant, req);
+    if (checkPermissionDto.anySchool && !checkPermissionDto.schoolId) {
+      if (context.globalRole === 'TenantAdmin') return { allowed: true };
+      const { allowed, reason } = await this.rolesService.checkPermissionAnySchool(
+        checkPermissionDto.resource, checkPermissionDto.action, context,
+      );
+      return reason ? { allowed, reason } : { allowed };
+    }
     return this.rolesService.checkPermission(checkPermissionDto, context);
   }
 

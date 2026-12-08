@@ -171,3 +171,10 @@ DELETE /calendar-feeds
 # school-level dates only, re-checked against the owner's access on every
 # fetch, throttled at the API Gateway method (5/s, burst 10).
 GET /calendar-feeds/:token
+
+# #1628 R4B-4: TenantAdmin may change any field; anyone else may change only
+# attendanceBacklogDays, and only with a live Principal role assignment at
+# :schoolId. SchoolsService.updateConfiguration enforces both (403
+# CONFIG_FIELD_ADMIN_ONLY / CONFIG_EDIT_FORBIDDEN), because a guard can't
+# see which fields the body carries.
+PATCH /schools/:schoolId/configuration
