@@ -70,12 +70,13 @@ export const sectionRuleIssueSchema = z.discriminatedUnion('code', [
   z.object({
     ...errorIssue,
     code: z.literal('SECTION_TEACHER_CLASH'),
-    meta: z.object({ ...meetingMeta, staffId: z.string(), sectionId: z.string() }),
+    /** `otherClassPeriodId`: the other classroom's period, when a different period overlaps in time (R4B-11). */
+    meta: z.object({ ...meetingMeta, staffId: z.string(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
   }),
   z.object({
     ...errorIssue,
     code: z.literal('SECTION_ROOM_CLASH'),
-    meta: z.object({ ...meetingMeta, locationId: z.string(), sectionId: z.string() }),
+    meta: z.object({ ...meetingMeta, locationId: z.string(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
   }),
   z.object({
     ...errorIssue,

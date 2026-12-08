@@ -16,6 +16,8 @@ export interface RequiredPermission {
    * When schoolId IS supplied, standard school-scoped checking still applies.
    */
   allowAnySchool?: boolean;
+  /** Other resource:action pairs that also satisfy the check (any one is enough). */
+  alternatives?: Array<{ resource: string; action: string }>;
 }
 
 /**

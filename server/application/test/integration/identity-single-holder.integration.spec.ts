@@ -73,7 +73,7 @@ describe('identity single holders and calendar regeneration (DynamoDB Local, ACA
       tenantId, entityKey: `SCHOOL#${schoolId}#BELL#${id(n)}`, entityType: 'BELLSCHEDULE', bellScheduleId: id(n), schoolId,
       bellScheduleName: `S${n}`, classPeriods: [], isDefault: n === 70 || n === 75, isActive: true, pad,
     })));
-    const svc = new BellScheduleService(ddb);
+    const svc = new BellScheduleService(ddb, { emit: async () => undefined } as never);
     await svc.setDefaultSchedule(schoolId, id(3), ctx);
     let defaults = (await prefixRows(`SCHOOL#${schoolId}#BELL#`)).filter((r) => r.isDefault);
     expect(defaults.map((r) => r.bellScheduleId)).toEqual([id(3)]);
@@ -161,7 +161,7 @@ describe('identity single holders and calendar regeneration (DynamoDB Local, ACA
         tenantId, entityKey: `SCHOOL#${schoolId}#BELL#${id(n)}`, entityType: 'BELLSCHEDULE', bellScheduleId: id(n), schoolId,
         bellScheduleName: `S${n}`, classPeriods: [], isDefault: n === 0, isActive: true,
       })));
-      const svc = new BellScheduleService(ddb);
+      const svc = new BellScheduleService(ddb, { emit: async () => undefined } as never);
       await settle(Array.from({ length: N }, (_, n) => () => svc.setDefaultSchedule(schoolId, id(n), ctx)));
       await expectOneHolder(schoolId, `SCHOOL#${schoolId}#BELL#`, 'isDefault', `SCHOOL#${schoolId}#HOLDER#BELL_DEFAULT`);
       const listed = await svc.listBellSchedules(schoolId, ctx);

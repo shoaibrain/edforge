@@ -35,7 +35,7 @@ import {
 } from '@aibrains/shared-types';
 import { decodeKey, flaggedRefusal, queryEveryPage, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, type ClassPeriodResponse } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { Course, CourseSection } from '../common/entities/course.entity';
 import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
@@ -108,26 +108,67 @@ export function busyCells(
   return cells;
 }
 
-export function clashIssues(draft: SectionDraft, sections: readonly CourseSection[], schoolDays: readonly number[]): SectionRuleIssue[] {
+/** Each ClassPeriod's time of day in minutes, for periods with a readable start and end. */
+export type PeriodTimes = ReadonlyMap<string, { start: number; end: number }>;
+
+const minutesOf = (t: unknown): number | undefined => {
+  const m = typeof t === 'string' ? /^(\d{1,2}):(\d{2})/.exec(t) : null;
+  return m ? Number(m[1]) * 60 + Number(m[2]) : undefined;
+};
+
+export function periodTimes(periods: ReadonlyArray<Pick<ClassPeriodResponse, 'periodId' | 'startTime' | 'endTime'>>): PeriodTimes {
+  const times = new Map<string, { start: number; end: number }>();
+  for (const p of periods) {
+    const start = minutesOf(p.startTime);
+    const end = minutesOf(p.endTime);
+    if (start !== undefined && end !== undefined && end > start) times.set(p.periodId, { start, end });
+  }
+  return times;
+}
+
+/**
+ * R4B-11 (#1627 item 7): two meetings clash on the same weekday when they name
+ * the same period or, across period sets, when their ClassPeriod times
+ * overlap. A period without readable times only clashes with itself.
+ */
+export function sameSlot(a: SectionMeeting, b: SectionMeeting, times: PeriodTimes): boolean {
+  if (a.dayOfWeek !== b.dayOfWeek) return false;
+  if (a.classPeriodId === b.classPeriodId) return true;
+  const x = times.get(a.classPeriodId);
+  const y = times.get(b.classPeriodId);
+  return !!x && !!y && x.start < y.end && y.start < x.end;
+}
+
+export function clashIssues(
+  draft: SectionDraft,
+  sections: readonly CourseSection[],
+  schoolDays: readonly number[],
+  times: PeriodTimes = new Map(),
+): SectionRuleIssue[] {
   const busy = busyCells({ ...draft, staffIds: draft.staff.map((s) => s.staffId) }, sections, schoolDays);
-  const placed = new Set(draft.meetings.map((m) => `${m.dayOfWeek}|${m.classPeriodId}`));
   const issues: SectionRuleIssue[] = [];
   const seen = new Set<string>();
   for (const b of busy) {
-    const key = `${b.reason}|${b.staffId ?? ''}|${b.dayOfWeek}|${b.classPeriodId}`;
-    if (!placed.has(`${b.dayOfWeek}|${b.classPeriodId}`) || seen.has(key)) continue;
-    seen.add(key);
-    issues.push(b.reason === 'teacher'
-      ? {
-          code: 'SECTION_TEACHER_CLASH', severity: 'error', field: 'meetings',
-          message: `A teacher already teaches ${b.label} at this time.`,
-          meta: { dayOfWeek: b.dayOfWeek, classPeriodId: b.classPeriodId, staffId: b.staffId as string, sectionId: b.sectionId },
-        }
-      : {
-          code: 'SECTION_ROOM_CLASH', severity: 'error', field: 'locationId',
-          message: `The room is already used by ${b.label} at this time.`,
-          meta: { dayOfWeek: b.dayOfWeek, classPeriodId: b.classPeriodId, locationId: draft.locationId as string, sectionId: b.sectionId },
-        });
+    for (const m of draft.meetings) {
+      const key = `${b.reason}|${b.staffId ?? ''}|${m.dayOfWeek}|${m.classPeriodId}`;
+      if (!sameSlot(m, b, times) || seen.has(key)) continue;
+      seen.add(key);
+      const slot = {
+        dayOfWeek: m.dayOfWeek, classPeriodId: m.classPeriodId,
+        ...(b.classPeriodId !== m.classPeriodId && { otherClassPeriodId: b.classPeriodId }),
+      };
+      issues.push(b.reason === 'teacher'
+        ? {
+            code: 'SECTION_TEACHER_CLASH', severity: 'error', field: 'meetings',
+            message: `A teacher already teaches ${b.label} at this time.`,
+            meta: { ...slot, staffId: b.staffId as string, sectionId: b.sectionId },
+          }
+        : {
+            code: 'SECTION_ROOM_CLASH', severity: 'error', field: 'locationId',
+            message: `The room is already used by ${b.label} at this time.`,
+            meta: { ...slot, locationId: draft.locationId as string, sectionId: b.sectionId },
+          });
+    }
   }
   return issues;
 }
@@ -169,6 +210,16 @@ export class SectionRulesService {
     const config = await this.identityClient.getSchoolConfiguration(schoolId, this.identityCtx(context));
     const days = (config?.schoolDays ?? []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
     return days.length ? [...new Set(days)].sort((a, b) => a - b) : DEFAULT_SCHOOL_DAYS;
+  }
+
+  /** The school's ClassPeriod times; an unreadable list compares periods by id only, as before. */
+  async periodTimes(schoolId: string, context: RequestContext): Promise<PeriodTimes> {
+    try {
+      return periodTimes(await this.identityClient.listClassPeriods(schoolId, this.identityCtx(context)));
+    } catch (error) {
+      this.logger.warn(`section rules: class period times unavailable; comparing periods by id (${error instanceof Error ? error.message : String(error)})`);
+      return new Map();
+    }
   }
 
   /** Every live classroom of the school in a year, across every page. */
@@ -231,8 +282,12 @@ export class SectionRulesService {
         }]
       : [];
     if (draft.academicYearId && draft.meetings.length && (draft.staff.length || draft.locationId)) {
-      const sections = await this.yearSections(client, context, schoolId, draft.academicYearId);
-      issues.push(...clashIssues(draft, sections, await this.schoolDays(schoolId, context)));
+      const [sections, schoolDays, times] = await Promise.all([
+        this.yearSections(client, context, schoolId, draft.academicYearId),
+        this.schoolDays(schoolId, context),
+        this.periodTimes(schoolId, context),
+      ]);
+      issues.push(...clashIssues(draft, sections, schoolDays, times));
     }
     await this.flagged(mode, route, issues);
   }
@@ -313,9 +368,12 @@ export class SectionRulesService {
     }
     const warnings: SectionRuleIssue[] = [];
     if (draft.academicYearId) {
-      const sections = await this.yearSections(client, context, schoolId, draft.academicYearId);
+      const [sections, times] = await Promise.all([
+        this.yearSections(client, context, schoolId, draft.academicYearId),
+        this.periodTimes(schoolId, context),
+      ]);
       if (draft.courseId) issues.push(...this.identifierIssue(sections.filter((s) => s.courseId === draft.courseId), draft, true));
-      issues.push(...clashIssues(draft, sections, schoolDays));
+      issues.push(...clashIssues(draft, sections, schoolDays, times));
       warnings.push(...loadWarnings(draft, sections, schoolDays));
     }
     if (draft.maxEnrollment !== undefined && draft.enrolled !== undefined && draft.maxEnrollment < draft.enrolled) {
@@ -362,9 +420,11 @@ export class SectionRulesService {
       sections,
       schoolDays,
     );
-    const taken = new Set(busy.map((b) => `${b.dayOfWeek}|${b.classPeriodId}`));
+    const times = periodTimes(periods);
     const free = schoolDays.flatMap((dayOfWeek) =>
-      periods.filter((p) => !taken.has(`${dayOfWeek}|${p.periodId}`)).map((p) => ({ dayOfWeek, classPeriodId: p.periodId })));
+      periods
+        .filter((p) => !busy.some((b) => sameSlot({ dayOfWeek, classPeriodId: p.periodId }, b, times)))
+        .map((p) => ({ dayOfWeek, classPeriodId: p.periodId })));
     return {
       schoolDays,
       classPeriods: periods.map((p) => ({ classPeriodId: p.periodId, classPeriodName: p.classPeriodName })),

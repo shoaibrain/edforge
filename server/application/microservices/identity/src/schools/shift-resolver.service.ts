@@ -27,16 +27,18 @@
  */
 
 import { Injectable } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { CalendarDateService } from './calendar-date.service';
 import { RequestContext } from '../common/entities';
-import type { CalendarDateResponseDto } from '@aibrains/shared-types';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
+import { BellSchedule, BellScheduleKeyBuilder, DayOfWeek } from '../common/entities/bell-schedule.entity';
+import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
+import { getDayOfWeek } from '../common/entities/calendar-date.entity';
+import { bellFromClassPeriods, bellFromSchedule, bellScheduleInEffect, pickEffectiveDefault } from './bell-resolution';
+import type { CalendarDateResponseDto, ShiftBellDto, ShiftClassification } from '@aibrains/shared-types';
 
-export type ShiftClassification =
-  | 'regular'
-  | 'exam_day'
-  | 'holiday'
-  | 'weekend'
-  | 'vacation';
+export type { ShiftClassification };
 
 export interface ShiftProfileResponse {
   date: string;
@@ -46,6 +48,10 @@ export interface ShiftProfileResponse {
   bellScheduleId?: string;
   bellScheduleName?: string;
   reason: string;
+}
+
+export interface ShiftProfileWithBell extends ShiftProfileResponse {
+  bell: ShiftBellDto | null;
 }
 
 /**
@@ -98,10 +104,14 @@ export function classifyShiftFromCalendarDate(
 
 @Injectable()
 export class ShiftResolverService {
-  constructor(private readonly calendarDateService: CalendarDateService) {}
+  constructor(
+    private readonly calendarDateService: CalendarDateService,
+    private readonly dynamoDBClient: DynamoDBClientService,
+  ) {}
 
   /**
-   * Resolve the shift profile for a single school+date.
+   * Resolve the shift profile for a single school+date, with the bell that
+   * times its classes.
    *
    * Throws NotFoundException (from CalendarDateService.getCalendarDate) when
    * no row exists for the date — caller's responsibility to interpret as
@@ -111,12 +121,59 @@ export class ShiftResolverService {
     schoolId: string,
     date: string,
     context: RequestContext,
-  ): Promise<ShiftProfileResponse> {
+  ): Promise<ShiftProfileWithBell> {
     const cd = await this.calendarDateService.getCalendarDate(
       schoolId,
       date,
       context,
     );
-    return classifyShiftFromCalendarDate(cd);
+    const profile = classifyShiftFromCalendarDate(cd);
+    return { ...profile, bell: await this.resolveBell(schoolId, cd, profile.classification, context) };
+  }
+
+  /**
+   * R4B-11 — the date's own bell (CalendarDate.bellScheduleId), else the
+   * school's default in effect that day, else the ClassPeriods' own times.
+   * Blocks a schedule excludes for the weekday are dropped. Null on a day
+   * with no classes.
+   */
+  private async resolveBell(
+    schoolId: string,
+    cd: CalendarDateResponseDto,
+    classification: ShiftClassification,
+    context: RequestContext,
+  ): Promise<ShiftBellDto | null> {
+    if (classification === 'weekend' || classification === 'holiday' || classification === 'vacation') return null;
+    if (!cd.isInstructionalDay && !cd.bellScheduleId) return null;
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const weekday = (cd.dayOfWeek || getDayOfWeek(cd.date)) as DayOfWeek;
+    const [classPeriods, schedules] = await Promise.all([
+      this.classPeriods(client, schoolId, context),
+      this.bellSchedules(client, schoolId, context),
+    ]);
+
+    const own = cd.bellScheduleId ? schedules.find((s) => s.bellScheduleId === cd.bellScheduleId) : undefined;
+    if (own && own.isActive !== false) return bellFromSchedule(own, 'calendar_date', weekday, classPeriods);
+
+    const fallback = pickEffectiveDefault(schedules.filter((s) => bellScheduleInEffect(s, cd.date)), cd.date, weekday);
+    if (fallback) return bellFromSchedule(fallback, 'effective_default', weekday, classPeriods);
+
+    return bellFromClassPeriods(classPeriods);
+  }
+
+  private async classPeriods(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<ClassPeriodEntity[]> {
+    const rows = await queryEveryPage<ClassPeriodEntity>(
+      this.dynamoDBClient, client, context.tenantId, ClassPeriodKeyBuilder.classPeriodsPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'CLASSPERIOD' },
+    );
+    return rows.sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+
+  private bellSchedules(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<BellSchedule[]> {
+    return queryEveryPage<BellSchedule>(
+      this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+    );
   }
 }

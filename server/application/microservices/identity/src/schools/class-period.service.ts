@@ -21,12 +21,21 @@ import {
 } from '../common/entities/class-period.entity';
 import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
 import type { CreateClassPeriodDto, UpdateClassPeriodDto, ClassPeriodResponseDto } from '@aibrains/shared-types';
+import { AuditedWriteService } from '../common/services/audited-write.service';
+import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
+
+/** Audit rows for period writes name the fields touched, never their values. */
+const fieldsOnly = (fields: string[]) => fields.map((field) => ({ field, oldValue: null, newValue: null }));
 
 @Injectable()
 export class ClassPeriodService {
   private readonly logger = new Logger(ClassPeriodService.name);
 
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly auditedWrite: AuditedWriteService,
+    private readonly sectionUsage: AcademicsSectionUsageReaderService,
+  ) {}
 
   /**
    * Create a new class period
@@ -65,7 +74,14 @@ export class ClassPeriodService {
 
     await this.dynamoDBClient.putItem(client, entity);
 
-    this.logger.log(`ClassPeriod created: ${entity.classPeriodName} (${periodId}) for school ${schoolId}`);
+    this.logger.log(`ClassPeriod created: ${periodId} for school ${schoolId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'CLASS_PERIOD',
+      targetEntityId: periodId,
+      action: 'create',
+      changes: fieldsOnly(Object.keys(createDto)),
+    });
 
     return this.toResponse(entity);
   }
@@ -212,6 +228,13 @@ export class ClassPeriodService {
     );
 
     this.logger.log(`ClassPeriod updated: ${periodId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'CLASS_PERIOD',
+      targetEntityId: periodId,
+      action: 'update',
+      changes: fieldsOnly(Object.keys(updateDto).filter((k) => (updateDto as Record<string, unknown>)[k] !== undefined)),
+    });
 
     return this.toResponse(updated);
   }
@@ -235,6 +258,22 @@ export class ClassPeriodService {
       throw new NotFoundException('Class period not found');
     }
 
+    const sectionCount = await this.sectionUsage.sectionsUsingClassPeriod(
+      context.tenantId,
+      schoolId,
+      periodId,
+      new Date().toISOString().slice(0, 10),
+    );
+    if (sectionCount === null || sectionCount > 0) {
+      throw new ConflictException({
+        code: 'CLASS_PERIOD_IN_USE',
+        sectionCount,
+        message: sectionCount === null
+          ? 'Could not finish checking which classrooms meet in this period; nothing was deleted. Try again.'
+          : `${sectionCount} classroom(s) meet in this period. Move their timetables to another period first.`,
+      });
+    }
+
     await this.dynamoDBClient.deleteItem(
       client,
       context.tenantId,
@@ -242,6 +281,14 @@ export class ClassPeriodService {
     );
 
     this.logger.log(`ClassPeriod deleted: ${periodId} from school ${schoolId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'CLASS_PERIOD',
+      targetEntityId: periodId,
+      action: 'delete',
+      severity: 'high',
+      changes: [],
+    });
   }
 
   // ============================================

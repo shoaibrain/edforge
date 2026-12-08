@@ -1025,54 +1025,65 @@ export class SectionEnrollmentService {
     // Resolve section details in parallel for each enrollment.
     // Primary source: CourseSection entity (live data).
     // Fallback: denormalized fields on SectionEnrollment (snapshot at enrollment time).
-    const enriched = await Promise.all(
+    const sections = await Promise.all(
       result.items.map(async (e) => {
-        let courseName: string | undefined = e.courseName;
-        let sectionName: string | undefined = e.sectionNumber ? `Section ${e.sectionNumber}` : undefined;
-        let teacherName: string | undefined;
-        let roomNumber: string | undefined;
-
         try {
           const entityKey = EntityKeyBuilder.section(e.schoolId, e.sectionId);
-          const section = await this.dynamoDBClient.getItem<CourseSection>(
-            client,
-            context.tenantId,
-            entityKey,
-          );
-          if (section) {
-            courseName = section.courseName || courseName;
-            sectionName = section.sectionName || `Section ${section.sectionNumber}` || sectionName;
-            teacherName = section.primaryTeacherName;
-            roomNumber = section.roomNumber || section.locationRoomNumber;
-          } else {
+          const section = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, entityKey);
+          if (!section) {
             this.logger.debug(
               `Section entity not found for key ${entityKey} (schoolId=${e.schoolId}, sectionId=${e.sectionId}). Using enrollment fallback.`,
             );
           }
+          return section ?? undefined;
         } catch (err: any) {
           this.logger.warn(
             `Failed to resolve section ${e.sectionId} (schoolId=${e.schoolId}): ${err.message}`,
           );
+          return undefined;
         }
-
-        return {
-          studentId: e.studentId,
-          ...(e.rollNumber && { rollNumber: e.rollNumber }),
-          studentName: e.studentName,
-          studentNumber: e.studentNumber,
-          currentGradeLevel: e.currentGradeLevel,
-          sectionId: e.sectionId,
-          enrolledAt: e.enrolledAt,
-          enrolledBy: e.enrolledBy,
-          courseId: e.courseId,
-          courseCode: e.courseCode,
-          courseName,
-          sectionName,
-          teacherName,
-          roomNumber,
-        };
       }),
     );
+
+    // R4B-11: a legacy single period means every school day, so those classrooms need their school's week.
+    const weeks = new Map<string, number[] | undefined>();
+    await Promise.all(
+      [...new Set(sections.filter((sec): sec is CourseSection => !!sec && needsSchoolDays([sec])).map((sec) => sec.schoolId))].map(async (sid) => {
+        try {
+          weeks.set(sid, await this.sectionRules.schoolDays(sid, context));
+        } catch (err) {
+          this.logger.warn(`getStudentSections: school week unavailable; legacy meetings omitted (${err instanceof Error ? err.message : String(err)})`);
+        }
+      }),
+    );
+
+    const enriched = result.items.map((e, i) => {
+      const section = sections[i];
+      const room = section ? section.roomNumber || section.locationRoomNumber : undefined;
+      const meetings = section ? sectionMeetings(section, weeks.get(section.schoolId) ?? []) : undefined;
+      const periodId = meetings?.[0]?.classPeriodId ?? section?.classPeriodId;
+      return {
+        studentId: e.studentId,
+        ...(e.rollNumber && { rollNumber: e.rollNumber }),
+        studentName: e.studentName,
+        studentNumber: e.studentNumber,
+        currentGradeLevel: e.currentGradeLevel,
+        sectionId: e.sectionId,
+        enrolledAt: e.enrolledAt,
+        enrolledBy: e.enrolledBy,
+        courseId: e.courseId,
+        courseCode: e.courseCode,
+        courseName: section?.courseName || e.courseName,
+        sectionName: section
+          ? section.sectionName || `Section ${section.sectionNumber}`
+          : e.sectionNumber ? `Section ${e.sectionNumber}` : undefined,
+        teacherName: section?.primaryTeacherName,
+        roomNumber: room,
+        ...(room && { room }),
+        ...(meetings && { meetings }),
+        ...(periodId && { periodId }),
+      };
+    });
 
     this.logger.debug(`getStudentSections: enriched, resultCount=${enriched.length}, studentId=${studentId}`);
     return enriched;

@@ -37,6 +37,8 @@ export class CacheHeaderInterceptor implements NestInterceptor {
     return next.handle().pipe(
       tap(() => {
         const response = context.switchToHttp().getResponse();
+        // A handler that set its own Cache-Control (e.g. a live timetable) keeps it.
+        if (response.getHeader?.('Cache-Control')) return;
         response.setHeader('Cache-Control', `private, max-age=${ttl}`);
       }),
     );
