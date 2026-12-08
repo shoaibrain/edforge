@@ -144,3 +144,10 @@ GET /academics/dashboard/overview
 # GetItem in the guard OR restructuring the URL to include schoolId (which
 # would defeat the deep-link ergonomic from MVP.5's 409 body's runningJobId).
 GET /finance/jobs/:jobId
+
+# #1628 R4B-4: TenantAdmin may change any field; anyone else may change only
+# attendanceBacklogDays, and only with a live Principal role assignment at
+# :schoolId. SchoolsService.updateConfiguration enforces both (403
+# CONFIG_FIELD_ADMIN_ONLY / CONFIG_EDIT_FORBIDDEN), because a guard can't
+# see which fields the body carries.
+PATCH /schools/:schoolId/configuration
