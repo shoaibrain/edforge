@@ -1543,6 +1543,47 @@ describe('SchoolsService', () => {
     });
   });
 
+  describe('updateConfiguration by a Principal (#1628 R4B-4)', () => {
+    const principalCtx: RequestContext = { ...mockContext, userId: 'principal-1', globalRole: 'TenantUser' as GlobalRole };
+    const config = { schoolId: 'school-1', timezone: 'Asia/Kathmandu', features: {} };
+
+    it('lets the school Principal change attendanceBacklogDays', async () => {
+      mockDynamoDBClient.getItem
+        .mockResolvedValueOnce({ role: 'Principal', isActive: true })
+        .mockResolvedValueOnce(config)
+        .mockResolvedValueOnce(mockSchool);
+      mockDynamoDBClient.updateItem.mockResolvedValueOnce({ ...config, attendanceBacklogDays: 10 });
+
+      const out = await service.updateConfiguration('school-1', { attendanceBacklogDays: 10 }, principalCtx);
+
+      expect(out.attendanceBacklogDays).toBe(10);
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][3]).toContain('#attendanceBacklogDays = :attendanceBacklogDays');
+    });
+
+    it('refuses any other field from a Principal with CONFIG_FIELD_ADMIN_ONLY', async () => {
+      await expect(
+        service.updateConfiguration('school-1', { attendanceBacklogDays: 10, timezone: 'UTC' }, principalCtx),
+      ).rejects.toMatchObject({ response: { code: 'CONFIG_FIELD_ADMIN_ONLY' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('refuses a Teacher, and a Principal of another school', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce({ role: 'Teacher', isActive: true });
+      await expect(service.updateConfiguration('school-1', { attendanceBacklogDays: 3 }, principalCtx))
+        .rejects.toMatchObject({ response: { code: 'CONFIG_EDIT_FORBIDDEN' } });
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(null);
+      await expect(service.updateConfiguration('school-1', { attendanceBacklogDays: 3 }, principalCtx))
+        .rejects.toMatchObject({ response: { code: 'CONFIG_EDIT_FORBIDDEN' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('reads back the default window of 5 when unset', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(config).mockResolvedValueOnce(mockSchool);
+      const out = await service.updateConfiguration('school-1', {}, mockContext);
+      expect(out.attendanceBacklogDays).toBe(5);
+    });
+  });
+
   // ============================================
   // S0.6 — evaluateActivationRequirements (archetype-aware gate)
   // ============================================

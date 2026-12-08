@@ -638,8 +638,8 @@ describe('DashboardService — FIN-8.14 invoiced keyed on the day of issue', () 
   it('puts an invoice in the month it was issued, not the month it was drafted', async () => {
     const res = await service.getSummary(SCHOOL, CTX);
     expect(res.monthlyCollections).toEqual([
-      { month: '2026-10', collected: 0, invoiced: 40, paymentCount: 0 },
-      { month: '2026-11', collected: 0, invoiced: 100, paymentCount: 0 },
+      { month: '2026-10', collected: 0, invoiced: 40, paymentCount: 0, startDate: '2026-10-01', endDate: '2026-10-31' },
+      { month: '2026-11', collected: 0, invoiced: 100, paymentCount: 0, startDate: '2026-11-01', endDate: '2026-11-30' },
     ]);
   });
 
@@ -691,5 +691,49 @@ describe('DashboardService — #1552 Phase 1 cashToday', () => {
     expect(res.cashToday.total).toBe(3000);
     expect(res.cashToday.byMethod).toEqual({ cash: 1500, esewa: 1500 });
     expect(res.cashToday.lastPaymentAt).toBe(todayIso);
+  });
+});
+
+describe('DashboardService — monthlyCollections by school month', () => {
+  const rows = {
+    INVOICE: [
+      { invoiceId: 'a', status: 'issued', grandTotal: 100, amountDue: 100, amountPaid: 0, dueDate: '2099-01-01', issuedDate: '2026-11-16', createdAt: '2026-11-16T00:00:00Z' },
+      { invoiceId: 'b', status: 'paid', grandTotal: 40, amountDue: 0, amountPaid: 40, dueDate: '2099-01-01', issuedDate: '2026-11-17', createdAt: '2026-11-17T00:00:00Z' },
+    ],
+    PAYMENT: [
+      // 19:00 UTC on 16 Nov is 00:45 on 17 Nov in Kathmandu: Mangsir 1, 2083.
+      { paymentId: 'p1', status: 'completed', gateway: 'cash', amount: 25, paidAt: '2026-11-16T19:00:00Z', createdAt: '2026-11-16T19:00:00Z' },
+      { paymentId: 'p2', status: 'completed', gateway: 'cash', amount: 15, paidAt: '2026-11-16T10:00:00Z', createdAt: '2026-11-16T10:00:00Z' },
+    ],
+  } as Record<string, unknown[]>;
+
+  function build(calendar: 'gregorian' | 'bikram_sambat' | Error) {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: rows[args[3] as string] ?? [], hasMore: false }));
+    const identity = { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu') };
+    const settings = {
+      getCalendarSystem: jest.fn(async () => {
+        if (calendar instanceof Error) throw calendar;
+        return calendar;
+      }),
+    };
+    return new DashboardService(ddb as never, identity as never, settings as never);
+  }
+
+  it('buckets payments on the school-local day and invoices on the day of issue, in Bikram Sambat months', async () => {
+    const res = await build('bikram_sambat').getSummary(SCHOOL, CTX);
+    expect(res.monthlyCollections).toEqual([
+      { month: '2083-07', collected: 15, invoiced: 100, paymentCount: 1, startDate: '2026-10-18', endDate: '2026-11-16' },
+      { month: '2083-08', collected: 25, invoiced: 40, paymentCount: 1, startDate: '2026-11-17', endDate: '2026-12-15' },
+    ]);
+  });
+
+  it('uses gregorian months on the school-local day for a gregorian school, and when settings are unreachable', async () => {
+    for (const calendar of ['gregorian', new Error('down')] as const) {
+      const res = await build(calendar).getSummary(SCHOOL, CTX);
+      expect(res.monthlyCollections).toEqual([
+        { month: '2026-11', collected: 40, invoiced: 140, paymentCount: 2, startDate: '2026-11-01', endDate: '2026-11-30' },
+      ]);
+    }
   });
 });
