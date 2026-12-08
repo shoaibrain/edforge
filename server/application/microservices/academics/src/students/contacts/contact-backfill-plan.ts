@@ -236,24 +236,32 @@ export function groupItems(
       items.push({ Put: { TableName: table, Item: createContactLookupEntity(tenantId, l.kind, l.value, group.contactId, { createdBy: actor, now }) } });
     }
   }
+  const byStudent = new Map<string, number[]>();
   for (const ref of group.rows) {
     const student = students.get(ref.studentId);
     const index = student?.guardians?.findIndex((g) => g.guardianId === ref.guardianId) ?? -1;
     if (!student || index < 0) continue;
-    const guardian = student.guardians![index];
-    items.push({ Put: { TableName: table, Item: createStudentContactEntity(tenantId, student.studentId, student.primarySchoolId, group.contactId, guardian, { createdBy: actor, now }) } });
+    byStudent.set(student.studentId, [...(byStudent.get(student.studentId) ?? []), index]);
+  }
+  // One association and one student update per child: a transaction may hold only one operation per item.
+  for (const [studentId, indexes] of byStudent) {
+    const student = students.get(studentId)!;
+    const lead = [...indexes].sort((a, b) => Number(!!student.guardians![b].isPrimary) - Number(!!student.guardians![a].isPrimary))[0];
+    items.push({ Put: { TableName: table, Item: createStudentContactEntity(tenantId, studentId, student.primarySchoolId, group.contactId, student.guardians![lead], { createdBy: actor, now }) } });
+    const values: Record<string, unknown> = { ':cid': group.contactId, ':now': now, ':by': actor, ':zero': 0, ':one': 1, ':v': student.version ?? 0 };
+    indexes.forEach((i) => { values[`:gid_${i}`] = student.guardians![i].guardianId; });
     items.push({
       Update: {
         TableName: table,
-        Key: { tenantId, entityKey: EntityKeyBuilder.student(student.studentId) },
-        UpdateExpression: `SET guardians[${index}].contactId = :cid, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :one`,
-        ConditionExpression: `(attribute_not_exists(#version) OR #version = :v) AND guardians[${index}].guardianId = :gid`,
+        Key: { tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+        UpdateExpression: `SET ${indexes.map((i) => `guardians[${i}].contactId = :cid`).join(', ')}, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :one`,
+        ConditionExpression: ['(attribute_not_exists(#version) OR #version = :v)', ...indexes.map((i) => `guardians[${i}].guardianId = :gid_${i}`)].join(' AND '),
         ExpressionAttributeNames: { '#version': 'version' },
-        ExpressionAttributeValues: { ':cid': group.contactId, ':now': now, ':by': actor, ':zero': 0, ':one': 1, ':v': student.version ?? 0, ':gid': ref.guardianId },
+        ExpressionAttributeValues: values,
       },
     });
   }
-  for (const familyId of group.payerFamilyIds) {
+  for (const familyId of new Set(group.payerFamilyIds)) {
     const family = families.get(familyId);
     if (!family) continue;
     items.push({
