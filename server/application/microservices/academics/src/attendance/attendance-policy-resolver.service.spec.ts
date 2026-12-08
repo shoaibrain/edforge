@@ -41,6 +41,13 @@ describe('AttendancePolicyResolverService.resolveEffectivePolicy', () => {
     expect(r.archetype).toBe('PABSON');
   });
 
+  it('with no schoolId, skips the school read and returns the tenant default with schoolId null (#1628 R4B-12)', async () => {
+    h.reader.getArchetype.mockResolvedValue('PABSON');
+    const r = await h.service.resolveEffectivePolicy(undefined, ctx);
+    expect(h.identityClient.getSchoolConfiguration).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ schoolId: null, effectiveMode: 'daily_presence', modeSource: 'archetype' });
+  });
+
   it('GENERIC archetype default is per_section_granular', async () => {
     h.identityClient.getSchoolConfiguration.mockResolvedValue(null);
     h.reader.getArchetype.mockResolvedValue('GENERIC');

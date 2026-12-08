@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.14.0] — prepared 2026-12-08 (publish is an owner action)
+
+### Fixed (R4B-10)
+- `<InvoicePdf>`, `<ReceiptPdf>` and `<StatementPdf>` headers fall back to `branding.primaryColor` when the template carries no `brandingOverrides.primaryColor`, matching `<ClassListPdf>`; with neither set the header keeps `DEFAULT_COLORS.primary`. `accentColor` is unchanged.
+
 ## [0.13.0] — prepared 2026-11-20 (publish is an owner action)
 
 Publish **after** `@aibrains/shared-types@0.111.0`; the dependency is `^0.111.0`. Consumers on `^0.12.0` must bump.

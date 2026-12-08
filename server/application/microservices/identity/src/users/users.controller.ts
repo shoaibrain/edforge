@@ -198,7 +198,10 @@ export class UsersController {
     }
     
     // Get school assignments with school names for Shell context
-    const assignments = await this.usersService.getUserAssignments(context.userId, context);
+    const [assignments, tenantIdentity] = await Promise.all([
+      this.usersService.getUserAssignments(context.userId, context, { workableSchoolsOnly: true }),
+      this.usersService.getTenantIdentity(context),
+    ]);
     
     // Merge Cognito data (source of truth) with DynamoDB data (extensions)
     // Cognito fields take precedence for core identity, DynamoDB provides extensions
@@ -214,7 +217,7 @@ export class UsersController {
       globalRole: currentUser.user.globalRole as 'TenantAdmin' | 'TenantUser',
       status: dynamoUser?.status || 'active' as 'active' | 'inactive' | 'pending' | 'suspended',
       tenantId: context.tenantId,
-      tenantName: undefined, // Will be populated by Shell context from /tenants/{id} call
+      ...tenantIdentity,
       assignments,
       defaultSchoolId: currentUser.user.preferences?.defaultSchoolId,
       lastLoginAt: dynamoUser?.lastLoginAt || undefined,

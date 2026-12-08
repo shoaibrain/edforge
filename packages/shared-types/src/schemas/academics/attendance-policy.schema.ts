@@ -15,7 +15,8 @@ export const attendancePolicySourceSchema = z.enum(['school', 'tenant', 'archety
 export type AttendancePolicySource = z.infer<typeof attendancePolicySourceSchema>;
 
 export const attendancePolicyResponseSchema = z.object({
-  schoolId: z.string(),
+  /** `null` when no school was named: the tenant default (archetype, else platform) — #1628 R4B-12. */
+  schoolId: z.string().nullable(),
   /** Resolved attendance mode for this school. */
   effectiveMode: attendancePolicySchema,
   /** Provenance of the mode. */

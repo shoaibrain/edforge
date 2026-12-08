@@ -42,6 +42,34 @@ export function staffOnDate(
   return [...currentStaff(section).filter(applies), ...(section.staffHistory ?? []).filter(applies)];
 }
 
+export type TeachingRole = 'primary' | 'co' | 'staff';
+
+/**
+ * #1628 R4B-1: the one "who teaches this classroom on a date" rule, shared by
+ * section scope (`DataScopeService`), the section-staff write grant and the
+ * "sections I teach" reads. The teacher of record is `primary`, an assistant
+ * teacher `co`, any other classroom position `staff`.
+ */
+export function teachingRoleOnDate(
+  section: StaffFields & Pick<CourseSection, 'staffHistory'>,
+  staffId: string,
+  date: string,
+): TeachingRole | null {
+  const positions = staffOnDate(section, date).filter((s) => s.staffId === staffId).map((s) => s.classroomPosition);
+  if (positions.length === 0) return null;
+  if (positions.includes('TeacherOfRecord')) return 'primary';
+  if (positions.includes('AssistantTeacher')) return 'co';
+  return 'staff';
+}
+
+export function teachesOnDate(
+  section: StaffFields & Pick<CourseSection, 'staffHistory'>,
+  staffId: string,
+  date: string,
+): boolean {
+  return teachingRoleOnDate(section, staffId, date) !== null;
+}
+
 export function teacherIdsOf(staff: readonly SectionStaff[]): { primaryTeacherId?: string; coTeacherIds: string[] } {
   return {
     primaryTeacherId: staff.find((s) => s.classroomPosition === 'TeacherOfRecord')?.staffId,

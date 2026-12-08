@@ -287,6 +287,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       // PaymentsService.recordManualPayment validates payment currency
       // against tenant currency.
       { module: PaymentsModule, name: 'PaymentsModule' },
+      // DashboardService buckets monthlyCollections by the school's calendar.
+      { module: DashboardModule, name: 'DashboardModule' },
     ];
 
     it.each(consumerModules)(

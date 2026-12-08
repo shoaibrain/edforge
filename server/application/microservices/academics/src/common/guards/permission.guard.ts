@@ -100,6 +100,10 @@ export class PermissionGuard implements CanActivate {
       return true;
     }
 
+    if (!schoolId && permission.allowAnySchool) {
+      return this.checkAnySchool(user, permission, request);
+    }
+
     if (!schoolId) {
       this.logger.warn(
         `Permission check failed: no schoolId found for ${permission.resource}:${permission.action} ` +
@@ -184,6 +188,34 @@ export class PermissionGuard implements CanActivate {
     }
 
     return true;
+  }
+
+  /** #1628 R4B-12: a tenant-wide read, allowed when the caller holds the permission at any of their schools. */
+  private async checkAnySchool(user: GuardRequest['user'], permission: RequiredPermission, request: GuardRequest & { method?: string; path?: string }): Promise<boolean> {
+    const cacheKey = `${user.userId}:*:${permission.resource}:${permission.action}`;
+    const cached = this.permissionCache.get(cacheKey);
+    let allowed: boolean;
+    if (cached && Date.now() - cached.cachedAt < PERMISSION_CACHE_TTL_MS) {
+      allowed = cached.allowed;
+    } else {
+      const result = await this.identityClient.checkPermissionAnySchool(user.userId, permission.resource, permission.action, {
+        tenantId: user.tenantId,
+        userId: user.userId,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+        userRole: user.globalRole,
+      });
+      allowed = result.allowed;
+      this.cachePermissionDecision(cacheKey, allowed);
+    }
+    if (allowed) return true;
+    this.auditLogger.logPermissionDenied(
+      { tenantId: user.tenantId, userId: user.userId, userEmail: user.email },
+      permission.resource,
+      permission.action,
+      undefined,
+      `${request.method} ${request.path}`,
+    );
+    throw new ForbiddenException(`Permission denied: ${permission.resource}:${permission.action}`);
   }
 
   /** ACAD-4.B01: a refused write on a `@SectionStaffWrite()` route, granted to staff on that classroom. */

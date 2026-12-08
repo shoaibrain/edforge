@@ -48,7 +48,18 @@ describe('openInvoiceTotals', () => {
       inv('a', 'paid', 100, '2026-11-01'),
       inv('a', 'issued', 999, '2026-11-01', OTHER),
     ] as never, SCHOOL, '2026-12-05');
-    expect(totals.get('a')).toEqual({ overdueAmount: 450.5, openInvoiceCount: 3 });
+    expect(totals.get('a')).toEqual({ overdueAmount: 450.5, openInvoiceCount: 3, oldestDueDate: '2026-11-01', daysLate: 34 });
+  });
+
+  it('oldestDueDate is the earliest due date still owing money; daysLate never goes below 0', () => {
+    const totals = openInvoiceTotals([
+      inv('a', 'issued', 100, '2026-12-20'),
+      inv('a', 'issued', 100, '2026-12-10'),
+      inv('a', 'issued', 0, '2026-01-01'),
+      inv('b', 'partially_paid', 50, '2026-12-05T00:00:00Z'),
+    ] as never, SCHOOL, '2026-12-05');
+    expect(totals.get('a')).toMatchObject({ overdueAmount: 0, oldestDueDate: '2026-12-10', daysLate: 0 });
+    expect(totals.get('b')).toMatchObject({ overdueAmount: 0, oldestDueDate: '2026-12-05', daysLate: 0 });
   });
 });
 

@@ -18,6 +18,15 @@ import { uuidSchema } from '../common';
 // STUDENT ACCOUNT RESPONSE
 // ============================================================================
 
+export const payerContactSchema = z.object({
+  name: z.string(),
+  relationship: z.string().optional(),
+  phone: z.string().optional(),
+  source: z.enum(['contact', 'guardian']),
+});
+
+export type PayerContact = z.infer<typeof payerContactSchema>;
+
 export const billingAccountResponseSchema = z.object({
   id: uuidSchema,
   studentId: uuidSchema,
@@ -79,6 +88,17 @@ export const billingAccountResponseSchema = z.object({
   // are omitted when the invoices cannot be read.
   overdueAmount: z.number().nonnegative().optional(),
   openInvoiceCount: z.number().int().nonnegative().optional(),
+  // Earliest `dueDate` among the open invoices still owing money, and the
+  // calendar days from it to today (school day), never below 0. Omitted with
+  // `overdueAmount` when the invoices cannot be read, and when nothing is owed.
+  oldestDueDate: z.string().optional(),
+  daysLate: z.number().int().nonnegative().optional(),
+  // `include=payerContact` only: who to call about the account, from the
+  // student's primary guardian (else the first one), skipping guardians with
+  // a contact restriction. `source: 'contact'` when the linked Contact record
+  // supplied the name and phone. Null when no guardian can be contacted;
+  // omitted when it could not be read.
+  payerContact: payerContactSchema.nullable().optional(),
 });
 
 export type BillingAccount = z.infer<typeof billingAccountResponseSchema>;
@@ -176,6 +196,32 @@ export const studentAccountFilterSchema = z.object({
 });
 
 export type StudentAccountFilterDto = z.infer<typeof studentAccountFilterSchema>;
+
+export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate']);
+export type StudentAccountsSort = z.infer<typeof studentAccountsSortEnum>;
+
+/**
+ * Query of `GET /finance/schools/{schoolId}/student-accounts`. The first six
+ * keep their behaviour; the server validates `sort`, `minDaysLate` and
+ * `include` with this schema.
+ */
+export const studentAccountsListQuerySchema = z.object({
+  studentId: z.string().optional(),
+  hasOutstandingBalance: z.string().optional(),
+  limit: z.string().optional(),
+  cursor: z.string().optional(),
+  search: z.string().optional(),
+  enrollment: z.string().optional(),
+  sort: studentAccountsSortEnum.optional().describe(
+    'Rank the accounts with overdue invoices, highest first (tie: the other key, then studentId). '
+      + 'One page only: `limit` defaults to 20 (max 100), `hasMore` is false and no cursor is returned. '
+      + 'Accounts with nothing past due are left out; `enrollment` applies, `studentId`, `search`, `cursor` and `hasOutstandingBalance` do not. `partial: true` (and no items) when the open invoices cannot be read in full.',
+  ),
+  minDaysLate: z.coerce.number().int().min(0).optional().describe('With `sort`: only accounts at least this many days late.'),
+  include: z.enum(['payerContact']).optional().describe('`payerContact`: add each row\'s payer contact.'),
+});
+
+export type StudentAccountsListQuery = z.infer<typeof studentAccountsListQuerySchema>;
 
 // ============================================================================
 // LEDGER ENTRY

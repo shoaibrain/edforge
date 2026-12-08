@@ -64,6 +64,8 @@ export interface SchoolConfiguration extends BaseEntity {
   // Attendance Domain epic (S2.T1): per-school attendance mode, inherited from
   // the tenant default at create time. Optional for legacy rows.
   attendancePolicy?: AttendancePolicy;
+  /** #1628 R4B-4: school days before today checked for missing attendance. */
+  attendanceBacklogDays?: number;
 
   // Schedule Settings
   schoolDays: number[];    // 0=Sun, 1=Mon, ... 6=Sat

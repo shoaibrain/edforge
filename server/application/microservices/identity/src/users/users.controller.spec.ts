@@ -34,6 +34,7 @@ describe('UsersController — GET /users/me', () => {
   const mockUsersService = {
     getUser: jest.fn(),
     getUserAssignments: jest.fn(),
+    getTenantIdentity: jest.fn(),
   };
 
   const mockRolesService = {
@@ -93,6 +94,7 @@ describe('UsersController — GET /users/me', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockUsersService.getUserAssignments.mockResolvedValue(assignments);
+    mockUsersService.getTenantIdentity.mockResolvedValue({ tenantName: 'Test Org', archetype: 'PABSON' });
 
     const moduleRef = await Test.createTestingModule({
       controllers: [UsersController],
@@ -126,6 +128,28 @@ describe('UsersController — GET /users/me', () => {
     expect(result.defaultSchoolId).toBe('school-1');
     expect(result.userId).toBe('user-123');
     expect(result.assignments).toEqual(assignments);
+  });
+
+  it('carries the tenant name and archetype, and asks only for workable schools (#1628 R4B-1)', async () => {
+    mockAuthService.getCurrentUser.mockResolvedValue(buildCurrentUser(undefined));
+    mockUsersService.getUser.mockResolvedValue(dynamoUser);
+
+    const result = await controller.getCurrentUser(tenant, req);
+
+    expect(result.tenantName).toBe('Test Org');
+    expect(result.archetype).toBe('PABSON');
+    expect(mockUsersService.getUserAssignments).toHaveBeenCalledWith('user-123', expect.anything(), { workableSchoolsOnly: true });
+  });
+
+  it('leaves tenantName and archetype off when the tenant read degrades', async () => {
+    mockAuthService.getCurrentUser.mockResolvedValue(buildCurrentUser(undefined));
+    mockUsersService.getUser.mockResolvedValue(dynamoUser);
+    mockUsersService.getTenantIdentity.mockResolvedValue({});
+
+    const result = await controller.getCurrentUser(tenant, req);
+
+    expect(result).not.toHaveProperty('tenantName');
+    expect(result).not.toHaveProperty('archetype');
   });
 
   it('omits defaultSchoolId when preferences are undefined', async () => {

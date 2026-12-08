@@ -137,6 +137,8 @@ export const updateSchoolConfigSchema = z.object({
   features: schoolFeaturesSchema.optional(),
   // Sprint E.0.2
   municipalityConfig: municipalityConfigSchema.optional(),
+  /** #1628 R4B-4: school days before today checked for missing attendance. The one field a Principal may edit. */
+  attendanceBacklogDays: z.number().int().min(1).max(30).optional(),
 });
 
 export type UpdateSchoolConfigDto = z.infer<typeof updateSchoolConfigSchema>;
@@ -172,9 +174,13 @@ export const schoolConfigResponseSchema = z.object({
   features: schoolFeaturesSchema,
   // Sprint E.0.2 — read-through of per-school municipality binding
   municipalityConfig: municipalityConfigSchema.optional(),
+  /** #1628 R4B-4: the attendance backlog window in school days (default 5, 1–30). */
+  attendanceBacklogDays: z.number().int().optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
 
 export type SchoolConfigResponseDto = z.infer<typeof schoolConfigResponseSchema>;
 
+/** #1628 R4B-4: the attendance backlog window used when a school has not set one. */
+export const DEFAULT_ATTENDANCE_BACKLOG_DAYS = 5;

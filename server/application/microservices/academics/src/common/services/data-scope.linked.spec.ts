@@ -31,7 +31,7 @@ function fakeDynamo(onePage = false) {
   const queryGSI = jest.fn(async (...args: any[]) => {
     const sk: string = args[3];
     const startKey = args[10];
-    if (sk === 'SECTION#') return { items: [{ sectionId: 'sec-1' }], hasMore: false };
+    if (sk === 'SECTION#') return { items: [{ sectionId: 'sec-1', primaryTeacherId: 'staff-1' }], hasMore: false };
     if (sk === 'SEC_ENROLL#sec-1#') {
       return { items: [{ studentId: 'class-kid-a' }, { studentId: 'class-kid-b' }], hasMore: false };
     }

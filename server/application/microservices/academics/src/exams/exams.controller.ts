@@ -111,7 +111,7 @@ export class ExamsController {
    */
   @Get('exam-pattern')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'exams', action: 'view' })
+  @RequirePermission({ resource: 'exams', action: 'view', allowAnySchool: true })
   async getExamPattern(
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
