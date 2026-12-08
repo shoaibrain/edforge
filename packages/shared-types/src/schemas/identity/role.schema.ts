@@ -150,6 +150,8 @@ export const checkPermissionSchema = z.object({
   resource: z.string().min(1),
   action: permissionActionSchema,
   schoolId: z.string().optional(),
+  /** #1628 R4B-12: with no schoolId, allow when the caller holds the permission at any active school. */
+  anySchool: z.boolean().optional(),
 });
 
 export type CheckPermissionDto = z.infer<typeof checkPermissionSchema>;

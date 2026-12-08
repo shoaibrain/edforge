@@ -31,9 +31,10 @@ import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { clampLimit, searchTerm, localIsoDate } from '@app/common-utils';
 import { decodeWalk, encodeWalk, matchStudents, resumeAt, searchableStudents } from '../common/search/finance-search';
-import { openInvoiceTotals, readOpenInvoices } from './open-invoices';
+import { openInvoiceTotals, readOpenInvoices, type OpenInvoiceTotals } from './open-invoices';
 import type {
   BillingAccount,
+  StudentAccountsSort,
   StudentAccountSummary,
   StudentLedgerEntry,
   LedgerEntryType,
@@ -47,6 +48,41 @@ import type {
 /** Matched students read per BatchGetItem, and at most per searched page (then a cursor). */
 const ACCOUNT_SEARCH_CHUNK = 100;
 const ACCOUNT_SEARCH_MAX_EXAMINED = 500;
+const RANKED_DEFAULT_LIMIT = 20;
+const RANKED_MAX_LIMIT = 100;
+
+export interface StudentAccountListOptions {
+  studentId?: string;
+  /** Student name (any part) or student number; case- and diacritic-insensitive. */
+  search?: string;
+  hasOutstandingBalance?: boolean;
+  enrollment?: EnrollmentFilter;
+  limit?: number;
+  cursor?: string;
+  /** Rank the accounts with overdue invoices instead of paging the school; see `studentAccountsListQuerySchema`. */
+  sort?: StudentAccountsSort;
+  minDaysLate?: number;
+  include?: 'payerContact';
+}
+
+export interface StudentAccountListResult {
+  items: BillingAccount[];
+  lastEvaluatedKey?: string;
+  hasMore: boolean;
+  partial?: boolean;
+  sort?: StudentAccountsSort;
+}
+
+/** Highest first by `sort`, then by the other key, then studentId. */
+export function compareRanked(sort: StudentAccountsSort) {
+  const key = (t: OpenInvoiceTotals) =>
+    sort === 'daysLate' ? [t.daysLate ?? 0, t.overdueAmount] : [t.overdueAmount, t.daysLate ?? 0];
+  return ([aId, a]: [string, OpenInvoiceTotals], [bId, b]: [string, OpenInvoiceTotals]): number => {
+    const [a1, a2] = key(a);
+    const [b1, b2] = key(b);
+    return b1 - a1 || b2 - a2 || (aId < bId ? -1 : aId > bId ? 1 : 0);
+  };
+}
 /** `enrollment` on the account list and summary: only students the roster has as active. */
 export type EnrollmentFilter = 'active';
 
@@ -259,18 +295,21 @@ export class StudentAccountsService {
   async list(
     schoolId: string,
     context: RequestContext,
-    options: {
-      studentId?: string;
-      /** Student name (any part) or student number; case- and diacritic-insensitive. */
-      search?: string;
-      hasOutstandingBalance?: boolean;
-      enrollment?: EnrollmentFilter;
-      limit?: number;
-      cursor?: string;
-    } = {},
-  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    options: StudentAccountListOptions = {},
+  ): Promise<StudentAccountListResult> {
+    const result = await this.listAccounts(schoolId, context, options);
+    if (options.include !== 'payerContact') return result;
+    return { ...result, items: await this.withPayerContacts(result.items, context) };
+  }
+
+  private async listAccounts(
+    schoolId: string,
+    context: RequestContext,
+    options: StudentAccountListOptions,
+  ): Promise<StudentAccountListResult> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const enrolled = await this.enrolledPredicate(schoolId, context, options.enrollment);
+    if (options.sort) return this.rankedAccounts(schoolId, context, client, { ...options, sort: options.sort, enrolled });
 
     // A caller that knows the student wants THAT student's account, not a
     // page of the school. The canonical key is (schoolId, studentId), so
@@ -323,6 +362,72 @@ export class StudentAccountsService {
         await this.enrichWithStudentDirectory(page.items.map(billingAccountEntityToDto), schoolId, context), schoolId, context, client,
       ),
     };
+  }
+
+  /**
+   * The school's accounts with money past due, ranked by `sort` and cut to
+   * `limit`, from one read of the school's open invoices. `partial` with no
+   * rows when that read fails or stops at its ceiling: a ranking over part of
+   * the invoices would put the wrong students first.
+   */
+  private async rankedAccounts(
+    schoolId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    options: { sort: StudentAccountsSort; minDaysLate?: number; limit?: number; enrolled?: (studentId: string) => boolean },
+  ): Promise<StudentAccountListResult> {
+    const { sort } = options;
+    const requested = Math.floor(Number(options.limit ?? RANKED_DEFAULT_LIMIT)) || RANKED_DEFAULT_LIMIT;
+    const limit = Math.min(RANKED_MAX_LIMIT, Math.max(1, requested));
+    let totals: Map<string, OpenInvoiceTotals>;
+    try {
+      const [rows, timeZone] = await Promise.all([
+        readOpenInvoices(this.dynamoDBClient, client, context, schoolId),
+        this.identityClient.getTenantTimezone(context).catch(() => null),
+      ]);
+      if (!rows) {
+        this.logger.warn(`list sort=${sort}: open invoices past the read ceiling; ranking left out`);
+        return { items: [], hasMore: false, sort, partial: true };
+      }
+      totals = openInvoiceTotals(rows, schoolId, localIsoDate(timeZone));
+    } catch (err) {
+      this.logger.warn(`list sort=${sort}: open invoices unavailable; ranking left out: ${err instanceof Error ? err.message : String(err)}`);
+      return { items: [], hasMore: false, sort, partial: true };
+    }
+
+    const minDaysLate = options.minDaysLate ?? 0;
+    const ranked = [...totals]
+      .filter(([studentId, t]) =>
+        t.overdueAmount > 0 && (t.daysLate ?? 0) >= minDaysLate && (!options.enrolled || options.enrolled(studentId)))
+      .sort(compareRanked(sort))
+      .slice(0, limit);
+    const rows = await this.dynamoDBClient.batchGetItems<BillingAccountEntity>(
+      client,
+      ranked.map(([studentId]) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.billingAccount(schoolId, studentId) })),
+    );
+    const byStudent = new Map(rows.map((r) => [r.studentId, r]));
+    const accounts = ranked.flatMap(([studentId]) => {
+      const row = byStudent.get(studentId);
+      return row ? [billingAccountEntityToDto(row)] : [];
+    });
+    const enriched = await this.enrichWithStudentDirectory(accounts, schoolId, context);
+    return {
+      items: enriched.map((a) => ({ ...a, ...totals.get(a.studentId) })),
+      hasMore: false,
+      sort,
+    };
+  }
+
+  /** `include=payerContact`: fail-soft, a failed read leaves the field out. */
+  private async withPayerContacts(items: BillingAccount[], context: RequestContext): Promise<BillingAccount[]> {
+    if (items.length === 0) return items;
+    try {
+      const contacts = await this.identityClient.directReads.payerContacts(items.map((a) => a.studentId), context);
+      return items.map((a) => (contacts.has(a.studentId) ? { ...a, payerContact: contacts.get(a.studentId) ?? null } : a));
+    } catch (err) {
+      this.logger.warn(`list: payer contacts unavailable for ${items.length} accounts; left out: ${err instanceof Error ? err.name : 'error'}`);
+      return items;
+    }
   }
 
   private async enrolledPredicate(

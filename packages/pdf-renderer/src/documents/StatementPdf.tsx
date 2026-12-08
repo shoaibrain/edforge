@@ -278,7 +278,7 @@ export const StatementPdf: React.FC<
     showSchoolAddress: template.header.showSchoolAddress,
     showContact: template.header.showContact,
     tagline: template.header.tagline,
-    primaryColor: template.brandingOverrides?.primaryColor,
+    primaryColor: template.brandingOverrides?.primaryColor ?? branding.primaryColor,
   };
   const headerBranding = {
     logoSrc: template.brandingOverrides?.logoSrc ?? branding.logoSrc,

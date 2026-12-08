@@ -57,6 +57,7 @@ describe('PermissionGuard', () => {
   beforeEach(async () => {
     identityClient = {
       checkPermission: jest.fn(),
+      checkPermissionAnySchool: jest.fn(),
     } as any;
 
     const module: TestingModule = await Test.createTestingModule({
@@ -110,6 +111,37 @@ describe('PermissionGuard', () => {
     await expect(guard.canActivate(context)).rejects.toThrow(
       'Missing required parameter: schoolId',
     );
+  });
+
+  describe('allowAnySchool (#1628 R4B-12)', () => {
+    beforeEach(() => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'exams', action: 'view', allowAnySchool: true });
+    });
+
+    it('allows a non-admin with no schoolId who holds the permission at any school', async () => {
+      identityClient.checkPermissionAnySchool.mockResolvedValue({ allowed: true });
+      expect(await guard.canActivate(createMockContext(mockUser))).toBe(true);
+      expect(identityClient.checkPermissionAnySchool).toHaveBeenCalledWith('user-1', 'exams', 'view', expect.objectContaining({ tenantId: 'tenant-1' }));
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('refuses with 403, not 400, when the caller holds it nowhere', async () => {
+      identityClient.checkPermissionAnySchool.mockResolvedValue({ allowed: false });
+      await expect(guard.canActivate(createMockContext(mockUser))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('caches the decision per user, resource and action', async () => {
+      identityClient.checkPermissionAnySchool.mockResolvedValue({ allowed: true });
+      await guard.canActivate(createMockContext(mockUser));
+      await guard.canActivate(createMockContext(mockUser));
+      expect(identityClient.checkPermissionAnySchool).toHaveBeenCalledTimes(1);
+    });
+
+    it('a schoolId on the request still uses the per-school check', async () => {
+      identityClient.checkPermission.mockResolvedValue({ allowed: true });
+      expect(await guard.canActivate(createMockContext(mockUser, {}, { schoolId: 'school-1' }))).toBe(true);
+      expect(identityClient.checkPermissionAnySchool).not.toHaveBeenCalled();
+    });
   });
 
   it('should extract schoolId from params', async () => {

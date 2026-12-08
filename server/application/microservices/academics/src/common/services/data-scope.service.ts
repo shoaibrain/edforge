@@ -28,6 +28,7 @@ import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
+import { teachesOnDate } from '../../sections/section-staff';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
 import type { GuardianLink } from '../entities/guardian-link.entity';
@@ -283,17 +284,17 @@ export class DataScopeService {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-      // Query GSI1 for sections at this school the teacher owns OR co-teaches.
-      // Matching coTeacherIds grants a section's roster to its co-teachers
-      // (assistants) in addition to the primary teacher. The resulting 'section'
-      // scope (sectionIds + studentIds) gates per-section attendance writes.
-      const sections = await this.everyGSI1Page<CourseSection>(
+      // #1628 R4B-1: the teacher's sections are the ones they are on today by
+      // `teachesOnDate` (staff[] plus dated staffHistory), the same rule the
+      // section-staff write grant and the "sections I teach" reads use.
+      const today = new Date().toISOString().slice(0, 10);
+      const sections = (await this.everyGSI1Page<CourseSection>(
         client,
         GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
         'SECTION#',
-        '(primaryTeacherId = :teacherId OR contains(coTeacherIds, :teacherId)) AND isActive = :isActive',
-        { ':teacherId': staffId, ':isActive': true },
-      );
+        'isActive = :isActive',
+        { ':isActive': true },
+      )).filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && teachesOnDate(s, staffId, today));
 
       const sectionIds = sections.map(s => s.sectionId);
 

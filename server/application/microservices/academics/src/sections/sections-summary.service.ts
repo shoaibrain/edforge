@@ -7,7 +7,13 @@
  */
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
-import { markState, type SectionsSummaryQueryDto, type SectionsSummaryResponseDto, type SectionSummaryItemDto } from '@aibrains/shared-types';
+import {
+  markState,
+  type SectionClassworkSummaryDto,
+  type SectionsSummaryQueryDto,
+  type SectionsSummaryResponseDto,
+  type SectionSummaryItemDto,
+} from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -17,10 +23,39 @@ import type { CourseSection } from '../common/entities/course.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { AssignmentGrade, Grade } from '../common/entities/grade.entity';
+import type { ClassworkItem, ClassworkTopic } from '../common/entities/classwork.entity';
+import { teachingRoleOnDate } from './section-staff';
 
 type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+type Term = { termId: string; startDate: string; endDate: string };
+
+/** #1628 R4B-2: one classroom's classwork health; `term` undefined means no term resolved. */
+export function classworkHealth(items: ClassworkItem[], topics: number, date: string, term: Term | undefined): SectionClassworkSummaryDto {
+  const byStatus: Record<string, number> = {};
+  const byType: Record<string, number> = {};
+  const weekEnd = addDays(date, 6);
+  let dueNext7Days = 0;
+  let lastPublishedAt: string | null = null;
+  for (const item of items) {
+    byStatus[item.status] = (byStatus[item.status] ?? 0) + 1;
+    byType[item.type] = (byType[item.type] ?? 0) + 1;
+    const due = item.dueDate?.slice(0, 10);
+    if (item.status !== 'draft' && due && due >= date && due <= weekEnd) dueNext7Days++;
+    if (item.status === 'published' && item.publishedAt && (!lastPublishedAt || item.publishedAt > lastPublishedAt)) lastPublishedAt = item.publishedAt;
+  }
+  const hasAnyThisTerm = term
+    ? items.some((item) => {
+        const day = (item.dueDate ?? item.publishedAt ?? item.createdAt)?.slice(0, 10);
+        return !!day && day >= term.startDate.slice(0, 10) && day <= term.endDate.slice(0, 10);
+      })
+    : null;
+  return { byStatus, byType, dueNext7Days, topicsCount: topics, lastPublishedAt, hasAnyThisTerm };
+}
 
 export function dayState(studentCount: number, recordedCount: number): SectionSummaryItemDto['attendance']['state'] {
   if (studentCount === 0) return 'empty';
@@ -68,11 +103,18 @@ export class SectionsSummaryService {
     if (query.date !== undefined && !ISO_DAY.test(query.date)) {
       throw new BadRequestException({ code: 'INVALID_DATE', message: 'date must be YYYY-MM-DD', meta: { fields: ['date'] } });
     }
+    if (query.teacher !== undefined && query.teacher !== 'me') {
+      throw new BadRequestException({ code: 'INVALID_TEACHER', message: "teacher must be 'me'", meta: { fields: ['teacher'] } });
+    }
     const date = query.date ?? localIsoDate(await this.identityClient.getTenantTimezone(context));
+    const includes = new Set((query.include ?? '').split(',').map((v) => v.trim()).filter(Boolean));
+    const withClasswork = includes.has('classwork');
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const school = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const [scope, sections, enrollments, records, grades, isSchoolDay] = await Promise.all([
+    const [staffId, classwork, scope, sections, enrollments, records, grades, isSchoolDay] = await Promise.all([
+      query.teacher === 'me' ? this.ownStaffId(context) : Promise.resolve(undefined),
+      withClasswork ? this.schoolClasswork(client, school, schoolId) : Promise.resolve(undefined),
       this.dataScope.resolveScope(context.userId, schoolId, context),
       this.everyPage<CourseSection>(client, 'GSI1', school, 'SECTION#',
         `entityType = :type AND isActive = :live${academicYearId ? ' AND academicYearId = :year' : ''}`,
@@ -89,8 +131,13 @@ export class SectionsSummaryService {
     const recordsBySection = groupBy(records.filter((r) => (r as { isActive?: boolean }).isActive !== false), (r) => r.sectionId);
     const gradesBySection = groupBy(grades, (g) => g.sectionId);
 
-    const items = sections
+    const roleOf = (s: CourseSection) => (staffId ? teachingRoleOnDate(s, staffId, date) : null);
+    const visible = sections
       .filter((s) => this.dataScope.isSectionInScope(scope, s.sectionId))
+      .filter((s) => query.teacher !== 'me' || roleOf(s) !== null);
+    const terms = classwork ? await this.termsFor(schoolId, visible, academicYearId, context) : undefined;
+
+    const items = visible
       .map((s): SectionSummaryItemDto => {
         const roster = new Set((rosterBySection.get(s.sectionId) ?? []).map((e) => e.studentId));
         const byStatus: Record<string, number> = {};
@@ -106,10 +153,68 @@ export class SectionsSummaryService {
           studentCount: roster.size,
           attendance: { recordedCount: recorded.size, byStatus, state: dayState(roster.size, recorded.size) },
           gradebook: termId ? this.gradebook(roster, gradesBySection.get(s.sectionId) ?? []) : null,
+          ...(query.teacher === 'me' ? { teachingRole: roleOf(s)! } : {}),
+          ...(withClasswork
+            ? {
+                classwork: classwork
+                  ? classworkHealth(
+                      classwork.items.get(s.sectionId) ?? [],
+                      classwork.topics.get(s.sectionId) ?? 0,
+                      date,
+                      terms?.(s, date),
+                    )
+                  : null,
+              }
+            : {}),
         };
       });
 
     return { schoolId, date, termId: termId ?? null, isSchoolDay, items };
+  }
+
+  /** #1628 R4B-1: the caller's staff record; none (an admin who teaches nothing) means no classrooms. */
+  private async ownStaffId(context: RequestContext): Promise<string | null> {
+    const { staffId } = await this.identityClient.getOwnStaffId(context.userId, context);
+    return staffId ?? null;
+  }
+
+  /** #1628 R4B-2: the school's classwork and topics grouped by classroom; undefined when a read fails. */
+  private async schoolClasswork(client: Client, school: string, schoolId: string): Promise<{ items: Map<string, ClassworkItem[]>; topics: Map<string, number> } | undefined> {
+    try {
+      const [items, topics] = await Promise.all([
+        this.everyPage<ClassworkItem>(client, 'GSI1', school, 'CLASSWORK#'),
+        this.everyPage<ClassworkTopic>(client, 'GSI1', school, 'CLASSWORK_TOPIC#'),
+      ]);
+      const topicCounts = new Map<string, number>();
+      for (const t of topics) if (t.sectionId) topicCounts.set(t.sectionId, (topicCounts.get(t.sectionId) ?? 0) + 1);
+      return { items: groupBy(items.filter((i) => (i.entityType ?? 'CLASSWORK') === 'CLASSWORK'), (i) => i.sectionId), topics: topicCounts };
+    } catch (err) {
+      this.logger.warn(`sections summary classwork unavailable for ${schoolId}: ${(err as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /** The term of a classroom: its own `termId`, else the grading period holding the date. */
+  private async termsFor(
+    schoolId: string,
+    sections: CourseSection[],
+    academicYearId: string | undefined,
+    context: RequestContext,
+  ): Promise<(s: CourseSection, date: string) => Term | undefined> {
+    const years = [...new Set(sections.map((s) => s.academicYearId ?? academicYearId).filter((y): y is string => !!y))];
+    const byYear = new Map<string, Term[]>();
+    await Promise.all(years.map(async (year) => {
+      try {
+        byYear.set(year, await this.identityClient.getGradingPeriods(schoolId, year, context));
+      } catch (err) {
+        this.logger.warn(`sections summary terms unavailable for ${schoolId}: ${(err as Error).message}`);
+      }
+    }));
+    return (s, date) => {
+      const periods = byYear.get(s.academicYearId ?? academicYearId ?? '') ?? [];
+      return (s.termId ? periods.find((p) => p.termId === s.termId) : undefined)
+        ?? periods.find((p) => p.startDate.slice(0, 10) <= date && p.endDate.slice(0, 10) >= date);
+    };
   }
 
   private async isSchoolDay(schoolId: string, academicYearId: string | undefined, date: string, context: RequestContext): Promise<boolean | null> {

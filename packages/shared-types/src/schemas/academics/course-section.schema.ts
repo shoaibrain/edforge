@@ -243,6 +243,8 @@ export const sectionResponseSchema = z.object({
   updatedAt: isoDateSchema,
   createdBy: z.string().optional(),
   updatedBy: z.string().optional(),
+  /** #1628 R4B-1: with `teacher=me`, the caller's place on the classroom on the date (primary, co or staff). */
+  teachingRole: z.enum(['primary', 'co', 'staff']).optional(),
 });
 
 export type SectionResponseDto = z.infer<typeof sectionResponseSchema>;
