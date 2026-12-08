@@ -406,6 +406,21 @@ describe('IdentityClientService.getFamilyMembers (FB-4.6 client)', () => {
     expect(httpGet.mock.calls[1][0]).toContain(`/families/${FAMILY_ID}/members`);
   });
 
+  it('a family detail with the #1625 payer and guardians fields reads as before', async () => {
+    const httpGet = jest.fn()
+      .mockResolvedValueOnce({ data: {
+        id: FAMILY_ID, name: 'Rai family', payerContactId: 'c1c1c1c1-0000-4000-8000-000000000001',
+        guardians: [{ key: 'k', contactId: 'c1c1c1c1-0000-4000-8000-000000000001', firstName: 'Sita', lastName: 'Rai', contactMasked: false, relationships: ['mother'], studentIds: [STUDENT_1], isPayer: true }],
+      } })
+      .mockResolvedValueOnce({ data: [{ studentId: STUDENT_1, studentName: 'Sunita Rai' }] });
+    const result = await buildClient(httpGet).getFamilyMembers(FAMILY_ID, SCHOOL_ID, ctx);
+    expect(result).toEqual({
+      kind: 'ok',
+      family: { id: FAMILY_ID, name: 'Rai family' },
+      members: [{ studentId: STUDENT_1, studentName: 'Sunita Rai' }],
+    });
+  });
+
   it('members route returning { items } shape is accepted', async () => {
     const httpGet = jest.fn()
       .mockResolvedValueOnce({ data: { id: FAMILY_ID, name: 'Rai family' } })

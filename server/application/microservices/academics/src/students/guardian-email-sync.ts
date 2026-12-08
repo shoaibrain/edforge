@@ -10,7 +10,9 @@ import {
   type UserEmailChangedDetail,
 } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { ContactEntity } from '../common/entities/contact.entity';
+import { contactUpdate, lookupItems } from './contacts/contact-rows';
 import type { Student } from '../common/entities/student.entity';
 
 export interface UserEmailChangedEnvelope {
@@ -69,11 +71,13 @@ export class GuardianEmailSync {
     const email = normaliseEmail(verified.detail.email);
     const client = this.ddb.getSystemClient();
     let students = 0;
+    const contactIds = new Set<string>();
     for (const studentId of await this.linkedStudentIds(tenantId, userId)) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(studentId), true);
       if (!student) continue;
       let changed = false;
       const guardians = (student.guardians ?? []).map((g) => {
+        if (g.userId === userId && g.contactId) contactIds.add(g.contactId);
         if (g.userId !== userId || normaliseEmail(g.email) === email) return g;
         changed = true;
         return { ...g, email };
@@ -88,8 +92,27 @@ export class GuardianEmailSync {
       );
       students++;
     }
-    this.logger.log({ action: 'guardian_email_sync.done', students });
+    const contacts = await this.syncContacts(client, tenantId, [...contactIds], email);
+    this.logger.log({ action: 'guardian_email_sync.done', students, contacts });
     return { students };
+  }
+
+  /** #1625 — the Contact rows of the user carry the new email, with their email lookup moved; conditioned on the version read. */
+  private async syncContacts(client: ReturnType<DynamoDBClientService['getSystemClient']>, tenantId: string, contactIds: string[], email: string): Promise<number> {
+    let synced = 0;
+    for (const contactId of contactIds) {
+      const contact = await this.ddb.getItem<ContactEntity>(client, tenantId, EntityKeyBuilder.contact(contactId), true);
+      if (!contact || contact.isActive === false || normaliseEmail(contact.email) === email) continue;
+      const context = { tenantId, userId: EMAIL_SYNC_ACTOR } as RequestContext;
+      const now = new Date().toISOString();
+      const table = this.ddb.getTableName();
+      await this.ddb.transactWrite(client, [
+        contactUpdate(table, context, contact, { set: { email }, remove: [] }, now),
+        ...lookupItems(table, context, contactId, contact, { ...contact, email }, now),
+      ]);
+      synced++;
+    }
+    return synced;
   }
 
   private async linkedStudentIds(tenantId: string, userId: string): Promise<string[]> {

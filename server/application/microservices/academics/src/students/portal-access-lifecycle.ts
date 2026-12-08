@@ -12,6 +12,7 @@ import {
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { contactLoginClears } from './contacts/contact-login';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -214,6 +215,7 @@ export class AccessExpiryHandler {
       return ended;
     });
     const at = now.toISOString();
+    const loginClears = await contactLoginClears(this.ddb, client, table, item.tenantId, studentId, (student.guardians ?? []).filter((g) => g.userId), at);
     await this.ddb.transactWrite(client, [
       {
         Update: {
@@ -231,6 +233,7 @@ export class AccessExpiryHandler {
       ...users.map((u) => outboxPut(table, newOutboxItem<PortalAccessChangedPayload>(
         item.tenantId, PORTAL_ACCESS_CHANGED, { userId: u.userId, studentId, role: u.role, fromSchoolId: schoolId }, now,
       ))),
+      ...loginClears,
     ]);
     this.logger.log({ action: 'access_expiry.ended', users: users.length });
     return 'ended';

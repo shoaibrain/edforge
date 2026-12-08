@@ -7,6 +7,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import { createStudentContactEntity } from '../common/entities/contact.entity';
 import { matchStudent, guardianPhonesOf } from './student-matching';
 import { mentions, mergeGuardians, rewriteForMerge } from './student-merge';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
@@ -185,6 +186,13 @@ export class StudentMergeService {
         },
       },
     });
+    // #1625 — a carried guardian's Contact gets an association on the survivor.
+    const survivorContacts = new Set((survivor!.guardians ?? []).map((g) => g.contactId).filter(Boolean));
+    for (const g of guardians.slice((survivor!.guardians ?? []).length)) {
+      if (!g.contactId || survivorContacts.has(g.contactId)) continue;
+      items.push({ Put: { TableName: table, Item: createStudentContactEntity(context.tenantId, survivorId, survivor!.primarySchoolId, g.contactId, g, { createdBy: context.userId, now }) } });
+      survivorContacts.add(g.contactId);
+    }
 
     try {
       await this.audit.commit(client, context, items, [{

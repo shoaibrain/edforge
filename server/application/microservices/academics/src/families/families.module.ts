@@ -9,8 +9,8 @@
  * register this module.
  *
  * No AcademicsEventsService: family EventBridge events were dropped as
- * consumer-less by the epic's adversarial review (Appendix B #9) — audit
- * is structured logger lines in FamiliesService.
+ * consumer-less by the epic's adversarial review (Appendix B #9). Family
+ * writes are audited through AcademicAuditService (#1625).
  */
 
 import { Module } from '@nestjs/common';
@@ -22,6 +22,8 @@ import { FamilySearchService } from './family-search';
 import { SiblingDismissalsService } from './sibling-dismissals';
 import { SiblingDismissalsController } from './sibling-dismissals.controller';
 import { GuardianDirectoryService } from '../students/guardian-directory';
+import { ContactsService } from '../students/contacts/contacts.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -49,6 +51,9 @@ import { AuthModule } from '@app/auth';
     GuardianDirectoryService,
     // ACAD-6.B05 — "not a family" for sibling suggestions.
     SiblingDismissalsService,
+    // #1625 — payer Contacts, family guardians and audited family writes.
+    ContactsService,
+    AcademicAuditService,
   ],
   exports: [FamiliesService],
 })

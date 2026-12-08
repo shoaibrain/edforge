@@ -1,6 +1,6 @@
 import { normalizeSearch } from '@app/common-utils';
 import type { Guardian } from '../common/entities/student.entity';
-import { normalisePhone, normaliseEmail } from './guardian-directory';
+import { normalisePhone, normaliseEmail } from './contacts/contact-match';
 
 /**
  * ACAD-5.B06 (#1258.4) — the pure parts of merging two student records.
