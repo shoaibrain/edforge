@@ -19,6 +19,7 @@ import { EntityKeyBuilder, type RequestContext } from '../../common/entities/bas
 import type { Guardian, Student } from '../../common/entities/student.entity';
 import type { FamilyEntity, FamilyMemberEntity } from '../../common/entities/family.entity';
 import {
+  CONTACT_PERSON_FIELDS,
   createContactEntity,
   createStudentContactEntity,
   personOf,
@@ -139,7 +140,12 @@ export class ContactsService {
       let guardian: Guardian = { ...next };
 
       if (contactId && prev?.contactId === contactId) {
-        const change = personChange(prev, next);
+        // A field the payload left out is kept, not cleared: on a shared Contact a removal would reach every
+        // sibling. Clearing a linked person's field is an explicit null on the contacts PATCH.
+        for (const f of CONTACT_PERSON_FIELDS) {
+          if (guardian[f] === undefined && prev[f] !== undefined) (guardian as unknown as Record<string, unknown>)[f] = prev[f];
+        }
+        const change = personChange(prev, guardian);
         if (!isEmptyChange(change)) {
           const contact = await this.loadContact(client, context.tenantId, contactId);
           if (contact) {
@@ -396,7 +402,7 @@ export class ContactsService {
       page.items.forEach((m) => familyIds.add(m.familyId));
     }
     const families = await this.dynamoDBClient.batchGetItems<FamilyEntity>(client, [...familyIds].map((id) => ({ tenantId, entityKey: EntityKeyBuilder.family(id) })));
-    return families.filter((f) => f.isActive && f.payerContactId === contactId);
+    return families.filter((f) => f.isActive !== false && f.payerContactId === contactId);
   }
 
   /** A payer for a family at this school: a live contact with a live child at the school, else 400. */

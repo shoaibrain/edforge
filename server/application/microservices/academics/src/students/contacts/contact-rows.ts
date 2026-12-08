@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type { FamilyPrimaryContactDto } from '@aibrains/shared-types';
 import { EntityKeyBuilder, type RequestContext } from '../../common/entities/base.entity';
@@ -17,6 +18,20 @@ export type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems'
 
 /** One transaction holds 100 operations; the audit row takes the last. */
 export const MAX_CONTACT_TRANSACT_ITEMS = 99;
+
+/** DynamoDB's limit on one TransactWriteItems call. */
+export const MAX_TRANSACT_ITEMS = 100;
+
+/**
+ * The whole transaction a guardian write commits (its own rows, the contact
+ * rows and the audit rows) fits one call; checked by the caller, which alone
+ * knows all of it, so the limit is a clean 409 rather than a DynamoDB 500.
+ */
+export function assertTransactionFits(total: number, id: string): void {
+  if (total > MAX_TRANSACT_ITEMS) {
+    throw new ConflictException({ code: 'CONTACT_TOO_MANY_ROWS', message: 'This change touches too many linked records to write at once', meta: { id, rows: total } });
+  }
+}
 
 /** Guardian fields that describe this child and this person, owned by the association. */
 export const ASSOCIATION_FIELDS = [

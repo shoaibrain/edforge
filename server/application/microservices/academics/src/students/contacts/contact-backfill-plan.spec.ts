@@ -163,7 +163,7 @@ describe('groupItems (#1625)', () => {
     expect(items[0].Put!.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[4].Update).toMatchObject({
       UpdateExpression: expect.stringContaining('guardians[1].contactId = :cid'),
-      ConditionExpression: '(attribute_not_exists(#version) OR #version = :v) AND guardians[1].guardianId = :gid_1',
+      ConditionExpression: '(attribute_not_exists(#version) OR #version = :v) AND guardians[1].guardianId = :gid_1 AND attribute_not_exists(guardians[1].contactId)',
     });
     expect(items[4].Update!.ExpressionAttributeValues).toMatchObject({ ':v': 3, ':gid_1': 'g1' });
     expect(items[5].Update).toMatchObject({ ConditionExpression: 'version = :v AND attribute_not_exists(payerContactId)' });
@@ -181,6 +181,31 @@ describe('groupItems (#1625)', () => {
     expect(keys.filter((k) => k === 'STUDENT_CONTACT#s1#shared-1')).toHaveLength(1);
     const u = items.find((i) => i.Update?.Key?.entityKey === 'STUDENT#s1')!.Update!;
     expect(u.UpdateExpression).toContain('guardians[0].contactId = :cid, guardians[1].contactId = :cid');
-    expect(u.ConditionExpression).toBe('(attribute_not_exists(#version) OR #version = :v) AND guardians[0].guardianId = :gid_0 AND guardians[1].guardianId = :gid_1');
+    expect(u.ConditionExpression).toBe('(attribute_not_exists(#version) OR #version = :v) AND guardians[0].guardianId = :gid_0 AND guardians[1].guardianId = :gid_1 AND attribute_not_exists(guardians[0].contactId) AND attribute_not_exists(guardians[1].contactId)');
+  });
+
+  it('never re-points a row already on another live Contact; reports it instead', () => {
+    const plan = planContactsBackfill({
+      students: [student('s1', [guardian('g1', { contactId: 'c-a' })]), student('s2', [guardian('g2', { contactId: 'c-b' })]), student('s3', [guardian('g3')])],
+      families: [family('f1', { payerContactId: 'c-a' })],
+      members: [member('f1', 's1'), member('f1', 's2'), member('f1', 's3')],
+      existingContactIds: new Set(['c-a', 'c-b']),
+      newId,
+    });
+    const restamped = plan.groups.flatMap((g) => g.rows.map((r) => r.guardianId));
+    expect(restamped).not.toContain('g1');
+    expect(restamped).not.toContain('g2');
+    expect(plan.counts.linkedConflicts).toBeLessThanOrEqual(1);
+  });
+
+  it('binds each stamp to the contactId seen when planned', () => {
+    const s1 = student('s1', [guardian('g1'), guardian('g2', { contactId: 'gone-1', firstName: 'Hari', relationship: 'uncle' as Guardian['relationship'] })]);
+    const plan = planContactsBackfill({ students: [s1], families: [], members: [], existingContactIds: new Set(), newId });
+    const items = plan.groups.flatMap((g) => groupItems('tbl', T, g, new Map([['s1', s1]]), new Map(), 'system:x', NOW));
+    const conditions = items.filter((i) => i.Update?.Key?.entityKey === 'STUDENT#s1').map((i) => i.Update!.ConditionExpression);
+    expect(conditions).toEqual(expect.arrayContaining([
+      expect.stringContaining('attribute_not_exists(guardians[0].contactId)'),
+      expect.stringContaining('guardians[1].contactId = :old_1'),
+    ]));
   });
 });

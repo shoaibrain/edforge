@@ -94,7 +94,7 @@ import {
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { withPrimaryGuardian } from './primary-guardian';
 import { ContactsService, type GuardianPlan } from './contacts/contacts.service';
-import type { TransactItem as ContactTransactItem } from './contacts/contact-rows';
+import { assertTransactionFits, type TransactItem as ContactTransactItem } from './contacts/contact-rows';
 
 // Type alias for backward compatibility with controller
 export type StudentProfileDto = StudentProfileResponseDto;
@@ -265,6 +265,7 @@ export class StudentsService {
     const { client, student, guardians, queued, contactItems } = await this.planStudent(createStudentDto, context, schoolCache);
 
     if (contactItems.length) {
+      assertTransactionFits(1 + (queued?.length ?? 0) + contactItems.length + 1, student.studentId);
       await this.academicAudit().commit(client, context, [
         { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
         ...(queued ?? []).map((item) => this.outbox.transactPut(item)),
@@ -1481,6 +1482,7 @@ export class StudentsService {
         }] : []),
         ...(contactPlan && contactItems.length ? [contactsEvent(student, contactPlan.guardians, contactPlan.fields)] : []),
       ];
+      assertTransactionFits(items.length + events.length, studentId);
       const write = events.length
         ? this.academicAudit().commit(client, context, items, events)
         : this.dynamoDBClient.transactWrite(client, items);

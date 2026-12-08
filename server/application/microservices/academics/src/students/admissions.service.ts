@@ -12,6 +12,7 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import { createFamilyEntity, createFamilyMemberEntity, type FamilyEntity, type FamilyMemberEntity } from '../common/entities/family.entity';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { StudentsService } from './students.service';
+import { assertTransactionFits } from './contacts/contact-rows';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Part = 'student' | 'outbox' | 'enrollment' | 'studentUpdate' | 'family' | 'member' | 'contacts';
@@ -128,6 +129,7 @@ export class AdmissionsService {
     const familyId = dto.family ? await this.familyItems(client, context, schoolId, student, dto, ids?.familyId, push) : undefined;
     if (familyId) event = { ...event, after: { ...event.after, familyId } };
 
+    assertTransactionFits(items.length + 1, student.studentId);
     let outcome: 'committed' | 'already-recorded';
     try {
       outcome = await this.audit.commit(client, context, items, [event]);
