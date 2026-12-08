@@ -10,7 +10,8 @@ import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.enti
 import type { FamilyEntity, FamilyMemberEntity } from '../common/entities/family.entity';
 import type { Student } from '../common/entities/student.entity';
 import { familyEntityToDto } from '../common/mappers/family.mapper';
-import { GuardianDirectoryService, gatherGuardians, normalisePhone, phoneMatches, seesFullContact, toDirectoryItem } from '../students/guardian-directory';
+import { GuardianDirectoryService, gatherGuardians, phoneMatches, seesFullContact, toDirectoryItem } from '../students/guardian-directory';
+import { normalisePhone } from '../students/contacts/contact-match';
 import { listFingerprint } from '../students/student-list-order';
 
 const DEFAULT_LIMIT = 20;

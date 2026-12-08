@@ -46,6 +46,10 @@ export interface FamilyEntity extends BaseEntity {
   name: string;
   /** Display/communication snapshot — NOT a foreign key (epic §4.7 L4). */
   primaryContact: FamilyPrimaryContactDto;
+  /** #1625 — the paying Contact; `primaryContact` is re-synced from it on every Contact edit. */
+  payerContactId?: string;
+  /** #1625 — Contacts of the member children, added as children join. */
+  contactIds?: string[];
   notes?: string;
   isActive: boolean;
 
@@ -93,6 +97,7 @@ export function createFamilyEntity(
   data: {
     name: string;
     primaryContact: FamilyPrimaryContactDto;
+    payerContactId?: string;
     notes?: string;
     createdBy: string;
   },
@@ -106,6 +111,7 @@ export function createFamilyEntity(
     schoolId,
     name: data.name,
     primaryContact: data.primaryContact,
+    ...(data.payerContactId && { payerContactId: data.payerContactId, contactIds: [data.payerContactId] }),
     notes: data.notes,
     isActive: true,
     createdAt: now,

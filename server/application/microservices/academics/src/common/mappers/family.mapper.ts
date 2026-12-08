@@ -18,6 +18,7 @@ export function familyEntityToDto(entity: FamilyEntity): FamilyResponseDto {
     schoolId: entity.schoolId,
     name: entity.name,
     primaryContact: entity.primaryContact,
+    ...(entity.payerContactId && { payerContactId: entity.payerContactId }),
     notes: entity.notes,
     createdBy: entity.createdBy,
     createdAt: entity.createdAt,

@@ -114,7 +114,11 @@ export type EntityType =
   | 'EXTERNAL_EXAM_RETAKE'
   // EPIC-FB Sprint FB-1.2 — FamilyGroup (sibling linkage for family billing)
   | 'FAMILY'
-  | 'FAMILY_MEMBER';
+  | 'FAMILY_MEMBER'
+  // #1625 — Ed-Fi Contact, its dedupe lookups and StudentContactAssociation
+  | 'CONTACT'
+  | 'CONTACT_LOOKUP'
+  | 'STUDENT_CONTACT';
 
 /**
  * Entity key builder for consistent key generation
@@ -378,6 +382,32 @@ export const EntityKeyBuilder = {
     warnIfMissing('familyMember', { familyId, studentId });
     return `FAMILY_MEMBER#${familyId}#${studentId}`;
   },
+
+  /** #1625 — an Ed-Fi Contact, one per person per tenant. */
+  contact: (contactId: string): string => {
+    warnIfMissing('contact', { contactId });
+    return `CONTACT#${contactId}`;
+  },
+
+  /** #1625 — sparse dedupe lookup by normalised phone digits. */
+  contactPhone: (digits: string, contactId: string): string => {
+    warnIfMissing('contactPhone', { digits, contactId });
+    return `CONTACT_PHONE#${digits}#${contactId}`;
+  },
+
+  /** #1625 — sparse dedupe lookup by normalised email. */
+  contactEmail: (email: string, contactId: string): string => {
+    warnIfMissing('contactEmail', { email, contactId });
+    return `CONTACT_EMAIL#${email}#${contactId}`;
+  },
+
+  /** #1625 — StudentContactAssociation; `studentContactPrefix(studentId)` lists a student's contacts. */
+  studentContact: (studentId: string, contactId: string): string => {
+    warnIfMissing('studentContact', { studentId, contactId });
+    return `STUDENT_CONTACT#${studentId}#${contactId}`;
+  },
+
+  studentContactPrefix: (studentId: string): string => `STUDENT_CONTACT#${studentId}#`,
 
   /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
   siblingDismissal: (schoolId: string, pairKey: string): string => {

@@ -87,3 +87,17 @@ export async function academicFlag(key: AcademicFlag, tenantId: string): Promise
 export async function academicFlagOn(key: AcademicFlag, tenantId: string): Promise<boolean> {
   return (await academicFlag(key, tenantId)) === 'enforce';
 }
+
+/**
+ * #1625 — Ed-Fi contacts (the contacts routes and the guardian dual-write) are
+ * on unless switched off: `ACAD_SHARED_CONTACTS_ENABLED=false` in the
+ * environment, or `acadSharedContacts` set to `off`/`false` for the tenant or
+ * globally. Unset reads as on, matching `FAMILY_GROUPS_ENABLED`.
+ */
+export async function sharedContactsEnabled(tenantId: string): Promise<boolean> {
+  if (process.env.ACAD_SHARED_CONTACTS_ENABLED === 'false') return false;
+  const flags = await runtimeFlags().forService(ACADEMIC_FLAGS.acadSharedContacts);
+  const tenantValue = tenantId ? flags[tenantFlagKey('acadSharedContacts', tenantId)] : undefined;
+  const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags.acadSharedContacts;
+  return !(raw === 'off' || raw === 'false');
+}

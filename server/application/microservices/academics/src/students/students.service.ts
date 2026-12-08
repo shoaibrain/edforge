@@ -29,7 +29,7 @@ import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestReco
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, academicFlag, academicFlagOn } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -92,6 +92,8 @@ import {
 } from './iemis-transform';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { withPrimaryGuardian } from './primary-guardian';
+import { ContactsService, type GuardianPlan } from './contacts/contacts.service';
+import type { TransactItem as ContactTransactItem } from './contacts/contact-rows';
 
 // Type alias for backward compatibility with controller
 export type StudentProfileDto = StudentProfileResponseDto;
@@ -174,6 +176,7 @@ export class StudentsService {
     private readonly iemisAuditLogger: IemisAuditLogger,
     private readonly iemisImportJobsService: IemisImportJobsService,
     @Optional() private readonly auditService?: AcademicAuditService,
+    @Optional() private readonly contactsService?: ContactsService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -258,9 +261,15 @@ export class StudentsService {
     schoolCache?: RequestScopedSchoolCache,
   ): Promise<StudentResponseDto> {
     this.logger.debug(`createStudent: entry, schoolId=${createStudentDto.schoolId}`);
-    const { client, student, guardians, queued } = await this.planStudent(createStudentDto, context, schoolCache);
+    const { client, student, guardians, queued, contactItems } = await this.planStudent(createStudentDto, context, schoolCache);
 
-    if (queued?.length) {
+    if (contactItems.length) {
+      await this.academicAudit().commit(client, context, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
+        ...(queued ?? []).map((item) => this.outbox.transactPut(item)),
+        ...contactItems,
+      ], [contactsEvent(student, guardians)]);
+    } else if (queued?.length) {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: this.dynamoDBClient.getTableName(), Item: student } },
         ...queued.map((item) => this.outbox.transactPut(item)),
@@ -283,7 +292,7 @@ export class StudentsService {
     context: RequestContext,
     schoolCache?: RequestScopedSchoolCache,
     ids: { studentId?: string } = {},
-  ): Promise<{ client: DynamoDBDocumentClient; student: Student; guardians: Guardian[]; queued: OutboxItem[] | undefined }> {
+  ): Promise<{ client: DynamoDBDocumentClient; student: Student; guardians: Guardian[]; queued: OutboxItem[] | undefined; contactItems: ContactTransactItem[] }> {
 
     // BASIC CRITICAL: fetch the school from identity service. Two jobs in one call:
     //   1. Existence check (getSchool throws NotFoundException on 404 — fail-closed
@@ -450,8 +459,10 @@ export class StudentsService {
       }
     );
 
-    const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, guardians, context);
-    return { client, student, guardians, queued };
+    const contactPlan = await this.contactPlan(client, context, student, [], guardians);
+    if (contactPlan) student.guardians = contactPlan.guardians;
+    const queued = await this.guardianProvisioning(studentId, createStudentDto.schoolId, student.guardians, context);
+    return { client, student, guardians: student.guardians, queued, contactItems: contactPlan?.items ?? [] };
   }
 
   /**
@@ -528,6 +539,14 @@ export class StudentsService {
   private academicAudit(): AcademicAuditService {
     if (!this.auditService) throw new Error('StudentsService: AcademicAuditService is not provided');
     return this.auditService;
+  }
+
+  /** #1625 — the Contact rows a guardian write needs, or nothing when contacts are off or not wired. */
+  private async contactPlan(
+    client: DynamoDBDocumentClient, context: RequestContext, student: Pick<Student, 'studentId' | 'primarySchoolId'>, before: Guardian[], after: Guardian[],
+  ): Promise<GuardianPlan | undefined> {
+    if (!this.contactsService || !this.auditService || !(await this.contactsService.enabled(context.tenantId))) return undefined;
+    return this.contactsService.planGuardianWrites(client, context, student, before, after);
   }
 
   /** A queued provisioning item as a TransactWrite Put, for a caller's own transaction (ACAD-5.B08). */
@@ -1309,6 +1328,8 @@ export class StudentsService {
     const unlinkedUserIds = new Set<string>();
     // CORE-5.B07 — guardians this update adds.
     const addedGuardians: Guardian[] = [];
+    // #1625 — the Contact rows written with the guardians.
+    let contactPlan: GuardianPlan | undefined;
 
     // Apply mapped entity updates
     for (const [key, value] of Object.entries(entityUpdates)) {
@@ -1352,14 +1373,18 @@ export class StudentsService {
               hasPortalAccess: stored?.hasPortalAccess ?? false,
               ...(stored?.userId ? { userId: stored.userId } : {}),
               ...(stored?.contactUniqueId ? { contactUniqueId: stored.contactUniqueId } : {}),
+              ...(stored?.contactId ? { contactId: stored.contactId } : g.contactId && !stored ? { contactId: g.contactId } : {}),
             };
             if (portalIntent) merged.portalIntent = true;
             else delete merged.portalIntent;
             if (!stored) newIds.add(merged.guardianId);
             return merged;
           }));
-          values[':guardians'] = mergedGuardians;
-          addedGuardians.push(...mergedGuardians.filter((g) => newIds.has(g.guardianId)));
+          const plan = await this.contactPlan(client, context, student, student.guardians ?? [], mergedGuardians);
+          const stamped = plan?.guardians ?? mergedGuardians;
+          if (plan) contactPlan = plan;
+          values[':guardians'] = stamped;
+          addedGuardians.push(...stamped.filter((g) => newIds.has(g.guardianId)));
         } else {
           updates.push(`${key} = :${key}`);
           values[`:${key}`] = value;
@@ -1411,7 +1436,8 @@ export class StudentsService {
       values[':previousEmisId'] = emisCorrection.previousEmisId;
     }
     let updatedStudent: Student;
-    if (!emisCorrection && unlinkedUserIds.size === 0 && !queued?.length) {
+    const contactItems = contactPlan?.items ?? [];
+    if (!emisCorrection && unlinkedUserIds.size === 0 && !queued?.length && !contactItems.length) {
       updatedStudent = await this.dynamoDBClient.updateItem<Student>(
         client,
         context.tenantId,
@@ -1441,20 +1467,29 @@ export class StudentsService {
           Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) } },
         })),
         ...outboxItems.map((item) => this.outbox.transactPut(item)),
+        ...contactItems,
       ];
-      const write = emisCorrection
-        ? this.academicAudit().commit(client, context, items, [{
+      const events: AcademicAuditEvent[] = [
+        ...(emisCorrection ? [{
           schoolId: student.primarySchoolId,
           action: 'STUDENT_EMIS_ID_CORRECTED',
           target: { type: 'Student', id: studentId },
           before: { emisStudentId: emisCorrection.previousEmisId },
           after: { emisStudentId: emisCorrection.newEmisId },
           reason: emisCorrection.reason,
-        }])
+        }] : []),
+        ...(contactPlan && contactItems.length ? [contactsEvent(student, contactPlan.guardians, contactPlan.fields)] : []),
+      ];
+      const write = events.length
+        ? this.academicAudit().commit(client, context, items, events)
         : this.dynamoDBClient.transactWrite(client, items);
       await write.catch((err: unknown) => {
-        if (emisCorrection && !guard && (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+        if ((emisCorrection || contactItems.length) && !guard && (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
           throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'The student record changed meanwhile; read it again and retry', meta: { studentId } });
+        }
+        const studentRefused = (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed';
+        if (contactItems.length && !studentRefused && (err as { name?: string }).name === 'TransactionCanceledException') {
+          throw new ConflictException({ code: 'STUDENT_CHANGED', message: 'A linked guardian record changed meanwhile; read it again and retry', meta: { studentId } });
         }
         return versionConflictOr(err, guard, 0);
       });
@@ -3078,3 +3113,12 @@ export class StudentsService {
   }
 }
 
+/** #1625 — the audit row of a guardian write's Contact rows: ids and changed field names, never values. */
+function contactsEvent(student: Pick<Student, 'studentId' | 'primarySchoolId'>, guardians: Guardian[], fields: string[] = []): AcademicAuditEvent {
+  return {
+    schoolId: student.primarySchoolId,
+    action: 'STUDENT_CONTACTS_SYNCED',
+    target: { type: 'Student', id: student.studentId },
+    after: { contactIds: guardians.map((g) => g.contactId).filter(Boolean), ...(fields.length && { fields }) },
+  };
+}

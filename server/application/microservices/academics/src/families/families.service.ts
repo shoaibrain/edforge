@@ -13,8 +13,9 @@
  * `attribute_not_exists(entityKey)` on the member row. See the residual-race
  * note on `addMember`.
  *
- * Audit: structured logger lines on every mutation (actor + target ids),
- * matching sibling-service practice. No EventBridge family events — the
+ * Audit: create, update and member link are written with their audit row
+ * through AcademicAuditService (#1625); every mutation also logs actor and
+ * target ids. No EventBridge family events — the
  * epic's adversarial review dropped them as consumer-less (Appendix B #9);
  * FamiliesModule is therefore excluded from the module-wiring spec's
  * AcademicsEventsService write-path check.
@@ -25,6 +26,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   NotFoundException,
   ConflictException,
   BadRequestException,
@@ -49,7 +51,9 @@ import {
   familyMemberEntityToDto,
 } from '../common/mappers/family.mapper';
 import type {
+  FamilyDetailResponseDto,
   FamilyListResponseDto,
+  FamilyPrimaryContactDto,
   FamilyResponseDto,
   FamilyMemberDto,
   StudentFamilyViewDto,
@@ -57,6 +61,15 @@ import type {
   UpdateFamilyDto,
   AddFamilyMemberDto,
 } from '@aibrains/shared-types';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { Guardian } from '../common/entities/student.entity';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { ContactsService } from '../students/contacts/contacts.service';
+import {
+  contactToPrimaryContact,
+  type TransactItem,
+} from '../students/contacts/contact-rows';
+import { matchesPrimaryContact, normaliseEmail, normalisePhone } from '../students/contacts/contact-match';
 
 export interface ListFamiliesParams {
   /** Case-insensitive name-prefix filter (matched against gsi1sk uppercase). */
@@ -66,14 +79,48 @@ export interface ListFamiliesParams {
 }
 
 function isConditionalCheckFailed(err: unknown): boolean {
-  return (err as { name?: string })?.name === 'ConditionalCheckFailedException';
+  const name = (err as { name?: string })?.name;
+  return name === 'ConditionalCheckFailedException' || name === 'TransactionCanceledException';
 }
+
+function cancelledAt(err: unknown, index: number): boolean {
+  return (err as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
+}
+
+/**
+ * #1625 (HQ ruling) — the payer a newly added child brings to a family with
+ * none: the first of the child's guardians (primary first) that has a Contact
+ * and matches the family's typed `primaryContact` by phone, email or full
+ * name. No match leaves the family as typed.
+ */
+export function autoPayerFor(family: Pick<FamilyEntity, 'payerContactId' | 'primaryContact'>, guardians: Guardian[] = []): Guardian | undefined {
+  if (family.payerContactId) return undefined;
+  const ordered = [...guardians.filter((g) => g.isPrimary), ...guardians.filter((g) => !g.isPrimary)];
+  return ordered.find((g) => g.contactId && matchesPrimaryContact(family.primaryContact, g));
+}
+
+/** The typed snapshot with the payer's phone and email filled where it had none; the typed name is kept. */
+function fillMissing(primary: FamilyPrimaryContactDto, g: Pick<Guardian, 'phone' | 'email'>): FamilyPrimaryContactDto {
+  return {
+    ...primary,
+    ...(!primary.phone && g.phone && { phone: g.phone.slice(0, 20) }),
+    ...(!primary.email && g.email && { email: g.email }),
+  };
+}
+
+const samePrimaryContact = (a: FamilyPrimaryContactDto | undefined, b: FamilyPrimaryContactDto | undefined): boolean =>
+  !!a && !!b && a.name.trim().toLowerCase() === b.name.trim().toLowerCase()
+  && normalisePhone(a.phone) === normalisePhone(b.phone) && normaliseEmail(a.email) === normaliseEmail(b.email);
 
 @Injectable()
 export class FamiliesService {
   private readonly logger = new Logger(FamiliesService.name);
 
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    @Optional() private readonly contacts?: ContactsService,
+    @Optional() private readonly audit?: AcademicAuditService,
+  ) {}
 
   // ============================================================================
   // FB-1.3 — CRUD
@@ -85,17 +132,30 @@ export class FamiliesService {
     context: RequestContext,
   ): Promise<FamilyResponseDto> {
     this.logger.debug(`createFamily: entry, schoolId=${schoolId} name=${dto.name}`);
+    if (!dto.primaryContact && !dto.payerContactId) {
+      throw new BadRequestException({ code: 'FAMILY_CONTACT_REQUIRED', message: 'Give a primaryContact or a payerContactId' });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const payer = dto.payerContactId ? await this.requireContacts().resolvePayer(client, context.tenantId, schoolId, dto.payerContactId) : undefined;
 
     const familyId = uuid();
     const entity = createFamilyEntity(context.tenantId, familyId, schoolId, {
       name: dto.name,
-      primaryContact: dto.primaryContact,
+      primaryContact: payer ? contactToPrimaryContact(payer) : dto.primaryContact!,
+      payerContactId: payer?.contactId,
       notes: dto.notes,
       createdBy: context.userId,
     });
 
-    await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+    const put: TransactItem = { Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } };
+    if (this.audit) {
+      await this.audit.commit(client, context, [put], [{
+        schoolId, action: 'FAMILY_CREATED', target: { type: 'Family', id: familyId },
+        after: { fields: Object.keys(dto).filter((k) => k !== 'schoolId').sort(), ...(payer && { payerContactId: payer.contactId }) },
+      }]);
+    } else {
+      await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+    }
 
     this.logger.log(
       `Family created: familyId=${familyId} schoolId=${schoolId} by=${context.userId}`,
@@ -107,11 +167,14 @@ export class FamiliesService {
     familyId: string,
     schoolId: string,
     context: RequestContext,
-  ): Promise<FamilyResponseDto> {
+  ): Promise<FamilyDetailResponseDto> {
     this.logger.debug(`getFamily: entry, familyId=${familyId} schoolId=${schoolId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entity = await this.getActiveFamilyOrThrow(client, context.tenantId, familyId, schoolId);
-    return familyEntityToDto(entity);
+    if (!this.contacts) return { ...familyEntityToDto(entity), guardians: [] };
+    const members = await this.dynamoDBClient.query<FamilyMemberEntity>(client, context.tenantId, `FAMILY_MEMBER#${familyId}#`);
+    const guardians = await this.contacts.familyGuardians(client, context, schoolId, entity.payerContactId, members.items.map((m) => m.studentId));
+    return { ...familyEntityToDto(entity), guardians };
   }
 
   async listFamilies(
@@ -168,7 +231,7 @@ export class FamiliesService {
     this.logger.debug(
       `updateFamily: entry, familyId=${familyId} schoolId=${schoolId} fields=${Object.keys(dto).join(',')}`,
     );
-    if (dto.name === undefined && dto.primaryContact === undefined && dto.notes === undefined) {
+    if (dto.name === undefined && dto.primaryContact === undefined && dto.payerContactId === undefined && dto.notes === undefined) {
       throw new BadRequestException('Update body must contain at least one field');
     }
 
@@ -197,26 +260,54 @@ export class FamiliesService {
       expressionValues[':name'] = dto.name;
       expressionValues[':gsi1sk'] = familyGsi1sk(dto.name);
     }
-    if (dto.primaryContact !== undefined) {
+    const removeParts: string[] = [];
+    const payer = await this.payerUpdate(client, context, schoolId, existing, dto);
+    if (payer.primaryContact !== undefined) {
       updateParts.push('primaryContact = :primaryContact');
-      expressionValues[':primaryContact'] = dto.primaryContact;
+      expressionValues[':primaryContact'] = payer.primaryContact;
     }
+    if (payer.payerContactId) {
+      updateParts.push('payerContactId = :payerContactId', 'contactIds = :contactIds');
+      expressionValues[':payerContactId'] = payer.payerContactId;
+      expressionValues[':contactIds'] = [...new Set([...(existing.contactIds ?? []), payer.payerContactId])];
+    }
+    if (payer.removePayer) removeParts.push('payerContactId');
     if (dto.notes !== undefined) {
       updateParts.push('notes = :notes');
       expressionValues[':notes'] = dto.notes;
     }
 
+    const updateExpression = `SET ${updateParts.join(', ')}${removeParts.length ? ` REMOVE ${removeParts.join(', ')}` : ''}`;
+    const names = Object.keys(expressionNames).length > 0 ? expressionNames : undefined;
     let updated: FamilyEntity;
     try {
-      updated = await this.dynamoDBClient.updateItem<FamilyEntity>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.family(familyId),
-        `SET ${updateParts.join(', ')}`,
-        expressionValues,
-        'version = :currentVersion',
-        Object.keys(expressionNames).length > 0 ? expressionNames : undefined,
-      );
+      if (this.audit) {
+        await this.audit.commit(client, context, [{
+          Update: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.family(familyId) },
+            UpdateExpression: updateExpression,
+            ConditionExpression: 'version = :currentVersion',
+            ExpressionAttributeValues: expressionValues,
+            ...(names && { ExpressionAttributeNames: names }),
+          },
+        }], [{
+          schoolId, action: 'FAMILY_UPDATED', target: { type: 'Family', id: familyId },
+          before: { fields: Object.keys(dto).sort() },
+          after: { fields: Object.keys(dto).sort(), ...(payer.payerContactId && { payerContactId: payer.payerContactId }), ...(payer.removePayer && { payerContactId: null }) },
+        }]);
+        updated = (await this.dynamoDBClient.getItem<FamilyEntity>(client, context.tenantId, EntityKeyBuilder.family(familyId), true))!;
+      } else {
+        updated = await this.dynamoDBClient.updateItem<FamilyEntity>(
+          client,
+          context.tenantId,
+          EntityKeyBuilder.family(familyId),
+          updateExpression,
+          expressionValues,
+          'version = :currentVersion',
+          names,
+        );
+      }
     } catch (err) {
       // Review F5 — the version-guard condition failing means another
       // writer got in between the read and this update; surface a 409
@@ -317,7 +408,7 @@ export class FamiliesService {
     );
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    await this.getActiveFamilyOrThrow(client, context.tenantId, familyId, schoolId);
+    const family = await this.getActiveFamilyOrThrow(client, context.tenantId, familyId, schoolId);
 
     const student = await this.dynamoDBClient.getItem<Student>(
       client,
@@ -350,9 +441,21 @@ export class FamiliesService {
       addedBy: context.userId,
     });
 
+    const familyChange = this.memberContactChange(family, student.guardians);
     try {
-      await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+      if (this.audit) {
+        const table = this.dynamoDBClient.getTableName();
+        const items: TransactItem[] = [{ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } }];
+        if (familyChange) items.push({ Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: family.entityKey }, ...familyChange.update } });
+        await this.audit.commit(client, context, items, [{
+          schoolId, action: 'FAMILY_MEMBER_ADDED', target: { type: 'Family', id: familyId },
+          after: { studentId, ...(familyChange?.payerContactId && { payerContactId: familyChange.payerContactId }) },
+        }]);
+      } else {
+        await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+      }
     } catch (err) {
+      if (cancelledAt(err, 1)) throw new ConflictException('Family was modified concurrently; refresh and retry');
       if (isConditionalCheckFailed(err)) {
         // Lost a same-row race — the member row appeared between the
         // pre-check and the put.
@@ -490,6 +593,59 @@ export class FamiliesService {
   // ============================================================================
   // Internal helpers
   // ============================================================================
+
+  /**
+   * #1625 — what an update does to the payer link. A `payerContactId` links
+   * that contact and takes `primaryContact` from it; `null` unlinks and keeps
+   * the snapshot as typed. A `primaryContact` alone (a form echoing it back)
+   * keeps the link while it still names the payer, and unlinks only when it
+   * names a different person (HQ ruling).
+   */
+  private async payerUpdate(
+    client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, existing: FamilyEntity, dto: UpdateFamilyDto,
+  ): Promise<{ primaryContact?: FamilyPrimaryContactDto; payerContactId?: string; removePayer?: boolean }> {
+    if (dto.payerContactId) {
+      const payer = await this.requireContacts().resolvePayer(client, context.tenantId, schoolId, dto.payerContactId);
+      return { primaryContact: contactToPrimaryContact(payer), payerContactId: payer.contactId };
+    }
+    if (dto.payerContactId === null) return { primaryContact: dto.primaryContact, removePayer: !!existing.payerContactId };
+    if (dto.primaryContact === undefined || !existing.payerContactId) return { primaryContact: dto.primaryContact };
+    if (samePrimaryContact(dto.primaryContact, existing.primaryContact)) return { primaryContact: dto.primaryContact };
+    const payer = this.contacts ? await this.contacts.loadContact(client, context.tenantId, existing.payerContactId) : undefined;
+    const stillPayer = !!payer && matchesPrimaryContact(dto.primaryContact, payer);
+    return { primaryContact: dto.primaryContact, removePayer: !stillPayer };
+  }
+
+  /**
+   * #1625 — the family row change a new member brings: the child's Contacts
+   * joined to `contactIds`, and the payer per `autoPayerFor` when the family
+   * has none. Nothing when neither changes.
+   */
+  private memberContactChange(family: FamilyEntity, guardians: Guardian[] | undefined): {
+    update: { UpdateExpression: string; ConditionExpression: string; ExpressionAttributeValues: Record<string, unknown> };
+    payerContactId?: string;
+  } | undefined {
+    const known = new Set(family.contactIds ?? []);
+    const contactIds = [...new Set([...known, ...(guardians ?? []).map((g) => g.contactId).filter((c): c is string => !!c)])];
+    const payer = autoPayerFor(family, guardians);
+    if (contactIds.length === known.size && !payer) return undefined;
+    const sets = ['contactIds = :contactIds', 'updatedAt = :now', 'version = version + :one'];
+    const values: Record<string, unknown> = { ':contactIds': contactIds, ':now': new Date().toISOString(), ':one': 1, ':v': family.version };
+    if (payer) {
+      sets.push('payerContactId = :payer', 'primaryContact = :primaryContact');
+      values[':payer'] = payer.contactId;
+      values[':primaryContact'] = fillMissing(family.primaryContact, payer);
+    }
+    return {
+      update: { UpdateExpression: `SET ${sets.join(', ')}`, ConditionExpression: 'version = :v', ExpressionAttributeValues: values },
+      payerContactId: payer?.contactId,
+    };
+  }
+
+  private requireContacts(): ContactsService {
+    if (!this.contacts) throw new Error('FamiliesService: ContactsService is not provided');
+    return this.contacts;
+  }
 
   /** Family row lookup, 404 on missing or wrong-school (no cross-school leak). */
   private async getFamilyOrThrow(

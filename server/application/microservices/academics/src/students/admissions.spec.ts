@@ -26,7 +26,7 @@ function build(over: { scope?: any; family?: any; memberOf?: string; transact?: 
   const audit: any = { commit: over.transact ?? jest.fn().mockResolvedValue('committed') };
   const students: any = {
     checkDuplicateDetailed: jest.fn().mockResolvedValue([]),
-    planStudent: jest.fn(async () => ({ client: {}, student: { studentId: STUDENT, studentNumber: 'N-1', firstName: 'Asha', lastName: 'Rai', status: 'pending' }, guardians: [], queued: [] })),
+    planStudent: jest.fn(async () => ({ client: {}, student: { studentId: STUDENT, studentNumber: 'N-1', firstName: 'Asha', lastName: 'Rai', status: 'pending' }, guardians: [], queued: [], contactItems: [] })),
     outboxPut: jest.fn(),
     afterStudentCreated: jest.fn(),
   };
