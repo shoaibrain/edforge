@@ -6,6 +6,20 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.113.0] — prepared 2026-12-08 (publish is an owner action)
+
+Ed-Fi Contact + StudentContactAssociation + Family unification (#1625, refs #1477, #1602). Response additions are optional; consumers on `^0.112.x` must bump.
+
+### Added
+- Academics
+  - `contact.schema`: `contactPhoneSchema`, `contactEmailSchema`, `contactStudentAssociationSchema`, `contactResponseSchema`, `contactListQuerySchema` (`search`, `familyId`, `missingPhone`, `portalLink`, `mode=list|candidateMatches`, `limit`, `cursor`), `contactCandidateMatchSchema`, `contactListPageSchema`, `CONTACT_LIST_MODES` for `GET /academics/schools/:schoolId/contacts[/:contactUniqueId]`.
+  - `guardianSchema.contactId` (optional): stamped by the server on every guardian row; sent on a new guardian only to link an existing Contact.
+  - `familyResponseSchema.payerContactId` (optional); `familyGuardianSummarySchema`, `familyDetailResponseSchema` (`GET …/families/:familyId` adds `guardians[]` with `isPayer`).
+  - `createFamilySchema.payerContactId` and `updateFamilySchema.payerContactId` (`null` unlinks).
+
+### Changed
+- `createFamilySchema.primaryContact` is optional: a create names `primaryContact` or `payerContactId` (the service refuses neither with 400).
+
 ## [0.112.0] — prepared 2026-12-07 (publish is an owner action)
 
 Backend V1 close-out API batch (#1550, #1551, #1555, #1511; frontend #853, #854, #867, #869, #871, #872, #873). Every addition is optional or a new schema. Consumers on `^0.111.x` must bump: a caret on 0.x does not cross minors.
