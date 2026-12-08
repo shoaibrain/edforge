@@ -14,6 +14,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
@@ -23,6 +24,7 @@ import { todayIsoDate } from '../common/mappers/invoice.mapper';
 import { subMoney } from '../common/utils/money';
 import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
+import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -64,6 +66,11 @@ export interface FeeTypeBreakdown {
   collectedAmount: number;
 }
 
+export interface AgingSubTotal {
+  count: number;
+  amount: number;
+}
+
 export interface AgingBucket {
   label: string;
   minDays: number;
@@ -72,6 +79,10 @@ export interface AgingBucket {
   amount: number;
   /** Distinct student accounts with an invoice in the bucket. */
   accountCount: number;
+  /** `Current` only: open invoices not yet due (due after today, school day). */
+  notDue?: AgingSubTotal;
+  /** `Current` only: open invoices due today (school day). */
+  dueToday?: AgingSubTotal;
 }
 
 /** Open invoices due from today through the next six days (school timezone), not yet overdue. */
@@ -84,10 +95,20 @@ export interface DueSoonBucket {
 }
 
 export interface MonthlyCollection {
-  month: string; // YYYY-MM
+  /** The school month (`YYYY-MM` in the tenant's calendar, gregorian or Bikram Sambat). */
+  month: string;
   collected: number;
   invoiced: number;
   paymentCount: number;
+  /** First and last AD day of the school month. */
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface OverdueAccountsScope {
+  academicYear?: string;
+  from?: string;
+  to?: string;
 }
 
 export interface DashboardSummary {
@@ -168,11 +189,12 @@ export interface DashboardSummary {
   agingDueNext7Days: DueSoonBucket;
   /**
    * #1610 — distinct student accounts with an open invoice more than 30 days
-   * past due, as of `asOf` (today in the school's timezone). NOW-state: not
-   * narrowed by the date filters. Previous dues (opening balances) carry no
-   * due date and are not counted; see `previousBalanceAccounts`.
+   * past due, as of `asOf` (today in the school's timezone), over the same
+   * filtered invoices the invoice counts use; `scope` echoes the filters
+   * applied. Previous dues (opening balances) carry no due date and are not
+   * counted; see `previousBalanceAccounts`.
    */
-  overdueAccounts: { over30: number; asOf: string };
+  overdueAccounts: { over30: number; asOf: string; scope: OverdueAccountsScope };
   monthlyCollections: MonthlyCollection[];
   recentPayments: Array<{
     id: string;
@@ -218,6 +240,7 @@ export class DashboardService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     @Optional() private readonly identityClient?: IdentityClientService,
+    @Optional() private readonly tenantSettings?: TenantSettingsService,
   ) {}
 
   async getSummary(
@@ -240,12 +263,17 @@ export class DashboardService {
 
     // Fetch all invoices, payments, and (FB-5.5) stored-active agreement
     // rows in parallel
-    const [invoiceRead, paymentRead, agreementRead, accountRead] = await Promise.all([
+    const [invoiceRead, paymentRead, agreementRead, accountRead, timeZone, calendarSystem] = await Promise.all([
       this.fetchAllEntities<InvoiceEntity>(client, gsi1pk, 'INVOICE'),
       this.fetchAllEntities<PaymentEntity>(client, gsi1pk, 'PAYMENT'),
       this.fetchActiveAgreements(client, gsi1pk),
       this.fetchAllEntities<BillingAccountEntity>(client, gsi1pk, 'BILLING_ACCOUNT'),
+      this.identityClient?.getTenantTimezone(context).catch(() => null),
+      this.calendarSystem(context),
     ]);
+    // Day boundaries for aging, the account counts and the months are the school's day.
+    const tz = timeZone || 'UTC';
+    const todayLocal = localIsoDate(tz);
     const allInvoices = invoiceRead.items;
     const allPayments = paymentRead.items;
     const activeAgreementRows = agreementRead.items;
@@ -319,10 +347,6 @@ export class DashboardService {
     const gradeMap = new Map<string, GradeLevelBreakdown>();
     const feeTypeMap = new Map<string, FeeTypeBreakdown>();
 
-    // Day boundaries for aging and the account counts are the school's day.
-    const tz = (await this.identityClient?.getTenantTimezone(context).catch(() => null)) || 'UTC';
-    const todayLocal = localIsoDate(tz);
-
     // Aging buckets: current, 1-30, 31-60, 61-90, 90+
     const agingBuckets: AgingBucket[] = [
       { label: 'Current', minDays: 0, maxDays: 0, count: 0, amount: 0, accountCount: 0 },
@@ -332,6 +356,8 @@ export class DashboardService {
       { label: '90+ days', minDays: 91, maxDays: null, count: 0, amount: 0, accountCount: 0 },
     ];
     const bucketAccounts = agingBuckets.map(() => new Set<string>());
+    const notDue: AgingSubTotal = { count: 0, amount: 0 };
+    const dueToday: AgingSubTotal = { count: 0, amount: 0 };
     const dueSoon: DueSoonBucket = { from: todayLocal, to: addDays(todayLocal, 6), count: 0, accountCount: 0, amount: 0 };
     const dueSoonAccounts = new Set<string>();
 
@@ -343,7 +369,7 @@ export class DashboardService {
       // FB-0.1(d) — past-due partials count as overdue exposure (the sweep
       // no longer flips them to stored-overdue). Deliberate overlap with
       // the partially_paid count; surfaced via pastDuePartiallyPaid.
-      const isPastDuePartial = inv.status === 'partially_paid' && inv.dueDate < today;
+      const isPastDuePartial = inv.status === 'partially_paid' && inv.dueDate < todayLocal;
       if (isPastDuePartial) {
         invoicesByStatus.overdue++;
         pastDuePartialCount++;
@@ -435,6 +461,11 @@ export class DashboardService {
           agingBuckets[i].amount += inv.amountDue;
           bucketAccounts[i].add(inv.studentId);
         }
+        if (daysPastDue <= 0) {
+          const sub = daysPastDue < 0 ? notDue : dueToday;
+          sub.count++;
+          sub.amount += inv.amountDue;
+        }
         if (daysPastDue <= 0 && daysPastDue > -7) {
           dueSoon.count++;
           dueSoon.amount += inv.amountDue;
@@ -454,6 +485,14 @@ export class DashboardService {
 
     // S3-T6: Monthly collection summary
     const monthlyMap = new Map<string, MonthlyCollection>();
+    const monthEntry = (day: string | undefined): MonthlyCollection | undefined => {
+      const m = calendarMonthOf(day, calendarSystem);
+      if (!m) return undefined;
+      const entry = monthlyMap.get(m.month)
+        ?? { month: m.month, collected: 0, invoiced: 0, paymentCount: 0, startDate: m.startDate, endDate: m.endDate };
+      monthlyMap.set(m.month, entry);
+      return entry;
+    };
 
     let previousBalanceCollected = 0;
     for (const pay of completedPayments) {
@@ -464,22 +503,18 @@ export class DashboardService {
       paymentsByGateway[gateway] = (paymentsByGateway[gateway] || 0) + 1;
       paymentsByGatewayAmount[gateway] = (paymentsByGatewayAmount[gateway] || 0) + pay.amount;
 
-      // Aggregate by month
-      const payDate = pay.paidAt || pay.createdAt;
-      const month = payDate.substring(0, 7); // YYYY-MM
-      const existing = monthlyMap.get(month) || { month, collected: 0, invoiced: 0, paymentCount: 0 };
-      existing.collected += pay.amount;
-      existing.paymentCount++;
-      monthlyMap.set(month, existing);
+      const month = monthEntry(schoolDayOf(pay.paidAt || pay.createdAt, tz));
+      if (month) {
+        month.collected += pay.amount;
+        month.paymentCount++;
+      }
     }
 
     // Fill in monthly invoiced amounts
     for (const inv of invoices) {
       if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && invoicedOn(inv)) {
-        const month = invoicedOn(inv).substring(0, 7);
-        const existing = monthlyMap.get(month) || { month, collected: 0, invoiced: 0, paymentCount: 0 };
-        existing.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
-        monthlyMap.set(month, existing);
+        const month = monthEntry(invoicedOn(inv).slice(0, 10));
+        if (month) month.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
       }
     }
 
@@ -527,8 +562,7 @@ export class DashboardService {
       if (pay.status !== 'completed' && pay.status !== 'partially_refunded') continue;
       const ts = pay.paidAt || pay.createdAt;
       if (!ts) continue;
-      const payDay = ts.length === 10 ? ts : localIsoDate(tz, new Date(ts));
-      if (payDay !== todayLocal) continue;
+      if (schoolDayOf(ts, tz) !== todayLocal) continue;
       const refunded = (pay.refunds ?? [])
         .filter(r => r.status === 'completed')
         .reduce((sum, r) => sum + r.amount, 0);
@@ -591,9 +625,25 @@ export class DashboardService {
           collectedAmount: roundMoney(f.collectedAmount),
         }))
         .sort((a, b) => b.totalAmount - a.totalAmount),
-      agingReport: agingBuckets.map((b, i) => ({ ...b, amount: roundMoney(b.amount), accountCount: bucketAccounts[i].size })),
+      agingReport: agingBuckets.map((b, i) => ({
+        ...b,
+        amount: roundMoney(b.amount),
+        accountCount: bucketAccounts[i].size,
+        ...(i === 0 && {
+          notDue: { count: notDue.count, amount: roundMoney(notDue.amount) },
+          dueToday: { count: dueToday.count, amount: roundMoney(dueToday.amount) },
+        }),
+      })),
       agingDueNext7Days: { ...dueSoon, amount: roundMoney(dueSoon.amount), accountCount: dueSoonAccounts.size },
-      overdueAccounts: { over30: overdueAccounts30(allInvoices, todayLocal), asOf: todayLocal },
+      overdueAccounts: {
+        over30: overdueAccounts30(invoices, todayLocal),
+        asOf: todayLocal,
+        scope: {
+          ...(filters.academicYear && { academicYear: filters.academicYear }),
+          ...(filters.from && { from: filters.from }),
+          ...(filters.to && { to: filters.to }),
+        },
+      },
       monthlyCollections: [...monthlyMap.values()]
         .map(m => ({
           ...m,
@@ -612,6 +662,10 @@ export class DashboardService {
     });
 
     return summary;
+  }
+
+  private async calendarSystem(context: RequestContext): Promise<CalendarSystem> {
+    return (await this.tenantSettings?.getCalendarSystem(context).catch(() => null)) ?? 'gregorian';
   }
 
   /**
@@ -690,6 +744,14 @@ export class DashboardService {
 
     return { items: allItems, truncated: false };
   }
+}
+
+/** The school-local day of a stored date or timestamp; undefined when it is not a date. */
+function schoolDayOf(value: string | undefined, timeZone: string): string | undefined {
+  if (!value) return undefined;
+  if (value.length === 10) return value;
+  const at = new Date(value);
+  return Number.isNaN(at.getTime()) ? undefined : localIsoDate(timeZone, at);
 }
 
 /**

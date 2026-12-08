@@ -382,6 +382,46 @@ describe('UsersService', () => {
     });
   });
 
+  describe('getUserAssignments school status (#1628 R4B-1)', () => {
+    beforeEach(() => {
+      mockDynamoDBClientService.query.mockResolvedValue({
+        items: [
+          { schoolId: 's-active', role: 'Principal', isActive: true },
+          { schoolId: 's-setup', role: 'Teacher', isActive: true },
+          { schoolId: 's-inactive', role: 'Teacher', isActive: true },
+          { schoolId: 's-closed', role: 'Teacher', isActive: true },
+          { schoolId: 's-archived', role: 'Teacher', isActive: true },
+        ],
+      });
+      mockDynamoDBClientService.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => ({
+        name: key,
+        status: key.replace('SCHOOL#s-', ''),
+      }));
+    });
+
+    it('leaves inactive, closed and archived schools out of the workable list', async () => {
+      const result = await service.getUserAssignments('user-123', mockContext, { workableSchoolsOnly: true });
+      expect(result.map((a) => [a.schoolId, a.schoolStatus])).toEqual([['s-active', 'active'], ['s-setup', 'setup']]);
+    });
+
+    it('keeps every school for the admin assignments read', async () => {
+      const result = await service.getUserAssignments('user-123', mockContext);
+      expect(result).toHaveLength(5);
+    });
+  });
+
+  describe('getTenantIdentity (#1628 R4B-1)', () => {
+    it('returns the tenant name and archetype', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValue({ name: 'Test Org', archetype: 'GENERIC' });
+      await expect(service.getTenantIdentity(mockContext)).resolves.toEqual({ tenantName: 'Test Org', archetype: 'GENERIC' });
+    });
+
+    it('degrades to {} when the read fails', async () => {
+      mockDynamoDBClientService.getItem.mockRejectedValue(new Error('boom'));
+      await expect(service.getTenantIdentity(mockContext)).resolves.toEqual({});
+    });
+  });
+
   describe('getPreferences', () => {
     it('should return user preferences when found', async () => {
       mockDynamoDBClientService.getItem.mockResolvedValue(mockPreferences);

@@ -14,7 +14,7 @@
  */
 
 import {
-  decodeKey, encodeKey, gsiItemKey, gsiKeyNames, matchesSearch, queryMatches, searchTerm,
+  decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
 } from '@app/common-utils';
 import {
   Injectable,
@@ -49,7 +49,7 @@ import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
-import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf } from './section-staff';
+import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
 
 @Injectable()
 export class SectionsService {
@@ -310,6 +310,44 @@ export class SectionsService {
 
     this.logger.debug(`getSection: found, sectionId=${sectionId}, courseId=${section.courseId}`);
     return sectionEntityToDto(section);
+  }
+
+  /**
+   * #1628 R4B-1: the open classrooms the caller teaches on `date`, by the shared
+   * `teachingRoleOnDate` rule, within the caller's scope. A caller with no staff
+   * record (an admin who teaches nothing) gets none. Not paged: one teacher's
+   * classrooms.
+   */
+  async listTaughtSections(
+    schoolId: string,
+    requestedDate: string | undefined,
+    context: RequestContext,
+    academicYearId?: string,
+  ): Promise<PaginatedResult<SectionResponseDto>> {
+    const date = requestedDate ?? localIsoDate(await this.identityClient.getTenantTimezone(context));
+    const { staffId } = await this.identityClient.getOwnStaffId(context.userId, context);
+    if (!staffId) return { items: [], hasMore: false, total: 0 };
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [scope, sections] = await Promise.all([
+      this.dataScopeService.resolveScope(context.userId, schoolId, context),
+      queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+        const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+          `attribute_exists(courseId) AND isActive = :live${academicYearId ? ' AND academicYearId = :year' : ''}`,
+          { ':live': true, ...(academicYearId && { ':year': academicYearId }) },
+          undefined, pageSize, true, startKey,
+        );
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      }),
+    ]);
+    const items = sections
+      .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed')
+      .filter((s) => scope.type !== 'section' || this.dataScopeService.isSectionInScope(scope, s.sectionId))
+      .flatMap((s) => {
+        const teachingRole = teachingRoleOnDate(s, staffId, date);
+        return teachingRole ? [{ ...sectionEntityToDto(s), teachingRole }] : [];
+      });
+    return { items, hasMore: false, total: items.length };
   }
 
   /**

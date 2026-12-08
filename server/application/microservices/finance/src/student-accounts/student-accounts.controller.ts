@@ -7,7 +7,11 @@ import {
   UseGuards, Req, Res,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
-import { StudentAccountsService, type EnrollmentFilter } from './student-accounts.service';
+import {
+  StudentAccountsService,
+  type EnrollmentFilter,
+  type StudentAccountListResult,
+} from './student-accounts.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { StatementsService } from '../statements/statements.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -19,6 +23,7 @@ import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
+import { studentAccountsListQuerySchema } from '@aibrains/shared-types';
 import type {
   StudentAccountSummary,
   BillingAccount,
@@ -34,6 +39,22 @@ export function parseEnrollmentFilter(raw: unknown): EnrollmentFilter | undefine
     code: FinanceErrors.INVALID_ENROLLMENT_FILTER,
     message: 'Unknown enrollment filter; the only value is "active".',
   });
+}
+
+const rankingQuerySchema = studentAccountsListQuerySchema.pick({ sort: true, minDaysLate: true, include: true });
+
+/** `sort`, `minDaysLate` and `include` on the account list; an empty value is absent, anything invalid a 400. */
+export function parseRankingQuery(raw: { sort?: unknown; minDaysLate?: unknown; include?: unknown }) {
+  const blankToUndefined = (v: unknown) => (v === '' ? undefined : v);
+  const result = rankingQuerySchema.safeParse({
+    sort: blankToUndefined(raw.sort),
+    minDaysLate: blankToUndefined(raw.minDaysLate),
+    include: blankToUndefined(raw.include),
+  });
+  if (!result.success) {
+    throw new BadRequestException({ message: 'Invalid student-accounts query', errors: result.error.issues });
+  }
+  return result.data;
 }
 
 @Controller('finance/schools/:schoolId/student-accounts')
@@ -64,16 +85,24 @@ export class StudentAccountsController {
     @Query('search') search?: string,
     /** `active`: only students the school's roster has as active. */
     @Query('enrollment') enrollment?: unknown,
-  ): Promise<{ items: BillingAccount[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
+    /** `overdueAmount` | `daysLate`: one ranked page of the accounts with money past due. */
+    @Query('sort') sort?: unknown,
+    /** With `sort`: only accounts at least this many days late. */
+    @Query('minDaysLate') minDaysLate?: unknown,
+    /** `payerContact`: each row's payer contact from academics. */
+    @Query('include') include?: unknown,
+  ): Promise<StudentAccountListResult> {
     const enrollmentFilter = parseEnrollmentFilter(enrollment);
+    const ranking = parseRankingQuery({ sort, minDaysLate, include });
     const context = buildRequestContext(tenant, req, schoolId);
     return this.studentAccountsService.list(schoolId, context, {
       studentId: studentId || undefined,
       search,
       hasOutstandingBalance: hasOutstandingBalance === 'true' ? true : undefined,
       enrollment: enrollmentFilter,
-      limit: limit ? parseInt(limit, 10) : 50,
+      limit: limit ? parseInt(limit, 10) : ranking.sort ? undefined : 50,
       cursor,
+      ...ranking,
     });
   }
 

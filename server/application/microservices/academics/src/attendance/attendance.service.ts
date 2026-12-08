@@ -78,8 +78,12 @@ import {
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
-import { deriveNonInstructionalReason, meetsOn, registerDue } from '../common/school-calendar';
+import { deriveNonInstructionalReason, meetsOn } from '../common/school-calendar';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { listAttendance } from './attendance-list';
+import { attendanceDue } from './attendance-due';
+import { attendanceBacklog } from './attendance-backlog';
+import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto } from '@aibrains/shared-types';
 
 const POLICY_CACHE_TTL_MS = 60_000;
 const STUDENT_RATES_CACHE_TTL_MS = 60_000;
@@ -995,41 +999,37 @@ export class AttendanceService {
     };
   }
 
-  /**
-   * Get attendance for a specific date
-   */
-  async getAttendanceByDate(
+  /** #1628 R4B-4: the school days in the school's window with classrooms that have no attendance entered. */
+  async attendanceBacklog(
     schoolId: string,
-    date: string,
+    opts: { teacher?: 'me'; academicYearId?: string },
     context: RequestContext,
-    limit: number = 100
-  ): Promise<PaginatedResult<AttendanceResponseDto>> {
-    this.logger.debug(`getAttendanceByDate: entry, schoolId=${schoolId}, date=${date}, limit=${limit}`);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const result = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-      client,
-      'GSI3',
-      GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date),
-      'SCH_ATTEND#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      limit
+  ): Promise<AttendanceBacklogResponseDto> {
+    if (!this.schoolCalendar) throw new Error('AttendanceService: SchoolCalendarService is not provided');
+    return attendanceBacklog(
+      {
+        dynamoDBClient: this.dynamoDBClient,
+        dataScope: this.dataScopeService,
+        identityClient: this.identityClient,
+        schoolCalendar: this.schoolCalendar,
+        attendanceMode: (id, ctx) => this.resolvedPolicy(id, ctx).then((p) => p.mode).catch((err) => {
+          this.logger.warn(`backlog attendance mode unavailable for ${id}: ${(err as Error).message}`);
+          return undefined;
+        }),
+      },
+      schoolId,
+      opts,
+      context,
     );
+  }
 
-    // Row-level security: filter by user's data scope
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const scopedItems = this.dataScopeService.filterByStudentScope(scope, result.items);
-
-    this.logger.debug(`getAttendanceByDate: found ${result.items.length} records, ${scopedItems.length} after scope filter`);
-
-    return {
-      items: scopedItems.map(a => this.toAttendanceResponse(a)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+  /** #1628 R4B-3: a day's records with status, classroom, paging and guardian-contact options. */
+  async listAttendance(query: AttendanceListQueryDto, context: RequestContext): Promise<PaginatedResult<AttendanceListItemDto>> {
+    return listAttendance(
+      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient },
+      query,
+      context,
+    );
   }
 
   /**
@@ -2337,16 +2337,14 @@ export class AttendanceService {
   ): Promise<void> {
     if (completion.unavailable) return;
     if (day.isInstructionalDay === false) for (const s of completion.sections) if (s.meetsToday !== undefined) s.meetsToday = false;
-    if (await academicFlagOn('acadRegisterSections', tenantId)) {
-      const due = registerDue(completion.sections);
-      completion.sections.forEach((s, i) => { s.expected = due[i]; });
+    const flagOn = await academicFlagOn('acadRegisterSections', tenantId);
+    const due = attendanceDue(completion.sections, day, flagOn, mode);
+    if (!due) return;
+    completion.sections.forEach((s, i) => { s.expected = due[i]; });
+    if (flagOn) {
       completion.totalSections = due.filter(Boolean).length;
       completion.sectionsWithAttendance = completion.sections.filter((s, i) => due[i] && s.isComplete).length;
-      return;
     }
-    if (!mode) return;
-    const due = mode === 'daily_presence' ? registerDue(completion.sections) : completion.sections.map((s) => s.meetsToday !== false);
-    completion.sections.forEach((s, i) => { s.expected = day.isInstructionalDay !== false && due[i]; });
   }
 
   /**

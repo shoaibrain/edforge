@@ -17,6 +17,16 @@ import type { AcademicYearRow } from './identity-client.service';
 const MAX_PAGES = 20;
 const academicsTable = () => process.env.ACADEMICS_TABLE_NAME || 'edforge-academics-basic';
 
+export interface PayerContact {
+  name: string;
+  relationship?: string;
+  phone?: string;
+  source: 'contact' | 'guardian';
+}
+
+/** Concurrent GetItems per payer-contact read: the academics grant has no BatchGetItem. */
+const PAYER_CONTACT_CONCURRENCY = 8;
+
 export interface StudentEnrollmentRecord {
   enrollmentType?: string | null;
   entryDate?: string;
@@ -88,6 +98,47 @@ export class DirectReads {
     };
   }
 
+  /**
+   * Per student, who to call about the account: the primary guardian on the
+   * academics student row (else the first one), skipping contact-restricted
+   * guardians, with the name and phone of the linked Contact row when it is
+   * live. Null when no guardian can be contacted; a student whose row could
+   * not be read is left out of the map.
+   */
+  async payerContacts(studentIds: readonly string[], context: RequestContext): Promise<Map<string, PayerContact | null>> {
+    const client = await this.clientFor(context.tenantId, context.jwtToken);
+    const get = async (entityKey: string) =>
+      (await client.send(new GetCommand({ TableName: academicsTable(), Key: { tenantId: context.tenantId, entityKey } })))
+        .Item as Record<string, unknown> | undefined;
+    const contacts = new Map<string, PayerContact | null>();
+    const ids = [...new Set(studentIds)];
+    let next = 0;
+    const worker = async () => {
+      while (next < ids.length) {
+        const studentId = ids[next++];
+        let student: Record<string, unknown> | undefined;
+        try {
+          student = await get(`STUDENT#${studentId}`);
+        } catch {
+          continue;
+        }
+        const guardian = pickGuardian(student?.guardians);
+        if (!guardian) {
+          contacts.set(studentId, null);
+          continue;
+        }
+        let contact: Record<string, unknown> | undefined;
+        if (str(guardian.contactId)) {
+          contact = await get(`CONTACT#${str(guardian.contactId)}`).catch(() => undefined);
+          if (contact?.isActive === false) contact = undefined;
+        }
+        contacts.set(studentId, toPayerContact(guardian, contact));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PAYER_CONTACT_CONCURRENCY, ids.length) }, worker));
+    return contacts;
+  }
+
   private async queryAll(
     context: RequestContext,
     tableName: string,
@@ -111,4 +162,29 @@ export class DirectReads {
     }
     throw new Error(`${tableName} ${skPrefix.split('#')[0]} read still unfinished after ${MAX_PAGES} pages`);
   }
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+function pickGuardian(guardians: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(guardians)) return undefined;
+  const usable = guardians.filter(
+    (g): g is Record<string, unknown> => !!g && typeof g === 'object' && (g as Record<string, unknown>).contactRestricted !== true,
+  );
+  return usable.find((g) => g.isPrimary === true) ?? usable[0];
+}
+
+function toPayerContact(guardian: Record<string, unknown>, contact: Record<string, unknown> | undefined): PayerContact | null {
+  const nameOf = (row: Record<string, unknown> | undefined) =>
+    row ? [str(row.firstName), str(row.lastName)].filter(Boolean).join(' ') : '';
+  const name = nameOf(contact) || nameOf(guardian);
+  if (!name) return null;
+  const relationship = str(guardian.relationship);
+  const phone = str(contact?.phone) ?? str(guardian.phone);
+  return {
+    name,
+    ...(relationship && { relationship }),
+    ...(phone && { phone }),
+    source: contact ? 'contact' : 'guardian',
+  };
 }
