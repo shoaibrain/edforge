@@ -49,6 +49,7 @@ export type DayOfWeek =
 
 export interface ClassPeriod {
   classPeriodName: string;       // Ed-Fi: classPeriodName
+  classPeriodId?: string;        // The standalone ClassPeriod this block times (see schools/bell-resolution.ts)
   periodNumber: number;
   periodType: PeriodType;
   startTime: string;             // HH:MM format
@@ -124,7 +125,7 @@ export function createBellScheduleEntity(
   data: Omit<BellSchedule, 'tenantId' | 'entityKey' | 'entityType' | 'bellScheduleId' | 'schoolId' | 'periodCount' | 'instructionalPeriodCount'>
 ): BellSchedule {
   const classPeriods = data.classPeriods || [];
-  const instructionalPeriods = classPeriods.filter(p => p.periodType === 'instructional');
+  const instructionalPeriods = classPeriods.filter(p => (p.periodType ?? 'instructional') === 'instructional');
   
   return {
     tenantId,

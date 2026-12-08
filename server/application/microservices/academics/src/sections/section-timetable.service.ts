@@ -1,0 +1,271 @@
+/**
+ * R4B-11 (#1627 item 12) — one day's timetable, in order, with times:
+ * `GET /academics/sections?schoolId=&view=timetable&date=&(teacher=me|staffId=|studentId=|sectionId=)`.
+ *
+ * Schedule model A: classrooms meet in standalone ClassPeriods; the date's
+ * bell (identity's shift profile) is the per-day timing of those periods. A
+ * meeting whose period the date's bell leaves out (a half day) does not take
+ * place. Meetings honour `meetingHistory`, staff honour `staffHistory`, and
+ * single-day cover comes from approved leave naming a substitute.
+ *
+ * Request budget: one sections read (every page), one shift-profile call,
+ * one leave call and one batch get of the attendance markers.
+ */
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type {
+  SectionTimetableQueryDto,
+  SectionTimetableResponseDto,
+  TimetableCoverDto,
+  TimetablePeriodDto,
+} from '@aibrains/shared-types';
+import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import {
+  IdentityClientService,
+  type LeaveCoverRow,
+  type ShiftBellPeriod,
+  type ShiftDay,
+} from '../common/services/identity-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { CourseSection } from '../common/entities/course.entity';
+import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
+import { meetingsOn } from '../common/school-calendar';
+import { SectionRulesService } from './section-rules.service';
+import { staffOnDate, teachingRoleOnDate } from './section-staff';
+
+export interface TimetableInputs {
+  date: string;
+  /** null when identity's shift profile could not be read or had no row for the date. */
+  day: ShiftDay | null;
+  /** The school week, used only for a legacy single-period classroom when the day's status is unknown. */
+  schoolWeek: readonly number[];
+  sections: readonly CourseSection[];
+  /** Approved leave on the date; undefined when the leave read failed. */
+  leave: readonly LeaveCoverRow[] | undefined;
+  /** Who the timetable is for: a staff member (taught + covered), or classrooms chosen by id. */
+  subject: { staffId: string } | { sectionIds: ReadonlySet<string> };
+}
+
+const nullsLast = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
+
+const label = (s: CourseSection) => s.sectionName?.trim() || [s.sectionNumber, s.courseName].filter(Boolean).join(' ');
+
+/** Approved leave of a member of the classroom's staff on the date that names a substitute; the teacher of record's first. */
+export function coverFor(section: CourseSection, date: string, leave: readonly LeaveCoverRow[]): TimetableCoverDto | null {
+  const staff = staffOnDate(section, date);
+  const onLeave = leave.filter((l) => l.substituteStaffId && l.startDate <= date && date <= l.endDate && staff.some((s) => s.staffId === l.staffId));
+  const pick = onLeave.find((l) => teachingRoleOnDate(section, l.staffId, date) === 'primary') ?? onLeave[0];
+  if (!pick?.substituteStaffId) return null;
+  return {
+    substituteStaffId: pick.substituteStaffId,
+    ...(pick.substituteName && { substituteName: pick.substituteName }),
+    ...(pick.leaveId && { leaveId: pick.leaveId }),
+  };
+}
+
+/** The day's periods for the subject, ordered by start time, else by the bell's order; `attendanceTaken` is filled by the caller. */
+export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDto[] {
+  const { date, day, sections, leave, subject } = input;
+  if (day?.isInstructionalDay === false) return [];
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const week = day?.isInstructionalDay === true ? [weekday] : input.schoolWeek;
+  const bellPeriods = new Map<string, ShiftBellPeriod>();
+  for (const p of day?.bell?.periods ?? []) if (p.classPeriodId && !bellPeriods.has(p.classPeriodId)) bellPeriods.set(p.classPeriodId, p);
+
+  const rows: Array<{ period: Omit<TimetablePeriodDto, 'order'>; bellOrder: number }> = [];
+  for (const s of sections) {
+    const cover = leave ? coverFor(s, date, leave) : null;
+    const included = 'staffId' in subject
+      ? teachingRoleOnDate(s, subject.staffId, date) !== null || cover?.substituteStaffId === subject.staffId
+      : subject.sectionIds.has(s.sectionId);
+    if (!included) continue;
+    const staff = [...new Set(staffOnDate(s, date).map((m) => m.staffId))].map((staffId) => ({
+      staffId,
+      ...(staffId === s.primaryTeacherId && s.primaryTeacherName && { name: s.primaryTeacherName }),
+      role: teachingRoleOnDate(s, staffId, date) ?? 'staff',
+    }));
+    for (const m of meetingsOn(s, date, week) ?? []) {
+      if (m.dayOfWeek !== weekday) continue;
+      const bp = bellPeriods.get(m.classPeriodId);
+      if (bellPeriods.size > 0 && !bp) continue;
+      rows.push({
+        bellOrder: bp?.order ?? Number.MAX_SAFE_INTEGER,
+        period: {
+          classPeriodId: m.classPeriodId,
+          periodName: bp?.name ?? (m.classPeriodId === s.classPeriodId ? s.periodName ?? null : null),
+          startTime: bp?.startTime ?? null,
+          endTime: bp?.endTime ?? null,
+          sectionId: s.sectionId,
+          sectionName: label(s),
+          courseName: s.courseName ?? null,
+          room: s.locationRoomNumber || s.roomNumber || null,
+          staff,
+          cover,
+          attendanceTaken: null,
+        },
+      });
+    }
+  }
+  rows.sort((a, b) =>
+    nullsLast(a.period.startTime, b.period.startTime)
+    || a.bellOrder - b.bellOrder
+    || nullsLast(a.period.periodName, b.period.periodName)
+    || a.period.sectionName.localeCompare(b.period.sectionName));
+  return rows.map((r, i) => ({ order: i + 1, ...r.period }));
+}
+
+@Injectable()
+export class SectionTimetableService {
+  private readonly logger = new Logger(SectionTimetableService.name);
+
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly identityClient: IdentityClientService,
+    private readonly dataScopeService: DataScopeService,
+    private readonly sectionRules: SectionRulesService,
+  ) {}
+
+  async timetable(query: SectionTimetableQueryDto, context: RequestContext): Promise<SectionTimetableResponseDto> {
+    const { schoolId } = query;
+    const date = query.date ?? localIsoDate(await this.identityClient.getTenantTimezone(context));
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'student') throw new ForbiddenException({ code: 'TIMETABLE_STAFF_ONLY', message: 'The timetable read is for school staff.' });
+    const leader = scope.type === 'school';
+
+    let staffId: string | undefined;
+    if (query.teacher === 'me' || (query.staffId && !leader)) {
+      const own = await this.identityClient.getOwnStaffId(context.userId, context);
+      if (query.staffId && query.staffId !== own.staffId) {
+        throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "Another staff member's timetable needs a school-wide role." });
+      }
+      staffId = own.staffId;
+    } else if (query.staffId) {
+      staffId = query.staffId;
+    }
+    if (query.studentId && !leader) {
+      throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "A student's timetable needs a school-wide role." });
+    }
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [shift, sections, enrolled] = await Promise.all([
+      this.identityClient.getShiftDay(schoolId, date, context).then(
+        (day) => ({ day, noCalendarRow: day === null }),
+        (error) => {
+          this.logger.warn(`timetable: shift profile unavailable; times null (${error instanceof Error ? error.message : String(error)})`);
+          return { day: null, noCalendarRow: false };
+        },
+      ),
+      this.readSections(client, context, query, date, staffId, scope),
+      query.studentId ? this.studentSectionIds(client, context, schoolId, query.studentId, date, query.academicYearId) : Promise.resolve(undefined),
+    ]);
+    const day = shift.day;
+    const known = day?.isInstructionalDay ?? null;
+    // Unresolved day: the school week places legacy single-period classrooms, and, when the date simply has no
+    // calendar row (identity's 404), decides whether it is a school day, as the school calendar does.
+    const schoolWeek = known === null ? await this.sectionRules.schoolDays(schoolId, context).catch(() => null) : [];
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    const isSchoolDay = known ?? (shift.noCalendarRow && schoolWeek ? schoolWeek.includes(weekday) : null);
+    const base = { date, schoolId, isSchoolDay, bell: day?.bell ? { bellScheduleId: day.bell.bellScheduleId, name: day.bell.name, dayType: day.bell.dayType, source: day.bell.source } : null };
+    if (isSchoolDay === false) return { ...base, bell: null, periods: [] };
+
+    const subject: TimetableInputs['subject'] = staffId
+      ? { staffId }
+      : { sectionIds: new Set<string>(enrolled ?? (query.sectionId ? [query.sectionId] : [])) };
+    const candidates = 'staffId' in subject || subject.sectionIds.size > 0 ? sections : [];
+    if (candidates.length === 0) return { ...base, periods: [] };
+
+    const involvingMe = query.teacher === 'me' || !leader;
+    const leave = await this.identityClient.listApprovedLeave(schoolId, { from: date, to: date, ...(involvingMe && { involving: 'me' as const }) }, context).then(
+      (r) => (r.truncated ? undefined : r.rows),
+      (error) => {
+        this.logger.warn(`timetable: leave unavailable; cover null (${error instanceof Error ? error.message : String(error)})`);
+        return undefined;
+      },
+    );
+    const draft = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject });
+    const taken = await this.attendanceTaken(client, context, date, [...new Set(draft.map((p) => p.sectionId))]);
+    const periods = draft.map((p) => ({ ...p, attendanceTaken: taken ? taken.has(p.sectionId) : null }));
+    this.logger.log(`timetable: periods=${periods.length} sections=${candidates.length} bell=${base.bell?.source ?? 'none'} cover=${leave ? 'read' : 'unavailable'}`);
+    return { ...base, periods, ...(leave === undefined && { coverUnavailable: true as const }) };
+  }
+
+  private async readSections(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    query: SectionTimetableQueryDto,
+    date: string,
+    staffId: string | undefined,
+    scope: Awaited<ReturnType<DataScopeService['resolveScope']>>,
+  ): Promise<CourseSection[]> {
+    const live = (s: CourseSection) =>
+      (s.entityType ?? 'SECTION') === 'SECTION' && !!s.courseId && s.isActive !== false
+      && !(s.status === 'closed' && (!s.endDate || s.endDate < date));
+    if (query.sectionId) {
+      const s = await this.dynamoDBClient.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(query.schoolId, query.sectionId));
+      if (!s || !live(s) || !this.dataScopeService.isSectionInScope(scope, s.sectionId)) {
+        throw new NotFoundException(`Section ${query.sectionId} not found`);
+      }
+      return [s];
+    }
+    if ((query.teacher === 'me' || query.staffId) && !staffId) return [];
+    const year = query.academicYearId;
+    const rows = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, query.schoolId), 'SECTION#', 'begins_with',
+        `attribute_exists(courseId) AND isActive = :live${year ? ' AND academicYearId = :year' : ''}`,
+        { ':live': true, ...(year && { ':year': year }) },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    return rows.filter(live);
+  }
+
+  /** The classrooms the student belonged to on the date at this school (StudentSectionAssociation begin/end). */
+  private async studentSectionIds(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    studentId: string,
+    date: string,
+    academicYearId?: string,
+  ): Promise<string[]> {
+    const rows = await queryEveryPage<SectionEnrollment>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI2', studentId, `SEC_ENROLL#${academicYearId ? `${academicYearId}#` : ''}`, 'begins_with',
+        'tenantId = :tenantId AND schoolId = :schoolId', { ':tenantId': context.tenantId, ':schoolId': schoolId },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    return rows
+      .filter((e) => {
+        const begin = (e.beginDate ?? e.enrolledAt)?.slice(0, 10);
+        if (begin && begin > date) return false;
+        if (e.endDate) return e.endDate >= date;
+        return e.isActive !== false;
+      })
+      .map((e) => e.sectionId);
+  }
+
+  private async attendanceTaken(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    date: string,
+    sectionIds: string[],
+  ): Promise<Set<string> | undefined> {
+    if (sectionIds.length === 0) return new Set();
+    try {
+      const markers = await this.dynamoDBClient.batchGetItems<SectionAttendanceTaken>(
+        client,
+        sectionIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.sectionAttendanceTaken(date, id) })),
+      );
+      return new Set(markers.map((m) => m.sectionId));
+    } catch (error) {
+      this.logger.warn(`timetable: attendance markers unavailable (${error instanceof Error ? error.message : String(error)})`);
+      return undefined;
+    }
+  }
+}

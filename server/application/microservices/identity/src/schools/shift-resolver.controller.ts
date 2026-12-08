@@ -32,7 +32,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { RequestContext } from '../common/entities';
 import {
   ShiftResolverService,
-  ShiftProfileResponse,
+  ShiftProfileWithBell,
 } from './shift-resolver.service';
 
 @Controller('schools/:schoolId/shift-profile')
@@ -44,19 +44,25 @@ export class ShiftResolverController {
    * Resolve the shift profile for a single date.
    *
    * Response: { date, classification, isInstructionalDay, dayOfWeek,
-   *             bellScheduleId?, bellScheduleName?, reason }
+   *             bellScheduleId?, bellScheduleName?, reason, bell }
+   * (`shiftProfileResponseSchema` in @aibrains/shared-types).
    *
    * 404 if no CalendarDate row exists for the date (calendar not yet
    * generated for the AY covering this date).
    */
   @Get()
-  @RequirePermission({ resource: 'scheduling', action: 'view', schoolIdParam: 'schoolId' })
+  @RequirePermission({
+    resource: 'calendar',
+    action: 'view',
+    schoolIdParam: 'schoolId',
+    alternatives: [{ resource: 'scheduling', action: 'view' }],
+  })
   async getShiftProfile(
     @Param('schoolId') schoolId: string,
     @Query('date') date: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<ShiftProfileResponse> {
+  ): Promise<ShiftProfileWithBell> {
     if (!date) {
       throw new BadRequestException(
         'Missing required query parameter: date=YYYY-MM-DD',

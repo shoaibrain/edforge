@@ -59,6 +59,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdempotencyService } from '../common/services/idempotency.service';
 import { S3PresignerService } from '../common/services/s3-presigner.service';
 import { AcademicsTermUsageReaderService } from '../common/services/academics-term-usage-reader.service';
+import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
@@ -131,6 +132,8 @@ describe('Module wiring contract — DI graph completeness', () => {
       // Sprint C.0.7 — BrandingService emits SCHOOL/update audit rows on
       // PATCH /schools/:id/branding (branding is a sub-document of School).
       { module: BrandingModule, name: 'BrandingModule' },
+      // R4B-11 — BellScheduleService + ClassPeriodService audit create/update/delete.
+      { module: MasterScheduleModule, name: 'MasterScheduleModule' },
     ];
 
     it.each(consumerModules)(
@@ -179,6 +182,12 @@ describe('Module wiring contract — DI graph completeness', () => {
   describe('AcademicYearsModule declares the academics term-usage reader (grading-period delete guard)', () => {
     it('AcademicYearsModule.providers contains AcademicsTermUsageReaderService', () => {
       expect(getModuleProviders(AcademicYearsModule)).toContain(AcademicsTermUsageReaderService);
+    });
+  });
+
+  describe('MasterScheduleModule declares the academics section-usage reader (class-period delete guard, R4B-11)', () => {
+    it('MasterScheduleModule.providers contains AcademicsSectionUsageReaderService', () => {
+      expect(getModuleProviders(MasterScheduleModule)).toContain(AcademicsSectionUsageReaderService);
     });
   });
 

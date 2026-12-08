@@ -29,8 +29,10 @@ import {
   RequestContext,
   PaginatedResult,
 } from '../common/entities/base.entity';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateLeaveRequestDto,
+  LeaveCoverItemDto,
   UpdateLeaveRequestDto,
   LeaveRequestResponseDto,
   LeaveFilterDto,
@@ -39,6 +41,11 @@ import type {
 } from '@aibrains/shared-types';
 
 const SCHOOL_LEAVE_MAX_PAGES = 10;
+
+/** Works at `schoolId` now: primary school, or an assignment without an end date. */
+function worksAt(staff: Pick<Staff, 'primarySchoolId' | 'schoolAssignments'>, schoolId: string): boolean {
+  return staff.primarySchoolId === schoolId || (staff.schoolAssignments ?? []).some((a) => a.schoolId === schoolId && !a.endDate);
+}
 
 @Injectable()
 export class LeaveService {
@@ -78,6 +85,10 @@ export class LeaveService {
       throw new NotFoundException('Staff member not found');
     }
 
+    const substitute = createDto.substituteStaffId
+      ? await this.resolveSubstitute(client, createDto.substituteStaffId, staffId, staff.primarySchoolId, context)
+      : undefined;
+
     // Calculate total days
     const totalDays = calculateLeaveDays(
       createDto.startDate,
@@ -104,7 +115,8 @@ export class LeaveService {
         documentUrl: createDto.documentUrl,
         documentFileName: createDto.documentFileName,
         status: 'pending',
-        substituteStaffId: createDto.substituteStaffId,
+        substituteStaffId: substitute?.staffId,
+        substituteStaffName: substitute?.name,
         coverageNotes: createDto.coverageNotes,
         emergencyContact: createDto.emergencyContact as any,
         createdAt: now,
@@ -259,6 +271,79 @@ export class LeaveService {
     return { items: [...away.keys()].sort().map((date) => ({ date, count: away.get(date)!.size })), truncated };
   }
 
+  /**
+   * R4B-11 — leave at the school in `from`..`to` that the caller is away on or
+   * covers as the substitute, without the HR detail. The caller's staff row
+   * is found by their sign-in email; none means no rows.
+   */
+  async schoolLeaveInvolvingMe(
+    schoolId: string,
+    range: { from: string; to: string; status?: LeaveStatus },
+    context: RequestContext,
+  ): Promise<{ items: LeaveCoverItemDto[]; truncated: boolean }> {
+    const me = await this.callerStaffId(context);
+    if (!me) return { items: [], truncated: false };
+    const { items, truncated } = await this.listSchoolLeave(schoolId, range, context);
+    return {
+      items: items
+        .filter((l) => l.staffId === me || l.substituteStaffId === me)
+        .map((l) => ({
+          leaveId: l.leaveId,
+          schoolId: l.schoolId,
+          staffId: l.staffId,
+          staffName: l.staffName,
+          substituteStaffId: l.substituteStaffId ?? null,
+          substituteStaffName: l.substituteStaffName ?? null,
+          startDate: l.startDate,
+          endDate: l.endDate,
+          durationType: l.durationType,
+          hours: l.hours ?? null,
+          status: l.status,
+          coverageNotes: l.coverageNotes ?? null,
+        })),
+      truncated,
+    };
+  }
+
+  private async callerStaffId(context: RequestContext): Promise<string | undefined> {
+    if (!context.email) return undefined;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    // GSI2 (EMAIL#) is not tenant-scoped: filter by tenant (R2.2).
+    const result = await this.dynamoDBClient.queryGSI<Staff>(
+      client,
+      'GSI2',
+      StaffKeyBuilder.emailLookup(context.email),
+      'STAFF#',
+      'begins_with',
+      'entityType = :entityType AND tenantId = :tenantId',
+      { ':entityType': 'STAFF', ':tenantId': context.tenantId },
+    );
+    const staff = result.items.find((s) => !s.userId || s.userId === context.userId);
+    return staff?.staffId;
+  }
+
+  /** The cover must be another staff member, active and employed (not on leave), who works at the leave's school. */
+  private async resolveSubstitute(
+    client: DynamoDBDocumentClient,
+    substituteStaffId: string,
+    staffId: string,
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<{ staffId: string; name: string }> {
+    if (substituteStaffId === staffId) {
+      throw new BadRequestException({ code: 'LEAVE_SUBSTITUTE_INVALID', message: 'A staff member cannot cover their own leave' });
+    }
+    const sub = await this.dynamoDBClient.getItem<Staff>(client, context.tenantId, StaffKeyBuilder.staff(substituteStaffId));
+    const active = !!sub && (sub.status ?? 'active') === 'active' && (sub.employmentStatus ?? 'active') === 'active' && !sub.archivedAt;
+    if (!sub || !active || !worksAt(sub, schoolId)) {
+      throw new BadRequestException({
+        code: 'LEAVE_SUBSTITUTE_INVALID',
+        message: 'The substitute must be an active staff member at this school',
+      });
+    }
+    return { staffId: sub.staffId, name: `${sub.firstName} ${sub.lastSurname}` };
+  }
+
   // ============================================
   // Approve Leave Request
   // ============================================
@@ -284,13 +369,18 @@ export class LeaveService {
       throw new BadRequestException('Only pending leave requests can be approved');
     }
 
+    const substitute = approveDto.substituteStaffId
+      ? await this.resolveSubstitute(client, approveDto.substituteStaffId, staffId, leave.schoolId, context)
+      : undefined;
+
     const now = new Date().toISOString();
 
     const updatedLeave = await this.dynamoDBClient.updateItem<Leave>(
       client,
       context.tenantId,
       LeaveKeyBuilder.leave(staffId, leaveId),
-      'SET #status = :status, approvedBy = :approvedBy, approvedAt = :approvedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc',
+      'SET #status = :status, approvedBy = :approvedBy, approvedAt = :approvedAt, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = #version + :inc' +
+        (substitute ? ', substituteStaffId = :substituteStaffId, substituteStaffName = :substituteStaffName' : ''),
       {
         ':status': 'approved',
         ':approvedBy': context.userId,
@@ -298,6 +388,7 @@ export class LeaveService {
         ':updatedAt': now,
         ':updatedBy': context.userId,
         ':inc': 1,
+        ...(substitute && { ':substituteStaffId': substitute.staffId, ':substituteStaffName': substitute.name }),
       },
       undefined,
       { '#status': 'status', '#version': 'version' }

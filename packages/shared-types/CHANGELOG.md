@@ -6,6 +6,20 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.114.2] — prepared 2026-12-08 (publish is an owner action)
+
+Scheduling (#1627, story R4B-11 of #1628). Additive only.
+
+### Added
+- Identity
+  - `shiftBellSchema`; `shiftProfileResponseSchema.bell` — the date's resolved bell (`source`: `calendar_date` | `effective_default` | `class_periods`) with each period's `classPeriodId` (nullable), times and order.
+  - Bell schedule embedded periods: optional `classPeriodId`. Bell schedule list query `effectiveOn`.
+  - `leave.schema`: `LeaveCoverItem` for `GET /schools/{schoolId}/leave?involving=me`; optional `substituteStaffId` on the approve body.
+- Academics
+  - `timetable.schema`: the day's ordered timetable (`GET /academics/sections?view=timetable`).
+  - `studentSectionResponseSchema`: optional `room`, `meetings`, `periodId` (`roomNumber` kept).
+  - `SECTION_TEACHER_CLASH` / `SECTION_ROOM_CLASH` meta: optional `otherClassPeriodId`.
+
 ## [0.114.1] — prepared 2026-12-08 (publish is an owner action)
 
 Round 4 V1 close-out, Wave 2 (#1628). Additive only: new optional fields and new schemas. Consumers on `^0.114.0` pick it up.

@@ -24,6 +24,7 @@ export * from './grade-level-rules.schema';
 export * from './course-section.schema';
 export * from './section-rules.schema';
 export * from './sections-summary.schema';
+export * from './timetable.schema';
 export * from './course-offering.schema';
 export * from './grading-policy.schema';
 export * from './classwork.schema';

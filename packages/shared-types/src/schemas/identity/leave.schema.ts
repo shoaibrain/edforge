@@ -199,12 +199,34 @@ export const leaveFilterSchema = z.object({
 
 export type LeaveFilterDto = z.infer<typeof leaveFilterSchema>;
 
+/**
+ * GET /schools/:schoolId/leave?involving=me — leave the caller is away on or
+ * covers, without the HR detail (reason, notes, documents, emergency contact).
+ */
+export const leaveCoverItemSchema = z.object({
+  leaveId: z.string(),
+  schoolId: z.string(),
+  staffId: z.string(),
+  staffName: z.string(),
+  substituteStaffId: z.string().nullable(),
+  substituteStaffName: z.string().nullable(),
+  startDate: z.string(),
+  endDate: z.string(),
+  durationType: leaveDurationTypeSchema,
+  hours: z.number().nullable(),
+  status: leaveStatusSchema,
+  coverageNotes: z.string().nullable(),
+});
+export type LeaveCoverItemDto = z.infer<typeof leaveCoverItemSchema>;
+
 // ============================================
 // Approve/Reject Leave Schema
 // ============================================
 
 export const approveLeaveSchema = z.object({
   approvalNotes: z.string().max(500).optional(),
+  /** Who covers; must be another active staff member at the leave's school. */
+  substituteStaffId: z.string().uuid().optional(),
 });
 
 export type ApproveLeaveDto = z.infer<typeof approveLeaveSchema>;

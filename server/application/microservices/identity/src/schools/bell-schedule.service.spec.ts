@@ -43,7 +43,7 @@ function makeHarness(
     transactWrite,
     query,
   };
-  const service = new BellScheduleService(ddb as never);
+  const service = new BellScheduleService(ddb as never, { emit: jest.fn() } as never);
   return { service, ddb, putItem };
 }
 

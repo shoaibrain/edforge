@@ -1,0 +1,156 @@
+/**
+ * R4B-11 / #1627 items 3, 8, 9, 11 — bell schedule list (effectiveOn, every
+ * page), update validation parity with create, delete referential checks,
+ * and audit rows that name fields without values.
+ */
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { createBellScheduleSchema, updateBellScheduleSchema } from '@aibrains/shared-types';
+import { BellScheduleService, instructionalCount } from './bell-schedule.service';
+import type { RequestContext } from '../common/entities/base.entity';
+
+const SCHOOL = 'school-1';
+const ctx: RequestContext = { tenantId: 't', userId: 'u', email: 'a@b.c', globalRole: 'TenantAdmin', jwtToken: 'j' };
+const HOURS = { startTime: '10:00', endTime: '16:00', schoolDays: [0, 1, 2, 3, 4, 5], periodDuration: 45 };
+
+const p = (n: number, startTime: string, endTime: string, extra: Record<string, unknown> = {}) => ({
+  classPeriodName: `P${n}`, periodNumber: n, periodType: 'instructional', startTime, endTime, durationMinutes: 45, isAcademic: true, ...extra,
+});
+const stored = (id: string, extra: Record<string, unknown> = {}) => ({
+  tenantId: 't', entityKey: `SCHOOL#${SCHOOL}#BELL#${id}`, entityType: 'BELLSCHEDULE', bellScheduleId: id, schoolId: SCHOOL,
+  bellScheduleName: id, dayType: 'regular', classPeriods: [p(1, '10:00', '10:45'), p(2, '10:45', '11:30')],
+  totalInstructionalTime: 90, effectiveDate: '2026-04-01', isDefault: false, isActive: true, periodCount: 2,
+  instructionalPeriodCount: 2, createdAt: 'x', updatedAt: 'x', ...extra,
+});
+
+function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; classPeriods?: unknown[]; futureDate?: unknown; config?: unknown } = {}) {
+  const pages = opts.pages ?? [[]];
+  const query = jest.fn(async (...args: unknown[]) => {
+    const prefix = args[2] as string;
+    if (prefix.includes('#PERIOD#')) return { items: opts.classPeriods ?? [], hasMore: false };
+    const startKey = args[7] as { page: number } | undefined;
+    const i = startKey?.page ?? 0;
+    const more = i + 1 < pages.length;
+    return { items: pages[i] ?? [], hasMore: more, lastEvaluatedKey: more ? Buffer.from(JSON.stringify({ page: i + 1 })).toString('base64') : undefined };
+  });
+  const ddb = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getTableName: () => 'tbl',
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.endsWith('#CONFIG') ? (opts.config === undefined ? HOURS : opts.config) : opts.row)),
+    putItem: jest.fn().mockResolvedValue(undefined),
+    deleteItem: jest.fn().mockResolvedValue(undefined),
+    updateItem: jest.fn(async (..._args: unknown[]) => ({ ...opts.row })),
+    firstMatch: jest.fn<Promise<unknown>, unknown[]>().mockResolvedValue(opts.futureDate),
+    transactWrite: jest.fn().mockResolvedValue(undefined),
+    query,
+  };
+  const audit = { emit: jest.fn().mockResolvedValue(undefined) };
+  return { svc: new BellScheduleService(ddb as never, audit as never), ddb, audit };
+}
+
+describe('BellScheduleService.listBellSchedules', () => {
+  it('reads every page, sorted by name', async () => {
+    const { svc } = build({ pages: [[stored('zeta')], [stored('alpha')]] });
+    const r = await svc.listBellSchedules(SCHOOL, ctx);
+    expect(r.items.map((i) => i.bellScheduleId)).toEqual(['alpha', 'zeta']);
+    expect(r.hasMore).toBe(false);
+  });
+
+  it('effectiveOn keeps the active schedules whose window covers the day (open-ended allowed)', async () => {
+    const { svc } = build({
+      pages: [[
+        stored('open'),
+        stored('ended', { endDate: '2026-06-30' }),
+        stored('future', { effectiveDate: '2026-09-01' }),
+        stored('bounded', { effectiveDate: '2026-07-01', endDate: '2026-07-31' }),
+        stored('inactive', { isActive: false }),
+      ]],
+    });
+    const r = await svc.listBellSchedules(SCHOOL, ctx, { effectiveOn: '2026-07-15' });
+    expect(r.items.map((i) => i.bellScheduleId)).toEqual(['bounded', 'open']);
+  });
+});
+
+describe('BellScheduleService.updateBellSchedule — same validation as create (#1627 item 9)', () => {
+  it('refuses periods outside school hours, as create does', async () => {
+    const dto = { classPeriods: [p(1, '08:00', '08:45'), p(2, '08:45', '09:30')] };
+    const { svc, ddb } = build({ row: stored('b1') });
+    await expect(svc.updateBellSchedule(SCHOOL, 'b1', updateBellScheduleSchema.parse(dto), ctx)).rejects.toThrow(BadRequestException);
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ bellScheduleName: 'x', effectiveDate: '2026-04-01', ...dto }), ctx))
+      .rejects.toThrow(BadRequestException);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('a dayType-only change re-checks the stored periods', async () => {
+    const { svc, ddb } = build({ row: stored('b1', { classPeriods: [p(1, '07:00', '07:45')] }) });
+    await expect(svc.updateBellSchedule(SCHOOL, 'b1', { dayType: 'regular' }, ctx)).rejects.toThrow(BadRequestException);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('counts instructional periods by periodType, not isAcademic', async () => {
+    const periods = [p(1, '10:00', '10:45'), p(2, '10:45', '11:30', { periodType: 'homeroom', isAcademic: true }), p(3, '11:30', '12:15', { isAcademic: false })];
+    expect(instructionalCount(periods as never)).toBe(2);
+    const { svc, ddb } = build({ row: stored('b1') });
+    await svc.updateBellSchedule(SCHOOL, 'b1', updateBellScheduleSchema.parse({ classPeriods: periods }), ctx);
+    const values = ddb.updateItem.mock.calls[0][4] as Record<string, unknown>;
+    expect(values[':instructionalPeriodCount']).toBe(2);
+  });
+
+  it('refuses a block naming a class period the school does not have', async () => {
+    const { svc } = build({ row: stored('b1'), classPeriods: [{ periodId: '11111111-1111-4111-8111-111111111111' }] });
+    const dto = updateBellScheduleSchema.parse({
+      classPeriods: [p(1, '10:00', '10:45', { classPeriodId: '22222222-2222-4222-8222-222222222222' })],
+    });
+    await expect(svc.updateBellSchedule(SCHOOL, 'b1', dto, ctx)).rejects.toMatchObject({
+      response: { code: 'BELL_PERIOD_UNKNOWN_CLASS_PERIOD' },
+    });
+  });
+
+  it('audits the fields touched, without values', async () => {
+    const { svc, audit } = build({ row: stored('b1') });
+    await svc.updateBellSchedule(SCHOOL, 'b1', { bellScheduleName: 'Renamed' }, ctx);
+    expect(audit.emit).toHaveBeenCalledWith(ctx, expect.objectContaining({
+      targetEntity: 'BELL_SCHEDULE', targetEntityId: 'b1', action: 'update',
+      changes: [{ field: 'bellScheduleName', oldValue: null, newValue: null }],
+    }));
+  });
+});
+
+describe('BellScheduleService.createBellSchedule — audit', () => {
+  it('audits a create with field names only', async () => {
+    const { svc, audit } = build();
+    const dto = createBellScheduleSchema.parse({ bellScheduleName: 'Regular', effectiveDate: '2026-04-01', classPeriods: [p(1, '10:00', '10:45')] });
+    const r = await svc.createBellSchedule(SCHOOL, dto, ctx);
+    const call = audit.emit.mock.calls[0][1];
+    expect(call).toMatchObject({ targetEntity: 'BELL_SCHEDULE', targetEntityId: r.bellScheduleId, action: 'create' });
+    expect(call.changes.every((c: { oldValue: unknown; newValue: unknown }) => c.oldValue === null && c.newValue === null)).toBe(true);
+    expect(call.changes.map((c: { field: string }) => c.field)).toContain('bellScheduleName');
+  });
+});
+
+describe('BellScheduleService.deleteBellSchedule — referential checks (#1627 item 8)', () => {
+  it('409 BELL_SCHEDULE_IN_USE for the default schedule', async () => {
+    const { svc, ddb } = build({ row: stored('b1', { isDefault: true }) });
+    const err = await svc.deleteBellSchedule(SCHOOL, 'b1', ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_SCHEDULE_IN_USE', reason: 'default' });
+    expect(ddb.deleteItem).not.toHaveBeenCalled();
+  });
+
+  it('409 BELL_SCHEDULE_IN_USE when a CalendarDate from today on uses it', async () => {
+    const { svc, ddb } = build({ row: stored('b1'), futureDate: { date: '2099-01-01' } });
+    const err = await svc.deleteBellSchedule(SCHOOL, 'b1', ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_SCHEDULE_IN_USE', reason: 'calendar_dates' });
+    const opts = ddb.firstMatch.mock.calls[0][3] as { filterExpression: string; expressionAttributeValues: Record<string, string> };
+    expect(opts.filterExpression).toBe('bellScheduleId = :bellScheduleId AND #date >= :today');
+    expect(opts.expressionAttributeValues[':today']).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(ddb.deleteItem).not.toHaveBeenCalled();
+  });
+
+  it('deletes when only past dates (or none) use it, and audits', async () => {
+    const { svc, ddb, audit } = build({ row: stored('b1') });
+    await svc.deleteBellSchedule(SCHOOL, 'b1', ctx);
+    expect(ddb.deleteItem).toHaveBeenCalled();
+    expect(audit.emit).toHaveBeenCalledWith(ctx, expect.objectContaining({ targetEntity: 'BELL_SCHEDULE', action: 'delete', changes: [] }));
+  });
+});

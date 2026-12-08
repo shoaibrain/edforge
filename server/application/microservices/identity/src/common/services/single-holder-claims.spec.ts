@@ -33,7 +33,7 @@ const claims = [
       const target = { entityKey: BellScheduleKeyBuilder.bellSchedule(school, 'b2'), entityType: 'BELLSCHEDULE', bellScheduleId: 'b2', isDefault: false };
       const holder = { entityKey: BellScheduleKeyBuilder.bellSchedule(school, 'b1'), entityType: 'BELLSCHEDULE', bellScheduleId: 'b1', isDefault: true };
       const ddb = fakeDdb([target, holder], [holder]);
-      return { ddb, run: () => new BellScheduleService(ddb as never).setDefaultSchedule(school, 'b2', ctx) };
+      return { ddb, run: () => new BellScheduleService(ddb as never, { emit: jest.fn() } as never).setDefaultSchedule(school, 'b2', ctx) };
     },
   },
   {

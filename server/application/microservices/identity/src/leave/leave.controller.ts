@@ -30,9 +30,9 @@ import { RequestContext } from '../common/entities/base.entity';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
-import { leaveStatusSchema } from '@aibrains/shared-types';
+import { leaveStatusSchema, createLeaveRequestWithValidationSchema } from '@aibrains/shared-types';
 import type {
-  CreateLeaveRequestDto,
+  LeaveCoverItemDto,
   LeaveRequestResponseDto,
   LeaveFilterDto,
   LeaveListResponseDto,
@@ -45,6 +45,8 @@ import {
   RejectLeaveDtoZ,
   CancelLeaveDtoZ,
 } from '../common/dto/zod-dtos';
+
+export class CreateLeaveRequestDtoZ extends createZodDto(createLeaveRequestWithValidationSchema) {}
 
 @Controller('staff/:staffId/leave')
 @UseGuards(JwtAuthGuard)
@@ -61,7 +63,7 @@ export class LeaveController {
   @UseGuards(GlobalRoleGuard)
   async createLeaveRequest(
     @Param('staffId') staffId: string,
-    @Body() createDto: CreateLeaveRequestDto,
+    @Body() createDto: CreateLeaveRequestDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<LeaveRequestResponseDto> {
@@ -171,7 +173,13 @@ const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
 const MAX_RANGE_DAYS = 400;
 
 export const schoolLeaveQuerySchema = z
-  .object({ from: isoDay, to: isoDay, status: leaveStatusSchema.optional(), view: z.enum(['counts']).optional() })
+  .object({
+    from: isoDay,
+    to: isoDay,
+    status: leaveStatusSchema.optional(),
+    view: z.enum(['counts']).optional(),
+    involving: z.enum(['me']).optional(),
+  })
   .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
   .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= MAX_RANGE_DAYS, {
     message: `the range can span at most ${MAX_RANGE_DAYS} days`,
@@ -198,7 +206,11 @@ export class SchoolLeaveController {
     @Query() query: SchoolLeaveQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<{ items: LeaveRequestResponseDto[]; truncated: boolean } | { items: Array<{ date: string; count: number }>; truncated: boolean }> {
+  ): Promise<
+    | { items: LeaveRequestResponseDto[]; truncated: boolean }
+    | { items: Array<{ date: string; count: number }>; truncated: boolean }
+    | { items: LeaveCoverItemDto[]; truncated: boolean }
+  > {
     const context: RequestContext = {
       userId: tenant.userId,
       tenantId: tenant.tenantId,
@@ -214,6 +226,17 @@ export class SchoolLeaveController {
         throw new ForbiddenException('Only the school\'s staff can read its leave counts');
       }
       return this.leaveService.schoolLeaveCounts(schoolId, { from: query.from as string, to: query.to as string }, context);
+    }
+    // R4B-11 — a teacher's own leave and the leave they cover (the timetable's cover).
+    if (query.involving === 'me') {
+      if (context.globalRole !== 'TenantAdmin' && !(await this.scope.staffSchools(context)).has(schoolId)) {
+        throw new ForbiddenException('Only the school\'s staff can read their leave and cover');
+      }
+      return this.leaveService.schoolLeaveInvolvingMe(
+        schoolId,
+        { from: query.from as string, to: query.to as string, status: query.status },
+        context,
+      );
     }
     if (context.globalRole !== 'TenantAdmin' && !(await this.scope.leadSchools(context)).has(schoolId)) {
       throw new ForbiddenException('Only an admin or the school\'s principal or vice principal can read its leave');
