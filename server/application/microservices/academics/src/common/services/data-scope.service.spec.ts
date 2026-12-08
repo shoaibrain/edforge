@@ -102,8 +102,9 @@ describe('DataScopeService', () => {
         // First call: sections query
         .mockResolvedValueOnce({
           items: [
-            { sectionId: 'sec-1' },
-            { sectionId: 'sec-2' },
+            { sectionId: 'sec-1', primaryTeacherId: 'staff-1' },
+            { sectionId: 'sec-2', coTeacherIds: ['staff-1'] },
+            { sectionId: 'sec-other', primaryTeacherId: 'staff-9' },
           ],
           lastEvaluatedKey: undefined,
           hasMore: false,
@@ -140,7 +141,7 @@ describe('DataScopeService', () => {
       dynamoDBClient.queryGSI
         // Sections query matches the section this user co-teaches (not primary).
         .mockResolvedValueOnce({
-          items: [{ sectionId: 'homeroom-A' }],
+          items: [{ sectionId: 'homeroom-A', primaryTeacherId: 'staff-9', coTeacherIds: ['co-teacher-1'] }],
           lastEvaluatedKey: undefined,
           hasMore: false,
         })
@@ -156,10 +157,8 @@ describe('DataScopeService', () => {
       expect(scope.type).toBe('section');
       expect(scope.sectionIds).toEqual(['homeroom-A']);
       expect(scope.studentIds).toEqual(expect.arrayContaining(['stu-1', 'stu-2']));
-      // The section query matches primary OR co-teacher membership, so an
-      // assistant assigned via coTeacherIds gets the homeroom's roster.
-      const sectionFilter = dynamoDBClient.queryGSI.mock.calls[0][5];
-      expect(sectionFilter).toContain('contains(coTeacherIds, :teacherId)');
+      // An assistant assigned via coTeacherIds gets the homeroom's roster
+      // (the shared teachesOnDate rule, #1628 R4B-1).
     });
 
     it('should return empty section scope when teacher has no sections', async () => {
@@ -193,7 +192,7 @@ describe('DataScopeService', () => {
       dynamoDBClient.getClient.mockResolvedValue({} as any);
       dynamoDBClient.queryGSI
         .mockResolvedValueOnce({
-          items: [{ sectionId: 'sec-1' }, { sectionId: 'sec-2' }],
+          items: [{ sectionId: 'sec-1', primaryTeacherId: 'staff-1' }, { sectionId: 'sec-2', primaryTeacherId: 'staff-1' }],
           lastEvaluatedKey: undefined,
           hasMore: false,
         })
@@ -263,7 +262,7 @@ describe('DataScopeService', () => {
       dynamoDBClient.getClient.mockResolvedValue({} as any);
       dynamoDBClient.queryGSI
         .mockResolvedValueOnce({
-          items: [{ sectionId: 'sec-A' }],
+          items: [{ sectionId: 'sec-A', primaryTeacherId: 'staff-1' }],
           lastEvaluatedKey: undefined,
           hasMore: false,
         })
@@ -281,7 +280,7 @@ describe('DataScopeService', () => {
       identityClient.getUserRole.mockResolvedValue({ role: 'Teacher', staffId: 'staff-1' });
       dynamoDBClient.queryGSI
         .mockResolvedValueOnce({
-          items: [{ sectionId: 'sec-B' }],
+          items: [{ sectionId: 'sec-B', primaryTeacherId: 'staff-1' }],
           lastEvaluatedKey: undefined,
           hasMore: false,
         })

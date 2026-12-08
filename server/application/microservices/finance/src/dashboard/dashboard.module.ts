@@ -5,6 +5,7 @@ import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
@@ -15,6 +16,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
     DashboardService,
     DynamoDBClientService,
     IdentityClientService,
+    TenantSettingsService,
     PermissionGuard,
     FinanceStaffGuard,
   ],

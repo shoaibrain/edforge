@@ -65,16 +65,32 @@ describe('overdueAccounts.over30 (#1610)', () => {
     at('2026-12-04T20:00:00Z'); // 01:45 on 5 Dec in Asia/Kathmandu
     const invoices = [inv('a', '2026-11-04')];
     const ktm = await service('Asia/Kathmandu', { invoices }).getSummary(SCHOOL, CTX);
-    expect(ktm.overdueAccounts).toEqual({ over30: 1, asOf: '2026-12-05' });
+    expect(ktm.overdueAccounts).toEqual({ over30: 1, asOf: '2026-12-05', scope: {} });
     const utc = await service(null, { invoices }).getSummary(SCHOOL, CTX);
-    expect(utc.overdueAccounts).toEqual({ over30: 0, asOf: '2026-12-04' });
+    expect(utc.overdueAccounts).toEqual({ over30: 0, asOf: '2026-12-04', scope: {} });
   });
 
-  it('is a NOW figure: the date filters do not narrow it', async () => {
+  it('counts over the same filtered invoices as the invoice counts, and echoes the filters applied', async () => {
     at('2026-12-05T06:00:00Z');
-    const summary = await service('UTC', { invoices: [inv('a', '2026-09-01', { issuedDate: '2026-08-01' })] })
-      .getSummary(SCHOOL, CTX, { from: '2026-12-01', to: '2026-12-31' });
-    expect(summary.overdueAccounts?.over30).toBe(1);
+    const invoices = [
+      inv('a', '2026-09-01', { academicYear: '2082', issuedDate: '2026-08-01' }),
+      inv('b', '2026-09-01', { academicYear: '2082', issuedDate: '2026-08-01', status: 'overdue' }),
+      inv('c', '2026-09-01', { academicYear: '2083', issuedDate: '2026-08-01' }),
+      inv('c', '2026-12-01', { academicYear: '2083', issuedDate: '2026-11-01' }),
+    ];
+    const all = await service('UTC', { invoices }).getSummary(SCHOOL, CTX);
+    expect(all.overdueAccounts).toEqual({ over30: 3, asOf: '2026-12-05', scope: {} });
+
+    const y2083 = await service('UTC', { invoices }).getSummary(SCHOOL, CTX, { academicYear: '2083' });
+    expect(y2083.invoicesByStatus.issued + y2083.invoicesByStatus.overdue).toBe(2);
+    expect(y2083.overdueAccounts).toEqual({ over30: 1, asOf: '2026-12-05', scope: { academicYear: '2083' } });
+
+    const y2082 = await service('UTC', { invoices }).getSummary(SCHOOL, CTX, { academicYear: '2082' });
+    expect(y2082.invoicesByStatus.issued + y2082.invoicesByStatus.overdue).toBe(2);
+    expect(y2082.overdueAccounts.over30).toBe(2);
+
+    const dec = await service('UTC', { invoices }).getSummary(SCHOOL, CTX, { from: '2026-11-01', to: '2026-11-30' });
+    expect(dec.overdueAccounts).toEqual({ over30: 0, asOf: '2026-12-05', scope: { from: '2026-11-01', to: '2026-11-30' } });
   });
 });
 
@@ -90,6 +106,34 @@ describe('agingReport account counts and agingDueNext7Days (#1611)', () => {
     }).getSummary(SCHOOL, CTX);
     const byLabel = Object.fromEntries(summary.agingReport.map((b) => [b.label, [b.count, b.accountCount]]));
     expect(byLabel).toEqual({ 'Current': [1, 1], '1-30 days': [2, 1], '31-60 days': [1, 1], '61-90 days': [0, 0], '90+ days': [0, 0] });
+  });
+
+  it('splits Current into not yet due and due today, on the school day; other buckets carry no split', async () => {
+    at('2026-12-04T20:00:00Z'); // 5 Dec in Kathmandu, 4 Dec in UTC
+    const summary = await service('Asia/Kathmandu', {
+      invoices: [
+        inv('a', '2026-12-05', { amountDue: 100.1 }),
+        inv('b', '2026-12-05', { status: 'partially_paid', amountDue: 50.2 }),
+        inv('c', '2026-12-06', { amountDue: 300 }),
+        inv('c', '2027-01-20', { amountDue: 400 }),
+        inv('d', '2026-12-04', { amountDue: 999 }),
+        inv('e', '2026-12-05', { status: 'paid', amountDue: 0 }),
+      ],
+    }).getSummary(SCHOOL, CTX);
+    const [current, ...rest] = summary.agingReport;
+    expect(current).toMatchObject({ label: 'Current', count: 4, amount: 850.3, accountCount: 3 });
+    expect(current.dueToday).toEqual({ count: 2, amount: 150.3 });
+    expect(current.notDue).toEqual({ count: 2, amount: 700 });
+    expect(rest.every((b) => b.notDue === undefined && b.dueToday === undefined)).toBe(true);
+  });
+
+  it('a partially paid invoice due yesterday on the school day is past due, though UTC is still on its due date', async () => {
+    at('2026-12-04T20:00:00Z'); // 5 Dec in Kathmandu
+    const summary = await service('Asia/Kathmandu', {
+      invoices: [inv('a', '2026-12-04', { status: 'partially_paid', amountPaid: 400, amountDue: 600 })],
+    }).getSummary(SCHOOL, CTX);
+    expect(summary.pastDuePartiallyPaid).toEqual({ count: 1, amount: 600 });
+    expect(summary.overdue).toBe(600);
   });
 
   it('due in the next 7 days runs from today through six days ahead; overdue and later invoices are out', async () => {
@@ -127,10 +171,26 @@ describe('an empty school', () => {
   it('returns zeros and empty maps, never an error, and matches the contract', async () => {
     at('2026-12-05T06:00:00Z');
     const summary = await service('Asia/Kathmandu', {}).getSummary(SCHOOL, CTX);
-    expect(summary.overdueAccounts).toEqual({ over30: 0, asOf: '2026-12-05' });
+    expect(summary.overdueAccounts).toEqual({ over30: 0, asOf: '2026-12-05', scope: {} });
     expect(summary.agingDueNext7Days).toEqual({ from: '2026-12-05', to: '2026-12-11', count: 0, accountCount: 0, amount: 0 });
     expect(summary.agingReport.every((b) => b.count === 0 && b.accountCount === 0)).toBe(true);
     expect(summary.paymentsByGatewayAmount).toEqual({});
     expect(dashboardSummarySchema.parse(summary)).toMatchObject({ overdueAccounts: { over30: 0 } });
+  });
+});
+
+describe('the contract', () => {
+  it('a populated summary parses with no key stripped', async () => {
+    at('2026-12-05T06:00:00Z');
+    const summary = await service('Asia/Kathmandu', {
+      invoices: [
+        inv('a', '2026-10-01', { academicYear: '2083', lineItems: [{ feeType: 'tuition', total: 1000 }] }),
+        inv('b', '2026-12-05', { status: 'partially_paid', amountPaid: 400, amountDue: 600, agreementId: 'ag' }),
+        inv('c', '2026-12-20', { status: 'draft' }),
+      ],
+      payments: [{ paymentId: 'p', gateway: 'cash', amount: 400, status: 'completed', paidAt: '2026-12-05T04:00:00Z', createdAt: '2026-12-05T04:00:00Z' }],
+    }).getSummary(SCHOOL, CTX, { academicYear: '2083' });
+    expect(summary.cashToday.paymentCount).toBe(1);
+    expect(dashboardSummarySchema.parse(summary)).toEqual(summary);
   });
 });

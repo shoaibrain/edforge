@@ -26,6 +26,13 @@ export const feeTypeBreakdownSchema = z.object({
 
 export type FeeTypeBreakdown = z.infer<typeof feeTypeBreakdownSchema>;
 
+export const agingSubTotalSchema = z.object({
+  count: z.number().int(),
+  amount: z.number(),
+});
+
+export type AgingSubTotal = z.infer<typeof agingSubTotalSchema>;
+
 export const agingBucketSchema = z.object({
   label: z.string(),
   minDays: z.number().int(),
@@ -35,6 +42,11 @@ export const agingBucketSchema = z.object({
   // Distinct student accounts with an invoice in the bucket (`count` counts
   // invoices). Optional: absent from an older backend.
   accountCount: z.number().int().optional(),
+  // `Current` bucket only: open invoices not yet due (`notDue`) and due today
+  // (`dueToday`), school day. They add up to the bucket. Optional: absent on
+  // other buckets and from an older backend.
+  notDue: agingSubTotalSchema.optional(),
+  dueToday: agingSubTotalSchema.optional(),
 });
 
 export type AgingBucket = z.infer<typeof agingBucketSchema>;
@@ -52,14 +64,54 @@ export const dueSoonBucketSchema = z.object({
 
 export type DueSoonBucket = z.infer<typeof dueSoonBucketSchema>;
 
+// `month` is the school month, `YYYY-MM` in the tenant's calendar (Bikram
+// Sambat year and month for a BS school, as `invoices/totals` byMonth);
+// payments are placed on their school-local day, invoices on their day of
+// issue. `startDate`/`endDate` are the month's first and last AD days.
+// Optional: absent from an older backend, whose `month` was the UTC AD month.
 export const monthlyCollectionSchema = z.object({
-  month: z.string(), // YYYY-MM
+  month: z.string(),
   collected: z.number(),
   invoiced: z.number(),
   paymentCount: z.number().int(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
 });
 
 export type MonthlyCollection = z.infer<typeof monthlyCollectionSchema>;
+
+// W1C-2.3: today's collections in the school's timezone (NOW-state, not
+// narrowed by the date filters), net of completed refunds.
+export const dashboardCashTodaySchema = z.object({
+  date: z.string(),
+  total: z.number(),
+  paymentCount: z.number().int(),
+  byMethod: z.record(z.number()),
+  lastPaymentAt: z.string().nullable(),
+});
+
+export type DashboardCashToday = z.infer<typeof dashboardCashTodaySchema>;
+
+export const dashboardCountAmountSchema = z.object({
+  count: z.number().int(),
+  amount: z.number(),
+});
+
+// FB-5.5: `studentsCovered`/`activeAgreements` are NOW-state;
+// `invoicedViaAgreement` follows the filtered invoices and the draft rule.
+export const dashboardAgreementCoverageSchema = z.object({
+  studentsCovered: z.number().int(),
+  activeAgreements: z.number().int(),
+  invoicedViaAgreement: dashboardCountAmountSchema,
+});
+
+export type DashboardAgreementCoverage = z.infer<typeof dashboardAgreementCoverageSchema>;
+
+export const overdueAccountsScopeSchema = z.object({
+  academicYear: z.string().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+});
 
 export const dashboardSummarySchema = z.object({
   totalInvoiced: z.number(),
@@ -86,6 +138,13 @@ export const dashboardSummarySchema = z.object({
   overdue: z.number(),
   collectionRate: z.number(),
   invoicesByStatus: z.record(z.number()),
+  // FB-0.1(d): past-due partially_paid invoices, also counted under
+  // `invoicesByStatus.overdue`. Optional: absent from an older backend.
+  pastDuePartiallyPaid: dashboardCountAmountSchema.optional(),
+  // FB-0.3(b): draft invoices (count + Σ grandTotal), always reported.
+  draftTotals: dashboardCountAmountSchema.optional(),
+  agreementCoverage: dashboardAgreementCoverageSchema.optional(),
+  cashToday: dashboardCashTodaySchema.optional(),
   // Completed payments per gateway: `paymentsByGateway` counts them,
   // `paymentsByGatewayAmount` sums their amounts under the same keys.
   // Optional: absent from an older backend.
@@ -96,12 +155,15 @@ export const dashboardSummarySchema = z.object({
   agingReport: z.array(agingBucketSchema),
   agingDueNext7Days: dueSoonBucketSchema.optional(),
   // #1610: distinct student accounts with an open invoice more than 30 days
-  // past due as of `asOf` (today, school timezone). Not narrowed by the date
-  // filters. Previous dues (opening balances) have no due date and are not
-  // counted. Optional: absent from an older backend.
+  // past due as of `asOf` (today, school timezone), over the same filtered
+  // invoices the invoice counts use; `scope` echoes the filters applied
+  // (absent from a backend that did not narrow it). Previous dues (opening
+  // balances) have no due date and are not counted. Optional: absent from an
+  // older backend.
   overdueAccounts: z.object({
     over30: z.number().int(),
     asOf: z.string(),
+    scope: overdueAccountsScopeSchema.optional(),
   }).optional(),
   monthlyCollections: z.array(monthlyCollectionSchema),
   recentPayments: z.array(z.object({
@@ -133,6 +195,9 @@ export const dashboardFiltersSchema = z.object({
   from: z.string().optional(),
   to: z.string().optional(),
   academicYear: z.string().optional(),
+  // FB-0.3(b): drafts are left out of the headline money figures unless this
+  // is `false` (the query string 'false'); any other value keeps them out.
+  excludeDrafts: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
 });
 
 export type DashboardFilters = z.infer<typeof dashboardFiltersSchema>;

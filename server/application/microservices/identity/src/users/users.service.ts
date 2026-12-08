@@ -84,6 +84,9 @@ import type {
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
 import { photoFieldsOf } from '../profile-photos/photo-url';
 
+/** Schools a user no longer works in; left out of `GET /users/me` (#1628 R4B-1). */
+const RETIRED_SCHOOL_STATUSES = new Set<string>(['inactive', 'closed', 'archived']);
+
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
@@ -988,11 +991,11 @@ export class UsersService {
    */
   async getUserAssignments(
     userId: string,
-    context: RequestContext
+    context: RequestContext,
+    opts: { workableSchoolsOnly?: boolean } = {},
   ): Promise<SchoolAssignmentDto[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    // Get all active role assignments for the user
     const rolesResult = await this.dynamoDBClient.query<RoleAssignment>(
       client,
       context.tenantId,
@@ -1005,26 +1008,41 @@ export class UsersService {
       return [];
     }
 
-    // Get school names for each assignment
-    const assignments: SchoolAssignmentDto[] = [];
-    
-    for (const role of rolesResult.items) {
-      // Look up school to get the name
-      const school = await this.dynamoDBClient.getItem<School>(
-        client,
-        context.tenantId,
-        EntityKeyBuilder.school(role.schoolId)
-      );
+    const schools = await Promise.all(
+      rolesResult.items.map((role) =>
+        this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(role.schoolId)),
+      ),
+    );
 
+    const assignments: SchoolAssignmentDto[] = [];
+    rolesResult.items.forEach((role, i) => {
+      const school = schools[i];
+      if (opts.workableSchoolsOnly && school?.status && RETIRED_SCHOOL_STATUSES.has(school.status)) return;
       assignments.push({
         schoolId: role.schoolId,
-        schoolName: school?.name || role.schoolId, // Fallback to ID if school not found
+        schoolName: school?.name || role.schoolId,
         role: role.role,
         roles: effectiveSchoolRoles(role),
+        ...(school?.status ? { schoolStatus: school.status } : {}),
       });
-    }
+    });
 
     return assignments;
+  }
+
+  /** #1628 R4B-1: the tenant's display name and archetype, readable by every member. */
+  async getTenantIdentity(context: RequestContext): Promise<{ tenantName?: string; archetype?: string }> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const tenant = await this.dynamoDBClient.getItem<Tenant>(client, context.tenantId, EntityKeyBuilder.tenantMetadata());
+      return {
+        ...(tenant?.name ? { tenantName: tenant.name } : {}),
+        ...(tenant?.archetype ? { archetype: tenant.archetype } : {}),
+      };
+    } catch (err) {
+      this.logger.warn(`getTenantIdentity: tenant metadata read failed: ${(err as Error).message}`);
+      return {};
+    }
   }
 
   /**

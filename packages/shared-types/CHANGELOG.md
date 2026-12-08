@@ -6,6 +6,46 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.114.1] — prepared 2026-12-08 (publish is an owner action)
+
+Round 4 V1 close-out, Wave 2 (#1628). Additive only: new optional fields and new schemas. Consumers on `^0.114.0` pick it up.
+
+### Added
+- Common
+  - `addressLandmarkSchema`; optional `landmark` (max 120) on `addressSchema`. An address is anchored by `street1` or by `wardNumber` + `municipality` (#498).
+- Identity
+  - User address: `province`, `district`, `municipality`, `wardNumber`, `landmark`. User, staff and current-user responses: `photoVersion`, `photoUrl`. Photo upload and complete schemas.
+  - Staff address `landmark`.
+  - School: `archived` status, `transitionSchoolStatusSchema`, `schoolStatusFilterSchema`, `schoolPurgeCountsSchema`, `schoolPurgeResponseSchema`, address `landmark`, response `logoVersion`.
+  - `calendar.schema`: calendar feed list and create DTOs.
+- Academics
+  - `school-calendar.schema`: optional `terms`, `exams`, `fees`, `leave` layers (each nullable when its read failed).
+
+### Changed
+- `securityOverviewSchema.mfaEnabled` is nullable: `null` when the two-step state could not be read.
+
+## [0.114.0] — prepared 2026-12-08 (publish is an owner action)
+
+Round 4 V1 close-out, Wave 1 (#1628). Every response addition is optional or a new schema. Consumers on `^0.113.x` must bump.
+
+### Added
+- Identity
+  - `currentUserProfileSchema.archetype` (optional); `tenantName` is now filled on `GET /users/me`.
+  - `schoolAssignmentSchema.schoolStatus` (optional). `GET /users/me` leaves out assignments at `inactive`, `closed` or `archived` schools.
+  - `updateSchoolConfigSchema.attendanceBacklogDays` (int 1–30) and the matching response field; `DEFAULT_ATTENDANCE_BACKLOG_DAYS = 5`.
+  - `checkPermissionSchema.anySchool` (optional): check a permission at any of the caller's schools.
+- Academics
+  - `sectionResponseSchema.teachingRole` (`primary | co | staff`, optional).
+  - `sectionsSummaryQuerySchema.teacher` (`'me'`) and `include` (`'classwork'`); each item gains `teachingRole` and `classwork` (`sectionClassworkSummarySchema`, every member nullable; `null` when it could not be computed).
+  - `guardianContactSchema`, `attendanceListQuerySchema`, `attendanceListItemSchema` (`guardianContact`); `attendanceListResponseSchema` uses the item schema.
+  - `attendanceBacklogSectionSchema`, `attendanceBacklogDaySchema`, `attendanceBacklogResponseSchema` for `GET /academics/attendance/summary?view=backlog`.
+- Finance
+  - `dashboard.schema`: `cashToday`, `draftTotals`, `pastDuePartiallyPaid`, `agreementCoverage`, `filters.excludeDrafts`, `overdueAccounts.scope`, and `notDue` / `dueToday` on the aging `Current` bucket.
+  - `student-account.schema`: `studentAccountsListQuerySchema` (`sort`, `minDaysLate`, `limit`, `include`); rows gain `oldestDueDate`, `daysLate`, `payerContact`.
+
+### Changed
+- `attendancePolicyResponseSchema.schoolId` is nullable: `GET /academics/attendance/policy` without a `schoolId` returns the tenant default.
+
 ## [0.113.0] — prepared 2026-12-08 (publish is an owner action)
 
 Ed-Fi Contact + StudentContactAssociation + Family unification (#1625, refs #1477, #1602). Response additions are optional; consumers on `^0.112.x` must bump.

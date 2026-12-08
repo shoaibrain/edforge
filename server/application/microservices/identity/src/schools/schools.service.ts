@@ -13,6 +13,9 @@ import {
   Optional,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
+import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
 import { flaggedRefusal, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -205,6 +208,9 @@ function withListLogo(school: School): SchoolResponseDto {
 }
 
 const ARCHIVE_SOURCES: readonly SchoolStatus[] = ['active', 'suspended', 'inactive'];
+
+/** #1628 R4B-4: configuration fields a school Principal may change. */
+const PRINCIPAL_CONFIG_FIELDS = new Set<string>(['attendanceBacklogDays']);
 
 @Injectable()
 export class SchoolsService {
@@ -1680,6 +1686,10 @@ export class SchoolsService {
   ): Promise<SchoolConfigResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    if (context.globalRole !== 'TenantAdmin') {
+      await this.assertPrincipalConfigEdit(client, schoolId, updateDto, context);
+    }
+
     // The config row is created eagerly by createSchool with country-merged
     // defaults. If we can't read it here, either (a) the school doesn't
     // exist or (b) the schoolId is wrong. Either case is operator error,
@@ -1740,7 +1750,8 @@ export class SchoolsService {
     const simpleFields = [
       'timezone', 'locale', 'dateFormat', 'timeFormat',
       'academicCalendarType', 'attendanceRequired', 'attendancePolicy', 'startTime', 'endTime',
-      'periodDuration', 'notificationsEnabled', 'emailNotifications', 'smsNotifications'
+      'periodDuration', 'notificationsEnabled', 'emailNotifications', 'smsNotifications',
+      'attendanceBacklogDays',
     ];
 
     for (const field of simpleFields) {
@@ -1831,6 +1842,38 @@ export class SchoolsService {
   // country-merged defaults (see `getDefaultConfigForCountry` at ~line 144).
   // Any caller hitting an unknown schoolId gets a 404 — no orphan side-effect.
 
+  /**
+   * #1628 R4B-4: outside TenantAdmin, only the school's Principal may change
+   * the configuration, and only `attendanceBacklogDays`.
+   */
+  private async assertPrincipalConfigEdit(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    updateDto: UpdateSchoolConfigDto,
+    context: RequestContext,
+  ): Promise<void> {
+    const sent = Object.entries(updateDto).filter(([, v]) => v !== undefined).map(([k]) => k);
+    const adminOnly = sent.filter((k) => !PRINCIPAL_CONFIG_FIELDS.has(k));
+    if (adminOnly.length > 0) {
+      throw new ForbiddenException({
+        code: 'CONFIG_FIELD_ADMIN_ONLY',
+        message: `Only an organization admin can change: ${adminOnly.join(', ')}`,
+      });
+    }
+    const grant = await this.dynamoDBClient.getItem<RoleAssignment>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.roleAssignment(context.userId, schoolId),
+    );
+    const live = grant && grant.isActive !== false && (!grant.expiresAt || new Date(grant.expiresAt) > new Date());
+    if (!live || !effectiveSchoolRoles(grant).includes('Principal')) {
+      throw new ForbiddenException({
+        code: 'CONFIG_EDIT_FORBIDDEN',
+        message: "Only an organization admin or the school's principal can change the school configuration",
+      });
+    }
+  }
+
   private toConfigResponse(
     config: SchoolConfiguration,
     school?: Pick<School, 'calendarSystem'> | null,
@@ -1864,6 +1907,7 @@ export class SchoolsService {
       features: config.features,
       // Sprint E.0.2 — surface per-school municipality binding when set.
       municipalityConfig: config.municipalityConfig,
+      attendanceBacklogDays: config.attendanceBacklogDays ?? DEFAULT_ATTENDANCE_BACKLOG_DAYS,
       createdAt: config.createdAt,
       updatedAt: config.updatedAt,
     };

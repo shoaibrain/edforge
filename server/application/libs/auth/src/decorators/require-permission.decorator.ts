@@ -22,6 +22,8 @@ export interface RequiredPermission {
   schoolIdParam?: string;
   /** If true, verify DynamoDB globalRole for TenantAdmin bypass (catches recently-demoted admins) */
   verifyDynamoRole?: boolean;
+  /** With no schoolId on the request, allow when the caller holds the permission at any of their schools. */
+  allowAnySchool?: boolean;
 }
 
 /**

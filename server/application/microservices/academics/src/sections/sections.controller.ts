@@ -46,6 +46,7 @@ import {
   HttpCode,
   HttpStatus,
   Logger,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { SectionsService } from './sections.service';
@@ -144,9 +145,21 @@ export class SectionsController {
     @Req() req: Request,
     @Query('search') search?: string,
     @Query('status') status?: string,
+    @Query('teacher') teacher?: string,
+    @Query('date') date?: string,
   ): Promise<SectionListResponseDto> {
-    this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
+    this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
+
+    if (teacher !== undefined) {
+      if (teacher !== 'me') {
+        throw new BadRequestException({ code: 'INVALID_TEACHER', message: "teacher must be 'me'", meta: { fields: ['teacher'] } });
+      }
+      if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        throw new BadRequestException({ code: 'INVALID_DATE', message: 'date must be YYYY-MM-DD', meta: { fields: ['date'] } });
+      }
+      return this.sectionsService.listTaughtSections(schoolId, date, context, academicYearId || undefined);
+    }
 
     const result = await this.sectionsService.listSections(
       schoolId,
@@ -187,9 +200,21 @@ export class SectionsController {
     @Query('termId') termId?: string,
     @Query('date') date?: string,
     @Query('academicYearId') academicYearId?: string,
+    @Query('teacher') teacher?: string,
+    @Query('include') include?: string,
   ): Promise<SectionsSummaryResponseDto> {
-    this.logger.log(`GET /academics/sections/summary — schoolId=${schoolId} termId=${termId || '[none]'} date=${date || '[today]'}`);
-    return this.summaryService.summary({ schoolId, termId: termId || undefined, date: date || undefined, academicYearId: academicYearId || undefined }, this.buildContext(tenant, req));
+    this.logger.log(`GET /academics/sections/summary — schoolId=${schoolId} termId=${termId || '[none]'} date=${date || '[today]'} teacher=${teacher || '[none]'} include=${include || '[none]'}`);
+    return this.summaryService.summary(
+      {
+        schoolId,
+        termId: termId || undefined,
+        date: date || undefined,
+        academicYearId: academicYearId || undefined,
+        teacher: (teacher || undefined) as 'me' | undefined,
+        include: include || undefined,
+      },
+      this.buildContext(tenant, req),
+    );
   }
 
   /**

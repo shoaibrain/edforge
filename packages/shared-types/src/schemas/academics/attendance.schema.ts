@@ -162,11 +162,48 @@ export const attendanceResponseSchema = z.object({
 
 export type AttendanceResponseDto = z.infer<typeof attendanceResponseSchema>;
 
+/**
+ * #1628 R4B-3: the guardian to call about a student — the primary guardian
+ * (else the first, skipping contact-restricted ones). From the linked Contact
+ * when there is one (`source: 'contact'`), else the guardian row.
+ */
+export const guardianContactSchema = z.object({
+  name: z.string().nullable(),
+  relationship: z.string().optional(),
+  phone: z.string().nullable(),
+  source: z.enum(['contact', 'guardian']),
+});
+export type GuardianContactDto = z.infer<typeof guardianContactSchema>;
+
+/** #1628 R4B-3: `GET /academics/attendance` query. */
+export const attendanceListQuerySchema = z.object({
+  schoolId: z.string().min(1),
+  date: dateSchema,
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  /** Opaque, from the previous page's `lastEvaluatedKey`. */
+  cursor: z.string().optional(),
+  /** Comma list of statuses, e.g. `absent,late`. */
+  status: z.string().optional(),
+  /** `guardianContact` adds each record's guardian to call. */
+  include: z.string().optional(),
+  /** The caller's classrooms that day (classroom records). */
+  teacher: z.literal('me').optional(),
+  /** One classroom's records. */
+  sectionId: z.string().min(1).optional(),
+});
+export type AttendanceListQueryDto = z.infer<typeof attendanceListQuerySchema>;
+
+/** A record of `GET /academics/attendance`, with the guardian when `include=guardianContact`. */
+export const attendanceListItemSchema = attendanceResponseSchema.extend({
+  guardianContact: guardianContactSchema.nullable().optional(),
+});
+export type AttendanceListItemDto = z.infer<typeof attendanceListItemSchema>;
+
 // ============================================
 // Attendance List Response Schema
 // ============================================
 
-export const attendanceListResponseSchema = createPaginatedResponseSchema(attendanceResponseSchema);
+export const attendanceListResponseSchema = createPaginatedResponseSchema(attendanceListItemSchema);
 export type AttendanceListResponseDto = z.infer<typeof attendanceListResponseSchema>;
 
 // ============================================
@@ -567,3 +604,40 @@ export const iemisAttendanceExportResponseSchema = z.object({
   rows: z.array(iemisAttendanceExportRowSchema),
 });
 export type IemisAttendanceExportResponseDto = z.infer<typeof iemisAttendanceExportResponseSchema>;
+
+// ============================================
+// #1628 R4B-4 — attendance backlog
+// ============================================
+
+/** A classroom that met on a school day and has no attendance entered for it. */
+export const attendanceBacklogSectionSchema = z.object({
+  sectionId: z.string(),
+  sectionName: z.string().optional(),
+  sectionNumber: z.string().optional(),
+  courseName: z.string().optional(),
+  primaryTeacherId: z.string().optional(),
+  teacherName: z.string().optional(),
+});
+
+export const attendanceBacklogDaySchema = z.object({
+  date: dateSchema,
+  sections: z.array(attendanceBacklogSectionSchema),
+});
+
+/**
+ * `GET /academics/attendance/summary?schoolId=&view=backlog[&teacher=me]`:
+ * the last `windowDays` school days before today (the school's
+ * `attendanceBacklogDays`), each with the classrooms that owed attendance and
+ * have no "attendance taken" marker. Days with nothing missing are left out.
+ */
+export const attendanceBacklogResponseSchema = z.object({
+  schoolId: z.string(),
+  view: z.literal('backlog'),
+  windowDays: z.number().int().min(1),
+  /** The first and last school day of the window; null when the window holds no school day. */
+  from: dateSchema.nullable(),
+  to: dateSchema.nullable(),
+  days: z.array(attendanceBacklogDaySchema),
+  missingCount: z.number().int().min(0),
+});
+export type AttendanceBacklogResponseDto = z.infer<typeof attendanceBacklogResponseSchema>;

@@ -1,4 +1,5 @@
 import { addMoney } from '../common/utils/money';
+import { daysBetween } from '../common/utils/school-days';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -23,6 +24,10 @@ export interface OpenInvoiceTotals {
   /** Σ amountDue of the open invoices that fell due before today (school day). */
   overdueAmount: number;
   openInvoiceCount: number;
+  /** Earliest dueDate among those invoices. */
+  oldestDueDate?: string;
+  /** Calendar days from `oldestDueDate` to today, never below 0. */
+  daysLate?: number;
 }
 
 /** Per student, the school's open invoices that still owe money and the part of it past due on `today`. */
@@ -32,7 +37,12 @@ export function openInvoiceTotals(rows: OpenInvoiceRow[], schoolId: string, toda
     if (inv.schoolId !== schoolId || !(OPEN_STATUSES as readonly string[]).includes(inv.status) || !(inv.amountDue > 0)) continue;
     const t = totals.get(inv.studentId) ?? { overdueAmount: 0, openInvoiceCount: 0 };
     t.openInvoiceCount++;
-    if (inv.dueDate && inv.dueDate.slice(0, 10) < today) t.overdueAmount = addMoney(t.overdueAmount, inv.amountDue);
+    const due = inv.dueDate?.slice(0, 10);
+    if (due && due < today) t.overdueAmount = addMoney(t.overdueAmount, inv.amountDue);
+    if (due && /^\d{4}-\d{2}-\d{2}$/.test(due) && (!t.oldestDueDate || due < t.oldestDueDate)) {
+      t.oldestDueDate = due;
+      t.daysLate = Math.max(0, daysBetween(due, today));
+    }
     totals.set(inv.studentId, t);
   }
   return totals;

@@ -31,12 +31,12 @@ export class AttendancePolicyResolverService {
   ) {}
 
   async resolveEffectivePolicy(
-    schoolId: string,
+    schoolId: string | undefined,
     context: RequestContext,
   ): Promise<AttendancePolicyResponseDto> {
     // 1. School-level override (inherited from the tenant default at create time).
     let schoolPolicy: AttendancePolicy | undefined;
-    try {
+    if (schoolId) try {
       const config = await this.identityClient.getSchoolConfiguration(schoolId, context);
       // Coerce any legacy stored value (daily/period/both) to the current enum.
       schoolPolicy = coerceAttendancePolicy(config?.attendancePolicy);
@@ -64,7 +64,7 @@ export class AttendancePolicyResolverService {
     const countingSource: AttendancePolicySource = archetypeKnown ? 'archetype' : 'platform';
 
     return {
-      schoolId,
+      schoolId: schoolId ?? null,
       effectiveMode,
       modeSource,
       countingPolicy: defaults.countingPolicy,
