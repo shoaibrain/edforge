@@ -28,4 +28,5 @@ export * from './result-card.entity';
 
 // EPIC-FB Sprint FB-1 — FamilyGroup
 export * from './family.entity';
+export * from './contact.entity';
 

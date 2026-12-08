@@ -18,7 +18,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
-import { normalisePhone } from '../students/guardian-directory';
+import { normalisePhone } from '../students/contacts/contact-match';
 import { conditionFailedAt, countOutcomes, requireMessaging, sendIdFor } from './messaging-common';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];

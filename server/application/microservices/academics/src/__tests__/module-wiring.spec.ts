@@ -84,6 +84,7 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { FamiliesService } from '../families/families.service';
 import { FamilySearchService } from '../families/family-search';
 import { SiblingDismissalsService } from '../families/sibling-dismissals';
 import { FamilyGroupsFlagGuard } from '../families/family-groups-flag.guard';
@@ -104,6 +105,7 @@ import { GuardianDirectoryService } from '../students/guardian-directory';
 import { AdmissionsService } from '../students/admissions.service';
 import { AdmissionsController } from '../students/admissions.controller';
 import { SharedContactsService } from '../students/shared-contacts';
+import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
 import { ImportMappingsController } from '../students/import-mappings.controller';
@@ -539,8 +541,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('StudentsModule provides SharedContactsService, its controller and its dependencies', () => {
       const providers = getModuleProviders(StudentsModule);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(SharedContactsController);
-      for (const dep of [SharedContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
-      expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+      for (const dep of [SharedContactsService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('design:paramtypes', SharedContactsService)).toEqual([DynamoDBClientService, ContactsService]);
+      expect(Reflect.getMetadata('design:paramtypes', ContactsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, GuardianDirectoryService]);
+    });
+
+    it('FamiliesModule provides ContactsService and every dependency it injects (#1625)', () => {
+      const providers = getModuleProviders(FamiliesModule);
+      for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
     });
   });
 

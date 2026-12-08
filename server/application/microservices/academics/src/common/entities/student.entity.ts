@@ -226,6 +226,8 @@ export interface Guardian {
   isEmergencyContact?: boolean;
   /** ACAD-6.B02 — the shared person (Ed-Fi Contact) this row is linked to; set only by the contacts routes. */
   contactUniqueId?: string;
+  /** #1625 — the Contact (`CONTACT#{contactId}`) this row projects; its StudentContactAssociation is `STUDENT_CONTACT#{studentId}#{contactId}`. */
+  contactId?: string;
 }
 
 /**

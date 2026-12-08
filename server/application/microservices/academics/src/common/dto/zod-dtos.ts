@@ -97,6 +97,7 @@ import {
   withdrawStudentSchema,
   reEnrollStudentSchema,
   linkSharedContactSchema,
+  contactListQuerySchema,
   familySearchQuerySchema,
   createSiblingDismissalSchema,
   genericStudentImportSchema,
@@ -368,6 +369,7 @@ export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismis
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
 export class LinkSharedContactDtoZ extends createZodDto(linkSharedContactSchema) {}
 export class UpdateSharedContactDtoZ extends createZodDto(updateSharedContactSchema) {}
+export class ContactListQueryDtoZ extends createZodDto(contactListQuerySchema) {}
 export class MovementsQueryDtoZ extends createZodDto(movementsQuerySchema) {}
 export class AdmissionDtoZ extends createZodDto(admissionSchema) {}
 export class TransferStudentDtoZ extends createZodDto(transferStudentSchema) {}

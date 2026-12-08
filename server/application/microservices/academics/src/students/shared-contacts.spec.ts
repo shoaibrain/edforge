@@ -8,6 +8,7 @@ import { createAccessHarness, PERSONAS, roleTable, SCHOOL } from '../../../../te
 import { unknownFields } from '../common/dto/strict-body';
 import { SharedContactsController } from './shared-contacts.controller';
 import { SharedContactsService } from './shared-contacts';
+import { ContactsService } from './contacts/contacts.service';
 import { guardianKey } from './guardian-directory';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -48,10 +49,18 @@ describe('SharedContactsService refusals', () => {
   afterEach(() => { if (env === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = env; });
   const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadSharedContacts: 'on' } }); };
   function build(students: any[], scope: any = { type: 'school' }) {
-    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), batchGetItems: jest.fn().mockResolvedValue(students), getTableName: () => 'tbl' };
+    const ddb: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      batchGetItems: jest.fn().mockResolvedValue(students),
+      getTableName: () => 'tbl',
+      getItem: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn().mockResolvedValue({ items: [] }),
+      queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+    };
     const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
     const directory: any = { roster: jest.fn().mockResolvedValue(students) };
-    const svc = new SharedContactsService(ddb, { resolveScope: jest.fn().mockResolvedValue(scope) } as any, audit, directory);
+    const contacts = new ContactsService(ddb, { resolveScope: jest.fn().mockResolvedValue(scope) } as any, audit, directory);
+    const svc = new SharedContactsService(ddb, contacts);
     return { svc, audit };
   }
   const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code);
