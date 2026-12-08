@@ -2,6 +2,7 @@
  * Types + Zod validators for branding endpoints (C.0.7).
  */
 
+import { createHash } from 'crypto';
 import { z } from 'zod';
 import { createZodDto } from 'nestjs-zod';
 import { schoolBrandingSchema, type SchoolBrandingDto } from '@aibrains/shared-types';
@@ -85,4 +86,19 @@ export interface BrandingResponse {
   branding: SchoolBrandingDto | null;
   /** Sprint C.0-followup C.0-fu.2 — present when `branding != null` and ≥1 S3 key is set. */
   urls?: BrandingAssetUrls;
+}
+
+/**
+ * R4B-7 — the version of a stored logo: the uuid an upload key ends with
+ * (`…/branding/logo/{uuid}.{ext}`, new on every upload), else a short hash of
+ * the key. It changes exactly when the stored key does.
+ */
+export function logoVersionOf(logoS3Key: string): string {
+  const match = /\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.[a-z0-9]+$/i.exec(logoS3Key);
+  return match ? match[1].toLowerCase() : createHash('sha256').update(logoS3Key).digest('hex').slice(0, 32);
+}
+
+/** R4B-7 — the cacheable logo address for `GET /schools` items. */
+export function logoUrlOf(schoolId: string, version: string): string {
+  return `/schools/${schoolId}/logo?v=${encodeURIComponent(version)}`;
 }

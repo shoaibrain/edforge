@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ExecutionContext, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, BadRequestException, ConflictException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionGuard } from './permission.guard';
 import { IdentityClientService } from '../services/identity-client.service';
@@ -270,5 +270,47 @@ describe('PermissionGuard', () => {
       'school-1',
       expect.any(Object),
     );
+  });
+
+  describe('R4B-8 — archived school', () => {
+    const SCHOOL = 'school-arch';
+    const archived = { allowed: false, reason: 'SCHOOL_ARCHIVED' };
+
+    it('maps identity\'s SCHOOL_ARCHIVED to 409 for a write, and does not cache it as a denial', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'grades', action: 'edit' });
+      identityClient.checkPermission.mockResolvedValueOnce(archived).mockResolvedValueOnce({ allowed: true });
+      const err: any = await guard.canActivate(createMockContext(mockUser, { schoolId: SCHOOL })).catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(err.getResponse()).toMatchObject({ code: 'SCHOOL_ARCHIVED' });
+    });
+
+    it('refuses a TenantAdmin write at an archived school, and remembers the answer for the school', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'grades', action: 'create' });
+      identityClient.checkPermission.mockResolvedValue(archived);
+      await expect(guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).rejects.toThrow(ConflictException);
+      await expect(guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).rejects.toThrow(ConflictException);
+      expect(identityClient.checkPermission).toHaveBeenCalledTimes(1);
+      expect(identityClient.checkPermission).toHaveBeenCalledWith('admin-1', 'grades', 'create', SCHOOL, expect.objectContaining({ tenantId: 'tenant-1' }));
+    });
+
+    it('lets a TenantAdmin write at a live school through, asking identity once per school', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'grades', action: 'edit' });
+      identityClient.checkPermission.mockResolvedValue({ allowed: true });
+      expect(await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).toBe(true);
+      expect(await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).toBe(true);
+      expect(identityClient.checkPermission).toHaveBeenCalledTimes(1);
+    });
+
+    it('never asks identity for a TenantAdmin read', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'grades', action: 'view' });
+      expect(await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).toBe(true);
+      expect(identityClient.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('lets a TenantAdmin write through when identity cannot answer', async () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'grades', action: 'edit' });
+      identityClient.checkPermission.mockResolvedValue({ allowed: false, reason: 'Permission check unavailable — access denied (fail-closed)' });
+      expect(await guard.canActivate(createMockContext(mockTenantAdmin, { schoolId: SCHOOL }))).toBe(true);
+    });
   });
 });

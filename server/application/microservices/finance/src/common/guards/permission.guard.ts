@@ -16,7 +16,7 @@
  * information-disclosure vector (plan §5c, SH.1).
  *
  * Mitigation: after `checkPermission` succeeds and before returning
- * `true`, probe the URL's `schoolId` via `identityClient.schoolExists` and
+ * `true`, probe the URL's `schoolId` via `identityClient.probeSchool` and
  * throw `NotFoundException` when identity reports the school is missing.
  *
  * TenantAdmin runs the existence check too — the contract being defended
@@ -35,12 +35,21 @@
  * the cache for the next 60s — every subsequent request for the school
  * would 404 even after identity recovered.
  *
- * Fix: use `identityClient.schoolExists` which returns a definitive
+ * Fix: use `identityClient.probeSchool` which returns a definitive
  * boolean ONLY on identity-confirmed answers (200 or 404) and **throws**
  * on transport-class failures (network, 5xx, timeout). The guard then:
- *   - caches the boolean when `schoolExists` returns (cacheable answer)
+ *   - caches the boolean when `probeSchool` returns (cacheable answer)
  *   - throws 404 for the current request but DOES NOT cache when
- *     `schoolExists` throws (so the next request re-hits identity)
+ *     `probeSchool` throws (so the next request re-hits identity)
+ *
+ * ## R4B-8 — archived schools are read-only
+ *
+ * The same probe reports whether the school is archived. A write (any action
+ * but view/export) at an archived school is refused with 409
+ * `SCHOOL_ARCHIVED`, TenantAdmin included, so a school is read-only within
+ * the probe cache's minute of being archived, at no extra identity call.
+ * Identity's permission check also answers `reason: 'SCHOOL_ARCHIVED'` for
+ * such a write; that answer maps to the same 409 and is not cached.
  */
 
 import {
@@ -50,6 +59,7 @@ import {
   ForbiddenException,
   BadRequestException,
   NotFoundException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -67,7 +77,19 @@ interface PermissionCacheEntry {
 
 interface SchoolExistsCacheEntry {
   exists: boolean;
+  archived: boolean;
   cachedAt: number;
+}
+
+export const SCHOOL_ARCHIVED = 'SCHOOL_ARCHIVED';
+const READ_ACTIONS = new Set(['view', 'export']);
+
+function schoolArchivedError(): ConflictException {
+  return new ConflictException({
+    code: SCHOOL_ARCHIVED,
+    errorCode: SCHOOL_ARCHIVED,
+    message: 'This school is archived and read-only. A TenantAdmin can unarchive it.',
+  });
 }
 
 const PERMISSION_CACHE_TTL_MS = parseInt(process.env.PERMISSION_CACHE_TTL_MS || '300000', 10);
@@ -146,6 +168,8 @@ export class PermissionGuard implements CanActivate {
       jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
     };
 
+    const isWrite = !READ_ACTIONS.has(permission.action);
+
     if (!isTenantAdmin) {
       // Check permission cache
       const cacheKey = `${user.userId}:${schoolId}:${permission.resource}:${permission.action}`;
@@ -156,7 +180,7 @@ export class PermissionGuard implements CanActivate {
         if (!cached.allowed) {
           throw new ForbiddenException(`Permission denied: ${permission.resource}:${permission.action}`);
         }
-        await this.assertSchoolExists(schoolId, httpContext);
+        await this.assertSchoolExists(schoolId, httpContext, isWrite);
         return true;
       }
 
@@ -167,6 +191,8 @@ export class PermissionGuard implements CanActivate {
         schoolId,
         httpContext,
       );
+
+      if (result.reason === SCHOOL_ARCHIVED) throw schoolArchivedError();
 
       this.cachePermissionDecision(cacheKey, result.allowed);
 
@@ -182,7 +208,7 @@ export class PermissionGuard implements CanActivate {
       }
     }
 
-    await this.assertSchoolExists(schoolId, httpContext);
+    await this.assertSchoolExists(schoolId, httpContext, isWrite);
     return true;
   }
 
@@ -194,7 +220,7 @@ export class PermissionGuard implements CanActivate {
    *   round-trip to identity.
    * - 60s in-process memoization to absorb back-to-back requests for the
    *   same school. Cache key includes `tenantId` to keep tenants isolated.
-   * - Uses `identityClient.schoolExists` (NOT `getSchoolName`), which
+   * - Uses `identityClient.probeSchool` (NOT `getSchoolName`), which
    *   discriminates between identity-confirmed answers (200/404) and
    *   transport failures (5xx/network/timeout). Confirmed answers are
    *   cacheable; transport failures fail-closed for THIS request but
@@ -205,6 +231,7 @@ export class PermissionGuard implements CanActivate {
   private async assertSchoolExists(
     schoolId: string,
     httpContext: { tenantId: string; userId: string; email: string; role: string; jwtToken: string },
+    isWrite: boolean,
   ): Promise<void> {
     if (!UUID_PATTERN.test(schoolId)) return;
 
@@ -216,12 +243,14 @@ export class PermissionGuard implements CanActivate {
       if (!cached.exists) {
         throw new NotFoundException(`School ${schoolId} not found`);
       }
+      if (isWrite && cached.archived) throw schoolArchivedError();
       return;
     }
 
     let exists: boolean;
+    let archived: boolean;
     try {
-      exists = await this.identityClient.schoolExists(schoolId, httpContext);
+      ({ exists, archived } = await this.identityClient.probeSchool(schoolId, httpContext));
     } catch (err) {
       // Transport-class failure (5xx, network, timeout). Fail closed for
       // THIS request, but do NOT cache — a 60s "missing" cache entry
@@ -238,11 +267,12 @@ export class PermissionGuard implements CanActivate {
     }
 
     // Identity gave a definitive answer (200 or 404) — safe to cache.
-    this.cacheSchoolExistsDecision(cacheKey, exists);
+    this.cacheSchoolExistsDecision(cacheKey, exists, archived);
 
     if (!exists) {
       throw new NotFoundException(`School ${schoolId} not found`);
     }
+    if (isWrite && archived) throw schoolArchivedError();
   }
 
   private cachePermissionDecision(key: string, allowed: boolean): void {
@@ -253,11 +283,11 @@ export class PermissionGuard implements CanActivate {
     this.permissionCache.set(key, { allowed, cachedAt: Date.now() });
   }
 
-  private cacheSchoolExistsDecision(key: string, exists: boolean): void {
+  private cacheSchoolExistsDecision(key: string, exists: boolean, archived: boolean): void {
     if (this.schoolExistsCache.size >= SCHOOL_EXISTS_CACHE_MAX_SIZE) {
       const firstKey = this.schoolExistsCache.keys().next().value;
       if (firstKey) this.schoolExistsCache.delete(firstKey);
     }
-    this.schoolExistsCache.set(key, { exists, cachedAt: Date.now() });
+    this.schoolExistsCache.set(key, { exists, archived, cachedAt: Date.now() });
   }
 }

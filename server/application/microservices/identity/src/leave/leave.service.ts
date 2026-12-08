@@ -238,6 +238,27 @@ export class LeaveService {
     return { items: items.map((l) => this.toLeaveResponse(l)), truncated: !!cursor };
   }
 
+  /**
+   * R4B-9 — approved leave in `from`..`to` as one entry per day with anyone
+   * away: the number of distinct staff, never who. `truncated` as above.
+   */
+  async schoolLeaveCounts(
+    schoolId: string,
+    range: { from: string; to: string },
+    context: RequestContext,
+  ): Promise<{ items: Array<{ date: string; count: number }>; truncated: boolean }> {
+    const { items, truncated } = await this.listSchoolLeave(schoolId, { ...range, status: 'approved' }, context);
+    const away = new Map<string, Set<string>>();
+    for (const l of items) {
+      const first = l.startDate.slice(0, 10) > range.from ? l.startDate.slice(0, 10) : range.from;
+      const last = l.endDate.slice(0, 10) < range.to ? l.endDate.slice(0, 10) : range.to;
+      for (let d = first; d <= last; d = new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) {
+        away.set(d, (away.get(d) ?? new Set<string>()).add(l.staffId));
+      }
+    }
+    return { items: [...away.keys()].sort().map((date) => ({ date, count: away.get(date)!.size })), truncated };
+  }
+
   // ============================================
   // Approve Leave Request
   // ============================================

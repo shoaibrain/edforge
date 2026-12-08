@@ -33,6 +33,8 @@ import { ArchetypeDefaultsModule } from './archetype-defaults/archetype-defaults
 import { ReportingSnapshotModule } from './external-reporting/reporting-snapshot.module';
 import { BrandingModule } from './branding/branding.module';
 import { PdfTemplatesModule } from './pdf-templates/pdf-templates.module';
+import { CalendarFeedsModule } from './calendar-feeds/calendar-feeds.module';
+import { ProfilePhotosModule } from './profile-photos/profile-photos.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityEventsService } from './common/services/identity-events.service';
 import { AuditedWriteService } from './common/services/audited-write.service';
@@ -41,6 +43,7 @@ import { AnalyticsEventsModule, FeatureUsageInterceptor } from '@app/analytics-e
 import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { APP_INTERCEPTOR, APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
+import { SchoolArchivedInterceptor } from './common/guards/school-archived';
 
 @Module({
   imports: [
@@ -75,6 +78,8 @@ import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
     ReportingSnapshotModule, // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
     BrandingModule,          // Sprint C.0.7 — Per-school PDF branding read/update/upload-url
     PdfTemplatesModule,      // Sprint C.1.3 — Per-school per-docType PDF template (read-only + lazy-default)
+    CalendarFeedsModule,     // R4B-9 — read-only ICS subscription feeds
+    ProfilePhotosModule,     // R4B-6 — user and staff profile photos
   ],
   providers: [
     DynamoDBClientService,
@@ -88,6 +93,8 @@ import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
     // before anything reads them and sealed after everything else.
     { provide: APP_INTERCEPTOR, useClass: OpaqueCursorInterceptor },
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
+    // R4B-8 — 409 SCHOOL_ARCHIVED on any write naming an archived school.
+    { provide: APP_INTERCEPTOR, useClass: SchoolArchivedInterceptor },
     // SR.2 — 401 a request whose tracked session was revoked. Deny-only-when-
     // explicitly-revoked + fail-open, so it never locks out live traffic.
     { provide: APP_GUARD, useClass: SessionRevokedGuard },

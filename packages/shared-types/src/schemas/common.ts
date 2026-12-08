@@ -136,6 +136,9 @@ export const timeSchema = z.string().regex(
 // Address Schema (Reusable)
 // ============================================
 
+/** Free-text landmark that locates an address ("behind the ward office"). */
+export const addressLandmarkSchema = z.string().trim().max(120);
+
 /**
  * Generic address schema
  *
@@ -166,17 +169,19 @@ export const addressSchema = z.object({
   municipality: z.string().max(100).optional(),
   district: z.string().max(100).optional(),
   province: z.string().max(100).optional(),
+  landmark: addressLandmarkSchema.optional(),
 }).refine(
   (data) => {
-    // If any address field is provided, street1 is required.
-    // Legacy fields + Nepal extension fields all count as "any field" — a
-    // partial Nepal address still needs a street/tole as the anchor.
+    // An address that is started needs an anchor: a street/tole, or a ward
+    // within a municipality — most Nepali addresses have no street (#498).
     const hasAnyField =
       data.street2 || data.city || data.state || data.zipCode || data.country ||
-      data.wardNumber || data.municipality || data.district || data.province;
-    return !hasAnyField || (data.street1 && data.street1.length > 0);
+      data.wardNumber || data.municipality || data.district || data.province || data.landmark;
+    const hasStreet = !!data.street1 && data.street1.length > 0;
+    const hasWardAnchor = !!data.wardNumber && !!data.municipality;
+    return !hasAnyField || hasStreet || hasWardAnchor;
   },
-  { message: 'Street address (street1) is required when providing address details', path: ['street1'] }
+  { message: 'Street address (street1), or ward and municipality, is required when providing address details', path: ['street1'] }
 );
 
 export type Address = z.infer<typeof addressSchema>;

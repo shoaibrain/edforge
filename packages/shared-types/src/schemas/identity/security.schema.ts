@@ -49,7 +49,8 @@ export type DeviceType = z.infer<typeof deviceTypeSchema>;
 export const securityOverviewSchema = z.object({
   userId: z.string(),
   email: z.string().email(),
-  mfaEnabled: z.boolean(),
+  /** Read from Cognito; null when Cognito could not be asked. */
+  mfaEnabled: z.boolean().nullable(),
   mfaMethod: mfaMethodSchema.optional(),
   lastLoginAt: isoDateSchema.optional(),
   lastLoginIp: z.string().optional(),

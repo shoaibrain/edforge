@@ -20,6 +20,7 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { RolesService } from './roles.service';
+import { AllowArchivedSchool } from '../common/guards/school-archived';
 import { RoleSyncService } from './role-sync.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -166,6 +167,7 @@ export class RolesController {
    */
   @Post('/permissions/check')
   @HttpCode(HttpStatus.OK)
+  @AllowArchivedSchool()
   async checkPermission(
     @Body() checkPermissionDto: CheckPermissionDtoZ,
     @TenantCredentials() tenant: TenantContext,

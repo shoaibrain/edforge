@@ -82,6 +82,7 @@ import type {
   UserSummaryDto,
 } from '@aibrains/shared-types';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget, userAuditSnapshot, userAuditTarget } from '../common/services/people-audit.service';
+import { photoFieldsOf } from '../profile-photos/photo-url';
 
 /** Schools a user no longer works in; left out of `GET /users/me` (#1628 R4B-1). */
 const RETIRED_SCHOOL_STATUSES = new Set<string>(['inactive', 'closed', 'archived']);
@@ -1615,6 +1616,7 @@ export class UsersService {
       ...(user.lastInvitedAt && { lastInvitedAt: user.lastInvitedAt }),
       lastLoginAt: user.lastLoginAt,
       mfaEnabled: user.mfaEnabled,
+      ...photoFieldsOf({ kind: 'users', id: user.userId }, user),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };

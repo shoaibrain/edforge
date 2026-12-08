@@ -40,7 +40,7 @@ export async function buildHandler(): Promise<ProxyHandler> {
   return serverlessExpress({
     app: expressApp,
     binarySettings: {
-      contentTypes: ['application/pdf', 'application/zip', 'application/octet-stream'],
+      contentTypes: ['application/pdf', 'application/zip', 'application/octet-stream', 'image/*'],
     },
   }) as unknown as ProxyHandler;
 }

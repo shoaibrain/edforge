@@ -93,7 +93,10 @@ export class AttendanceController {
    * instructional status and the school's months (BS for a Bikram Sambat
    * archetype). One of `calendarMonth` (school calendar, e.g. 2083-07), `from`
    * and `to`, or neither for the whole academic year (default: the current one).
-   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks
+   * GET /academics/attendance/school-calendar?schoolId=&academicYearId=&calendarMonth=|from=&to=&include=blocks,terms,exams,fees,leave
+   * R4B-9: each included layer is checked on its own (exams:view, billing:view,
+   * staff role for leave); a layer the caller may not see is absent, one that
+   * could not be read is null.
    */
   @Get('school-calendar')
   @UseGuards(PermissionGuard)
@@ -122,7 +125,17 @@ export class AttendanceController {
     }
     return this.schoolCalendar.range(
       schoolId,
-      { academicYearId: academicYearId || undefined, calendarMonth, from, to, includeBlocks: includes.has('blocks') },
+      {
+        academicYearId: academicYearId || undefined,
+        calendarMonth,
+        from,
+        to,
+        includeBlocks: includes.has('blocks'),
+        includeTerms: includes.has('terms'),
+        includeExams: includes.has('exams'),
+        includeFees: includes.has('fees'),
+        includeLeave: includes.has('leave'),
+      },
       this.buildContext(tenant, req),
     );
   }

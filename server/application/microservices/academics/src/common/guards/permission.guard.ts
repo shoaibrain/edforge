@@ -23,6 +23,7 @@ import {
   ExecutionContext,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -54,6 +55,34 @@ interface GuardRequest {
 const PERMISSION_CACHE_TTL_MS = parseInt(process.env.PERMISSION_CACHE_TTL_MS || '300000', 10); // 5 min default
 const PERMISSION_CACHE_MAX_SIZE = 10_000;
 
+/**
+ * R4B-8 — identity's permission check answers a write at an archived school
+ * with `reason: 'SCHOOL_ARCHIVED'`, for TenantAdmin too, and checks that before
+ * anything else. Writes therefore learn a school's archived state from that
+ * answer, remembered per school for a minute, which bounds both how long a
+ * cached allow outlives an archive and the extra identity calls (one per
+ * school per minute per instance, and only for writes).
+ */
+export const SCHOOL_ARCHIVED = 'SCHOOL_ARCHIVED';
+const READ_ACTIONS = new Set(['view', 'export']);
+const SCHOOL_ARCHIVED_TTL_MS = parseInt(process.env.SCHOOL_ARCHIVED_CACHE_TTL_MS || '60000', 10);
+const SCHOOL_ARCHIVED_CACHE_MAX_SIZE = 10_000;
+
+function schoolArchivedError(): ConflictException {
+  return new ConflictException({
+    code: SCHOOL_ARCHIVED,
+    errorCode: SCHOOL_ARCHIVED,
+    message: 'This school is archived and read-only. A TenantAdmin can unarchive it.',
+  });
+}
+
+/** What a permission-check answer says about the school: archived, not archived, or nothing (the check failed). */
+function archivedStateOf(result: { allowed: boolean; reason?: string }): boolean | undefined {
+  if (result.reason === SCHOOL_ARCHIVED) return true;
+  if (!result.allowed && result.reason?.startsWith('Permission check unavailable')) return undefined;
+  return false;
+}
+
 @Injectable()
 export class PermissionGuard implements CanActivate {
   private readonly logger = new Logger(PermissionGuard.name);
@@ -61,6 +90,8 @@ export class PermissionGuard implements CanActivate {
 
   /** In-memory LRU permission decision cache */
   private readonly permissionCache = new Map<string, PermissionCacheEntry>();
+  /** R4B-8 — `tenantId:schoolId` → archived, learned from identity's answers for writes. */
+  private readonly schoolArchivedCache = new Map<string, { archived: boolean; cachedAt: number }>();
 
   constructor(
     private readonly reflector: Reflector,
@@ -92,8 +123,19 @@ export class PermissionGuard implements CanActivate {
     const schoolIdParam = permission.schoolIdParam || 'schoolId';
     const schoolId = this.extractConsistentSchoolId(request, schoolIdParam);
 
-    // TenantAdmin bypasses all permission checks
+    const isWrite = !READ_ACTIONS.has(permission.action);
+    const httpContextFor = () => ({
+      tenantId: user.tenantId,
+      userId: user.userId,
+      jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      userRole: user.globalRole,
+    });
+
+    // TenantAdmin bypasses all permission checks, but not an archived school's read-only state
     if (user.globalRole === 'TenantAdmin') {
+      if (isWrite && schoolId) {
+        await this.assertSchoolNotArchived(user.userId, permission, schoolId, httpContextFor());
+      }
       this.logger.debug(
         `ALLOW: TenantAdmin bypass — userId=${user.userId} ${permission.resource}:${permission.action} ${request.method} ${request.path}`,
       );
@@ -140,16 +182,12 @@ export class PermissionGuard implements CanActivate {
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
       }
+      if (isWrite) await this.assertSchoolNotArchived(user.userId, permission, schoolId, httpContextFor());
       return true;
     }
 
     // Build HTTP request context for identity service call
-    const httpContext = {
-      tenantId: user.tenantId,
-      userId: user.userId,
-      jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
-      userRole: user.globalRole,
-    };
+    const httpContext = httpContextFor();
 
     const permStart = Date.now();
     const result = await this.identityClient.checkPermission(
@@ -162,6 +200,12 @@ export class PermissionGuard implements CanActivate {
     this.logger.debug(
       `${result.allowed ? 'ALLOW' : 'DENY'}: cache=MISS userId=${user.userId} ${permission.resource}:${permission.action} schoolId=${schoolId} identityLatency=${Date.now() - permStart}ms`,
     );
+
+    if (isWrite) {
+      const archived = archivedStateOf(result);
+      if (archived !== undefined) this.rememberSchoolArchived(user.tenantId, schoolId, archived);
+      if (archived) throw schoolArchivedError();
+    }
 
     // Cache the decision
     this.cachePermissionDecision(cacheKey, result.allowed);
@@ -246,6 +290,42 @@ export class PermissionGuard implements CanActivate {
     // The services bind a granted write to the classroom's own students.
     if (granted) request.sectionStaffGrant = ids.sectionId;
     return granted;
+  }
+
+  /**
+   * R4B-8 — 409 when the school is archived. Known state is reused for a
+   * minute; otherwise identity's permission check answers it. A failed check
+   * lets the write through: the caller is already authorized, and this gate
+   * must not make every write depend on identity being reachable.
+   */
+  private async assertSchoolNotArchived(
+    userId: string,
+    permission: RequiredPermission,
+    schoolId: string,
+    httpContext: { tenantId: string; userId: string; jwtToken: string; userRole: string },
+  ): Promise<void> {
+    const key = `${httpContext.tenantId}:${schoolId}`;
+    const known = this.schoolArchivedCache.get(key);
+    if (known && Date.now() - known.cachedAt < SCHOOL_ARCHIVED_TTL_MS) {
+      if (known.archived) throw schoolArchivedError();
+      return;
+    }
+    const result = await this.identityClient.checkPermission(userId, permission.resource, permission.action, schoolId, httpContext);
+    const archived = archivedStateOf(result);
+    if (archived === undefined) {
+      this.logger.warn(`archived-school check unavailable for ${permission.resource}:${permission.action}; write allowed`);
+      return;
+    }
+    this.rememberSchoolArchived(httpContext.tenantId, schoolId, archived);
+    if (archived) throw schoolArchivedError();
+  }
+
+  private rememberSchoolArchived(tenantId: string, schoolId: string, archived: boolean): void {
+    if (this.schoolArchivedCache.size >= SCHOOL_ARCHIVED_CACHE_MAX_SIZE) {
+      const firstKey = this.schoolArchivedCache.keys().next().value;
+      if (firstKey) this.schoolArchivedCache.delete(firstKey);
+    }
+    this.schoolArchivedCache.set(`${tenantId}:${schoolId}`, { archived, cachedAt: Date.now() });
   }
 
   /** Cache a permission decision with LRU eviction */
