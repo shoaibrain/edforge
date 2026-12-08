@@ -191,6 +191,7 @@ export class StudentMergeService {
     for (const g of guardians.slice((survivor!.guardians ?? []).length)) {
       if (!g.contactId || survivorContacts.has(g.contactId)) continue;
       items.push({ Put: { TableName: table, Item: createStudentContactEntity(context.tenantId, survivorId, survivor!.primarySchoolId, g.contactId, g, { createdBy: context.userId, now }) } });
+      survivorContacts.add(g.contactId);
     }
 
     try {

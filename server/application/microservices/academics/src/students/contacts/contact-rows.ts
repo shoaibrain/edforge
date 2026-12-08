@@ -145,6 +145,8 @@ export function associationEnd(table: string, context: RequestContext, studentId
   };
 }
 
+export interface ProjectionEntry { index: number; set: Record<string, unknown>; remove: string[] }
+
 /**
  * One guardian row's fields on a student, bound to the student version read
  * and to the row still being at that position (ACAD-6.B02 `rowUpdate`).
@@ -152,24 +154,39 @@ export function associationEnd(table: string, context: RequestContext, studentId
 export function projectionUpdate(
   table: string, context: RequestContext, student: Student, index: number, set: Record<string, unknown>, remove: string[], now: string,
 ): TransactItem {
-  const guardian = student.guardians![index];
+  return projectionUpdateMany(table, context, student, [{ index, set, remove }], now);
+}
+
+/**
+ * Several guardian rows of one student in one update: a transaction may hold
+ * only one operation per item, so every row change on a student is folded
+ * into a single `STUDENT#` update with one version bump.
+ */
+export function projectionUpdateMany(table: string, context: RequestContext, student: Student, entries: ProjectionEntry[], now: string): TransactItem {
   const names: Record<string, string> = { '#version': 'version' };
-  const values: Record<string, unknown> = { ':now': now, ':by': context.userId, ':one': 1, ':zero': 0, ':v': student.version ?? 0, ':gid': guardian.guardianId };
-  const path = (field: string) => {
-    names[`#f_${field}`] = field;
-    return `guardians[${index}].#f_${field}`;
-  };
-  const sets = Object.entries(set).map(([field, value]) => {
-    values[`:f_${field}`] = value;
-    return `${path(field)} = :f_${field}`;
-  });
-  const removes = remove.map(path);
+  const values: Record<string, unknown> = { ':now': now, ':by': context.userId, ':one': 1, ':zero': 0, ':v': student.version ?? 0 };
+  const sets: string[] = [];
+  const removes: string[] = [];
+  const conditions = ['(attribute_not_exists(#version) OR #version = :v)'];
+  for (const { index, set, remove } of entries) {
+    const path = (field: string) => {
+      names[`#f_${field}`] = field;
+      return `guardians[${index}].#f_${field}`;
+    };
+    for (const [field, value] of Object.entries(set)) {
+      values[`:f_${field}_${index}`] = value;
+      sets.push(`${path(field)} = :f_${field}_${index}`);
+    }
+    removes.push(...remove.map(path));
+    values[`:gid_${index}`] = student.guardians![index].guardianId;
+    conditions.push(`guardians[${index}].guardianId = :gid_${index}`);
+  }
   return {
     Update: {
       TableName: table,
       Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(student.studentId) },
       UpdateExpression: `SET ${[...sets, 'updatedAt = :now', 'updatedBy = :by', '#version = if_not_exists(#version, :zero) + :one'].join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
-      ConditionExpression: `(attribute_not_exists(#version) OR #version = :v) AND guardians[${index}].guardianId = :gid`,
+      ConditionExpression: conditions.join(' AND '),
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: values,
     },

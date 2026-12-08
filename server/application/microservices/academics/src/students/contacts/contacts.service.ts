@@ -43,12 +43,15 @@ import {
   isEmptyChange,
   lookupItems,
   personChange,
-  projectionUpdate,
+  projectionUpdateMany,
   type PersonChange,
+  type ProjectionEntry,
   type TransactItem,
 } from './contact-rows';
 
 const DEFAULT_LIMIT = 50;
+/** Up to this many students, their family is read per student on GSI2 rather than across the tenant. */
+const MEMBER_LOOKUP_PER_STUDENT_MAX = 25;
 const GONE = new Set(['withdrawn', 'graduated', 'transferred', 'inactive']);
 
 /** What a student's guardian write adds: the rows stamped with `contactId` and the contact rows to write with them. */
@@ -61,6 +64,14 @@ export interface GuardianPlan {
 }
 
 interface Row { student: Student; guardian: Guardian; index: number }
+
+/** Sibling rows and payer families a plan touches, one transaction item each when flushed. */
+interface Touched {
+  projections: Map<string, { student: Student; entries: ProjectionEntry[] }>;
+  families: Map<string, TransactItem>;
+}
+
+const touched = (): Touched => ({ projections: new Map(), families: new Map() });
 
 /**
  * #1625 (ADR guardian-contact) — Ed-Fi Contact and StudentContactAssociation
@@ -111,6 +122,16 @@ export class ContactsService {
     const contactIds = new Set<string>();
     const stored = new Map(before.map((g) => [g.guardianId, g]));
     const guardians: Guardian[] = [];
+    const seen = new Set<string>();
+    for (const g of after) {
+      const id = g.contactId ?? stored.get(g.guardianId)?.contactId ?? g.contactUniqueId;
+      if (!id) continue;
+      if (seen.has(id)) {
+        throw new BadRequestException({ code: 'CONTACT_REPEATED_ON_STUDENT', message: 'One contact can appear only once among a student\'s guardians', meta: { contactId: id } });
+      }
+      seen.add(id);
+    }
+    const acc = touched();
 
     for (const next of after) {
       const prev = stored.get(next.guardianId);
@@ -122,7 +143,7 @@ export class ContactsService {
         if (!isEmptyChange(change)) {
           const contact = await this.loadContact(client, context.tenantId, contactId);
           if (contact) {
-            items.push(...(await this.personChangeItems(client, context, contact, change, now, [student.studentId])));
+            items.push(...(await this.personChangeItems(client, context, contact, change, now, [student.studentId], acc)));
             changedFields(change).forEach((f) => fields.add(f));
           }
         }
@@ -154,6 +175,7 @@ export class ContactsService {
     for (const g of before) {
       if (!kept.has(g.guardianId) && g.contactId) items.push(associationEnd(table, context, student.studentId, g.contactId, now));
     }
+    items.push(...this.flush(table, context, acc, now));
     this.assertFits(items, student.studentId);
     return { guardians, items, fields: [...fields].sort(), contactIds: [...contactIds] };
   }
@@ -165,9 +187,10 @@ export class ContactsService {
    * of every family that has this contact as payer.
    */
   async personChangeItems(
-    client: DynamoDBDocumentClient, context: RequestContext, contact: ContactEntity, change: PersonChange, now: string, skipStudentIds: string[] = [],
+    client: DynamoDBDocumentClient, context: RequestContext, contact: ContactEntity, change: PersonChange, now: string, skipStudentIds: string[] = [], acc?: Touched,
   ): Promise<TransactItem[]> {
     const table = this.dynamoDBClient.getTableName();
+    const into = acc ?? touched();
     const afterPerson: Partial<ContactPerson> = { ...personOf(contact), ...change.set };
     for (const f of change.remove) delete (afterPerson as Record<string, unknown>)[f];
     const items: TransactItem[] = [
@@ -177,13 +200,24 @@ export class ContactsService {
     const rows = await this.linkedRows(client, context.tenantId, contact.contactId);
     for (const r of rows) {
       if (skipStudentIds.includes(r.student.studentId)) continue;
-      items.push(projectionUpdate(table, context, r.student, r.index, change.set, change.remove, now));
+      const entry = into.projections.get(r.student.studentId) ?? { student: r.student, entries: [] };
+      entry.entries.push({ index: r.index, set: change.set, remove: change.remove });
+      into.projections.set(r.student.studentId, entry);
     }
     const studentIds = [...new Set([...rows.map((r) => r.student.studentId), ...skipStudentIds])];
     for (const family of await this.familiesPaidBy(client, context.tenantId, contact.contactId, studentIds)) {
-      items.push(familyUpdate(table, context, family, { primaryContact: contactToPrimaryContact(afterPerson as ContactPerson) }, now, { payerContactId: contact.contactId }));
+      into.families.set(family.familyId, familyUpdate(table, context, family, { primaryContact: contactToPrimaryContact(afterPerson as ContactPerson) }, now, { payerContactId: contact.contactId }));
     }
+    if (!acc) items.push(...this.flush(table, context, into, now));
     return items;
+  }
+
+  /** One update per sibling student (all its changed rows) and per payer family. */
+  private flush(table: string, context: RequestContext, acc: Touched, now: string): TransactItem[] {
+    return [
+      ...[...acc.projections.values()].map((p) => projectionUpdateMany(table, context, p.student, p.entries, now)),
+      ...acc.families.values(),
+    ];
   }
 
   // ==========================================================================
@@ -292,7 +326,13 @@ export class ContactsService {
     const now = new Date().toISOString();
     const items = contact
       ? await this.personChangeItems(client, context, contact, change, now)
-      : rows.map((r) => projectionUpdate(this.dynamoDBClient.getTableName(), context, r.student, r.index, change.set, change.remove, now));
+      : this.flush(this.dynamoDBClient.getTableName(), context, {
+        projections: rows.reduce((m, r) => m.set(r.student.studentId, {
+          student: r.student,
+          entries: [...(m.get(r.student.studentId)?.entries ?? []), { index: r.index, set: change.set, remove: change.remove }],
+        }), new Map<string, { student: Student; entries: ProjectionEntry[] }>()),
+        families: new Map(),
+      }, now);
     this.assertFits(items, contactUniqueId);
     await this.commit(client, context, items, {
       schoolId,
@@ -435,6 +475,13 @@ export class ContactsService {
   /** The family each of these students is a member of (live or not; the family read filters). */
   private async memberFamilies(client: DynamoDBDocumentClient, tenantId: string, studentIds: Set<string>): Promise<Map<string, string>> {
     const out = new Map<string, string>();
+    if (studentIds.size <= MEMBER_LOOKUP_PER_STUDENT_MAX) {
+      for (const studentId of studentIds) {
+        const page = await this.dynamoDBClient.queryGSI<FamilyMemberEntity>(client, 'GSI2', studentId, 'FAMILY#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': tenantId });
+        for (const m of page.items) out.set(studentId, m.familyId);
+      }
+      return out;
+    }
     let startKey: Record<string, unknown> | undefined;
     do {
       const page = await this.dynamoDBClient.query<FamilyMemberEntity>(client, tenantId, 'FAMILY_MEMBER#', undefined, undefined, undefined, 1000, startKey);

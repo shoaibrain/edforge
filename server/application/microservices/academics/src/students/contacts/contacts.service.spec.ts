@@ -117,6 +117,41 @@ describe('ContactsService.planGuardianWrites (#1625 dual-write)', () => {
     expect(plan.fields).toEqual(['phone']);
   });
 
+  it('editing both parents on one child updates both rows of a shared sibling in one coalesced item', async () => {
+    const C2 = 'c2c2c2c2-0000-4000-8000-000000000002';
+    const father = (id: string, over: Record<string, unknown> = {}) => guardian(id, { relationship: 'father', firstName: 'Ram', phone: '9807777777', contactId: C2, isPrimary: false, ...over });
+    const s1 = student('s1', [guardian('m1', { contactId: C1 }), father('f1')]);
+    const s2 = student('s2', [guardian('m2', { contactId: C1 }), father('f2')]);
+    const { svc } = build({
+      items: {
+        [`CONTACT#${C1}`]: contact(),
+        [`CONTACT#${C2}`]: contact({ entityKey: `CONTACT#${C2}`, contactId: C2, contactUniqueId: C2, firstName: 'Ram', phone: '9807777777' }),
+        'STUDENT#s1': s1, 'STUDENT#s2': s2,
+      },
+      gsi2: { [`CONTACT#${C1}`]: [association('s1'), association('s2')], [`CONTACT#${C2}`]: [{ ...association('s1'), contactId: C2 }, { ...association('s2'), contactId: C2 }] },
+    });
+    const plan = await svc.planGuardianWrites({} as any, ctx, s1 as any, s1.guardians as any, [
+      guardian('m1', { contactId: C1, phone: '9801111111' }) as any,
+      father('f1', { phone: '9802222222' }) as any,
+    ]);
+    const keys = keysOf(plan.items);
+    expect(new Set(keys).size).toBe(keys.length);
+    const sibling = plan.items.filter((i) => i.Update?.Key?.entityKey === 'STUDENT#s2');
+    expect(sibling).toHaveLength(1);
+    expect(sibling[0].Update!.UpdateExpression).toContain('guardians[0].#f_phone = :f_phone_0');
+    expect(sibling[0].Update!.UpdateExpression).toContain('guardians[1].#f_phone = :f_phone_1');
+    expect(sibling[0].Update!.UpdateExpression.match(/#version = if_not_exists/g)).toHaveLength(1);
+    expect(sibling[0].Update!.ConditionExpression).toBe('(attribute_not_exists(#version) OR #version = :v) AND guardians[0].guardianId = :gid_0 AND guardians[1].guardianId = :gid_1');
+    expect(sibling[0].Update!.ExpressionAttributeValues).toMatchObject({ ':f_phone_0': '9801111111', ':f_phone_1': '9802222222', ':gid_0': 'm2', ':gid_1': 'f2' });
+  });
+
+  it('one contact twice among a child\'s guardians is CONTACT_REPEATED_ON_STUDENT', async () => {
+    const { svc } = build({ items: { [`CONTACT#${C1}`]: contact() } });
+    expect(await code(svc.planGuardianWrites({} as any, ctx, { studentId: 's1', primarySchoolId: SCHOOL }, [], [
+      guardian('g1', { contactId: C1 }) as any, guardian('g2', { contactId: C1, relationship: 'father' }) as any,
+    ]))).toBe('CONTACT_REPEATED_ON_STUDENT');
+  });
+
   it('a child-only change rewrites the association alone; a removed guardian ends it', async () => {
     const s1 = student('s1', [guardian('g1', { contactId: C1 }), guardian('g9', { contactId: 'other' })]);
     const { svc } = build();
@@ -163,8 +198,9 @@ describe('ContactsService reads (#1625)', () => {
       student('s1', [guardian('g1', { contactId: C1 })], { firstName: 'Asha' }),
       student('s2', [guardian('g2', { contactId: C1 }), guardian('g3', { firstName: 'Hari', phone: undefined, relationship: 'father' })], { firstName: 'Bina' }),
     ];
-    const { svc } = build({ roster, role: 'Teacher', items: { [`CONTACT#${C1}`]: contact() }, members: [{ studentId: 's1', familyId: 'f1' }] });
+    const { svc, ddb } = build({ roster, role: 'Teacher', items: { [`CONTACT#${C1}`]: contact() }, gsi2: { s1: [{ studentId: 's1', familyId: 'f1' }] } });
     const page = await svc.list(SCHOOL, {} as any, ctx);
+    expect(ddb.query).not.toHaveBeenCalled();
     expect(page.total).toBe(2);
     const sita = page.items.find((c) => c.firstName === 'Sita')!;
     expect(sita).toMatchObject({ source: 'contact', contactId: C1, contactMasked: true, familyIds: ['f1'] });
@@ -172,6 +208,15 @@ describe('ContactsService reads (#1625)', () => {
     expect(sita.studentAssociations.map((a) => a.studentId)).toEqual(['s1', 's2']);
     expect(page.items.find((c) => c.firstName === 'Hari')).toMatchObject({ source: 'projection' });
     expect(JSON.stringify(page)).not.toContain('isActive');
+  });
+
+  it('a large roster reads family members in one tenant query instead of per student', async () => {
+    const roster = Array.from({ length: 26 }, (_, i) => student(`s${i}`, [guardian(`g${i}`, { phone: `98000000${String(i).padStart(2, '0')}`, firstName: `P${i}` })]));
+    const { svc, ddb } = build({ roster, members: [{ studentId: 's3', familyId: 'f9' }] });
+    const page = await svc.list(SCHOOL, { limit: 200 } as any, ctx);
+    expect(ddb.query).toHaveBeenCalledTimes(1);
+    expect(ddb.query.mock.calls[0][2]).toBe('FAMILY_MEMBER#');
+    expect(page.items.find((c) => c.firstName === 'P3')!.familyIds).toEqual(['f9']);
   });
 
   it('missingPhone and candidateMatches filter; candidates are never shown to a masked role', async () => {
@@ -193,8 +238,11 @@ describe('ContactsService reads (#1625)', () => {
 
   it('get returns a contact with a child at the school, else 404; a section scope is refused', async () => {
     const s1 = student('s1', [guardian('g1', { contactId: C1 })]);
-    const world = { items: { [`CONTACT#${C1}`]: contact(), 'STUDENT#s1': s1 }, gsi2: { [`CONTACT#${C1}`]: [association('s1')] } };
-    await expect(build(world).svc.get(SCHOOL, C1, ctx)).resolves.toMatchObject({ contactId: C1, contactMasked: false, phones: [{ telephoneNumber: '9801234567' }] });
+    const world = { items: { [`CONTACT#${C1}`]: contact(), 'STUDENT#s1': s1 }, gsi2: { [`CONTACT#${C1}`]: [association('s1')], s1: [{ studentId: 's1', familyId: 'f1' }] } };
+    const one = build(world);
+    await expect(one.svc.get(SCHOOL, C1, ctx)).resolves.toMatchObject({ contactId: C1, contactMasked: false, phones: [{ telephoneNumber: '9801234567' }], familyIds: ['f1'] });
+    expect(one.ddb.query).not.toHaveBeenCalled();
+    expect(one.ddb.queryGSI).toHaveBeenCalledWith({}, 'GSI2', 's1', 'FAMILY#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': T });
     expect(await code(build(world).svc.get('school-9', C1, ctx))).toBe('CONTACT_NOT_FOUND');
     expect(await code(build({ ...world, scopeType: 'section' }).svc.get(SCHOOL, C1, ctx))).toBe('SHARED_CONTACT_SCHOOL_ONLY');
   });

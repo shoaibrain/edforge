@@ -138,6 +138,7 @@ export class SharedContactsService {
     }
     const movingStudents = new Set(toWrite.map((r) => r.student.studentId));
     const payer = contactToPrimaryContact(survivor ?? seed);
+    const families = new Set<string>();
     for (const oldId of moving) {
       const old = await this.contacts.loadContact(client, context.tenantId, oldId);
       if (!old) continue;
@@ -145,6 +146,8 @@ export class SharedContactsService {
       if (left.length) continue;
       items.push(contactTombstone(table, context, old, contactId, now), ...lookupItems(table, context, oldId, old, {}, now));
       for (const family of await this.contacts.familiesPaidBy(client, context.tenantId, oldId, [...movingStudents])) {
+        if (families.has(family.familyId)) continue;
+        families.add(family.familyId);
         items.push(familyUpdate(table, context, family, { payerContactId: contactId, primaryContact: payer }, now, { payerContactId: oldId }));
       }
     }

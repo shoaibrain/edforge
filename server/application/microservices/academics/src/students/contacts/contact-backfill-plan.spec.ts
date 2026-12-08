@@ -163,10 +163,24 @@ describe('groupItems (#1625)', () => {
     expect(items[0].Put!.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[4].Update).toMatchObject({
       UpdateExpression: expect.stringContaining('guardians[1].contactId = :cid'),
-      ConditionExpression: '(attribute_not_exists(#version) OR #version = :v) AND guardians[1].guardianId = :gid',
+      ConditionExpression: '(attribute_not_exists(#version) OR #version = :v) AND guardians[1].guardianId = :gid_1',
     });
-    expect(items[4].Update!.ExpressionAttributeValues).toMatchObject({ ':v': 3, ':gid': 'g1' });
+    expect(items[4].Update!.ExpressionAttributeValues).toMatchObject({ ':v': 3, ':gid_1': 'g1' });
     expect(items[5].Update).toMatchObject({ ConditionExpression: 'version = :v AND attribute_not_exists(payerContactId)' });
     expect(items[5].Update!.ExpressionAttributeValues).toMatchObject({ ':ids': [group.contactId], ':v': 2 });
+  });
+
+  it('two rows of one child naming the same contact give one association and one student update', () => {
+    const s1 = student('s1', [guardian('g1', { contactUniqueId: 'shared-1' }), guardian('g2', { contactUniqueId: 'shared-1', isPrimary: false })]);
+    const plan = planContactsBackfill({ students: [s1], families: [], members: [], existingContactIds: new Set(), newId });
+    expect(plan.groups).toHaveLength(1);
+    const items = groupItems('tbl', T, plan.groups[0], new Map([['s1', s1]]), new Map(), 'system:x', NOW);
+    const keys = items.map((i) => i.Put?.Item?.entityKey ?? i.Update?.Key?.entityKey);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.filter((k) => k === 'STUDENT#s1')).toHaveLength(1);
+    expect(keys.filter((k) => k === 'STUDENT_CONTACT#s1#shared-1')).toHaveLength(1);
+    const u = items.find((i) => i.Update?.Key?.entityKey === 'STUDENT#s1')!.Update!;
+    expect(u.UpdateExpression).toContain('guardians[0].contactId = :cid, guardians[1].contactId = :cid');
+    expect(u.ConditionExpression).toBe('(attribute_not_exists(#version) OR #version = :v) AND guardians[0].guardianId = :gid_0 AND guardians[1].guardianId = :gid_1');
   });
 });

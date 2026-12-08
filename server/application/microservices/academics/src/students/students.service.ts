@@ -21,6 +21,7 @@ import {
 import { v4 as uuid } from 'uuid';
 import { maskEmail } from '@app/logger';
 import { guardianLinkTransaction } from './guardian-link-transaction';
+import { contactLoginClears } from './contacts/contact-login';
 import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
@@ -3016,6 +3017,7 @@ export class StudentsService {
         const table = this.dynamoDBClient.getTableName();
         const staleLink = guardian.userId && !student.guardians!.some((g, i) => i !== index && g.userId === guardian.userId) ? guardian.userId : undefined;
         const outboxItems = [...queued, ...(staleLink ? this.unlinkedItems(context.tenantId, schoolId, studentId, [staleLink]) : [])];
+        const loginClears = await contactLoginClears(this.dynamoDBClient, client, table, context.tenantId, studentId, guardian.userId ? [guardian] : [], new Date().toISOString());
         await this.dynamoDBClient.transactWrite(client, [
           {
             Update: {
@@ -3031,6 +3033,7 @@ export class StudentsService {
             ? [{ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.guardianLink(staleLink, studentId) } } }]
             : []),
           ...outboxItems.map((item) => this.outbox.transactPut(item)),
+          ...loginClears,
         ]);
         await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
         if (guardian.userId) this.dataScopeService.invalidateScope(guardian.userId, schoolId);

@@ -2,6 +2,7 @@ import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
+import { contactLoginSet } from './contacts/contact-login';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -60,6 +61,8 @@ export function guardianLinkTransaction(w: GuardianLinkWrite): { items: Transact
       },
     },
   ];
+  // #1625 — the person's login follows the link onto their Contact.
+  if (linked.contactId) items.push(contactLoginSet(w.table, w.tenantId, linked.contactId, w.userId, w.now));
   if (staleUserId) {
     items.push({ Delete: { TableName: w.table, Key: { tenantId: w.tenantId, entityKey: EntityKeyBuilder.guardianLink(staleUserId, w.student.studentId) } } });
   }
