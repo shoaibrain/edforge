@@ -12,6 +12,7 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   UseGuards,
   Req,
   HttpCode,
@@ -32,7 +33,11 @@ import type {
   BellScheduleResponseDto,
   BellScheduleListResponseDto,
 } from '@aibrains/shared-types';
+import { bellScheduleListQuerySchema } from '@aibrains/shared-types';
+import { createZodDto } from 'nestjs-zod';
 import { RequestContext } from '../common/entities';
+
+export class BellScheduleListQueryDtoZ extends createZodDto(bellScheduleListQuerySchema) {}
 
 @Controller('schools/:schoolId/bell-schedules')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -77,17 +82,18 @@ export class BellScheduleController {
 
   /**
    * List bell schedules for school
-   * GET /schools/:schoolId/bell-schedules
+   * GET /schools/:schoolId/bell-schedules[?effectiveOn=YYYY-MM-DD] — every page.
    */
   @Get()
   @RequirePermission({ resource: 'calendar', action: 'view', schoolIdParam: 'schoolId' })
   async listBellSchedules(
     @Param('schoolId') schoolId: string,
+    @Query() query: BellScheduleListQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<BellScheduleListResponseDto> {
     const context = this.buildContext(tenant, req);
-    const result = await this.bellScheduleService.listBellSchedules(schoolId, context);
+    const result = await this.bellScheduleService.listBellSchedules(schoolId, context, { effectiveOn: query.effectiveOn });
     return {
       items: result.items,
       lastEvaluatedKey: result.lastEvaluatedKey,

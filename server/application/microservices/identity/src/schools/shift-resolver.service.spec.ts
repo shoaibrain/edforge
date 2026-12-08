@@ -161,7 +161,7 @@ describe('ShiftResolverService.resolve', () => {
 
   function makeService(getCalendarDate: jest.Mock): ShiftResolverService {
     const cdService = { getCalendarDate } as unknown as CalendarDateService;
-    return new ShiftResolverService(cdService);
+    return new ShiftResolverService(cdService, {} as never);
   }
 
   it('delegates to CalendarDateService.getCalendarDate and classifies', async () => {

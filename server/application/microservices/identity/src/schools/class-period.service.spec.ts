@@ -29,7 +29,7 @@ function build(pages: Array<Array<Record<string, unknown>>>, row?: Record<string
     getItem: jest.fn().mockResolvedValue(row),
     updateItem: jest.fn(async () => ({ ...row })),
   };
-  return { svc: new ClassPeriodService(ddb as never), ddb };
+  return { svc: new ClassPeriodService(ddb as never, { emit: jest.fn() } as never, { sectionsUsingClassPeriod: jest.fn().mockResolvedValue(0) } as never), ddb };
 }
 
 const create = (startTime: string, endTime: string, periodSet?: string) =>

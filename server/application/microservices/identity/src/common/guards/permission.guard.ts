@@ -80,15 +80,14 @@ export class PermissionGuard implements CanActivate {
       jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
     };
 
+    const candidates = [{ resource: permission.resource, action: permission.action }, ...(permission.alternatives ?? [])];
+
     if (!schoolId) {
       if (permission.allowAnySchool) {
-        const anyCheck = await this.rolesService.checkPermissionAnySchool(
-          permission.resource,
-          permission.action as any,
-          requestContext,
-        );
-        if (anyCheck.allowed) {
-          return true;
+        let anyCheck: { allowed: boolean; reason?: string } = { allowed: false };
+        for (const c of candidates) {
+          anyCheck = await this.rolesService.checkPermissionAnySchool(c.resource, c.action as any, requestContext);
+          if (anyCheck.allowed) return true;
         }
         this.logger.warn(
           `Permission denied: user ${user.userId} lacks ${permission.resource}:${permission.action} at any active school`,
@@ -98,14 +97,14 @@ export class PermissionGuard implements CanActivate {
       throw new ForbiddenException('School context required for this operation');
     }
 
-    const result = await this.rolesService.checkPermission(
-      {
-        resource: permission.resource,
-        action: permission.action as any,
-        schoolId,
-      },
-      requestContext,
-    );
+    let result: { allowed: boolean; reason?: string } = { allowed: false };
+    for (const c of candidates) {
+      result = await this.rolesService.checkPermission(
+        { resource: c.resource, action: c.action as any, schoolId },
+        requestContext,
+      );
+      if (result.allowed || result.reason === SCHOOL_ARCHIVED) break;
+    }
 
     if (!result.allowed) {
       if (result.reason === SCHOOL_ARCHIVED) throw schoolArchivedError();

@@ -411,7 +411,12 @@ export const studentSectionResponseSchema = z.object({
   courseName: z.string().optional(),
   sectionName: z.string().optional(),
   teacherName: z.string().optional(),
+  /** Kept for older clients; the same value as `room`. */
   roomNumber: z.string().optional(),
+  /** R4B-11 (#1627 item 13): the classroom's room, its weekly meetings, and the first meeting's period. */
+  room: z.string().optional(),
+  meetings: z.array(sectionMeetingSchema).optional(),
+  periodId: z.string().optional(),
 });
 
 export type StudentSectionResponseDto = z.infer<typeof studentSectionResponseSchema>;

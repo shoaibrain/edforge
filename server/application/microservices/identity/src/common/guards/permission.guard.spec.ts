@@ -10,6 +10,7 @@ type Perm = {
   schoolIdParam?: string;
   verifyDynamoRole?: boolean;
   allowAnySchool?: boolean;
+  alternatives?: Array<{ resource: string; action: string }>;
 };
 
 const ctxFor = (
@@ -188,6 +189,30 @@ describe('PermissionGuard (identity)', () => {
         guard.canActivate(ctxFor(teacher, {}, { schoolId: 'school-b' })),
       ).rejects.toThrow(ForbiddenException);
       expect(rolesService.checkPermissionAnySchool).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('alternatives (R4B-11 shift-profile: calendar:view OR scheduling:view)', () => {
+    const perm = { resource: 'calendar', action: 'view', alternatives: [{ resource: 'scheduling', action: 'view' }] };
+
+    it('passes when only the alternative is held', async () => {
+      const { guard, rolesService } = makeGuard(perm);
+      (rolesService.checkPermission as jest.Mock)
+        .mockResolvedValueOnce({ allowed: false, reason: 'no calendar:view' })
+        .mockResolvedValueOnce({ allowed: true });
+      await expect(guard.canActivate(ctxFor(teacher, { schoolId: 'school-a' }))).resolves.toBe(true);
+      expect((rolesService.checkPermission as jest.Mock).mock.calls.map((c) => `${c[0].resource}:${c[0].action}`)).toEqual(['calendar:view', 'scheduling:view']);
+    });
+
+    it('stops at the first permission held', async () => {
+      const { guard, rolesService } = makeGuard(perm, { checkResult: { allowed: true } });
+      await expect(guard.canActivate(ctxFor(teacher, { schoolId: 'school-a' }))).resolves.toBe(true);
+      expect(rolesService.checkPermission).toHaveBeenCalledTimes(1);
+    });
+
+    it('denies when neither is held', async () => {
+      const { guard } = makeGuard(perm, { checkResult: { allowed: false, reason: 'none' } });
+      await expect(guard.canActivate(ctxFor(teacher, { schoolId: 'school-a' }))).rejects.toThrow(ForbiddenException);
     });
   });
 });

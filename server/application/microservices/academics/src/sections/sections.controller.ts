@@ -14,6 +14,7 @@ import {
   moveStudentBetweenSectionsSchema,
   reopenSectionSchema,
   sectionRollNumbersSchema,
+  sectionTimetableQuerySchema,
   updateSectionSchema,
   type CheckSectionRequestDto,
   type CheckSectionResponseDto,
@@ -26,6 +27,7 @@ import {
   type SectionImpactResponseDto,
   type SectionMoveResponseDto,
   type SectionRollNumbersResponseDto,
+  type SectionTimetableResponseDto,
 } from '@aibrains/shared-types';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { StrictBody } from '../common/dto/strict-body';
@@ -83,6 +85,7 @@ import { SectionRulesService } from './section-rules.service';
 import { SectionLifecycleService } from './section-lifecycle.service';
 import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { SectionsSummaryService } from './sections-summary.service';
+import { SectionTimetableService } from './section-timetable.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -104,6 +107,7 @@ export class SectionsController {
     private readonly lifecycle: SectionLifecycleService,
     private readonly rosterPdf: SectionRosterPdfService,
     private readonly summaryService: SectionsSummaryService,
+    private readonly timetableService: SectionTimetableService,
   ) {}
 
   /**
@@ -127,6 +131,7 @@ export class SectionsController {
   /**
    * List sections for a school
    * GET /academics/sections?schoolId=xxx
+   * R4B-11: `view=timetable&date=&(teacher=me|staffId|studentId|sectionId)` is the day's ordered timetable.
    */
   @Get()
   @UseGuards(PermissionGuard)
@@ -147,9 +152,29 @@ export class SectionsController {
     @Query('status') status?: string,
     @Query('teacher') teacher?: string,
     @Query('date') date?: string,
-  ): Promise<SectionListResponseDto> {
+    @Query('view') view?: string,
+    @Query('staffId') staffId?: string,
+    @Query('studentId') studentId?: string,
+    @Query('sectionId') sectionId?: string,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<SectionListResponseDto | SectionTimetableResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
+
+    if (view !== undefined) {
+      const parsed = sectionTimetableQuerySchema.safeParse({
+        schoolId, view, date, teacher, staffId, studentId, sectionId, academicYearId: academicYearId || undefined,
+      });
+      if (!parsed.success) {
+        throw new BadRequestException({
+          code: 'INVALID_TIMETABLE_QUERY',
+          message: parsed.error.issues[0]?.message ?? 'Invalid timetable query',
+          meta: { fields: [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? 'view')))] },
+        });
+      }
+      res?.setHeader('Cache-Control', 'private, no-store');
+      return this.timetableService.timetable(parsed.data, context);
+    }
 
     if (teacher !== undefined) {
       if (teacher !== 'me') {
