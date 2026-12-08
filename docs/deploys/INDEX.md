@@ -29,6 +29,22 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-08 — Runner deploy builds 34 (`3f08c854`) and 36 (`90884d14`): `#1626` Ed-Fi Contacts, `#1629`/`#1630`/`#1631` R4B Waves 1–3 — Green
+
+- **Build 34 scope (`#1626`, closes `#1625`):** Ed-Fi Contact and StudentContactAssociation rows in the academics table, dual-written from every guardian write; `GET` contacts list and detail on existing paths; family `payerContactId` and `guardians[]`. No new GSI and no IAM change. `shared-types` 0.113.0 was published to npm by the owner.
+  - Diff build 33 (`all-basic-ordered`, `ref main`): every gate passed. `shared-infra-stack` +1 ~2 -1, `tenant-template-stack-basic` +0 ~10 -0.
+  - Deploy build 34: `SUCCEEDED`, about 7 minutes. Receipt `health=ok;smoke=7/7;verdict=GREEN`.
+  - The contacts backfill (`scripts/operations/academics-edfi-contacts-backfill.ts`) has **not** been run yet. Un-backfilled guardians read as `source: 'projection'`.
+- **Build 36 scope (`#1628` R4B, Waves 1–3):** Today reads (sections taught, classwork summary, absent with guardian contact, attendance backlog, finance late accounts), profile and address fields, user and staff photos, cacheable school logos, school archive and setup-school purge, the school calendar layers and a read-only ICS feed, and scheduling (dated bells, cover, time-range clashes, the day's timetable). `shared-types` 0.114.2 was published to npm by the owner.
+  - Diff build 35 (`all-basic-ordered`, ref pinned to the commit, `--allow-iam-changes` after reading the IAM source change): every gate passed.
+  - `shared-infra-stack` +1 ~2 -1: the API-B spec (five paths added, four out-of-V1 `/messages` paths removed, `image/*` binary media type), the usual Deployment/Stage swap, and a stage method throttle of 5/s, burst 10 on the unauthenticated `GET /calendar-feeds/{token}`.
+  - `tenant-template-stack-basic` +0 ~12 -0. The only IAM additions are four statements, all held to the session's tenant: identity ABAC `dynamodb:Query`/`BatchWriteItem`/`DeleteItem` on the academics and finance tables (`dynamodb:LeadingKeys`), identity ABAC `s3:ListBucket` and `s3:DeleteObject` on three tenant-tagged PDF-assets prefixes, and academics ABAC `dynamodb:GetItem`/`Query` on the finance table (`dynamodb:LeadingKeys`). Table-name environment variables were added on the identity and academics functions. Otherwise code-only function updates plus the commit stamp.
+  - No DynamoDB, Cognito or other stateful change; no function replacement; no export at risk.
+  - Deploy build 36 (`DIFF_BUILD_ID` = build 35): `SUCCEEDED`, about 8 minutes. Receipt `health=ok;smoke=7/7;verdict=GREEN`.
+- **Validation:** the read-only post-deploy smoke (7 GETs) passed on both builds. Unauthenticated route probes after build 36: a malformed feed token returned `404` from the service (the public route is live), a school logo without a token returned `401` (the route sits behind the authorizer), and a removed `/messages` path returned API Gateway's `403`.
+- **Not covered yet:** the signed-in end-to-end pass on the internal test tenant (photos, logos, feed create/rotate/revoke, archive and purge, the timetable, the contacts reads). It is the next step.
+- **Follow-ups:** `@aibrains/pdf-renderer@0.14.0` is not on npm (the workspace link is used, so the deploy was unaffected); a 1.18 MB merge artifact `server/lib/tenant-api-prod.json.orig` is on `main`; the 13 leftover `setup` schools on the internal test tenant await the purge dry run; the contacts backfill.
+
 ### 2026-12-06 — Runner deploy build 28 (`fe73f0d8`): `#1616` ECS/Docker trim, `#1617` dead API keys removal, `#1618` students list enrichment + exam `?schoolId=` contract — Green
 
 - **Scope:**
