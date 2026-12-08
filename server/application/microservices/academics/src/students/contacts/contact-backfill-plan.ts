@@ -32,7 +32,12 @@ type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[numb
  * live Contact are left as they are, so a second run plans nothing.
  */
 
-export interface BackfillRowRef { studentId: string; guardianId: string }
+export interface BackfillRowRef {
+  studentId: string;
+  guardianId: string;
+  /** The row's `contactId` when planned (absent, or a Contact no longer live); the write is bound to it. */
+  expectedContactId?: string;
+}
 
 export interface BackfillGroup {
   contactId: string;
@@ -54,6 +59,8 @@ export interface BackfillCandidate {
 export interface BackfillPlan {
   groups: BackfillGroup[];
   candidateSiblingContacts: BackfillCandidate[];
+  /** Rows matched to a group but already linked to another live Contact: left as they are, for the school to link. */
+  linkedConflicts: Array<{ contactIds: string[]; members: BackfillRowRef[] }>;
   counts: {
     students: number;
     guardianRows: number;
@@ -64,6 +71,7 @@ export interface BackfillPlan {
     mergedInFamily: number;
     familyPayersToLink: number;
     candidateSiblingContacts: number;
+    linkedConflicts: number;
   };
 }
 
@@ -89,6 +97,11 @@ class UnionFind {
 }
 
 const nodeId = (r: BackfillRowRef) => `${r.studentId}:${r.guardianId}`;
+
+/** Two rows already on two different live Contacts are two people as far as the backfill knows. */
+const distinctLive = (a: Node, b: Node, live: Set<string>) =>
+  !!a.guardian.contactId && !!b.guardian.contactId && a.guardian.contactId !== b.guardian.contactId
+  && live.has(a.guardian.contactId) && live.has(b.guardian.contactId);
 
 export function planContactsBackfill(input: {
   students: Student[];
@@ -133,7 +146,7 @@ export function planContactsBackfill(input: {
     const key = `${n.familyId}|${n.guardian.relationship}|${name}`;
     const first = byFamilyPerson.get(key);
     if (!first) byFamilyPerson.set(key, n);
-    else if (first.student.studentId !== n.student.studentId && uf.union(nodeId(first.ref), nodeId(n.ref))) mergedInFamily++;
+    else if (first.student.studentId !== n.student.studentId && !distinctLive(first, n, input.existingContactIds) && uf.union(nodeId(first.ref), nodeId(n.ref))) mergedInFamily++;
   }
 
   const sets = new Map<string, Node[]>();
@@ -144,13 +157,20 @@ export function planContactsBackfill(input: {
 
   const groups: BackfillGroup[] = [];
   const payerTaken = new Set<string>();
+  const linkedConflicts: BackfillPlan['linkedConflicts'] = [];
   let alreadyLinked = 0;
   for (const set of sets.values()) {
     const ordered = [...set].sort((a, b) => Number(!!b.guardian.isPrimary) - Number(!!a.guardian.isPrimary));
-    const existing = ordered.map((n) => n.guardian.contactId).find((c) => !!c && input.existingContactIds.has(c));
+    const live = (n: Node) => !!n.guardian.contactId && input.existingContactIds.has(n.guardian.contactId);
+    const existing = ordered.find(live)?.guardian.contactId;
     const contactId = existing ?? ordered.map((n) => n.guardian.contactUniqueId).find((c) => !!c) ?? newId();
-    const rows = ordered.filter((n) => n.guardian.contactId !== contactId || !input.existingContactIds.has(contactId));
-    alreadyLinked += ordered.length - rows.length;
+    // A row already on another live Contact is never re-pointed here: that is a merge, done through the contacts link route.
+    const conflicting = ordered.filter((n) => live(n) && n.guardian.contactId !== contactId);
+    if (conflicting.length) {
+      linkedConflicts.push({ contactIds: [...new Set([contactId, ...conflicting.map((n) => n.guardian.contactId!)])].sort(), members: ordered.map((n) => n.ref) });
+    }
+    const rows = ordered.filter((n) => !live(n));
+    alreadyLinked += ordered.filter((n) => live(n) && n.guardian.contactId === contactId).length;
     const create = !input.existingContactIds.has(contactId);
     const seed = ordered[0].guardian;
     const person = personOf(seed);
@@ -169,7 +189,7 @@ export function planContactsBackfill(input: {
       create,
       person,
       ...(ordered.find((n) => n.guardian.userId) && { loginUserId: ordered.find((n) => n.guardian.userId)!.guardian.userId }),
-      rows: rows.map((n) => n.ref),
+      rows: rows.map((n) => ({ ...n.ref, ...(n.guardian.contactId && { expectedContactId: n.guardian.contactId }) })),
       payerFamilyIds,
     });
   }
@@ -178,6 +198,7 @@ export function planContactsBackfill(input: {
   return {
     groups,
     candidateSiblingContacts,
+    linkedConflicts,
     counts: {
       students: students.length,
       guardianRows: nodes.length,
@@ -188,6 +209,7 @@ export function planContactsBackfill(input: {
       mergedInFamily,
       familyPayersToLink: groups.reduce((n, g) => n + g.payerFamilyIds.length, 0),
       candidateSiblingContacts: candidateSiblingContacts.length,
+      linkedConflicts: linkedConflicts.length,
     },
   };
 }
@@ -237,11 +259,13 @@ export function groupItems(
     }
   }
   const byStudent = new Map<string, number[]>();
+  const expected = new Map<string, string | undefined>();
   for (const ref of group.rows) {
     const student = students.get(ref.studentId);
     const index = student?.guardians?.findIndex((g) => g.guardianId === ref.guardianId) ?? -1;
     if (!student || index < 0) continue;
     byStudent.set(student.studentId, [...(byStudent.get(student.studentId) ?? []), index]);
+    expected.set(`${student.studentId}:${index}`, ref.expectedContactId);
   }
   // One association and one student update per child: a transaction may hold only one operation per item.
   for (const [studentId, indexes] of byStudent) {
@@ -249,13 +273,20 @@ export function groupItems(
     const lead = [...indexes].sort((a, b) => Number(!!student.guardians![b].isPrimary) - Number(!!student.guardians![a].isPrimary))[0];
     items.push({ Put: { TableName: table, Item: createStudentContactEntity(tenantId, studentId, student.primarySchoolId, group.contactId, student.guardians![lead], { createdBy: actor, now }) } });
     const values: Record<string, unknown> = { ':cid': group.contactId, ':now': now, ':by': actor, ':zero': 0, ':one': 1, ':v': student.version ?? 0 };
+    // Each row is bound to the contactId it had when planned, so a Contact a live write stamped meanwhile is never overwritten.
+    const contactGuards = indexes.map((i) => {
+      const old = expected.get(`${studentId}:${i}`);
+      if (!old) return `attribute_not_exists(guardians[${i}].contactId)`;
+      values[`:old_${i}`] = old;
+      return `guardians[${i}].contactId = :old_${i}`;
+    });
     indexes.forEach((i) => { values[`:gid_${i}`] = student.guardians![i].guardianId; });
     items.push({
       Update: {
         TableName: table,
         Key: { tenantId, entityKey: EntityKeyBuilder.student(studentId) },
         UpdateExpression: `SET ${indexes.map((i) => `guardians[${i}].contactId = :cid`).join(', ')}, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :one`,
-        ConditionExpression: ['(attribute_not_exists(#version) OR #version = :v)', ...indexes.map((i) => `guardians[${i}].guardianId = :gid_${i}`)].join(' AND '),
+        ConditionExpression: ['(attribute_not_exists(#version) OR #version = :v)', ...indexes.map((i) => `guardians[${i}].guardianId = :gid_${i}`), ...contactGuards].join(' AND '),
         ExpressionAttributeNames: { '#version': 'version' },
         ExpressionAttributeValues: values,
       },

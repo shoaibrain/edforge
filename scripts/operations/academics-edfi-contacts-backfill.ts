@@ -183,7 +183,7 @@ export async function applyPlan(doc: DynamoDBDocumentClient, table: string, tena
     const families = new Map(familyRows.filter((f) => f.isActive && !f.payerContactId).map((f) => [f.familyId, f]));
     const fresh: BackfillGroup = {
       ...group,
-      rows: group.rows.filter((r) => students.get(r.studentId)?.guardians?.some((g) => g.guardianId === r.guardianId && g.contactId !== group.contactId)),
+      rows: group.rows.filter((r) => students.get(r.studentId)?.guardians?.some((g) => g.guardianId === r.guardianId && g.contactId === r.expectedContactId)),
       payerFamilyIds: group.payerFamilyIds.filter((id) => families.has(id)),
     };
     if (!fresh.rows.length && !fresh.payerFamilyIds.length) {
@@ -211,7 +211,7 @@ export function summary(plan: BackfillPlan, result: ApplyResult): string {
   return (
     `students=${c.students} guardian-rows=${c.guardianRows} already-linked=${c.alreadyLinked} groups=${plan.groups.length} ` +
     `contacts-to-create=${c.contactsToCreate} rows-to-stamp=${c.rowsToStamp} merged-by-contact-unique-id=${c.mergedByContactUniqueId} ` +
-    `merged-in-family=${c.mergedInFamily} family-payers-to-link=${c.familyPayersToLink} candidate-sibling-contacts=${c.candidateSiblingContacts} ` +
+    `merged-in-family=${c.mergedInFamily} family-payers-to-link=${c.familyPayersToLink} candidate-sibling-contacts=${c.candidateSiblingContacts} linked-conflicts=${c.linkedConflicts} ` +
     `written=${result.written} skipped-changed=${result.skippedChanged} skipped-too-large=${result.skippedTooLarge}`
   );
 }
@@ -225,7 +225,7 @@ async function main(): Promise<void> {
   const plan = planContactsBackfill({ ...(await loadTenant(doc, args)), schoolId: args.school });
   const result = args.apply ? await applyPlan(doc, args.table, args.tenant, plan) : { written: 0, skippedChanged: 0, skippedTooLarge: 0 };
   process.stderr.write(`[edfi-contacts-backfill] ${summary(plan, result)}\n`);
-  process.stdout.write(`${JSON.stringify({ counts: plan.counts, candidateSiblingContacts: plan.candidateSiblingContacts, result }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ counts: plan.counts, candidateSiblingContacts: plan.candidateSiblingContacts, linkedConflicts: plan.linkedConflicts, result }, null, 2)}\n`);
   if (!args.apply && plan.groups.length) process.stderr.write('[edfi-contacts-backfill] dry run — add --apply --confirm <tenant name> to write\n');
   const pending = args.apply ? result.skippedChanged + result.skippedTooLarge : plan.groups.length;
   process.exit(pending === 0 ? 0 : 2);

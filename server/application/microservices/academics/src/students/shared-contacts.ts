@@ -11,7 +11,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Guardian, Student } from '../common/entities/student.entity';
 import { ContactsService } from './contacts/contacts.service';
-import { createContactEntity, createStudentContactEntity, personOf, type ContactEntity } from '../common/entities/contact.entity';
+import { CONTACT_PERSON_FIELDS, createContactEntity, createStudentContactEntity, personOf, type ContactEntity } from '../common/entities/contact.entity';
 import {
   associationEnd,
   associationPut,
@@ -126,8 +126,11 @@ export class SharedContactsService {
       items.push(contactPut(table, contact), ...lookupItems(table, context, contactId, {}, contact, now));
     }
     const moving = new Set<string>();
+    // Every linked row projects the surviving person, so a later student edit diffs against the Contact, not stale copies.
+    const person = personOf(survivor ?? seed);
     for (const r of toWrite) {
-      items.push(projectionUpdate(table, context, r.student, r.index, { contactUniqueId: contactId, contactId }, [], now));
+      const stale = CONTACT_PERSON_FIELDS.filter((f) => r.guardian[f] !== undefined && person[f] === undefined);
+      items.push(projectionUpdate(table, context, r.student, r.index, { ...person, contactUniqueId: contactId, contactId }, stale, now));
       if (r.guardian.contactId !== contactId) {
         if (r.guardian.contactId) {
           items.push(associationEnd(table, context, r.student.studentId, r.guardian.contactId, now));

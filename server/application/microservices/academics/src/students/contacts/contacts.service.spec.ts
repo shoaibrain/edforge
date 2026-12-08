@@ -152,6 +152,19 @@ describe('ContactsService.planGuardianWrites (#1625 dual-write)', () => {
     ]))).toBe('CONTACT_REPEATED_ON_STUDENT');
   });
 
+  it('a field the payload left out is kept, not removed from the shared Contact or siblings', async () => {
+    const s1 = student('s1', [guardian('g1', { contactId: C1, occupation: 'teacher' })]);
+    const s2 = student('s2', [guardian('g2', { contactId: C1, occupation: 'teacher' })]);
+    const { svc } = build({
+      items: { [`CONTACT#${C1}`]: contact({ occupation: 'teacher' }), 'STUDENT#s1': s1, 'STUDENT#s2': s2 },
+      gsi2: { [`CONTACT#${C1}`]: [association('s1'), association('s2')] },
+    });
+    const plan = await svc.planGuardianWrites({} as any, ctx, s1 as any, s1.guardians as any, [guardian('g1', { contactId: C1, phone: '9809999999' }) as any]);
+    expect(plan.guardians[0]).toMatchObject({ occupation: 'teacher', phone: '9809999999' });
+    expect(plan.fields).toEqual(['phone']);
+    expect(plan.items.every((i) => !String(i.Update?.UpdateExpression ?? '').includes('REMOVE'))).toBe(true);
+  });
+
   it('a child-only change rewrites the association alone; a removed guardian ends it', async () => {
     const s1 = student('s1', [guardian('g1', { contactId: C1 }), guardian('g9', { contactId: 'other' })]);
     const { svc } = build();

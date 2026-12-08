@@ -1,4 +1,4 @@
-import { associationChanged, changedFields, contactUpdate, familyUpdate, lookupItems, personChange } from './contact-rows';
+import { assertTransactionFits, associationChanged, changedFields, contactUpdate, familyUpdate, lookupItems, personChange } from './contact-rows';
 
 const ctx = { tenantId: 't', userId: 'u' } as any;
 const NOW = '2026-12-08T00:00:00.000Z';
@@ -31,5 +31,10 @@ describe('contact rows (#1625)', () => {
     const u = familyUpdate('tbl', ctx, { entityKey: 'FAMILY#f1', version: 2 } as any, { primaryContact: { name: 'S R' } }, NOW, { payerContactId: 'c1' }).Update!;
     expect(u.ConditionExpression).toBe('version = :v AND payerContactId = :payer');
     expect(u.ExpressionAttributeValues).toMatchObject({ ':payer': 'c1', ':v': 2 });
+  });
+
+  it('a whole transaction over 100 operations is a clean 409', () => {
+    expect(() => assertTransactionFits(100, 's1')).not.toThrow();
+    expect(() => assertTransactionFits(101, 's1')).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'CONTACT_TOO_MANY_ROWS' }) }));
   });
 });
