@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { CourseSection } from '../common/entities/course.entity';
 import type { RequestContext } from '../common/entities/base.entity';
-import { SectionRulesService, busyCells, clashIssues, effectiveDateIssue } from './section-rules.service';
+import { SectionRulesService, busyCells, clashIssues, effectiveDateIssue, periodTimes, sameSlot } from './section-rules.service';
 
 const ctx: RequestContext = { userId: 'u1', tenantId: 't1', jwtToken: 'jwt' } as RequestContext;
 const YEAR = 'year-1';
@@ -170,5 +170,69 @@ describe('identifier availability, availability and impact (ACAD-3.B09)', () => 
       sectionId: 's1', enrolledStudents: 12, attendanceDays: 2, gradeRecords: 40, classworkItems: 3, identifierLocked: true, firstRecordDate: '2026-11-01',
     });
     expect(db.query.mock.calls[0].slice(2, 4)).toEqual(['SEC_ATTEND_TAKEN#', 'sectionId = :s AND schoolId = :school']);
+  });
+});
+
+describe('time-based clashes across period sets (R4B-11, #1627 item 7)', () => {
+  // Junior set: J1 10:00–10:40, J2 10:40–11:20. Senior set: S1 10:30–11:15 overlaps both; S2 11:20–12:00 overlaps neither.
+  const J1 = 'junior-1';
+  const J2 = 'junior-2';
+  const S1 = 'senior-1';
+  const S2 = 'senior-2';
+  const periods = [
+    { periodId: J1, classPeriodName: 'Junior 1', startTime: '10:00', endTime: '10:40' },
+    { periodId: J2, classPeriodName: 'Junior 2', startTime: '10:40', endTime: '11:20' },
+    { periodId: S1, classPeriodName: 'Senior 1', startTime: '10:30', endTime: '11:15' },
+    { periodId: S2, classPeriodName: 'Senior 2', startTime: '11:20', endTime: '12:00' },
+  ];
+  const times = periodTimes(periods);
+  const junior = section({ sectionId: 's2', sectionName: 'Junior Math', primaryTeacherId: 'teacher-1', locationId: 'room-1', meetings: [{ dayOfWeek: 1, classPeriodId: J1 }] });
+  const staff = [{ staffId: 'teacher-1', classroomPosition: 'TeacherOfRecord' as const }];
+
+  it('overlapping times clash across sets; touching or different-day periods do not', () => {
+    expect(sameSlot({ dayOfWeek: 1, classPeriodId: S1 }, { dayOfWeek: 1, classPeriodId: J1 }, times)).toBe(true);
+    expect(sameSlot({ dayOfWeek: 1, classPeriodId: J2 }, { dayOfWeek: 1, classPeriodId: J1 }, times)).toBe(false);
+    expect(sameSlot({ dayOfWeek: 1, classPeriodId: S2 }, { dayOfWeek: 1, classPeriodId: J2 }, times)).toBe(false);
+    expect(sameSlot({ dayOfWeek: 2, classPeriodId: S1 }, { dayOfWeek: 1, classPeriodId: J1 }, times)).toBe(false);
+    expect(sameSlot({ dayOfWeek: 1, classPeriodId: S1 }, { dayOfWeek: 1, classPeriodId: J1 }, new Map())).toBe(false);
+  });
+
+  it('reports a teacher and room clash with the other classroom\'s period', () => {
+    const issues = clashIssues({ academicYearId: YEAR, staff, locationId: 'room-1', meetings: [{ dayOfWeek: 1, classPeriodId: S1 }, { dayOfWeek: 1, classPeriodId: S2 }] }, [junior], [1], times);
+    expect(issues).toEqual([
+      expect.objectContaining({ code: 'SECTION_TEACHER_CLASH', meta: { dayOfWeek: 1, classPeriodId: S1, otherClassPeriodId: J1, staffId: 'teacher-1', sectionId: 's2' } }),
+      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, classPeriodId: S1, otherClassPeriodId: J1, locationId: 'room-1', sectionId: 's2' } }),
+    ]);
+  });
+
+  it('check reads the class period times and reports the cross-set clash', async () => {
+    const { rules, db, identity } = setup([junior]);
+    identity.listClassPeriods.mockResolvedValue(periods);
+    db.getItem.mockResolvedValue({ courseId: 'c1', isActive: true });
+    const out = await rules.check({
+      mode: 'create',
+      section: { schoolId: 'school-1', courseId: 'c1', academicYearId: YEAR, sectionNumber: 'Z', primaryTeacherId: 'teacher-1', meetings: [{ dayOfWeek: 1, classPeriodId: S1 }] },
+    } as never, ctx);
+    expect(out.errors.map((e) => e.code)).toEqual(['SECTION_TEACHER_CLASH']);
+  });
+
+  it('enforce refuses a cross-set clash; unreadable period times fall back to comparing ids', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadSectionRules: 'enforce' } });
+    const draft = { courseId: 'c1', academicYearId: YEAR, sectionNumber: 'Z', staff, meetings: [{ dayOfWeek: 1, classPeriodId: S1 }] };
+    const timed = setup([junior]);
+    timed.identity.listClassPeriods.mockResolvedValue(periods);
+    await expect(timed.rules.assertSave({} as never, ctx, 'school-1', draft, [], [], 'r'))
+      .rejects.toMatchObject({ response: { code: 'SECTION_TEACHER_CLASH', meta: { classPeriodId: S1, otherClassPeriodId: J1 } } });
+    const blind = setup([junior]);
+    blind.identity.listClassPeriods.mockRejectedValue(new Error('identity down'));
+    await expect(blind.rules.assertSave({} as never, ctx, 'school-1', draft, [], [], 'r')).resolves.toBeUndefined();
+  });
+
+  it('availability stops offering periods whose time overlaps a busy one', async () => {
+    const { rules, identity } = setup([junior]);
+    identity.getSchoolConfiguration.mockResolvedValue({ schoolDays: [1] });
+    identity.listClassPeriods.mockResolvedValue(periods);
+    const out = await rules.availability({ schoolId: 'school-1', academicYearId: YEAR, staffIds: ['teacher-1'] }, ctx);
+    expect(out.free).toEqual([{ dayOfWeek: 1, classPeriodId: J2 }, { dayOfWeek: 1, classPeriodId: S2 }]);
   });
 });

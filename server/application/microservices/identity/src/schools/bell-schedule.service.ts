@@ -45,6 +45,11 @@ import {
   computeInstructionalMinutes,
 } from '@aibrains/shared-types';
 import { Tenant } from '../common/entities/tenant.entity';
+import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
+import { AuditedWriteService } from '../common/services/audited-write.service';
+import { bellScheduleInEffect } from './bell-resolution';
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
 
 /**
  * Exhaustive classification of every Ed-Fi `PeriodType` for school-hours
@@ -74,11 +79,24 @@ export function toSchoolHoursPeriodKind(
   return PERIOD_TYPE_KIND[periodType] ?? 'break';
 }
 
+/** Instructional periods are counted by `periodType`, on create (entity factory) and update alike. */
+export function instructionalCount(periods: Array<{ periodType?: PeriodType }>): number {
+  return periods.filter((p) => (p.periodType ?? 'instructional') === 'instructional').length;
+}
+
+/** Audit rows for schedule writes name the fields touched, never their values. */
+function fieldsOnly(fields: string[]): Array<{ field: string; oldValue: null; newValue: null }> {
+  return fields.map((field) => ({ field, oldValue: null, newValue: null }));
+}
+
 @Injectable()
 export class BellScheduleService {
   private readonly logger = new Logger(BellScheduleService.name);
 
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly auditedWrite: AuditedWriteService,
+  ) {}
 
   /**
    * Create a new bell schedule
@@ -97,35 +115,8 @@ export class BellScheduleService {
       throw new ConflictException('Class periods within this schedule have overlapping times');
     }
 
-    // Validate bell schedule against school hours
-    const schoolConfig = await this.dynamoDBClient.getItem<SchoolConfiguration>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.schoolConfig(schoolId),
-    );
-    if (schoolConfig) {
-      const hoursConfig: SchoolHoursConfig = {
-        startTime: schoolConfig.startTime || '08:00',
-        endTime: schoolConfig.endTime || '15:30',
-        schoolDays: schoolConfig.schoolDays || [1, 2, 3, 4, 5],
-        periodDuration: schoolConfig.periodDuration || 45,
-      };
-      const periods = (createDto.classPeriods as any[]).map((p, i) => ({
-        number: i + 1,
-        startTime: p.startTime,
-        endTime: p.endTime,
-        type: toSchoolHoursPeriodKind(p.periodType),
-        label: p.classPeriodName || `Period ${i + 1}`,
-      }));
-      // Pass dayType so the validator gates its period-duration uniformity
-      // check on regular days only (testing / half-day / etc. legitimately
-      // have non-uniform blocks). createBellScheduleSchema defaults dayType
-      // to 'regular' if omitted, so this is always populated by the schema.
-      const hoursErrors = validateBellSchedule(periods, hoursConfig, createDto.dayType);
-      if (hoursErrors.length > 0) {
-        throw new BadRequestException(`Bell schedule violates school hours: ${hoursErrors.join('; ')}`);
-      }
-    }
+    await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, createDto.dayType, context);
+    await this.assertClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
     // Calculate instructional time from periods
     const totalInstructionalTime =
@@ -165,9 +156,14 @@ export class BellScheduleService {
       await this.dynamoDBClient.putItem(client, entity);
     }
 
-    this.logger.log(
-      `BellSchedule created: ${entity.bellScheduleName} (${bellScheduleId}) for school ${schoolId}`,
-    );
+    this.logger.log(`BellSchedule created: ${bellScheduleId} for school ${schoolId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'BELL_SCHEDULE',
+      targetEntityId: bellScheduleId,
+      action: 'create',
+      changes: fieldsOnly(Object.keys(createDto)),
+    });
 
     return this.toResponse(entity);
   }
@@ -260,33 +256,30 @@ export class BellScheduleService {
   }
 
   /**
-   * List bell schedules for a school
+   * Every bell schedule of a school (all pages), by name; with `effectiveOn`,
+   * only those active and in effect that day (effectiveDate ≤ day ≤ endDate,
+   * open-ended when endDate is absent).
    */
   async listBellSchedules(
     schoolId: string,
     context: RequestContext,
+    query: { effectiveOn?: string } = {},
   ): Promise<PaginatedResult<BellScheduleResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const result = await this.dynamoDBClient.query<BellSchedule>(
+    const rows = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient,
       client,
       context.tenantId,
       BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
       'entityType = :entityType',
       { ':entityType': 'BELLSCHEDULE' },
-      undefined,
-      50,
     );
+    const effectiveOn = query.effectiveOn;
+    const sorted = rows
+      .filter((s) => !effectiveOn || bellScheduleInEffect(s, effectiveOn))
+      .sort((a, b) => a.bellScheduleName.localeCompare(b.bellScheduleName));
 
-    // Sort by name for consistent ordering
-    const sorted = result.items.sort((a, b) =>
-      a.bellScheduleName.localeCompare(b.bellScheduleName),
-    );
-
-    return {
-      items: sorted.map((s) => this.toResponse(s)),
-      lastEvaluatedKey: result.lastEvaluatedKey,
-      hasMore: result.hasMore,
-    };
+    return { items: sorted.map((s) => this.toResponse(s)), hasMore: false };
   }
 
   /**
@@ -309,11 +302,20 @@ export class BellScheduleService {
       throw new NotFoundException('Bell schedule not found');
     }
 
-    // If classPeriods are being updated, validate and recalculate
     if (updateDto.classPeriods) {
       if (!validatePeriodsNoOverlap(updateDto.classPeriods as any)) {
         throw new ConflictException('Class periods within this schedule have overlapping times');
       }
+      await this.assertClassPeriodRefs(client, schoolId, updateDto.classPeriods, context);
+    }
+    if (updateDto.classPeriods || updateDto.dayType !== undefined) {
+      await this.assertWithinSchoolHours(
+        client,
+        schoolId,
+        updateDto.classPeriods ?? entity.classPeriods,
+        updateDto.dayType ?? entity.dayType,
+        context,
+      );
     }
 
     if (updateDto.isDefault === true && !entity.isDefault) {
@@ -347,9 +349,7 @@ export class BellScheduleService {
       updates.push('periodCount = :periodCount');
       values[':periodCount'] = updateDto.classPeriods.length;
       updates.push('instructionalPeriodCount = :instructionalPeriodCount');
-      values[':instructionalPeriodCount'] = (updateDto.classPeriods as any[]).filter(
-        (p: any) => p.isAcademic,
-      ).length;
+      values[':instructionalPeriodCount'] = instructionalCount(updateDto.classPeriods);
     }
     if (updateDto.totalInstructionalTime !== undefined && !updateDto.classPeriods) {
       updates.push('totalInstructionalTime = :totalInstructionalTime');
@@ -404,6 +404,13 @@ export class BellScheduleService {
     );
 
     this.logger.log(`BellSchedule updated: ${bellScheduleId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'BELL_SCHEDULE',
+      targetEntityId: bellScheduleId,
+      action: 'update',
+      changes: fieldsOnly(Object.keys(updateDto).filter((k) => (updateDto as Record<string, unknown>)[k] !== undefined)),
+    });
 
     return this.toResponse(updated);
   }
@@ -427,21 +434,30 @@ export class BellScheduleService {
       throw new NotFoundException('Bell schedule not found');
     }
 
-    // Referential integrity: check if any calendar dates reference this schedule
-    const inUse = await this.dynamoDBClient.firstMatch<CalendarDate>(
+    if (entity.isDefault) {
+      throw new ConflictException({
+        code: 'BELL_SCHEDULE_IN_USE',
+        reason: 'default',
+        message: 'This is the school\'s default bell schedule. Make another schedule the default first.',
+      });
+    }
+    const today = todayIso();
+    const future = await this.dynamoDBClient.firstMatch<CalendarDate>(
       client,
       context.tenantId,
       CalendarDateKeyBuilder.calendarDatesPrefix(schoolId),
       {
-        filterExpression: 'bellScheduleId = :bellScheduleId',
-        expressionAttributeValues: { ':bellScheduleId': bellScheduleId },
+        filterExpression: 'bellScheduleId = :bellScheduleId AND #date >= :today',
+        expressionAttributeValues: { ':bellScheduleId': bellScheduleId, ':today': today },
+        expressionAttributeNames: { '#date': 'date' },
       },
     );
-
-    if (inUse) {
-      throw new ConflictException(
-        'Cannot delete bell schedule assigned to calendar dates. Remove calendar assignments first.',
-      );
+    if (future) {
+      throw new ConflictException({
+        code: 'BELL_SCHEDULE_IN_USE',
+        reason: 'calendar_dates',
+        message: 'Calendar dates from today on use this bell schedule. Assign them another schedule first.',
+      });
     }
 
     await this.dynamoDBClient.deleteItem(
@@ -451,6 +467,14 @@ export class BellScheduleService {
     );
 
     this.logger.log(`BellSchedule deleted: ${bellScheduleId} from school ${schoolId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'BELL_SCHEDULE',
+      targetEntityId: bellScheduleId,
+      action: 'delete',
+      severity: 'high',
+      changes: [],
+    });
   }
 
   /**
@@ -476,6 +500,13 @@ export class BellScheduleService {
     const updated = { ...entity, isDefault: true, updatedBy: context.userId };
 
     this.logger.log(`BellSchedule set as default: ${bellScheduleId} for school ${schoolId}`);
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'BELL_SCHEDULE',
+      targetEntityId: bellScheduleId,
+      action: 'update',
+      changes: fieldsOnly(['isDefault']),
+    });
 
     return this.toResponse(updated);
   }
@@ -483,6 +514,67 @@ export class BellScheduleService {
   // ============================================
   // Private Helpers
   // ============================================
+
+  /** #1627 item 9 — create and update both check the periods against the school's configured hours. */
+  private async assertWithinSchoolHours(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    classPeriods: Array<{ startTime: string; endTime: string; periodType?: PeriodType; classPeriodName?: string }>,
+    dayType: string | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    const schoolConfig = await this.dynamoDBClient.getItem<SchoolConfiguration>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.schoolConfig(schoolId),
+    );
+    if (!schoolConfig) return;
+    const hoursConfig: SchoolHoursConfig = {
+      startTime: schoolConfig.startTime || '08:00',
+      endTime: schoolConfig.endTime || '15:30',
+      schoolDays: schoolConfig.schoolDays || [1, 2, 3, 4, 5],
+      periodDuration: schoolConfig.periodDuration || 45,
+    };
+    const periods = classPeriods.map((p, i) => ({
+      number: i + 1,
+      startTime: p.startTime,
+      endTime: p.endTime,
+      type: toSchoolHoursPeriodKind(p.periodType),
+      label: p.classPeriodName || `Period ${i + 1}`,
+    }));
+    // dayType gates the validator's period-duration uniformity check to
+    // regular days (testing / half-day legitimately have uneven blocks).
+    const hoursErrors = validateBellSchedule(periods, hoursConfig, dayType as CreateBellScheduleDto['dayType']);
+    if (hoursErrors.length > 0) {
+      throw new BadRequestException(`Bell schedule violates school hours: ${hoursErrors.join('; ')}`);
+    }
+  }
+
+  /** An explicit `classPeriodId` on a block must name one of the school's ClassPeriods. */
+  private async assertClassPeriodRefs(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    classPeriods: Array<{ classPeriodId?: string }>,
+    context: RequestContext,
+  ): Promise<void> {
+    const ids = classPeriods.map((p) => p.classPeriodId).filter((id): id is string => !!id);
+    if (ids.length === 0) return;
+    if (new Set(ids).size !== ids.length) {
+      throw new BadRequestException({ code: 'BELL_PERIOD_DUPLICATE_CLASS_PERIOD', message: 'Two blocks name the same class period' });
+    }
+    const existing = await queryEveryPage<ClassPeriodEntity>(
+      this.dynamoDBClient, client, context.tenantId, ClassPeriodKeyBuilder.classPeriodsPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'CLASSPERIOD' },
+    );
+    const known = new Set(existing.map((c) => c.periodId));
+    const unknown = ids.filter((id) => !known.has(id)).length;
+    if (unknown > 0) {
+      throw new BadRequestException({
+        code: 'BELL_PERIOD_UNKNOWN_CLASS_PERIOD',
+        message: `${unknown} block(s) name a class period this school does not have`,
+      });
+    }
+  }
 
   /**
    * ACAD-7.B09 (#1292) — the school's single default schedule: every page of

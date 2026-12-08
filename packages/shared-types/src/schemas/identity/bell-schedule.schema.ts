@@ -55,6 +55,9 @@ export const classPeriodSchema = z.object({
   // Ed-Fi Core
   classPeriodName: z.string().min(1).max(60),          // Ed-Fi: classPeriodName
 
+  // The standalone ClassPeriod this block times on days this schedule applies
+  classPeriodId: z.string().uuid().optional(),
+
   // EdForge Extensions
   periodNumber: z.number().int().min(0).max(20),
   periodType: periodTypeSchema.default('instructional'),
@@ -182,6 +185,60 @@ export const bellScheduleFilterSchema = z.object({
 });
 
 export type BellScheduleFilterDto = z.infer<typeof bellScheduleFilterSchema>;
+
+/** GET /schools/:schoolId/bell-schedules query: every schedule, or those in effect on one date. */
+export const bellScheduleListQuerySchema = z.object({
+  effectiveOn: dateSchema.optional(),
+});
+
+export type BellScheduleListQueryDto = z.infer<typeof bellScheduleListQuerySchema>;
+
+// ============================================
+// Shift profile: the bell that times a date (R4B-11)
+// ============================================
+
+export const shiftBellSourceSchema = z.enum(['calendar_date', 'effective_default', 'class_periods']);
+export type ShiftBellSource = z.infer<typeof shiftBellSourceSchema>;
+
+export const shiftBellPeriodSchema = z.object({
+  /** The standalone ClassPeriod this block times; null for a block that maps to none (e.g. lunch). */
+  classPeriodId: z.string().nullable(),
+  name: z.string(),
+  startTime: z.string(),
+  endTime: z.string(),
+  periodType: periodTypeSchema,
+  isAcademic: z.boolean(),
+  /** 1-based position in the day, by start time. */
+  order: z.number().int(),
+});
+export type ShiftBellPeriodDto = z.infer<typeof shiftBellPeriodSchema>;
+
+export const shiftBellSchema = z.object({
+  /** Null when source is `class_periods`. */
+  bellScheduleId: z.string().nullable(),
+  name: z.string().nullable(),
+  dayType: scheduleDayTypeSchema.nullable(),
+  source: shiftBellSourceSchema,
+  periods: z.array(shiftBellPeriodSchema),
+});
+export type ShiftBellDto = z.infer<typeof shiftBellSchema>;
+
+export const shiftClassificationSchema = z.enum(['regular', 'exam_day', 'holiday', 'weekend', 'vacation']);
+export type ShiftClassification = z.infer<typeof shiftClassificationSchema>;
+
+/** GET /schools/:schoolId/shift-profile?date=YYYY-MM-DD */
+export const shiftProfileResponseSchema = z.object({
+  date: z.string(),
+  classification: shiftClassificationSchema,
+  isInstructionalDay: z.boolean(),
+  dayOfWeek: z.string(),
+  bellScheduleId: z.string().optional(),
+  bellScheduleName: z.string().optional(),
+  reason: z.string(),
+  /** Null on a day with no classes (weekend, holiday, vacation, other non-instructional day). */
+  bell: shiftBellSchema.nullable(),
+});
+export type ShiftProfileResponseDto = z.infer<typeof shiftProfileResponseSchema>;
 
 // ============================================
 // Set Default Schedule Schema

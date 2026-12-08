@@ -648,6 +648,30 @@ describe('SectionEnrollmentService', () => {
       );
     });
 
+    it('R4B-11 portal contract: meetings, the first meeting\'s period and the room, keeping roomNumber', async () => {
+      const P1 = '11111111-1111-4111-8111-111111111111';
+      const P2 = '22222222-2222-4222-8222-222222222222';
+      mockDynamoDBClient.queryGSI.mockResolvedValue({
+        items: [makeMockEnrollment({ sectionId: 'section-001' }), makeMockEnrollment({ sectionId: 'section-002' }), makeMockEnrollment({ sectionId: 'section-003' })],
+        hasMore: false,
+      });
+      mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => {
+        if (key.endsWith('section-001')) return makeMockSection({ sectionId: 'section-001', locationRoomNumber: 'Lab 2', meetings: [{ dayOfWeek: 1, classPeriodId: P2 }, { dayOfWeek: 3, classPeriodId: P1 }] });
+        if (key.endsWith('section-002')) return makeMockSection({ sectionId: 'section-002', roomNumber: '101', meetings: [], classPeriodId: P1 });
+        return null;
+      });
+      mockSectionRules.schoolDays.mockClear();
+
+      const [timetabled, legacy, missing] = await service.getStudentSections('student-001', 'year-001', mockContext);
+
+      expect(timetabled).toMatchObject({ room: 'Lab 2', roomNumber: 'Lab 2', periodId: P2, meetings: [{ dayOfWeek: 1, classPeriodId: P2 }, { dayOfWeek: 3, classPeriodId: P1 }] });
+      expect(legacy).toMatchObject({ room: '101', roomNumber: '101', periodId: P1 });
+      expect(legacy.meetings).toEqual([0, 1, 2, 3, 4, 5].map((dayOfWeek) => ({ dayOfWeek, classPeriodId: P1 })));
+      expect(missing.meetings).toBeUndefined();
+      expect(missing.periodId).toBeUndefined();
+      expect(mockSectionRules.schoolDays).toHaveBeenCalledTimes(1);
+    });
+
     describe('school binding (CORE-1.B06)', () => {
 
       it('a student of another school is a 404 and no section enrollment is read', async () => {

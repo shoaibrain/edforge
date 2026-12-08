@@ -13,7 +13,6 @@ export * from './section-attendance-taken.entity';
 export * from './grade.entity';
 export * from './course.entity';
 export * from './section-enrollment.entity';
-export * from './schedule.entity';
 export * from './grading-policy.entity';
 export * from './course-offering.entity';
 export * from './iemis-import-job.entity';

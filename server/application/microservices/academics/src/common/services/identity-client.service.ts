@@ -122,6 +122,95 @@ export interface ClassPeriodResponse {
   endTime: string;
 }
 
+export type ShiftBellSource = 'calendar_date' | 'effective_default' | 'class_periods';
+
+/** One period of the date's bell: the per-day timing of a standalone ClassPeriod (schedule model A). */
+export interface ShiftBellPeriod {
+  classPeriodId: string | null;
+  name: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  order: number | null;
+}
+
+export interface ShiftBell {
+  bellScheduleId: string | null;
+  name: string | null;
+  dayType: string | null;
+  source: ShiftBellSource;
+  periods: ShiftBellPeriod[];
+}
+
+/** The date as identity's shift profile reads it; a field identity did not send is null. */
+export interface ShiftDay {
+  isInstructionalDay: boolean | null;
+  bell: ShiftBell | null;
+}
+
+export interface LeaveCoverRow {
+  leaveId?: string;
+  staffId: string;
+  staffName?: string;
+  substituteStaffId?: string;
+  substituteName?: string;
+  startDate: string;
+  endDate: string;
+}
+
+const BELL_SOURCES: readonly string[] = ['calendar_date', 'effective_default', 'class_periods'];
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+const hhmm = (v: unknown): string | null => {
+  const m = typeof v === 'string' ? /^(\d{1,2}):(\d{2})/.exec(v) : null;
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+};
+const isoDay = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+
+export function parseShiftDay(raw: unknown): ShiftDay {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const b = r.bell && typeof r.bell === 'object' ? (r.bell as Record<string, unknown>) : null;
+  const bell: ShiftBell | null = b && typeof b.source === 'string' && BELL_SOURCES.includes(b.source)
+    ? {
+        bellScheduleId: str(b.bellScheduleId),
+        name: str(b.name),
+        dayType: str(b.dayType),
+        source: b.source as ShiftBellSource,
+        periods: (Array.isArray(b.periods) ? b.periods : [])
+          .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
+          .map((p) => ({
+            classPeriodId: str(p.classPeriodId),
+            name: str(p.name),
+            startTime: hhmm(p.startTime),
+            endTime: hhmm(p.endTime),
+            order: typeof p.order === 'number' && Number.isFinite(p.order) ? p.order : null,
+          })),
+      }
+    : null;
+  return { isInstructionalDay: typeof r.isInstructionalDay === 'boolean' ? r.isInstructionalDay : null, bell };
+}
+
+export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((item) => {
+    const l = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const staffId = str(l.staffId);
+    const startDate = isoDay(l.startDate);
+    const endDate = isoDay(l.endDate);
+    if (!staffId || !startDate || !endDate || (l.status !== undefined && l.status !== 'approved')) return [];
+    const leaveId = str(l.leaveId);
+    const staffName = str(l.staffName);
+    const substituteStaffId = str(l.substituteStaffId);
+    const substituteName = str(l.substituteName) ?? str(l.substituteStaffName);
+    return [{
+      staffId, startDate, endDate,
+      ...(leaveId && { leaveId }),
+      ...(staffName && { staffName }),
+      ...(substituteStaffId && { substituteStaffId }),
+      ...(substituteName && { substituteName }),
+    }];
+  });
+}
+
 /** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
 export interface SchoolBrandingFetchResponse {
   branding: {
@@ -1230,6 +1319,53 @@ export class IdentityClientService {
         : { rows: items.map((l) => ({ staffId: String(l.staffId), staffName: String(l.staffName ?? ''), startDate: String(l.startDate), endDate: String(l.endDate) })), truncated };
     } catch (error) {
       this.handleError(error, 'listSchoolLeave', schoolId);
+    }
+  }
+
+  /**
+   * R4B-11 — the date's classification and bell from identity's
+   * `GET /schools/:id/shift-profile?date=`, parsed tolerantly. null when the
+   * school has no calendar row for the date (identity's 404).
+   */
+  async getShiftDay(schoolId: string, date: string, context: RequestContext): Promise<ShiftDay | null> {
+    try {
+      const response = await this.httpClient.get<unknown>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/shift-profile?date=${encodeURIComponent(date)}`,
+        {},
+        context,
+      );
+      return parseShiftDay(response.data);
+    } catch (error) {
+      if ((error as { response?: { status?: number } }).response?.status === 404) return null;
+      this.handleError(error, 'getShiftDay', schoolId);
+    }
+  }
+
+  /**
+   * R4B-11 — approved leave overlapping [from, to] with each row's substitute.
+   * `involving: 'me'` is the caller's own leave and the leave they cover, the
+   * read a teacher may make; without it, the leaders' read of the school.
+   */
+  async listApprovedLeave(
+    schoolId: string,
+    query: { from: string; to: string; involving?: 'me' },
+    context: RequestContext,
+  ): Promise<{ rows: LeaveCoverRow[]; truncated: boolean }> {
+    try {
+      const qs = new URLSearchParams({
+        from: query.from,
+        to: query.to,
+        status: 'approved',
+        ...(query.involving && { involving: query.involving }),
+      }).toString();
+      const response = await this.httpClient.get<{ items?: unknown[]; truncated?: boolean }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/leave?${qs}`,
+        {},
+        context,
+      );
+      return { rows: parseLeaveCoverRows(response.data?.items), truncated: !!response.data?.truncated };
+    } catch (error) {
+      this.handleError(error, 'listApprovedLeave', schoolId);
     }
   }
 

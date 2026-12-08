@@ -75,3 +75,23 @@ describe('schoolLeaveQuerySchema', () => {
     expect(() => pipe.transform({ from: '2026-12-15', to: '2026-11-16' }, meta)).toThrow();
   });
 });
+
+describe('SchoolLeaveController involving=me (R4B-11 cover)', () => {
+  it("gives any staff role at the school the caller's own leave and cover", async () => {
+    const { ctrl, leaveService } = build([], ['sch']);
+    (leaveService as any).schoolLeaveInvolvingMe = jest.fn().mockResolvedValue({ items: [], truncated: false });
+    await ctrl.listSchoolLeave('sch', { ...range, status: 'approved', involving: 'me' } as any, tenant, req);
+    expect((leaveService as any).schoolLeaveInvolvingMe).toHaveBeenCalledWith('sch', { ...range, status: 'approved' }, expect.objectContaining({ userId: 'u' }));
+    expect(leaveService.listSchoolLeave).not.toHaveBeenCalled();
+  });
+
+  it('refuses someone with no staff role at the school', async () => {
+    const { ctrl } = build([], ['other']);
+    await expect(ctrl.listSchoolLeave('sch', { ...range, involving: 'me' } as any, tenant, req)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('accepts involving=me and nothing else', () => {
+    expect(schoolLeaveQuerySchema.safeParse({ ...range, involving: 'me' }).success).toBe(true);
+    expect(schoolLeaveQuerySchema.safeParse({ ...range, involving: 'staff-1' }).success).toBe(false);
+  });
+});
