@@ -22,6 +22,7 @@ import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome
 import { isPortalAccessChangedEvent, PortalAccessChangedConsumer, type AccessChangeOutcome } from './portal-access-changed.consumer';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { USER_EMAIL_CHANGED, UserEmailChangedPublisher } from '../users/email-change';
+import { LOGIN_REISSUE_FOLLOW_UP, LoginReissueService } from '../users/login-reissue.service';
 import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
 import { StaffStatusEventPublisher } from '../staff/staff-status-event';
@@ -81,6 +82,8 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
       }),
       // CORE-13.B08 — a Cognito email change, on to academics' guardian copies.
       [USER_EMAIL_CHANGED]: async (item) => { await emailChanged.handle(item); },
+      // A login issued again under a new email: the old Cognito user goes, the invitation goes out.
+      [LOGIN_REISSUE_FOLLOW_UP]: (item) => app.get(LoginReissueService, { strict: false }).followUp(item),
     });
     logger.log({ action: 'identity_job.outbox_sweep', ...counts });
     return counts;

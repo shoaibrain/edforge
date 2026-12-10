@@ -91,3 +91,24 @@ describe('POST /users/:id/invitations (CORE-8.B04)', () => {
     expect(await roleTable(h, { controller: UsersController, handler: UsersController.prototype.sendInvitation, params: { id: 'u1' } }, async () => undefined)).toEqual(expected);
   });
 });
+
+describe('placeholder emails (EMAIL_NOT_DELIVERABLE)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('an invitation to a placeholder login is 400 and nothing is sent', async () => {
+    const { svc, send, table } = build({ status: 'pending', createdAt: daysAgo(2), cognitoUsername: 'x@pending.edforge.invalid', email: 'x@pending.edforge.invalid' });
+    const err = await svc.sendInvitation('u1', ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE' });
+    expect(resendCalls(send)).toEqual([]);
+    expect([...table.rows.values()].filter((r) => r.entityType === 'USER_INVITATION')).toHaveLength(0);
+  });
+
+  it('a new login for a placeholder email is 400 before Cognito is called', async () => {
+    const { svc, send } = build(null);
+    const err = await svc.createUser({ email: ' New@Pending.EdForge.Invalid ', firstName: 'Ne', lastName: 'Wu' } as never, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE' });
+    expect(send).not.toHaveBeenCalled();
+  });
+});

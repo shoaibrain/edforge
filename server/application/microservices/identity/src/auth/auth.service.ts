@@ -301,6 +301,18 @@ export class AuthService {
       EntityKeyBuilder.user(userId)
     );
 
+    if (!user && email) {
+      // A login issued again under a new email leaves no row under the old
+      // sub; a token of the old login must not grow a second USER row for
+      // the same person.
+      const holders = await this.dynamoDBClient.queryGSI<User>(client, 'GSI1', GSIKeyBuilder.emailLookup(email), `TENANT#${context.tenantId}`, 'eq');
+      if (holders.items.some((u) => u.userId !== userId)) {
+        recordCoreMetric('SelfHealDuplicateRefused', { Service: 'identity' });
+        this.logger.warn({ action: 'auth.self_heal_duplicate_refused' });
+        throw new UnauthorizedException('This login has been replaced; sign in with your current email');
+      }
+    }
+
     if (!user) {
       // Self-healing: Create user from JWT claims (same pattern as login())
       this.logger.log(`Auto-creating user from JWT: ${userId}`);
