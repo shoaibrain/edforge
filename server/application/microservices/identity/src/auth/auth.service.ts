@@ -301,16 +301,12 @@ export class AuthService {
       EntityKeyBuilder.user(userId)
     );
 
-    if (!user && email) {
-      // A login issued again under a new email leaves no row under the old
-      // sub; a token of the old login must not grow a second USER row for
-      // the same person.
-      const holders = await this.dynamoDBClient.queryGSI<User>(client, 'GSI1', GSIKeyBuilder.emailLookup(email), `TENANT#${context.tenantId}`, 'eq');
-      if (holders.items.some((u) => u.userId !== userId)) {
-        recordCoreMetric('SelfHealDuplicateRefused', { Service: 'identity' });
-        this.logger.warn({ action: 'auth.self_heal_duplicate_refused' });
-        throw new UnauthorizedException('This login has been replaced; sign in with your current email');
-      }
+    // A login moved to a new email leaves `USER_ALIAS#{old sub}` behind; a
+    // token of the old login must not grow a second USER row for the person.
+    if (!user && await this.dynamoDBClient.getItem(client, context.tenantId, `USER_ALIAS#${userId}`)) {
+      recordCoreMetric('SelfHealReplacedLoginRefused', { Service: 'identity' });
+      this.logger.warn({ action: 'auth.self_heal_replaced_login_refused' });
+      throw new UnauthorizedException('This login has been replaced; sign in with your current email');
     }
 
     if (!user) {

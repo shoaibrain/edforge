@@ -140,10 +140,11 @@ export class StaffController {
   }
 
   /**
-   * Moves the staff member's login, if nobody has signed in with it yet, to
-   * a new sign-in email (a placeholder from an import, a typo). The response
-   * names the user id the login has now. An Idempotency-Key is required: a
-   * retry gets the first response instead of a second change.
+   * `action: 'change_email'` moves the staff member's login, if nobody has
+   * signed in with it yet, to a new sign-in email (a placeholder from an
+   * import, a typo). The response names the user id the login has now. An
+   * Idempotency-Key is required: a retry gets the first response instead of
+   * a second change.
    */
   @Patch(':staffId/account')
   @HttpCode(HttpStatus.OK)
@@ -168,7 +169,7 @@ export class StaffController {
       const { value } = await this.idempotency.runOnce(context, {
         idempotencyKey: key,
         requestSignature: `PATCH /staff/${staffId}/account`,
-        requestBody: dto,
+        requestBody: { staffId, ...dto },
         executor: () => this.loginReissue.changeStaffLoginEmail(staffId, dto, context),
       });
       return value;

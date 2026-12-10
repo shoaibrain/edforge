@@ -95,11 +95,11 @@ describe('POST /users/:id/invitations (CORE-8.B04)', () => {
 describe('placeholder emails (EMAIL_NOT_DELIVERABLE)', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('an invitation to a placeholder login is 400 and nothing is sent', async () => {
+  it('an invitation to a placeholder login is 409 pointing at the login email change, and nothing is sent', async () => {
     const { svc, send, table } = build({ status: 'pending', createdAt: daysAgo(2), cognitoUsername: 'x@pending.edforge.invalid', email: 'x@pending.edforge.invalid' });
     const err = await svc.sendInvitation('u1', ctx).catch((e) => e);
-    expect(err).toBeInstanceOf(BadRequestException);
-    expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE' });
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE', use: 'PATCH /staff/:staffId/account' });
     expect(resendCalls(send)).toEqual([]);
     expect([...table.rows.values()].filter((r) => r.entityType === 'USER_INVITATION')).toHaveLength(0);
   });

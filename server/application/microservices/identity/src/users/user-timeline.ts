@@ -83,23 +83,27 @@ interface SourceRead {
 export class UserTimeline {
   constructor(private readonly ddb: DynamoDBClientService) {}
 
+  /** `formerUserIds`: ids the person had before a login email change; their audit history stays under them. */
   async page(
     client: DynamoDBDocumentClient,
     tenantId: string,
     userId: string,
     query: UserTimelineQueryDto,
+    formerUserIds: string[] = [],
   ): Promise<UserTimelinePageDto> {
     const limit = query.limit ?? TIMELINE_DEFAULT_LIMIT;
     const cursor = decodeCursor(query.cursor);
+    const subjectIds = [userId, ...formerUserIds];
+    const subjectValues = Object.fromEntries(subjectIds.map((id, i) => [`:userId${i}`, id]));
 
     const [audit, invitations, signIns, sessions] = await Promise.all([
       this.readOrdered<PeopleAuditEntry>(client, tenantId, cursor, limit, {
         prefix: PEOPLE_AUDIT_PREFIX,
         pageSize: 200,
-        filterExpression: 'entityType = :entityType AND #subject.#userId = :userId',
-        values: { ':entityType': 'PEOPLE_AUDIT', ':userId': userId },
+        filterExpression: `entityType = :entityType AND #subject.#userId IN (${Object.keys(subjectValues).join(', ')})`,
+        values: { ':entityType': 'PEOPLE_AUDIT', ...subjectValues },
         names: { '#subject': 'subject', '#userId': 'userId' },
-        matches: (row) => row.entityType === 'PEOPLE_AUDIT' && row.subject?.userId === userId,
+        matches: (row) => row.entityType === 'PEOPLE_AUDIT' && subjectIds.includes(row.subject?.userId ?? ''),
         toEntry: (row) => ({ kind: 'audit', entryId: row.entityKey, occurredAt: row.occurredAt, event: toEvent(row) }),
       }),
       this.readOrdered<UserInvitationRow>(client, tenantId, cursor, limit, {

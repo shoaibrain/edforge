@@ -58,8 +58,12 @@ export type UserListQueryDto = z.infer<typeof userListQuerySchema>;
 // Invitations (CORE-8.B03, CORE-8.B04)
 // ============================================
 
-/** How an invitation went out: with the account, resent as is, or re-issued with a new temporary password. */
-export const invitationKindSchema = z.enum(['created', 'resent', 'reissued']);
+/**
+ * How an invitation went out: with the account, resent as is, re-issued with
+ * a new temporary password, or sent to the new address of a login whose email
+ * was changed.
+ */
+export const invitationKindSchema = z.enum(['created', 'resent', 'reissued', 'email_changed']);
 export type InvitationKind = z.infer<typeof invitationKindSchema>;
 
 export const userInvitationSchema = z.object({
@@ -94,16 +98,31 @@ export type SendInvitationResultDto = z.infer<typeof sendInvitationResultSchema>
 // ============================================
 
 /**
- * `PATCH /staff/:staffId/account` — move a staff login that has never been
- * used to a new sign-in email (a placeholder from an import, a typo). The
- * login is issued again under the new address, which gets the invitation;
- * the response names the user id it has now. Send an `Idempotency-Key`.
+ * `PATCH /staff/:staffId/account` with `action: 'change_email'` — move a staff
+ * login that has never been used to a new sign-in email (a placeholder from an
+ * import, a typo). The login is issued again under the new address, which gets
+ * the invitation; the response names the user id it has now. Send an
+ * `Idempotency-Key`; a retry after a lost response gets the same result.
  */
 export const changeLoginEmailSchema = z.object({
+  action: z.literal('change_email'),
   email: emailSchema,
   reason: z.string().trim().min(1).max(500),
 }).strict();
 export type ChangeLoginEmailDto = z.infer<typeof changeLoginEmailSchema>;
+
+/** Why a login email change is refused (409 `LOGIN_EMAIL_CHANGE_NOT_AVAILABLE`, field `reason`). */
+export const loginEmailChangeRefusalSchema = z.enum([
+  'self',
+  'admin_target',
+  'signed_in',
+  'disabled',
+  'portal_link',
+  'other_records',
+  'other_staff',
+  'login_missing',
+]);
+export type LoginEmailChangeRefusal = z.infer<typeof loginEmailChangeRefusalSchema>;
 
 export const loginEmailChangeResultSchema = z.object({
   userId: z.string(),
