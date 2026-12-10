@@ -2,7 +2,9 @@ import { ConflictException, Inject, Injectable, Logger, NotFoundException, forwa
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { CreateStaffAccountDto, CreateStaffWithUserDto, StaffAccountResultDto, StaffResponseDto, StaffWithUserResponseDto } from '@aibrains/shared-types';
 import { maskEmail } from '@app/logger';
+import { normaliseEmail } from '@app/common-utils';
 import { emailInUse } from '../common/errors/email-in-use';
+import { assertDeliverableEmail } from '../common/errors/email-not-deliverable';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { StaffKeyBuilder, type Staff, type StaffRole } from '../common/entities/staff.entity';
@@ -40,7 +42,8 @@ export class StaffAccountService {
   ) {}
 
   async createWithLogin(dto: CreateStaffWithUserDto, context: RequestContext): Promise<StaffWithUserResponseDto> {
-    const email = dto.email.toLowerCase();
+    const email = normaliseEmail(dto.email);
+    assertDeliverableEmail(email);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const existingStaff = await this.staffService.getStaffByEmail(email, context);
@@ -72,8 +75,9 @@ export class StaffAccountService {
     if (staff.userId) throw new ConflictException({ code: 'STAFF_ALREADY_HAS_LOGIN', message: 'This staff member already has a login' });
     assertAssignable(staff);
 
-    const email = staff.email.toLowerCase();
+    const email = normaliseEmail(staff.email);
     const existing = await this.userByEmail(client, email, context);
+    if (!existing) assertDeliverableEmail(email);
     if (existing?.staffId && existing.staffId !== staffId) {
       throw new ConflictException({ code: 'USER_LINKED_TO_OTHER_STAFF', message: `${maskEmail(email)} already signs in as another staff member` });
     }

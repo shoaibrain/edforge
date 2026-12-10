@@ -69,6 +69,7 @@ jest.mock('@aws-sdk/client-cognito-identity-provider', () => ({
   AdminDisableUserCommand: jest.fn((params) => ({ type: 'AdminDisableUserCommand', params })),
   AdminEnableUserCommand: jest.fn((params) => ({ type: 'AdminEnableUserCommand', params })),
   AdminDeleteUserCommand: jest.fn((params) => ({ type: 'AdminDeleteUserCommand', params })),
+  ListUsersCommand: jest.fn((params) => ({ type: 'ListUsersCommand', params })),
   AdminAddUserToGroupCommand: jest.fn((params) => ({ type: 'AdminAddUserToGroupCommand', params })),
   AdminSetUserPasswordCommand: jest.fn((params) => ({ type: 'AdminSetUserPasswordCommand', params })),
   CreateGroupCommand: jest.fn((params) => ({ type: 'CreateGroupCommand', params })),

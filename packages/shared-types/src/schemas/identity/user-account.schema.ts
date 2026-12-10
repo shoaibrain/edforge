@@ -4,7 +4,7 @@
  */
 
 import { z } from 'zod';
-import { createPaginatedResponseSchema, isoDateSchema } from '../common';
+import { createPaginatedResponseSchema, emailSchema, isoDateSchema } from '../common';
 import { abacSchoolRoleSchema } from './role.schema';
 import { accountStatusSchema, globalRoleSchema, userResponseSchema, userStatusSchema } from './user.schema';
 
@@ -88,3 +88,28 @@ export const sendInvitationResultSchema = z.object({
   accountStatus: accountStatusSchema,
 });
 export type SendInvitationResultDto = z.infer<typeof sendInvitationResultSchema>;
+
+// ============================================
+// Login email
+// ============================================
+
+/**
+ * `PATCH /staff/:staffId/account` — move a staff login that has never been
+ * used to a new sign-in email (a placeholder from an import, a typo). The
+ * login is issued again under the new address, which gets the invitation;
+ * the response names the user id it has now. Send an `Idempotency-Key`.
+ */
+export const changeLoginEmailSchema = z.object({
+  email: emailSchema,
+  reason: z.string().trim().min(1).max(500),
+}).strict();
+export type ChangeLoginEmailDto = z.infer<typeof changeLoginEmailSchema>;
+
+export const loginEmailChangeResultSchema = z.object({
+  userId: z.string(),
+  previousUserId: z.string(),
+  email: z.string(),
+  accountStatus: accountStatusSchema,
+  invitation: userInvitationSchema,
+});
+export type LoginEmailChangeResultDto = z.infer<typeof loginEmailChangeResultSchema>;

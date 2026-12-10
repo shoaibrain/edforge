@@ -149,7 +149,7 @@ describe('GET /staff/summary (CORE-7.B05)', () => {
     };
     const readScope = { leadSchools: jest.fn().mockResolvedValue(new Set(leadSchools)) };
     const access = { withAccess: jest.fn(async (items: Array<{ userId?: string }>) => items.map((i) => ({ ...i, accessStatus: i.userId ? 'active' : 'none' }))) };
-    const controller = new StaffController(staffService as never, {} as never, readScope as never, {} as never, {} as never, access as never);
+    const controller = new StaffController(staffService as never, {} as never, readScope as never, {} as never, {} as never, access as never, {} as never, {} as never);
     const call = (globalRole: string) =>
       controller.getStaffSummary({ schoolId: SCHOOL } as never, { tenantId: 't1', userId: 'caller', globalRole } as never, { headers: {} } as never);
     return { call, staffService, access };

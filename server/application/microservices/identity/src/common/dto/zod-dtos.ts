@@ -84,6 +84,7 @@ import {
   createStaffAccountSchema,
   staffSummaryQuerySchema,
   sendInvitationSchema,
+  changeLoginEmailSchema,
   userListQuerySchema,
   userTimelineQuerySchema,
 
@@ -271,6 +272,7 @@ export class CreateStaffWithUserDtoZ extends createZodDto(createStaffWithUserSch
 export class CreateStaffAccountDtoZ extends createZodDto(createStaffAccountSchema) {}
 export class StaffSummaryQueryDtoZ extends createZodDto(staffSummaryQuerySchema) {}
 export class SendInvitationDtoZ extends createZodDto(sendInvitationSchema) {}
+export class ChangeLoginEmailDtoZ extends createZodDto(changeLoginEmailSchema) {}
 export class UserListQueryDtoZ extends createZodDto(userListQuerySchema) {}
 export class UserTimelineQueryDtoZ extends createZodDto(userTimelineQuerySchema) {}
 

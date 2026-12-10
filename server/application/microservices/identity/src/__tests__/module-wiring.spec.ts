@@ -50,6 +50,7 @@ import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { StaffAccountService } from '../staff/staff-account.service';
 import { StaffAccessService } from '../staff/staff-access.service';
 import { UsersModule } from '../users/users.module';
+import { LoginReissueService } from '../users/login-reissue.service';
 import { CredentialsModule } from '../credentials/credentials.module';
 import { LeaveModule } from '../leave/leave.module';
 import { StaffAttendanceModule } from '../staff-attendance/staff-attendance.module';
@@ -293,6 +294,11 @@ describe('Module wiring contract — DI graph completeness', () => {
 
     it('UsersModule.providers contains IdempotencyService (CORE-8.B06; injected by UsersController)', () => {
       expect(getModuleProviders(UsersModule)).toContain(IdempotencyService);
+    });
+
+    it('StaffModule.providers contains LoginReissueService + IdempotencyService (login email change; injected by StaffController)', () => {
+      expect(getModuleProviders(StaffModule)).toContain(LoginReissueService);
+      expect(getModuleProviders(StaffModule)).toContain(IdempotencyService);
     });
 
     it.each(consumerModules)(

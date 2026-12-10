@@ -28,6 +28,8 @@ export interface User extends BaseEntity {
   email: string;
   cognitoUsername: string;
   cognitoSub?: string;
+  /** The user ids this person had before a login was issued again under a new email. */
+  previousUserIds?: string[];
   
   // Profile
   firstName: string;
