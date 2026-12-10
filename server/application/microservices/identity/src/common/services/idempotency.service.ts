@@ -39,13 +39,29 @@ export const IDEMPOTENCY_KEY_MAX_LENGTH = 64;
 /** Conservative minimum — 16 chars is enough entropy for UUID-shaped keys. */
 export const IDEMPOTENCY_KEY_MIN_LENGTH = 16;
 
+/** Why a key cannot run: another body used it, its first request is still running, or that request failed. */
+export type IdempotencyConflictReason = 'different_body' | 'in_progress' | 'failed';
+
+const CONFLICT_CODES: Record<IdempotencyConflictReason, string> = {
+  different_body: 'IDEMPOTENCY_KEY_REUSE_WITH_DIFFERENT_BODY',
+  in_progress: 'IDEMPOTENCY_KEY_IN_PROGRESS',
+  failed: 'IDEMPOTENCY_KEY_FAILED',
+};
+
+const CONFLICT_MESSAGES: Record<IdempotencyConflictReason, (key: string) => string> = {
+  different_body: (key) => `Idempotency-Key "${key}" was previously used with a different request body. Retries must replay the same request.`,
+  in_progress: (key) => `The request with Idempotency-Key "${key}" is still running. Wait for it to finish before sending it again.`,
+  failed: (key) => `The request with Idempotency-Key "${key}" failed. Send it again with a new Idempotency-Key.`,
+};
+
 export class IdempotencyConflictError extends Error {
-  readonly errorCode = 'IDEMPOTENCY_KEY_REUSE_WITH_DIFFERENT_BODY';
-  constructor(public readonly idempotencyKey: string) {
-    super(
-      `Idempotency-Key "${idempotencyKey}" was previously used with a ` +
-        `different request body. Retries must replay the same request.`,
-    );
+  readonly errorCode: string;
+  constructor(
+    public readonly idempotencyKey: string,
+    public readonly reason: IdempotencyConflictReason = 'different_body',
+  ) {
+    super(CONFLICT_MESSAGES[reason](idempotencyKey));
+    this.errorCode = CONFLICT_CODES[reason];
   }
 }
 
@@ -134,9 +150,7 @@ export class IdempotencyService {
       if (existing.status === 'completed' && existing.cachedResponse) {
         return { fromCache: true, value: existing.cachedResponse.body as T };
       }
-      // in_progress or failed — surface as a conflict; clients should
-      // wait and retry. A later sprint can replace this with a poll loop.
-      throw new IdempotencyConflictError(key);
+      throw new IdempotencyConflictError(key, existing.status === 'failed' ? 'failed' : 'in_progress');
     }
 
     // Step 2: reserve the slot atomically. A racing duplicate request
@@ -150,10 +164,9 @@ export class IdempotencyService {
     });
 
     try {
-      await this.dynamoDBClient.putItem(client, reservationRow);
+      await this.dynamoDBClient.putItem(client, reservationRow, 'attribute_not_exists(entityKey)');
     } catch (err: any) {
-      // Conditional-write failures should bubble up as a conflict — the
-      // racing request gets a clean retry-later. Other errors propagate.
+      if (err?.name === 'ConditionalCheckFailedException') throw new IdempotencyConflictError(key, 'in_progress');
       this.logger.warn(
         `Idempotency reservation failed for key=${key}: ${err?.message ?? err}`,
       );

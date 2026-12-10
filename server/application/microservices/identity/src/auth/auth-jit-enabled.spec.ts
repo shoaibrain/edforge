@@ -3,7 +3,7 @@
  * Cognito. A user Cognito has disabled gets an `inactive` row, never an
  * `active` one; an enabled user gets `active` as before.
  */
-import { Logger } from '@nestjs/common';
+import { Logger, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 
 const T = 'tenant-1';
@@ -27,7 +27,7 @@ function build(enabled: boolean) {
       }),
     },
   });
-  return { svc, puts };
+  return { svc, puts, ddb };
 }
 
 describe('JIT self-heal respects Cognito Enabled (CORE-8.B01)', () => {
@@ -42,6 +42,20 @@ describe('JIT self-heal respects Cognito Enabled (CORE-8.B01)', () => {
 
   it('an enabled Cognito user gets an active USER row', async () => {
     const { svc, puts } = build(true);
+    await svc.getCurrentUser(ctx);
+    expect(puts.find((p) => p.entityType === 'USER')).toMatchObject({ userId: 'sub-1', status: 'active' });
+  });
+
+  it('a token of a login moved to a new email (USER_ALIAS of its sub) grows no second USER row for the person', async () => {
+    const { svc, puts, ddb } = build(true);
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key === 'USER_ALIAS#sub-1' ? { entityType: 'USER_ALIAS', userId: 'sub-new' } : null));
+    await expect(svc.getCurrentUser(ctx)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(puts.filter((p) => p.entityType === 'USER')).toEqual([]);
+  });
+
+  it('another USER row with the same email (unrelated, or soft-deleted) does not stop the self-heal', async () => {
+    const { svc, puts, ddb } = build(true);
+    ddb.queryGSI.mockResolvedValue({ items: [{ userId: 'sub-old', email: 'asha@example.test', status: 'inactive', isActive: false }] });
     await svc.getCurrentUser(ctx);
     expect(puts.find((p) => p.entityType === 'USER')).toMatchObject({ userId: 'sub-1', status: 'active' });
   });

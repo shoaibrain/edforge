@@ -301,6 +301,14 @@ export class AuthService {
       EntityKeyBuilder.user(userId)
     );
 
+    // A login moved to a new email leaves `USER_ALIAS#{old sub}` behind; a
+    // token of the old login must not grow a second USER row for the person.
+    if (!user && await this.dynamoDBClient.getItem(client, context.tenantId, `USER_ALIAS#${userId}`)) {
+      recordCoreMetric('SelfHealReplacedLoginRefused', { Service: 'identity' });
+      this.logger.warn({ action: 'auth.self_heal_replaced_login_refused' });
+      throw new UnauthorizedException('This login has been replaced; sign in with your current email');
+    }
+
     if (!user) {
       // Self-healing: Create user from JWT claims (same pattern as login())
       this.logger.log(`Auto-creating user from JWT: ${userId}`);

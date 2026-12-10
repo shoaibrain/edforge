@@ -4,12 +4,13 @@
  * tenant scope, records the people audit row, and turns refusals into
  * results the academics worker records (or retries, for a server error).
  */
-import { ConflictException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, InternalServerErrorException } from '@nestjs/common';
 import { signJobContext, type ProvisionGuardianPortalJob } from '@app/common-utils';
 import { createIdentityJobsHandler } from './identity-jobs';
 import { jobTenant } from '../common/job-scope';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { UsersService } from '../users/users.service';
+import { LOGIN_REISSUE_FOLLOW_UP, LOGIN_REISSUE_STRAGGLERS, LoginReissueService } from '../users/login-reissue.service';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { REPAIR_ACTOR, isRepairStaffLifecycleJob } from '../staff/staff-lifecycle-repair';
 import { captureEmf } from '../../../../test/emf-capture';
@@ -114,6 +115,19 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     await expect(handler(request())).rejects.toThrow('Rate exceeded');
   });
 
+  it('a placeholder guardian email is a skipped provisioning, not a permissions failure: no IamFailure-feeding metric', async () => {
+    const { handler, users } = build();
+    users.createParentAccount.mockRejectedValueOnce(new BadRequestException({ code: 'EMAIL_NOT_DELIVERABLE' }));
+    const emf = captureEmf();
+    try {
+      await expect(handler(request())).resolves.toEqual({ ok: false, code: 'EMAIL_NOT_DELIVERABLE', status: 400, retryable: false });
+      expect(emf.of('GuardianProvisionSkipped')).toEqual([expect.objectContaining({ Service: 'identity', code: 'EMAIL_NOT_DELIVERABLE' })]);
+      expect(emf.of('GuardianProvisionRefused')).toEqual([]);
+    } finally {
+      emf.restore();
+    }
+  });
+
   it('CORE-6.B04: { outboxSweep: true } delivers due staff account effects, each in its own tenant scope', async () => {
     const item = {
       tenantId: T, entityKey: 'OUTBOX#o1', entityType: 'OUTBOX', outboxId: 'o1', kind: 'STAFF_ACCOUNT_EFFECTS', status: 'pending', attempts: 0,
@@ -136,6 +150,35 @@ describe('identity jobs: provisionGuardianPortal (CORE-5.B08)', () => {
     expect(auth.invalidateAllUserSessions).toHaveBeenCalledWith(T, 'u9', 'u9@example.test', 'employment_terminated');
     expect(scopes).toEqual([T]);
     expect(rows.get(`${T}|OUTBOX#o1`)?.status).toBe('delivered');
+  });
+
+  it('{ outboxSweep: true } runs a login email change\'s follow-up and its straggler check, the latter in its tenant scope', async () => {
+    const item = (id: string, kind: string, payload: Record<string, unknown>) => ({
+      tenantId: T, entityKey: `OUTBOX#${id}`, entityType: 'OUTBOX', outboxId: id, kind, status: 'pending', attempts: 0,
+      createdAt: '2026-12-10T00:00:00.000Z', nextAttemptAt: '2026-12-10T00:00:00.000Z', payload,
+    });
+    const items = [
+      item('f1', LOGIN_REISSUE_FOLLOW_UP, { oldUsername: 'old@pending.edforge.invalid', oldSub: 'u-1', newUsername: 'real@school.edu.np', newSub: 'n-1' }),
+      item('s1', LOGIN_REISSUE_STRAGGLERS, { oldUserId: 'u-1', newUserId: 'n-1' }),
+    ];
+    const rows = new Map<string, Record<string, unknown>>(items.map((i) => [`${T}|${i.entityKey}`, i]));
+    const ddb = {
+      getTableName: () => 'edforge-identity-basic',
+      getSystemClient: () => ({ send: jest.fn().mockResolvedValue({ Items: items }) }),
+      getItem: jest.fn(async (_c: unknown, t: string, k: string) => rows.get(`${t}|${k}`) ?? null),
+      updateItem: jest.fn(async (_c: unknown, t: string, k: string, _e: string, v: Record<string, unknown>) => { rows.set(`${t}|${k}`, { ...rows.get(`${t}|${k}`), status: v[':s'] ?? 'pending' }); }),
+    };
+    const scopes: (string | undefined)[] = [];
+    const reissue = {
+      followUp: jest.fn(async () => undefined),
+      moveStragglers: jest.fn(async () => { scopes.push(jobTenant()); }),
+    };
+    const app = { get: (token: unknown) => (token === DynamoDBClientService ? ddb : token === LoginReissueService ? reissue : {}) };
+    const handler = createIdentityJobsHandler({ getApp: async () => app as never, env: { JOB_CONTEXT_KEY: KEY } });
+    await expect(handler({ outboxSweep: true })).resolves.toMatchObject({ delivered: 2 });
+    expect(reissue.followUp).toHaveBeenCalledWith(expect.objectContaining({ kind: LOGIN_REISSUE_FOLLOW_UP }));
+    expect(reissue.moveStragglers).toHaveBeenCalledWith(expect.objectContaining({ kind: LOGIN_REISSUE_STRAGGLERS }));
+    expect(scopes).toEqual([T]);
   });
 });
 
