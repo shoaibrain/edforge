@@ -19,6 +19,9 @@ import {
   HttpStatus,
   NotFoundException,
   ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  Headers,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { StaffService, staffEntityToDto } from './staff.service';
@@ -27,6 +30,8 @@ import { StaffEmploymentHistoryService } from './staff-employment-history.servic
 import { StaffLifecycleService } from './staff-lifecycle.service';
 import { StaffAccountService } from './staff-account.service';
 import { StaffAccessService } from './staff-access.service';
+import { LoginReissueService } from '../users/login-reissue.service';
+import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 import { staffSummary } from './staff-summary';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -45,6 +50,7 @@ import {
   UpdateStaffAssignmentDtoZ,
   CreateStaffWithUserDtoZ,
   CreateStaffAccountDtoZ,
+  ChangeLoginEmailDtoZ,
   StaffSummaryQueryDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
@@ -57,6 +63,7 @@ import type {
   StaffWithUserResponseDto,
   StaffLifecycleResultDto,
   StaffAccountResultDto,
+  LoginEmailChangeResultDto,
   StaffSummaryDto,
   StaffScheduledChangeResponseDto,
 } from '@aibrains/shared-types';
@@ -72,6 +79,8 @@ export class StaffController {
     private readonly lifecycle: StaffLifecycleService,
     private readonly staffAccounts: StaffAccountService,
     private readonly access: StaffAccessService,
+    private readonly idempotency: IdempotencyService,
+    private readonly loginReissue: LoginReissueService,
   ) {}
 
   // ============================================
@@ -128,6 +137,46 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffAccountResultDto> {
     return this.staffAccounts.giveLogin(staffId, dto, this.buildContext(tenant, req));
+  }
+
+  /**
+   * `action: 'change_email'` moves the staff member's login, if nobody has
+   * signed in with it yet, to a new sign-in email (a placeholder from an
+   * import, a typo). The response names the user id the login has now. An
+   * Idempotency-Key is required: a retry gets the first response instead of
+   * a second change.
+   */
+  @Patch(':staffId/account')
+  @HttpCode(HttpStatus.OK)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async changeStaffLoginEmail(
+    @Param('staffId') staffId: string,
+    @Body() dto: ChangeLoginEmailDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<LoginEmailChangeResultDto> {
+    const context = this.buildContext(tenant, req);
+    if (!idempotencyKey) throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED', message: 'A login email change needs an Idempotency-Key header' });
+    let key: string;
+    try {
+      key = this.idempotency.validateKey(idempotencyKey);
+    } catch (err: unknown) {
+      throw new BadRequestException({ code: 'INVALID_IDEMPOTENCY_KEY', message: (err as Error).message });
+    }
+    try {
+      const { value } = await this.idempotency.runOnce(context, {
+        idempotencyKey: key,
+        requestSignature: `PATCH /staff/${staffId}/account`,
+        requestBody: { staffId, ...dto },
+        executor: () => this.loginReissue.changeStaffLoginEmail(staffId, dto, context),
+      });
+      return value;
+    } catch (err: unknown) {
+      if (err instanceof IdempotencyConflictError) throw new ConflictException({ code: err.errorCode, message: err.message });
+      throw err;
+    }
   }
 
   // ============================================

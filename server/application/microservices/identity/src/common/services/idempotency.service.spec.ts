@@ -239,7 +239,28 @@ describe('IdempotencyService', () => {
           requestBody: { x: 1 },
           executor: jest.fn(),
         }),
-      ).rejects.toBeInstanceOf(IdempotencyConflictError);
+      ).rejects.toMatchObject({ errorCode: 'IDEMPOTENCY_KEY_IN_PROGRESS' });
+    });
+
+    it('conflicts with IDEMPOTENCY_KEY_FAILED on a replay of a request that failed', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ idempotencyKey: VALID_KEY, requestBodyHash: service.hashRequestBody({ x: 1 }), status: 'failed' });
+      const err = await service
+        .runOnce(mockContext, { idempotencyKey: VALID_KEY, requestSignature: 'POST /things', requestBody: { x: 1 }, executor: jest.fn() })
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(IdempotencyConflictError);
+      expect(err).toMatchObject({ errorCode: 'IDEMPOTENCY_KEY_FAILED', reason: 'failed' });
+    });
+
+    it('reserves the key only if nobody has: a racing request that loses the conditional write gets IDEMPOTENCY_KEY_IN_PROGRESS and does not run', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(null);
+      mockDynamoDBClient.putItem.mockRejectedValueOnce(Object.assign(new Error('conditional'), { name: 'ConditionalCheckFailedException' }));
+      const executor = jest.fn();
+      const err = await service
+        .runOnce(mockContext, { idempotencyKey: VALID_KEY, requestSignature: 'POST /things', requestBody: { x: 1 }, executor })
+        .catch((e) => e);
+      expect(mockDynamoDBClient.putItem.mock.calls[0][2]).toBe('attribute_not_exists(entityKey)');
+      expect(err).toMatchObject({ errorCode: 'IDEMPOTENCY_KEY_IN_PROGRESS' });
+      expect(executor).not.toHaveBeenCalled();
     });
   });
 });

@@ -84,7 +84,7 @@ describe('future-dated staff transitions (CORE-6.B06)', () => {
 
   it('the controller returns the scheduled outcome', async () => {
     const { svc } = setup();
-    const controller = new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never);
+    const controller = new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never, {} as never, {} as never);
     jest.spyOn(svc, 'execute').mockResolvedValueOnce({ outcome: 'scheduled', plan: { to: 'terminated' } as never, scheduledId: 'lifecycle-staff-1' });
     await expect(controller.updateEmploymentStatus(STAFF, dto('terminated'), { tenantId: T, userId: 'admin-1', globalRole: 'TenantAdmin' } as never, { headers: {} } as never)).resolves.toEqual({
       outcome: 'scheduled', plan: { to: 'terminated' }, scheduledId: 'lifecycle-staff-1',
@@ -134,7 +134,7 @@ describe('read and cancel a scheduled staff change (#1555)', () => {
   beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
   afterEach(() => jest.restoreAllMocks());
 
-  const controllerFor = (svc: StaffLifecycleService) => new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never);
+  const controllerFor = (svc: StaffLifecycleService) => new StaffController({} as never, {} as never, {} as never, svc, {} as never, {} as never, {} as never, {} as never);
   const tenant = { tenantId: T, userId: 'admin-1', globalRole: 'TenantAdmin' } as never;
   const req = { headers: {} } as never;
   /** The sparse GSI15 the sweep queries (jest.setup's QueryCommand keeps its input as `params`): rows holding both keys, due by `:now`. */

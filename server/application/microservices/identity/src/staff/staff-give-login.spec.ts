@@ -100,3 +100,17 @@ describe('POST /staff/:staffId/account (CORE-7.B02)', () => {
     expect(await roleTable(h, { controller: StaffController, handler: StaffController.prototype.createStaffAccount, params: { staffId: 's1' } }, async () => undefined)).toEqual(expected);
   });
 });
+
+describe('POST /staff/:staffId/account — placeholder email', () => {
+  beforeEach(() => { for (const l of ['log', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a staff member whose email is a placeholder gets no login: 400 EMAIL_NOT_DELIVERABLE, nothing created or linked', async () => {
+    const s = setup({ email: 'tch004.binod.sah@pending.edforge.invalid' });
+    const err = await s.svc.giveLogin('s1', {}, ctx).catch((e) => e);
+    expect(err.getStatus()).toBe(400);
+    expect(err.getResponse()).toMatchObject({ code: 'EMAIL_NOT_DELIVERABLE' });
+    expect(s.usersService.createUser).not.toHaveBeenCalled();
+    expect(s.table.rows.get(`${T}|STAFF#s1`)?.userId).toBeUndefined();
+  });
+});

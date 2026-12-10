@@ -34,6 +34,7 @@ import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, type CognitoAccountState } from './account-status';
 import { emailInUse } from '../common/errors/email-in-use';
+import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
@@ -56,7 +57,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, flag, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
+  clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -132,7 +133,8 @@ export class UsersService {
     context: RequestContext
   ): Promise<UserResponseDto> {
     const { tenantId } = context;
-    const email = createUserDto.email.toLowerCase();
+    const email = normaliseEmail(createUserDto.email);
+    assertDeliverableEmail(email);
     // CORE-8.B04 (POL-10 recommended default A, unsigned) — with inviteOnlyAccounts on, Cognito generates every temporary password.
     if (createUserDto.temporaryPassword && (await flag('identity', 'inviteOnlyAccounts')) === 'on') {
       throw new BadRequestException({ code: 'TEMPORARY_PASSWORD_NOT_ALLOWED', message: 'The invitation carries a generated temporary password; an admin-chosen one is not accepted' });
@@ -368,6 +370,7 @@ export class UsersService {
     const status = accountStatusOf(user, await this.cognitoState(user));
     if (status === 'active') throw new ConflictException({ code: 'ACCOUNT_ALREADY_ACTIVE', message: 'This user has already signed in; there is no invitation to send' });
     if (status === 'disabled') throw new ConflictException({ code: 'ACCOUNT_DISABLED', message: 'Re-enable the account before sending an invitation' });
+    assertNoPlaceholderLogin(user.cognitoUsername, user.email);
 
     await this.cognitoClient.send(new AdminCreateUserCommand({
       UserPoolId: this.userPoolId,
@@ -399,7 +402,7 @@ export class UsersService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const user = await this.dynamoDBClient.getItem<User>(client, context.tenantId, EntityKeyBuilder.user(userId));
     if (!user) throw new NotFoundException('User not found');
-    return this.timelineReader.page(client, context.tenantId, userId, query);
+    return this.timelineReader.page(client, context.tenantId, userId, query, user.previousUserIds);
   }
 
   /**

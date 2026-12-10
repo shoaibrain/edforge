@@ -7,6 +7,7 @@ import {
   GUARDIAN_PROVISION_ROLES,
   JobContextError,
   jobActorAllowed,
+  recordCoreMetric,
   recordIamFailure,
   verifyJobContext,
   type IdentityJobResult,
@@ -22,6 +23,7 @@ import { GuardianUnlinkedConsumer, isGuardianUnlinkedEvent, type UnlinkedOutcome
 import { isPortalAccessChangedEvent, PortalAccessChangedConsumer, type AccessChangeOutcome } from './portal-access-changed.consumer';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { USER_EMAIL_CHANGED, UserEmailChangedPublisher } from '../users/email-change';
+import { LOGIN_REISSUE_FOLLOW_UP, LOGIN_REISSUE_STRAGGLERS, LoginReissueService } from '../users/login-reissue.service';
 import { AuthService } from '../auth/auth.service';
 import { StaffAccountEffects } from '../staff/staff-account-effects';
 import { StaffStatusEventPublisher } from '../staff/staff-status-event';
@@ -81,6 +83,10 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
       }),
       // CORE-13.B08 — a Cognito email change, on to academics' guardian copies.
       [USER_EMAIL_CHANGED]: async (item) => { await emailChanged.handle(item); },
+      // A login moved to a new email: the old Cognito user goes, the invitation goes out.
+      [LOGIN_REISSUE_FOLLOW_UP]: (item) => app.get(LoginReissueService, { strict: false }).followUp(item),
+      // Ten minutes later: rows a concurrent writer put under the old user id move to the new one.
+      [LOGIN_REISSUE_STRAGGLERS]: (item) => runAsJob(item.tenantId, () => app.get(LoginReissueService, { strict: false }).moveStragglers(item)),
     });
     logger.log({ action: 'identity_job.outbox_sweep', ...counts });
     return counts;
@@ -160,7 +166,9 @@ export function createIdentityJobsHandler(deps: JobsDeps) {
         const status = err.getStatus();
         const body = err.getResponse() as { code?: string } | string;
         const code = typeof body === 'object' && body?.code ? body.code : `HTTP_${status}`;
-        recordIamFailure('GuardianProvisionRefused', 'identity', { code });
+        // A placeholder guardian email is a data gap the school fixes, not a permissions failure: it must not page anyone.
+        if (code === 'EMAIL_NOT_DELIVERABLE') recordCoreMetric('GuardianProvisionSkipped', { Service: 'identity', code });
+        else recordIamFailure('GuardianProvisionRefused', 'identity', { code });
         logger.warn({ action: 'identity_job.refused', status, code });
         return refused(code, status, status >= 500);
       }
