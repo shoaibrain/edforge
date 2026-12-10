@@ -102,6 +102,13 @@ describe('access timeline (CORE-10.B01)', () => {
     expect(page.items).toEqual([expect.objectContaining({ kind: 'audit', event: expect.objectContaining({ action: 'USER_UPDATED' }) })]);
   });
 
+  it('after a login email change, the audit history under the person\'s former ids is part of their timeline', async () => {
+    const table = new MemoryTable();
+    table.put(audit(1, 'USER_CREATED', 'u-old'), audit(2, 'ROLE_GRANTED', 'u-old'), audit(3, 'LOGIN_REISSUED'), audit(4, 'USER_CREATED', 'someone-else'));
+    const page = await new UserTimeline(table as never).page({} as never, T, U, {}, ['u-old']);
+    expect(page.items.map((e) => (e as { event?: { action: string } }).event?.action)).toEqual(['LOGIN_REISSUED', 'ROLE_GRANTED', 'USER_CREATED']);
+  });
+
   it('sessions ended together by one action are one entry', async () => {
     const table = new MemoryTable();
     table.put(session('s1', 9, 'user_suspended'), session('s2', 9, 'user_suspended'), session('s3', 9, 'user_suspended'), session('s4', 3));

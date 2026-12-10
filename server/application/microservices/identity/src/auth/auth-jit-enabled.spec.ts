@@ -46,10 +46,17 @@ describe('JIT self-heal respects Cognito Enabled (CORE-8.B01)', () => {
     expect(puts.find((p) => p.entityType === 'USER')).toMatchObject({ userId: 'sub-1', status: 'active' });
   });
 
-  it('a token of a login issued again under a new email grows no second USER row for the person', async () => {
+  it('a token of a login moved to a new email (USER_ALIAS of its sub) grows no second USER row for the person', async () => {
     const { svc, puts, ddb } = build(true);
-    ddb.queryGSI.mockResolvedValueOnce({ items: [{ userId: 'sub-new', email: 'asha@example.test' }] });
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key === 'USER_ALIAS#sub-1' ? { entityType: 'USER_ALIAS', userId: 'sub-new' } : null));
     await expect(svc.getCurrentUser(ctx)).rejects.toBeInstanceOf(UnauthorizedException);
     expect(puts.filter((p) => p.entityType === 'USER')).toEqual([]);
+  });
+
+  it('another USER row with the same email (unrelated, or soft-deleted) does not stop the self-heal', async () => {
+    const { svc, puts, ddb } = build(true);
+    ddb.queryGSI.mockResolvedValue({ items: [{ userId: 'sub-old', email: 'asha@example.test', status: 'inactive', isActive: false }] });
+    await svc.getCurrentUser(ctx);
+    expect(puts.find((p) => p.entityType === 'USER')).toMatchObject({ userId: 'sub-1', status: 'active' });
   });
 });
