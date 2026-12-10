@@ -134,7 +134,7 @@ function applyUpdate(row: Row, expr: string, values: Row, names: Record<string, 
   const set = /SET\s+(.*?)(?=\s+REMOVE\s|$)/.exec(expr)?.[1];
   const remove = /REMOVE\s+(.*?)(?=\s+SET\s|$)/.exec(expr)?.[1];
   for (const assign of set ? splitTop(set) : []) {
-    const [field, value] = assign.split(/\s*=\s*(.*)/s);
+    const [field, value] = assign.split(/\s*=\s*([\s\S]*)/);
     const add = /^if_not_exists\((#?\w+),\s*(:\w+)\)\s*\+\s*(:\w+)$/.exec(value);
     if (add) row[n(field)] = (row[n(add[1])] ?? values[add[2]]) + values[add[3]];
     else {
@@ -413,8 +413,9 @@ describe('LoginReissueService.changeStaffLoginEmail', () => {
   describe('a failure before the commit', () => {
     it('a transaction that fails is undone: the new Cognito user removed, the old one enabled, the lock released, no row changed', async () => {
       const s = setup();
-      s.table.rows.get(`${T}|STAFF#st-1`)!.userId = 'someone-else';
+      s.pool.before.set('AdminAddUserToGroupCommand', () => { s.table.rows.get(`${T}|STAFF#st-1`)!.userId = 'someone-else'; });
       const before = new Map([...s.table.rows].map(([k, v]) => [k, structuredClone(v)]));
+      before.get(`${T}|STAFF#st-1`)!.userId = 'someone-else';
       const err = await s.change().catch((e) => e);
       expect(err.getResponse()).toMatchObject({ code: 'LOGIN_EMAIL_CHANGE_CONFLICT' });
       expect(s.pool.users.has(REAL)).toBe(false);
