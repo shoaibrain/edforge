@@ -1,4 +1,4 @@
-import { needsWrite, planRepair } from './bell-class-period-repair';
+import { assertTaggedForApply, needsWrite, planRepair } from './bell-class-period-repair';
 
 const cps = [
   { periodId: 'p1', classPeriodName: 'Period 1', sortOrder: 0, startTime: '10:00', endTime: '10:45' },
@@ -28,5 +28,16 @@ describe('planRepair (#1638 B1)', () => {
     const [plan] = planRepair([{ bellScheduleId: 'b', bellScheduleName: 'x', classPeriods: [block('Period 1', '10:00', '10:45', { classPeriodId: 'gone' })] }], cps);
     expect(plan).toMatchObject({ changed: 1 });
     expect(plan.blocks[0].classPeriodId).toBe('p1');
+  });
+});
+
+describe('assertTaggedForApply', () => {
+  it('lets only an internal-dev tagged tenant be written; untagged, production and other tags are refused', () => {
+    expect(() => assertTaggedForApply({ tenantTag: 'internal-dev' })).not.toThrow();
+    expect(() => assertTaggedForApply({ tenantTag: 'internal-dev-rehearsal' })).not.toThrow();
+    expect(() => assertTaggedForApply({})).toThrow(/untagged/);
+    expect(() => assertTaggedForApply({ tenantTag: 'production' })).toThrow(/Refusing --apply/);
+    expect(() => assertTaggedForApply({ tenantTag: 'pilot' })).toThrow(/Refusing --apply/);
+    expect(() => assertTaggedForApply(undefined)).toThrow(/Refusing --apply/);
   });
 });
