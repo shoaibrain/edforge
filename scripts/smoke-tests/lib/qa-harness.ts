@@ -121,7 +121,7 @@ export function tenantOfToken(jwt: string): string {
 }
 
 const PRODUCTION_TAG = 'production';
-const TEST_TAGS: ReadonlySet<string> = new Set(['internal-dev', 'internal-dev-rehearsal']);
+export const TEST_TAGS: ReadonlySet<string> = new Set(['internal-dev', 'internal-dev-rehearsal']);
 
 /**
  * The scripts write: they run only on the tenant the operator names. The

@@ -55,7 +55,11 @@ export const classPeriodSchema = z.object({
   // Ed-Fi Core
   classPeriodName: z.string().min(1).max(60),          // Ed-Fi: classPeriodName
 
-  // The standalone ClassPeriod this block times on days this schedule applies
+  // The standalone ClassPeriod this block times on days this schedule applies.
+  // When absent the server resolves it on save: first by the block's name, then
+  // by its exact start and end, never by periodNumber (#1638 B1). Only lunch,
+  // recess and passing blocks never take a class period; any other block type
+  // (assembly, homeroom, advisory, …) can, if its name or time matches one.
   classPeriodId: z.string().uuid().optional(),
 
   // EdForge Extensions
@@ -101,7 +105,26 @@ export const createBellScheduleSchema = z.object({
   totalInstructionalTime: z.number().int().min(0).optional(), // Ed-Fi: totalInstructionalTime (minutes)
   startTime: timeSchema.optional(),                    // Overall day start
   endTime: timeSchema.optional(),                      // Overall day end
-  
+
+  /**
+   * #1638 B3/B5 — the grades this bell times (Ed-Fi BellSchedule.GradeLevel),
+   * as the school labels them. A classroom follows the bell holding its
+   * course's grade; a bell with none is school-wide.
+   *
+   * A bell WITH grades that carries both `startTime` and `endTime` is a shift:
+   * its blocks are checked against those hours instead of the school's. A bell
+   * without grades (every preset, every school-wide bell) is always checked
+   * against the school's hours; its `startTime`/`endTime` are informational.
+   *
+   * Known limits: the grade-conflict check (409 BELL_GRADE_CONFLICT) is a read
+   * then a write with no transaction, so two simultaneous saves can both pass;
+   * conflicts are counted within one `dayType` only (only regular bells stand
+   * in for the default; other day types apply on the dates they are set on);
+   * a course spanning grades on different bells follows the first of its
+   * grades that has one.
+   */
+  gradeLevels: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
+
   // Validity
   effectiveDate: dateSchema,
   endDate: dateSchema.optional(),
@@ -142,6 +165,7 @@ export const bellScheduleResponseSchema = z.object({
   classPeriods: z.array(classPeriodSchema),
   startTime: z.string().optional(),
   endTime: z.string().optional(),
+  gradeLevels: z.array(z.string()).optional(),
   
   // Validity
   effectiveDate: z.string(),
@@ -237,6 +261,10 @@ export const shiftProfileResponseSchema = z.object({
   reason: z.string(),
   /** Null on a day with no classes (weekend, holiday, vacation, other non-instructional day). */
   bell: shiftBellSchema.nullable(),
+  /** The `gradeLevel` asked for; `bell` is then that grade's bell. */
+  gradeLevel: z.string().optional(),
+  /** Without `gradeLevel`: the grades whose bell that day differs from `bell`, each with its bell. */
+  gradeBells: z.array(z.object({ gradeLevels: z.array(z.string()), bell: shiftBellSchema })).optional(),
 });
 export type ShiftProfileResponseDto = z.infer<typeof shiftProfileResponseSchema>;
 

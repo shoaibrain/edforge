@@ -44,7 +44,8 @@ export class ShiftResolverController {
    * Resolve the shift profile for a single date.
    *
    * Response: { date, classification, isInstructionalDay, dayOfWeek,
-   *             bellScheduleId?, bellScheduleName?, reason, bell }
+   *             bellScheduleId?, bellScheduleName?, reason, bell, gradeBells }
+   * `gradeLevel=` (#1638 B3/B5) answers with that grade's bell instead.
    * (`shiftProfileResponseSchema` in @aibrains/shared-types).
    *
    * 404 if no CalendarDate row exists for the date (calendar not yet
@@ -62,6 +63,7 @@ export class ShiftResolverController {
     @Query('date') date: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('gradeLevel') gradeLevel?: string,
   ): Promise<ShiftProfileWithBell> {
     if (!date) {
       throw new BadRequestException(
@@ -77,7 +79,11 @@ export class ShiftResolverController {
     }
 
     const context = this.buildContext(tenant, req);
-    return this.shiftResolverService.resolve(schoolId, date, context);
+    const grade = gradeLevel?.trim();
+    if (grade !== undefined && (grade.length === 0 || grade.length > 40)) {
+      throw new BadRequestException('Invalid gradeLevel: 1 to 40 characters');
+    }
+    return this.shiftResolverService.resolve(schoolId, date, context, grade);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {
