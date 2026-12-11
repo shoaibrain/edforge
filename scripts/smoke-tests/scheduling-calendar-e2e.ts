@@ -199,7 +199,7 @@ async function instructionalIn(c: Ctx, from: string, to: string): Promise<number
   return rows.rows.filter((d) => d.isInstructionalDay && d.date >= from && d.date <= to).length;
 }
 
-async function a1(c: Ctx): Promise<{ regularDay?: string }> {
+async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> {
   r.section('A1 calendar');
 
   // Holiday seeds.
@@ -216,7 +216,7 @@ async function a1(c: Ctx): Promise<{ regularDay?: string }> {
   const regularDay = await findDate(c, addDays(c.today, 1), 'regular', 30, (p) => p.bell?.source !== 'calendar_date');
   if (!regularDay) {
     r.skip('A1 day classification and counts', 'no regular school day in the next 30 days of the year');
-    return {};
+    return { examDays: [] };
   }
   r.expect('shift-profile: a regular day', true, 'regular');
 
@@ -282,13 +282,13 @@ async function a1(c: Ctx): Promise<{ regularDay?: string }> {
 
   // An exam-week day, and a holiday inside it.
   const examRows = await allRows<{ date: string }>(c.api, `/schools/${SCHOOL}/calendar-dates`, { eventType: 'exam_window', from: addDays(c.today, 1), to: c.year.endDate.slice(0, 10), academicYearId: c.yearId, limit: 100 });
-  const examDay = examRows.rows.map((d) => d.date).filter((d) => d > c.today).sort()[0];
+  const examDays = [...new Set(examRows.rows.map((d) => d.date).filter((d) => d > c.today))].sort();
+  const examDay = examDays[0];
   if (!examDay) {
     r.skip('shift-profile: exam-week day', 'no exam day ahead in the year (exam weeks come from the terms\' exam dates)');
   } else {
     const p = await shiftProfile(c, examDay);
     r.expect('shift-profile: an exam-week day is exam_day', p.body?.classification === 'exam_day', p.body?.classification ?? '');
-    gapCheck('B6', 'shift-profile: an exam-week day gets its exam bell', p.body?.bell?.dayType === 'testing', `bell dayType ${p.body?.bell?.dayType ?? 'none'}`);
     const inExam = await calendarBlock(c, `${c.label} Exam holiday`, examDay, examDay, 'holiday', 'other');
     if (ok(inExam)) {
       const h = await shiftProfile(c, examDay);
@@ -297,7 +297,7 @@ async function a1(c: Ctx): Promise<{ regularDay?: string }> {
       r.record('POST /calendar-blocks a holiday inside an exam week', 'fail', `${statusText(inExam)} ${errorsOf(inExam)}`);
     }
   }
-  return { regularDay };
+  return { regularDay, examDays };
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +336,12 @@ interface A2Out {
   frontendBell?: string;
 }
 
-async function a2(c: Ctx, regularDay: string | undefined): Promise<A2Out> {
+/** #1638 B6: a bell on a date range, and clearing it. */
+function dateBell(c: Ctx, from: string, to: string, bellScheduleId: string | null) {
+  return c.api.post<{ updated: number; skipped: number }>(`/schools/${SCHOOL}/calendar-dates/bulk-update`, { from, to, updates: { bellScheduleId } });
+}
+
+async function a2(c: Ctx, regularDay: string | undefined, examDays: string[] = []): Promise<A2Out> {
   r.section('A2 bells');
   const day = workingDayShift(c.label, c.hours);
   const classPeriodIds = new Map<string, string>();
@@ -421,7 +426,24 @@ async function a2(c: Ctx, regularDay: string | undefined): Promise<A2Out> {
     const delDefault = await c.api.delete(`/schools/${SCHOOL}/bell-schedules/${control.body.bellScheduleId}`);
     r.expect('deleting the default bell is refused', delDefault.status === 409 && delDefault.code === 'BELL_SCHEDULE_IN_USE', statusText(delDefault));
   }
-  r.skip('deleting a bell used by a future calendar date is refused', `needs a way to clear CalendarDate.bellScheduleId afterwards (gap B6: ${KNOWN_GAPS.B6})`);
+  if (regularDay && frontendBell) {
+    const pin = await dateBell(c, regularDay, regularDay, frontendBell);
+    r.expect('bulk-update from/to: a bell on a future date', ok(pin) && pin.body?.updated === 1, `${statusText(pin)} updated ${pin.body?.updated ?? '-'}`);
+    const pinned = await shiftProfile(c, regularDay);
+    r.expect('shift-profile: the date\'s own bell wins', pinned.body?.bell?.bellScheduleId === frontendBell && pinned.body.bell.source === 'calendar_date', pinned.body?.bell?.source ?? statusText(pinned));
+    const inUse = await c.api.delete(`/schools/${SCHOOL}/bell-schedules/${frontendBell}`);
+    r.expect('deleting a bell used by a future calendar date is refused', inUse.status === 409 && inUse.code === 'BELL_SCHEDULE_IN_USE', statusText(inUse));
+    const clear = await dateBell(c, regularDay, regularDay, null);
+    const cleared = await shiftProfile(c, regularDay);
+    r.expect('bulk-update bellScheduleId null clears the date\'s bell', ok(clear) && cleared.body?.bell?.source !== 'calendar_date', `${statusText(clear)} ${cleared.body?.bell?.source ?? ''}`);
+  }
+  const examDay = examDays[1] ?? examDays[0];
+  if (examDay && presetE.body?.bellScheduleId) {
+    const set = await dateBell(c, examDay, examDay, presetE.body.bellScheduleId);
+    const p = await shiftProfile(c, examDay);
+    r.expect('an exam-week day gets the exam bell set on its date', ok(set) && p.body?.classification === 'exam_day' && p.body.bell?.dayType === 'testing', `${statusText(set)} ${p.body?.classification ?? ''} ${p.body?.bell?.dayType ?? 'no bell'}`);
+    await dateBell(c, examDay, examDay, null);
+  } else r.skip('an exam-week day gets the exam bell set on its date', 'no exam day ahead, or the exam preset was not created');
 
   const teacherWrite = c.teacher ? await c.teacher.post(`/schools/${SCHOOL}/bell-schedules`, { bellScheduleName: `${c.label} Teacher`, classPeriods: frontendBlocks.slice(0, 1), effectiveDate: c.today }) : undefined;
   if (teacherWrite) {
@@ -780,8 +802,8 @@ async function main(): Promise<void> {
   r.record('snapshot', 'pass', `${before.bellSets} bell sets, ${before.classPeriods} class periods, ${before.sections} sections, ${before.calendarBlocks} calendar blocks, ${before.instructionalDays} school days`);
 
   try {
-    const { regularDay } = await a1(c);
-    const b = await a2(c, regularDay);
+    const { regularDay, examDays } = await a1(c);
+    const b = await a2(c, regularDay, examDays);
     await a2Grades(c, regularDay);
     await a3(c, regularDay, b);
   } catch (err) {
