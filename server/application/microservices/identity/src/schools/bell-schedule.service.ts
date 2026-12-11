@@ -322,10 +322,11 @@ export class BellScheduleService {
       const stored = new Set((entity.classPeriods ?? []).map((p) => p.classPeriodId).filter((id): id is string => !!id));
       blocks = await this.resolveClassPeriodRefs(client, schoolId, updateDto.classPeriods, context, stored);
     }
-    if (updateDto.classPeriods || updateDto.startTime !== undefined || updateDto.endTime !== undefined) {
+    if (updateDto.classPeriods || updateDto.startTime !== undefined || updateDto.endTime !== undefined || updateDto.gradeLevels !== undefined) {
       await this.assertWithinSchoolHours(client, schoolId, updateDto.classPeriods ?? entity.classPeriods ?? [], context, {
         startTime: updateDto.startTime ?? entity.startTime,
         endTime: updateDto.endTime ?? entity.endTime,
+        gradeLevels: updateDto.gradeLevels ?? entity.gradeLevels,
       });
     }
     let gradeLevels: string[] | undefined;
@@ -545,18 +546,22 @@ export class BellScheduleService {
 
   /**
    * #1627 item 9 — create and update both check the periods against the
-   * school's configured hours; #1638 B3 — a bell with both its own start and
-   * end time is a shift, checked against those hours instead.
+   * school's configured hours. #1638 B3 — a shift is a bell with grades and
+   * both its own start and end time: it is checked against those hours
+   * instead. A bell without grades (every preset, whose stored hours are just
+   * its first and last block) keeps the school's hours, so adding a block past
+   * its last one is still allowed.
    */
   private async assertWithinSchoolHours(
     client: DynamoDBDocumentClient,
     schoolId: string,
     classPeriods: Array<{ startTime: string; endTime: string; periodType?: PeriodType; classPeriodName?: string }>,
     context: RequestContext,
-    own: { startTime?: string; endTime?: string } = {},
+    own: { startTime?: string; endTime?: string; gradeLevels?: string[] } = {},
   ): Promise<void> {
     let hoursConfig: SchoolHoursConfig;
-    if (own.startTime && own.endTime) {
+    const shift = !!own.gradeLevels?.length && !!own.startTime && !!own.endTime;
+    if (shift && own.startTime && own.endTime) {
       if (own.startTime >= own.endTime) {
         throw new BadRequestException({ code: 'BELL_HOURS_INVALID', message: `The bell's start time ${own.startTime} must be before its end time ${own.endTime}` });
       }
@@ -582,9 +587,9 @@ export class BellScheduleService {
       type: toSchoolHoursPeriodKind(p.periodType),
       label: p.classPeriodName || `Period ${i + 1}`,
     }));
-    const hoursErrors = validateBellSchedule(periods, hoursConfig);
+    const hoursErrors = validateBellSchedule(periods, hoursConfig, shift ? 'bell' : 'school');
     if (hoursErrors.length > 0) {
-      const whose = own.startTime && own.endTime ? 'its own hours' : 'school hours';
+      const whose = shift ? 'its own hours' : 'school hours';
       throw new BadRequestException(`Bell schedule violates ${whose}: ${hoursErrors.join('; ')}`);
     }
   }
