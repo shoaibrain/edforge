@@ -145,7 +145,10 @@ export function generateDefaultPeriods(
 export function validateBellSchedule(
   periods: Period[],
   schoolConfig: SchoolHoursConfig,
+  /** Whose hours these are, for the messages: the school's, or a shift bell's own (#1638 B3). */
+  hoursOf: 'school' | 'bell' = 'school',
 ): string[] {
+  const whose = hoursOf === 'bell' ? "the bell's" : 'school';
   const errors: string[] = [];
   const classPeriods = periods.filter(p => p.type === 'class');
 
@@ -157,13 +160,13 @@ export function validateBellSchedule(
   // First period must not start before school start
   const firstPeriod = classPeriods[0];
   if (parseTime(firstPeriod.startTime) < parseTime(schoolConfig.startTime)) {
-    errors.push(`First period starts at ${firstPeriod.startTime}, before school start time ${schoolConfig.startTime}`);
+    errors.push(`First period starts at ${firstPeriod.startTime}, before ${whose} start time ${schoolConfig.startTime}`);
   }
 
   // Last period must not end after school end
   const lastPeriod = classPeriods[classPeriods.length - 1];
   if (parseTime(lastPeriod.endTime) > parseTime(schoolConfig.endTime)) {
-    errors.push(`Last period ends at ${lastPeriod.endTime}, after school end time ${schoolConfig.endTime}`);
+    errors.push(`Last period ends at ${lastPeriod.endTime}, after ${whose} end time ${schoolConfig.endTime}`);
   }
 
   return errors;

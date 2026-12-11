@@ -247,10 +247,34 @@ describe('BellScheduleService — shifts and grade bells (#1638 B3/B5)', () => {
       .rejects.toMatchObject({ response: { code: 'BELL_DEFAULT_HAS_GRADES' } });
   });
 
-  it('update: new hours re-check the stored blocks', async () => {
-    const self = stored('morning', { startTime: '06:00', endTime: '09:00', classPeriods: [p(1, '06:00', '06:40')] });
+  it('update: new hours re-check a graded shift\'s stored blocks', async () => {
+    const self = stored('morning', { startTime: '06:00', endTime: '09:00', gradeLevels: ['NUR'], classPeriods: [p(1, '06:00', '06:40')] });
     const { svc, ddb } = build({ row: self });
     await expect(svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ startTime: '06:30' }), ctx)).rejects.toThrow(/its own hours/);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('own hours without grades are not a shift: the bell is checked against the school day', async () => {
+    const { svc } = build({ school: SCHOOL_ROW });
+    const { gradeLevels: _g, ...ungraded } = morning;
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(ungraded), ctx)).rejects.toThrow(/school hours: First period starts at 06:00, before school start time 10:00/);
+  });
+
+  it('a preset bell (hours = its first and last block, no grades) takes a block past its last one on a classPeriods-only PATCH', async () => {
+    const preset = stored('preset', { startTime: '10:00', endTime: '11:30' });
+    const { svc, ddb } = build({ row: preset });
+    const classPeriods = [p(1, '10:00', '10:45'), p(2, '10:45', '11:30'), p(3, '11:30', '12:15')];
+    await expect(svc.updateBellSchedule(SCHOOL, 'preset', updateBellScheduleSchema.parse({ classPeriods }), ctx)).resolves.toBeDefined();
+    expect(ddb.updateItem).toHaveBeenCalled();
+    const late = [...classPeriods, p(4, '15:45', '16:30')];
+    await expect(svc.updateBellSchedule(SCHOOL, 'preset', updateBellScheduleSchema.parse({ classPeriods: late }), ctx)).rejects.toThrow(/school hours: Last period ends at 16:30, after school end time 16:00/);
+  });
+
+  it('a graded shift\'s classPeriods-only PATCH is still checked against its own hours, in its own words', async () => {
+    const self = stored('morning', { startTime: '06:00', endTime: '09:00', gradeLevels: ['NUR'], classPeriods: [p(1, '06:00', '06:40')] });
+    const { svc, ddb } = build({ row: self });
+    await expect(svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ classPeriods: [p(1, '06:00', '06:40'), p(2, '08:40', '09:20')] }), ctx))
+      .rejects.toThrow(/its own hours: Last period ends at 09:20, after the bell's end time 09:00/);
     expect(ddb.updateItem).not.toHaveBeenCalled();
   });
 

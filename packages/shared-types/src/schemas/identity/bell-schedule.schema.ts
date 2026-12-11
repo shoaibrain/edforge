@@ -109,9 +109,19 @@ export const createBellScheduleSchema = z.object({
   /**
    * #1638 B3/B5 — the grades this bell times (Ed-Fi BellSchedule.GradeLevel),
    * as the school labels them. A classroom follows the bell holding its
-   * course's grade; a bell with none is school-wide. A bell carrying both its
-   * own `startTime` and `endTime` is a shift: its blocks are checked against
-   * those hours instead of the school's.
+   * course's grade; a bell with none is school-wide.
+   *
+   * A bell WITH grades that carries both `startTime` and `endTime` is a shift:
+   * its blocks are checked against those hours instead of the school's. A bell
+   * without grades (every preset, every school-wide bell) is always checked
+   * against the school's hours; its `startTime`/`endTime` are informational.
+   *
+   * Known limits: the grade-conflict check (409 BELL_GRADE_CONFLICT) is a read
+   * then a write with no transaction, so two simultaneous saves can both pass;
+   * conflicts are counted within one `dayType` only (only regular bells stand
+   * in for the default; other day types apply on the dates they are set on);
+   * a course spanning grades on different bells follows the first of its
+   * grades that has one.
    */
   gradeLevels: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
 

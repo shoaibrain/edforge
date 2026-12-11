@@ -108,11 +108,11 @@ export function dayShift(o: {
   return out;
 }
 
-/** The pilot's day shift, as the school prints it; sent with its own hours (B3). */
+/** The pilot's day shift, as the school prints it; a shift only with grades and its own hours (B3). */
 export const pilotDayShift = (label: string) =>
   dayShift({ label, start: '12:15', periods: 7, length: 40, breakAfter: 4, breakLength: 20, breakName: 'Tiffin', tailName: 'Tiffin care', tailLength: 15 });
 
-/** The pilot's morning shift, from 06:00; sent with its own hours (B3). */
+/** The pilot's morning shift, from 06:00; a shift only with grades and its own hours (B3). */
 export const pilotMorningShift = (label: string) =>
   dayShift({ label: `${label} Morning`, start: '06:00', periods: 5, length: 45, breakAfter: 3, breakLength: 15, breakName: 'Tiffin' });
 
