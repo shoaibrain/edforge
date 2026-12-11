@@ -325,7 +325,7 @@ async function mappingCase(c: Ctx, name: string, bellScheduleId: string, date: s
   const p = await shiftProfile(c, date);
   if (p.body?.bell?.bellScheduleId !== bellScheduleId) return r.record(`mapping: ${name}`, 'fail', `the date resolved another bell (${p.body?.bell?.source ?? statusText(p)})`);
   const issues = mappingIssues(p.body.bell.periods, classPeriods);
-  gapCheck('B1', `mapping: ${name} — every class block resolves to its class period`, issues.length === 0, issues.length ? issues.slice(0, 4).join('; ') : `${p.body.bell.periods.length} blocks`);
+  r.expect(`mapping: ${name} — every class block resolves to its class period`, issues.length === 0, issues.length ? issues.slice(0, 4).join('; ') : `${p.body.bell.periods.length} blocks`);
 }
 
 interface A2Out {
@@ -567,7 +567,7 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
     await setDefault(c, b.frontendBell);
     const tt = await c.api.get<{ periods: Array<{ classPeriodId: string; sectionId: string; startTime: string | null; endTime: string | null }> }>('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay, staffId: c.staff[0] });
     const issues = tt.body ? timetableIssues(tt.body.periods, cells.filter((x) => x.teacher === 0), runSections) : [statusText(tt)];
-    gapCheck('B1', 'timetable on the periods page\'s bell: each class once, at its time', issues.length === 0, issues.slice(0, 3).join('; ') || 'ok');
+    r.expect('timetable on the periods page\'s bell: each class once, at its time', issues.length === 0, issues.slice(0, 3).join('; ') || 'ok');
     await setDefault(c, b.controlBell);
   }
 
