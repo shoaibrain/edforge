@@ -6,7 +6,7 @@
  *   GET    /calendar-blocks             — list (filterable by school/AY/descriptor/window)
  *   GET    /calendar-blocks/:blockId    — single-block detail
  *   PATCH  /calendar-blocks/:blockId    — update block metadata; per-day overrides survive
- *   DELETE /calendar-blocks/:blockId    — cascade-delete block + child dates via GSI9
+ *   DELETE /calendar-blocks/:blockId    — delete the block; its dates go back to plain days
  *
  * Auth: JwtAuthGuard suffices — operator-only via standard tenant scope.
  * No per-school RBAC carve-outs (matches the existing calendar-date controller pattern).
