@@ -44,8 +44,12 @@
  * Side-effects
  * ============
  * `MODE` picks the API's regeneration mode and is always sent:
- * - `merge` (default, the API's own default): keeps the year's operator
- *   edits and adds rows only for dates that have none. Safe to re-run.
+ * - `merge` (default, the API's own default): keeps only operator-touched
+ *   rows (`createdBy` or `updatedBy` not `SYSTEM`), then DELETES and
+ *   regenerates every system-written row of the year from this request.
+ *   Operator edits survive; system rows (holidays, breaks, the default
+ *   bell) become whatever this run sends, so a different holiday list
+ *   changes them.
  * - `replace`: DELETES every CalendarDate row for the AY, operator edits
  *   included, then regenerates. Reads against the AY briefly see no rows.
  *
