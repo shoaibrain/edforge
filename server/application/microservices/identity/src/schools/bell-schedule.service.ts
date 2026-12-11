@@ -47,7 +47,7 @@ import {
 import { Tenant } from '../common/entities/tenant.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
 import { AuditedWriteService } from '../common/services/audited-write.service';
-import { bellScheduleInEffect } from './bell-resolution';
+import { bellScheduleInEffect, withResolvedClassPeriods } from './bell-resolution';
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
@@ -116,7 +116,7 @@ export class BellScheduleService {
     }
 
     await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, context);
-    await this.assertClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
+    const blocks = await this.resolveClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
     // Calculate instructional time from periods
     const totalInstructionalTime =
@@ -131,7 +131,7 @@ export class BellScheduleService {
         bellScheduleName: createDto.bellScheduleName,
         alternateDayName: createDto.alternateDayName,
         dayType: createDto.dayType ?? 'regular',
-        classPeriods: createDto.classPeriods as any,
+        classPeriods: blocks as any,
         totalInstructionalTime,
         startTime: createDto.startTime,
         endTime: createDto.endTime,
@@ -302,11 +302,13 @@ export class BellScheduleService {
       throw new NotFoundException('Bell schedule not found');
     }
 
+    let blocks: CreateBellScheduleDto['classPeriods'] | undefined;
     if (updateDto.classPeriods) {
       if (!validatePeriodsNoOverlap(updateDto.classPeriods as any)) {
         throw new ConflictException('Class periods within this schedule have overlapping times');
       }
-      await this.assertClassPeriodRefs(client, schoolId, updateDto.classPeriods, context);
+      const stored = new Set((entity.classPeriods ?? []).map((p) => p.classPeriodId).filter((id): id is string => !!id));
+      blocks = await this.resolveClassPeriodRefs(client, schoolId, updateDto.classPeriods, context, stored);
     }
     if (updateDto.classPeriods) {
       await this.assertWithinSchoolHours(client, schoolId, updateDto.classPeriods, context);
@@ -332,9 +334,9 @@ export class BellScheduleService {
       updates.push('dayType = :dayType');
       values[':dayType'] = updateDto.dayType;
     }
-    if (updateDto.classPeriods !== undefined) {
+    if (blocks !== undefined) {
       updates.push('classPeriods = :classPeriods');
-      values[':classPeriods'] = updateDto.classPeriods;
+      values[':classPeriods'] = blocks;
 
       // Recalculate computed fields
       const newTotalInstructionalTime = calculateTotalInstructionalTime(updateDto.classPeriods as any);
@@ -541,15 +543,21 @@ export class BellScheduleService {
     }
   }
 
-  /** An explicit `classPeriodId` on a block must name one of the school's ClassPeriods. */
-  private async assertClassPeriodRefs(
+  /**
+   * #1638 B1 — the blocks as stored, each class block carrying the ClassPeriod
+   * it times (see `withResolvedClassPeriods`). An explicit `classPeriodId` must
+   * name one of the school's ClassPeriods, except one the schedule already
+   * stored (`stored`), whose ClassPeriod may have been deleted since: that one
+   * is dropped and the block resolved again.
+   */
+  private async resolveClassPeriodRefs<T extends { classPeriodId?: string }>(
     client: DynamoDBDocumentClient,
     schoolId: string,
-    classPeriods: Array<{ classPeriodId?: string }>,
+    classPeriods: T[],
     context: RequestContext,
-  ): Promise<void> {
+    stored: ReadonlySet<string> = new Set(),
+  ): Promise<T[]> {
     const ids = classPeriods.map((p) => p.classPeriodId).filter((id): id is string => !!id);
-    if (ids.length === 0) return;
     if (new Set(ids).size !== ids.length) {
       throw new BadRequestException({ code: 'BELL_PERIOD_DUPLICATE_CLASS_PERIOD', message: 'Two blocks name the same class period' });
     }
@@ -558,13 +566,20 @@ export class BellScheduleService {
       'entityType = :entityType', { ':entityType': 'CLASSPERIOD' },
     );
     const known = new Set(existing.map((c) => c.periodId));
-    const unknown = ids.filter((id) => !known.has(id)).length;
+    const unknown = ids.filter((id) => !known.has(id) && !stored.has(id)).length;
     if (unknown > 0) {
       throw new BadRequestException({
         code: 'BELL_PERIOD_UNKNOWN_CLASS_PERIOD',
         message: `${unknown} block(s) name a class period this school does not have`,
       });
     }
+    const kept = classPeriods.map((p) => {
+      if (!p.classPeriodId || known.has(p.classPeriodId)) return p;
+      const copy = { ...p };
+      delete copy.classPeriodId;
+      return copy;
+    });
+    return withResolvedClassPeriods(kept as never, existing) as unknown as T[];
   }
 
   /**
