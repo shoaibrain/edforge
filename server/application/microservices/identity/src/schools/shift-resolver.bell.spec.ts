@@ -233,6 +233,12 @@ describe('shift-profile bell by grade (#1638 B3/B5)', () => {
     expect(all.gradeBells?.map((g) => [g.gradeLevels, g.bell.bellScheduleId]).sort()).toEqual([[['10'], 'senior-exam'], [['PG', 'NUR', '1'], 'morning']]);
   });
 
+  it('a graded exam bell serves its grades only on the dates it is set on, never on an ordinary day', async () => {
+    const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, SENIOR_EXAM]);
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, '10')).bell?.bellScheduleId).toBe('regular');
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx)).gradeBells).toEqual([]);
+  });
+
   it('a graded bell out of effect falls back to the default', async () => {
     const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, { ...MORNING, endDate: '2026-07-01' }]);
     expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, 'NUR')).bell?.bellScheduleId).toBe('regular');
