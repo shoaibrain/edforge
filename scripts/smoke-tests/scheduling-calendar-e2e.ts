@@ -40,6 +40,7 @@ import {
   KNOWN_GAPS,
   addDays,
   bellBlocks,
+  dayShift,
   classPeriodBodies,
   datesBetween,
   mappingIssues,
@@ -390,8 +391,11 @@ async function a2(c: Ctx, regularDay: string | undefined): Promise<A2Out> {
   const overlapBell = await createBell(c, { bellScheduleName: `${c.label} Overlap`, dayType: 'regular', classPeriods: clash, effectiveDate: c.today });
   r.expect('bell sets: overlapping blocks are refused', overlapBell.status === 409 && /overlapping times/.test(errorsOf(overlapBell)), `${statusText(overlapBell)} ${errorsOf(overlapBell)}`);
 
+  const forty = dayShift({ label: `${c.label} Forty`, start: c.hours.startTime, periods: 3, length: 40, breakAfter: 2, breakLength: 20, breakName: 'Tiffin' });
+  const fortyBell = await createBell(c, { bellScheduleName: `${c.label} Forty`, dayType: 'regular', classPeriods: bellBlocks(forty, 'frontend'), effectiveDate: c.today });
+  r.expect('bell sets: 40-minute class periods are accepted inside the school hours', ok(fortyBell), `${statusText(fortyBell)} ${errorsOf(fortyBell)}`.trim());
   const pilot = await createBell(c, { bellScheduleName: `${c.label} Pilot day`, dayType: 'regular', classPeriods: bellBlocks(pilotDayShift(c.label), 'frontend'), effectiveDate: c.today });
-  gapCheck('B4', 'bell sets: 40-minute class periods are accepted', ok(pilot), `${statusText(pilot)} ${errorsOf(pilot)}`.trim());
+  gapCheck('B3', 'bell sets: the pilot\'s day shift (12:15–17:00, 40-minute periods) is accepted', ok(pilot), `${statusText(pilot)} ${errorsOf(pilot)}`.trim());
   const morning = await createBell(c, { bellScheduleName: `${c.label} Pilot morning`, dayType: 'regular', classPeriods: bellBlocks(pilotMorningShift(c.label), 'frontend'), effectiveDate: c.today });
   gapCheck('B3', 'bell sets: a 06:00 morning shift is accepted', ok(morning), `${statusText(morning)} ${errorsOf(morning)}`.trim());
 

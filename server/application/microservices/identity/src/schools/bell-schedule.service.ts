@@ -115,7 +115,7 @@ export class BellScheduleService {
       throw new ConflictException('Class periods within this schedule have overlapping times');
     }
 
-    await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, createDto.dayType, context);
+    await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, context);
     await this.assertClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
     // Calculate instructional time from periods
@@ -308,14 +308,8 @@ export class BellScheduleService {
       }
       await this.assertClassPeriodRefs(client, schoolId, updateDto.classPeriods, context);
     }
-    if (updateDto.classPeriods || updateDto.dayType !== undefined) {
-      await this.assertWithinSchoolHours(
-        client,
-        schoolId,
-        updateDto.classPeriods ?? entity.classPeriods,
-        updateDto.dayType ?? entity.dayType,
-        context,
-      );
+    if (updateDto.classPeriods) {
+      await this.assertWithinSchoolHours(client, schoolId, updateDto.classPeriods, context);
     }
 
     if (updateDto.isDefault === true && !entity.isDefault) {
@@ -520,7 +514,6 @@ export class BellScheduleService {
     client: DynamoDBDocumentClient,
     schoolId: string,
     classPeriods: Array<{ startTime: string; endTime: string; periodType?: PeriodType; classPeriodName?: string }>,
-    dayType: string | undefined,
     context: RequestContext,
   ): Promise<void> {
     const schoolConfig = await this.dynamoDBClient.getItem<SchoolConfiguration>(
@@ -542,9 +535,7 @@ export class BellScheduleService {
       type: toSchoolHoursPeriodKind(p.periodType),
       label: p.classPeriodName || `Period ${i + 1}`,
     }));
-    // dayType gates the validator's period-duration uniformity check to
-    // regular days (testing / half-day legitimately have uneven blocks).
-    const hoursErrors = validateBellSchedule(periods, hoursConfig, dayType as CreateBellScheduleDto['dayType']);
+    const hoursErrors = validateBellSchedule(periods, hoursConfig);
     if (hoursErrors.length > 0) {
       throw new BadRequestException(`Bell schedule violates school hours: ${hoursErrors.join('; ')}`);
     }
