@@ -457,7 +457,9 @@ const daysInRange = (from: string, to: string) => Math.round((Date.parse(to) - D
 /**
  * The dates to update: a list, or a range `from`..`to` with both days
  * included (#1638 B6, e.g. "apply the exam bell to the exam week"), never
- * both. Either form touches at most BULK_CALENDAR_DATES_MAX days.
+ * both. Either form touches at most BULK_CALENDAR_DATES_MAX days. The answer
+ * is `{ updated, skipped }`; `skipped` counts every day not updated, whether it
+ * has no calendar row or its write failed.
  */
 export const bulkUpdateCalendarDatesSchema = z.object({
   dates: z.array(dateSchema).min(1).max(BULK_CALENDAR_DATES_MAX).optional(),
