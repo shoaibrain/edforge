@@ -10,14 +10,22 @@
  * Dry run by default: prints, per bell set, how many class blocks gain an id,
  * change id, or find no class period. `--apply` PATCHes the sets that change.
  * Goes through the API only, as a TenantAdmin, on a tenant named by
- * CONFIRM_TENANT that is tagged internal-dev (never the pilot).
+ * CONFIRM_TENANT (never the pilot). `--apply` also requires the tenant to
+ * carry an internal-dev tag: an untagged tenant may be dry-run, never written.
  *
  *   API_BASE_URL=… TENANT_ADMIN_TOKEN=… CONFIRM_TENANT="<tenant name>" \
  *   npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/bell-class-period-repair.ts \
  *     --school <schoolId> [--school <schoolId> …] [--apply]
  */
 import { withResolvedClassPeriods } from '../../server/application/microservices/identity/src/schools/bell-resolution';
-import { Api, assertTestTenant, itemsOf, ok, statusText, tenantOfToken, type FetchLike } from '../smoke-tests/lib/qa-harness';
+import { Api, TEST_TAGS, assertTestTenant, itemsOf, ok, statusText, tenantOfToken, type FetchLike } from '../smoke-tests/lib/qa-harness';
+
+/** `--apply` writes: the tenant must be tagged as a test tenant, not merely untagged. */
+export function assertTaggedForApply(tenant: { tenantTag?: string } | undefined): void {
+  if (!tenant?.tenantTag || !TEST_TAGS.has(tenant.tenantTag)) {
+    throw new Error('Refusing --apply: the tenant must be tagged internal-dev (an untagged tenant may only be dry-run)');
+  }
+}
 
 export interface Block {
   classPeriodName: string;
@@ -92,6 +100,7 @@ async function main(): Promise<void> {
   const api = new Api(globalThis.fetch as unknown as FetchLike, env.API_BASE_URL, env.TENANT_ADMIN_TOKEN);
   const tenant = await api.get<{ name?: string; tenantTag?: string }>(`/tenants/${tenantOfToken(env.TENANT_ADMIN_TOKEN)}`);
   assertTestTenant(ok(tenant) ? tenant.body : undefined, env.CONFIRM_TENANT);
+  if (apply) assertTaggedForApply(ok(tenant) ? tenant.body : undefined);
   console.log(`${apply ? 'APPLY' : 'DRY RUN'}: ${schools.length} school(s)`);
 
   let failed = false;
