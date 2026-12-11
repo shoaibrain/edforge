@@ -355,21 +355,31 @@ export function toEdFiTime(time: string): string {
   return time.length === 5 ? `${time}:00` : time;
 }
 
+/** Ed-Fi's ClassPeriodName limit. */
+export const EDFI_CLASS_PERIOD_NAME_MAX = 60;
+
 /**
  * Convert EdForge BellSchedule to Ed-Fi BellSchedule format.
  * Class periods and instructional time come from the academic blocks
  * (`isAcademic`); breaks and other non-class blocks are not Ed-Fi ClassPeriods.
+ * A block is referenced by its ClassPeriod's Ed-Fi name (`classPeriodNames`);
+ * a block with no `classPeriodId` falls back to its own name, which matches an
+ * exported ClassPeriod only when the names agree (run the #1638 B1 repair
+ * first). Returns null for a bell with no academic block: Ed-Fi requires at
+ * least one class period, so the caller skips that bell and reports it.
  */
 export function toEdFiBellSchedule(
   bellSchedule: BellScheduleResponseDto,
   schoolEdFiId: number,
   options: EdFiBellScheduleOptions = {},
-): EdFiBellSchedule {
+): EdFiBellSchedule | null {
   const academic = bellSchedule.classPeriods.filter((p) => p.isAcademic !== false);
+  if (academic.length === 0) return null;
   const totalInstructionalTime = academic.reduce((sum, p) => sum + minutesOf(p.endTime) - minutesOf(p.startTime), 0);
   const starts = bellSchedule.classPeriods.map((p) => p.startTime).sort();
   const ends = bellSchedule.classPeriods.map((p) => p.endTime).sort();
-  const names = [...new Set(academic.map((p) => (p.classPeriodId && options.classPeriodNames?.get(p.classPeriodId)) || p.classPeriodName))];
+  const names = [...new Set(academic.map((p) =>
+    (p.classPeriodId && options.classPeriodNames?.get(p.classPeriodId)) || p.classPeriodName.slice(0, EDFI_CLASS_PERIOD_NAME_MAX)))];
   const dates = [...new Set(options.dates ?? [])].sort();
   const grades = [...new Set(options.gradeLevelDescriptors ?? [])];
 

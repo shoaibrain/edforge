@@ -12,7 +12,7 @@ import type { ClassPeriodResponseDto } from '../../schemas/identity/class-period
 import type { AcademicSessionResponseDto, TermDescriptor } from '../../schemas/identity/academic-session.schema';
 import type { CalendarDateResponseDto } from '../../schemas/identity/calendar-date.schema';
 import type { SectionResponseDto } from '../../schemas/academics/course-section.schema';
-import { toEdFiTime } from './calendar.mapper';
+import { EDFI_CLASS_PERIOD_NAME_MAX, toEdFiTime } from './calendar.mapper';
 
 export interface EdFiClassPeriodResource {
   classPeriodName: string;
@@ -60,14 +60,24 @@ export interface EdFiSessionResource {
   _ext: { edforge_academicSessionId: string; edforge_academicYearId: string };
 }
 
-/** Ed-Fi class period names by EdForge period id: the plain name, or `<period set> <name>` where names collide. */
+/** `<qualifier> <name>` within Ed-Fi's 60 characters, shortening the qualifier first. */
+function qualified(qualifier: string, name: string): string {
+  const room = EDFI_CLASS_PERIOD_NAME_MAX - name.length - 1;
+  if (room <= 0) return name.slice(0, EDFI_CLASS_PERIOD_NAME_MAX);
+  return `${qualifier.slice(0, room)} ${name}`;
+}
+
+/**
+ * Ed-Fi class period names by EdForge period id: the plain name, or
+ * `<period set> <name>` where names collide, always within 60 characters.
+ */
 export function edFiClassPeriodNames(classPeriods: readonly ClassPeriodResponseDto[]): Map<string, string> {
   const count = new Map<string, number>();
   for (const p of classPeriods) count.set(p.classPeriodName, (count.get(p.classPeriodName) ?? 0) + 1);
   const names = new Map<string, string>();
   for (const p of classPeriods) {
     const shared = (count.get(p.classPeriodName) ?? 0) > 1;
-    names.set(p.periodId, shared ? `${p.periodSet ?? `#${p.sortOrder}`} ${p.classPeriodName}` : p.classPeriodName);
+    names.set(p.periodId, shared ? qualified(p.periodSet ?? `#${p.sortOrder}`, p.classPeriodName) : p.classPeriodName.slice(0, EDFI_CLASS_PERIOD_NAME_MAX));
   }
   return names;
 }
@@ -78,7 +88,7 @@ export function toEdFiClassPeriod(
   options: { name?: string; officialAttendancePeriod?: boolean } = {},
 ): EdFiClassPeriodResource {
   return {
-    classPeriodName: options.name ?? classPeriod.classPeriodName,
+    classPeriodName: (options.name ?? classPeriod.classPeriodName).slice(0, EDFI_CLASS_PERIOD_NAME_MAX),
     schoolReference: { schoolId: schoolEdFiId },
     meetingTimes: [{ startTime: toEdFiTime(classPeriod.startTime), endTime: toEdFiTime(classPeriod.endTime) }],
     ...(options.officialAttendancePeriod !== undefined && { officialAttendancePeriod: options.officialAttendancePeriod }),
