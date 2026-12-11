@@ -81,10 +81,19 @@ describe('BellScheduleService.updateBellSchedule — same validation as create (
     expect(ddb.putItem).not.toHaveBeenCalled();
   });
 
-  it('a dayType-only change re-checks the stored periods', async () => {
+  it('#1638 B4: accepts 40-minute class periods when the school period length is 45', async () => {
+    const dto = { classPeriods: [p(1, '12:15', '12:55', { durationMinutes: 40 }), p(2, '12:55', '13:35', { durationMinutes: 40 })] };
+    const { svc, ddb } = build({ row: stored('b1') });
+    await svc.updateBellSchedule(SCHOOL, 'b1', updateBellScheduleSchema.parse(dto), ctx);
+    await svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ bellScheduleName: 'x', effectiveDate: '2026-04-01', ...dto }), ctx);
+    expect(ddb.updateItem).toHaveBeenCalled();
+    expect(ddb.putItem).toHaveBeenCalled();
+  });
+
+  it('a dayType-only change writes without re-checking the stored periods', async () => {
     const { svc, ddb } = build({ row: stored('b1', { classPeriods: [p(1, '07:00', '07:45')] }) });
-    await expect(svc.updateBellSchedule(SCHOOL, 'b1', { dayType: 'regular' }, ctx)).rejects.toThrow(BadRequestException);
-    expect(ddb.updateItem).not.toHaveBeenCalled();
+    await svc.updateBellSchedule(SCHOOL, 'b1', { dayType: 'testing' }, ctx);
+    expect(ddb.updateItem).toHaveBeenCalled();
   });
 
   it('counts instructional periods by periodType, not isAcademic', async () => {
