@@ -147,7 +147,11 @@ export function bellFor(day: ShiftDay | null, grades: readonly string[]): ShiftB
   return day?.bell ?? null;
 }
 
-/** Each teacher's periods in the day: primary and co-teaching counted as taught unless covered, a substitute's as covering. */
+/**
+ * Each teacher's periods in the day: primary and co-teaching counted as taught
+ * unless covered, a substitute's as covering. A co-teacher who also covers the
+ * absent teacher counts the period once, as covering.
+ */
 export function teacherLoadOf(periods: readonly TimetablePeriodDto[]): TeacherLoadDto[] {
   const load = new Map<string, TeacherLoadDto>();
   const of = (staffId: string, name?: string) => {
@@ -157,7 +161,10 @@ export function teacherLoadOf(periods: readonly TimetablePeriodDto[]): TeacherLo
     return row;
   };
   for (const p of periods) {
-    for (const m of p.staff) if (m.role !== 'staff' && m.staffId !== p.cover?.absentStaffId) of(m.staffId, m.name).periods++;
+    for (const m of p.staff) {
+      if (m.role === 'staff' || m.staffId === p.cover?.absentStaffId || m.staffId === p.cover?.substituteStaffId) continue;
+      of(m.staffId, m.name).periods++;
+    }
     if (p.cover) of(p.cover.substituteStaffId, p.cover.substituteName).covering++;
   }
   return [...load.values()].sort((a, b) => b.periods + b.covering - (a.periods + a.covering) || a.staffId.localeCompare(b.staffId));

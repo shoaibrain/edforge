@@ -334,7 +334,7 @@ describe('timetable — the whole school (scope=school)', () => {
       [4, 'C', P3, '11:45', '12:30'],
     ]);
     expect(out.teacherLoad).toEqual([
-      { staffId: 'me', name: 'Me Teacher', periods: 2, covering: 2 },
+      { staffId: 'me', name: 'Me Teacher', periods: 1, covering: 2 },
       { staffId: 'y', periods: 1, covering: 0 },
     ]);
     expect(out.nextCursor).toBeUndefined();
@@ -368,6 +368,14 @@ describe('timetable — the whole school (scope=school)', () => {
     const { svc } = make({ sections: [math], scope: leader, shift: { isInstructionalDay: false } });
     const out = await svc.timetable(q({ scope: 'school' }), ctx);
     expect(out.periods).toEqual([]);
+  });
+
+  it('teacherLoadOf counts a co-teacher who covers the absent primary once, as covering', () => {
+    const period = {
+      staff: [{ staffId: 'x', role: 'primary' }, { staffId: 'me', role: 'co' }],
+      cover: { substituteStaffId: 'me', absentStaffId: 'x' },
+    } as any;
+    expect(teacherLoadOf([period])).toEqual([{ staffId: 'me', periods: 0, covering: 1 }]);
   });
 
   it('teacherLoadOf ignores non-teaching staff', () => {
