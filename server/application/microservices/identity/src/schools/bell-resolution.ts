@@ -23,8 +23,8 @@ export function pickEffectiveDefault(schedules: BellSchedule[], date: string, we
   const runs = schedules.filter((s) => bellScheduleInEffect(s, date) && periodsForWeekday(s.classPeriods ?? [], weekday).length > 0);
   if (gradeLevel) {
     const own = runs
-      .filter((s) => isGradeInList(gradeLevel, s.gradeLevels ?? []))
-      .sort((a, b) => Number(b.dayType === 'regular') - Number(a.dayType === 'regular') || newestFirst(a, b))[0];
+      .filter((s) => s.dayType === 'regular' && isGradeInList(gradeLevel, s.gradeLevels ?? []))
+      .sort(newestFirst)[0];
     if (own) return own;
   }
   const usable = runs.filter((s) => !s.gradeLevels?.length);
