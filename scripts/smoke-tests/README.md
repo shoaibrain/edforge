@@ -147,3 +147,74 @@ emails, JWTs, AWS hosts) and URLs before it is written, and the run fails if it
 would carry one. Run it on the non-production environment first, then on
 production after the approval gate; only a summary goes into
 `docs/deploys/INDEX.md`.
+
+## Scheduling and calendar suite (`scheduling-calendar-e2e.ts`, #1638)
+
+The backend regression suite for the year planner, bell sets, class periods
+and the timetable. It walks how a school sets up and runs its year on one
+school of the dev tenant, then deletes everything it made:
+
+- **A1 calendar:** the holiday seeds (with and without `region`), a 3-day break
+  whose effect on the year's and the month's school-day counts is computed by
+  hand, `generate-calendar` in merge mode, seed holidays written twice through
+  `POST /calendar-blocks` as the year page does, and the shift-profile
+  classification of a regular day, the weekly day off, a public holiday, a day
+  inside a break, an exam-week day and a holiday inside an exam week.
+- **A2 bells:** class periods in their own `periodSet`, both presets, a blank
+  set edited through PATCH (a "Tiffin" break keeps its name), refusals
+  (overlapping blocks and class periods, deleting the default, teacher writes),
+  the single default, the `effectiveDate` rule (a set dated today is in effect
+  today; one dated tomorrow is not), and the **block → class period mapping**
+  (D1) for every set, read back from `shift-profile`.
+- **A3 timetable:** 3 classes × the day's periods × every school day for
+  4 teachers (each carries 4–7 periods a day); every teacher's timetable for
+  each day of a week (each class once, at its time; nothing on a day off);
+  `sectionId`, `teacher=me` and role scope; clash checks through
+  `POST /academics/sections/check` (teacher, room, non-school day,
+  `periodsPerWeek`) and, with `STUDENT_ID`, a student in two sections.
+- **A4–A5:** section attendance on a school day and a day off (baseline), and
+  the p95 of 20 calls to `shift-profile`, the timetable and the bell list
+  (fails above 1.5 s).
+- **A6 clean-up:** restores the school's default bell, deletes every
+  `SCE-<runId>` record (and sweeps leftovers with the prefix), and fails unless
+  the bell sets, default, class periods, sections, courses, calendar blocks and
+  school-day counts equal the snapshot taken at the start.
+
+Academic years cannot be deleted, so the suite works in the school's current
+year rather than opening one.
+
+**Known gaps.** A check tied to an open #1638 item (B1 mapping, B2 seed region,
+B3 shifts, B4 period length, B6 exam bell by date, B7 whole-school timetable) is
+reported as `skip (gap Bn)` while the deployed backend still behaves the old
+way, and passes once it does. The PR that lands an item removes it from
+`KNOWN_GAPS` in `lib/scheduling-calendar-model.ts`, which makes its checks
+strict. `SCHED_E2E_STRICT=1` fails every open gap.
+
+| Variable | What it is |
+|---|---|
+| `API_BASE_URL` | API Gateway stage URL, no trailing slash. |
+| `SCHOOL_ID` | A test school on the dev tenant with a current academic year and a generated calendar. |
+| `TENANT_ADMIN_TOKEN` | Cognito ID token of a TenantAdmin of the dev tenant. |
+| `CONFIRM_TENANT` | The dev tenant's name, exactly. The run refuses a tenant tagged `production` or any tag other than `internal-dev`/`internal-dev-rehearsal`. |
+| `PRINCIPAL_TOKEN`, `TEACHER_TOKEN` | ID tokens of dev-tenant users holding only that role at `SCHOOL_ID`. Without them the role checks are skipped; `REQUIRE_ROLES=1` fails instead. |
+| `STAFF_IDS` | Four staff ids of teachers at `SCHOOL_ID`, comma-separated; the **first is the `TEACHER_TOKEN` user**. Without four, A3 is skipped. |
+| `STUDENT_ID` | Optional: a test student, for the student-clash check (it leaves two ended section associations on the student). |
+| `PARENT_TOKEN` | Optional: a parent linked to `STUDENT_ID`, for the parent timetable read. |
+| `LOCATION_ID` | Optional: a room at `SCHOOL_ID`, for the room-clash check. |
+| `GRADE` | Optional: the grade code for the run's courses (default: the school's first enabled grade). |
+| `SCHOOL_TZ` | Optional: the school's time zone for "today" (default `Asia/Kathmandu`). |
+| `ARCHETYPE`, `REGION`, `SEED_YEARS` | Optional: the holiday seeds to check (default `PABSON`, `NPL`, `2083,2084`). |
+| `SCHED_E2E_STRICT` | `1` fails every open gap. |
+| `REPORT_PATH` | Optional: also write the report there (outside the repository). |
+
+```bash
+API_BASE_URL="<api-base-url>" SCHOOL_ID="<school-id>" CONFIRM_TENANT="<tenant name>" \
+TENANT_ADMIN_TOKEN="<jwt>" PRINCIPAL_TOKEN="<jwt>" TEACHER_TOKEN="<jwt>" \
+STAFF_IDS="<teacher-token staff id>,<id>,<id>,<id>" \
+npm run smoke:scheduling-calendar
+```
+
+The report lists route templates, statuses, codes, counts and times only; it
+is checked against the `lint:deploy-evidence` patterns before it is printed.
+Add a sanitized summary line to `docs/deploys/INDEX.md` only when the suite
+runs as part of a deploy.
