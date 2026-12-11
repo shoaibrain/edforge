@@ -35,7 +35,7 @@ import { queryEveryPage } from '../common/services/query-pages';
 import { BellSchedule, BellScheduleKeyBuilder, DayOfWeek } from '../common/entities/bell-schedule.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
 import { getDayOfWeek } from '../common/entities/calendar-date.entity';
-import { bellFromClassPeriods, bellFromSchedule, bellScheduleInEffect, pickEffectiveDefault } from './bell-resolution';
+import { bellFromClassPeriods, bellFromSchedule, bellScheduleInEffect, bellServesGrade, pickEffectiveDefault } from './bell-resolution';
 import type { CalendarDateResponseDto, ShiftBellDto, ShiftClassification } from '@aibrains/shared-types';
 
 export type { ShiftClassification };
@@ -52,6 +52,22 @@ export interface ShiftProfileResponse {
 
 export interface ShiftProfileWithBell extends ShiftProfileResponse {
   bell: ShiftBellDto | null;
+  gradeLevel?: string;
+  gradeBells?: Array<{ gradeLevels: string[]; bell: ShiftBellDto }>;
+}
+
+type BellChoice = { schedule: BellSchedule; source: 'calendar_date' | 'effective_default' } | null;
+
+/**
+ * #1638 B3/B5 — the schedule that times `gradeLevel` on the date: the date's
+ * own bell when it serves the grade, else the grade's bell in effect, else the
+ * school-wide default. Null leaves the ClassPeriods' own times.
+ */
+export function chooseBell(schedules: BellSchedule[], cd: Pick<CalendarDateResponseDto, 'date' | 'bellScheduleId'>, weekday: DayOfWeek, gradeLevel?: string): BellChoice {
+  const own = cd.bellScheduleId ? schedules.find((s) => s.bellScheduleId === cd.bellScheduleId) : undefined;
+  if (own && own.isActive !== false && bellServesGrade(own, gradeLevel)) return { schedule: own, source: 'calendar_date' };
+  const fallback = pickEffectiveDefault(schedules.filter((s) => bellScheduleInEffect(s, cd.date)), cd.date, weekday, gradeLevel);
+  return fallback ? { schedule: fallback, source: 'effective_default' } : null;
 }
 
 /**
@@ -121,6 +137,7 @@ export class ShiftResolverService {
     schoolId: string,
     date: string,
     context: RequestContext,
+    gradeLevel?: string,
   ): Promise<ShiftProfileWithBell> {
     const cd = await this.calendarDateService.getCalendarDate(
       schoolId,
@@ -128,23 +145,28 @@ export class ShiftResolverService {
       context,
     );
     const profile = classifyShiftFromCalendarDate(cd);
-    return { ...profile, bell: await this.resolveBell(schoolId, cd, profile.classification, context) };
+    const { bell, gradeBells } = await this.resolveBell(schoolId, cd, profile.classification, context, gradeLevel);
+    return { ...profile, bell, ...(gradeLevel ? { gradeLevel } : { gradeBells }) };
   }
 
   /**
    * R4B-11 — the date's own bell (CalendarDate.bellScheduleId), else the
-   * school's default in effect that day, else the ClassPeriods' own times.
-   * Blocks a schedule excludes for the weekday are dropped. Null on a day
-   * with no classes.
+   * school's default in effect that day, else the ClassPeriods' own times;
+   * for a grade (#1638 B3/B5), the grade's bell comes before the default (see
+   * `chooseBell`). Without a grade, `gradeBells` lists the grades whose bell
+   * differs from the school-wide one. Blocks a schedule excludes for the
+   * weekday are dropped. Null on a day with no classes.
    */
   private async resolveBell(
     schoolId: string,
     cd: CalendarDateResponseDto,
     classification: ShiftClassification,
     context: RequestContext,
-  ): Promise<ShiftBellDto | null> {
-    if (classification === 'weekend' || classification === 'holiday' || classification === 'vacation') return null;
-    if (!cd.isInstructionalDay && !cd.bellScheduleId) return null;
+    gradeLevel?: string,
+  ): Promise<{ bell: ShiftBellDto | null; gradeBells: Array<{ gradeLevels: string[]; bell: ShiftBellDto }> }> {
+    const none = { bell: null, gradeBells: [] };
+    if (classification === 'weekend' || classification === 'holiday' || classification === 'vacation') return none;
+    if (!cd.isInstructionalDay && !cd.bellScheduleId) return none;
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const weekday = (cd.dayOfWeek || getDayOfWeek(cd.date)) as DayOfWeek;
@@ -152,14 +174,25 @@ export class ShiftResolverService {
       this.classPeriods(client, schoolId, context),
       this.bellSchedules(client, schoolId, context),
     ]);
+    const bellOf = (choice: BellChoice) =>
+      choice ? bellFromSchedule(choice.schedule, choice.source, weekday, classPeriods) : bellFromClassPeriods(classPeriods);
 
-    const own = cd.bellScheduleId ? schedules.find((s) => s.bellScheduleId === cd.bellScheduleId) : undefined;
-    if (own && own.isActive !== false) return bellFromSchedule(own, 'calendar_date', weekday, classPeriods);
+    const main = chooseBell(schedules, cd, weekday, gradeLevel);
+    if (gradeLevel) return { bell: bellOf(main), gradeBells: [] };
 
-    const fallback = pickEffectiveDefault(schedules.filter((s) => bellScheduleInEffect(s, cd.date)), cd.date, weekday);
-    if (fallback) return bellFromSchedule(fallback, 'effective_default', weekday, classPeriods);
-
-    return bellFromClassPeriods(classPeriods);
+    const byBell = new Map<string, { gradeLevels: string[]; choice: NonNullable<BellChoice> }>();
+    const grades = new Set(schedules.filter((s) => bellScheduleInEffect(s, cd.date)).flatMap((s) => s.gradeLevels ?? []));
+    for (const grade of grades) {
+      const choice = chooseBell(schedules, cd, weekday, grade);
+      if (!choice || choice.schedule.bellScheduleId === main?.schedule.bellScheduleId) continue;
+      const entry = byBell.get(choice.schedule.bellScheduleId) ?? { gradeLevels: [], choice };
+      entry.gradeLevels.push(grade);
+      byBell.set(choice.schedule.bellScheduleId, entry);
+    }
+    return {
+      bell: bellOf(main),
+      gradeBells: [...byBell.values()].map((e) => ({ gradeLevels: e.gradeLevels, bell: bellOf(e.choice) })),
+    };
   }
 
   private async classPeriods(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<ClassPeriodEntity[]> {
