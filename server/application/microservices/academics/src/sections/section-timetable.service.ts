@@ -9,7 +9,9 @@
  * single-day cover comes from approved leave naming a substitute.
  *
  * Request budget: one sections read (every page), one shift-profile call,
- * one leave call and one batch get of the attendance markers.
+ * one leave call and one batch get of the attendance markers; on a day with
+ * grade bells (#1638 B3/B5), one more batch get of the classrooms' courses,
+ * whose grades pick each classroom's bell.
  */
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type {
@@ -19,18 +21,19 @@ import type {
   TimetableCoverDto,
   TimetablePeriodDto,
 } from '@aibrains/shared-types';
-import { TIMETABLE_PAGE_DEFAULT } from '@aibrains/shared-types';
+import { TIMETABLE_PAGE_DEFAULT, isGradeInList } from '@aibrains/shared-types';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   IdentityClientService,
   type LeaveCoverRow,
+  type ShiftBell,
   type ShiftBellPeriod,
   type ShiftDay,
 } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
-import type { CourseSection } from '../common/entities/course.entity';
+import type { Course, CourseSection } from '../common/entities/course.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
 import { meetingsOn } from '../common/school-calendar';
@@ -46,6 +49,8 @@ export interface TimetableInputs {
   sections: readonly CourseSection[];
   /** Approved leave on the date; undefined when the leave read failed. */
   leave: readonly LeaveCoverRow[] | undefined;
+  /** #1638 B3/B5 — each classroom's course grades, read only when the day has grade bells. */
+  gradesBySection?: ReadonlyMap<string, readonly string[]>;
   /** Who the timetable is for: a staff member (taught + covered), classrooms chosen by id, or the whole school. */
   subject: { staffId: string } | { sectionIds: ReadonlySet<string> } | { school: true };
 }
@@ -74,8 +79,17 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
   if (day?.isInstructionalDay === false) return [];
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
   const week = day?.isInstructionalDay === true ? [weekday] : input.schoolWeek;
-  const bellPeriods = new Map<string, ShiftBellPeriod>();
-  for (const p of day?.bell?.periods ?? []) if (p.classPeriodId && !bellPeriods.has(p.classPeriodId)) bellPeriods.set(p.classPeriodId, p);
+  const periodsOf = new Map<ShiftBell | null, Map<string, ShiftBellPeriod>>();
+  const bellPeriodsFor = (s: CourseSection) => {
+    const bell = bellFor(day, input.gradesBySection?.get(s.sectionId) ?? []);
+    let map = periodsOf.get(bell);
+    if (!map) {
+      map = new Map();
+      for (const p of bell?.periods ?? []) if (p.classPeriodId && !map.has(p.classPeriodId)) map.set(p.classPeriodId, p);
+      periodsOf.set(bell, map);
+    }
+    return map;
+  };
 
   const rows: Array<{ period: Omit<TimetablePeriodDto, 'order'>; bellOrder: number }> = [];
   for (const s of sections) {
@@ -90,6 +104,7 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
       ...(staffId === s.primaryTeacherId && s.primaryTeacherName && { name: s.primaryTeacherName }),
       role: teachingRoleOnDate(s, staffId, date) ?? 'staff',
     }));
+    const bellPeriods = bellPeriodsFor(s);
     for (const m of meetingsOn(s, date, week) ?? []) {
       if (m.dayOfWeek !== weekday) continue;
       const bp = bellPeriods.get(m.classPeriodId);
@@ -118,6 +133,18 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
     || nullsLast(a.period.periodName, b.period.periodName)
     || a.period.sectionName.localeCompare(b.period.sectionName));
   return rows.map((r, i) => ({ order: i + 1, ...r.period }));
+}
+
+/**
+ * #1638 B3/B5 — the bell a classroom follows: the grade bell holding the first
+ * of its course's grades that has one, else the school-wide bell.
+ */
+export function bellFor(day: ShiftDay | null, grades: readonly string[]): ShiftBell | null {
+  for (const grade of grades) {
+    const own = day?.gradeBells?.find((g) => isGradeInList(grade, g.gradeLevels));
+    if (own) return own.bell;
+  }
+  return day?.bell ?? null;
 }
 
 /** Each teacher's periods in the day: primary and co-teaching counted as taught unless covered, a substitute's as covering. */
@@ -224,7 +251,8 @@ export class SectionTimetableService {
         return undefined;
       },
     );
-    const all = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject });
+    const gradesBySection = day?.gradeBells?.length ? await this.courseGrades(client, context, schoolId, candidates) : undefined;
+    const all = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject, gradesBySection });
     const limit = query.limit ?? TIMETABLE_PAGE_DEFAULT;
     const draft = wholeSchool ? all.slice(offset, offset + limit) : all;
     const page = wholeSchool
@@ -293,6 +321,29 @@ export class SectionTimetableService {
         return e.isActive !== false;
       })
       .map((e) => e.sectionId);
+  }
+
+  /** One batch get of the classrooms' courses; a classroom whose course cannot be read follows the school-wide bell. */
+  private async courseGrades(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    sections: readonly CourseSection[],
+  ): Promise<Map<string, readonly string[]>> {
+    const courseIds = [...new Set(sections.map((s) => s.courseId).filter((id): id is string => !!id))];
+    const out = new Map<string, readonly string[]>();
+    if (courseIds.length === 0) return out;
+    try {
+      const courses = await this.dynamoDBClient.batchGetItems<Course>(
+        client,
+        courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })),
+      );
+      const grades = new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []]));
+      for (const s of sections) out.set(s.sectionId, grades.get(s.courseId) ?? []);
+    } catch (error) {
+      this.logger.warn(`timetable: course grades unavailable; school-wide bell used (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return out;
   }
 
   private async attendanceTaken(

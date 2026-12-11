@@ -182,3 +182,50 @@ describe('mapBellPeriods — the block → ClassPeriod rule (#1638 B1)', () => {
     expect('classPeriodId' in out[1]).toBe(false);
   });
 });
+
+describe('shift-profile bell by grade (#1638 B3/B5)', () => {
+  const MORNING = bell('morning', {
+    gradeLevels: ['PG', 'NUR', '1'],
+    startTime: '06:00', endTime: '09:00',
+    classPeriods: [block('Period 1', 1, '06:00', '06:40'), block('Period 2', 2, '06:40', '07:20')],
+  });
+  const SENIOR_EXAM = bell('senior-exam', { dayType: 'testing', gradeLevels: ['10'], classPeriods: [block('Paper', 1, '10:00', '13:00', { classPeriodId: 'cp-1' })] });
+
+  it('a grade with its own bell gets it; any other grade, and no grade, get the school-wide default', async () => {
+    const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, MORNING]);
+    const nursery = await svc.resolve(SCHOOL, '2026-07-27', ctx, 'nur');
+    expect(shiftProfileResponseSchema.safeParse(nursery).success).toBe(true);
+    expect(nursery).toMatchObject({ gradeLevel: 'nur', bell: { bellScheduleId: 'morning', source: 'effective_default' } });
+    expect(nursery).not.toHaveProperty('gradeBells');
+    expect(nursery.bell!.periods.map((p) => [p.classPeriodId, p.startTime])).toEqual([['cp-1', '06:00'], ['cp-2', '06:40']]);
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, '7')).bell?.bellScheduleId).toBe('regular');
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, 'Class 1')).bell?.bellScheduleId).toBe('morning');
+  });
+
+  it('without a grade, the school-wide bell plus each graded bell with its grades, in one read', async () => {
+    const { svc, query } = build(day('2026-07-27', 'monday'), [REGULAR, MORNING]);
+    const r = await svc.resolve(SCHOOL, '2026-07-27', ctx);
+    expect(shiftProfileResponseSchema.safeParse(r).success).toBe(true);
+    expect(r.bell?.bellScheduleId).toBe('regular');
+    expect(r.gradeBells?.map((g) => [g.gradeLevels, g.bell.bellScheduleId])).toEqual([[['PG', 'NUR', '1'], 'morning']]);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("a school-wide bell set on the date times every grade; a graded one only its grades", async () => {
+    const examDay = build(day('2026-07-28', 'tuesday', { bellScheduleId: 'exam' }), [REGULAR, MORNING, EXAM]);
+    expect((await examDay.svc.resolve(SCHOOL, '2026-07-28', ctx, 'NUR')).bell?.bellScheduleId).toBe('exam');
+    expect((await examDay.svc.resolve(SCHOOL, '2026-07-28', ctx)).gradeBells).toEqual([]);
+
+    const senior = build(day('2026-07-28', 'tuesday', { bellScheduleId: 'senior-exam' }), [REGULAR, MORNING, SENIOR_EXAM]);
+    expect((await senior.svc.resolve(SCHOOL, '2026-07-28', ctx, '10')).bell).toMatchObject({ bellScheduleId: 'senior-exam', source: 'calendar_date' });
+    expect((await senior.svc.resolve(SCHOOL, '2026-07-28', ctx, '9')).bell?.bellScheduleId).toBe('regular');
+    const all = await senior.svc.resolve(SCHOOL, '2026-07-28', ctx);
+    expect(all.bell?.bellScheduleId).toBe('regular');
+    expect(all.gradeBells?.map((g) => [g.gradeLevels, g.bell.bellScheduleId]).sort()).toEqual([[['10'], 'senior-exam'], [['PG', 'NUR', '1'], 'morning']]);
+  });
+
+  it('a graded bell out of effect falls back to the default', async () => {
+    const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, { ...MORNING, endDate: '2026-07-01' }]);
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, 'NUR')).bell?.bellScheduleId).toBe('regular');
+  });
+});
