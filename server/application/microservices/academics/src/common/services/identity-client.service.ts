@@ -145,6 +145,8 @@ export interface ShiftBell {
 export interface ShiftDay {
   isInstructionalDay: boolean | null;
   bell: ShiftBell | null;
+  /** #1638 B3/B5 — grades whose bell that day differs from `bell`. */
+  gradeBells: Array<{ gradeLevels: string[]; bell: ShiftBell }>;
 }
 
 export interface LeaveCoverRow {
@@ -166,10 +168,9 @@ const hhmm = (v: unknown): string | null => {
 };
 const isoDay = (v: unknown): string | null => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
 
-export function parseShiftDay(raw: unknown): ShiftDay {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const b = r.bell && typeof r.bell === 'object' ? (r.bell as Record<string, unknown>) : null;
-  const bell: ShiftBell | null = b && typeof b.source === 'string' && BELL_SOURCES.includes(b.source)
+function parseShiftBell(raw: unknown): ShiftBell | null {
+  const b = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  return b && typeof b.source === 'string' && BELL_SOURCES.includes(b.source)
     ? {
         bellScheduleId: str(b.bellScheduleId),
         name: str(b.name),
@@ -186,7 +187,17 @@ export function parseShiftDay(raw: unknown): ShiftDay {
           })),
       }
     : null;
-  return { isInstructionalDay: typeof r.isInstructionalDay === 'boolean' ? r.isInstructionalDay : null, bell };
+}
+
+export function parseShiftDay(raw: unknown): ShiftDay {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const gradeBells = (Array.isArray(r.gradeBells) ? r.gradeBells : []).flatMap((g) => {
+    const e = (g && typeof g === 'object' ? g : {}) as Record<string, unknown>;
+    const bell = parseShiftBell(e.bell);
+    const gradeLevels = Array.isArray(e.gradeLevels) ? e.gradeLevels.map(str).filter((v): v is string => v !== null) : [];
+    return bell && gradeLevels.length > 0 ? [{ gradeLevels, bell }] : [];
+  });
+  return { isInstructionalDay: typeof r.isInstructionalDay === 'boolean' ? r.isInstructionalDay : null, bell: parseShiftBell(r.bell), gradeBells };
 }
 
 export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {

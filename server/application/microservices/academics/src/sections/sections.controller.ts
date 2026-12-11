@@ -131,7 +131,7 @@ export class SectionsController {
   /**
    * List sections for a school
    * GET /academics/sections?schoolId=xxx
-   * R4B-11: `view=timetable&date=&(teacher=me|staffId|studentId|sectionId)` is the day's ordered timetable.
+   * R4B-11: `view=timetable&date=&(teacher=me|staffId|studentId|sectionId|scope=school)` is the day's ordered timetable.
    */
   @Get()
   @UseGuards(PermissionGuard)
@@ -156,6 +156,7 @@ export class SectionsController {
     @Query('staffId') staffId?: string,
     @Query('studentId') studentId?: string,
     @Query('sectionId') sectionId?: string,
+    @Query('scope') scope?: string,
     @Res({ passthrough: true }) res?: Response,
   ): Promise<SectionListResponseDto | SectionTimetableResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
@@ -164,6 +165,7 @@ export class SectionsController {
     if (view !== undefined) {
       const parsed = sectionTimetableQuerySchema.safeParse({
         schoolId, view, date, teacher, staffId, studentId, sectionId, academicYearId: academicYearId || undefined,
+        scope, ...(scope === 'school' && { limit: limit || undefined, cursor: cursor || undefined }),
       });
       if (!parsed.success) {
         throw new BadRequestException({

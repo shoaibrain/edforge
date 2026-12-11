@@ -6,7 +6,7 @@
 import type { CalendarDateResponseDto } from '@aibrains/shared-types';
 import { shiftProfileResponseSchema } from '@aibrains/shared-types';
 import { ShiftResolverService } from './shift-resolver.service';
-import { mapBellPeriods } from './bell-resolution';
+import { mapBellPeriods, withResolvedClassPeriods } from './bell-resolution';
 import type { CalendarDateService } from './calendar-date.service';
 import type { RequestContext } from '../common/entities';
 
@@ -141,15 +141,106 @@ describe('shift-profile bell (R4B-11)', () => {
   });
 });
 
-describe('mapBellPeriods — the block → ClassPeriod rule', () => {
-  it('explicit id, then a unique periodNumber = sortOrder, then a unique name; each class period at most once', () => {
+describe('mapBellPeriods — the block → ClassPeriod rule (#1638 B1)', () => {
+  it('explicit id, then a unique name, then a unique start and end; never periodNumber; each class period at most once', () => {
     const periods = [cp('a', 'Maths block', 1, '10:00', '10:45'), cp('b', 'Second', 5, '11:00', '11:45'), cp('c', 'Third', 7, '12:00', '12:45')];
     const mapped = mapBellPeriods([
       block('Anything', 1, '10:00', '10:40', { classPeriodId: 'c' }),
       block('Whatever', 1, '10:40', '11:20'),
       block('second', 9, '11:20', '12:00'),
       block('Third', 3, '12:00', '12:30'),
+      block('By time', 2, '10:00', '10:45'),
     ] as never, periods as never);
-    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['c', 'a', 'b', null]);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['c', null, 'b', null, 'a']);
+  });
+
+  it('D1: a preset numbered from 1 with breaks counted maps each class block to its own period', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45'), cp('p2', 'Period 2', 1, '10:45', '11:30'), cp('p3', 'Period 3', 2, '11:45', '12:30')];
+    const mapped = mapBellPeriods([
+      block('Period 1', 1, '10:00', '10:45'),
+      block('Period 2', 2, '10:45', '11:30'),
+      block('Recess', 3, '11:30', '11:45', { periodType: 'recess', isAcademic: false }),
+      block('Period 3', 4, '11:45', '12:30'),
+    ] as never, periods as never);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['p1', 'p2', null, 'p3']);
+  });
+
+  it('names are matched before times: a block timed like a class period cannot take the one a later block names', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45'), cp('p2', 'Period 2', 1, '10:45', '11:30')];
+    const mapped = mapBellPeriods([
+      block('Assembly', 0, '10:00', '10:45', { periodType: 'assembly' }),
+      block('Period 1', 1, '10:45', '11:30'),
+    ] as never, periods as never);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual([null, 'p1']);
+  });
+
+  it('a break never takes a class period, even one named like it or holding an explicit id', () => {
+    const periods = [cp('l', 'Lunch', 0, '12:00', '12:30', 'lunch')];
+    const mapped = mapBellPeriods([block('Lunch', 0, '12:00', '12:30', { periodType: 'lunch', classPeriodId: 'l' })] as never, periods as never);
+    expect(mapped[0].mappedClassPeriodId).toBeNull();
+  });
+
+  it('withResolvedClassPeriods stores each class block\'s id and strips a break\'s', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45')];
+    const out = withResolvedClassPeriods([
+      block('Period 1', 0, '10:00', '10:45'),
+      block('Tiffin', 1, '10:45', '11:05', { periodType: 'recess', isAcademic: false, classPeriodId: 'p1' }),
+      block('Unknown', 2, '11:05', '11:50'),
+    ] as never, periods as never) as Array<{ classPeriodId?: string }>;
+    expect(out.map((b) => b.classPeriodId)).toEqual(['p1', undefined, undefined]);
+    expect('classPeriodId' in out[1]).toBe(false);
+  });
+});
+
+describe('shift-profile bell by grade (#1638 B3/B5)', () => {
+  const MORNING = bell('morning', {
+    gradeLevels: ['PG', 'NUR', '1'],
+    startTime: '06:00', endTime: '09:00',
+    classPeriods: [block('Period 1', 1, '06:00', '06:40'), block('Period 2', 2, '06:40', '07:20')],
+  });
+  const SENIOR_EXAM = bell('senior-exam', { dayType: 'testing', gradeLevels: ['10'], classPeriods: [block('Paper', 1, '10:00', '13:00', { classPeriodId: 'cp-1' })] });
+
+  it('a grade with its own bell gets it; any other grade, and no grade, get the school-wide default', async () => {
+    const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, MORNING]);
+    const nursery = await svc.resolve(SCHOOL, '2026-07-27', ctx, 'nur');
+    expect(shiftProfileResponseSchema.safeParse(nursery).success).toBe(true);
+    expect(nursery).toMatchObject({ gradeLevel: 'nur', bell: { bellScheduleId: 'morning', source: 'effective_default' } });
+    expect(nursery).not.toHaveProperty('gradeBells');
+    expect(nursery.bell!.periods.map((p) => [p.classPeriodId, p.startTime])).toEqual([['cp-1', '06:00'], ['cp-2', '06:40']]);
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, '7')).bell?.bellScheduleId).toBe('regular');
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, 'Class 1')).bell?.bellScheduleId).toBe('morning');
+  });
+
+  it('without a grade, the school-wide bell plus each graded bell with its grades, in one read', async () => {
+    const { svc, query } = build(day('2026-07-27', 'monday'), [REGULAR, MORNING]);
+    const r = await svc.resolve(SCHOOL, '2026-07-27', ctx);
+    expect(shiftProfileResponseSchema.safeParse(r).success).toBe(true);
+    expect(r.bell?.bellScheduleId).toBe('regular');
+    expect(r.gradeBells?.map((g) => [g.gradeLevels, g.bell.bellScheduleId])).toEqual([[['PG', 'NUR', '1'], 'morning']]);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("a school-wide bell set on the date times every grade; a graded one only its grades", async () => {
+    const examDay = build(day('2026-07-28', 'tuesday', { bellScheduleId: 'exam' }), [REGULAR, MORNING, EXAM]);
+    expect((await examDay.svc.resolve(SCHOOL, '2026-07-28', ctx, 'NUR')).bell?.bellScheduleId).toBe('exam');
+    expect((await examDay.svc.resolve(SCHOOL, '2026-07-28', ctx)).gradeBells).toEqual([]);
+
+    const senior = build(day('2026-07-28', 'tuesday', { bellScheduleId: 'senior-exam' }), [REGULAR, MORNING, SENIOR_EXAM]);
+    expect((await senior.svc.resolve(SCHOOL, '2026-07-28', ctx, '10')).bell).toMatchObject({ bellScheduleId: 'senior-exam', source: 'calendar_date' });
+    expect((await senior.svc.resolve(SCHOOL, '2026-07-28', ctx, '9')).bell?.bellScheduleId).toBe('regular');
+    const all = await senior.svc.resolve(SCHOOL, '2026-07-28', ctx);
+    expect(all.bell?.bellScheduleId).toBe('regular');
+    expect(all.gradeBells?.map((g) => [g.gradeLevels, g.bell.bellScheduleId]).sort()).toEqual([[['10'], 'senior-exam'], [['PG', 'NUR', '1'], 'morning']]);
+  });
+
+  it('a graded exam bell serves its grades only on the dates it is set on, never on an ordinary day', async () => {
+    const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, SENIOR_EXAM]);
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, '10')).bell?.bellScheduleId).toBe('regular');
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx)).gradeBells).toEqual([]);
+  });
+
+  it('a graded bell out of effect falls back to the default', async () => {
+    const { svc } = build(day('2026-07-27', 'monday'), [REGULAR, { ...MORNING, endDate: '2026-07-01' }]);
+    expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, 'NUR')).bell?.bellScheduleId).toBe('regular');
   });
 });

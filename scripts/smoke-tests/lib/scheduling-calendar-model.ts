@@ -7,10 +7,10 @@
  * The modelled day mirrors a two-shift PABSON school: a morning shift
  * 06:00–10:30 and a day shift 11:00–17:00 whose 7 class periods of 40 minutes
  * start at 12:15, with a 20-minute "Tiffin" after period 4 and a non-class
- * "Tiffin care" block at the end. The server refuses parts of that day today
- * (#1638 B3, B4); those refusals are recorded as known gaps, and every other
- * check runs on a day the server accepts (the school's own hours and period
- * length), so a gap never hides a regression elsewhere.
+ * "Tiffin care" block at the end. Each shift is a bell set with its own hours
+ * (#1638 B3); the timetable checks run on a day inside the school's own
+ * hours and period length, so the shift checks never hide a regression
+ * elsewhere.
  */
 
 // ---------------------------------------------------------------------------
@@ -24,11 +24,7 @@
  * makes its checks strict. `SCHED_E2E_STRICT=1` treats every gap as a failure.
  */
 export const KNOWN_GAPS = {
-  B1: 'bell blocks map to class periods by number (D1)',
-  B3: 'one school-hours window gates every bell set (G1)',
-  B4: 'class blocks must equal the period length or twice it (G2)',
   B6: 'no way to set or clear a bell on a date range (G3)',
-  B7: 'no school-wide timetable read (G5)',
 } as const;
 export type GapId = keyof typeof KNOWN_GAPS;
 
@@ -111,11 +107,11 @@ export function dayShift(o: {
   return out;
 }
 
-/** The pilot's day shift, as the school prints it. Refused today by B3 and B4. */
+/** The pilot's day shift, as the school prints it; a shift only with grades and its own hours (B3). */
 export const pilotDayShift = (label: string) =>
   dayShift({ label, start: '12:15', periods: 7, length: 40, breakAfter: 4, breakLength: 20, breakName: 'Tiffin', tailName: 'Tiffin care', tailLength: 15 });
 
-/** The pilot's morning shift, from 06:00. Refused today by B3 ("before school start time"). */
+/** The pilot's morning shift, from 06:00; a shift only with grades and its own hours (B3). */
 export const pilotMorningShift = (label: string) =>
   dayShift({ label: `${label} Morning`, start: '06:00', periods: 5, length: 45, breakAfter: 3, breakLength: 15, breakName: 'Tiffin' });
 
