@@ -106,7 +106,12 @@ export const sectionTimetableResponseSchema = z.object({
   coverUnavailable: z.literal(true).optional(),
   /** `scope=school`: each teacher's periods that day over every page, most first. */
   teacherLoad: z.array(teacherLoadSchema).optional(),
-  /** `scope=school`: the next page, absent on the last. */
+  /**
+   * `scope=school`: the next page, absent on the last. The cursor is an offset
+   * into the day's ordered periods: if a classroom or meeting changes between
+   * pages, a page can skip or repeat a period. Re-read from the first page
+   * when that matters.
+   */
   nextCursor: z.string().optional(),
 });
 export type SectionTimetableResponseDto = z.infer<typeof sectionTimetableResponseSchema>;
