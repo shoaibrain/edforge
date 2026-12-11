@@ -13,7 +13,9 @@
  * in `HOLIDAY_SEEDS`. No service-layer branching.
  *
  * Fallback semantics in `resolveHolidaySeed`:
- *   1. exact (archetype, region, year) match → that seed
+ *   1. exact (archetype, region, year) match → that seed; with no region,
+ *      the archetype's own seed for the year when it ships exactly one
+ *      (an archetype is one governance body, so one country)
  *   2. else (region, year) generic-country match → that seed
  *   3. else null (caller decides — typically empty response)
  *
@@ -167,6 +169,12 @@ export function resolveHolidaySeed(
   if (region && archetype) {
     const exact = HOLIDAY_SEEDS[seedKey(archetype, region, bsYear)];
     if (exact) return { seed: exact, appliedFallback: 'exact' };
+  }
+  if (!region && archetype) {
+    const own = Object.values(HOLIDAY_SEEDS).filter(
+      (s) => s.archetype.toUpperCase() === archetype.toUpperCase() && s.bsYear === bsYear,
+    );
+    if (own.length === 1) return { seed: own[0], appliedFallback: 'exact' };
   }
   if (region) {
     // Generic country fallback — keyed by archetype='GENERIC' so adopters
