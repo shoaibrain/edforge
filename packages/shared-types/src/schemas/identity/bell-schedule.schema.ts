@@ -55,7 +55,11 @@ export const classPeriodSchema = z.object({
   // Ed-Fi Core
   classPeriodName: z.string().min(1).max(60),          // Ed-Fi: classPeriodName
 
-  // The standalone ClassPeriod this block times on days this schedule applies
+  // The standalone ClassPeriod this block times on days this schedule applies.
+  // When absent the server resolves it on save: first by the block's name, then
+  // by its exact start and end, never by periodNumber (#1638 B1). Only lunch,
+  // recess and passing blocks never take a class period; any other block type
+  // (assembly, homeroom, advisory, …) can, if its name or time matches one.
   classPeriodId: z.string().uuid().optional(),
 
   // EdForge Extensions

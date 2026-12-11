@@ -6,7 +6,7 @@
 import type { CalendarDateResponseDto } from '@aibrains/shared-types';
 import { shiftProfileResponseSchema } from '@aibrains/shared-types';
 import { ShiftResolverService } from './shift-resolver.service';
-import { mapBellPeriods } from './bell-resolution';
+import { mapBellPeriods, withResolvedClassPeriods } from './bell-resolution';
 import type { CalendarDateService } from './calendar-date.service';
 import type { RequestContext } from '../common/entities';
 
@@ -141,15 +141,53 @@ describe('shift-profile bell (R4B-11)', () => {
   });
 });
 
-describe('mapBellPeriods — the block → ClassPeriod rule', () => {
-  it('explicit id, then a unique periodNumber = sortOrder, then a unique name; each class period at most once', () => {
+describe('mapBellPeriods — the block → ClassPeriod rule (#1638 B1)', () => {
+  it('explicit id, then a unique name, then a unique start and end; never periodNumber; each class period at most once', () => {
     const periods = [cp('a', 'Maths block', 1, '10:00', '10:45'), cp('b', 'Second', 5, '11:00', '11:45'), cp('c', 'Third', 7, '12:00', '12:45')];
     const mapped = mapBellPeriods([
       block('Anything', 1, '10:00', '10:40', { classPeriodId: 'c' }),
       block('Whatever', 1, '10:40', '11:20'),
       block('second', 9, '11:20', '12:00'),
       block('Third', 3, '12:00', '12:30'),
+      block('By time', 2, '10:00', '10:45'),
     ] as never, periods as never);
-    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['c', 'a', 'b', null]);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['c', null, 'b', null, 'a']);
+  });
+
+  it('D1: a preset numbered from 1 with breaks counted maps each class block to its own period', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45'), cp('p2', 'Period 2', 1, '10:45', '11:30'), cp('p3', 'Period 3', 2, '11:45', '12:30')];
+    const mapped = mapBellPeriods([
+      block('Period 1', 1, '10:00', '10:45'),
+      block('Period 2', 2, '10:45', '11:30'),
+      block('Recess', 3, '11:30', '11:45', { periodType: 'recess', isAcademic: false }),
+      block('Period 3', 4, '11:45', '12:30'),
+    ] as never, periods as never);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['p1', 'p2', null, 'p3']);
+  });
+
+  it('names are matched before times: a block timed like a class period cannot take the one a later block names', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45'), cp('p2', 'Period 2', 1, '10:45', '11:30')];
+    const mapped = mapBellPeriods([
+      block('Assembly', 0, '10:00', '10:45', { periodType: 'assembly' }),
+      block('Period 1', 1, '10:45', '11:30'),
+    ] as never, periods as never);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual([null, 'p1']);
+  });
+
+  it('a break never takes a class period, even one named like it or holding an explicit id', () => {
+    const periods = [cp('l', 'Lunch', 0, '12:00', '12:30', 'lunch')];
+    const mapped = mapBellPeriods([block('Lunch', 0, '12:00', '12:30', { periodType: 'lunch', classPeriodId: 'l' })] as never, periods as never);
+    expect(mapped[0].mappedClassPeriodId).toBeNull();
+  });
+
+  it('withResolvedClassPeriods stores each class block\'s id and strips a break\'s', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45')];
+    const out = withResolvedClassPeriods([
+      block('Period 1', 0, '10:00', '10:45'),
+      block('Tiffin', 1, '10:45', '11:05', { periodType: 'recess', isAcademic: false, classPeriodId: 'p1' }),
+      block('Unknown', 2, '11:05', '11:50'),
+    ] as never, periods as never) as Array<{ classPeriodId?: string }>;
+    expect(out.map((b) => b.classPeriodId)).toEqual(['p1', undefined, undefined]);
+    expect('classPeriodId' in out[1]).toBe(false);
   });
 });
