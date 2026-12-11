@@ -1,6 +1,6 @@
 /** R4B-11 (#1627 item 12): `GET /academics/sections?view=timetable` — the day's ordered timetable, identity responses mocked. */
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { SectionTimetableService } from './section-timetable.service';
+import { SectionTimetableService, bellFor, teacherLoadOf } from './section-timetable.service';
 import { SectionsController } from './sections.controller';
 import { parseLeaveCoverRows, parseShiftDay, type ShiftDay } from '../common/services/identity-client.service';
 
@@ -48,12 +48,14 @@ function make(o: {
   scope?: any;
   ownStaffId?: string;
   enrollments?: any[];
+  courses?: any[];
 } = {}) {
   const dynamo = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(async (_c, _t, key: string) => (o.sections ?? []).find((s) => key.endsWith(`#${s.sectionId}`)) ?? null),
     queryGSI: jest.fn(async (_c, index: string) => ({ items: index === 'GSI2' ? o.enrollments ?? [] : o.sections ?? [], hasMore: false })),
-    batchGetItems: jest.fn(async (_c: unknown, _keys: unknown) => {
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => {
+      if (keys[0]?.entityKey.startsWith('COURSE#')) return o.courses ?? [];
       if (o.markers instanceof Error) throw o.markers;
       return o.markers ?? [];
     }),
@@ -175,7 +177,7 @@ describe('timetable — the six #1627 scenarios', () => {
     const sub = make({ sections: [math, english, other], leave });
     const mine = await sub.svc.timetable(q({ teacher: 'me' }), ctx);
     expect(brief(mine.periods)).toEqual([[1, 'A', P2, '11:00', '11:45'], [2, 'C', P3, '11:45', '12:30']]);
-    expect(mine.periods[1].cover).toEqual({ substituteStaffId: 'me', substituteName: 'Me Teacher', leaveId: 'L1' });
+    expect(mine.periods[1].cover).toEqual({ substituteStaffId: 'me', substituteName: 'Me Teacher', leaveId: 'L1', absentStaffId: 'x' });
     expect(mine.periods[0].cover).toBeNull();
 
     const lead = make({ sections: [math, english, other], leave, scope: { type: 'school', schoolId: SCHOOL, role: 'Principal' } });
@@ -288,8 +290,9 @@ describe('timetable — who sees what', () => {
 describe('timetable query on GET /academics/sections', () => {
   const tenant = { userId: 'u', tenantId: 't' } as any;
   const req = { headers: {} } as any;
-  const call = (controller: SectionsController, view: string, extra: Partial<Record<'teacher' | 'staffId' | 'studentId' | 'sectionId' | 'date', string>> = {}, res?: any) =>
-    controller.listSections(SCHOOL, '', '', '', '', '', undefined as never, tenant, req, undefined, undefined, extra.teacher, extra.date, view, extra.staffId, extra.studentId, extra.sectionId, res);
+  type Extra = Partial<Record<'teacher' | 'staffId' | 'studentId' | 'sectionId' | 'date' | 'scope' | 'limit' | 'cursor', string>>;
+  const call = (controller: SectionsController, view: string, extra: Extra = {}, res?: any) =>
+    controller.listSections(SCHOOL, extra.limit ?? '', extra.cursor ?? '', '', '', '', undefined as never, tenant, req, undefined, undefined, extra.teacher, extra.date, view, extra.staffId, extra.studentId, extra.sectionId, extra.scope, res);
 
   it('needs exactly one subject and a valid date, and is never cached', async () => {
     const timetable = { timetable: jest.fn().mockResolvedValue({ periods: [] }) };
@@ -303,6 +306,83 @@ describe('timetable query on GET /academics/sections', () => {
     expect(timetable.timetable).toHaveBeenCalledWith(expect.objectContaining({ schoolId: SCHOOL, teacher: 'me', date: TUE }), expect.anything());
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
   });
+
+  it('scope=school stands alone, and limit and cursor pass through only with it', async () => {
+    const timetable = { timetable: jest.fn().mockResolvedValue({ periods: [] }) };
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never);
+    await expect(call(controller, 'timetable', { scope: 'school', teacher: 'me' })).rejects.toThrow(BadRequestException);
+    await expect(call(controller, 'timetable', { scope: 'all' })).rejects.toThrow(BadRequestException);
+    await expect(call(controller, 'timetable', { scope: 'school', limit: '0' })).rejects.toThrow(BadRequestException);
+    await call(controller, 'timetable', { scope: 'school', limit: '50', cursor: 'abc' });
+    expect(timetable.timetable).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'school', limit: 50, cursor: 'abc' }), expect.anything());
+    await call(controller, 'timetable', { teacher: 'me', limit: '50' });
+    expect(timetable.timetable.mock.calls.at(-1)?.[0]).not.toHaveProperty('limit');
+  });
+});
+
+describe('timetable — the whole school (scope=school)', () => {
+  const leader = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
+  const leave = [{ leaveId: 'L1', staffId: 'x', substituteStaffId: 'me', substituteName: 'Me Teacher', startDate: TUE, endDate: TUE, status: 'approved' }];
+
+  it('every classroom\'s periods in time order, with each teacher\'s load, in the same request budget', async () => {
+    const { svc, dynamo, identity } = make({ sections: [math, science, english, other], scope: leader, leave });
+    const out = await svc.timetable(q({ scope: 'school' }), ctx);
+    expect(brief(out.periods)).toEqual([
+      [1, 'B', P1, '10:00', '10:45'],
+      [2, 'D', P1, '10:00', '10:45'],
+      [3, 'A', P2, '11:00', '11:45'],
+      [4, 'C', P3, '11:45', '12:30'],
+    ]);
+    expect(out.teacherLoad).toEqual([
+      { staffId: 'me', name: 'Me Teacher', periods: 1, covering: 2 },
+      { staffId: 'y', periods: 1, covering: 0 },
+    ]);
+    expect(out.nextCursor).toBeUndefined();
+    expect(identity.listApprovedLeave).toHaveBeenCalledWith(SCHOOL, { from: TUE, to: TUE }, ctx);
+    expect(identity.getOwnStaffId).not.toHaveBeenCalled();
+    expect(dynamo.queryGSI).toHaveBeenCalledTimes(1);
+    expect(dynamo.getItem).not.toHaveBeenCalled();
+    expect(dynamo.batchGetItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('pages by limit and cursor; the load covers the whole day on every page', async () => {
+    const { svc, dynamo } = make({ sections: [math, science, english, other], scope: leader });
+    const first = await svc.timetable(q({ scope: 'school', limit: 3 }), ctx);
+    expect(first.periods.map((p) => p.order)).toEqual([1, 2, 3]);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await svc.timetable(q({ scope: 'school', limit: 3, cursor: first.nextCursor }), ctx);
+    expect(second.periods.map((p) => [p.order, p.sectionId])).toEqual([[4, 'C']]);
+    expect(second.nextCursor).toBeUndefined();
+    expect(second.teacherLoad).toEqual(first.teacherLoad);
+    expect(dynamo.batchGetItems.mock.calls[1][1]).toEqual([{ tenantId: 't', entityKey: `SEC_ATTEND_TAKEN#${TUE}#C` }]);
+    await expect(svc.timetable(q({ scope: 'school', cursor: 'not-a-cursor' }), ctx)).rejects.toThrow(BadRequestException);
+  });
+
+  it('needs a school-wide role', async () => {
+    const { svc, dynamo } = make({ sections: [math] });
+    await expect(svc.timetable(q({ scope: 'school' }), ctx)).rejects.toThrow(ForbiddenException);
+    expect(dynamo.queryGSI).not.toHaveBeenCalled();
+  });
+
+  it('a non-school day is empty with no load', async () => {
+    const { svc } = make({ sections: [math], scope: leader, shift: { isInstructionalDay: false } });
+    const out = await svc.timetable(q({ scope: 'school' }), ctx);
+    expect(out.periods).toEqual([]);
+  });
+
+  it('teacherLoadOf counts a co-teacher who covers the absent primary once, as covering', () => {
+    const period = {
+      staff: [{ staffId: 'x', role: 'primary' }, { staffId: 'me', role: 'co' }],
+      cover: { substituteStaffId: 'me', absentStaffId: 'x' },
+    } as any;
+    expect(teacherLoadOf([period])).toEqual([{ staffId: 'me', periods: 0, covering: 1 }]);
+  });
+
+  it('teacherLoadOf ignores non-teaching staff', () => {
+    expect(teacherLoadOf([{ staff: [{ staffId: 'a', role: 'staff' }, { staffId: 'b', role: 'co' }], cover: null } as any])).toEqual([
+      { staffId: 'b', periods: 1, covering: 0 },
+    ]);
+  });
 });
 
 describe('identity contract parsing (tolerant)', () => {
@@ -314,9 +394,10 @@ describe('identity contract parsing (tolerant)', () => {
     expect(day).toEqual({
       isInstructionalDay: true,
       bell: { bellScheduleId: 'b', name: null, dayType: null, source: 'calendar_date', periods: [{ classPeriodId: P1, name: null, startTime: '09:05', endTime: null, order: null }] },
+      gradeBells: [],
     });
-    expect(parseShiftDay({ classification: 'regular', bell: { source: 'other' } })).toEqual({ isInstructionalDay: null, bell: null });
-    expect(parseShiftDay(undefined)).toEqual({ isInstructionalDay: null, bell: null });
+    expect(parseShiftDay({ classification: 'regular', bell: { source: 'other' } })).toEqual({ isInstructionalDay: null, bell: null, gradeBells: [] });
+    expect(parseShiftDay(undefined)).toEqual({ isInstructionalDay: null, bell: null, gradeBells: [] });
   });
 
   it('reads approved leave rows with their substitute, skipping incomplete or unapproved ones', () => {
@@ -326,5 +407,45 @@ describe('identity contract parsing (tolerant)', () => {
       { startDate: '2026-12-08', endDate: '2026-12-08' },
     ])).toEqual([{ leaveId: 'L1', staffId: 'x', startDate: TUE, endDate: TUE, substituteStaffId: 'me', substituteName: 'Me' }]);
     expect(parseLeaveCoverRows(undefined)).toEqual([]);
+  });
+});
+
+describe('timetable — grade bells (#1638 B3/B5)', () => {
+  const leader = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
+  const nursery = { ...base, sectionId: 'N', sectionName: 'Nursery A', courseId: 'c-nur', staff: [{ staffId: 'y', classroomPosition: 'TeacherOfRecord' }], meetings: [{ dayOfWeek: 2, classPeriodId: P1 }] };
+  const seven = { ...other, courseId: 'c-7' };
+  const morningBell = {
+    bellScheduleId: 'bell-morning', name: 'Morning', dayType: 'regular', source: 'effective_default',
+    periods: [{ classPeriodId: P1, name: 'First', startTime: '06:00', endTime: '06:40', order: 1 }],
+  };
+  const shift = { ...regularBell, gradeBells: [{ gradeLevels: ['PG', 'NUR'], bell: morningBell }] };
+  const courses = [{ courseId: 'c-nur', gradeLevels: ['Nursery', 'NUR'] }, { courseId: 'c-7', gradeLevels: ['7'] }];
+
+  it("each classroom takes its course grade's bell, else the school-wide one", async () => {
+    const { svc, dynamo } = make({ sections: [nursery, seven], scope: leader, shift, courses });
+    const out = await svc.timetable(q({ scope: 'school' }), ctx);
+    expect(brief(out.periods)).toEqual([[1, 'N', P1, '06:00', '06:40'], [2, 'D', P1, '10:00', '10:45']]);
+    expect(out.bell?.bellScheduleId).toBe('bell-regular');
+    const courseReads = dynamo.batchGetItems.mock.calls.filter((c) => c[1][0]?.entityKey.startsWith('COURSE#'));
+    expect(courseReads).toHaveLength(1);
+    expect(courseReads[0][1].map((k: { entityKey: string }) => k.entityKey).sort()).toEqual([`COURSE#${SCHOOL}#c-7`, `COURSE#${SCHOOL}#c-nur`]);
+  });
+
+  it('no grade bells that day: courses are not read', async () => {
+    const { svc, dynamo } = make({ sections: [nursery, seven], scope: leader, courses });
+    await svc.timetable(q({ scope: 'school' }), ctx);
+    expect(dynamo.batchGetItems.mock.calls.some((c) => c[1][0]?.entityKey.startsWith('COURSE#'))).toBe(false);
+  });
+
+  it('bellFor: the first course grade with a grade bell, alias-aware; else the school-wide bell', () => {
+    const day = parseShiftDay(shift);
+    expect(bellFor(day, ['3', 'Class 1'])?.bellScheduleId).toBe('bell-regular');
+    expect(bellFor(day, ['nur'])?.bellScheduleId).toBe('bell-morning');
+    expect(bellFor(null, ['NUR'])).toBeNull();
+  });
+
+  it('parses gradeBells tolerantly', () => {
+    expect(parseShiftDay({ ...regularBell, gradeBells: [{ gradeLevels: ['1'], bell: { source: 'nope' } }, { gradeLevels: [], bell: morningBell }, 'x'] }).gradeBells).toEqual([]);
+    expect(parseShiftDay(regularBell).gradeBells).toEqual([]);
   });
 });

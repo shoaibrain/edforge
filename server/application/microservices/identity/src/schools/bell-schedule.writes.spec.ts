@@ -22,7 +22,7 @@ const stored = (id: string, extra: Record<string, unknown> = {}) => ({
   instructionalPeriodCount: 2, createdAt: 'x', updatedAt: 'x', ...extra,
 });
 
-function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; classPeriods?: unknown[]; futureDate?: unknown; config?: unknown } = {}) {
+function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; classPeriods?: unknown[]; futureDate?: unknown; config?: unknown; school?: unknown } = {}) {
   const pages = opts.pages ?? [[]];
   const query = jest.fn(async (...args: unknown[]) => {
     const prefix = args[2] as string;
@@ -35,7 +35,8 @@ function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; class
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: () => 'tbl',
-    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.endsWith('#CONFIG') ? (opts.config === undefined ? HOURS : opts.config) : opts.row)),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
+      key.endsWith('#CONFIG') ? (opts.config === undefined ? HOURS : opts.config) : key === `SCHOOL#${SCHOOL}` ? opts.school : opts.row),
     putItem: jest.fn().mockResolvedValue(undefined),
     deleteItem: jest.fn().mockResolvedValue(undefined),
     updateItem: jest.fn(async (..._args: unknown[]) => ({ ...opts.row })),
@@ -81,10 +82,19 @@ describe('BellScheduleService.updateBellSchedule — same validation as create (
     expect(ddb.putItem).not.toHaveBeenCalled();
   });
 
-  it('a dayType-only change re-checks the stored periods', async () => {
+  it('#1638 B4: accepts 40-minute class periods when the school period length is 45', async () => {
+    const dto = { classPeriods: [p(1, '12:15', '12:55', { durationMinutes: 40 }), p(2, '12:55', '13:35', { durationMinutes: 40 })] };
+    const { svc, ddb } = build({ row: stored('b1') });
+    await svc.updateBellSchedule(SCHOOL, 'b1', updateBellScheduleSchema.parse(dto), ctx);
+    await svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ bellScheduleName: 'x', effectiveDate: '2026-04-01', ...dto }), ctx);
+    expect(ddb.updateItem).toHaveBeenCalled();
+    expect(ddb.putItem).toHaveBeenCalled();
+  });
+
+  it('a dayType-only change writes without re-checking the stored periods', async () => {
     const { svc, ddb } = build({ row: stored('b1', { classPeriods: [p(1, '07:00', '07:45')] }) });
-    await expect(svc.updateBellSchedule(SCHOOL, 'b1', { dayType: 'regular' }, ctx)).rejects.toThrow(BadRequestException);
-    expect(ddb.updateItem).not.toHaveBeenCalled();
+    await svc.updateBellSchedule(SCHOOL, 'b1', { dayType: 'testing' }, ctx);
+    expect(ddb.updateItem).toHaveBeenCalled();
   });
 
   it('counts instructional periods by periodType, not isAcademic', async () => {
@@ -180,5 +190,97 @@ describe('BellScheduleService.deleteBellSchedule — referential checks (#1627 i
     await svc.deleteBellSchedule(SCHOOL, 'b1', ctx);
     expect(ddb.deleteItem).toHaveBeenCalled();
     expect(audit.emit).toHaveBeenCalledWith(ctx, expect.objectContaining({ targetEntity: 'BELL_SCHEDULE', action: 'delete', changes: [] }));
+  });
+});
+
+describe('BellScheduleService — shifts and grade bells (#1638 B3/B5)', () => {
+  const SCHOOL_ROW = { enabledGradeLevels: ['PG', 'NUR', 'LKG', 'UKG', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'] };
+  const morning = { bellScheduleName: 'Morning shift', effectiveDate: '2026-04-01', startTime: '06:00', endTime: '09:00', gradeLevels: ['PG', 'NUR', 'NUR'], classPeriods: [p(1, '06:00', '06:40'), p(2, '06:40', '07:20')] };
+
+  it('a shift with its own hours may start before the school day; its grades are stored once', async () => {
+    const { svc, ddb } = build({ school: SCHOOL_ROW });
+    const r = await svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(morning), ctx);
+    expect(r.gradeLevels).toEqual(['PG', 'NUR']);
+    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ startTime: '06:00', endTime: '09:00', gradeLevels: ['PG', 'NUR'] });
+  });
+
+  it('blocks outside the shift\'s own hours, or hours that end before they start, are refused', async () => {
+    const { svc } = build({ school: SCHOOL_ROW });
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ ...morning, endTime: '07:00' }), ctx)).rejects.toThrow(/its own hours/);
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ ...morning, startTime: '09:00', endTime: '06:00' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'BELL_HOURS_INVALID' } });
+  });
+
+  it('without its own hours, a bell is still checked against the school day', async () => {
+    const { svc } = build({ school: SCHOOL_ROW });
+    const { startTime: _s, endTime: _e, ...noHours } = morning;
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(noHours), ctx)).rejects.toThrow(/school hours/);
+  });
+
+  it('refuses a grade the school does not run, and grades on the default', async () => {
+    const { svc } = build({ school: SCHOOL_ROW });
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ ...morning, gradeLevels: ['11'] }), ctx))
+      .rejects.toMatchObject({ response: { code: 'BELL_UNKNOWN_GRADE', meta: { gradeLevels: ['11'] } } });
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ ...morning, isDefault: true }), ctx))
+      .rejects.toMatchObject({ response: { code: 'BELL_DEFAULT_HAS_GRADES' } });
+  });
+
+  it('409 when another active bell of the same day type already times the grade on overlapping dates', async () => {
+    const other = stored('day-shift', { gradeLevels: ['Nursery', 'NUR'], bellScheduleName: 'Day shift' });
+    const { svc } = build({ school: SCHOOL_ROW, pages: [[other]] });
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(morning), ctx))
+      .rejects.toMatchObject({ response: { code: 'BELL_GRADE_CONFLICT', meta: { bellScheduleId: 'day-shift', gradeLevels: ['NUR'] } } });
+    const ended = build({ school: SCHOOL_ROW, pages: [[{ ...other, endDate: '2026-03-31' }]] });
+    await expect(ended.svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(morning), ctx)).resolves.toBeDefined();
+    const exam = build({ school: SCHOOL_ROW, pages: [[{ ...other, dayType: 'testing' }]] });
+    await expect(exam.svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(morning), ctx)).resolves.toBeDefined();
+  });
+
+  it('update: grades are checked against the stored bell and other bells, excluding itself; clearing them stores []', async () => {
+    const self = stored('morning', { gradeLevels: ['NUR'] });
+    const { svc, ddb } = build({ row: self, school: SCHOOL_ROW, pages: [[self]] });
+    await svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ gradeLevels: ['NUR', 'PG'] }), ctx);
+    expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':gradeLevels': ['NUR', 'PG'] });
+    await svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ gradeLevels: [] }), ctx);
+    expect(ddb.updateItem.mock.calls[1][4]).toMatchObject({ ':gradeLevels': [] });
+    await expect(svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ isDefault: true }), ctx))
+      .rejects.toMatchObject({ response: { code: 'BELL_DEFAULT_HAS_GRADES' } });
+  });
+
+  it('update: new hours re-check a graded shift\'s stored blocks', async () => {
+    const self = stored('morning', { startTime: '06:00', endTime: '09:00', gradeLevels: ['NUR'], classPeriods: [p(1, '06:00', '06:40')] });
+    const { svc, ddb } = build({ row: self });
+    await expect(svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ startTime: '06:30' }), ctx)).rejects.toThrow(/its own hours/);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('own hours without grades are not a shift: the bell is checked against the school day', async () => {
+    const { svc } = build({ school: SCHOOL_ROW });
+    const { gradeLevels: _g, ...ungraded } = morning;
+    await expect(svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(ungraded), ctx)).rejects.toThrow(/school hours: First period starts at 06:00, before school start time 10:00/);
+  });
+
+  it('a preset bell (hours = its first and last block, no grades) takes a block past its last one on a classPeriods-only PATCH', async () => {
+    const preset = stored('preset', { startTime: '10:00', endTime: '11:30' });
+    const { svc, ddb } = build({ row: preset });
+    const classPeriods = [p(1, '10:00', '10:45'), p(2, '10:45', '11:30'), p(3, '11:30', '12:15')];
+    await expect(svc.updateBellSchedule(SCHOOL, 'preset', updateBellScheduleSchema.parse({ classPeriods }), ctx)).resolves.toBeDefined();
+    expect(ddb.updateItem).toHaveBeenCalled();
+    const late = [...classPeriods, p(4, '15:45', '16:30')];
+    await expect(svc.updateBellSchedule(SCHOOL, 'preset', updateBellScheduleSchema.parse({ classPeriods: late }), ctx)).rejects.toThrow(/school hours: Last period ends at 16:30, after school end time 16:00/);
+  });
+
+  it('a graded shift\'s classPeriods-only PATCH is still checked against its own hours, in its own words', async () => {
+    const self = stored('morning', { startTime: '06:00', endTime: '09:00', gradeLevels: ['NUR'], classPeriods: [p(1, '06:00', '06:40')] });
+    const { svc, ddb } = build({ row: self });
+    await expect(svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ classPeriods: [p(1, '06:00', '06:40'), p(2, '08:40', '09:20')] }), ctx))
+      .rejects.toThrow(/its own hours: Last period ends at 09:20, after the bell's end time 09:00/);
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('a bell with grades cannot be set as the default', async () => {
+    const { svc, ddb } = build({ row: stored('morning', { gradeLevels: ['NUR'] }) });
+    await expect(svc.setDefaultSchedule(SCHOOL, 'morning', ctx)).rejects.toMatchObject({ response: { code: 'BELL_DEFAULT_HAS_GRADES' } });
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });
