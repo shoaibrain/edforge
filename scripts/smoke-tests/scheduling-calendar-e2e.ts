@@ -592,8 +592,31 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
     const pr = await parent.get('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay, studentId: env.STUDENT_ID });
     r.status('a parent reads their child\'s timetable', pr, 200);
   }
-  const school = await c.api.get('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay });
-  gapCheck('B7', 'a whole-school timetable read', ok(school), statusText(school));
+  // The whole school's day, paged: every run cell once at its time, and each run teacher's load.
+  type SchoolPage = { periods: Array<{ classPeriodId: string; sectionId: string; startTime: string | null; endTime: string | null }>; teacherLoad?: Array<{ staffId: string; periods: number }>; nextCursor?: string };
+  const all: SchoolPage['periods'] = [];
+  let load: SchoolPage['teacherLoad'];
+  let cursor: string | undefined;
+  let pages = 0;
+  let failed: ApiResult | undefined;
+  do {
+    const page = await c.api.get<SchoolPage>('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay, scope: 'school', limit: '50', ...(cursor && { cursor }) });
+    if (!ok(page) || !page.body) { failed = page; break; }
+    all.push(...page.body.periods);
+    load = page.body.teacherLoad;
+    cursor = page.body.nextCursor;
+  } while (cursor && ++pages < 40);
+  if (failed) r.record('whole-school timetable read', 'fail', statusText(failed));
+  else {
+    const issues = timetableIssues(all, cells, runSections);
+    r.expect('whole-school timetable: every run class once, at its time', issues.length === 0, issues.slice(0, 3).join('; ') || `${all.length} periods over ${pages + 1} page(s)`);
+    const short = c.staff.slice(0, 4).map((id, t) => ({ t, want: cells.filter((x) => x.teacher === t).length, got: load?.find((l) => l.staffId === id)?.periods ?? 0 })).filter((x) => x.got < x.want);
+    r.expect('whole-school timetable: each run teacher\'s load counts their run periods', short.length === 0, short.map((x) => `teacher ${x.t + 1} ${x.got}/${x.want}`).join('; ') || 'ok');
+  }
+  if (c.teacher) {
+    const denied = await c.teacher.get('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay, scope: 'school' });
+    r.expect('a teacher cannot read the whole school\'s timetable', denied.status === 403, statusText(denied));
+  }
 
   // A4 attendance tie-in: the baseline today (B8 is per period).
   r.section('A4 attendance');
@@ -614,6 +637,7 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
   };
   await timed('GET shift-profile', () => shiftProfile(c, regularDay));
   await timed('GET timetable by staffId', () => c.api.get('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay, staffId: c.staff[0] }));
+  await timed('GET whole-school timetable', () => c.api.get('/academics/sections', { schoolId: SCHOOL, view: 'timetable', date: regularDay, scope: 'school', limit: '50' }));
   await timed('GET bell-schedules', () => c.api.get(`/schools/${SCHOOL}/bell-schedules`));
 }
 
