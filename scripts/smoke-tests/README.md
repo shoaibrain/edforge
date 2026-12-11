@@ -169,7 +169,8 @@ school of the dev tenant, then deletes everything it made:
 - **A3 timetable:** 3 classes × the day's periods × every school day for
   4 teachers (each carries 4–7 periods a day); every teacher's timetable for
   each day of a week (each class once, at its time; nothing on a day off);
-  `sectionId`, `teacher=me` and role scope; clash checks through
+  `sectionId`, `teacher=me` and role scope; the whole school's day
+  (`scope=school`, paged; every class once and each teacher's load); clash checks through
   `POST /academics/sections/check` (teacher, room, non-school day,
   `periodsPerWeek`) and, with `STUDENT_ID`, a student in two sections.
 - **A4–A5:** section attendance on a school day and a day off (baseline), and
