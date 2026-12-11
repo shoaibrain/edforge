@@ -19,10 +19,12 @@
  *   override the displayed name on a single day, and we don't want to
  *   silently stomp on that.
  *
- * Cascade-delete (C4.3.c):
- *   DELETE removes the block + every child date row in batches of 25
- *   (BatchWriteItems hard-cap). Audit row + `calendar.block_deleted`
- *   event emit once per block.
+ * Delete (C4.3.c):
+ *   DELETE removes the block row and puts each child date back as a plain
+ *   generated day of the school's week (an instructional day, or the weekly
+ *   day off), in batches of 25 (BatchWriteItems hard-cap). Deleting the child
+ *   rows instead left those dates with no CalendarDate row at all. A system
+ *   holiday the block replaced is not brought back; re-apply it if needed.
  *
  * Audit (C4.6):
  *   Every write emits via `AuditedWriteService.emit`. Action codes
@@ -56,6 +58,7 @@ import {
   getDayOfWeek,
   isWeekend,
 } from '../common/entities/calendar-date.entity';
+import type { DayOfWeek } from '../common/entities/bell-schedule.entity';
 import {
   EntityKeyBuilder,
   RequestContext,
@@ -590,7 +593,7 @@ export class CalendarBlockService {
   }
 
   // ------------------------------------------------------------------
-  // DELETE — C4.3.c (cascade child dates via GSI9)
+  // DELETE — C4.3.c: child dates (found via GSI9) go back to plain generated days
   // ------------------------------------------------------------------
 
   async deleteBlock(
@@ -625,11 +628,15 @@ export class CalendarBlockService {
       400, // upper bound; MAX_BLOCK_DAYS is 90, this is defensive
     );
 
-    // Batch-delete children + the block row. BatchWriteItems hard-cap = 25.
-    const deleteRequests = [
-      ...children.items.map((cd) => ({
-        DeleteRequest: { Key: { tenantId: context.tenantId, entityKey: cd.entityKey } },
-      })),
+    // Put every child date back as the generated day of the school's week,
+    // then remove the block row. BatchWriteItems hard-cap = 25.
+    const schoolDays = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
+    const now = new Date().toISOString();
+    const restored = children.items
+      .filter((cd) => cd.blockId === blockId)
+      .map((cd) => restoredCalendarDate(context.tenantId, schoolId, cd, schoolDays, now));
+    const writeRequests = [
+      ...restored.map((Item) => ({ PutRequest: { Item } })),
       {
         DeleteRequest: {
           Key: {
@@ -640,11 +647,28 @@ export class CalendarBlockService {
       },
     ];
 
-    for (let i = 0; i < deleteRequests.length; i += BATCH_WRITE_LIMIT) {
+    for (let i = 0; i < writeRequests.length; i += BATCH_WRITE_LIMIT) {
       await this.dynamoDBClient.batchWriteItems(
         client,
-        deleteRequests.slice(i, i + BATCH_WRITE_LIMIT),
+        writeRequests.slice(i, i + BATCH_WRITE_LIMIT),
       );
+    }
+
+    // A restored day inside a term's exam dates gets its exam_window back.
+    try {
+      const terms = await this.academicYearsService.listGradingPeriods(schoolId, block.academicYearId, context);
+      for (const term of terms.items ?? []) {
+        if (!term.examStartDate || !term.examEndDate) continue;
+        if (term.examEndDate < block.startDate || term.examStartDate > block.endDate) continue;
+        await this.academicYearsService.resyncTermExamWindow(
+          schoolId,
+          block.academicYearId,
+          { termId: term.termId, name: term.name, examStartDate: term.examStartDate, examEndDate: term.examEndDate },
+          context,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(`Exam-window re-sync after deleting block ${blockId} failed: ${(err as Error).message}`);
     }
 
     await this.auditedWrite.emit(context, {
@@ -658,15 +682,15 @@ export class CalendarBlockService {
         { field: 'blockDescriptor', oldValue: block.blockDescriptor, newValue: null },
         { field: 'startDate', oldValue: block.startDate, newValue: null },
         { field: 'endDate', oldValue: block.endDate, newValue: null },
-        { field: 'cascadedChildren', oldValue: null, newValue: children.items.length },
+        { field: 'restoredDates', oldValue: null, newValue: restored.length },
       ],
     });
 
     this.logger.log(
-      `CalendarBlock deleted: ${blockId}; cascaded ${children.items.length} child dates.`,
+      `CalendarBlock deleted: ${blockId}; restored ${restored.length} dates.`,
     );
 
-    return { deletedChildren: children.items.length };
+    return { deletedChildren: restored.length };
   }
 
   // ------------------------------------------------------------------
@@ -698,4 +722,38 @@ export class CalendarBlockService {
       updatedBy: b.updatedBy,
     };
   }
+}
+
+/**
+ * The row a date had before a block replaced it: the generator's plain day of
+ * the school's week, written as SYSTEM so a later merge-mode regenerate may
+ * rewrite it. Keeps the row's year, calendar and Ed-Fi day of week.
+ */
+export function restoredCalendarDate(
+  tenantId: string,
+  schoolId: string,
+  child: CalendarDate,
+  schoolDays: DayOfWeek[],
+  now: string,
+): CalendarDate {
+  const weekend = isWeekend(child.date, schoolDays);
+  return createCalendarDateEntity(tenantId, schoolId, {
+    date: child.date,
+    academicYearId: child.academicYearId,
+    ...(child.calendarId ? { calendarId: child.calendarId } : {}),
+    calendarEvents: [
+      weekend
+        ? { eventType: 'non_instructional_day', description: 'Weekend', isAllDay: true }
+        : { eventType: 'instructional_day', isAllDay: true },
+    ],
+    isInstructionalDay: !weekend,
+    isHoliday: false,
+    isWeekend: weekend,
+    dayOfWeek: getDayOfWeek(child.date),
+    createdAt: now,
+    createdBy: 'SYSTEM',
+    updatedAt: now,
+    updatedBy: 'SYSTEM',
+    version: 1,
+  });
 }

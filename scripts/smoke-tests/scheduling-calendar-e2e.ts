@@ -160,11 +160,11 @@ async function shiftProfile(c: Ctx, date: string) {
 }
 
 /** The first date from `from` whose classification is `want` (and, for regular, whose bell is not pinned on the date). */
-async function findDate(c: Ctx, from: string, want: string, days = 21, extra?: (p: any) => boolean): Promise<string | undefined> {
+async function findDate(c: Ctx, from: string, want: string, days = 21, extra?: (p: any, date: string) => boolean): Promise<string | undefined> {
   for (const d of datesBetween(from, addDays(from, days))) {
     if (d > c.year.endDate.slice(0, 10)) return undefined;
     const p = await shiftProfile(c, d);
-    if (ok(p) && p.body?.classification === want && (!extra || extra(p.body))) return d;
+    if (ok(p) && p.body?.classification === want && (!extra || extra(p.body, d))) return d;
   }
   return undefined;
 }
@@ -213,7 +213,9 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
     r.expect(`GET /holiday-seeds archetype only ${year} resolves the archetype seed`, bare.body?.appliedFallback === 'exact', `${statusText(bare)} ${bare.body?.appliedFallback ?? ''}`);
   }
 
-  const regularDay = await findDate(c, addDays(c.today, 1), 'regular', 30, (p) => p.bell?.source !== 'calendar_date');
+  // The seed-apply step below writes the seed's holidays, so the day A2 uses must not be one.
+  const seedDates = new Set(SEED_YEARS.flatMap((y) => (resolveHolidaySeed(ARCHETYPE, REGION, y).seed?.singleDay ?? []).map((h) => h.date)));
+  const regularDay = await findDate(c, addDays(c.today, 1), 'regular', 30, (p, d) => p.bell?.source !== 'calendar_date' && !seedDates.has(d));
   if (!regularDay) {
     r.skip('A1 day classification and counts', 'no regular school day in the next 30 days of the year');
     return { examDays: [] };
@@ -227,6 +229,7 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
   const statsBefore = await c.api.get<{ instructionalDays: number }>(`/schools/${SCHOOL}/calendar-dates/stats`, { academicYearId: c.yearId });
   const inRange = await instructionalIn(c, breakFrom, breakTo);
   const monthBefore = await instructionalIn(c, month.from, month.to);
+  const breakFromBefore = (await shiftProfile(c, breakFrom)).body?.classification;
   const brk = await calendarBlock(c, `${c.label} Break`, breakFrom, breakTo, 'break');
   r.status('POST /calendar-blocks a 3-day break', brk, [200, 201]);
   if (ok(brk) && brk.body?.blockId) {
@@ -248,6 +251,8 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
     r.status('DELETE /calendar-blocks/{block} the break', del, [200, 204]);
     const statsRestored = await c.api.get<{ instructionalDays: number }>(`/schools/${SCHOOL}/calendar-dates/stats`, { academicYearId: c.yearId });
     r.expect('deleting the break restores the year\'s count', statsRestored.body?.instructionalDays === statsBefore.body?.instructionalDays, `${statsBefore.body?.instructionalDays} → ${statsRestored.body?.instructionalDays}`);
+    const backDay = await shiftProfile(c, breakFrom);
+    r.expect('the deleted break\'s first day is back to what it was', ok(backDay) && backDay.body?.classification === breakFromBefore, `${breakFromBefore} → ${backDay.body?.classification ?? statusText(backDay)}`);
   }
 
   // A non-school weekday.
@@ -289,12 +294,26 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
   } else {
     const p = await shiftProfile(c, examDay);
     r.expect('shift-profile: an exam-week day is exam_day', p.body?.classification === 'exam_day', p.body?.classification ?? '');
-    const inExam = await calendarBlock(c, `${c.label} Exam holiday`, examDay, examDay, 'holiday', 'other');
-    if (ok(inExam)) {
-      const h = await shiftProfile(c, examDay);
+    // A day an operator edited by hand refuses a block (409); use the first exam day that takes one.
+    let inExam: Awaited<ReturnType<typeof calendarBlock>> | undefined;
+    let holidayDay: string | undefined;
+    for (const d of examDays.slice(0, 5)) {
+      inExam = await calendarBlock(c, `${c.label} Exam holiday`, d, d, 'holiday', 'other');
+      if (inExam.status !== 409 || inExam.code !== 'BLOCK_CONFLICTS_OPERATOR_DATES') { holidayDay = d; break; }
+    }
+    if (inExam && ok(inExam) && holidayDay) {
+      const h = await shiftProfile(c, holidayDay);
       r.expect('shift-profile: a holiday inside an exam week is holiday', h.body?.classification === 'holiday', h.body?.classification ?? '');
+      const blockId = (inExam.body as { blockId?: string } | undefined)?.blockId;
+      if (blockId) {
+        await deleteBlock(c, blockId);
+        const back = await shiftProfile(c, holidayDay);
+        r.expect('deleting the exam-week holiday gives the day back as exam_day', back.body?.classification === 'exam_day', back.body?.classification ?? statusText(back));
+      }
+    } else if (!holidayDay) {
+      r.skip('shift-profile: a holiday inside an exam week is holiday', 'every exam day checked was edited by hand (409 BLOCK_CONFLICTS_OPERATOR_DATES)');
     } else {
-      r.record('POST /calendar-blocks a holiday inside an exam week', 'fail', `${statusText(inExam)} ${errorsOf(inExam)}`);
+      r.record('POST /calendar-blocks a holiday inside an exam week', 'fail', `${statusText(inExam!)} ${errorsOf(inExam!)}`);
     }
   }
   return { regularDay, examDays };
@@ -539,6 +558,7 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
 
   const grade = (await runGrades(c)).run;
   const courses: string[] = [];
+  let courseError = '';
   for (let p = 0; p < classBlocks.length; p++) {
     const res = await c.api.post<{ courseId: string }>('/academics/courses', {
       courseCode: `SCE${c.label.slice(4)}P${p + 1}`,
@@ -554,9 +574,9 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
     if (ok(res) && res.body?.courseId) {
       courses.push(res.body.courseId);
       c.created.courses.push(res.body.courseId);
-    }
+    } else if (!courseError) courseError = `${statusText(res)} ${errorsOf(res)}`.trim();
   }
-  if (!r.expect('POST /academics/courses one per period', courses.length === classBlocks.length, `${courses.length}/${classBlocks.length}`)) return;
+  if (!r.expect('POST /academics/courses one per period', courses.length === classBlocks.length, `${courses.length}/${classBlocks.length}${courseError ? `; first refusal: ${courseError}` : ''}`)) return;
 
   const sectionOf = new Map<string, string>();
   const cells: Array<Cell & { teacher: number }> = [];
