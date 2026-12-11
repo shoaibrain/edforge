@@ -126,7 +126,8 @@ export interface EdFiBellSchedule {
   schoolReference: {
     schoolId: number;
   };
-  classPeriods?: EdFiClassPeriod[];
+  alternateDayName?: string;
+  classPeriods: EdFiClassPeriod[];
   dates?: EdFiBellScheduleDate[];
   gradeLevels?: EdFiBellScheduleGradeLevel[];
   totalInstructionalTime?: number;
@@ -335,43 +336,59 @@ export function toEdFiGradingPeriod(
   };
 }
 
+export interface EdFiBellScheduleOptions {
+  /** The dates the bell is set on (CalendarDate.bellScheduleId), YYYY-MM-DD. */
+  dates?: readonly string[];
+  /** GradeLevelDescriptor URIs, already projected to the archetype's reporting taxonomy. */
+  gradeLevelDescriptors?: readonly string[];
+  /** Ed-Fi names of the standalone class periods by id (see `edFiClassPeriodNames`). */
+  classPeriodNames?: ReadonlyMap<string, string>;
+}
+
+const minutesOf = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+};
+
+/** `HH:MM` or `HH:MM:SS` as Ed-Fi's `HH:MM:SS`. */
+export function toEdFiTime(time: string): string {
+  return time.length === 5 ? `${time}:00` : time;
+}
+
 /**
- * Convert EdForge BellSchedule to Ed-Fi BellSchedule format
+ * Convert EdForge BellSchedule to Ed-Fi BellSchedule format.
+ * Class periods and instructional time come from the academic blocks
+ * (`isAcademic`); breaks and other non-class blocks are not Ed-Fi ClassPeriods.
  */
 export function toEdFiBellSchedule(
   bellSchedule: BellScheduleResponseDto,
-  schoolEdFiId: number
+  schoolEdFiId: number,
+  options: EdFiBellScheduleOptions = {},
 ): EdFiBellSchedule {
-  // Calculate total instructional time from class periods
-  const instructionalPeriods = bellSchedule.classPeriods.filter(p => p.periodType === 'instructional');
-  let totalInstructionalTime = 0;
-  
-  for (const period of instructionalPeriods) {
-    const [startHour, startMin] = period.startTime.split(':').map(Number);
-    const [endHour, endMin] = period.endTime.split(':').map(Number);
-    const startMinutes = startHour * 60 + startMin;
-    const endMinutes = endHour * 60 + endMin;
-    totalInstructionalTime += endMinutes - startMinutes;
-  }
-
-  // Find earliest start and latest end times
-  const startTimes = bellSchedule.classPeriods.map(p => p.startTime).sort();
-  const endTimes = bellSchedule.classPeriods.map(p => p.endTime).sort().reverse();
+  const academic = bellSchedule.classPeriods.filter((p) => p.isAcademic !== false);
+  const totalInstructionalTime = academic.reduce((sum, p) => sum + minutesOf(p.endTime) - minutesOf(p.startTime), 0);
+  const starts = bellSchedule.classPeriods.map((p) => p.startTime).sort();
+  const ends = bellSchedule.classPeriods.map((p) => p.endTime).sort();
+  const names = [...new Set(academic.map((p) => (p.classPeriodId && options.classPeriodNames?.get(p.classPeriodId)) || p.classPeriodName))];
+  const dates = [...new Set(options.dates ?? [])].sort();
+  const grades = [...new Set(options.gradeLevelDescriptors ?? [])];
 
   return {
     bellScheduleName: bellSchedule.bellScheduleName,
     schoolReference: {
       schoolId: schoolEdFiId,
     },
-    classPeriods: bellSchedule.classPeriods.map(p => ({
+    ...(bellSchedule.alternateDayName && { alternateDayName: bellSchedule.alternateDayName }),
+    classPeriods: names.map((classPeriodName) => ({
       classPeriodReference: {
-        classPeriodName: p.classPeriodName,
+        classPeriodName,
         schoolId: schoolEdFiId,
       },
     })),
+    ...(dates.length > 0 && { dates: dates.map((date) => ({ date })) }),
+    ...(grades.length > 0 && { gradeLevels: grades.map((gradeLevelDescriptor) => ({ gradeLevelDescriptor })) }),
     totalInstructionalTime,
-    startTime: startTimes[0],
-    endTime: endTimes[0],
+    ...(starts.length > 0 && { startTime: toEdFiTime(starts[0]), endTime: toEdFiTime(ends[ends.length - 1]) }),
     _ext: {
       edforge_bellScheduleId: bellSchedule.bellScheduleId,
       edforge_tenantId: bellSchedule.tenantId,
