@@ -1,4 +1,4 @@
-import type { ShiftBellDto, ShiftBellPeriodDto, PeriodType } from '@aibrains/shared-types';
+import { isGradeInList, type ShiftBellDto, type ShiftBellPeriodDto, type PeriodType } from '@aibrains/shared-types';
 import type { BellSchedule, ClassPeriod as BellPeriod, DayOfWeek } from '../common/entities/bell-schedule.entity';
 import type { ClassPeriodEntity } from '../common/entities/class-period.entity';
 
@@ -19,13 +19,33 @@ export function periodsForWeekday(periods: BellPeriod[], weekday: DayOfWeek): Be
  * schedule in effect that started most recently. Either must run at least
  * one block on that weekday.
  */
-export function pickEffectiveDefault(schedules: BellSchedule[], date: string, weekday: DayOfWeek): BellSchedule | undefined {
-  const usable = schedules.filter((s) => bellScheduleInEffect(s, date) && periodsForWeekday(s.classPeriods ?? [], weekday).length > 0);
+export function pickEffectiveDefault(schedules: BellSchedule[], date: string, weekday: DayOfWeek, gradeLevel?: string): BellSchedule | undefined {
+  const runs = schedules.filter((s) => bellScheduleInEffect(s, date) && periodsForWeekday(s.classPeriods ?? [], weekday).length > 0);
+  if (gradeLevel) {
+    const own = runs
+      .filter((s) => s.dayType === 'regular' && isGradeInList(gradeLevel, s.gradeLevels ?? []))
+      .sort(newestFirst)[0];
+    if (own) return own;
+  }
+  const usable = runs.filter((s) => !s.gradeLevels?.length);
   const flagged = usable.find((s) => s.isDefault);
   if (flagged) return flagged;
   return usable
     .filter((s) => s.dayType === 'regular')
-    .sort((a, b) => (b.effectiveDate ?? '').localeCompare(a.effectiveDate ?? '') || a.bellScheduleName.localeCompare(b.bellScheduleName))[0];
+    .sort(newestFirst)[0];
+}
+
+const newestFirst = (a: BellSchedule, b: BellSchedule) =>
+  (b.effectiveDate ?? '').localeCompare(a.effectiveDate ?? '') || a.bellScheduleName.localeCompare(b.bellScheduleName);
+
+/**
+ * #1638 B3/B5 — whether a bell times a grade: a bell with no grades is
+ * school-wide and times every grade; one with grades times only those. With
+ * no grade asked for, only a school-wide bell serves.
+ */
+export function bellServesGrade(s: Pick<BellSchedule, 'gradeLevels'>, gradeLevel?: string): boolean {
+  if (!s.gradeLevels?.length) return true;
+  return !!gradeLevel && isGradeInList(gradeLevel, s.gradeLevels);
 }
 
 const norm = (v: string) => v.trim().toLowerCase();

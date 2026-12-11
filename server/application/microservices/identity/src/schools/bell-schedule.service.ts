@@ -31,6 +31,7 @@ import {
 } from '../common/entities/calendar-date.entity';
 import { SchoolConfiguration } from '../common/entities/department.entity';
 import { RequestContext, PaginatedResult, EntityKeyBuilder } from '../common/entities/base.entity';
+import type { School } from '../common/entities/school.entity';
 import type {
   CreateBellScheduleDto,
   UpdateBellScheduleDto,
@@ -43,6 +44,8 @@ import {
   type SchoolHoursConfig,
   resolveBellSchedulePreset,
   computeInstructionalMinutes,
+  gradesNotIn,
+  isSameGrade,
 } from '@aibrains/shared-types';
 import { Tenant } from '../common/entities/tenant.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
@@ -115,7 +118,15 @@ export class BellScheduleService {
       throw new ConflictException('Class periods within this schedule have overlapping times');
     }
 
-    await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, createDto.dayType, context);
+    await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, context, createDto);
+    const gradeLevels = await this.assertGradeLevels(client, schoolId, context, {
+      gradeLevels: createDto.gradeLevels,
+      isDefault: createDto.isDefault ?? false,
+      isActive: createDto.isActive ?? true,
+      dayType: createDto.dayType ?? 'regular',
+      effectiveDate: createDto.effectiveDate,
+      endDate: createDto.endDate,
+    });
     const blocks = await this.resolveClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
     // Calculate instructional time from periods
@@ -135,6 +146,7 @@ export class BellScheduleService {
         totalInstructionalTime,
         startTime: createDto.startTime,
         endTime: createDto.endTime,
+        ...(gradeLevels.length > 0 && { gradeLevels }),
         effectiveDate: createDto.effectiveDate,
         endDate: createDto.endDate,
         isDefault: createDto.isDefault ?? false,
@@ -310,14 +322,24 @@ export class BellScheduleService {
       const stored = new Set((entity.classPeriods ?? []).map((p) => p.classPeriodId).filter((id): id is string => !!id));
       blocks = await this.resolveClassPeriodRefs(client, schoolId, updateDto.classPeriods, context, stored);
     }
-    if (updateDto.classPeriods || updateDto.dayType !== undefined) {
-      await this.assertWithinSchoolHours(
-        client,
-        schoolId,
-        updateDto.classPeriods ?? entity.classPeriods,
-        updateDto.dayType ?? entity.dayType,
-        context,
-      );
+    if (updateDto.classPeriods || updateDto.startTime !== undefined || updateDto.endTime !== undefined || updateDto.gradeLevels !== undefined) {
+      await this.assertWithinSchoolHours(client, schoolId, updateDto.classPeriods ?? entity.classPeriods ?? [], context, {
+        startTime: updateDto.startTime ?? entity.startTime,
+        endTime: updateDto.endTime ?? entity.endTime,
+        gradeLevels: updateDto.gradeLevels ?? entity.gradeLevels,
+      });
+    }
+    let gradeLevels: string[] | undefined;
+    const gradeFields = ['gradeLevels', 'isDefault', 'isActive', 'dayType', 'effectiveDate', 'endDate'] as const;
+    if (gradeFields.some((f) => updateDto[f] !== undefined)) {
+      gradeLevels = await this.assertGradeLevels(client, schoolId, context, {
+        gradeLevels: updateDto.gradeLevels ?? entity.gradeLevels,
+        isDefault: updateDto.isDefault ?? entity.isDefault,
+        isActive: updateDto.isActive ?? entity.isActive,
+        dayType: updateDto.dayType ?? entity.dayType,
+        effectiveDate: updateDto.effectiveDate ?? entity.effectiveDate,
+        endDate: updateDto.endDate ?? entity.endDate,
+      }, bellScheduleId);
     }
 
     if (updateDto.isDefault === true && !entity.isDefault) {
@@ -364,6 +386,10 @@ export class BellScheduleService {
     if (updateDto.endTime !== undefined) {
       updates.push('endTime = :endTime');
       values[':endTime'] = updateDto.endTime;
+    }
+    if (updateDto.gradeLevels !== undefined && gradeLevels !== undefined) {
+      updates.push('gradeLevels = :gradeLevels');
+      values[':gradeLevels'] = gradeLevels;
     }
     if (updateDto.effectiveDate !== undefined) {
       updates.push('effectiveDate = :effectiveDate');
@@ -497,6 +523,7 @@ export class BellScheduleService {
     if (!entity) {
       throw new NotFoundException('Bell schedule not found');
     }
+    if (entity.gradeLevels?.length) throw gradedDefault();
 
     await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
     const updated = { ...entity, isDefault: true, updatedBy: context.userId };
@@ -517,26 +544,42 @@ export class BellScheduleService {
   // Private Helpers
   // ============================================
 
-  /** #1627 item 9 — create and update both check the periods against the school's configured hours. */
+  /**
+   * #1627 item 9 — create and update both check the periods against the
+   * school's configured hours. #1638 B3 — a shift is a bell with grades and
+   * both its own start and end time: it is checked against those hours
+   * instead. A bell without grades (every preset, whose stored hours are just
+   * its first and last block) keeps the school's hours, so adding a block past
+   * its last one is still allowed.
+   */
   private async assertWithinSchoolHours(
     client: DynamoDBDocumentClient,
     schoolId: string,
     classPeriods: Array<{ startTime: string; endTime: string; periodType?: PeriodType; classPeriodName?: string }>,
-    dayType: string | undefined,
     context: RequestContext,
+    own: { startTime?: string; endTime?: string; gradeLevels?: string[] } = {},
   ): Promise<void> {
-    const schoolConfig = await this.dynamoDBClient.getItem<SchoolConfiguration>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.schoolConfig(schoolId),
-    );
-    if (!schoolConfig) return;
-    const hoursConfig: SchoolHoursConfig = {
-      startTime: schoolConfig.startTime || '08:00',
-      endTime: schoolConfig.endTime || '15:30',
-      schoolDays: schoolConfig.schoolDays || [1, 2, 3, 4, 5],
-      periodDuration: schoolConfig.periodDuration || 45,
-    };
+    let hoursConfig: SchoolHoursConfig;
+    const shift = !!own.gradeLevels?.length && !!own.startTime && !!own.endTime;
+    if (shift && own.startTime && own.endTime) {
+      if (own.startTime >= own.endTime) {
+        throw new BadRequestException({ code: 'BELL_HOURS_INVALID', message: `The bell's start time ${own.startTime} must be before its end time ${own.endTime}` });
+      }
+      hoursConfig = { startTime: own.startTime, endTime: own.endTime, schoolDays: [], periodDuration: 0 };
+    } else {
+      const schoolConfig = await this.dynamoDBClient.getItem<SchoolConfiguration>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.schoolConfig(schoolId),
+      );
+      if (!schoolConfig) return;
+      hoursConfig = {
+        startTime: schoolConfig.startTime || '08:00',
+        endTime: schoolConfig.endTime || '15:30',
+        schoolDays: schoolConfig.schoolDays || [1, 2, 3, 4, 5],
+        periodDuration: schoolConfig.periodDuration || 45,
+      };
+    }
     const periods = classPeriods.map((p, i) => ({
       number: i + 1,
       startTime: p.startTime,
@@ -544,12 +587,52 @@ export class BellScheduleService {
       type: toSchoolHoursPeriodKind(p.periodType),
       label: p.classPeriodName || `Period ${i + 1}`,
     }));
-    // dayType gates the validator's period-duration uniformity check to
-    // regular days (testing / half-day legitimately have uneven blocks).
-    const hoursErrors = validateBellSchedule(periods, hoursConfig, dayType as CreateBellScheduleDto['dayType']);
+    const hoursErrors = validateBellSchedule(periods, hoursConfig, shift ? 'bell' : 'school');
     if (hoursErrors.length > 0) {
-      throw new BadRequestException(`Bell schedule violates school hours: ${hoursErrors.join('; ')}`);
+      const whose = shift ? 'its own hours' : 'school hours';
+      throw new BadRequestException(`Bell schedule violates ${whose}: ${hoursErrors.join('; ')}`);
     }
+  }
+
+  /**
+   * #1638 B3/B5 — a bell's grades, deduplicated: grades the school enables
+   * (when it lists any); never on the school default, which is school-wide;
+   * and no grade shared with another active bell of the same day type whose
+   * dates overlap, so a grade's bell on a date is never ambiguous.
+   */
+  private async assertGradeLevels(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    bell: { gradeLevels?: string[]; isDefault: boolean; isActive: boolean; dayType: string; effectiveDate: string; endDate?: string },
+    selfId?: string,
+  ): Promise<string[]> {
+    const grades = (bell.gradeLevels ?? []).filter((g, i, all) => all.findIndex((o) => isSameGrade(o, g)) === i);
+    if (grades.length === 0) return [];
+    if (bell.isDefault) throw gradedDefault();
+    const school = await this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId));
+    const unknown = school?.enabledGradeLevels?.length ? gradesNotIn(grades, school.enabledGradeLevels) : [];
+    if (unknown.length > 0) {
+      throw new BadRequestException({ code: 'BELL_UNKNOWN_GRADE', message: `Grades this school does not run: ${unknown.join(', ')}`, meta: { gradeLevels: unknown } });
+    }
+    if (!bell.isActive) return grades;
+    const others = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+    );
+    const overlaps = (o: BellSchedule) =>
+      (!o.endDate || o.endDate >= bell.effectiveDate) && (!bell.endDate || !o.effectiveDate || o.effectiveDate <= bell.endDate);
+    const clash = others.find((o) => o.bellScheduleId !== selfId && o.isActive !== false && o.dayType === bell.dayType && overlaps(o)
+      && (o.gradeLevels ?? []).some((g) => grades.some((mine) => isSameGrade(g, mine))));
+    if (clash) {
+      const shared = grades.filter((g) => (clash.gradeLevels ?? []).some((o) => isSameGrade(o, g)));
+      throw new ConflictException({
+        code: 'BELL_GRADE_CONFLICT',
+        message: `${clash.bellScheduleName} already times ${shared.join(', ')} on overlapping dates`,
+        meta: { bellScheduleId: clash.bellScheduleId, gradeLevels: shared },
+      });
+    }
+    return grades;
   }
 
   /**
@@ -647,6 +730,7 @@ export class BellScheduleService {
       classPeriods: entity.classPeriods as any,
       startTime: entity.startTime,
       endTime: entity.endTime,
+      ...(entity.gradeLevels?.length && { gradeLevels: entity.gradeLevels }),
       effectiveDate: entity.effectiveDate,
       endDate: entity.endDate,
       isDefault: entity.isDefault,
@@ -659,3 +743,6 @@ export class BellScheduleService {
     };
   }
 }
+
+const gradedDefault = () =>
+  new BadRequestException({ code: 'BELL_DEFAULT_HAS_GRADES', message: 'The school default is school-wide: a bell with grades cannot be the default' });
