@@ -167,6 +167,18 @@ describe('resolveHolidaySeed', () => {
     expect(resolveHolidaySeed('pabson', undefined, 2084).seed).toBe(HOLIDAY_SEEDS['PABSON:NPL:2084']);
   });
 
+  it("returns 'none' with no region when the archetype ships two seeds for the year, never picking one", () => {
+    const key = 'PABSON:IND:2083';
+    HOLIDAY_SEEDS[key] = { ...HOLIDAY_SEEDS['PABSON:NPL:2083'], region: 'IND' };
+    try {
+      expect(resolveHolidaySeed('PABSON', null, 2083)).toEqual({ seed: null, appliedFallback: 'none' });
+      expect(resolveHolidaySeed('PABSON', 'IND', 2083)).toEqual({ seed: HOLIDAY_SEEDS[key], appliedFallback: 'exact' });
+    } finally {
+      delete HOLIDAY_SEEDS[key];
+    }
+    expect(resolveHolidaySeed('PABSON', null, 2083).seed).toBe(HOLIDAY_SEEDS['PABSON:NPL:2083']);
+  });
+
   it("returns 'none' with no region for an archetype with no seed that year, or no archetype at all", () => {
     expect(resolveHolidaySeed('PABSON', null, 2085)).toEqual({ seed: null, appliedFallback: 'none' });
     expect(resolveHolidaySeed('GENERIC', null, 2083).appliedFallback).toBe('none');
