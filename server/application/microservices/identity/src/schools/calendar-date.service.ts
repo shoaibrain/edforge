@@ -549,7 +549,9 @@ export class CalendarDateService {
   }
 
   /**
-   * Bulk update calendar dates
+   * Bulk update calendar dates. `skipped` counts every requested day not
+   * updated: a day with no calendar row, and a day whose write failed for any
+   * other reason (logged as a warning, never fatal to the rest).
    */
   async bulkUpdateCalendarDates(
     schoolId: string,
@@ -587,6 +589,9 @@ export class CalendarDateService {
         action: 'update',
         changes: [
           { field: 'requestedDates', oldValue: null, newValue: dates.length },
+          ...(dto.from && dto.to
+            ? [{ field: 'from', oldValue: null, newValue: dto.from }, { field: 'to', oldValue: null, newValue: dto.to }]
+            : []),
           { field: 'updatedCount', oldValue: null, newValue: updatedCount },
           { field: 'updatedFields', oldValue: null, newValue: Object.keys(dto.updates) },
         ],

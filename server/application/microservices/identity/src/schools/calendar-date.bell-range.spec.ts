@@ -14,16 +14,20 @@ const ctx: RequestContext = { tenantId: 't', userId: 'u', email: 'a@b.c', global
 
 const row = (date: string) => ({ tenantId: 't', entityKey: `SCHOOL#${SCHOOL}#DATE#${date}`, entityType: 'CALENDARDATE', schoolId: SCHOOL, date, calendarEvents: [], isInstructionalDay: true, isHoliday: false, isWeekend: false });
 
-function build(opts: { bell?: Record<string, unknown> | null; missing?: string[] } = {}) {
+function build(opts: { bell?: Record<string, unknown> | null; missing?: string[]; failing?: string[] } = {}) {
   const getItem = jest.fn(async (_c: unknown, _t: string, key: string) => {
     if (key.includes('#BELL#')) return opts.bell === undefined ? { bellScheduleId: BELL, bellScheduleName: 'Exam Day', isActive: true } : opts.bell;
     const date = key.slice(key.lastIndexOf('#') + 1);
     return opts.missing?.includes(date) ? undefined : row(date);
   });
-  const updateItem = jest.fn(async (_c: unknown, _t: string, key: string) => row(key.slice(key.lastIndexOf('#') + 1)));
+  const updateItem = jest.fn(async (_c: unknown, _t: string, key: string) => {
+    const date = key.slice(key.lastIndexOf('#') + 1);
+    if (opts.failing?.includes(date)) throw new Error('ProvisionedThroughputExceededException');
+    return row(date);
+  });
   const ddb = { getClient: jest.fn().mockResolvedValue({}), getItem, updateItem };
   const audit = { emit: jest.fn().mockResolvedValue(undefined) };
-  return { svc: new CalendarDateService(ddb as never, {} as never, {} as never, {} as never, audit as never), getItem, updateItem };
+  return { svc: new CalendarDateService(ddb as never, {} as never, {} as never, {} as never, audit as never), getItem, updateItem, audit };
 }
 
 describe('bulkUpdateCalendarDatesSchema (#1638 B6)', () => {
@@ -59,6 +63,15 @@ describe('CalendarDateService.bulkUpdateCalendarDates — bell by date range (#1
     const call = updateItem.mock.calls[0] as unknown[];
     expect(call[3]).toContain('bellScheduleId = :bellScheduleId');
     expect(call[4]).toMatchObject({ ':bellScheduleId': BELL, ':bellScheduleName': 'Exam Day' });
+  });
+
+  it('counts a day whose write fails as skipped too, and audits the range', async () => {
+    const { svc, audit } = build({ failing: ['2026-12-15'] });
+    expect(await svc.bulkUpdateCalendarDates(SCHOOL, { from: '2026-12-14', to: '2026-12-16', updates: { bellScheduleId: BELL } }, ctx)).toEqual({ updated: 2, skipped: 1 });
+    expect(audit.emit.mock.calls[0][1].changes).toEqual(expect.arrayContaining([
+      { field: 'from', oldValue: null, newValue: '2026-12-14' },
+      { field: 'to', oldValue: null, newValue: '2026-12-16' },
+    ]));
   });
 
   it('counts a day with no calendar row as skipped', async () => {
