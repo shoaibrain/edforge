@@ -39,28 +39,31 @@
  * 5. Map category (`national | religious | school_specific`) → backend
  *    eventType (`holiday` for national/religious; `break` for school-specific
  *    vacation blocks)
- * 6. POST the request and print results
+ * 6. POST the request with an explicit `mode` and print results
  *
  * Side-effects
  * ============
- * Backend `generateCalendar` DELETES existing CalendarDate rows for the AY
- * before re-generating. Idempotent in the sense that re-running produces
- * the same final state, but in-flight read traffic against the AY's
- * CalendarDate rows will briefly see "no rows" during regeneration.
+ * `MODE` picks the API's regeneration mode and is always sent:
+ * - `merge` (default, the API's own default): keeps the year's operator
+ *   edits and adds rows only for dates that have none. Safe to re-run.
+ * - `replace`: DELETES every CalendarDate row for the AY, operator edits
+ *   included, then regenerates. Reads against the AY briefly see no rows.
  *
  * Run
  * ===
- *   # Operator places fresh prod JWT at /private/tmp/c0-c-3-prod-jwt.txt
+ *   export API_BASE_URL=<API base URL of the environment>   # required, no default
+ *   export JWT_FILE=<file holding a TenantAdmin JWT>
  *   export PILOT_ID=pabson-saraswati-bs-2083
  *   export TENANT_ID=<dev tenant uuid>
  *   export SCHOOL_ID=<school uuid in the tenant>
  *   export ACADEMIC_YEAR_ID=<active AY uuid>
+ *   export MODE=merge                                        # or replace
  *
- *   AWS_PROFILE=prod npx ts-node --compiler-options '{"module":"commonjs"}' \
- *     scripts/pilot-greenlight/seed-pilot-calendar.ts
+ *   npx ts-node --compiler-options '{"module":"commonjs"}' \
+ *     scripts/pilot-greenlight/seed-pilot-calendar.ts --dry-run
  *
  *   # Then re-run C2.1 — expect ✓
- *   AWS_PROFILE=prod npx ts-node --compiler-options '{"module":"commonjs"}' \
+ *   npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/pilot-greenlight-c2-1.ts
  */
 
@@ -85,9 +88,8 @@ const RAW_TOKEN = fs.existsSync(JWT_FILE)
   : '';
 const TOKEN = RAW_TOKEN.startsWith('Bearer ') ? RAW_TOKEN : `Bearer ${RAW_TOKEN}`;
 
-const BASE =
-  process.env.API_BASE ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE = (process.env.API_BASE_URL ?? '').replace(/\/+$/, '');
+const MODE = process.env.MODE ?? 'merge';
 const TENANT_ID = process.env.TENANT_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID ?? '';
@@ -98,6 +100,7 @@ const DRY_RUN = process.env.DRY_RUN === 'true' || process.argv.includes('--dry-r
 // ── env validation ─────────────────────────────────────────────────────────
 
 const required = {
+  API_BASE_URL: BASE,
   PILOT_ID,
   ADMIN_TOKEN: RAW_TOKEN,
   TENANT_ID,
@@ -118,6 +121,10 @@ for (const [k, v] of Object.entries(required)) {
     }
     process.exit(2);
   }
+}
+if (MODE !== 'merge' && MODE !== 'replace') {
+  console.error(`MODE must be merge or replace, got ${MODE}`);
+  process.exit(2);
 }
 
 // ── mappers ────────────────────────────────────────────────────────────────
@@ -179,6 +186,7 @@ async function main(): Promise<void> {
   console.log(`  tenant:  ${TENANT_ID}`);
   console.log(`  school:  ${SCHOOL_ID}`);
   console.log(`  ayId:    ${ACADEMIC_YEAR_ID}`);
+  console.log(`  mode:    ${MODE}`);
   console.log(`  dry-run: ${DRY_RUN}`);
   console.log('');
 
@@ -224,11 +232,10 @@ async function main(): Promise<void> {
 
   // 5. Build dto
   const dto = {
-    academicYearId: ACADEMIC_YEAR_ID,
     startDate: ayStartAd,
     endDate: ayEndAd,
+    mode: MODE,
     schoolDays,
-    includeWeekends: false,
     holidays,
   };
 
@@ -244,7 +251,9 @@ async function main(): Promise<void> {
   // 6. POST
   console.log('');
   console.log('── 3. POST /generate-calendar ─────────────');
-  console.log(`   ⚠ this will DELETE and REGENERATE all CalendarDate rows for the AY`);
+  if (MODE === 'replace') {
+    console.log(`   ⚠ mode=replace: DELETES and REGENERATES every CalendarDate row for the AY`);
+  }
   const res = await postGenerateCalendar(dto);
   if (res.status < 200 || res.status >= 300) {
     console.error(`   ✗ failed: status=${res.status}`);
@@ -283,9 +292,7 @@ async function main(): Promise<void> {
   }
   console.log('');
   console.log('Next step: re-run C2.1 smoke');
-  console.log(
-    `  AWS_PROFILE=prod npx ts-node --compiler-options '{"module":"commonjs"}' \\`,
-  );
+  console.log(`  npx ts-node --compiler-options '{"module":"commonjs"}' \\`);
   console.log(`    scripts/smoke-tests/pilot-greenlight-c2-1.ts`);
 }
 
