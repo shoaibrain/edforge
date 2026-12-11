@@ -29,6 +29,15 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-10 — Runner deploy build 38 (`afc006a1`): `#1636` staff login email change + undeliverable-email guard — Green
+
+- **Scope (`#1636`):** a TenantAdmin can move a staff login that has never been used to a new email (`PATCH /staff/{staffId}/account` with `action: "change_email"` and a required `Idempotency-Key`). The login is reissued under a new Cognito user, and the identity rows move to the new user id in one transaction. Logins and invites to placeholder or reserved-domain addresses are refused (`EMAIL_NOT_DELIVERABLE`). Identity service only; no IAM, DynamoDB or Cognito schema change. `shared-types` 0.114.3 adds the request/response schemas and is **not yet published** to npm.
+  - Diff build 37 (`tenant-template-stack-basic,shared-infra-stack`, `ref main`): every gate passed. `tenant-template-stack-basic` +0 ~10 -0 (function code only), `shared-infra-stack` +1 ~2 -1 (API-B spec: `PATCH` on an existing path, no new resource; the usual Deployment/Stage swap).
+  - Deploy build 38: `SUCCEEDED`. Health ok before and after each stack; runner smoke 7/7.
+- **Feature validation (internal test tenant, TenantAdmin token):** 37/37 checks passed — the placeholder guard, change, idempotent replay, refusals, regression reads, `POST /users` idempotency and the CORS preflight — plus a manual first sign-in through the moved login, after which a further change was refused (`signed_in`). Test accounts were archived and their logins disabled.
+- **Pilot tenant (read-only inspection):** one staff login sits on a placeholder address and qualifies for the change; other placeholder staff records have no login and only need their contact email corrected before a login is given. No writes were made.
+- **Follow-ups:** publish `shared-types` 0.114.3 before the frontend change-email dialog; `scripts/deploy.sh` fails on macOS bash 3.2 when no extra CDK args are passed (empty array under `set -u`); `controlplane-stack` drift (deployed tenant seeder older than source) is pre-existing and was not deployed.
+
 ### 2026-12-08 — Runner deploy builds 34 (`3f08c854`) and 36 (`90884d14`): `#1626` Ed-Fi Contacts, `#1629`/`#1630`/`#1631` R4B Waves 1–3 — Green
 
 - **Build 34 scope (`#1626`, closes `#1625`):** Ed-Fi Contact and StudentContactAssociation rows in the academics table, dual-written from every guardian write; `GET` contacts list and detail on existing paths; family `payerContactId` and `guardians[]`. No new GSI and no IAM change. `shared-types` 0.113.0 was published to npm by the owner.
