@@ -194,6 +194,9 @@ export type CreateCalendarDateDto = z.infer<typeof createCalendarDateSchema>;
 
 export const updateCalendarDateSchema = calendarDateSchema.partial().omit({
   date: true,  // Cannot change date
+}).extend({
+  /** null clears the date's own bell, so the school's default bell applies again (#1638 B6). */
+  bellScheduleId: z.string().uuid().nullable().optional(),
 });
 
 export type UpdateCalendarDateDto = z.infer<typeof updateCalendarDateSchema>;
@@ -446,10 +449,46 @@ export function normalizeGenerateCalendarDtoToAd(dto: GenerateCalendarDto): {
 // Bulk Update Calendar Dates Schema
 // ============================================
 
+/** The most days one bulk update may touch. */
+export const BULK_CALENDAR_DATES_MAX = 100;
+
+const daysInRange = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+
+/**
+ * The dates to update: a list, or a range `from`..`to` with both days
+ * included (#1638 B6, e.g. "apply the exam bell to the exam week"), never
+ * both. Either form touches at most BULK_CALENDAR_DATES_MAX days.
+ */
 export const bulkUpdateCalendarDatesSchema = z.object({
-  dates: z.array(dateSchema).min(1).max(100),
+  dates: z.array(dateSchema).min(1).max(BULK_CALENDAR_DATES_MAX).optional(),
+  from: dateSchema.optional(),
+  to: dateSchema.optional(),
   updates: updateCalendarDateSchema,
+}).superRefine((v, ctx) => {
+  const range = v.from !== undefined || v.to !== undefined;
+  if (range === (v.dates !== undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['dates'], message: 'Give either dates or from and to' });
+    return;
+  }
+  if (!range) return;
+  if (!v.from || !v.to) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [v.from ? 'to' : 'from'], message: 'Give both from and to' });
+  } else if (v.to < v.from) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: 'to must be on or after from' });
+  } else if (daysInRange(v.from, v.to) > BULK_CALENDAR_DATES_MAX) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: `A range may span at most ${BULK_CALENDAR_DATES_MAX} days` });
+  }
 });
+
+/** The days a bulk update names, in order. */
+export function bulkCalendarDates(v: Pick<z.infer<typeof bulkUpdateCalendarDatesSchema>, 'dates' | 'from' | 'to'>): string[] {
+  if (v.dates) return [...new Set(v.dates)];
+  const out: string[] = [];
+  for (let t = Date.parse(`${v.from}T00:00:00Z`); t <= Date.parse(`${v.to}T00:00:00Z`); t += 86_400_000) {
+    out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return out;
+}
 
 export type BulkUpdateCalendarDatesDto = z.infer<typeof bulkUpdateCalendarDatesSchema>;
 

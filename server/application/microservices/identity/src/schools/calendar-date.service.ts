@@ -49,7 +49,9 @@ import {
   normalizeGenerateCalendarDtoToAd,
   bsToGregorian,
   getBsMonthDays,
+  bulkCalendarDates,
 } from '@aibrains/shared-types';
+import { BellSchedule, BellScheduleKeyBuilder } from '../common/entities/bell-schedule.entity';
 
 // `partitionRowsBySource` was originally defined inline here for C3.8 merge
 // mode. It moved to `../common/utils/calendar-date-partition.ts` in C4-followup
@@ -372,7 +374,7 @@ export class CalendarDateService {
     date: string,
     updateDto: UpdateCalendarDateDto,
     context: RequestContext,
-    options: { skipAudit?: boolean } = {},
+    options: { skipAudit?: boolean; bell?: BellSchedule } = {},
   ): Promise<CalendarDateResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.dynamoDBClient.getItem<CalendarDate>(
@@ -426,16 +428,21 @@ export class CalendarDateService {
       values[':isWeekend'] = updateDto.isWeekend;
       changes.push({ field: 'isWeekend', oldValue: existing.isWeekend, newValue: updateDto.isWeekend });
     }
-    if (updateDto.bellScheduleId !== undefined) {
-      updates.push('bellScheduleId = :bellScheduleId');
+    const removes: string[] = [];
+    if (updateDto.bellScheduleId === null) {
+      removes.push('bellScheduleId', 'bellScheduleName');
+      changes.push({ field: 'bellScheduleId', oldValue: existing.bellScheduleId ?? null, newValue: null });
+    } else if (updateDto.bellScheduleId !== undefined) {
+      const bell = options.bell ?? await this.assertBellSchedule(client, schoolId, updateDto.bellScheduleId, context);
+      updates.push('bellScheduleId = :bellScheduleId', 'bellScheduleName = :bellScheduleName');
       values[':bellScheduleId'] = updateDto.bellScheduleId;
+      values[':bellScheduleName'] = updateDto.bellScheduleName ?? bell.bellScheduleName;
       changes.push({
         field: 'bellScheduleId',
         oldValue: existing.bellScheduleId ?? null,
         newValue: updateDto.bellScheduleId,
       });
-    }
-    if (updateDto.bellScheduleName !== undefined) {
+    } else if (updateDto.bellScheduleName !== undefined) {
       updates.push('bellScheduleName = :bellScheduleName');
       values[':bellScheduleName'] = updateDto.bellScheduleName;
     }
@@ -462,7 +469,7 @@ export class CalendarDateService {
       });
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
       return this.toCalendarDateResponse(existing);
     }
 
@@ -474,7 +481,7 @@ export class CalendarDateService {
       client,
       context.tenantId,
       CalendarDateKeyBuilder.calendarDate(schoolId, date),
-      `SET ${updates.join(', ')}`,
+      `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
       values
     );
 
@@ -548,19 +555,24 @@ export class CalendarDateService {
     schoolId: string,
     dto: BulkUpdateCalendarDatesDto,
     context: RequestContext
-  ): Promise<{ updated: number }> {
+  ): Promise<{ updated: number; skipped: number }> {
     // S2: fail fast with 400 on invalid provenance before iterating per-date try/catch
     if (dto.updates.calendarEvents) {
       for (const ev of dto.updates.calendarEvents) {
         assertValidHolidaySeedProvenance(ev.source);
       }
     }
+    // #1638 B6: an unknown or inactive bell refuses the whole request, not each day.
+    const bell = dto.updates.bellScheduleId
+      ? await this.assertBellSchedule(await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), schoolId, dto.updates.bellScheduleId, context)
+      : undefined;
 
+    const dates = bulkCalendarDates(dto);
     let updatedCount = 0;
 
-    for (const date of dto.dates) {
+    for (const date of dates) {
       try {
-        await this.updateCalendarDate(schoolId, date, dto.updates, context, { skipAudit: true });
+        await this.updateCalendarDate(schoolId, date, dto.updates, context, { skipAudit: true, bell });
         updatedCount++;
       } catch (err) {
         this.logger.warn(`Failed to update calendar date ${date}: ${err}`);
@@ -574,14 +586,28 @@ export class CalendarDateService {
         targetEntityId: `${schoolId}::bulk`,
         action: 'update',
         changes: [
-          { field: 'requestedDates', oldValue: null, newValue: dto.dates.length },
+          { field: 'requestedDates', oldValue: null, newValue: dates.length },
           { field: 'updatedCount', oldValue: null, newValue: updatedCount },
           { field: 'updatedFields', oldValue: null, newValue: Object.keys(dto.updates) },
         ],
       });
     }
 
-    return { updated: updatedCount };
+    return { updated: updatedCount, skipped: dates.length - updatedCount };
+  }
+
+  /** A date may only name one of the school's active bell schedules. */
+  private async assertBellSchedule(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    bellScheduleId: string,
+    context: RequestContext,
+  ): Promise<BellSchedule> {
+    const bell = await this.dynamoDBClient.getItem<BellSchedule>(client, context.tenantId, BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId));
+    if (!bell || bell.isActive === false) {
+      throw new NotFoundException({ code: 'BELL_SCHEDULE_NOT_FOUND', message: 'This school has no active bell schedule with that id' });
+    }
+    return bell;
   }
 
   /**

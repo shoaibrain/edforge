@@ -28,7 +28,6 @@ export const KNOWN_GAPS = {
   B2: 'the holiday-seed resolver needs a region (D2)',
   B3: 'one school-hours window gates every bell set (G1)',
   B4: 'class blocks must equal the period length or twice it (G2)',
-  B6: 'no way to set or clear a bell on a date range (G3)',
   B7: 'no school-wide timetable read (G5)',
 } as const;
 export type GapId = keyof typeof KNOWN_GAPS;
