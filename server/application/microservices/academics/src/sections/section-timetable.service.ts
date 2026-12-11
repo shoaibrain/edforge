@@ -1,6 +1,6 @@
 /**
  * R4B-11 (#1627 item 12) — one day's timetable, in order, with times:
- * `GET /academics/sections?schoolId=&view=timetable&date=&(teacher=me|staffId=|studentId=|sectionId=)`.
+ * `GET /academics/sections?schoolId=&view=timetable&date=&(teacher=me|staffId=|studentId=|sectionId=|scope=school)`.
  *
  * Schedule model A: classrooms meet in standalone ClassPeriods; the date's
  * bell (identity's shift profile) is the per-day timing of those periods. A
@@ -11,13 +11,15 @@
  * Request budget: one sections read (every page), one shift-profile call,
  * one leave call and one batch get of the attendance markers.
  */
-import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type {
   SectionTimetableQueryDto,
   SectionTimetableResponseDto,
+  TeacherLoadDto,
   TimetableCoverDto,
   TimetablePeriodDto,
 } from '@aibrains/shared-types';
+import { TIMETABLE_PAGE_DEFAULT } from '@aibrains/shared-types';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
@@ -44,8 +46,8 @@ export interface TimetableInputs {
   sections: readonly CourseSection[];
   /** Approved leave on the date; undefined when the leave read failed. */
   leave: readonly LeaveCoverRow[] | undefined;
-  /** Who the timetable is for: a staff member (taught + covered), or classrooms chosen by id. */
-  subject: { staffId: string } | { sectionIds: ReadonlySet<string> };
+  /** Who the timetable is for: a staff member (taught + covered), classrooms chosen by id, or the whole school. */
+  subject: { staffId: string } | { sectionIds: ReadonlySet<string> } | { school: true };
 }
 
 const nullsLast = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
@@ -62,6 +64,7 @@ export function coverFor(section: CourseSection, date: string, leave: readonly L
     substituteStaffId: pick.substituteStaffId,
     ...(pick.substituteName && { substituteName: pick.substituteName }),
     ...(pick.leaveId && { leaveId: pick.leaveId }),
+    absentStaffId: pick.staffId,
   };
 }
 
@@ -77,9 +80,10 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
   const rows: Array<{ period: Omit<TimetablePeriodDto, 'order'>; bellOrder: number }> = [];
   for (const s of sections) {
     const cover = leave ? coverFor(s, date, leave) : null;
-    const included = 'staffId' in subject
-      ? teachingRoleOnDate(s, subject.staffId, date) !== null || cover?.substituteStaffId === subject.staffId
-      : subject.sectionIds.has(s.sectionId);
+    const included = 'school' in subject
+      || ('staffId' in subject
+        ? teachingRoleOnDate(s, subject.staffId, date) !== null || cover?.substituteStaffId === subject.staffId
+        : subject.sectionIds.has(s.sectionId));
     if (!included) continue;
     const staff = [...new Set(staffOnDate(s, date).map((m) => m.staffId))].map((staffId) => ({
       staffId,
@@ -116,6 +120,35 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
   return rows.map((r, i) => ({ order: i + 1, ...r.period }));
 }
 
+/** Each teacher's periods in the day: primary and co-teaching counted as taught unless covered, a substitute's as covering. */
+export function teacherLoadOf(periods: readonly TimetablePeriodDto[]): TeacherLoadDto[] {
+  const load = new Map<string, TeacherLoadDto>();
+  const of = (staffId: string, name?: string) => {
+    let row = load.get(staffId);
+    if (!row) load.set(staffId, (row = { staffId, periods: 0, covering: 0 }));
+    if (name && !row.name) row.name = name;
+    return row;
+  };
+  for (const p of periods) {
+    for (const m of p.staff) if (m.role !== 'staff' && m.staffId !== p.cover?.absentStaffId) of(m.staffId, m.name).periods++;
+    if (p.cover) of(p.cover.substituteStaffId, p.cover.substituteName).covering++;
+  }
+  return [...load.values()].sort((a, b) => b.periods + b.covering - (a.periods + a.covering) || a.staffId.localeCompare(b.staffId));
+}
+
+const encodeOffset = (offset: number) => Buffer.from(JSON.stringify({ o: offset })).toString('base64url');
+
+function decodeOffset(cursor: string | undefined): number {
+  if (!cursor) return 0;
+  try {
+    const o = (JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { o?: unknown }).o;
+    if (typeof o === 'number' && Number.isInteger(o) && o >= 0) return o;
+  } catch {
+    // fall through
+  }
+  throw new BadRequestException({ code: 'INVALID_TIMETABLE_QUERY', message: 'Invalid cursor', meta: { fields: ['cursor'] } });
+}
+
 @Injectable()
 export class SectionTimetableService {
   private readonly logger = new Logger(SectionTimetableService.name);
@@ -133,6 +166,11 @@ export class SectionTimetableService {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (scope.type === 'student') throw new ForbiddenException({ code: 'TIMETABLE_STAFF_ONLY', message: 'The timetable read is for school staff.' });
     const leader = scope.type === 'school';
+    const wholeSchool = query.scope === 'school';
+    if (wholeSchool && !leader) {
+      throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "The whole school's timetable needs a school-wide role." });
+    }
+    const offset = wholeSchool ? decodeOffset(query.cursor) : 0;
 
     let staffId: string | undefined;
     if (query.teacher === 'me' || (query.staffId && !leader)) {
@@ -170,11 +208,13 @@ export class SectionTimetableService {
     const base = { date, schoolId, isSchoolDay, bell: day?.bell ? { bellScheduleId: day.bell.bellScheduleId, name: day.bell.name, dayType: day.bell.dayType, source: day.bell.source } : null };
     if (isSchoolDay === false) return { ...base, bell: null, periods: [] };
 
-    const subject: TimetableInputs['subject'] = staffId
-      ? { staffId }
-      : { sectionIds: new Set<string>(enrolled ?? (query.sectionId ? [query.sectionId] : [])) };
-    const candidates = 'staffId' in subject || subject.sectionIds.size > 0 ? sections : [];
-    if (candidates.length === 0) return { ...base, periods: [] };
+    const subject: TimetableInputs['subject'] = wholeSchool
+      ? { school: true }
+      : staffId
+        ? { staffId }
+        : { sectionIds: new Set<string>(enrolled ?? (query.sectionId ? [query.sectionId] : [])) };
+    const candidates = !('sectionIds' in subject) || subject.sectionIds.size > 0 ? sections : [];
+    if (candidates.length === 0) return { ...base, periods: [], ...(wholeSchool && { teacherLoad: [] }) };
 
     const involvingMe = query.teacher === 'me' || !leader;
     const leave = await this.identityClient.listApprovedLeave(schoolId, { from: date, to: date, ...(involvingMe && { involving: 'me' as const }) }, context).then(
@@ -184,11 +224,16 @@ export class SectionTimetableService {
         return undefined;
       },
     );
-    const draft = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject });
+    const all = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject });
+    const limit = query.limit ?? TIMETABLE_PAGE_DEFAULT;
+    const draft = wholeSchool ? all.slice(offset, offset + limit) : all;
+    const page = wholeSchool
+      ? { teacherLoad: teacherLoadOf(all), ...(offset + limit < all.length && { nextCursor: encodeOffset(offset + limit) }) }
+      : {};
     const taken = await this.attendanceTaken(client, context, date, [...new Set(draft.map((p) => p.sectionId))]);
     const periods = draft.map((p) => ({ ...p, attendanceTaken: taken ? taken.has(p.sectionId) : null }));
     this.logger.log(`timetable: periods=${periods.length} sections=${candidates.length} bell=${base.bell?.source ?? 'none'} cover=${leave ? 'read' : 'unavailable'}`);
-    return { ...base, periods, ...(leave === undefined && { coverUnavailable: true as const }) };
+    return { ...base, periods, ...page, ...(leave === undefined && { coverUnavailable: true as const }) };
   }
 
   private async readSections(
