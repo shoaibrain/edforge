@@ -256,7 +256,7 @@ export class CalendarDateController {
     @Body() dto: BulkUpdateCalendarDatesDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<{ updated: number }> {
+  ): Promise<{ updated: number; skipped: number }> {
     const context = this.buildContext(tenant, req);
     return this.calendarDateService.bulkUpdateCalendarDates(schoolId, dto, context);
   }

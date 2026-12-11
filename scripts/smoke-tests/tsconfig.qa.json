@@ -14,7 +14,8 @@
     "types": [
       "node",
       "jest"
-    ]
+    ],
+    "resolveJsonModule": true
   },
   "files": [
     "academics-wave1-writes.ts",
@@ -32,6 +33,8 @@
     "parent-portal-smoke.ts",
     "a1-suite-bodies.spec.ts",
     "post-deploy-readonly.ts",
-    "post-deploy-readonly.spec.ts"
+    "post-deploy-readonly.spec.ts",
+    "scheduling-calendar-e2e.ts",
+    "scheduling-calendar-e2e.spec.ts"
   ]
 }
