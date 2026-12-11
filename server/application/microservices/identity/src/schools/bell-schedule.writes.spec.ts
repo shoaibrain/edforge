@@ -106,6 +106,34 @@ describe('BellScheduleService.updateBellSchedule — same validation as create (
     });
   });
 
+  it('#1638 B1: stores each class block\'s class period, resolved by name, never by number', async () => {
+    const cps = [
+      { periodId: '11111111-1111-4111-8111-111111111111', classPeriodName: 'P1', sortOrder: 2, startTime: '10:00', endTime: '10:45' },
+      { periodId: '22222222-2222-4222-8222-222222222222', classPeriodName: 'P2', sortOrder: 1, startTime: '10:45', endTime: '11:30' },
+    ];
+    const { svc, ddb } = build({ row: stored('b1'), classPeriods: cps });
+    await svc.updateBellSchedule(SCHOOL, 'b1', updateBellScheduleSchema.parse({ classPeriods: [p(1, '10:00', '10:45'), p(2, '10:45', '11:30')] }), ctx);
+    const blocks = (ddb.updateItem.mock.calls[0][4] as Record<string, Array<{ classPeriodId?: string }>>)[':classPeriods'];
+    expect(blocks.map((b) => b.classPeriodId)).toEqual([cps[0].periodId, cps[1].periodId]);
+  });
+
+  it('#1638 B1: a stored id whose class period was deleted is resolved again, not refused', async () => {
+    const gone = '33333333-3333-4333-8333-333333333333';
+    const cps = [{ periodId: '11111111-1111-4111-8111-111111111111', classPeriodName: 'P1', sortOrder: 0, startTime: '10:00', endTime: '10:45' }];
+    const { svc, ddb } = build({ row: stored('b1', { classPeriods: [p(1, '10:00', '10:45', { classPeriodId: gone })] }), classPeriods: cps });
+    await svc.updateBellSchedule(SCHOOL, 'b1', updateBellScheduleSchema.parse({ classPeriods: [p(1, '10:00', '10:45', { classPeriodId: gone })] }), ctx);
+    const blocks = (ddb.updateItem.mock.calls[0][4] as Record<string, Array<{ classPeriodId?: string }>>)[':classPeriods'];
+    expect(blocks[0].classPeriodId).toBe(cps[0].periodId);
+  });
+
+  it('#1638 B1: create stores resolved ids too (the preset path goes through create)', async () => {
+    const cps = [{ periodId: '11111111-1111-4111-8111-111111111111', classPeriodName: 'P1', sortOrder: 1, startTime: '10:00', endTime: '10:45' }];
+    const { svc, ddb } = build({ classPeriods: cps });
+    await svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({ bellScheduleName: 'x', effectiveDate: '2026-04-01', classPeriods: [p(1, '10:00', '10:45')] }), ctx);
+    const item = ddb.putItem.mock.calls[0][1] as { classPeriods: Array<{ classPeriodId?: string }> };
+    expect(item.classPeriods[0].classPeriodId).toBe(cps[0].periodId);
+  });
+
   it('audits the fields touched, without values', async () => {
     const { svc, audit } = build({ row: stored('b1') });
     await svc.updateBellSchedule(SCHOOL, 'b1', { bellScheduleName: 'Renamed' }, ctx);

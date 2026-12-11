@@ -30,31 +30,55 @@ export function pickEffectiveDefault(schedules: BellSchedule[], date: string, we
 
 const norm = (v: string) => v.trim().toLowerCase();
 
+const BREAK_TYPES: ReadonlySet<string> = new Set(['lunch', 'recess', 'passing']);
+
+/** A break never times a class period: sections do not meet in lunch, recess or passing time. */
+export const isBreakBlock = (b: Pick<BellPeriod, 'periodType'>): boolean => BREAK_TYPES.has(b.periodType ?? 'instructional');
+
 /**
- * Schedule model (R4B-11, decision A): sections meet in standalone ClassPeriods;
- * a bell schedule's blocks re-time those periods on the days it applies. A
- * block maps to a ClassPeriod by, in order: its explicit `classPeriodId`; the
- * one ClassPeriod whose `sortOrder` equals its `periodNumber`; the one
- * ClassPeriod with the same name (case- and space-insensitive). A ClassPeriod
- * is mapped at most once; a block with no match (lunch, or an ambiguous
- * number and name) has `classPeriodId: null`, and a ClassPeriod no block maps
- * to does not meet that day.
+ * Schedule model (R4B-11, decision A; #1638 B1): sections meet in standalone
+ * ClassPeriods; a bell schedule's blocks re-time those periods on the days it
+ * applies. A block maps to a ClassPeriod by, in order: its explicit
+ * `classPeriodId`; the one free ClassPeriod with the same name (case- and
+ * space-insensitive); the one free ClassPeriod with the same start and end.
+ * `periodNumber` is never used: presets number from 1 and the periods page
+ * from 0, both counting breaks, while `sortOrder` counts class periods only,
+ * so a number match put classes in the wrong period (D1). A ClassPeriod is
+ * mapped at most once; a break, or a block with no match, has
+ * `classPeriodId: null`, and a ClassPeriod no block maps to does not meet that day.
  */
 export function mapBellPeriods(blocks: BellPeriod[], classPeriods: ClassPeriodEntity[]): Array<BellPeriod & { mappedClassPeriodId: string | null }> {
   const byId = new Map(classPeriods.map((c) => [c.periodId, c]));
-  const claimed = new Set<string>();
+  const explicit = new Set(blocks.map((b) => (!isBreakBlock(b) ? b.classPeriodId : undefined)).filter((id): id is string => !!id && byId.has(id)));
+  const claimed = new Set(explicit);
+  const free = classPeriods.filter((c) => !explicit.has(c.periodId));
   const unique = (matches: ClassPeriodEntity[]) => {
-    const free = matches.filter((c) => !claimed.has(c.periodId));
-    return matches.length === 1 && free.length === 1 ? free[0] : undefined;
+    const open = matches.filter((c) => !claimed.has(c.periodId));
+    return matches.length === 1 && open.length === 1 ? open[0] : undefined;
   };
-  const explicit = new Set(blocks.map((b) => b.classPeriodId).filter((id): id is string => !!id && byId.has(id)));
-  explicit.forEach((id) => claimed.add(id));
   return blocks.map((b) => {
+    if (isBreakBlock(b)) return { ...b, mappedClassPeriodId: null };
     if (b.classPeriodId && byId.has(b.classPeriodId)) return { ...b, mappedClassPeriodId: b.classPeriodId };
-    const hit = unique(classPeriods.filter((c) => !explicit.has(c.periodId) && c.sortOrder === b.periodNumber))
-      ?? unique(classPeriods.filter((c) => !explicit.has(c.periodId) && norm(c.classPeriodName) === norm(b.classPeriodName)));
+    const hit = unique(free.filter((c) => norm(c.classPeriodName) === norm(b.classPeriodName)))
+      ?? unique(free.filter((c) => c.startTime === b.startTime && c.endTime === b.endTime));
     if (hit) claimed.add(hit.periodId);
     return { ...b, mappedClassPeriodId: hit?.periodId ?? null };
+  });
+}
+
+/**
+ * The blocks as they are stored (#1638 B1): every class block carries the
+ * `classPeriodId` it maps to, so a later rename or renumber cannot move a
+ * class. A block that maps to none keeps no id; a break never carries one.
+ */
+export function withResolvedClassPeriods<T extends BellPeriod>(blocks: T[], classPeriods: ClassPeriodEntity[]): T[] {
+  const mapped = mapBellPeriods(blocks, classPeriods);
+  return blocks.map((b, i) => {
+    const out = { ...b };
+    const id = mapped[i].mappedClassPeriodId;
+    if (id) out.classPeriodId = id;
+    else delete out.classPeriodId;
+    return out;
   });
 }
 
