@@ -165,6 +165,15 @@ describe('mapBellPeriods — the block → ClassPeriod rule (#1638 B1)', () => {
     expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual(['p1', 'p2', null, 'p3']);
   });
 
+  it('names are matched before times: a block timed like a class period cannot take the one a later block names', () => {
+    const periods = [cp('p1', 'Period 1', 0, '10:00', '10:45'), cp('p2', 'Period 2', 1, '10:45', '11:30')];
+    const mapped = mapBellPeriods([
+      block('Assembly', 0, '10:00', '10:45', { periodType: 'assembly' }),
+      block('Period 1', 1, '10:45', '11:30'),
+    ] as never, periods as never);
+    expect(mapped.map((m) => m.mappedClassPeriodId)).toEqual([null, 'p1']);
+  });
+
   it('a break never takes a class period, even one named like it or holding an explicit id', () => {
     const periods = [cp('l', 'Lunch', 0, '12:00', '12:30', 'lunch')];
     const mapped = mapBellPeriods([block('Lunch', 0, '12:00', '12:30', { periodType: 'lunch', classPeriodId: 'l' })] as never, periods as never);

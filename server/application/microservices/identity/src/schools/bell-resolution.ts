@@ -61,6 +61,8 @@ export const isBreakBlock = (b: Pick<BellPeriod, 'periodType'>): boolean => BREA
  * applies. A block maps to a ClassPeriod by, in order: its explicit
  * `classPeriodId`; the one free ClassPeriod with the same name (case- and
  * space-insensitive); the one free ClassPeriod with the same start and end.
+ * Every block's name is matched before any block's time, so a block timed
+ * like a class period cannot take one another block names.
  * `periodNumber` is never used: presets number from 1 and the periods page
  * from 0, both counting breaks, while `sortOrder` counts class periods only,
  * so a number match put classes in the wrong period (D1). A ClassPeriod is
@@ -76,14 +78,21 @@ export function mapBellPeriods(blocks: BellPeriod[], classPeriods: ClassPeriodEn
     const open = matches.filter((c) => !claimed.has(c.periodId));
     return matches.length === 1 && open.length === 1 ? open[0] : undefined;
   };
-  return blocks.map((b) => {
-    if (isBreakBlock(b)) return { ...b, mappedClassPeriodId: null };
-    if (b.classPeriodId && byId.has(b.classPeriodId)) return { ...b, mappedClassPeriodId: b.classPeriodId };
-    const hit = unique(free.filter((c) => norm(c.classPeriodName) === norm(b.classPeriodName)))
-      ?? unique(free.filter((c) => c.startTime === b.startTime && c.endTime === b.endTime));
+  const claim = (hit: ClassPeriodEntity | undefined) => {
     if (hit) claimed.add(hit.periodId);
-    return { ...b, mappedClassPeriodId: hit?.periodId ?? null };
+    return hit?.periodId;
+  };
+  const byName = blocks.map((b) => {
+    if (isBreakBlock(b)) return null;
+    if (b.classPeriodId && byId.has(b.classPeriodId)) return b.classPeriodId;
+    return claim(unique(free.filter((c) => norm(c.classPeriodName) === norm(b.classPeriodName))));
   });
+  return blocks.map((b, i) => ({
+    ...b,
+    mappedClassPeriodId: byName[i] !== undefined
+      ? byName[i]
+      : claim(unique(free.filter((c) => c.startTime === b.startTime && c.endTime === b.endTime))) ?? null,
+  }));
 }
 
 /**
