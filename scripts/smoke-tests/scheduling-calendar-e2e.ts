@@ -210,7 +210,7 @@ async function a1(c: Ctx): Promise<{ regularDay?: string }> {
     const t = res.body?.seed?.totals;
     r.expect(`GET /holiday-seeds ${year} totals match the shipped seed`, !!t && !!local.seed && t.blocks === local.seed.totals.blocks && t.singleDay === local.seed.totals.singleDay, t ? `blocks ${t.blocks}, single days ${t.singleDay}` : 'no seed');
     const bare = await c.api.get<{ appliedFallback: string }>('/holiday-seeds', { archetype: ARCHETYPE, year });
-    gapCheck('B2', `GET /holiday-seeds archetype only ${year} resolves the archetype seed`, bare.body?.appliedFallback === 'exact', `${statusText(bare)} ${bare.body?.appliedFallback ?? ''}`);
+    r.expect(`GET /holiday-seeds archetype only ${year} resolves the archetype seed`, bare.body?.appliedFallback === 'exact', `${statusText(bare)} ${bare.body?.appliedFallback ?? ''}`);
   }
 
   const regularDay = await findDate(c, addDays(c.today, 1), 'regular', 30, (p) => p.bell?.source !== 'calendar_date');
