@@ -81,6 +81,7 @@ export interface BellSchedule extends BaseEntity {
   classPeriods: ClassPeriod[];
   startTime?: string;               // Overall day start
   endTime?: string;                 // Overall day end
+  gradeLevels?: string[];           // Ed-Fi: BellSchedule.GradeLevel; none = school-wide (#1638 B3/B5)
   
   // Validity
   effectiveDate: string;
