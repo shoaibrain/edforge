@@ -239,13 +239,11 @@ async function a1(c: Ctx): Promise<{ regularDay?: string }> {
     const inBreak = await shiftProfile(c, breakFrom);
     r.expect('shift-profile: a day inside a break is vacation', inBreak.body?.classification === 'vacation', inBreak.body?.classification ?? statusText(inBreak));
 
-    // generate-calendar in merge mode keeps what is there.
+    // generate-calendar is never run with dates: even merge mode deletes and regenerates every
+    // system-written row of the year from the request alone, which would wipe the dev year's
+    // holidays and default bell. The suite only pins the contract that a window is required.
     const gen = await c.api.post(`/schools/${SCHOOL}/academic-years/${c.yearId}/generate-calendar`, { mode: 'merge' });
-    r.status('POST generate-calendar mode=merge', gen, [200, 201]);
-    const statsMerged = await c.api.get<{ instructionalDays: number }>(`/schools/${SCHOOL}/calendar-dates/stats`, { academicYearId: c.yearId });
-    r.expect('merge keeps the calendar-date stats', statsMerged.body?.instructionalDays === statsAfter.body?.instructionalDays, `${statsAfter.body?.instructionalDays} → ${statsMerged.body?.instructionalDays}`);
-    const stillBreak = await shiftProfile(c, breakFrom);
-    r.expect('merge keeps the break', stillBreak.body?.classification === 'vacation', stillBreak.body?.classification ?? '');
+    r.expect('POST generate-calendar without a date window is refused (400)', gen.status === 400, statusText(gen));
 
     const del = await deleteBlock(c, brk.body.blockId);
     r.status('DELETE /calendar-blocks/{block} the break', del, [200, 204]);
