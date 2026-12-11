@@ -46,7 +46,9 @@ export const isBreakBlock = (b: Pick<BellPeriod, 'periodType'>): boolean => BREA
  * `periodNumber` is never used: presets number from 1 and the periods page
  * from 0, both counting breaks, while `sortOrder` counts class periods only,
  * so a number match put classes in the wrong period (D1). A ClassPeriod is
- * mapped at most once; a break, or a block with no match, has
+ * mapped at most once. Only lunch, recess and passing are breaks: an assembly,
+ * homeroom or advisory block takes a class period when its name or time
+ * matches one. A break, or a block with no match, has
  * `classPeriodId: null`, and a ClassPeriod no block maps to does not meet that day.
  */
 export function mapBellPeriods(blocks: BellPeriod[], classPeriods: ClassPeriodEntity[]): Array<BellPeriod & { mappedClassPeriodId: string | null }> {
