@@ -24,7 +24,6 @@
  * makes its checks strict. `SCHED_E2E_STRICT=1` treats every gap as a failure.
  */
 export const KNOWN_GAPS = {
-  B6: 'no way to set or clear a bell on a date range (G3)',
 } as const;
 export type GapId = keyof typeof KNOWN_GAPS;
 
