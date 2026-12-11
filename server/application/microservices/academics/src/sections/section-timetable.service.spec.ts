@@ -1,6 +1,6 @@
 /** R4B-11 (#1627 item 12): `GET /academics/sections?view=timetable` — the day's ordered timetable, identity responses mocked. */
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { SectionTimetableService, teacherLoadOf } from './section-timetable.service';
+import { SectionTimetableService, bellFor, teacherLoadOf } from './section-timetable.service';
 import { SectionsController } from './sections.controller';
 import { parseLeaveCoverRows, parseShiftDay, type ShiftDay } from '../common/services/identity-client.service';
 
@@ -48,12 +48,14 @@ function make(o: {
   scope?: any;
   ownStaffId?: string;
   enrollments?: any[];
+  courses?: any[];
 } = {}) {
   const dynamo = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn(async (_c, _t, key: string) => (o.sections ?? []).find((s) => key.endsWith(`#${s.sectionId}`)) ?? null),
     queryGSI: jest.fn(async (_c, index: string) => ({ items: index === 'GSI2' ? o.enrollments ?? [] : o.sections ?? [], hasMore: false })),
-    batchGetItems: jest.fn(async (_c: unknown, _keys: unknown) => {
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => {
+      if (keys[0]?.entityKey.startsWith('COURSE#')) return o.courses ?? [];
       if (o.markers instanceof Error) throw o.markers;
       return o.markers ?? [];
     }),
@@ -384,9 +386,10 @@ describe('identity contract parsing (tolerant)', () => {
     expect(day).toEqual({
       isInstructionalDay: true,
       bell: { bellScheduleId: 'b', name: null, dayType: null, source: 'calendar_date', periods: [{ classPeriodId: P1, name: null, startTime: '09:05', endTime: null, order: null }] },
+      gradeBells: [],
     });
-    expect(parseShiftDay({ classification: 'regular', bell: { source: 'other' } })).toEqual({ isInstructionalDay: null, bell: null });
-    expect(parseShiftDay(undefined)).toEqual({ isInstructionalDay: null, bell: null });
+    expect(parseShiftDay({ classification: 'regular', bell: { source: 'other' } })).toEqual({ isInstructionalDay: null, bell: null, gradeBells: [] });
+    expect(parseShiftDay(undefined)).toEqual({ isInstructionalDay: null, bell: null, gradeBells: [] });
   });
 
   it('reads approved leave rows with their substitute, skipping incomplete or unapproved ones', () => {
@@ -396,5 +399,45 @@ describe('identity contract parsing (tolerant)', () => {
       { startDate: '2026-12-08', endDate: '2026-12-08' },
     ])).toEqual([{ leaveId: 'L1', staffId: 'x', startDate: TUE, endDate: TUE, substituteStaffId: 'me', substituteName: 'Me' }]);
     expect(parseLeaveCoverRows(undefined)).toEqual([]);
+  });
+});
+
+describe('timetable — grade bells (#1638 B3/B5)', () => {
+  const leader = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
+  const nursery = { ...base, sectionId: 'N', sectionName: 'Nursery A', courseId: 'c-nur', staff: [{ staffId: 'y', classroomPosition: 'TeacherOfRecord' }], meetings: [{ dayOfWeek: 2, classPeriodId: P1 }] };
+  const seven = { ...other, courseId: 'c-7' };
+  const morningBell = {
+    bellScheduleId: 'bell-morning', name: 'Morning', dayType: 'regular', source: 'effective_default',
+    periods: [{ classPeriodId: P1, name: 'First', startTime: '06:00', endTime: '06:40', order: 1 }],
+  };
+  const shift = { ...regularBell, gradeBells: [{ gradeLevels: ['PG', 'NUR'], bell: morningBell }] };
+  const courses = [{ courseId: 'c-nur', gradeLevels: ['Nursery', 'NUR'] }, { courseId: 'c-7', gradeLevels: ['7'] }];
+
+  it("each classroom takes its course grade's bell, else the school-wide one", async () => {
+    const { svc, dynamo } = make({ sections: [nursery, seven], scope: leader, shift, courses });
+    const out = await svc.timetable(q({ scope: 'school' }), ctx);
+    expect(brief(out.periods)).toEqual([[1, 'N', P1, '06:00', '06:40'], [2, 'D', P1, '10:00', '10:45']]);
+    expect(out.bell?.bellScheduleId).toBe('bell-regular');
+    const courseReads = dynamo.batchGetItems.mock.calls.filter((c) => c[1][0]?.entityKey.startsWith('COURSE#'));
+    expect(courseReads).toHaveLength(1);
+    expect(courseReads[0][1].map((k: { entityKey: string }) => k.entityKey).sort()).toEqual([`COURSE#${SCHOOL}#c-7`, `COURSE#${SCHOOL}#c-nur`]);
+  });
+
+  it('no grade bells that day: courses are not read', async () => {
+    const { svc, dynamo } = make({ sections: [nursery, seven], scope: leader, courses });
+    await svc.timetable(q({ scope: 'school' }), ctx);
+    expect(dynamo.batchGetItems.mock.calls.some((c) => c[1][0]?.entityKey.startsWith('COURSE#'))).toBe(false);
+  });
+
+  it('bellFor: the first course grade with a grade bell, alias-aware; else the school-wide bell', () => {
+    const day = parseShiftDay(shift);
+    expect(bellFor(day, ['3', 'Class 1'])?.bellScheduleId).toBe('bell-regular');
+    expect(bellFor(day, ['nur'])?.bellScheduleId).toBe('bell-morning');
+    expect(bellFor(null, ['NUR'])).toBeNull();
+  });
+
+  it('parses gradeBells tolerantly', () => {
+    expect(parseShiftDay({ ...regularBell, gradeBells: [{ gradeLevels: ['1'], bell: { source: 'nope' } }, { gradeLevels: [], bell: morningBell }, 'x'] }).gradeBells).toEqual([]);
+    expect(parseShiftDay(regularBell).gradeBells).toEqual([]);
   });
 });

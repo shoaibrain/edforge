@@ -165,7 +165,12 @@ school of the dev tenant, then deletes everything it made:
   (overlapping blocks and class periods, deleting the default, teacher writes),
   the single default, the `effectiveDate` rule (a set dated today is in effect
   today; one dated tomorrow is not), and the **block → class period mapping**
-  (D1) for every set, read back from `shift-profile`.
+  (D1) for every set, read back from `shift-profile`; the pilot's day and
+  06:00 morning shifts with their own hours, and a bell for one grade (its
+  grade gets it from `shift-profile`, other grades and the default do not;
+  unknown grades, a second bell for the grade and making it the default are
+  refused). The grade bell uses an enabled grade other than `GRADE` and is
+  switched off before A3.
 - **A3 timetable:** 3 classes × the day's periods × every school day for
   4 teachers (each carries 4–7 periods a day); every teacher's timetable for
   each day of a week (each class once, at its time; nothing on a day off);

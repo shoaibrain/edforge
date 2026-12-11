@@ -57,6 +57,7 @@ import {
   weekdayNumber,
   workingDayShift,
   type Cell,
+  type DayBlock,
   type ClassPeriodRow,
   type GapId,
   type SchoolHours,
@@ -394,10 +395,15 @@ async function a2(c: Ctx, regularDay: string | undefined): Promise<A2Out> {
   const forty = dayShift({ label: `${c.label} Forty`, start: c.hours.startTime, periods: 3, length: 40, breakAfter: 2, breakLength: 20, breakName: 'Tiffin' });
   const fortyBell = await createBell(c, { bellScheduleName: `${c.label} Forty`, dayType: 'regular', classPeriods: bellBlocks(forty, 'frontend'), effectiveDate: c.today });
   r.expect('bell sets: 40-minute class periods are accepted inside the school hours', ok(fortyBell), `${statusText(fortyBell)} ${errorsOf(fortyBell)}`.trim());
-  const pilot = await createBell(c, { bellScheduleName: `${c.label} Pilot day`, dayType: 'regular', classPeriods: bellBlocks(pilotDayShift(c.label), 'frontend'), effectiveDate: c.today });
-  gapCheck('B3', 'bell sets: the pilot\'s day shift (12:15–17:00, 40-minute periods) is accepted', ok(pilot), `${statusText(pilot)} ${errorsOf(pilot)}`.trim());
-  const morning = await createBell(c, { bellScheduleName: `${c.label} Pilot morning`, dayType: 'regular', classPeriods: bellBlocks(pilotMorningShift(c.label), 'frontend'), effectiveDate: c.today });
-  gapCheck('B3', 'bell sets: a 06:00 morning shift is accepted', ok(morning), `${statusText(morning)} ${errorsOf(morning)}`.trim());
+  // B3: a shift carries its own hours; its blocks are checked against them, not the school's.
+  const pilotDay = pilotDayShift(c.label);
+  const pilot = await createBell(c, { bellScheduleName: `${c.label} Pilot day`, dayType: 'regular', classPeriods: bellBlocks(pilotDay, 'frontend'), ...hoursOf(pilotDay), effectiveDate: c.today });
+  r.expect('bell sets: the pilot\'s day shift (12:15, 40-minute periods) is accepted with its own hours', ok(pilot), `${statusText(pilot)} ${errorsOf(pilot)}`.trim());
+  const morningDay = pilotMorningShift(c.label);
+  const morning = await createBell(c, { bellScheduleName: `${c.label} Pilot morning`, dayType: 'regular', classPeriods: bellBlocks(morningDay, 'frontend'), ...hoursOf(morningDay), effectiveDate: c.today });
+  r.expect('bell sets: a 06:00 morning shift is accepted with its own hours', ok(morning), `${statusText(morning)} ${errorsOf(morning)}`.trim());
+  const outside = await createBell(c, { bellScheduleName: `${c.label} Outside`, dayType: 'regular', classPeriods: bellBlocks(morningDay, 'frontend'), startTime: '06:30', endTime: hoursOf(morningDay).endTime, effectiveDate: c.today });
+  r.expect('bell sets: a block outside the shift\'s own hours is refused', outside.status === 400 && /its own hours/.test(errorsOf(outside)), `${statusText(outside)} ${errorsOf(outside)}`.trim());
 
   // effectiveDate rule.
   const inEffect = await allRows<{ bellScheduleId: string }>(c.api, `/schools/${SCHOOL}/bell-schedules`, { effectiveOn: c.today });
@@ -458,6 +464,49 @@ async function a2(c: Ctx, regularDay: string | undefined): Promise<A2Out> {
 
 const CLASSES = 3;
 
+const hoursOf = (blocks: DayBlock[]) => ({ startTime: blocks[0].start, endTime: blocks[blocks.length - 1].end });
+
+/** The grade the run's courses are for, and another enabled grade for the grade-bell checks. */
+async function runGrades(c: Ctx): Promise<{ run: string; other?: string }> {
+  const enabled = (await c.api.get<{ enabledGradeLevels?: string[] }>(`/schools/${SCHOOL}`)).body?.enabledGradeLevels ?? [];
+  const run = env.GRADE || enabled[0] || '1';
+  return { run, other: enabled.find((g) => g.trim().toLowerCase() !== run.trim().toLowerCase()) };
+}
+
+/**
+ * B3/B5: a graded bell times only its grades. It uses a grade the run's
+ * courses are not for, and is switched off before A3, so the timetable checks
+ * keep the school-wide bell.
+ */
+async function a2Grades(c: Ctx, regularDay: string | undefined): Promise<void> {
+  r.section('A2 grade bells');
+  const { run, other } = await runGrades(c);
+  if (!other) return r.skip('grade bells', 'the school enables fewer than two grades');
+  const morningDay = pilotMorningShift(`${c.label} G`);
+  const body = { bellScheduleName: `${c.label} Grade morning`, dayType: 'regular', classPeriods: bellBlocks(morningDay, 'frontend'), ...hoursOf(morningDay), gradeLevels: [other], effectiveDate: c.today };
+  const graded = await createBell(c, body);
+  r.expect('a bell with its own hours and grades is accepted', ok(graded) && (graded.body as { gradeLevels?: string[] } | undefined)?.gradeLevels?.length === 1, `${statusText(graded)} ${errorsOf(graded)}`.trim());
+  const id = graded.body?.bellScheduleId;
+  if (!id) return;
+  const unknown = await createBell(c, { ...body, bellScheduleName: `${c.label} Grade unknown`, gradeLevels: [`${c.label}-no-such-grade`] });
+  r.expect('a grade the school does not run is refused', unknown.status === 400 && unknown.code === 'BELL_UNKNOWN_GRADE', statusText(unknown));
+  const twice = await createBell(c, { ...body, bellScheduleName: `${c.label} Grade twice` });
+  r.expect('a second active bell for the same grade and day type is refused', twice.status === 409 && twice.code === 'BELL_GRADE_CONFLICT', statusText(twice));
+  const asDefault = await setDefault(c, id);
+  r.expect('a bell with grades cannot be the school default', asDefault.status === 400 && asDefault.code === 'BELL_DEFAULT_HAS_GRADES', statusText(asDefault));
+  if (regularDay) {
+    type Profile = { bell: { bellScheduleId: string | null } | null; gradeBells?: Array<{ gradeLevels: string[]; bell: { bellScheduleId: string | null } }> };
+    const mine = await c.api.get<Profile>(`/schools/${SCHOOL}/shift-profile`, { date: regularDay, gradeLevel: other });
+    r.expect('shift-profile for the grade gives its bell', mine.body?.bell?.bellScheduleId === id, statusText(mine));
+    const theirs = await c.api.get<Profile>(`/schools/${SCHOOL}/shift-profile`, { date: regularDay, gradeLevel: run });
+    r.expect('shift-profile for another grade does not', ok(theirs) && theirs.body?.bell?.bellScheduleId !== id, statusText(theirs));
+    const all = await c.api.get<Profile>(`/schools/${SCHOOL}/shift-profile`, { date: regularDay });
+    r.expect('shift-profile without a grade lists the grade bell', all.body?.gradeBells?.some((g) => g.bell.bellScheduleId === id) === true && all.body?.bell?.bellScheduleId !== id, statusText(all));
+  } else r.skip('grade bell resolution', 'no regular school day');
+  const off = await c.api.patch(`/schools/${SCHOOL}/bell-schedules/${id}`, { isActive: false });
+  r.status('switching the grade bell off', off, 200);
+}
+
 async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<void> {
   r.section('A3 timetable');
   if (c.staff.length < 4) return r.skip('A3', 'STAFF_IDS must name 4 teachers at SCHOOL_ID (the first is the TEACHER_TOKEN user)');
@@ -467,7 +516,7 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
   const loads = periodsPerTeacher(CLASSES, classBlocks.length, 4);
   r.expect('the modelled week gives each teacher 4–7 periods a day', loads.every((n) => n >= 4 && n <= 7) || classBlocks.length < 7, loads.join(', '));
 
-  const grade = env.GRADE || (await c.api.get<{ enabledGradeLevels?: string[] }>(`/schools/${SCHOOL}`)).body?.enabledGradeLevels?.[0] || '1';
+  const grade = (await runGrades(c)).run;
   const courses: string[] = [];
   for (let p = 0; p < classBlocks.length; p++) {
     const res = await c.api.post<{ courseId: string }>('/academics/courses', {
@@ -734,6 +783,7 @@ async function main(): Promise<void> {
   try {
     const { regularDay } = await a1(c);
     const b = await a2(c, regularDay);
+    await a2Grades(c, regularDay);
     await a3(c, regularDay, b);
   } catch (err) {
     r.record('run', 'fail', `stopped: ${(err as Error).message}`);
