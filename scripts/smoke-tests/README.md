@@ -183,11 +183,10 @@ school of the dev tenant, then deletes everything it made:
 Academic years cannot be deleted, so the suite works in the school's current
 year rather than opening one.
 
-**Known gaps.** A check tied to an open #1638 item (B2 seed region,
-B3 shifts, B4 period length, B6 exam bell by date, B7 whole-school timetable) is
-reported as `skip (gap Bn)` while the deployed backend still behaves the old
-way, and passes once it does. The PR that lands an item removes it from
-`KNOWN_GAPS` in `lib/scheduling-calendar-model.ts`, which makes its checks
+**Known gaps.** A check tied to an open #1638 item (the list is `KNOWN_GAPS`
+in `lib/scheduling-calendar-model.ts`) is reported as `skip (gap Bn)` while the
+deployed backend still behaves the old way, and passes once it does. The PR
+that lands an item removes it from that list, which makes its checks
 strict. `SCHED_E2E_STRICT=1` fails every open gap.
 
 | Variable | What it is |
