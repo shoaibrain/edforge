@@ -35,7 +35,7 @@ describe('toEdFiBellSchedule', () => {
   ];
 
   it('counts instructional time and class periods by isAcademic, and spans every block', () => {
-    const out = toEdFiBellSchedule(bell(blocks), SCHOOL);
+    const out = toEdFiBellSchedule(bell(blocks), SCHOOL)!;
     expect(out.totalInstructionalTime).toBe(80);
     expect(out.classPeriods.map((c) => c.classPeriodReference)).toEqual([
       { classPeriodName: 'Period 1', schoolId: SCHOOL },
@@ -48,7 +48,7 @@ describe('toEdFiBellSchedule', () => {
   });
 
   it('counts an academic block whose type is not "instructional" (homeroom)', () => {
-    const out = toEdFiBellSchedule(bell([block('Homeroom', '10:00', '10:15', { periodType: 'homeroom' })]), SCHOOL);
+    const out = toEdFiBellSchedule(bell([block('Homeroom', '10:00', '10:15', { periodType: 'homeroom' })]), SCHOOL)!;
     expect(out.totalInstructionalTime).toBe(15);
   });
 
@@ -57,15 +57,32 @@ describe('toEdFiBellSchedule', () => {
       dates: ['2026-12-15', '2026-12-14', '2026-12-15'],
       gradeLevelDescriptors: ['uri://ed-fi.org/GradeLevelDescriptor#First grade'],
       classPeriodNames: new Map([[id(11), 'Day Period 1']]),
-    });
+    })!;
     expect(out.alternateDayName).toBe('B Day');
     expect(out.dates).toEqual([{ date: '2026-12-14' }, { date: '2026-12-15' }]);
     expect(out.gradeLevels).toEqual([{ gradeLevelDescriptor: 'uri://ed-fi.org/GradeLevelDescriptor#First grade' }]);
     expect(out.classPeriods.map((c) => c.classPeriodReference.classPeriodName)).toEqual(['Day Period 1', 'Period 2']);
   });
+
+  it('returns null for a bell with no academic block (Ed-Fi needs at least one class period)', () => {
+    expect(toEdFiBellSchedule(bell([block('Tiffin', '10:40', '11:10', { periodType: 'lunch', isAcademic: false })]), SCHOOL)).toBeNull();
+  });
 });
 
 describe('ClassPeriod', () => {
+  it('keeps every name within 60 characters, shortening the period set before the name', () => {
+    const longSet = 'S'.repeat(50);
+    const names = edFiClassPeriodNames([
+      period(1, 'Period 1', '10:00', '10:40', { periodSet: longSet }),
+      period(2, 'Period 1', '06:00', '06:40', { periodSet: `${'T'.repeat(55)}` }),
+      period(3, 'N'.repeat(70), '11:00', '11:40'),
+    ]);
+    expect([...names.values()].every((n) => n.length <= 60)).toBe(true);
+    expect(names.get(id(1))).toBe(`${'S'.repeat(50)} Period 1`);
+    expect(names.get(id(2))).toBe(`${'T'.repeat(51)} Period 1`);
+    expect(toEdFiClassPeriod(period(3, 'N'.repeat(70), '11:00', '11:40'), SCHOOL).classPeriodName).toHaveLength(60);
+  });
+
   it('maps the meeting time as HH:MM:SS with the EdForge fields in _ext', () => {
     expect(toEdFiClassPeriod(period(1, 'Period 1', '10:00', '10:40', { periodSet: 'Day' }), SCHOOL, { officialAttendancePeriod: true })).toEqual({
       classPeriodName: 'Period 1',
