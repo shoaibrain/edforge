@@ -1223,17 +1223,13 @@ export class AttendanceService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Query attendance records for this school+date
-    const result = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-      client,
-      'GSI3',
-      GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date),
-      'SCH_ATTEND#',
-      'begins_with',
-      undefined,
-      undefined,
-      undefined,
-      1000
-    );
+    // #1665 — every page: a school with over 1,000 records on one date must
+    // not lose the later ones.
+    const result = {
+      items: await this.everyGSIPage<SchoolAttendance>(
+        client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#',
+      ),
+    };
 
     // Row-level security: filter attendance records by user's data scope
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
@@ -1244,17 +1240,12 @@ export class AttendanceService {
     let enrolledStudents: Enrollment[] = cachedEnrollments || [];
     if (enrolledStudents.length === 0 && academicYearId) {
       try {
-        const enrollmentResult = await this.dynamoDBClient.queryGSI<Enrollment>(
-          client,
-          'GSI1',
-          GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-          `ENROLLMENT#${academicYearId}`,
-          'begins_with',
-          'entityType = :entityType',
-          { ':entityType': 'ENROLLMENT' },
-          undefined,
-          1000,
-        );
+        const enrollmentResult = {
+          items: await this.everyGSIPage<Enrollment>(
+            client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${academicYearId}`,
+            'entityType = :entityType', { ':entityType': 'ENROLLMENT' },
+          ),
+        };
         enrolledStudents = enrollmentResult.items.filter(
           e => e.status === 'enrolled' || e.status === 'active',
         );
@@ -1592,17 +1583,12 @@ export class AttendanceService {
     if (academicYearId) {
       try {
         const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-        const enrollmentResult = await this.dynamoDBClient.queryGSI<Enrollment>(
-          client,
-          'GSI1',
-          GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-          `ENROLLMENT#${academicYearId}`,
-          'begins_with',
-          'entityType = :entityType',
-          { ':entityType': 'ENROLLMENT' },
-          undefined,
-          1000,
-        );
+        const enrollmentResult = {
+          items: await this.everyGSIPage<Enrollment>(
+            client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${academicYearId}`,
+            'entityType = :entityType', { ':entityType': 'ENROLLMENT' },
+          ),
+        };
         cachedEnrollments = enrollmentResult.items.filter(
           e => e.status === 'enrolled' || e.status === 'active',
         );
@@ -2562,6 +2548,16 @@ export class AttendanceService {
         },
       });
     }
+  }
+
+  private everyGSIPage<T>(
+    client: DynamoDBDocumentClient, index: string, pk: string, skPrefix: string,
+    filter?: string, values?: Record<string, unknown>,
+  ): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<T>(client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey);
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 
   /**
