@@ -67,6 +67,11 @@ import {
   type UpdateSchoolGradeLevelsDto,
 } from '@aibrains/shared-types';
 
+function toMinutes(time: string): number {
+  const [h, m] = time.split(':').map(Number);
+  return h * 60 + m;
+}
+
 /**
  * ACAD-2.B09 (#1256.3) — refuses a grade change that newly enables a
  * reporting band beside the labels that report as it (ECD with PG/NUR, PPC
@@ -1716,8 +1721,11 @@ export class SchoolsService {
       EntityKeyBuilder.school(schoolId),
     );
 
-    // Field governance: config fields locked during active academic year
-    const CONFIG_LOCKED_FIELDS = ['gradingScale', 'schoolDays', 'startTime', 'endTime', 'periodDuration', 'academicCalendarType'];
+    // Field governance: config fields locked during active academic year.
+    // #1694 — school hours are not: they only bound the bells checked against
+    // them, so a school that finds its real day after opening the year can
+    // correct them, provided no live bell is left outside.
+    const CONFIG_LOCKED_FIELDS = ['gradingScale', 'schoolDays', 'periodDuration', 'academicCalendarType'];
     const lockedFieldsInUpdate = CONFIG_LOCKED_FIELDS.filter(f => (updateDto as any)[f] !== undefined);
     const forceOverride = (updateDto as any).forceOverride === true;
     const overrideReason = (updateDto as any).overrideReason as string | undefined;
@@ -1739,6 +1747,10 @@ export class SchoolsService {
         }
         this.logger.warn(`FORCE OVERRIDE CONFIG: User ${context.userId} overriding locked config fields [${lockedFieldsInUpdate.join(', ')}] on school ${schoolId}. Reason: ${overrideReason}`);
       }
+    }
+
+    if (updateDto.startTime !== undefined || updateDto.endTime !== undefined) {
+      await this.assertSchoolHoursChange(client, schoolId, config, updateDto, context);
     }
 
     const updates: string[] = [];
@@ -1841,6 +1853,40 @@ export class SchoolsService {
   // SchoolConfiguration rows are now created ONLY by `createSchool` with
   // country-merged defaults (see `getDefaultConfigForCountry` at ~line 144).
   // Any caller hitting an unknown schoolId gets a 404 — no orphan side-effect.
+
+  /**
+   * #1694 — new school hours must run forward (start before end), and a
+   * narrowing may not leave a live school-wide bell outside them. Widening
+   * never strands a bell, so it skips the read.
+   */
+  private async assertSchoolHoursChange(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    config: SchoolConfiguration,
+    updateDto: UpdateSchoolConfigDto,
+    context: RequestContext,
+  ): Promise<void> {
+    const oldStart = config.startTime || '08:00';
+    const oldEnd = config.endTime || '15:30';
+    const startTime = updateDto.startTime ?? oldStart;
+    const endTime = updateDto.endTime ?? oldEnd;
+    if (toMinutes(startTime) >= toMinutes(endTime)) {
+      throw new BadRequestException({
+        code: 'SCHOOL_HOURS_INVALID',
+        message: `The school's start time ${startTime} must be before its end time ${endTime}`,
+      });
+    }
+    const narrows = toMinutes(startTime) > toMinutes(oldStart) || toMinutes(endTime) < toMinutes(oldEnd);
+    if (!narrows) return;
+    const stranded = await this.bellScheduleService.bellsOutsideSchoolHours(client, schoolId, { startTime, endTime }, context);
+    if (stranded.length > 0) {
+      throw new ConflictException({
+        code: 'SCHOOL_HOURS_EXCLUDE_BELL',
+        message: `${stranded.map((b) => b.bellScheduleName).join(', ')} would fall outside ${startTime}–${endTime}. Change those bells first.`,
+        meta: { bellSchedules: stranded },
+      });
+    }
+  }
 
   /**
    * #1628 R4B-4: outside TenantAdmin, only the school's Principal may change
