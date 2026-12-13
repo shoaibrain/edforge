@@ -43,6 +43,7 @@
     "test:abac": "cd server/application && npm run test:abac",
     "test:coverage": "cd server/application && npm run test:coverage",
     "test:scripts": "npx jest --config scripts/jest.config.js",
+    "mirror:build": "esbuild scripts/tenant-mirror/browser-entry.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=${MIRROR_OUT:-/tmp/edforge-mirror-export.js}",
     "test:authorizer-py": "PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest -q -p no:cacheprovider server/lib/shared-infra/layers-tests",
     "core:seed-personas": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/operations/core-seed-personas.ts",
     "core:smoke": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/smoke-tests/core-iam-smoke.ts",
