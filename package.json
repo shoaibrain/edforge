@@ -51,7 +51,6 @@
     "smoke:post-deploy": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/smoke-tests/post-deploy-readonly.ts",
     "smoke:academics-wave1-writes": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/smoke-tests/academics-wave1-writes.ts",
     "smoke:academics-wave1-behaviour": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/smoke-tests/academics-wave1-behaviour.ts",
-    "smoke:attendance-baseline": "npx ts-node --compiler-options '{\"module\":\"commonjs\"}' scripts/smoke-tests/attendance-baseline.ts",
     "typecheck:qa-scripts": "tsc -p scripts/smoke-tests/tsconfig.qa.json",
     "smoke:identity": "npx ts-node scripts/smoke-tests/identity-service-flow.ts",
     "smoke:identity:debug": "LOG_LEVEL=debug npx ts-node scripts/smoke-tests/identity-service-flow.ts",

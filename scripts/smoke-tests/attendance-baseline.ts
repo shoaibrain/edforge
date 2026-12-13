@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
  * ATT-S0.01 (#1653): read-only attendance baseline and drift harness.
- * `npm run smoke:attendance-baseline`.
+ * Run with `npx ts-node` (no npm script, so package.json stays untouched).
  *
  * Reads, for one school, year, date and month: the classrooms list (every
  * page), the sections summary and the attendance overview for the date, the
@@ -14,7 +14,7 @@
  * monthly report's `format=auto` (which logs a download).
  *
  *   export EDFORGE_API_BASE=… EDFORGE_JWT=<TenantAdmin id token>   # never committed
- *   npm run smoke:attendance-baseline -- --school <id> --year <id> --date <YYYY-MM-DD> \
+ *   npx ts-node --compiler-options '{"module":"commonjs"}' scripts/smoke-tests/attendance-baseline.ts --school <id> --year <id> --date <YYYY-MM-DD> \
  *     --month <YYYY-MM calendar month> --confirm-tenant <tenant name> \
  *     [--environment non-prod|prod] [--report <path outside the repo>]
  * Exit 1 when the reads fail or drift is found, 2 on a usage error.
@@ -65,7 +65,10 @@ async function sectionDay(ctx: Ctx, sectionId: string, date: string): Promise<Se
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  const ctx = await setup(argv, { script: 'smoke:attendance-baseline', required: ['school', 'year', 'date', 'month', 'confirm-tenant'] });
+  if (!['school', 'year', 'date', 'month', 'confirm-tenant'].every((f) => flagOf(argv, f))) {
+    console.error('usage: see the header of scripts/smoke-tests/attendance-baseline.ts');
+  }
+  const ctx = await setup(argv, { script: 'ts-node scripts/smoke-tests/attendance-baseline.ts', required: ['school', 'year', 'date', 'month', 'confirm-tenant'] });
   const date = flagOf(argv, 'date')!;
   const month = flagOf(argv, 'month')!;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}$/.test(month)) {
