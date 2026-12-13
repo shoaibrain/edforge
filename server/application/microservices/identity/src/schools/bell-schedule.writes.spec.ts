@@ -167,11 +167,21 @@ describe('BellScheduleService.createBellSchedule — audit', () => {
 });
 
 describe('BellScheduleService.deleteBellSchedule — referential checks (#1627 item 8)', () => {
-  it('409 BELL_SCHEDULE_IN_USE for the default schedule', async () => {
-    const { svc, ddb } = build({ row: stored('b1', { isDefault: true }) });
-    const err = await svc.deleteBellSchedule(SCHOOL, 'b1', ctx).catch((e) => e);
+  it('the preset default can be deleted once shift bells cover every grade', async () => {
+    const preset = stored('preset', { isDefault: true });
+    const shifts = [stored('morning', { gradeLevels: ['4', '5'] }), stored('day', { gradeLevels: ['1', '2', '3'] })];
+    const { svc, ddb } = build({ row: preset, pages: [[preset, ...shifts]], school: { enabledGradeLevels: ['1', '2', '3', '4', '5'] } });
+    await svc.deleteBellSchedule(SCHOOL, 'preset', ctx);
+    expect(ddb.deleteItem).toHaveBeenCalled();
+  });
+
+  it('409 BELL_LEAVES_GRADES_UNCOVERED when deleting a bell leaves a grade with no bell', async () => {
+    const preset = stored('preset', { isDefault: true });
+    const morning = stored('morning', { gradeLevels: ['4', '5'] });
+    const { svc, ddb } = build({ row: preset, pages: [[preset, morning]], school: { enabledGradeLevels: ['1', '4', '5'] } });
+    const err = await svc.deleteBellSchedule(SCHOOL, 'preset', ctx).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictException);
-    expect(err.getResponse()).toMatchObject({ code: 'BELL_SCHEDULE_IN_USE', reason: 'default' });
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { gradeLevels: ['1'] } });
     expect(ddb.deleteItem).not.toHaveBeenCalled();
   });
 
@@ -314,5 +324,47 @@ describe('BellScheduleService.bellsOutsideSchoolHours (#1694)', () => {
     });
     const out = await svc.bellsOutsideSchoolHours({} as never, SCHOOL, narrowed, ctx);
     expect(out.map((b) => b.bellScheduleId)).toEqual(['graded-no-hours']);
+  });
+});
+
+describe('BellScheduleService.updateBellSchedule — an end date can be cleared', () => {
+  it('endDate: null removes the end so the bell runs open-ended again', async () => {
+    const { svc, ddb } = build({ row: stored('winter', { endDate: '2027-02-15' }) });
+    await svc.updateBellSchedule(SCHOOL, 'winter', updateBellScheduleSchema.parse({ endDate: null }), ctx);
+    const expression = ddb.updateItem.mock.calls[0][3] as string;
+    expect(expression).toMatch(/ REMOVE endDate$/);
+    expect(expression).not.toContain(':endDate');
+  });
+
+  it('a date still sets the end, and an empty string is still refused', () => {
+    expect(updateBellScheduleSchema.parse({ endDate: '2027-03-01' }).endDate).toBe('2027-03-01');
+    expect(updateBellScheduleSchema.safeParse({ endDate: '' }).success).toBe(false);
+  });
+});
+
+describe('BellScheduleService.updateBellSchedule — a seasonal end may not leave grades with no bell', () => {
+  const school = { enabledGradeLevels: ['1', '2'] };
+  const summer = stored('summer', { gradeLevels: ['1', '2'], effectiveDate: '2026-04-14' });
+
+  it('409 when ending the only bell for grades leaves them uncovered the next day', async () => {
+    const { svc, ddb } = build({ row: summer, pages: [[summer]], school });
+    const err = await svc.updateBellSchedule(SCHOOL, 'summer', updateBellScheduleSchema.parse({ endDate: '2099-11-30' }), ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-12-01', gradeLevels: ['1', '2'] } });
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('a winter bell starting the next day lets the summer bell end', async () => {
+    const winter = stored('winter', { gradeLevels: ['1', '2'], effectiveDate: '2099-12-01', endDate: '2100-02-15' });
+    const { svc, ddb } = build({ row: summer, pages: [[summer, winter]], school });
+    await svc.updateBellSchedule(SCHOOL, 'summer', updateBellScheduleSchema.parse({ endDate: '2099-11-30' }), ctx);
+    expect(ddb.updateItem).toHaveBeenCalled();
+  });
+
+  it('turning off the preset is refused while a grade has no shift', async () => {
+    const preset = stored('preset', { isDefault: true });
+    const morning = stored('morning', { gradeLevels: ['2'] });
+    const { svc } = build({ row: preset, pages: [[preset, morning]], school });
+    const err = await svc.updateBellSchedule(SCHOOL, 'preset', { isActive: false }, ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { gradeLevels: ['1'] } });
   });
 });
