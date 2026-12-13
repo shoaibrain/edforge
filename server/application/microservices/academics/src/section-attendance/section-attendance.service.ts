@@ -55,15 +55,12 @@ import {
   createSectionAttendanceTakenEntity,
 } from '../common/entities/section-attendance-taken.entity';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { resolveAttendanceYear, YearSpan } from './attendance-year';
 import { SchoolAttendancDerivationService } from '../common/services/school-attendance-derivation.service';
 
 // In-memory caches
-interface CalendarCacheEntry {
-  data: CalendarDateResponse | null;
-  cachedAt: number;
-}
 interface YearCacheEntry {
   data: YearSpan | null;
   cachedAt: number;
@@ -79,7 +76,6 @@ const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000;
 @Injectable()
 export class SectionAttendanceService {
   private readonly logger = new Logger(SectionAttendanceService.name);
-  private readonly calendarCache = new Map<string, CalendarCacheEntry>();
   private readonly studentNameCache = new Map<string, StudentNameCacheEntry>();
   private readonly yearCache = new Map<string, YearCacheEntry>();
 
@@ -790,44 +786,13 @@ export class SectionAttendanceService {
   // HELPERS
   // ============================================================================
 
-  /**
-   * Validate that the date is an instructional day
-   */
   private async validateInstructionalDay(
     schoolId: string,
     date: string,
     context: RequestContext,
   ): Promise<void> {
-    const cacheKey = `${schoolId}:${date}`;
-    const cached = this.calendarCache.get(cacheKey);
-    const now = Date.now();
-
-    if (cached && now - cached.cachedAt < CALENDAR_CACHE_TTL_MS) {
-      this.logger.debug(`validateInstructionalDay: calendar cache HIT for ${cacheKey}`);
-      if (cached.data && !cached.data.isInstructionalDay) {
-        throw new BadRequestException(
-          `Cannot record attendance for ${date}: not an instructional day`,
-        );
-      }
-      return;
-    }
-
-    this.logger.debug(`validateInstructionalDay: calendar cache MISS for ${cacheKey}, fetching`);
-    try {
-      const calendarDate = await this.identityClient.getCalendarDate(schoolId, date, context);
-      this.calendarCache.set(cacheKey, { data: calendarDate, cachedAt: now });
-
-      if (calendarDate && !calendarDate.isInstructionalDay) {
-        throw new BadRequestException(
-          `Cannot record attendance for ${date}: not an instructional day`,
-        );
-      }
-    } catch (error: any) {
-      if (error instanceof BadRequestException) throw error;
-      // Graceful degradation: if calendar service is down, allow attendance
-      this.logger.warn(`Calendar validation failed for ${date}, allowing attendance: ${error.message}`);
-      this.calendarCache.set(cacheKey, { data: null, cachedAt: now });
-    }
+    await assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
+      (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}, allowing: ${(err as Error)?.message}`)));
   }
 
   /**
