@@ -1699,7 +1699,7 @@ describe('SchoolsService', () => {
         mockDB.query.mockResolvedValueOnce({ items: Array(counts.terms).fill({ entityType: 'TERM', isActive: true }) });
       }
       mockDB.query.mockResolvedValueOnce({
-        items: Array(counts.bells).fill({ entityType: 'BELLSCHEDULE', isDefault: true, periodCount: 8 }),
+        items: Array(counts.bells).fill({ entityType: 'BELLSCHEDULE', isDefault: true, periodCount: 8, classPeriods: Array(8).fill({}) }),
       });
       if (counts.current > 0) {
         mockDB.query.mockResolvedValueOnce({ items: Array(counts.dates).fill({ entityType: 'CALENDARDATE', academicYearId: 'ay-current' }) });
@@ -1879,7 +1879,7 @@ describe('SchoolsService', () => {
       if (counts.current > 0) {
         mockDB.query.mockResolvedValueOnce({ items: Array(counts.terms).fill({ entityType: 'TERM', isActive: true }) });
       }
-      mockDB.query.mockResolvedValueOnce({ items: Array(counts.bells).fill({ isDefault: true, periodCount: 8 }) });
+      mockDB.query.mockResolvedValueOnce({ items: Array(counts.bells).fill({ isDefault: true, periodCount: 8, classPeriods: Array(8).fill({}) }) });
       if (counts.current > 0) {
         mockDB.query.mockResolvedValueOnce({ items: Array(counts.dates).fill({ entityType: 'CALENDARDATE', academicYearId: 'ay-current' }) });
       }
@@ -2054,22 +2054,22 @@ describe('SchoolsService', () => {
     }
 
     it('a single-period default bell-schedule is NOT counted (placeholder)', async () => {
-      mockPabsonWithBells([{ isDefault: true, periodCount: 1 }]);
+      mockPabsonWithBells([{ isDefault: true, periodCount: 1, classPeriods: Array(1).fill({}) }]);
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       const bell = result.requirements.find((r) => r.key === 'bell_schedule')!;
       expect(bell.met).toBe(false);
       expect(bell.current).toBe(0);
     });
 
-    it('a non-default multi-period bell-schedule is NOT counted', async () => {
-      mockPabsonWithBells([{ isDefault: false, periodCount: 8 }]);
+    it('a school-wide multi-period bell counts even when it is not flagged default', async () => {
+      mockPabsonWithBells([{ isDefault: false, periodCount: 8, classPeriods: Array(8).fill({}) }]);
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       const bell = result.requirements.find((r) => r.key === 'bell_schedule')!;
-      expect(bell.met).toBe(false);
+      expect(bell.met).toBe(true);
     });
 
     it('a default + multi-period bell-schedule DOES count', async () => {
-      mockPabsonWithBells([{ isDefault: true, periodCount: 8 }]);
+      mockPabsonWithBells([{ isDefault: true, periodCount: 8, classPeriods: Array(8).fill({}) }]);
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       const bell = result.requirements.find((r) => r.key === 'bell_schedule')!;
       expect(bell.met).toBe(true);
@@ -2077,7 +2077,7 @@ describe('SchoolsService', () => {
     });
 
     it('grandfather: ACTIVE school with single-period placeholder still has met=true', async () => {
-      mockPabsonWithBells([{ isDefault: true, periodCount: 1 }], 'active');
+      mockPabsonWithBells([{ isDefault: true, periodCount: 1, classPeriods: Array(1).fill({}) }], 'active');
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       const bell = result.requirements.find((r) => r.key === 'bell_schedule')!;
       expect(bell.met).toBe(true);
@@ -2102,7 +2102,7 @@ describe('SchoolsService', () => {
       mockDynamoDBClient.query
         .mockResolvedValueOnce({ items: [] })                                          // findCurrentAcademicYear
         .mockResolvedValueOnce({ items: [] })                                          // academic_year_active
-        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 8 }] });      // bells
+        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 8, classPeriods: Array(8).fill({}) }] });      // bells
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       expect(result.canActivate).toBe(false);
       const ay = result.requirements.find((r) => r.key === 'academic_year_active')!;
@@ -2141,7 +2141,7 @@ describe('SchoolsService', () => {
           items: [{ entityType: 'TERM', isActive: true }],
         })
         // 4. bell_schedule
-        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 7 }] })
+        .mockResolvedValueOnce({ items: [{ isDefault: true, periodCount: 7, classPeriods: Array(7).fill({}) }] })
         // 5. calendar_generated scoped to ay-2083 (page 1 empty because page 1 was prior-year dates, page 2 has ay-2083 dates)
         .mockResolvedValueOnce({ items: [], lastEvaluatedKey: pageToken })
         .mockResolvedValueOnce({ items: [{ entityType: 'CALENDARDATE', academicYearId: 'ay-2083' }] });

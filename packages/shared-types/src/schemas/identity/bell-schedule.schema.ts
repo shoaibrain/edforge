@@ -141,7 +141,10 @@ export type CreateBellScheduleDto = z.infer<typeof createBellScheduleSchema>;
 // Update Bell Schedule Schema
 // ============================================
 
-export const updateBellScheduleSchema = createBellScheduleSchema.partial();
+// endDate: null clears it, so a bell that was given an end can run open-ended again.
+export const updateBellScheduleSchema = createBellScheduleSchema.partial().extend({
+  endDate: dateSchema.nullable().optional(),
+});
 
 export type UpdateBellScheduleDto = z.infer<typeof updateBellScheduleSchema>;
 
