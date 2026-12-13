@@ -1556,6 +1556,24 @@ export class AttendanceService {
   // ============================================
 
   /**
+   * GET /academics/attendance/trend (validation F-01): the rate is over the
+   * year's enrolled students, as the overview's is. Without an
+   * academicYearId the school's current year is used; when none can be read
+   * the rate falls back to recorded students, as before.
+   */
+  async getSchoolAttendanceTrend(
+    schoolId: string,
+    startDate: string,
+    endDate: string,
+    context: RequestContext,
+    academicYearId?: string,
+  ): Promise<DailyAttendanceSummaryDto[]> {
+    const yearId = academicYearId
+      ?? (await this.identityClient.getCurrentAcademicYear(schoolId, context).catch(() => null))?.yearId;
+    return this.getAttendanceTrend(schoolId, startDate, endDate, context, yearId);
+  }
+
+  /**
    * Get attendance trend (daily summaries) over a date range
    * Task 1.7: Parallelized with bounded concurrency (batches of 10)
    */
