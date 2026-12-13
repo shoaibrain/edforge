@@ -28,6 +28,13 @@ export interface HttpClientConfig {
   };
 }
 
+/** Whether an error means the downstream service did not answer properly: no response, a 429 or a 5xx. */
+export function isServiceFailure(error: any): boolean {
+  const status = error?.response?.status ?? error?.statusCode;
+  if (typeof status !== 'number') return true;
+  return status === 429 || status >= 500;
+}
+
 @Injectable()
 export class HttpClientService {
   private readonly logger = new Logger(HttpClientService.name);
@@ -212,8 +219,12 @@ export class HttpClientService {
       this.circuitBreaker.recordSuccess(serviceKey);
       return response;
     } catch (error: any) {
-      // Record failure
-      this.circuitBreaker.recordFailure(serviceKey);
+      // A 4xx is the service answering (a 404 for a date with no calendar
+      // row, a 400, a 409): it counts as healthy. Only no answer, a 429 or a
+      // 5xx opens the circuit; counting 404s opened it on a burst of
+      // ordinary attendance writes (validation F-07).
+      if (isServiceFailure(error)) this.circuitBreaker.recordFailure(serviceKey);
+      else this.circuitBreaker.recordSuccess(serviceKey);
 
       // Check if it's a circuit breaker error
       if (error.isCircuitBreakerOpen) {
