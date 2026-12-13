@@ -37,6 +37,9 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
       batchGetItems: jest.fn().mockResolvedValue([]),
       putItem: jest.fn().mockResolvedValue(undefined),
       updateItem: jest.fn().mockResolvedValue(undefined),
+      queryGSI: jest.fn().mockResolvedValue({
+        items: [{ studentId: STUDENT_ID, isActive: true, enrolledAt: '2026-04-14T00:00:00Z' }], hasMore: false,
+      }),
     };
     const mockEvents: any = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) });
     const mockDataScope: any = {
@@ -148,5 +151,58 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
 
     expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('SectionAttendanceService — only students on the roster that day (#1665)', () => {
+  const LATER = '22222222-0000-4000-8000-000000000009';
+  let service: SectionAttendanceService;
+  let db: any;
+
+  beforeEach(() => {
+    db = {
+      getClient: jest.fn().mockResolvedValue({}),
+      batchGetItems: jest.fn().mockResolvedValue([]),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      updateItem: jest.fn().mockResolvedValue(undefined),
+      getItem: jest.fn().mockResolvedValue(null),
+      queryGSI: jest.fn().mockResolvedValue({
+        items: [
+          { studentId: STUDENT_ID, isActive: false, enrolledAt: '2026-04-14T00:00:00Z', endDate: '2026-06-30', dropReason: 'withdrawn' },
+          { studentId: LATER, isActive: true, enrolledAt: '2026-06-10T00:00:00Z' },
+        ],
+        hasMore: false,
+      }),
+    };
+    const events: any = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) });
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({}), isStudentInScope: jest.fn().mockReturnValue(true), checkSectionWrite: jest.fn().mockResolvedValue(undefined) };
+    service = new SectionAttendanceService(db, events, {} as any, scope, { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined) } as any, new AcademicAuditService(db));
+    jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
+    jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
+  });
+
+  it('a backdated roll accepts a student withdrawn later but still in the classroom that day', async () => {
+    await service.recordBulkSectionAttendance({ ...baseDto, date: '2026-06-05' } as any, context);
+    expect(db.putItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a student who joined after the date, with no write', async () => {
+    const dto = { ...baseDto, date: '2026-06-05', records: [...baseDto.records, { studentId: LATER, status: 'present' }] };
+    await expect(service.recordBulkSectionAttendance(dto as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER', meta: { studentIds: [LATER] } } });
+    expect(db.putItem).not.toHaveBeenCalled();
+    expect(db.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses a student whose classroom stay ended before the date', async () => {
+    await expect(service.recordBulkSectionAttendance({ ...baseDto, date: '2026-07-01' } as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' } });
+  });
+
+  it('the single-record write applies the same rule', async () => {
+    await expect(service.recordSectionAttendance({ ...baseDto, studentId: LATER, status: 'present' } as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' } });
+    expect(db.putItem).not.toHaveBeenCalled();
   });
 });
