@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import axios from 'axios';
 import { runWithLogContext } from '@app/logger';
-import { HttpClientService, RequestContext } from './http-client.service';
+import { HttpClientService, RequestContext, isServiceFailure } from './http-client.service';
 import { CircuitBreakerService } from './circuit-breaker.service';
 import { RetryStrategyService } from './retry-strategy.service';
 
@@ -123,6 +123,28 @@ describe('HttpClientService', () => {
       await expect(service.get('http://test-service/test')).rejects.toMatchObject({
         isCircuitBreakerOpen: true
       });
+    });
+  });
+
+  describe('which errors count against the breaker (validation F-07)', () => {
+    const serviceKey = 'test-service/identity';
+    const answer = (status: number) => Object.assign(new Error(`status ${status}`), { response: { status } });
+
+    it('a burst of 404s (dates with no calendar row) never opens the circuit', async () => {
+      (service as any).axiosInstance.get = jest.fn().mockRejectedValue(answer(404));
+      for (let i = 0; i < 20; i++) {
+        await expect(service.get('http://test-service/test')).rejects.toMatchObject({ response: { status: 404 } });
+      }
+      expect(circuitBreaker.getState(serviceKey)).toBe('CLOSED');
+    });
+
+    it('5xx answers still open it', async () => {
+      jest.spyOn(retryStrategy, 'executeWithRetry').mockImplementation(async (fn: any) => fn());
+      (service as any).axiosInstance.get = jest.fn().mockRejectedValue(answer(503));
+      for (let i = 0; i < 5; i++) {
+        await expect(service.get('http://test-service/test')).rejects.toBeDefined();
+      }
+      expect(circuitBreaker.getState(serviceKey)).toBe('OPEN');
     });
   });
 
@@ -271,5 +293,15 @@ describe('HttpClientService — X-Correlation-Id forwarding (#506 G1)', () => {
     const headers = headersOf(axiosInstance.get);
     expect(headers).not.toHaveProperty('X-Correlation-Id');
     expect(headers).toMatchObject({ Authorization: 'Bearer jwt-abc', 'X-Tenant-Id': 'tenant-1', 'X-User-Id': 'user-1' });
+  });
+});
+
+describe('isServiceFailure', () => {
+  it('treats no answer, 429 and 5xx as failures and any other 4xx as an answer', () => {
+    expect(isServiceFailure(new Error('ECONNRESET'))).toBe(true);
+    expect(isServiceFailure({ response: { status: 429 } })).toBe(true);
+    expect(isServiceFailure({ response: { status: 500 } })).toBe(true);
+    expect(isServiceFailure({ response: { status: 503 } })).toBe(true);
+    for (const status of [400, 401, 403, 404, 409, 422]) expect(isServiceFailure({ response: { status } })).toBe(false);
   });
 });
