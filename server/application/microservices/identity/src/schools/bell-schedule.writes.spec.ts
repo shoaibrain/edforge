@@ -368,3 +368,84 @@ describe('BellScheduleService.updateBellSchedule — a seasonal end may not leav
     expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { gradeLevels: ['1'] } });
   });
 });
+
+describe('BellScheduleService — a shift-only school swaps its seasonal bell (#1714 review)', () => {
+  // A stateful table: creates and the swap transaction change what later reads see, and the grade-clash check runs for real.
+  function school() {
+    const rows = new Map<string, Record<string, unknown>>();
+    const apply = (item: Record<string, unknown>) => rows.set(item.entityKey as string, item);
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getTableName: () => 'tbl',
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
+        key.endsWith('#CONFIG') ? HOURS : key === `SCHOOL#${SCHOOL}` ? { enabledGradeLevels: ['1', '2'] } : rows.get(key) ?? null),
+      putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>) => apply(item)),
+      updateItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows.get(key)),
+      deleteItem: jest.fn(),
+      firstMatch: jest.fn().mockResolvedValue(undefined),
+      transactWrite: jest.fn(async (_c: unknown, items: Array<Record<string, any>>) => {
+        for (const it of items) {
+          if (it.Put) apply(it.Put.Item);
+          if (it.Update) {
+            const row = rows.get(it.Update.Key.entityKey)!;
+            rows.set(it.Update.Key.entityKey, { ...row, endDate: it.Update.ExpressionAttributeValues[':end'] });
+          }
+        }
+      }),
+      query: jest.fn(async (...args: unknown[]) => {
+        const prefix = args[2] as string;
+        if (prefix.includes('#PERIOD#')) return { items: [], hasMore: false };
+        return { items: [...rows.values()], hasMore: false };
+      }),
+    };
+    const svc = new BellScheduleService(ddb as never, { emit: jest.fn().mockResolvedValue(undefined) } as never);
+    const create = (name: string, effectiveDate: string, extra: Record<string, unknown> = {}) =>
+      svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({
+        bellScheduleName: name, effectiveDate, gradeLevels: ['1', '2'],
+        classPeriods: [p(1, '10:00', '10:45'), p(2, '10:45', '11:30')], ...extra,
+      }), ctx);
+    const byName = (name: string) => [...rows.values()].find((r) => r.bellScheduleName === name)!;
+    return { svc, ddb, create, byName };
+  }
+
+  it('creating the winter bell ends the summer bell the day before, in one transaction', async () => {
+    const { ddb, create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05');
+    expect(byName('Summer').endDate).toBe('2099-01-04');
+    expect(byName('Winter').endDate).toBeUndefined();
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
+    expect(ddb.transactWrite.mock.calls[0][1]).toHaveLength(2);
+  });
+
+  it('spring after winter swaps again, and the summer bell is untouched', async () => {
+    const { create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05');
+    await create('Spring', '2099-03-01');
+    expect(byName('Summer').endDate).toBe('2099-01-04');
+    expect(byName('Winter').endDate).toBe('2099-02-28');
+  });
+
+  it('a winter bell with its own end date is refused when nothing times the grades after it', async () => {
+    const { create, byName } = school();
+    await create('Summer', '2026-04-14');
+    const err = await create('Winter', '2099-01-05', { endDate: '2099-02-28' }).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-03-01', gradeLevels: ['1', '2'] } });
+    expect(byName('Summer').endDate).toBeUndefined();
+  });
+
+  it('a bell that times only some of an earlier bell\'s grades is still a grade conflict', async () => {
+    const { create } = school();
+    await create('Summer', '2026-04-14');
+    const err = await create('Winter', '2099-01-05', { gradeLevels: ['1'] }).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_GRADE_CONFLICT' });
+  });
+
+  it('a bell starting on the same day as another for the same grades is still a grade conflict', async () => {
+    const { create } = school();
+    await create('Summer', '2099-01-05');
+    const err = await create('Winter', '2099-01-05').catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_GRADE_CONFLICT' });
+  });
+});

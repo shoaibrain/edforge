@@ -187,5 +187,5 @@ export function uncoveredGrades(
   return [...missing];
 }
 
-/** A bell still counts for activation: active, and not ended before `today` (it may start later). */
-export const notEnded = (today: string) => (b: CoverageBell): boolean => b.isActive !== false && !(b.endDate && b.endDate < today);
+/** A bell counts for activation only when it runs today: active, started and not ended. */
+export const inEffectOn = (date: string) => (b: CoverageBell): boolean => bellScheduleInEffect(b, date);
