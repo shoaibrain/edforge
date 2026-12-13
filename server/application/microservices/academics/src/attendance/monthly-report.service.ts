@@ -25,6 +25,7 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { CourseSection } from '../common/entities/course.entity';
+import { sectionOpenOn } from '../common/section-operational';
 import type { SchoolCalendarDay } from '@aibrains/shared-types';
 
 const DATE_READ_BATCH = 10;
@@ -184,8 +185,8 @@ export class MonthlyReportService {
     const sections = (await queryEveryPage<CourseSection>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<CourseSection>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
-        'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId',
-        { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId }, undefined, limit, true, startKey,
+        'entityType = :entityType AND academicYearId = :yearId',
+        { ':entityType': 'SECTION', ':yearId': academicYearId }, undefined, limit, true, startKey,
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     })).filter((s) => (s.currentEnrollment ?? 0) > 0 && this.dataScopeService.isSectionInScope(scope, s.sectionId));
@@ -194,7 +195,7 @@ export class MonthlyReportService {
     const recorded = await this.sectionsRecorded(client, context, schoolId, days.map((d) => d.date));
     const out: Array<{ date: string; sectionIds: string[] }> = [];
     for (const day of days) {
-      const meeting = sections.map((s) => ({ s, meetsToday: meetsOn(s, day.date, schoolWeek, true) }));
+      const meeting = sections.filter((s) => sectionOpenOn(s, day.date)).map((s) => ({ s, meetsToday: meetsOn(s, day.date, schoolWeek, true) }));
       const due = policy
         ? registerDue(meeting.map((m) => ({ keepsDailyRegister: m.s.keepsDailyRegister, meetsToday: m.meetsToday })))
         : meeting.map((m) => m.meetsToday !== false);

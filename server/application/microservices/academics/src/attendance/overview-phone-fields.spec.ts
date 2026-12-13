@@ -86,7 +86,7 @@ describe('sectionCompletion presentCount (#1612)', () => {
 
   it('counts rostered students recorded as attending; absent and excused are not present', async () => {
     const svc = build(
-      [{ sectionId: 'a', sectionNumber: 'A', courseName: 'Class 7' }],
+      [{ sectionId: 'a', courseId: 'c1', isActive: true, sectionNumber: 'A', courseName: 'Class 7' }],
       [rec('s1', 'a', 'present'), rec('s2', 'a', 'late'), rec('s3', 'a', 'absent'), rec('s4', 'a', 'excused'), rec('x', 'a', 'present'), rec('s5', 'b', 'present')],
       { a: ['s1', 's2', 's3', 's4', 's5'] },
     );
@@ -184,8 +184,8 @@ describe('attendance overview missing date and academicYearId (#1614)', () => {
     expect(sectionCall).toBeDefined();
     const filterExpr = sectionCall![5] as string;
     const exprValues = sectionCall![6] as Record<string, unknown>;
-    expect(filterExpr).toBe('entityType = :entityType AND isActive = :isActive');
-    expect(exprValues).toEqual({ ':entityType': 'SECTION', ':isActive': true });
+    expect(filterExpr).toBe('entityType = :entityType');
+    expect(exprValues).toEqual({ ':entityType': 'SECTION' });
     expect(Object.values(exprValues)).not.toContain(undefined);
   });
 
