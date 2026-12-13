@@ -176,20 +176,26 @@ export class BellScheduleService {
       if (entity.endDate) await this.assertKeepsCoverage(client, schoolId, context, changes, dayAfter(entity.endDate));
     }
 
-    if (entity.isDefault) {
+    // A bell that replaces the default takes the flag over with it.
+    const takesDefault = entity.isDefault || superseded.some((o) => o.isDefault);
+    if (superseded.length === 0 && entity.isDefault) {
       await this.claimDefault(client, schoolId, entity.entityKey, context, {
         Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' },
       });
     } else if (superseded.length > 0) {
       const table = this.dynamoDBClient.getTableName();
       await this.dynamoDBClient.transactWrite(client, [
-        { Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: table, Item: { ...entity, isDefault: false }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         ...this.endPredecessors(superseded, predecessorEnd, createDto.effectiveDate, context, now),
       ]);
       for (const o of superseded) {
         await this.auditedWrite.emit(context, {
           schoolId, targetEntity: 'BELL_SCHEDULE', targetEntityId: o.bellScheduleId, action: 'update', changes: fieldsOnly(['endDate']),
         });
+      }
+      if (takesDefault) {
+        await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
+        entity.isDefault = true;
       }
     } else {
       await this.dynamoDBClient.putItem(client, entity);
@@ -750,7 +756,7 @@ export class BellScheduleService {
   ): Promise<string[]> {
     const grades = (bell.gradeLevels ?? []).filter((g, i, all) => all.findIndex((o) => isSameGrade(o, g)) === i);
     if (grades.length === 0) {
-      if (supersede && bell.isActive && !bell.isDefault) supersede.push(...await this.gradedBellsMergedInto(client, schoolId, context, bell));
+      if (supersede && bell.isActive && bell.dayType === 'regular') supersede.push(...await this.bellsMergedInto(client, schoolId, context, bell));
       return [];
     }
     if (bell.isDefault) throw gradedDefault();
@@ -807,11 +813,11 @@ export class BellScheduleService {
   }
 
   /**
-   * A school-wide bell that starts later merges the shifts back: the graded
-   * bells of its day type that started earlier and still run on its first
-   * day end the day before, so the school-wide bell times every grade.
+   * A school-wide bell that starts later replaces what ran before it: the
+   * shifts and the earlier school-wide bells of its day type that started
+   * earlier and still run on its first day end the day before (#1733).
    */
-  private async gradedBellsMergedInto(
+  private async bellsMergedInto(
     client: DynamoDBDocumentClient,
     schoolId: string,
     context: RequestContext,
@@ -821,7 +827,7 @@ export class BellScheduleService {
       this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
       'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
     );
-    return others.filter((o) => o.isActive !== false && o.dayType === bell.dayType && (o.gradeLevels?.length ?? 0) > 0
+    return others.filter((o) => o.isActive !== false && o.dayType === bell.dayType
       && (o.effectiveDate ?? '') < bell.effectiveDate && (!o.endDate || o.endDate >= bell.effectiveDate));
   }
 
