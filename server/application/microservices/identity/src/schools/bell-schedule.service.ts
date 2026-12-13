@@ -493,7 +493,7 @@ export class BellScheduleService {
           schoolId, targetEntity: 'BELL_SCHEDULE', targetEntityId: o.bellScheduleId, action: 'update', changes: fieldsOnly(['endDate']),
         });
       }
-      updated = (await this.dynamoDBClient.getItem<BellSchedule>(client, context.tenantId, entity.entityKey))!;
+      updated = (await this.dynamoDBClient.getItem<BellSchedule>(client, context.tenantId, entity.entityKey, true))!;
     } else {
       updated = await this.dynamoDBClient.updateItem<BellSchedule>(
         client,
