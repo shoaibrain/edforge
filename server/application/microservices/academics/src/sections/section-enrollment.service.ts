@@ -18,6 +18,7 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { decodeKey, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm, academicFlag, academicFlagOn } from '@app/common-utils';
+import { associationCoversDate } from './roster-as-of';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -939,8 +940,9 @@ export class SectionEnrollmentService {
     sectionId: string,
     schoolId: string,
     context: RequestContext,
+    date?: string,
   ): Promise<SectionRosterResponseDto> {
-    this.logger.debug(`getSectionRoster: entry, sectionId=${sectionId}, schoolId=${schoolId}`);
+    this.logger.debug(`getSectionRoster: entry, sectionId=${sectionId}, schoolId=${schoolId}, date=${date ?? 'current'}`);
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!this.dataScopeService.isSectionInScope(scope, sectionId)) {
       throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
@@ -958,20 +960,20 @@ export class SectionEnrollmentService {
       throw new NotFoundException(`Section ${sectionId} not found`);
     }
 
-    // Query all active enrollments for this section via GSI1
-    const result = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
-      client,
-      'GSI1',
-      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-      `SEC_ENROLL#${sectionId}#`,
-      'begins_with',
-      'isActive = :isActive',
-      { ':isActive': true },
-      undefined,
-      500, // Max roster size
-    );
+    // #1665 — every page: one 500-item page, filtered after the limit, could
+    // drop current students from a classroom with a long history. With a
+    // date (#1664), the roster is the associations that cover that date,
+    // ended ones included; without one, the active associations.
+    const rows = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+        undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const onRoster = rows.filter((e) => (date ? associationCoversDate(e, date) : e.isActive === true || (e.isActive as unknown) === 'true'));
 
-    const students: StudentSectionResponseDto[] = result.items.map(e => ({
+    const students: StudentSectionResponseDto[] = onRoster.map(e => ({
       studentId: e.studentId,
       ...(e.rollNumber && { rollNumber: e.rollNumber }),
       studentName: e.studentName,
