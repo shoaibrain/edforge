@@ -36,6 +36,7 @@ import {
 import { createStudentMonthlyAttendanceEntity } from '../common/entities/student-monthly-attendance.entity';
 import { Enrollment } from '../common/entities/enrollment.entity';
 import { CourseSection } from '../common/entities/course.entity';
+import { sectionOperational } from '../common/section-operational';
 import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
@@ -2411,11 +2412,11 @@ export class AttendanceService {
 
     try {
       const sectionFilter = academicYearId
-        ? 'entityType = :entityType AND isActive = :isActive AND academicYearId = :yearId'
-        : 'entityType = :entityType AND isActive = :isActive';
+        ? 'entityType = :entityType AND academicYearId = :yearId'
+        : 'entityType = :entityType';
       const sectionValues: Record<string, unknown> = academicYearId
-        ? { ':entityType': 'SECTION', ':isActive': true, ':yearId': academicYearId }
-        : { ':entityType': 'SECTION', ':isActive': true };
+        ? { ':entityType': 'SECTION', ':yearId': academicYearId }
+        : { ':entityType': 'SECTION' };
 
       const [allSections, dayRecords, schoolWeek] = await Promise.all([
         gsiPages<CourseSection>(
@@ -2426,7 +2427,7 @@ export class AttendanceService {
         gsiPages<SectionAttendance>('GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
         this.schoolCalendar ? this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context) : Promise.resolve(undefined),
       ]);
-      const sections = allSections.filter(s => this.dataScopeService.isSectionInScope(scope, s.sectionId));
+      const sections = allSections.filter(s => sectionOperational(s) && this.dataScopeService.isSectionInScope(scope, s.sectionId));
       result.totalSections = sections.length;
 
       const recordedBySection = new Map<string, Set<string>>();

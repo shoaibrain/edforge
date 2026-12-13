@@ -14,7 +14,7 @@ const CALENDAR = {
 };
 
 const section = (id: string, extra: Record<string, unknown> = {}) => ({
-  sectionId: id, sectionName: `Class ${id}`, primaryTeacherId: 'staff-a', primaryTeacherName: 'A', createdAt: '2026-11-01T00:00:00Z', ...extra,
+  sectionId: id, courseId: 'c1', isActive: true, sectionName: `Class ${id}`, primaryTeacherId: 'staff-a', primaryTeacherName: 'A', createdAt: '2026-11-01T00:00:00Z', ...extra,
 });
 
 function deps(opts: { sections?: any[]; markers?: Array<{ date: string; sectionId: string }>; config?: any; staffId?: string | null; inScope?: (id: string) => boolean } = {}) {
@@ -90,6 +90,20 @@ describe('attendance backlog', () => {
     });
     const res = await attendanceBacklog(d, 'sch1', { today: TODAY }, ctx);
     expect(res.days.map((x) => [x.date, x.sections.map((s) => s.sectionId)])).toEqual([['2026-12-07', ['s1', 's4']], ['2026-12-06', ['s1']]]);
+  });
+
+  it('#1664: leaves out courseless and inactive rows, keeps a string isActive, and leaves out a closed classroom', async () => {
+    const { deps: d } = deps({
+      config: { attendanceBacklogDays: 2 },
+      sections: [
+        section('homeroom', { courseId: undefined }),
+        section('inactive', { isActive: false }),
+        section('legacy', { isActive: 'true' }),
+        section('closed', { status: 'closed', endDate: '2026-12-06' }),
+      ],
+    });
+    const res = await attendanceBacklog(d, 'sch1', { today: TODAY }, ctx);
+    expect(res.days.map((x) => [x.date, x.sections.map((s) => s.sectionId)])).toEqual([['2026-12-07', ['legacy']], ['2026-12-06', ['legacy']]]);
   });
 
   it('a failed marker read is a 503, never an all-missing list', async () => {

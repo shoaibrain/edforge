@@ -9,6 +9,7 @@ import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/co
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS, type AttendanceBacklogResponseDto, type AttendancePolicy } from '@aibrains/shared-types';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { CourseSection } from '../common/entities/course.entity';
+import { sectionOperational } from '../common/section-operational';
 import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
 import type { DataScope, DataScopeService } from '../common/services/data-scope.service';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -68,16 +69,16 @@ export async function attendanceBacklog(
   const sections = (await queryEveryPage<CourseSection>(async (startKey, limit) => {
     const page = await ddb.queryGSI<CourseSection>(
       client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
-      `entityType = :type AND isActive = :live${opts.academicYearId ? ' AND academicYearId = :year' : ''}`,
-      { ':type': 'SECTION', ':live': true, ...(opts.academicYearId && { ':year': opts.academicYearId }) },
+      `entityType = :type${opts.academicYearId ? ' AND academicYearId = :year' : ''}`,
+      { ':type': 'SECTION', ...(opts.academicYearId && { ':year': opts.academicYearId }) },
       undefined, limit, true, startKey,
     );
     return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-  })).filter((s) => s.status !== 'closed' && dataScope.isSectionInScope(scope as DataScope, s.sectionId));
+  })).filter((s) => dataScope.isSectionInScope(scope as DataScope, s.sectionId));
 
   const owed: Array<{ date: string; section: CourseSection }> = [];
   for (const date of schoolDays) {
-    const candidates = sections.filter((s) =>
+    const candidates = sections.filter((s) => sectionOperational(s) &&
       (!s.createdAt || s.createdAt.slice(0, 10) <= date) && (!staffId || teachesOnDate(s, staffId, date)));
     const flags = candidates.map((s) => ({ keepsDailyRegister: s.keepsDailyRegister, meetsToday: meetsOn(s, date, calendar.schoolWeek, true) }));
     const due = attendanceDue(flags, { isInstructionalDay: true }, flagOn, mode) ?? flags.map((f) => f.meetsToday !== false);

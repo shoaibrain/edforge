@@ -10,14 +10,14 @@ const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j' } as any;
 const DATE = '2026-12-04';
 
 const sections = [
-  { entityType: 'SECTION', sectionId: 'math', isActive: true, academicYearId: 'y1', staff: [{ staffId: 'me', classroomPosition: 'TeacherOfRecord' }] },
-  { entityType: 'SECTION', sectionId: 'sci', isActive: true, academicYearId: 'y1', termId: 'term-2', staff: [{ staffId: 'x', classroomPosition: 'TeacherOfRecord' }, { staffId: 'me', classroomPosition: 'AssistantTeacher' }] },
+  { entityType: 'SECTION', courseId: 'c1', sectionId: 'math', isActive: true, academicYearId: 'y1', staff: [{ staffId: 'me', classroomPosition: 'TeacherOfRecord' }] },
+  { entityType: 'SECTION', courseId: 'c1', sectionId: 'sci', isActive: true, academicYearId: 'y1', termId: 'term-2', staff: [{ staffId: 'x', classroomPosition: 'TeacherOfRecord' }, { staffId: 'me', classroomPosition: 'AssistantTeacher' }] },
   {
-    entityType: 'SECTION', sectionId: 'art', isActive: true, academicYearId: 'y1',
+    entityType: 'SECTION', courseId: 'c1', sectionId: 'art', isActive: true, academicYearId: 'y1',
     staff: [{ staffId: 'x', classroomPosition: 'TeacherOfRecord' }],
     staffHistory: [{ staffId: 'me', classroomPosition: 'TeacherOfRecord', beginDate: '2026-09-01', endDate: '2026-12-03' }],
   },
-  { entityType: 'SECTION', sectionId: 'eng', isActive: true, academicYearId: 'y1', staff: [{ staffId: 'x', classroomPosition: 'TeacherOfRecord' }] },
+  { entityType: 'SECTION', courseId: 'c1', sectionId: 'eng', isActive: true, academicYearId: 'y1', staff: [{ staffId: 'x', classroomPosition: 'TeacherOfRecord' }] },
 ];
 
 const classwork = [

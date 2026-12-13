@@ -6,7 +6,7 @@ import { BadRequestException } from '@nestjs/common';
 import { SectionsSummaryService, dayState } from './sections-summary.service';
 
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j' } as any;
-const section = (sectionId: string) => ({ entityType: 'SECTION', sectionId, isActive: true });
+const section = (sectionId: string) => ({ entityType: 'SECTION', sectionId, courseId: `c-${sectionId}`, isActive: true });
 const enroll = (sectionId: string, studentId: string) => ({ sectionId, studentId, isActive: true });
 const attend = (sectionId: string, studentId: string, status: string, over: Record<string, unknown> = {}) => ({ sectionId, studentId, status, ...over });
 const grade = (sectionId: string, studentId: string, over: Record<string, unknown> = {}) => ({ sectionId, studentId, termId: 'term-1', isFinal: false, ...over });
@@ -55,7 +55,7 @@ describe('SectionsSummaryService (NET-1)', () => {
     expect(out).toMatchObject({ schoolId: 's', date: '2026-12-04', termId: 'term-1', isSchoolDay: true });
     expect(out.items).toEqual([
       {
-        sectionId: 'a', studentCount: 3,
+        sectionId: 'a', courseId: 'c-a', studentCount: 3,
         attendance: { recordedCount: 2, byStatus: { present: 1, absent: 1 }, state: 'in_progress' },
         gradebook: {
           gradedStudentCount: 2, finalizedCount: 1, passingCount: 1, averagePercentage: 55.5,
@@ -63,7 +63,7 @@ describe('SectionsSummaryService (NET-1)', () => {
         },
       },
       {
-        sectionId: 'b', studentCount: 1,
+        sectionId: 'b', courseId: 'c-b', studentCount: 1,
         attendance: { recordedCount: 1, byStatus: { late: 1 }, state: 'complete' },
         gradebook: {
           gradedStudentCount: 0, finalizedCount: 0, passingCount: 0, averagePercentage: null,
@@ -71,7 +71,7 @@ describe('SectionsSummaryService (NET-1)', () => {
         },
       },
       {
-        sectionId: 'empty', studentCount: 0,
+        sectionId: 'empty', courseId: 'c-empty', studentCount: 0,
         attendance: { recordedCount: 0, byStatus: {}, state: 'empty' },
         gradebook: {
           gradedStudentCount: 0, finalizedCount: 0, passingCount: 0, averagePercentage: null,
