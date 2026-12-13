@@ -526,10 +526,14 @@ export class SectionsController {
     @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('date') date?: string,
   ): Promise<SectionRosterResponseDto> {
-    this.logger.log(`GET /academics/sections/${sectionId}/students — schoolId=${schoolId}`);
+    this.logger.log(`GET /academics/sections/${sectionId}/students — schoolId=${schoolId} date=${date ?? 'current'}`);
+    if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new BadRequestException({ code: 'ROSTER_DATE_INVALID', message: 'date must be YYYY-MM-DD', meta: { fields: ['date'] } });
+    }
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.getSectionRoster(sectionId, schoolId, context);
+    return this.enrollmentService.getSectionRoster(sectionId, schoolId, context, date);
   }
 
   /**

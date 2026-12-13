@@ -580,11 +580,48 @@ describe('SectionEnrollmentService', () => {
         'TENANT#tenant-001#SCHOOL#school-001',
         'SEC_ENROLL#section-001#',
         'begins_with',
-        'isActive = :isActive',
-        { ':isActive': true },
         undefined,
-        500,
+        undefined,
+        undefined,
+        expect.any(Number),
+        true,
+        undefined,
       );
+    });
+
+    describe('every page and as of a date (#1664, #1665)', () => {
+      const row = (studentId: string, extra: Record<string, unknown> = {}) => ({
+        studentId, sectionId: 'section-001', isActive: true, enrolledAt: '2026-04-14T00:00:00Z', ...extra,
+      });
+      const key = (page: number) => Buffer.from(JSON.stringify({ page })).toString('base64');
+      function serve(pages: unknown[][]) {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection());
+        mockDynamoDBClient.queryGSI.mockImplementation(async (...args: any[]) => {
+          const i = args[10]?.page ?? 0;
+          return { items: pages[i] ?? [], hasMore: i + 1 < pages.length, lastEvaluatedKey: i + 1 < pages.length ? key(i + 1) : undefined };
+        });
+      }
+
+      it('reads past the first page, even when it holds only ended rows', async () => {
+        serve([[row('gone', { isActive: false, endDate: '2026-05-01' })], [row('a'), row('b')]]);
+        const out = await service.getSectionRoster('section-001', 'school-001', mockContext);
+        expect(out.students.map((s) => s.studentId)).toEqual(['a', 'b']);
+        expect(mockDynamoDBClient.queryGSI).toHaveBeenCalledTimes(2);
+      });
+
+      it('with a date: a withdrawn student inside their span counts, a later joiner does not, a legacy string flag does', async () => {
+        serve([[
+          row('stays'),
+          row('withdrawn', { isActive: false, endDate: '2026-06-10' }),
+          row('left-before', { isActive: false, endDate: '2026-06-09' }),
+          row('later', { enrolledAt: '2026-06-11T08:00:00Z' }),
+          row('moved-out', { isActive: false, endDate: '2026-06-10', dropReason: 'moved' }),
+          row('moved-in', { beginDate: '2026-06-10', enrolledAt: '2026-06-12T08:00:00Z' }),
+          row('legacy', { isActive: 'true' }),
+        ]]);
+        const out = await service.getSectionRoster('section-001', 'school-001', mockContext, '2026-06-10');
+        expect(out.students.map((s) => s.studentId)).toEqual(['stays', 'withdrawn', 'moved-in', 'legacy']);
+      });
     });
 
   });
