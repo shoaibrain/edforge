@@ -11,11 +11,13 @@ export interface TermUsage {
 // A school's gradebook rows share one GSI1 partition; 25 pages of 1 MB
 // covers far more rows than a school holds, and a refusal past it is safe.
 const GRADE_PAGE_BUDGET = 25;
+const ATTENDANCE_DATE_BATCH = 10;
 
 /**
  * Reads the academics table, through the identity function role, for rows that
  * refer to a grading period: exams (GSI2 `term#<termId>`) and gradebook rows
- * (GSI1 `TENANT#<t>#SCHOOL#<s>` / `GRADE#…`). The grant is Query on those two
+ * (GSI1 `TENANT#<t>#SCHOOL#<s>` / `GRADE#…`), and attendance rows by date
+ * (GSI3 `TENANT#<t>#SCHOOL#<s>#DATE#<d>`). The grant is Query on those three
  * indexes only (`TenantTemplateStack.applyServicePrincipalGrants`).
  */
 @Injectable()
@@ -61,6 +63,30 @@ export class AcademicsTermUsageReaderService {
       GRADE_PAGE_BUDGET,
     );
     return { exams: false, grades: grades.found, verified: grades.found || grades.complete };
+  }
+
+  /** #1719: the earliest of `dates` with a section or school-day attendance row at the school. */
+  async firstAttendanceDate(tenantId: string, schoolId: string, dates: readonly string[]): Promise<string | undefined> {
+    const sorted = [...dates].sort();
+    for (let i = 0; i < sorted.length; i += ATTENDANCE_DATE_BATCH) {
+      const batch = sorted.slice(i, i + ATTENDANCE_DATE_BATCH);
+      const found = await Promise.all(batch.map(async (date) => {
+        for (const prefix of ['SEC_ATTEND#', 'SCH_ATTEND#']) {
+          const hit = await this.anyMatch({
+            TableName: this.table,
+            IndexName: 'GSI3',
+            KeyConditionExpression: 'gsi3pk = :pk AND begins_with(gsi3sk, :p)',
+            ExpressionAttributeValues: { ':pk': { S: `TENANT#${tenantId}#SCHOOL#${schoolId}#DATE#${date}` }, ':p': { S: prefix } },
+            Limit: 1,
+          }, 1);
+          if (hit.found) return true;
+        }
+        return false;
+      }));
+      const at = found.indexOf(true);
+      if (at >= 0) return batch[at];
+    }
+    return undefined;
   }
 
   private async anyMatch(

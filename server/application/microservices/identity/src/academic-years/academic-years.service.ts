@@ -409,6 +409,18 @@ export class AcademicYearsService {
       );
     }
 
+    const dropped = datesLeftOutside(year.startDate, year.endDate, updateDto.startDate ?? year.startDate, updateDto.endDate ?? year.endDate, new Date().toISOString().slice(0, 10));
+    if (dropped.length > 0 && this.termUsageReader) {
+      const first = await this.termUsageReader.firstAttendanceDate(context.tenantId, schoolId, dropped);
+      if (first) {
+        throw new ConflictException({
+          code: 'ACADEMIC_YEAR_HAS_ATTENDANCE',
+          message: `Attendance is recorded on ${first}, which would fall outside the year. Keep the year around its attendance.`,
+          meta: { date: first },
+        });
+      }
+    }
+
     const updates: string[] = [];
     const values: Record<string, any> = {};
     const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
@@ -3120,3 +3132,25 @@ export class AcademicYearsService {
   }
 }
 
+/**
+ * #1719: the days a date change takes out of the year, up to today (no
+ * attendance exists later): from the old start up to the new start, and from
+ * after the new end through the old end.
+ */
+export function datesLeftOutside(oldStart: string, oldEnd: string, newStart: string, newEnd: string, today: string): string[] {
+  const days: string[] = [];
+  const add = (from: string, to: string) => {
+    for (let d = from; d <= to && d <= today; d = nextDay(d)) days.push(d);
+  };
+  if (newStart > oldStart) add(oldStart, previousDay(newStart));
+  if (newEnd < oldEnd) add(nextDay(newEnd), oldEnd);
+  return days;
+}
+
+function shiftDay(iso: string, by: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + by);
+  return d.toISOString().slice(0, 10);
+}
+const nextDay = (iso: string) => shiftDay(iso, 1);
+const previousDay = (iso: string) => shiftDay(iso, -1);
