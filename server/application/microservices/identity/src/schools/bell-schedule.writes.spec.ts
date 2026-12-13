@@ -356,10 +356,17 @@ describe('BellScheduleService.updateBellSchedule — a seasonal end may not leav
   });
 
   it('a winter bell starting the next day lets the summer bell end', async () => {
-    const winter = stored('winter', { gradeLevels: ['1', '2'], effectiveDate: '2099-12-01', endDate: '2100-02-15' });
+    const winter = stored('winter', { gradeLevels: ['1', '2'], effectiveDate: '2099-12-01' });
     const { svc, ddb } = build({ row: summer, pages: [[summer, winter]], school });
     await svc.updateBellSchedule(SCHOOL, 'summer', updateBellScheduleSchema.parse({ endDate: '2099-11-30' }), ctx);
     expect(ddb.updateItem).toHaveBeenCalled();
+  });
+
+  it('ending it is refused when the winter bell that follows has its own end, leaving a later gap', async () => {
+    const winter = stored('winter', { gradeLevels: ['1', '2'], effectiveDate: '2099-12-01', endDate: '2100-02-15' });
+    const { svc } = build({ row: summer, pages: [[summer, winter]], school });
+    const err = await svc.updateBellSchedule(SCHOOL, 'summer', updateBellScheduleSchema.parse({ endDate: '2099-11-30' }), ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2100-02-16' } });
   });
 
   it('turning off the preset is refused while a grade has no shift', async () => {
@@ -435,6 +442,47 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
     const err = await create('Winter', '2099-01-05', { endDate: '2099-02-28' }).catch((e) => e);
     expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-03-01', gradeLevels: ['1', '2'] } });
     expect(byName('Summer').endDate).toBeUndefined();
+  });
+
+  it('the create reports the bells it ended', async () => {
+    const { create, byName } = school();
+    await create('Summer', '2026-04-14');
+    const winter = await create('Winter', '2099-01-05');
+    expect(winter.endedBellScheduleIds).toEqual([byName('Summer').bellScheduleId]);
+  });
+
+  it('deleting or turning off a future successor is refused: its predecessor already ends the day before', async () => {
+    const { svc, create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05');
+    const id = byName('Winter').bellScheduleId as string;
+    const del = await svc.deleteBellSchedule(SCHOOL, id, ctx).catch((e) => e);
+    expect(del.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-01-05', gradeLevels: ['1', '2'] } });
+    const off = await svc.updateBellSchedule(SCHOOL, id, updateBellScheduleSchema.parse({ isActive: false }), ctx).catch((e) => e);
+    expect(off.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-01-05' } });
+    const later = await svc.updateBellSchedule(SCHOOL, id, updateBellScheduleSchema.parse({ effectiveDate: '2099-02-01' }), ctx).catch((e) => e);
+    expect(later.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-01-05' } });
+  });
+
+  it('a PATCH that makes a later bell time all of an earlier bell\'s grades ends it too, in one transaction', async () => {
+    const { svc, ddb, create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05', { gradeLevels: ['1'] });
+    expect(byName('Summer').endDate).toBeUndefined();
+    const id = byName('Winter').bellScheduleId as string;
+    const res = await svc.updateBellSchedule(SCHOOL, id, updateBellScheduleSchema.parse({ gradeLevels: ['1', '2'] }), ctx);
+    expect(byName('Summer').endDate).toBe('2099-01-04');
+    expect(res.endedBellScheduleIds).toEqual([byName('Summer').bellScheduleId]);
+    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(2);
+  });
+
+  it('a PATCH that moves a bell onto another bell\'s start day for the same grade is a grade conflict', async () => {
+    const { svc, create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05', { gradeLevels: ['1'] });
+    const err = await svc.updateBellSchedule(SCHOOL, byName('Winter').bellScheduleId as string,
+      updateBellScheduleSchema.parse({ effectiveDate: '2026-04-14' }), ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_GRADE_CONFLICT' });
   });
 
   it('a bell starting on the same day as another for the same grades is still a grade conflict', async () => {
