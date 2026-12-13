@@ -728,7 +728,10 @@ export class BellScheduleService {
     supersede?: BellSchedule[],
   ): Promise<string[]> {
     const grades = (bell.gradeLevels ?? []).filter((g, i, all) => all.findIndex((o) => isSameGrade(o, g)) === i);
-    if (grades.length === 0) return [];
+    if (grades.length === 0) {
+      if (supersede && bell.isActive && !bell.isDefault) supersede.push(...await this.gradedBellsMergedInto(client, schoolId, context, bell));
+      return [];
+    }
     if (bell.isDefault) throw gradedDefault();
     const school = await this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId));
     const unknown = school?.enabledGradeLevels?.length ? gradesNotIn(grades, school.enabledGradeLevels) : [];
@@ -742,14 +745,21 @@ export class BellScheduleService {
     );
     const overlaps = (o: BellSchedule) =>
       (!o.endDate || o.endDate >= bell.effectiveDate) && (!bell.endDate || !o.effectiveDate || o.effectiveDate <= bell.endDate);
-    const clashes = others.filter((o) => o.bellScheduleId !== selfId && o.isActive !== false && o.dayType === bell.dayType && overlaps(o)
-      && (o.gradeLevels ?? []).some((g) => grades.some((mine) => isSameGrade(g, mine))));
-    // A new bell that starts later and times all of an earlier bell's grades
-    // succeeds it: the earlier bell ends the day before (a shift swap).
-    const succeeded = (o: BellSchedule) => !!supersede && !!o.effectiveDate && o.effectiveDate < bell.effectiveDate
-      && (o.gradeLevels ?? []).every((g) => grades.some((mine) => isSameGrade(g, mine)));
-    const clash = clashes.find((o) => !succeeded(o));
-    if (!clash && supersede) supersede.push(...clashes);
+    const live = others.filter((o) => o.bellScheduleId !== selfId && o.isActive !== false && o.dayType === bell.dayType);
+    const clashes = live.filter((o) => overlaps(o) && (o.gradeLevels ?? []).some((g) => grades.some((mine) => isSameGrade(g, mine))));
+    // Bells that start on different days may share grades: from the later
+    // start, the later bell times the grades it lists (newest first, see
+    // pickEffectiveDefault). That is how a school splits into shifts and
+    // merges back. Only two bells starting the same day are ambiguous.
+    const clash = clashes.find((o) => (o.effectiveDate ?? '') === bell.effectiveDate);
+    if (!clash && supersede) {
+      // An earlier bell ends the day before once the bells starting on this
+      // day (this one and any created before it) time all of its grades.
+      const sameStart = live.filter((o) => o.effectiveDate === bell.effectiveDate).flatMap((o) => o.gradeLevels ?? []);
+      const timed = [...grades, ...sameStart];
+      supersede.push(...clashes.filter((o) => (o.effectiveDate ?? '') < bell.effectiveDate
+        && (o.gradeLevels ?? []).every((g) => timed.some((t) => isSameGrade(g, t)))));
+    }
     if (clash) {
       const shared = grades.filter((g) => (clash.gradeLevels ?? []).some((o) => isSameGrade(o, g)));
       throw new ConflictException({
@@ -759,6 +769,25 @@ export class BellScheduleService {
       });
     }
     return grades;
+  }
+
+  /**
+   * A school-wide bell that starts later merges the shifts back: the graded
+   * bells of its day type that started earlier and still run on its first
+   * day end the day before, so the school-wide bell times every grade.
+   */
+  private async gradedBellsMergedInto(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    bell: { dayType: string; effectiveDate: string },
+  ): Promise<BellSchedule[]> {
+    const others = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+    );
+    return others.filter((o) => o.isActive !== false && o.dayType === bell.dayType && (o.gradeLevels?.length ?? 0) > 0
+      && (o.effectiveDate ?? '') < bell.effectiveDate && (!o.endDate || o.endDate >= bell.effectiveDate));
   }
 
   /**
