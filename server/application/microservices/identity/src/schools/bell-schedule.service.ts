@@ -53,11 +53,13 @@ import { AuditedWriteService } from '../common/services/audited-write.service';
 import { bellScheduleInEffect, uncoveredGrades, withResolvedClassPeriods, type CoverageBell } from './bell-resolution';
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
-const dayAfter = (iso: string) => {
+const shiftDay = (iso: string, by: number) => {
   const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
+  d.setUTCDate(d.getUTCDate() + by);
   return d.toISOString().slice(0, 10);
 };
+const dayAfter = (iso: string) => shiftDay(iso, 1);
+const dayBefore = (iso: string) => shiftDay(iso, -1);
 
 /**
  * Exhaustive classification of every Ed-Fi `PeriodType` for school-hours
@@ -124,6 +126,7 @@ export class BellScheduleService {
     }
 
     await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, context, createDto);
+    const superseded: BellSchedule[] = [];
     const gradeLevels = await this.assertGradeLevels(client, schoolId, context, {
       gradeLevels: createDto.gradeLevels,
       isDefault: createDto.isDefault ?? false,
@@ -131,7 +134,8 @@ export class BellScheduleService {
       dayType: createDto.dayType ?? 'regular',
       effectiveDate: createDto.effectiveDate,
       endDate: createDto.endDate,
-    });
+    }, undefined, superseded);
+    const predecessorEnd = dayBefore(createDto.effectiveDate);
     const blocks = await this.resolveClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
     // Calculate instructional time from periods
@@ -165,10 +169,28 @@ export class BellScheduleService {
       },
     );
 
+    if (entity.isActive !== false && (entity.dayType ?? 'regular') === 'regular' && (superseded.length > 0 || entity.endDate)) {
+      const changes = new Map<string, BellSchedule | null>(superseded.map((o) => [o.bellScheduleId, { ...o, endDate: predecessorEnd }]));
+      changes.set(entity.bellScheduleId, entity);
+      if (superseded.length > 0) await this.assertKeepsCoverage(client, schoolId, context, changes, createDto.effectiveDate);
+      if (entity.endDate) await this.assertKeepsCoverage(client, schoolId, context, changes, dayAfter(entity.endDate));
+    }
+
     if (entity.isDefault) {
       await this.claimDefault(client, schoolId, entity.entityKey, context, {
         Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' },
       });
+    } else if (superseded.length > 0) {
+      const table = this.dynamoDBClient.getTableName();
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        ...this.endPredecessors(superseded, predecessorEnd, createDto.effectiveDate, context, now),
+      ]);
+      for (const o of superseded) {
+        await this.auditedWrite.emit(context, {
+          schoolId, targetEntity: 'BELL_SCHEDULE', targetEntityId: o.bellScheduleId, action: 'update', changes: fieldsOnly(['endDate']),
+        });
+      }
     } else {
       await this.dynamoDBClient.putItem(client, entity);
     }
@@ -182,7 +204,7 @@ export class BellScheduleService {
       changes: fieldsOnly(Object.keys(createDto)),
     });
 
-    return this.toResponse(entity);
+    return { ...this.toResponse(entity), ...(superseded.length > 0 && { endedBellScheduleIds: superseded.map((o) => o.bellScheduleId) }) };
   }
 
   /**
@@ -335,6 +357,8 @@ export class BellScheduleService {
       });
     }
     let gradeLevels: string[] | undefined;
+    const superseded: BellSchedule[] = [];
+    const effectiveDate = updateDto.effectiveDate ?? entity.effectiveDate;
     const gradeFields = ['gradeLevels', 'isDefault', 'isActive', 'dayType', 'effectiveDate', 'endDate'] as const;
     if (gradeFields.some((f) => updateDto[f] !== undefined)) {
       gradeLevels = await this.assertGradeLevels(client, schoolId, context, {
@@ -342,23 +366,27 @@ export class BellScheduleService {
         isDefault: updateDto.isDefault ?? entity.isDefault,
         isActive: updateDto.isActive ?? entity.isActive,
         dayType: updateDto.dayType ?? entity.dayType,
-        effectiveDate: updateDto.effectiveDate ?? entity.effectiveDate,
+        effectiveDate,
         endDate: updateDto.endDate === null ? undefined : updateDto.endDate ?? entity.endDate,
-      }, bellScheduleId);
+      }, bellScheduleId, (updateDto.dayType ?? entity.dayType ?? 'regular') === 'regular' ? superseded : undefined);
     }
+    const predecessorEnd = dayBefore(effectiveDate);
 
     const ends = typeof updateDto.endDate === 'string' && updateDto.endDate !== entity.endDate;
-    if (ends || updateDto.isActive === false || updateDto.gradeLevels !== undefined || updateDto.dayType !== undefined) {
+    if (ends || superseded.length > 0 || updateDto.isActive === false || updateDto.gradeLevels !== undefined
+      || updateDto.dayType !== undefined || updateDto.effectiveDate !== undefined) {
       const after: BellSchedule = {
         ...entity,
         ...(ends && { endDate: updateDto.endDate as string }),
         ...(updateDto.isActive !== undefined && { isActive: updateDto.isActive }),
         ...(gradeLevels !== undefined && { gradeLevels }),
         ...(updateDto.dayType !== undefined && { dayType: updateDto.dayType }),
+        effectiveDate,
       };
+      const changes = new Map<string, BellSchedule | null>(superseded.map((o) => [o.bellScheduleId, { ...o, endDate: predecessorEnd }]));
+      changes.set(bellScheduleId, after);
       const today = todayIso();
-      const from = ends ? dayAfter(updateDto.endDate as string) : today;
-      await this.assertKeepsCoverage(client, schoolId, context, bellScheduleId, after, from < today ? today : from);
+      await this.assertKeepsCoverage(client, schoolId, context, changes, today);
     }
 
     if (updateDto.isDefault === true && !entity.isDefault) {
@@ -443,15 +471,40 @@ export class BellScheduleService {
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
 
-    const updated = await this.dynamoDBClient.updateItem<BellSchedule>(
-      client,
-      context.tenantId,
-      BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
-      `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
-      values,
-      undefined,
-      Object.keys(names).length > 0 ? names : undefined,
-    );
+    const expression = `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
+    let updated: BellSchedule;
+    if (superseded.length > 0) {
+      const table = this.dynamoDBClient.getTableName();
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: entity.entityKey },
+            UpdateExpression: expression,
+            ConditionExpression: 'attribute_exists(entityKey)',
+            ExpressionAttributeValues: values,
+            ...(Object.keys(names).length > 0 && { ExpressionAttributeNames: names }),
+          },
+        },
+        ...this.endPredecessors(superseded, predecessorEnd, effectiveDate, context, values[':updatedAt']),
+      ]);
+      for (const o of superseded) {
+        await this.auditedWrite.emit(context, {
+          schoolId, targetEntity: 'BELL_SCHEDULE', targetEntityId: o.bellScheduleId, action: 'update', changes: fieldsOnly(['endDate']),
+        });
+      }
+      updated = (await this.dynamoDBClient.getItem<BellSchedule>(client, context.tenantId, entity.entityKey, true))!;
+    } else {
+      updated = await this.dynamoDBClient.updateItem<BellSchedule>(
+        client,
+        context.tenantId,
+        BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
+        expression,
+        values,
+        undefined,
+        Object.keys(names).length > 0 ? names : undefined,
+      );
+    }
 
     this.logger.log(`BellSchedule updated: ${bellScheduleId}`);
     await this.auditedWrite.emit(context, {
@@ -462,7 +515,7 @@ export class BellScheduleService {
       changes: fieldsOnly(Object.keys(updateDto).filter((k) => (updateDto as Record<string, unknown>)[k] !== undefined)),
     });
 
-    return this.toResponse(updated);
+    return { ...this.toResponse(updated), ...(superseded.length > 0 && { endedBellScheduleIds: superseded.map((o) => o.bellScheduleId) }) };
   }
 
   /**
@@ -485,7 +538,7 @@ export class BellScheduleService {
     }
 
     const today = todayIso();
-    await this.assertKeepsCoverage(client, schoolId, context, bellScheduleId, null, today);
+    await this.assertKeepsCoverage(client, schoolId, context, new Map([[bellScheduleId, null]]), today);
     const future = await this.dynamoDBClient.firstMatch<CalendarDate>(
       client,
       context.tenantId,
@@ -654,9 +707,8 @@ export class BellScheduleService {
     client: DynamoDBDocumentClient,
     schoolId: string,
     context: RequestContext,
-    bellScheduleId: string,
-    after: BellSchedule | null,
-    date: string,
+    changes: ReadonlyMap<string, BellSchedule | null>,
+    from: string,
   ): Promise<void> {
     const [bells, school, config] = await Promise.all([
       queryEveryPage<BellSchedule>(
@@ -668,18 +720,17 @@ export class BellScheduleService {
     ]);
     const grades = school?.enabledGradeLevels ?? [];
     const days = config?.schoolDays ?? [1, 2, 3, 4, 5];
-    const inEffect = (b: CoverageBell) => bellScheduleInEffect(b, date);
-    const before = new Set(uncoveredGrades(bells, grades, days, inEffect));
-    const changed = bells.filter((b) => b.bellScheduleId !== bellScheduleId).concat(after ? [after] : []);
-    const uncovered = uncoveredGrades(changed, grades, days, inEffect).filter((g) => !before.has(g));
-    if (uncovered.length > 0) {
-      throw new ConflictException({
-        code: 'BELL_LEAVES_GRADES_UNCOVERED',
-        message: uncovered.includes('*')
-          ? `From ${date} no bell would time this school's days. Add or extend another bell first.`
-          : `From ${date} grades ${uncovered.join(', ')} would have no bell. Add or extend a bell for them first.`,
-        meta: { date, gradeLevels: uncovered.filter((g) => g !== '*') },
-      });
+    const changed = bells.filter((b) => !changes.has(b.bellScheduleId))
+      .concat([...changes.values()].filter((b): b is BellSchedule => !!b));
+    // Coverage only changes where a bell starts or the day after one ends, so
+    // checking those dates from `from` on finds a gap a future start leaves.
+    const checkpoints = [...new Set([from, ...[...bells, ...changed].flatMap((b) => [b.effectiveDate, b.endDate && dayAfter(b.endDate)])
+      .filter((d): d is string => !!d && d > from)])].sort();
+    for (const date of checkpoints) {
+      const inEffect = (b: CoverageBell) => bellScheduleInEffect(b, date);
+      const before = new Set(uncoveredGrades(bells, grades, days, inEffect));
+      const uncovered = uncoveredGrades(changed, grades, days, inEffect).filter((g) => !before.has(g));
+      if (uncovered.length > 0) throw leavesUncovered(date, uncovered);
     }
   }
 
@@ -695,9 +746,13 @@ export class BellScheduleService {
     context: RequestContext,
     bell: { gradeLevels?: string[]; isDefault: boolean; isActive: boolean; dayType: string; effectiveDate: string; endDate?: string },
     selfId?: string,
+    supersede?: BellSchedule[],
   ): Promise<string[]> {
     const grades = (bell.gradeLevels ?? []).filter((g, i, all) => all.findIndex((o) => isSameGrade(o, g)) === i);
-    if (grades.length === 0) return [];
+    if (grades.length === 0) {
+      if (supersede && bell.isActive && !bell.isDefault) supersede.push(...await this.gradedBellsMergedInto(client, schoolId, context, bell));
+      return [];
+    }
     if (bell.isDefault) throw gradedDefault();
     const school = await this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId));
     const unknown = school?.enabledGradeLevels?.length ? gradesNotIn(grades, school.enabledGradeLevels) : [];
@@ -711,8 +766,21 @@ export class BellScheduleService {
     );
     const overlaps = (o: BellSchedule) =>
       (!o.endDate || o.endDate >= bell.effectiveDate) && (!bell.endDate || !o.effectiveDate || o.effectiveDate <= bell.endDate);
-    const clash = others.find((o) => o.bellScheduleId !== selfId && o.isActive !== false && o.dayType === bell.dayType && overlaps(o)
-      && (o.gradeLevels ?? []).some((g) => grades.some((mine) => isSameGrade(g, mine))));
+    const live = others.filter((o) => o.bellScheduleId !== selfId && o.isActive !== false && o.dayType === bell.dayType);
+    const clashes = live.filter((o) => overlaps(o) && (o.gradeLevels ?? []).some((g) => grades.some((mine) => isSameGrade(g, mine))));
+    // Bells that start on different days may share grades: from the later
+    // start, the later bell times the grades it lists (newest first, see
+    // pickEffectiveDefault). That is how a school splits into shifts and
+    // merges back. Only two bells starting the same day are ambiguous.
+    const clash = clashes.find((o) => (o.effectiveDate ?? '') === bell.effectiveDate);
+    if (!clash && supersede) {
+      // An earlier bell ends the day before once the bells starting on this
+      // day (this one and any created before it) time all of its grades.
+      const sameStart = live.filter((o) => o.effectiveDate === bell.effectiveDate).flatMap((o) => o.gradeLevels ?? []);
+      const timed = [...grades, ...sameStart];
+      supersede.push(...clashes.filter((o) => (o.effectiveDate ?? '') < bell.effectiveDate
+        && (o.gradeLevels ?? []).every((g) => timed.some((t) => isSameGrade(g, t)))));
+    }
     if (clash) {
       const shared = grades.filter((g) => (clash.gradeLevels ?? []).some((o) => isSameGrade(o, g)));
       throw new ConflictException({
@@ -722,6 +790,39 @@ export class BellScheduleService {
       });
     }
     return grades;
+  }
+
+  /** Transaction items that end each superseded bell the day before its successor starts. */
+  private endPredecessors(superseded: BellSchedule[], end: string, start: string, context: RequestContext, now: string) {
+    const table = this.dynamoDBClient.getTableName();
+    return superseded.map((o) => ({
+      Update: {
+        TableName: table,
+        Key: { tenantId: context.tenantId, entityKey: o.entityKey },
+        UpdateExpression: 'SET endDate = :end, updatedAt = :now, updatedBy = :by',
+        ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(endDate) OR endDate >= :start)',
+        ExpressionAttributeValues: { ':end': end, ':start': start, ':now': now, ':by': context.userId },
+      },
+    }));
+  }
+
+  /**
+   * A school-wide bell that starts later merges the shifts back: the graded
+   * bells of its day type that started earlier and still run on its first
+   * day end the day before, so the school-wide bell times every grade.
+   */
+  private async gradedBellsMergedInto(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    bell: { dayType: string; effectiveDate: string },
+  ): Promise<BellSchedule[]> {
+    const others = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+    );
+    return others.filter((o) => o.isActive !== false && o.dayType === bell.dayType && (o.gradeLevels?.length ?? 0) > 0
+      && (o.effectiveDate ?? '') < bell.effectiveDate && (!o.endDate || o.endDate >= bell.effectiveDate));
   }
 
   /**
@@ -835,3 +936,13 @@ export class BellScheduleService {
 
 const gradedDefault = () =>
   new BadRequestException({ code: 'BELL_DEFAULT_HAS_GRADES', message: 'The school default is school-wide: a bell with grades cannot be the default' });
+
+function leavesUncovered(date: string, uncovered: string[]): ConflictException {
+  return new ConflictException({
+    code: 'BELL_LEAVES_GRADES_UNCOVERED',
+    message: uncovered.includes('*')
+      ? `From ${date} no bell would time this school's days. Add or extend another bell first.`
+      : `From ${date} grades ${uncovered.join(', ')} would have no bell. Add or extend a bell for them first.`,
+    meta: { date, gradeLevels: uncovered.filter((g) => g !== '*') },
+  });
+}

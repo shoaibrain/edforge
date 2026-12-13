@@ -1,4 +1,4 @@
-import { notEnded, uncoveredGrades, type CoverageBell } from './bell-resolution';
+import { inEffectOn, uncoveredGrades, type CoverageBell } from './bell-resolution';
 
 const block = (days?: string[]) => ({ classPeriodName: 'P', startTime: '10:00', endTime: '10:45', periodType: 'instructional', ...(days && { dayOfWeek: days }) });
 const bell = (extra: Partial<CoverageBell> = {}): CoverageBell =>
@@ -7,7 +7,7 @@ const SUN_FRI = [0, 1, 2, 3, 4, 5];
 const GRADES = ['NUR', 'LKG', 'UKG', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
 const MORNING = bell({ gradeLevels: ['4', '5', '6', '7', '8', '9', '10'] });
 const DAY = bell({ gradeLevels: ['NUR', 'LKG', 'UKG', '1', '2', '3'] });
-const live = notEnded('2026-12-13');
+const live = inEffectOn('2026-12-13');
 
 describe('bell coverage: every grade has a bell on every school day', () => {
   it('a school-wide bell covers every grade', () => {
@@ -35,5 +35,6 @@ describe('bell coverage: every grade has a bell on every school day', () => {
     expect(uncoveredGrades([bell({ isActive: false })], ['1'], SUN_FRI, live)).toEqual(['1']);
     expect(uncoveredGrades([bell({ endDate: '2026-12-12' })], ['1'], SUN_FRI, live)).toEqual(['1']);
     expect(uncoveredGrades([MORNING], [], SUN_FRI, live)).toEqual(['*']);
+    expect(uncoveredGrades([bell({ effectiveDate: '2027-01-05' })], ['1'], SUN_FRI, live)).toEqual(['1']);
   });
 });

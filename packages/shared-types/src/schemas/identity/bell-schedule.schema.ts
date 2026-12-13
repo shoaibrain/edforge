@@ -186,6 +186,9 @@ export const bellScheduleResponseSchema = z.object({
   // Metadata
   createdAt: z.string(),
   updatedAt: z.string(),
+
+  /** Bells this write ended the day before this one starts (a shift split, swap or merge). */
+  endedBellScheduleIds: z.array(z.string()).optional(),
 });
 
 export type BellScheduleResponseDto = z.infer<typeof bellScheduleResponseSchema>;
