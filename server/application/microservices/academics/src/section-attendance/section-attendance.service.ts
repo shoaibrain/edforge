@@ -50,17 +50,21 @@ import {
   createBulkSectionAttendanceResponse,
 } from '../common/mappers/section-attendance.mapper';
 import { populateEdFiDescriptors } from '../common/mappers/edfi-attendance-descriptors';
+import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { associationCoversDate } from '../sections/roster-as-of';
 import {
   SectionAttendanceTaken,
   createSectionAttendanceTakenEntity,
 } from '../common/entities/section-attendance-taken.entity';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
+import { resolveAttendanceYear, YearSpan } from './attendance-year';
 import { SchoolAttendancDerivationService } from '../common/services/school-attendance-derivation.service';
 
 // In-memory caches
-interface CalendarCacheEntry {
-  data: CalendarDateResponse | null;
+interface YearCacheEntry {
+  data: YearSpan | null;
   cachedAt: number;
 }
 interface StudentNameCacheEntry {
@@ -74,8 +78,8 @@ const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000;
 @Injectable()
 export class SectionAttendanceService {
   private readonly logger = new Logger(SectionAttendanceService.name);
-  private readonly calendarCache = new Map<string, CalendarCacheEntry>();
   private readonly studentNameCache = new Map<string, StudentNameCacheEntry>();
+  private readonly yearCache = new Map<string, YearCacheEntry>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -102,10 +106,13 @@ export class SectionAttendanceService {
       throw new ForbiddenException('You do not have access to record attendance for this student');
     }
     await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
-    await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record');
-
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.loadSection(client, context.tenantId, dto.schoolId, dto.sectionId);
+    await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
+    const academicYearId = await this.attendanceYear(section, dto.academicYearId, dto.schoolId, dto.date, context);
     const now = new Date().toISOString();
+
+    await this.assertOnRoster(client, context, dto.schoolId, dto.sectionId, dto.date, [dto.studentId]);
 
     // Check if record already exists for this student+section+date
     const existing = await this.dynamoDBClient.getItem<SectionAttendance>(
@@ -126,7 +133,7 @@ export class SectionAttendanceService {
     // Resolve student name and course name
     const nameMap = await this.resolveStudentNames(client, context.tenantId, [dto.studentId]);
     const studentName = nameMap.get(dto.studentId);
-    const courseName = await this.resolveCourseName(client, context.tenantId, dto.schoolId, dto.sectionId);
+    const courseName = section?.courseName;
 
     const entity = createSectionAttendanceEntity(
       context.tenantId,
@@ -139,7 +146,7 @@ export class SectionAttendanceService {
         status: dto.status,
         studentName,
         courseName,
-        academicYearId: dto.academicYearId || '',
+        academicYearId,
         checkInTime: dto.checkInTime,
         checkOutTime: dto.checkOutTime,
         sectionAttendanceDuration: dto.durationMinutes,
@@ -199,13 +206,14 @@ export class SectionAttendanceService {
       }
     }
     await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
-    await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk');
-
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const section = await this.loadSection(client, context.tenantId, bulkDto.schoolId, bulkDto.sectionId);
+    await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk', section);
+    const academicYearId = await this.attendanceYear(section, bulkDto.academicYearId, bulkDto.schoolId, bulkDto.date, context);
     const now = new Date().toISOString();
+    const courseName = section?.courseName;
 
-    // Resolve courseName from CourseSection
-    const courseName = await this.resolveCourseName(client, context.tenantId, bulkDto.schoolId, bulkDto.sectionId);
+    await this.assertOnRoster(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
 
     const results = {
       created: 0,
@@ -290,12 +298,17 @@ export class SectionAttendanceService {
             ':zero': 0,
           };
 
+          let expr = updateExpr;
+          if (!existing.academicYearId && academicYearId) {
+            expr += ', academicYearId = :year';
+            updateValues[':year'] = academicYearId;
+          }
           const key = EntityKeyBuilder.sectionAttendance(bulkDto.date, bulkDto.sectionId, record.studentId);
           await this.audit.update(
             client,
             context,
             key,
-            updateExpr,
+            expr,
             updateValues,
             undefined,
             { '#status': 'status', '#version': 'version' },
@@ -315,7 +328,7 @@ export class SectionAttendanceService {
               status: record.status,
               studentName: resolvedName,
               courseName,
-              academicYearId: bulkDto.academicYearId || '',
+              academicYearId,
               checkInTime: record.checkInTime,
               note: record.notes,
               reason,
@@ -779,43 +792,44 @@ export class SectionAttendanceService {
   // HELPERS
   // ============================================================================
 
-  /**
-   * Validate that the date is an instructional day
-   */
   private async validateInstructionalDay(
     schoolId: string,
     date: string,
     context: RequestContext,
   ): Promise<void> {
-    const cacheKey = `${schoolId}:${date}`;
-    const cached = this.calendarCache.get(cacheKey);
-    const now = Date.now();
+    await assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
+      (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}, allowing: ${(err as Error)?.message}`)));
+  }
 
-    if (cached && now - cached.cachedAt < CALENDAR_CACHE_TTL_MS) {
-      this.logger.debug(`validateInstructionalDay: calendar cache HIT for ${cacheKey}`);
-      if (cached.data && !cached.data.isInstructionalDay) {
-        throw new BadRequestException(
-          `Cannot record attendance for ${date}: not an instructional day`,
-        );
-      }
-      return;
-    }
-
-    this.logger.debug(`validateInstructionalDay: calendar cache MISS for ${cacheKey}, fetching`);
-    try {
-      const calendarDate = await this.identityClient.getCalendarDate(schoolId, date, context);
-      this.calendarCache.set(cacheKey, { data: calendarDate, cachedAt: now });
-
-      if (calendarDate && !calendarDate.isInstructionalDay) {
-        throw new BadRequestException(
-          `Cannot record attendance for ${date}: not an instructional day`,
-        );
-      }
-    } catch (error: any) {
-      if (error instanceof BadRequestException) throw error;
-      // Graceful degradation: if calendar service is down, allow attendance
-      this.logger.warn(`Calendar validation failed for ${date}, allowing attendance: ${error.message}`);
-      this.calendarCache.set(cacheKey, { data: null, cachedAt: now });
+  /**
+   * #1665 — a mark is only for a student on the classroom's roster on the
+   * attendance date (the same as-of roster the roll call shows), so a stale
+   * or truncated client roster cannot write marks for students who were not
+   * there. Refused before any write.
+   */
+  private async assertOnRoster(
+    client: any,
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+    date: string,
+    studentIds: string[],
+  ): Promise<void> {
+    const rows = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+        undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const roster = new Set(rows.filter((e) => associationCoversDate(e, date)).map((e) => e.studentId));
+    const missing = [...new Set(studentIds)].filter((id) => !roster.has(id));
+    if (missing.length) {
+      throw new ConflictException({
+        code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
+        message: `${missing.length === 1 ? 'A student was' : `${missing.length} students were`} not in this classroom on ${date}.`,
+        meta: { date, studentIds: missing },
+      });
     }
   }
 
@@ -866,26 +880,36 @@ export class SectionAttendanceService {
     return result;
   }
 
-  /**
-   * Resolve courseName from CourseSection entity
-   */
-  private async resolveCourseName(
+  private async loadSection(
     client: any,
     tenantId: string,
     schoolId: string,
     sectionId: string,
+  ): Promise<CourseSection | null> {
+    return this.dynamoDBClient.getItem<CourseSection>(client, tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+  }
+
+  private async attendanceYear(
+    section: CourseSection | null,
+    clientYearId: string | undefined,
+    schoolId: string,
+    date: string,
+    context: RequestContext,
   ): Promise<string | undefined> {
-    try {
-      const section = await this.dynamoDBClient.getItem<CourseSection>(
-        client,
-        tenantId,
-        EntityKeyBuilder.section(schoolId, sectionId),
-      );
-      return section?.courseName;
-    } catch (err) {
-      this.logger.warn(`Failed to resolve courseName for section ${sectionId}: ${err}`);
-      return undefined;
-    }
+    return resolveAttendanceYear(section, clientYearId, date, async (yearId) => {
+      const cacheKey = `${context.tenantId}:${schoolId}:${yearId}`;
+      const cached = this.yearCache.get(cacheKey);
+      if (cached && Date.now() - cached.cachedAt < CALENDAR_CACHE_TTL_MS) return cached.data;
+      try {
+        const year = await this.identityClient.getAcademicYear(schoolId, yearId, context);
+        const data = year ? { yearId: year.yearId, startDate: year.startDate, endDate: year.endDate } : null;
+        this.yearCache.set(cacheKey, { data, cachedAt: Date.now() });
+        return data;
+      } catch (error: any) {
+        this.logger.warn(`Academic year read failed for ${yearId}, skipping the date check: ${error.message}`);
+        throw error;
+      }
+    });
   }
 
   /**

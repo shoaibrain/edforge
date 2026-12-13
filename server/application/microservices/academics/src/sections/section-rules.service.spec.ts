@@ -58,6 +58,21 @@ describe('classroom clashes (ACAD-3.B09)', () => {
     ]);
   });
 
+  it('a room given only as roomId clashes with a different teacher in the same period', () => {
+    const roomOnly = section({ sectionId: 's3', sectionNumber: 'C', courseName: 'Art', primaryTeacherId: 'teacher-2', roomId: 'room-9', meetings: [{ dayOfWeek: 1, classPeriodId: P1 }] });
+    const issues = clashIssues({
+      academicYearId: YEAR, staff: [{ staffId: 'teacher-1', classroomPosition: 'TeacherOfRecord' }], roomId: 'room-9',
+      meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+    }, [roomOnly], [0, 1]);
+    expect(issues).toEqual([
+      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, classPeriodId: P1, locationId: 'room-9', sectionId: 's3' } }),
+    ]);
+    expect(clashIssues({
+      academicYearId: YEAR, staff: [{ staffId: 'teacher-1', classroomPosition: 'TeacherOfRecord' }], roomId: 'room-8',
+      meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+    }, [roomOnly], [0, 1])).toEqual([]);
+  });
+
   it('refuses an effective date more than a day ahead', () => {
     const now = new Date('2026-11-20T10:00:00Z');
     expect(effectiveDateIssue('2026-11-21', now)).toEqual([]);

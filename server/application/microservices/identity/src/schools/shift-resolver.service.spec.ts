@@ -179,13 +179,39 @@ describe('ShiftResolverService.resolve', () => {
     expect(r.reason).toBe('Dashain');
   });
 
-  it('propagates NotFoundException from CalendarDateService unchanged', async () => {
-    const getCalendarDate = jest.fn().mockRejectedValue(
-      new NotFoundException('Calendar date not found: 2026-10-02'),
-    );
+  describe('a date with no CalendarDate row (sparse calendar, validation F-08)', () => {
+    const missing = () => jest.fn().mockRejectedValue(new NotFoundException('Calendar date not found'));
+    function sparse(years: Array<{ yearId: string; startDate: string; endDate: string }>) {
+      const ddb = {
+        getClient: jest.fn().mockResolvedValue({}),
+        getItem: jest.fn().mockResolvedValue({ schoolDays: [0, 1, 2, 3, 4, 5] }),
+        query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+      };
+      const years$ = { listAcademicYears: jest.fn().mockResolvedValue({ items: years }) };
+      const cdService = { getCalendarDate: missing() } as unknown as CalendarDateService;
+      return new ShiftResolverService(cdService, ddb as never, years$ as never);
+    }
+    const YEAR = { yearId: 'ay-2083', startDate: '2026-04-14', endDate: '2027-04-13' };
+
+    it('an ordinary weekday of an open year is a regular instructional day', async () => {
+      const r = await sparse([YEAR]).resolve('school-1', '2026-12-11', ctx);
+      expect(r).toMatchObject({ date: '2026-12-11', classification: 'regular', isInstructionalDay: true, dayOfWeek: 'friday' });
+    });
+
+    it("a day outside the school's week is a weekend", async () => {
+      const r = await sparse([YEAR]).resolve('school-1', '2026-12-12', ctx);
+      expect(r).toMatchObject({ classification: 'weekend', isInstructionalDay: false, bell: null });
+    });
+
+    it('a date outside every year is still a 404, now with a code', async () => {
+      await expect(sparse([YEAR]).resolve('school-1', '2027-05-01', ctx))
+        .rejects.toMatchObject({ response: { code: 'DATE_OUTSIDE_SCHOOL_YEAR' } });
+    });
+  });
+
+  it('propagates any other calendar read failure unchanged', async () => {
+    const getCalendarDate = jest.fn().mockRejectedValue(new Error('ddb down'));
     const svc = makeService(getCalendarDate);
-    await expect(svc.resolve('school-1', '2026-10-02', ctx)).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
+    await expect(svc.resolve('school-1', '2026-10-02', ctx)).rejects.toThrow('ddb down');
   });
 });

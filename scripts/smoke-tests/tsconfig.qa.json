@@ -35,6 +35,8 @@
     "post-deploy-readonly.ts",
     "post-deploy-readonly.spec.ts",
     "scheduling-calendar-e2e.ts",
-    "scheduling-calendar-e2e.spec.ts"
+    "scheduling-calendar-e2e.spec.ts",
+    "attendance-baseline.ts",
+    "lib/attendance-baseline.spec.ts"
   ]
 }

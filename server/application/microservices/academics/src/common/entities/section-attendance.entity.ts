@@ -37,7 +37,7 @@ export interface SectionAttendance extends BaseEntity {
   sectionId: string;
   courseName?: string;
   courseCode?: string;
-  academicYearId: string;
+  academicYearId?: string;
 
   // Date
   date: string;  // ISO date (YYYY-MM-DD)
