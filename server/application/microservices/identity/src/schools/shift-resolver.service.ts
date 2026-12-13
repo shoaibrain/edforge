@@ -21,12 +21,15 @@
  *
  * Edge cases:
  *   - Day with BOTH exam_window AND holiday: holiday wins (per fixture).
- *   - Day with no CalendarDate row: throws 404 (NotFoundException). The
- *     C2.2 smoke handles this gracefully by treating it as "calendar not
- *     generated for this date".
+ *   - Day with no CalendarDate row: calendar rows exist only for days that
+ *     differ from the school week (holidays, breaks, exams, overrides), so a
+ *     date inside one of the school's academic years is classified from the
+ *     school week, as the academics calendar ledger does (`classifyDays`).
+ *     Only a date outside every academic year is a 404
+ *     (DATE_OUTSIDE_SCHOOL_YEAR).
  */
 
-import { Injectable } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { CalendarDateService } from './calendar-date.service';
 import { RequestContext } from '../common/entities';
@@ -34,7 +37,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { queryEveryPage } from '../common/services/query-pages';
 import { BellSchedule, BellScheduleKeyBuilder, DayOfWeek } from '../common/entities/bell-schedule.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
-import { getDayOfWeek } from '../common/entities/calendar-date.entity';
+import { getDayOfWeek, isWeekend } from '../common/entities/calendar-date.entity';
+import { resolveSchoolDayNames } from '../common/utils/school-week';
+import { AcademicYearsService } from '../academic-years/academic-years.service';
 import { bellFromClassPeriods, bellFromSchedule, bellScheduleInEffect, bellServesGrade, pickEffectiveDefault } from './bell-resolution';
 import type { CalendarDateResponseDto, ShiftBellDto, ShiftClassification } from '@aibrains/shared-types';
 
@@ -123,6 +128,8 @@ export class ShiftResolverService {
   constructor(
     private readonly calendarDateService: CalendarDateService,
     private readonly dynamoDBClient: DynamoDBClientService,
+    @Optional() @Inject(forwardRef(() => AcademicYearsService))
+    private readonly academicYearsService?: AcademicYearsService,
   ) {}
 
   /**
@@ -139,11 +146,11 @@ export class ShiftResolverService {
     context: RequestContext,
     gradeLevel?: string,
   ): Promise<ShiftProfileWithBell> {
-    const cd = await this.calendarDateService.getCalendarDate(
-      schoolId,
-      date,
-      context,
-    );
+    const cd = await this.calendarDateService.getCalendarDate(schoolId, date, context)
+      .catch((err) => {
+        if (err instanceof NotFoundException) return this.weekDay(schoolId, date, context);
+        throw err;
+      });
     const profile = classifyShiftFromCalendarDate(cd);
     const { bell, gradeBells } = await this.resolveBell(schoolId, cd, profile.classification, context, gradeLevel);
     return { ...profile, bell, ...(gradeLevel ? { gradeLevel } : { gradeBells }) };
@@ -193,6 +200,32 @@ export class ShiftResolverService {
       bell: bellOf(main),
       gradeBells: [...byBell.values()].map((e) => ({ gradeLevels: e.gradeLevels, bell: bellOf(e.choice) })),
     };
+  }
+
+  /** The date as the school week classifies it, for a date with no CalendarDate row inside one of the school's years. */
+  private async weekDay(schoolId: string, date: string, context: RequestContext): Promise<CalendarDateResponseDto> {
+    const years = this.academicYearsService ? (await this.academicYearsService.listAcademicYears(schoolId, context, 100)).items : [];
+    const year = years.find((y) => date >= y.startDate.slice(0, 10) && date <= y.endDate.slice(0, 10));
+    if (!year) {
+      throw new NotFoundException({
+        code: 'DATE_OUTSIDE_SCHOOL_YEAR',
+        message: `${date} is not in any academic year of this school.`,
+        meta: { date },
+      });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const week = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
+    const weekend = isWeekend(date, week);
+    return {
+      date,
+      schoolId,
+      academicYearId: year.yearId,
+      dayOfWeek: getDayOfWeek(date),
+      isWeekend: weekend,
+      isHoliday: false,
+      isInstructionalDay: !weekend,
+      calendarEvents: [],
+    } as unknown as CalendarDateResponseDto;
   }
 
   private async classPeriods(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<ClassPeriodEntity[]> {
