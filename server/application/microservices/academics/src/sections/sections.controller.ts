@@ -95,6 +95,13 @@ interface SectionListResponseDto {
   total?: number;
 }
 
+/** A real YYYY-MM-DD calendar date (2026-02-30 is not). */
+export function isCalendarDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const d = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === date;
+}
+
 @Controller('academics/sections')
 @UseGuards(JwtAuthGuard)
 export class SectionsController {
@@ -182,7 +189,7 @@ export class SectionsController {
       if (teacher !== 'me') {
         throw new BadRequestException({ code: 'INVALID_TEACHER', message: "teacher must be 'me'", meta: { fields: ['teacher'] } });
       }
-      if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      if (date !== undefined && !isCalendarDate(date)) {
         throw new BadRequestException({ code: 'INVALID_DATE', message: 'date must be YYYY-MM-DD', meta: { fields: ['date'] } });
       }
       return this.sectionsService.listTaughtSections(schoolId, date, context, academicYearId || undefined);
@@ -529,7 +536,7 @@ export class SectionsController {
     @Query('date') date?: string,
   ): Promise<SectionRosterResponseDto> {
     this.logger.log(`GET /academics/sections/${sectionId}/students — schoolId=${schoolId} date=${date ?? 'current'}`);
-    if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    if (date !== undefined && !isCalendarDate(date)) {
       throw new BadRequestException({ code: 'ROSTER_DATE_INVALID', message: 'date must be YYYY-MM-DD', meta: { fields: ['date'] } });
     }
     const context = this.buildContext(tenant, req);
