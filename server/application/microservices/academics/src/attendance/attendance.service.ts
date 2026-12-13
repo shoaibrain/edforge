@@ -78,8 +78,9 @@ import {
   createBulkAttendanceResponse,
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService, CalendarDateResponse } from '../common/services/identity-client.service';
-import { deriveNonInstructionalReason, meetsOn } from '../common/school-calendar';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { meetsOn } from '../common/school-calendar';
+import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
 import { attendanceDue } from './attendance-due';
@@ -117,12 +118,6 @@ interface SectionCompletion {
 // Type alias for backward compatibility
 type RecordAttendanceDto = CreateAttendanceDto;
 
-// In-memory calendar date cache entry
-interface CalendarCacheEntry {
-  data: CalendarDateResponse | null;
-  cachedAt: number;
-}
-
 // In-memory overview cache entry
 interface OverviewCacheEntry {
   data: any;
@@ -135,7 +130,6 @@ interface StudentNameCacheEntry {
   cachedAt: number;
 }
 
-const CALENDAR_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OVERVIEW_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -383,7 +377,6 @@ export function formatAttendanceCoverageMetric(args: {
 @Injectable()
 export class AttendanceService {
   private readonly logger = new Logger(AttendanceService.name);
-  private readonly calendarCache = new Map<string, CalendarCacheEntry>();
   private readonly overviewCache = new Map<string, OverviewCacheEntry>();
   // Option C: Keyed by "tenantId#studentId" → { name, cachedAt }
   private readonly studentNameCache = new Map<string, StudentNameCacheEntry>();
@@ -2490,9 +2483,9 @@ export class AttendanceService {
   // ============================================
 
   /**
-   * Validate that a date is an instructional day for the given school.
-   * Uses in-memory cache with 5-minute TTL to reduce cross-service calls.
-   * Graceful degradation: if calendar is not configured, attendance is allowed.
+   * Validate an attendance date for the given school (`assertAttendanceDate`):
+   * no future date, none outside every academic year, no non-instructional
+   * day, and the school week when the calendar has no row for the date.
    *
    * Sprint C2 PR-B — when a non-instructional day is blocked, throws a
    * structured BadRequestException with `errorCode: DATE_NOT_INSTRUCTIONAL`
@@ -2510,45 +2503,8 @@ export class AttendanceService {
     date: string,
     context: RequestContext,
   ): Promise<void> {
-    const cacheKey = `${schoolId}:${date}`;
-    const cached = this.calendarCache.get(cacheKey);
-
-    let calendarDate: CalendarDateResponse | null;
-
-    if (cached && Date.now() - cached.cachedAt < CALENDAR_CACHE_TTL_MS) {
-      calendarDate = cached.data;
-    } else {
-      try {
-        calendarDate = await this.identityClient.getCalendarDate(schoolId, date, context);
-        this.calendarCache.set(cacheKey, { data: calendarDate, cachedAt: Date.now() });
-      } catch (error) {
-        // If identity service is down, allow attendance (graceful degradation)
-        this.logger.warn(`Calendar validation skipped for ${date}: ${error}`);
-        return;
-      }
-    }
-
-    // If no calendar date configured, allow attendance (calendar may not be set up)
-    if (!calendarDate) {
-      return;
-    }
-
-    // Block attendance on non-instructional days
-    if (!calendarDate.isInstructionalDay) {
-      const reason = deriveNonInstructionalReason(calendarDate);
-      const description = calendarDate.calendarEvents?.[0]?.description;
-      throw new BadRequestException({
-        message:
-          `Attendance cannot be recorded on a non-instructional day ` +
-          `(${date}: ${description || reason}).`,
-        errorCode: 'DATE_NOT_INSTRUCTIONAL',
-        details: {
-          date,
-          reason,
-          description,
-        },
-      });
-    }
+    await assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
+      (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}, allowing: ${(err as Error)?.message}`)));
   }
 
   private everyGSIPage<T>(
