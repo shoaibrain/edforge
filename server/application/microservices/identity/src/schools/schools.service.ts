@@ -15,6 +15,8 @@ import {
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
+import { notEnded, uncoveredGrades } from './bell-resolution';
+import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
 import { flaggedRefusal, academicFlag } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -1431,10 +1433,10 @@ export class SchoolsService {
         return count;
       }
       case 'bell_schedule': {
-        let count = 0;
+        const bells: BellSchedule[] = [];
         let exclusiveStartKey: Record<string, any> | undefined = undefined;
         for (let page = 0; page < MAX_PAGES; page++) {
-          const result = await this.dynamoDBClient.query<{ isDefault?: boolean; periodCount?: number }>(
+          const result = await this.dynamoDBClient.query<BellSchedule>(
             client,
             context.tenantId,
             `SCHOOL#${schoolId}#BELL#`,
@@ -1444,15 +1446,18 @@ export class SchoolsService {
             LIMIT,
             exclusiveStartKey,
           );
-          count += result.items.filter(
-            (b) => b.isDefault === true && (b.periodCount ?? 0) > 1,
-          ).length;
+          bells.push(...result.items);
           if (!result.lastEvaluatedKey) break;
           exclusiveStartKey = JSON.parse(
             Buffer.from(result.lastEvaluatedKey, 'base64').toString(),
           );
         }
-        return count;
+        const [school, config] = await Promise.all([
+          this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId)),
+          this.dynamoDBClient.getItem<SchoolConfiguration>(client, context.tenantId, EntityKeyBuilder.schoolConfig(schoolId)),
+        ]);
+        const gaps = uncoveredGrades(bells, school?.enabledGradeLevels ?? [], config?.schoolDays ?? [1, 2, 3, 4, 5], (b) => notEnded(new Date().toISOString().slice(0, 10))(b) && (b.classPeriods?.length ?? 0) > 1);
+        return bells.length > 0 && gaps.length === 0 ? 1 : 0;
       }
       case 'calendar_generated': {
         if (!currentYearId) return 0;
@@ -2176,4 +2181,3 @@ export class SchoolsService {
     };
   }
 }
-

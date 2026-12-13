@@ -158,3 +158,34 @@ export function bellFromClassPeriods(classPeriods: ClassPeriodEntity[]): ShiftBe
     }))),
   };
 }
+
+const WEEKDAYS: readonly DayOfWeek[] = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+export type CoverageBell = Pick<BellSchedule, 'gradeLevels' | 'classPeriods' | 'dayType' | 'effectiveDate' | 'endDate' | 'isActive'>;
+
+/**
+ * The school's grades left with no regular bell on some school day: a
+ * school-wide bell times every grade, a shift bell times its own grades, and
+ * a bell counts on a weekday only when it runs a block that day. `live` picks
+ * the bells that count (in effect on a date, or not yet ended). A school with
+ * no grades listed needs a school-wide bell; it is reported as `*`.
+ */
+export function uncoveredGrades(
+  bells: readonly CoverageBell[],
+  grades: readonly string[],
+  schoolDays: readonly number[],
+  live: (b: CoverageBell) => boolean,
+): string[] {
+  const regular = bells.filter((b) => (b.dayType ?? 'regular') === 'regular' && live(b));
+  const missing = new Set<string>();
+  for (const day of schoolDays) {
+    const runs = regular.filter((b) => periodsForWeekday(b.classPeriods ?? [], WEEKDAYS[day]).length > 0);
+    if (runs.some((b) => !b.gradeLevels?.length)) continue;
+    if (grades.length === 0) missing.add('*');
+    for (const g of grades) if (!runs.some((b) => isGradeInList(g, b.gradeLevels ?? []))) missing.add(g);
+  }
+  return [...missing];
+}
+
+/** A bell still counts for activation: active, and not ended before `today` (it may start later). */
+export const notEnded = (today: string) => (b: CoverageBell): boolean => b.isActive !== false && !(b.endDate && b.endDate < today);

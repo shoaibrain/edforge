@@ -50,9 +50,14 @@ import {
 import { Tenant } from '../common/entities/tenant.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
 import { AuditedWriteService } from '../common/services/audited-write.service';
-import { bellScheduleInEffect, withResolvedClassPeriods } from './bell-resolution';
+import { bellScheduleInEffect, uncoveredGrades, withResolvedClassPeriods, type CoverageBell } from './bell-resolution';
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
+const dayAfter = (iso: string) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
 
 /**
  * Exhaustive classification of every Ed-Fi `PeriodType` for school-hours
@@ -338,8 +343,22 @@ export class BellScheduleService {
         isActive: updateDto.isActive ?? entity.isActive,
         dayType: updateDto.dayType ?? entity.dayType,
         effectiveDate: updateDto.effectiveDate ?? entity.effectiveDate,
-        endDate: updateDto.endDate ?? entity.endDate,
+        endDate: updateDto.endDate === null ? undefined : updateDto.endDate ?? entity.endDate,
       }, bellScheduleId);
+    }
+
+    const ends = typeof updateDto.endDate === 'string' && updateDto.endDate !== entity.endDate;
+    if (ends || updateDto.isActive === false || updateDto.gradeLevels !== undefined || updateDto.dayType !== undefined) {
+      const after: BellSchedule = {
+        ...entity,
+        ...(ends && { endDate: updateDto.endDate as string }),
+        ...(updateDto.isActive !== undefined && { isActive: updateDto.isActive }),
+        ...(gradeLevels !== undefined && { gradeLevels }),
+        ...(updateDto.dayType !== undefined && { dayType: updateDto.dayType }),
+      };
+      const today = todayIso();
+      const from = ends ? dayAfter(updateDto.endDate as string) : today;
+      await this.assertKeepsCoverage(client, schoolId, context, bellScheduleId, after, from < today ? today : from);
     }
 
     if (updateDto.isDefault === true && !entity.isDefault) {
@@ -395,7 +414,10 @@ export class BellScheduleService {
       updates.push('effectiveDate = :effectiveDate');
       values[':effectiveDate'] = updateDto.effectiveDate;
     }
-    if (updateDto.endDate !== undefined) {
+    const removes: string[] = [];
+    if (updateDto.endDate === null) {
+      removes.push('endDate');
+    } else if (updateDto.endDate !== undefined) {
       updates.push('endDate = :endDate');
       values[':endDate'] = updateDto.endDate;
     }
@@ -413,7 +435,7 @@ export class BellScheduleService {
       names['#desc'] = 'description';
     }
 
-    if (updates.length === 0) {
+    if (updates.length === 0 && removes.length === 0) {
       return this.toResponse(updateDto.isDefault === true ? { ...entity, isDefault: true } : entity);
     }
 
@@ -425,7 +447,7 @@ export class BellScheduleService {
       client,
       context.tenantId,
       BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
-      `SET ${updates.join(', ')}`,
+      `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
       values,
       undefined,
       Object.keys(names).length > 0 ? names : undefined,
@@ -462,14 +484,8 @@ export class BellScheduleService {
       throw new NotFoundException('Bell schedule not found');
     }
 
-    if (entity.isDefault) {
-      throw new ConflictException({
-        code: 'BELL_SCHEDULE_IN_USE',
-        reason: 'default',
-        message: 'This is the school\'s default bell schedule. Make another schedule the default first.',
-      });
-    }
     const today = todayIso();
+    await this.assertKeepsCoverage(client, schoolId, context, bellScheduleId, null, today);
     const future = await this.dynamoDBClient.firstMatch<CalendarDate>(
       client,
       context.tenantId,
@@ -626,6 +642,45 @@ export class BellScheduleService {
         return periods.some((p) => p.type === 'class') && validateBellSchedule(periods, config).length > 0;
       })
       .map((b) => ({ bellScheduleId: b.bellScheduleId, bellScheduleName: b.bellScheduleName }));
+  }
+
+  /**
+   * A bell change may not leave a grade the school runs with no regular bell
+   * on a school day from `date` (the day after a new end date, else today).
+   * Only grades the change itself uncovers are refused, so an existing gap
+   * does not block unrelated edits.
+   */
+  private async assertKeepsCoverage(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    bellScheduleId: string,
+    after: BellSchedule | null,
+    date: string,
+  ): Promise<void> {
+    const [bells, school, config] = await Promise.all([
+      queryEveryPage<BellSchedule>(
+        this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+        'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+      ),
+      this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId)),
+      this.dynamoDBClient.getItem<SchoolConfiguration>(client, context.tenantId, EntityKeyBuilder.schoolConfig(schoolId)),
+    ]);
+    const grades = school?.enabledGradeLevels ?? [];
+    const days = config?.schoolDays ?? [1, 2, 3, 4, 5];
+    const inEffect = (b: CoverageBell) => bellScheduleInEffect(b, date);
+    const before = new Set(uncoveredGrades(bells, grades, days, inEffect));
+    const changed = bells.filter((b) => b.bellScheduleId !== bellScheduleId).concat(after ? [after] : []);
+    const uncovered = uncoveredGrades(changed, grades, days, inEffect).filter((g) => !before.has(g));
+    if (uncovered.length > 0) {
+      throw new ConflictException({
+        code: 'BELL_LEAVES_GRADES_UNCOVERED',
+        message: uncovered.includes('*')
+          ? `From ${date} no bell would time this school's days. Add or extend another bell first.`
+          : `From ${date} grades ${uncovered.join(', ')} would have no bell. Add or extend a bell for them first.`,
+        meta: { date, gradeLevels: uncovered.filter((g) => g !== '*') },
+      });
+    }
   }
 
   /**
