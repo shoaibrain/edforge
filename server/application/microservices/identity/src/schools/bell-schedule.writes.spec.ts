@@ -518,21 +518,27 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
           if (it.Put) apply(it.Put.Item);
           if (it.Update) {
             const row = rows.get(it.Update.Key.entityKey)!;
-            rows.set(it.Update.Key.entityKey, { ...row, endDate: it.Update.ExpressionAttributeValues[':end'] });
+            const v = it.Update.ExpressionAttributeValues;
+            rows.set(it.Update.Key.entityKey, {
+              ...row,
+              ...(v[':end'] !== undefined && { endDate: v[':end'] }),
+              ...(v[':true'] !== undefined && { isDefault: true }),
+              ...(v[':false'] !== undefined && { isDefault: false }),
+            });
           }
         }
       }),
       query: jest.fn(async (...args: unknown[]) => {
         const prefix = args[2] as string;
         if (prefix.includes('#PERIOD#')) return { items: [], hasMore: false };
-        return { items: [...rows.values()], hasMore: false };
+        return { items: [...rows.values()].filter((r) => r.entityType === 'BELLSCHEDULE'), hasMore: false };
       }),
     };
     const svc = new BellScheduleService(ddb as never, { emit: jest.fn().mockResolvedValue(undefined) } as never);
-    const create = (name: string, effectiveDate: string, gradeLevels: string[] | undefined, hours: [string, string], blocks: Array<[string, string]>) =>
+    const create = (name: string, effectiveDate: string, gradeLevels: string[] | undefined, hours: [string, string], blocks: Array<[string, string]>, isDefault = false) =>
       svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({
         bellScheduleName: name, effectiveDate, ...(gradeLevels && { gradeLevels }), startTime: hours[0], endTime: hours[1],
-        classPeriods: blocks.map(([s, e], i) => p(i + 1, s, e)),
+        classPeriods: blocks.map(([s, e], i) => p(i + 1, s, e)), isDefault,
       }), ctx);
     const byName = (name: string) => [...rows.values()].find((r) => r.bellScheduleName === name)!;
     const bells = () => [...rows.values()] as never as BellSchedule[];
@@ -584,6 +590,23 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
     await create('Whole school 2084', '2027-04-14', undefined, ['05:45', '10:30'], MORNING);
     expect(byName('Morning shift').endDate).toBe('2027-04-13');
     expect(byName('Day shift').endDate).toBe('2027-04-13');
+  });
+
+  it('#1733: a later school-wide bell ends the earlier one and takes over the default flag', async () => {
+    const { create, byName } = school();
+    await create('Whole school', '2026-04-14', undefined, ['05:45', '10:30'], MORNING, true);
+    await create('Morning shift', '2026-07-17', SENIOR, ['05:45', '10:30'], MORNING);
+    await create('Day shift', '2026-07-17', JUNIOR, ['11:45', '16:15'], DAY);
+    // The split keeps the school-wide default open: it is the fallback the shifts end into.
+    expect(byName('Whole school').endDate).toBeUndefined();
+    const next = await create('Whole school 2084', '2027-04-14', undefined, ['05:45', '10:30'], MORNING);
+    expect(byName('Whole school').endDate).toBe('2027-04-13');
+    expect(byName('Morning shift').endDate).toBe('2027-04-13');
+    expect(byName('Day shift').endDate).toBe('2027-04-13');
+    expect(byName('Whole school').isDefault).toBe(false);
+    expect(byName('Whole school 2084').isDefault).toBe(true);
+    expect(next.isDefault).toBe(true);
+    expect(next.endedBellScheduleIds).toHaveLength(3);
   });
 
   it('two bells starting the same day for the same grade are still ambiguous', async () => {
