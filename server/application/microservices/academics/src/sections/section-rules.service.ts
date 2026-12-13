@@ -54,6 +54,7 @@ export interface SectionDraft {
   sectionNumber?: string;
   staff: SectionStaff[];
   locationId?: string;
+  roomId?: string;
   meetings: SectionMeeting[];
   maxEnrollment?: number;
   enrolled?: number;
@@ -65,6 +66,10 @@ const label = (s: Pick<CourseSection, 'sectionNumber' | 'courseName' | 'sectionN
   s.sectionName?.trim() || [s.sectionNumber, s.courseName].filter(Boolean).join(' ');
 
 /** Two classrooms run at the same time of year: same year, and not two different terms. */
+/** The same room: the same Ed-Fi location or the same legacy room id (a create may carry either). */
+const sameRoom = (s: Pick<CourseSection, 'locationId' | 'roomId'>, d: { locationId?: string; roomId?: string }) =>
+  (!!d.locationId && s.locationId === d.locationId) || (!!d.roomId && s.roomId === d.roomId);
+
 const sameTime = (s: Pick<CourseSection, 'academicYearId' | 'termId'>, d: Pick<SectionDraft, 'academicYearId' | 'termId'>) =>
   !!d.academicYearId && s.academicYearId === d.academicYearId && !(s.termId && d.termId && s.termId !== d.termId);
 
@@ -89,7 +94,7 @@ export function effectiveDateIssue(effectiveDate: string | undefined, now = new 
 
 /** Teacher and room clashes between the draft's meetings and other live classrooms at the same time of year. */
 export function busyCells(
-  draft: Pick<SectionDraft, 'sectionId' | 'academicYearId' | 'termId' | 'locationId'> & { staffIds: string[] },
+  draft: Pick<SectionDraft, 'sectionId' | 'academicYearId' | 'termId' | 'locationId' | 'roomId'> & { staffIds: string[] },
   sections: readonly CourseSection[],
   schoolDays: readonly number[],
 ): SectionBusyCell[] {
@@ -98,7 +103,7 @@ export function busyCells(
   for (const s of sections) {
     if (s.isActive === false || s.sectionId === draft.sectionId || !sameTime(s, draft)) continue;
     const shared = currentStaff(s).map((m) => m.staffId).filter((id) => staff.has(id));
-    const sharedRoom = !!draft.locationId && s.locationId === draft.locationId;
+    const sharedRoom = sameRoom(s, draft);
     if (shared.length === 0 && !sharedRoom) continue;
     for (const m of sectionMeetings(s, schoolDays)) {
       for (const staffId of shared) cells.push({ ...m, reason: 'teacher', sectionId: s.sectionId, label: label(s), staffId });
@@ -166,7 +171,7 @@ export function clashIssues(
         : {
             code: 'SECTION_ROOM_CLASH', severity: 'error', field: 'locationId',
             message: `The room is already used by ${b.label} at this time.`,
-            meta: { ...slot, locationId: draft.locationId as string, sectionId: b.sectionId },
+            meta: { ...slot, locationId: (draft.locationId ?? draft.roomId) as string, sectionId: b.sectionId },
           });
     }
   }
@@ -281,7 +286,7 @@ export class SectionRulesService {
           message: 'A person is listed more than once on the classroom staff.', meta: { staffIds: legacyDuplicates },
         }]
       : [];
-    if (draft.academicYearId && draft.meetings.length && (draft.staff.length || draft.locationId)) {
+    if (draft.academicYearId && draft.meetings.length && (draft.staff.length || draft.locationId || draft.roomId)) {
       const [sections, schoolDays, times] = await Promise.all([
         this.yearSections(client, context, schoolId, draft.academicYearId),
         this.schoolDays(schoolId, context),
@@ -322,6 +327,7 @@ export class SectionRulesService {
       sectionNumber: dto.sectionNumber ?? existing?.sectionNumber,
       staff: resolved.staff,
       locationId: dto.locationId ?? existing?.locationId,
+      roomId: dto.roomId ?? existing?.roomId,
       meetings: sectionMeetings(
         dto.meetings
           ? { meetings: dto.meetings }

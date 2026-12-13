@@ -238,13 +238,13 @@ describe('AttendanceService.validateInstructionalDay (DATE_NOT_INSTRUCTIONAL)', 
     const { svc } = buildService(
       jest.fn().mockResolvedValue({
         ...baseCalendarDate,
-        date: '2026-12-26',
+        date: '2025-12-26',
         isHoliday: true, // both flags possible — break wins
         calendarEvents: [{ eventType: 'break', description: 'Winter Vacation' }],
       }),
     );
     try {
-      await callValidate(svc, '2026-12-26');
+      await callValidate(svc, '2025-12-26');
       fail('expected BadRequestException');
     } catch (e: any) {
       const r = e.getResponse();

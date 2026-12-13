@@ -218,6 +218,7 @@ export class SectionsService {
       sectionNumber: dto.sectionNumber,
       staff: resolvedStaff.staff,
       locationId: dto.locationId,
+      roomId: dto.roomId,
       meetings: dto.meetings ?? (dto.classPeriodId ? (await this.sectionRules.schoolDays(dto.schoolId, context))
         .map((dayOfWeek) => ({ dayOfWeek, classPeriodId: dto.classPeriodId as string })) : []),
     }, newInputIssues, resolvedStaff.legacyDuplicates, 'sections.create');
@@ -410,6 +411,9 @@ export class SectionsService {
     if (filters?.isActive !== undefined) {
       filterParts.push('isActive = :isActive');
       expressionValues[':isActive'] = filters.isActive;
+    } else {
+      filterParts.push('(attribute_not_exists(isActive) OR isActive <> :deleted)');
+      expressionValues[':deleted'] = false;
     }
 
     const expressionNames: Record<string, string> | undefined = filters?.status ? { '#status': 'status' } : undefined;
@@ -577,7 +581,8 @@ export class SectionsService {
       const missing = added.find((_, i) => !found[i]);
       if (missing) throw new NotFoundException(`Staff member ${missing.staffId} not found`);
     }
-    const timetableTouched = staffChange.changed || meetingChange.changed || (dto.locationId !== undefined && dto.locationId !== existing.locationId);
+    const timetableTouched = staffChange.changed || meetingChange.changed || (dto.locationId !== undefined && dto.locationId !== existing.locationId)
+      || (dto.roomId !== undefined && dto.roomId !== existing.roomId);
 
     // Resolve teacher name if teacher changed
     let newTeacherName: string | undefined;
@@ -637,6 +642,7 @@ export class SectionsService {
         sectionNumber: numberChanged ? dto.sectionNumber : undefined,
         staff: staffChange.staff,
         locationId: dto.locationId ?? existing.locationId,
+        roomId: dto.roomId ?? existing.roomId,
         meetings: timetableTouched ? sectionMeetings(meetingChange, schoolDays) : [],
       }, [], resolvedStaff.legacyDuplicates, 'sections.update');
     }

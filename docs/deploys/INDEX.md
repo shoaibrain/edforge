@@ -29,6 +29,27 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-13 — Runner deploy build 45 (`542ff0e0`): `#1695` school hours during an open year, `#1697`/`#1698`/`#1699` attendance read integrity, `#1672` shared-types 0.115.0 pins — Green
+
+- **Scope:**
+  - `#1695` (`#1694`): a school's start and end times can change while an academic year is open. A narrowing that would leave a live school-wide bell outside is refused (`409 SCHOOL_HOURS_EXCLUDE_BELL`), and start must be before end (`400 SCHOOL_HOURS_INVALID`).
+  - `#1697` (`#1665`): the daily attendance summary, the trend and a section's roll for a date read every page. Before, they stopped at 1,000 rows (summary and trend) or 100 marks (the roll).
+  - `#1698` (`#1664`): one section rule for the sections summary, overview, backlog and monthly missing registers: a course, a live `isActive` (the legacy string `'true'` included), and an open classroom. The monthly report keeps a closed classroom through its last day.
+  - `#1699` (`#1664`, `#1665`): `GET /academics/sections/:id/students` reads every page and takes an optional `?date=` for that day's roster.
+  - `#1672`: consumers pin `@aibrains/shared-types` `^0.115.0`, which is already on npm.
+- **Pre-deploy gates** (local, on the merged tree; CI is billing-blocked):
+  - identity, academics and finance builds;
+  - 8,869 service tests, 2,734 shared-types tests, 584 script tests and 525 ABAC tests;
+  - `typecheck:cdk`, lint (0 errors), `lint:routes`, `openapi:check`, `lint:authz` and the archetype lint.
+- **Diff build 44** (`tenant-template-stack-basic`, `ref main`): every gate passed. +0 ~10 -0: function code only, no DynamoDB or IAM lines. Diff build 43 (`181dd3e2`, `#1695` and `#1672` only) also passed and was superseded without a run.
+- **Deploy build 45:** `SUCCEEDED`. Health ok before and after; runner smoke 7/7.
+- **Live with no flag:** all of the above. Counts on Home, the backlog and the monthly report drop courseless and closed classrooms, and attendance totals rise on schools over 1,000 rows.
+- **Not yet validated:** a dev-tenant check of the hours change with an open year, and of a roll over 100 students.
+- **Follow-ups:**
+  - frontend `edforge-saas-frontend#1020` passes `?date=` from the roll call;
+  - the rest of `#1664`/`#1665` (write eligibility, Save blocking on incomplete reads);
+  - the read-only attendance baseline `#1653`.
+
 ### 2026-12-11 — Runner deploy build 40 (`db4f781a`): `#1638` scheduling and calendar (`#1639`–`#1647` via `#1648`) — Green (dev-tenant suite pending)
 
 - **Scope (`#1648`, one deploy branch merging `#1639`–`#1647` in order):** bell blocks map to class periods by id, then name, then time, never number (B1), with a dry-run-first repair script whose `--apply` needs an internal-dev tagged tenant; the holiday seed resolves an archetype's single seed without a region (B2); grade shifts are bell sets with their own hours and `gradeLevels`, and own hours apply only to bells with grades (B3/B5); the period-length uniformity rule is dropped (B4); a bell can be set or cleared on a date range of up to 100 days (B6); a paged whole-school timetable with teacher load (B7); Ed-Fi mappers for bell schedule, ClassPeriod, Section ↔ ClassPeriod, AcademicWeek and Session, not called yet (B9); the pilot calendar seed script aligned with the API (B10). No route, IAM, environment variable or DynamoDB change; new optional attributes only (`gradeLevels` on bells, `classPeriodId` on stored blocks, `bellScheduleName` on dates set by range). `shared-types` changes are service-only; no npm publish.
