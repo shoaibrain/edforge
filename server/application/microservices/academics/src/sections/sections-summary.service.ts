@@ -15,6 +15,7 @@ import {
   type SectionSummaryItemDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { sectionOperational } from '../common/section-operational';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
@@ -117,8 +118,9 @@ export class SectionsSummaryService {
       withClasswork ? this.schoolClasswork(client, school, schoolId) : Promise.resolve(undefined),
       this.dataScope.resolveScope(context.userId, schoolId, context),
       this.everyPage<CourseSection>(client, 'GSI1', school, 'SECTION#',
-        `entityType = :type AND isActive = :live${academicYearId ? ' AND academicYearId = :year' : ''}`,
-        { ':type': 'SECTION', ':live': true, ...(academicYearId && { ':year': academicYearId }) }),
+        `entityType = :type${academicYearId ? ' AND academicYearId = :year' : ''}`,
+        { ':type': 'SECTION', ...(academicYearId && { ':year': academicYearId }) })
+        .then((rows) => rows.filter((s) => sectionOperational(s))),
       this.everyPage<SectionEnrollment>(client, 'GSI1', school, 'SEC_ENROLL#', 'isActive = :live', { ':live': true }),
       this.everyPage<SectionAttendance>(client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND#'),
       termId
