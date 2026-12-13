@@ -94,6 +94,19 @@ const BATCH_WRITE_LIMIT = 25;
  */
 const MAX_BLOCK_DAYS = 45;
 
+/*
+ * A block closes its days unless it is something held during a school day:
+ * an exam window, a school programme, a monthly test, an early release or a
+ * late start (on the school's own days), or a make-up day (any day). A short
+ * day's own bell is set per day with PATCH /calendar-dates/{date}.
+ */
+const HELD_ON_SCHOOL_DAYS = new Set(['school_program', 'monthly_test', 'early_release', 'late_start']);
+
+export function blockKeepsSchoolDay(childEventType: string, weekend: boolean): boolean {
+  if (childEventType === 'exam_window' || childEventType === 'make_up_day') return true;
+  return HELD_ON_SCHOOL_DAYS.has(childEventType) && !weekend;
+}
+
 @Injectable()
 export class CalendarBlockService {
   private readonly logger = new Logger(CalendarBlockService.name);
@@ -244,9 +257,7 @@ export class CalendarBlockService {
             ...(validatedSource ? { source: validatedSource } : {}),
           },
         ],
-        // Block days are non-instructional by default (the operator
-        // can override per-day via PATCH /calendar-dates/:id later).
-        isInstructionalDay: childEventType === 'exam_window',
+        isInstructionalDay: blockKeepsSchoolDay(childEventType, weekend),
         isHoliday: childEventType === 'holiday',
         isWeekend: weekend,
         dayOfWeek,
