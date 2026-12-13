@@ -104,9 +104,9 @@ describe('MonthlyReportService', () => {
 
   it('ACAD-7.B02: missingClassroomDays are instructional days a meeting classroom with students recorded nobody', async () => {
     const sections = [
-      { sectionId: 'home', currentEnrollment: 30, classPeriodId: P, keepsDailyRegister: true },
-      { sectionId: 'math', currentEnrollment: 30, meetings: [{ dayOfWeek: 1, classPeriodId: P }] }, // Mondays (2026-10-19)
-      { sectionId: 'empty', currentEnrollment: 0, classPeriodId: P },
+      { sectionId: 'home', courseId: 'c1', isActive: true, currentEnrollment: 30, classPeriodId: P, keepsDailyRegister: true },
+      { sectionId: 'math', courseId: 'c1', isActive: true, currentEnrollment: 30, meetings: [{ dayOfWeek: 1, classPeriodId: P }] }, // Mondays (2026-10-19)
+      { sectionId: 'empty', courseId: 'c1', isActive: true, currentEnrollment: 0, classPeriodId: P },
     ];
     const sectionRecords = { '2026-10-18': [{ sectionId: 'home' }], '2026-10-19': [{ sectionId: 'math' }] };
     const off = await make({ sections, sectionRecords }).svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx);
@@ -116,6 +116,21 @@ describe('MonthlyReportService', () => {
     const on = await make({ sections, sectionRecords: sectionRecords2 }).svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx);
     delete process.env.CORE_FLAGS_JSON;
     expect(on.missingClassroomDays).toEqual([{ date: '2026-10-18', sectionIds: ['home'] }, { date: '2026-10-21', sectionIds: ['home'] }]);
+  });
+
+  it('#1664: missing days leave out courseless and inactive rows and count a closed classroom only through its last day', async () => {
+    const sections = [
+      { sectionId: 'closed', courseId: 'c1', isActive: true, status: 'closed', endDate: '2026-10-19', currentEnrollment: 30, classPeriodId: P },
+      { sectionId: 'homeroom', isActive: true, currentEnrollment: 30, classPeriodId: P },
+      { sectionId: 'inactive', courseId: 'c1', isActive: false, currentEnrollment: 30, classPeriodId: P },
+      { sectionId: 'legacy', courseId: 'c1', isActive: 'true', currentEnrollment: 30, classPeriodId: P },
+    ];
+    const out = await make({ sections, sectionRecords: {} }).svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx);
+    expect(out.missingClassroomDays).toEqual([
+      { date: '2026-10-18', sectionIds: ['closed', 'legacy'] },
+      { date: '2026-10-19', sectionIds: ['closed', 'legacy'] },
+      { date: '2026-10-21', sectionIds: ['legacy'] },
+    ]);
   });
 
   it('ACAD-7.B03: the reporting ID (blank counted) and, for an archetype with a reporting body, its grade beside the school\'s', async () => {
