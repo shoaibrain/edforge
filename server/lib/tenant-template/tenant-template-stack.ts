@@ -1072,13 +1072,14 @@ export class TenantTemplateStack extends cdk.Stack {
         })
       );
       // A grading period is deleted only once no exam or gradebook row in
-      // academics refers to it; those references are read through these indexes.
+      // academics refers to it (GSI1, GSI2), and a year's dates never move past
+      // its attendance rows (GSI3, by date); read through these indexes only.
       if (opts.academicsTableArn) {
         opts.role.addToPolicy(
           new iam.PolicyStatement({
             effect: iam.Effect.ALLOW,
             actions: ["dynamodb:Query"],
-            resources: [`${opts.academicsTableArn}/index/GSI1`, `${opts.academicsTableArn}/index/GSI2`],
+            resources: [`${opts.academicsTableArn}/index/GSI1`, `${opts.academicsTableArn}/index/GSI2`, `${opts.academicsTableArn}/index/GSI3`],
           })
         );
       }

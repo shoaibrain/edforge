@@ -1,0 +1,194 @@
+/**
+ * ATT-S1.01 (#1657), design #1654, metrics #1655 — one versioned record per
+ * student per school day that decides who owns the day.
+ *
+ * Under `daily_presence` the first section to mark the student attending owns
+ * the day (earliest `attendingSince`, then `sectionId`). Another section may
+ * then record only Late (or legacy tardy) or Excused; those never change the
+ * owner's status, reason, environment or weight. When the owner clears or
+ * stops attending, ownership moves to the next attending section by the same
+ * rule. Under `per_section_granular` there is no owner: the day is present when
+ * enough recorded sections were attended.
+ *
+ * Pure: the write path (#1658) reads this record strongly consistently, applies
+ * a mutation here and writes it back conditioned on `version`. Nothing here
+ * discovers candidates through an index.
+ */
+import {
+  attendanceRateWeight,
+  PLATFORM_ATTENDANCE_COUNTING_POLICY,
+  type AttendanceCountingPolicy,
+  type AttendancePolicy,
+} from '@aibrains/shared-types';
+
+export const ATTENDING_STATUSES: ReadonlySet<string> = new Set(['present', 'late', 'tardy', 'remote', 'half_day', 'early_departure']);
+/** What a section that does not own the day may record once another section owns it. */
+export const NON_OWNER_STATUSES: ReadonlySet<string> = new Set(['late', 'tardy', 'excused']);
+
+export const isAttending = (status: string): boolean => ATTENDING_STATUSES.has(status);
+
+export interface DaySectionEntry {
+  status: string;
+  reason?: string;
+  environment?: string;
+  /** Set when the section first became attending; kept across attending-to-attending edits. */
+  attendingSince?: string;
+  /** The section row's own version after this mutation. */
+  version: number;
+}
+
+export interface SchoolDayProjection {
+  status: 'present' | 'excused' | 'absent';
+  /** Counting weight for the expected-day rate (#1655). */
+  weight: number;
+  ownerStatus?: string;
+  reason?: string;
+  environment?: string;
+}
+
+export interface DayState {
+  schoolId: string;
+  studentId: string;
+  date: string;
+  academicYearId?: string;
+  policy: AttendancePolicy;
+  sections: Record<string, DaySectionEntry>;
+  ownerSectionId?: string;
+  schoolDay?: SchoolDayProjection;
+  version: number;
+}
+
+export type SectionMutation =
+  | { kind: 'set'; sectionId: string; status: string; reason?: string; environment?: string; at: string }
+  | { kind: 'clear'; sectionId: string };
+
+export type ApplyOutcome =
+  | { ok: true; state: DayState; changed: boolean }
+  | { ok: false; code: 'ATTENDANCE_DAY_OWNED'; ownerSectionId: string; ownerStatus: string };
+
+export class AttendancePolicyUnavailableError extends Error {
+  readonly code = 'ATTENDANCE_POLICY_UNAVAILABLE';
+  constructor() {
+    super('The school attendance policy could not be read; the write is refused rather than counted under another policy.');
+  }
+}
+
+/** A policy the write may use: an unresolved policy refuses, never falls back to granular (#1654). */
+export function requirePolicy(policy: AttendancePolicy | undefined | null): AttendancePolicy {
+  if (policy !== 'daily_presence' && policy !== 'per_section_granular') throw new AttendancePolicyUnavailableError();
+  return policy;
+}
+
+export function emptyDayState(key: Pick<DayState, 'schoolId' | 'studentId' | 'date' | 'academicYearId'>, policy: AttendancePolicy): DayState {
+  return { ...key, policy: requirePolicy(policy), sections: {}, version: 0 };
+}
+
+/** The owner chosen when the day has none (first write, transfer, backfill): earliest `attendingSince`, then `sectionId`. */
+export function ownerOf(sections: Record<string, DaySectionEntry>): string | undefined {
+  return Object.entries(sections)
+    .filter(([, e]) => isAttending(e.status))
+    .sort(([a, x], [b, y]) => (x.attendingSince ?? '').localeCompare(y.attendingSince ?? '') || a.localeCompare(b))[0]?.[0];
+}
+
+/** #1655: early departure counts a full day, half day 0.5, late 1; an absence with a reason still counts absent. */
+export function dayWeight(status: string, counting: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY): number {
+  if (status === 'early_departure') return 1;
+  return attendanceRateWeight(status === 'tardy' ? 'late' : status, counting);
+}
+
+export function projectSchoolDay(
+  state: Pick<DayState, 'policy' | 'sections' | 'ownerSectionId'>,
+  counting: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
+): { ownerSectionId?: string; schoolDay?: SchoolDayProjection } {
+  const entries = Object.values(state.sections);
+  if (entries.length === 0) return {};
+  const notPresent = (): SchoolDayProjection => {
+    const excused = entries.some((e) => e.status === 'excused');
+    const absent = entries.some((e) => e.status === 'absent');
+    return excused && !absent ? { status: 'excused', weight: dayWeight('excused', counting) } : { status: 'absent', weight: 0 };
+  };
+  if (state.policy === 'daily_presence') {
+    // The owner keeps the day while it still attends; a later Late can never take it over.
+    const kept = state.ownerSectionId && isAttending(state.sections[state.ownerSectionId]?.status ?? '') ? state.ownerSectionId : undefined;
+    const owner = kept ?? ownerOf(state.sections);
+    if (!owner) return { schoolDay: notPresent() };
+    const e = state.sections[owner];
+    return {
+      ownerSectionId: owner,
+      schoolDay: { status: 'present', weight: dayWeight(e.status, counting), ownerStatus: e.status, reason: e.reason, environment: e.environment },
+    };
+  }
+  const attended = entries.filter((e) => isAttending(e.status)).length;
+  const present = (attended / entries.length) * 100 >= counting.granularPresenceThresholdPct;
+  return { schoolDay: present ? { status: 'present', weight: 1 } : notPresent() };
+}
+
+/**
+ * Applies one section's create, update or clear. Refuses, without changing
+ * anything, a non-owner section asserting presence or absence while another
+ * section owns the day. A no-op leaves the version alone; a real change
+ * advances the day version once and the section's own version once.
+ */
+export function applySectionMutation(
+  state: DayState,
+  m: SectionMutation,
+  counting: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
+): ApplyOutcome {
+  requirePolicy(state.policy);
+  const prev = state.sections[m.sectionId];
+  const sections = { ...state.sections };
+  if (m.kind === 'clear') {
+    if (!prev) return { ok: true, state, changed: false };
+    delete sections[m.sectionId];
+  } else {
+    if (state.policy === 'daily_presence' && !NON_OWNER_STATUSES.has(m.status)) {
+      const owner = state.ownerSectionId;
+      if (owner && owner !== m.sectionId) {
+        return { ok: false, code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: owner, ownerStatus: state.sections[owner].status };
+      }
+    }
+    if (prev && prev.status === m.status && prev.reason === m.reason && prev.environment === m.environment) {
+      return { ok: true, state, changed: false };
+    }
+    const attendingSince = isAttending(m.status) ? (prev && isAttending(prev.status) ? prev.attendingSince : m.at) : undefined;
+    sections[m.sectionId] = {
+      status: m.status,
+      ...(m.reason !== undefined && { reason: m.reason }),
+      ...(m.environment !== undefined && { environment: m.environment }),
+      ...(attendingSince && { attendingSince }),
+      version: (prev?.version ?? 0) + 1,
+    };
+  }
+  const projection = projectSchoolDay({ policy: state.policy, sections, ownerSectionId: state.ownerSectionId }, counting);
+  return {
+    ok: true,
+    changed: true,
+    state: { ...state, sections, ownerSectionId: projection.ownerSectionId, schoolDay: projection.schoolDay, version: state.version + 1 },
+  };
+}
+
+export type LegacyBucket = 'direct_only' | 'multi_attending' | 'inconsistent_derived';
+
+/**
+ * How a day recorded before cutover is classified (#1654). History is kept as
+ * it is; no section owner is invented for a direct-only school-day row.
+ */
+export function legacyBucket(input: {
+  sectionStatuses: Array<{ sectionId: string; status: string }>;
+  schoolDay?: { status: string; derivedFrom?: string };
+}): LegacyBucket | undefined {
+  const attending = input.sectionStatuses.filter((s) => isAttending(s.status));
+  if (input.sectionStatuses.length === 0) return input.schoolDay ? 'direct_only' : undefined;
+  if (attending.length > 1) return 'multi_attending';
+  if (input.schoolDay?.derivedFrom === 'section_attendance') {
+    const expected = attending.length > 0 ? 'present' : undefined;
+    if (expected && input.schoolDay.status !== expected) return 'inconsistent_derived';
+  }
+  return undefined;
+}
+
+/** Storage keys: one item per student per day; listed by date on the existing GSI3 date partition. */
+export const DayStateKeys = {
+  entityKey: (date: string, studentId: string) => `ATTEND_DAY#${date}#${studentId}`,
+  gsi3sk: (studentId: string) => `ATTEND_DAY#${studentId}`,
+};

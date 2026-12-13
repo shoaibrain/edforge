@@ -253,12 +253,12 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
     });
   });
 
-  it('identity given the academics table may Query only its GSI1 and GSI2 (grading-period delete guard)', () => {
+  it('identity given the academics table may Query only its GSI1, GSI2 and GSI3 (grading-period delete guard, year dates vs attendance)', () => {
     const { t } = harness('identity', 'lambda', undefined, TABLE);
     t.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: Match.objectLike({
         Statement: Match.arrayWith([
-          Match.objectLike({ Action: 'dynamodb:Query', Resource: [`${TABLE}/index/GSI1`, `${TABLE}/index/GSI2`] }),
+          Match.objectLike({ Action: 'dynamodb:Query', Resource: [`${TABLE}/index/GSI1`, `${TABLE}/index/GSI2`, `${TABLE}/index/GSI3`] }),
         ]),
       }),
     });

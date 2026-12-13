@@ -37,6 +37,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     mockDynamoDBClient = {
       getClient: jest.fn().mockResolvedValue({}),
       batchGetItems: jest.fn().mockResolvedValue([]),
+      getItem: jest.fn(async (_c: unknown, _t: unknown, key: string) => (key.startsWith('SECTION#') ? { courseId: 'course-1', courseName: 'Math 101' } : null)),
       putItem: jest.fn().mockResolvedValue(undefined),
       updateItem: jest.fn().mockResolvedValue(undefined),
       queryGSI: jest.fn().mockResolvedValue({
@@ -66,7 +67,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
 
     // Neutralize the surrounding I/O so the bulk loop is the unit under test.
     jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
-    jest.spyOn(service as any, 'loadSection').mockResolvedValue({ courseName: 'Math 101', academicYearId: YEAR_ID });
+    jest.spyOn(service as any, 'loadSection').mockResolvedValue({ courseId: 'course-1', courseName: 'Math 101', academicYearId: YEAR_ID });
     jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
     jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
   });
@@ -175,7 +176,7 @@ describe('SectionAttendanceService — academic year from the section (#1668)', 
       queryGSI: jest.fn().mockResolvedValue({
         items: [{ studentId: STUDENT_ID, isActive: true, enrolledAt: '2026-04-14T00:00:00Z' }], hasMore: false,
       }),
-      getItem: jest.fn().mockResolvedValue({ courseName: 'Math 101', academicYearId: YEAR_ID }),
+      getItem: jest.fn().mockResolvedValue({ courseId: 'course-1', courseName: 'Math 101', academicYearId: YEAR_ID }),
     };
     identity = {
       getAcademicYear: jest.fn().mockResolvedValue({ yearId: YEAR_ID, startDate: '2026-04-14', endDate: '2027-04-13' }),
@@ -207,7 +208,7 @@ describe('SectionAttendanceService — academic year from the section (#1668)', 
 
   it('single: stamps the section year when the client sends none', async () => {
     db.getItem.mockImplementation(async (_c: any, _t: any, key: string) =>
-      key.startsWith('SEC_ATTEND#') ? null : { courseName: 'Math 101', academicYearId: YEAR_ID });
+      key.startsWith('SEC_ATTEND#') ? null : { courseId: 'course-1', courseName: 'Math 101', academicYearId: YEAR_ID });
     await service.recordSectionAttendance({ ...baseDto, studentId: STUDENT_ID, status: 'present' } as any, context);
     expect(db.putItem.mock.calls[0][1].academicYearId).toBe(YEAR_ID);
   });
@@ -270,7 +271,7 @@ describe('SectionAttendanceService — only students on the roster that day (#16
       batchGetItems: jest.fn().mockResolvedValue([]),
       putItem: jest.fn().mockResolvedValue(undefined),
       updateItem: jest.fn().mockResolvedValue(undefined),
-      getItem: jest.fn().mockResolvedValue(null),
+      getItem: jest.fn(async (_c: unknown, _t: unknown, key: string) => (key.startsWith('SECTION#') ? { courseId: 'course-1', courseName: 'Math 101' } : null)),
       queryGSI: jest.fn().mockResolvedValue({
         items: [
           { studentId: STUDENT_ID, isActive: false, enrolledAt: '2026-04-14T00:00:00Z', endDate: '2026-06-30', dropReason: 'withdrawn' },
@@ -309,5 +310,15 @@ describe('SectionAttendanceService — only students on the roster that day (#16
     await expect(service.recordSectionAttendance({ ...baseDto, studentId: LATER, status: 'present' } as any, context))
       .rejects.toMatchObject({ response: { code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' } });
     expect(db.putItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('SectionAttendanceService — only live classrooms take a roll call (#1721)', () => {
+  const { assertSectionTakesAttendance } = jest.requireActual('./section-attendance.service');
+  it('refuses a missing classroom with 404 and a deleted one with 409; a legacy courseless homeroom still takes its roll call', () => {
+    expect(() => assertSectionTakesAttendance(null, 's1')).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'SECTION_NOT_FOUND' }) }));
+    expect(() => assertSectionTakesAttendance({ sectionId: 's1' }, 's1')).not.toThrow();
+    expect(() => assertSectionTakesAttendance({ sectionId: 's1', courseId: 'c', isActive: false }, 's1')).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'SECTION_DELETED' }) }));
+    expect(() => assertSectionTakesAttendance({ sectionId: 's1', courseId: 'c', isActive: true }, 's1')).not.toThrow();
   });
 });

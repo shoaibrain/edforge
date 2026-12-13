@@ -496,6 +496,7 @@ export class LoginReissueService {
           { Name: 'custom:tenantId', Value: tenantId },
           { Name: 'custom:userRole', Value: old.attr('custom:userRole') ?? user.globalRole },
           { Name: 'custom:tenantTier', Value: old.attr('custom:tenantTier') ?? 'basic' },
+          ...(old.attr('custom:tenantName') ? [{ Name: 'custom:tenantName', Value: old.attr('custom:tenantName')! }] : []),
         ],
       }));
       const sub = created.User?.Attributes?.find((a) => a.Name === 'sub')?.Value;
