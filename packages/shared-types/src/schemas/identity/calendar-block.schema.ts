@@ -189,6 +189,13 @@ export const calendarBlockFilterSchema = z.object({
 
 export type CalendarBlockFilterDto = z.infer<typeof calendarBlockFilterSchema>;
 
+/** DELETE /calendar-blocks/:id: the child calendar dates restored to normal school days. */
+export const calendarBlockDeleteResponseSchema = z.object({
+  deletedChildren: z.number().int().min(0),
+});
+export type CalendarBlockDeleteResponse = z.infer<typeof calendarBlockDeleteResponseSchema>;
+export type CalendarBlockDeleteResponseDto = CalendarBlockDeleteResponse;
+
 /**
  * Re-export for ergonomics so identity service can grab everything
  * from a single import.
