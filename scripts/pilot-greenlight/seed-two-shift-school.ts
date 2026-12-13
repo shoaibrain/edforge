@@ -32,6 +32,9 @@
  *   npx tsx scripts/pilot-greenlight/seed-two-shift-school.ts          # dry run
  *   APPLY=1 npx tsx scripts/pilot-greenlight/seed-two-shift-school.ts  # writes
  *
+ * Needs the #1694 fix (PR #1695) deployed: before it, widening the school's
+ * hours is refused while an academic year is open.
+ *
  * Assumption to confirm with the school: which grades sit in which shift. The
  * plan's assumption (morning = early years, day = the rest) is the default;
  * override with MORNING_GRADES and DAY_GRADES (comma-separated).
@@ -59,6 +62,8 @@ interface Shift {
   startTime: string
   endTime: string
   blocks: Block[]
+  /** The school-wide default: no grades, checked against the school's hours. */
+  isDefault?: boolean
 }
 
 const minutes = (t: string) => {
@@ -99,14 +104,14 @@ if (!JWT) fail('JWT is required (a tenant admin access token)')
 if (!SCHOOL_ID) fail('SCHOOL_ID is required')
 if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(SCHOOL_ID)) fail(`SCHOOL_ID ${SCHOOL_ID} is not a UUID`)
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, hint?: string): Promise<T> {
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `Bearer ${JWT}`, 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   const text = await res.text()
-  if (!res.ok) fail(`${method} ${path} → ${res.status} ${text.slice(0, 400)}`)
+  if (!res.ok) fail(`${method} ${path} → ${res.status} ${text.slice(0, 400)}${hint ? `\n  (${hint})` : ''}`)
   return (text ? JSON.parse(text) : undefined) as T
 }
 
@@ -119,11 +124,12 @@ async function main() {
   // A school-wide bell is checked against the school's own hours, so they must
   // cover 06:00–17:00 first. This is the same write the School hours card makes.
   const config = await call<{ startTime?: string; endTime?: string }>('GET', `/schools/${SCHOOL_ID}/configuration`)
-  const needsHours = (config.startTime ?? '08:00') > SHIFTS[0]!.startTime || (config.endTime ?? '15:30') < SHIFTS[SHIFTS.length - 1]!.endTime
+  const needsHours = minutes(config.startTime ?? '08:00') > minutes(SHIFTS[0]!.startTime)
+    || minutes(config.endTime ?? '15:30') < minutes(SHIFTS[SHIFTS.length - 1]!.endTime)
   if (needsHours) {
     const hours = { startTime: SHIFTS[0]!.startTime, endTime: SHIFTS[SHIFTS.length - 1]!.endTime }
     if (APPLY) {
-      await call('PATCH', `/schools/${SCHOOL_ID}/configuration`, hours)
+      await call('PATCH', `/schools/${SCHOOL_ID}/configuration`, hours, 'widening school hours needs the #1694 fix (PR #1695) deployed when a year is open')
       console.log(`school hours widened to ${hours.startTime}–${hours.endTime}\n`)
     } else {
       console.log(`school hours would be widened to ${hours.startTime}–${hours.endTime} (now ${config.startTime ?? '08:00'}–${config.endTime ?? '15:30'})\n`)
@@ -138,12 +144,26 @@ async function main() {
   const created: string[] = []
   const skipped: string[] = []
 
-  for (const shift of SHIFTS) {
+  // A school-wide default only when there is none (a bell with grades cannot be
+  // the default). It gets its own period set, like each shift, so its blocks
+  // name their class periods by id and never resolve to a shift's same-named
+  // "Period N" by name.
+  const toCreate: Shift[] = [...SHIFTS]
+  if ((bells.items ?? []).some((b) => b.isDefault)) {
+    skipped.push('school-wide default (exists)')
+  } else {
+    // 06:00–17:00 = 660 min: 12 × 50 + a 60 min lunch = 660.
+    const start = SHIFTS[0]!.startTime
+    const end = SHIFTS[SHIFTS.length - 1]!.endTime
+    toCreate.push({ name: 'School day', grades: [], startTime: start, endTime: end, blocks: plan(start, 12, 50, 6, 60, 'Lunch'), isDefault: true })
+  }
+
+  for (const shift of toCreate) {
     if (bellNames.has(shift.name)) {
       skipped.push(`bell "${shift.name}" (exists)`)
       continue
     }
-    if (shift.grades.length === 0) {
+    if (!shift.isDefault && shift.grades.length === 0) {
       skipped.push(`bell "${shift.name}" (no grades)`)
       continue
     }
@@ -182,9 +202,9 @@ async function main() {
       dayType: 'regular',
       startTime: shift.startTime,
       endTime: shift.endTime,
-      gradeLevels: shift.grades,
+      ...(shift.isDefault ? {} : { gradeLevels: shift.grades }),
       effectiveDate: EFFECTIVE_DATE,
-      isDefault: false,
+      isDefault: !!shift.isDefault,
       isActive: true,
       classPeriods: shift.blocks.map((block, i) => ({
         classPeriodName: block.name,
@@ -197,47 +217,9 @@ async function main() {
         ...(ids[i] ? { classPeriodId: ids[i] } : {}),
       })),
     }
-    if (APPLY) {
-      await call('POST', `/schools/${SCHOOL_ID}/bell-schedules`, body)
-      created.push(`bell "${shift.name}" ${shift.startTime}–${shift.endTime} for ${shift.grades.length} grades`)
-    } else {
-      created.push(`bell "${shift.name}" ${shift.startTime}–${shift.endTime} for ${shift.grades.join(', ')} (${shift.blocks.length} blocks)`)
-    }
-  }
-
-  // 3. a school-wide default only when there is none (a bell with grades cannot be the default)
-  const hasDefault = (bells.items ?? []).some((b) => b.isDefault)
-  if (hasDefault) {
-    skipped.push('school-wide default (exists)')
-  } else {
-    const start = SHIFTS[0]!.startTime
-    const end = SHIFTS[SHIFTS.length - 1]!.endTime
-    // 06:00–17:00 = 660 min: 12 × 50 + a 60 min lunch = 660.
-    const blocks = plan(start, 12, 50, 6, 60, 'Lunch')
-    const body = {
-      bellScheduleName: 'School day',
-      dayType: 'regular',
-      startTime: start,
-      endTime: end,
-      effectiveDate: EFFECTIVE_DATE,
-      isDefault: true,
-      isActive: true,
-      classPeriods: blocks.map((b, i) => ({
-        classPeriodName: b.name,
-        periodNumber: i + 1,
-        periodType: b.periodType ?? 'instructional',
-        startTime: b.startTime,
-        endTime: b.endTime,
-        durationMinutes: minutes(b.endTime) - minutes(b.startTime),
-        isAcademic: (b.periodType ?? 'instructional') === 'instructional',
-      })),
-    }
-    if (APPLY) {
-      await call('POST', `/schools/${SCHOOL_ID}/bell-schedules`, body)
-      created.push(`bell "School day" ${start}–${end} (school-wide default)`)
-    } else {
-      created.push(`bell "School day" ${start}–${end} (school-wide default)`)
-    }
+    const who = shift.isDefault ? 'school-wide default' : `for ${shift.grades.join(', ')}`
+    if (APPLY) await call('POST', `/schools/${SCHOOL_ID}/bell-schedules`, body)
+    created.push(`bell "${shift.name}" ${shift.startTime}–${shift.endTime} ${who} (${shift.blocks.length} blocks)`)
   }
 
   console.log(`Created${APPLY ? '' : ' (would create)'}:`)
