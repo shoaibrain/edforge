@@ -448,11 +448,12 @@ export class AttendanceController {
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('academicYearId') academicYearId?: string,
   ): Promise<DailyAttendanceSummaryDto[]> {
-    this.logger.log(`GET /academics/attendance/trend — schoolId=${schoolId} startDate=${startDate} endDate=${endDate}`);
+    this.logger.log(`GET /academics/attendance/trend — schoolId=${schoolId} startDate=${startDate} endDate=${endDate} academicYearId=${academicYearId || '[current]'}`);
     const context = this.buildContext(tenant, req);
-    return this.attendanceService.getAttendanceTrend(schoolId, startDate, endDate, context);
+    return this.attendanceService.getSchoolAttendanceTrend(schoolId, startDate, endDate, context, academicYearId || undefined);
   }
 
   /**
