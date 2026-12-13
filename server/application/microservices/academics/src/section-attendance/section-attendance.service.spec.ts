@@ -315,9 +315,9 @@ describe('SectionAttendanceService — only students on the roster that day (#16
 
 describe('SectionAttendanceService — only live classrooms take a roll call (#1721)', () => {
   const { assertSectionTakesAttendance } = jest.requireActual('./section-attendance.service');
-  it('refuses a missing or courseless classroom with 404 and a deleted one with 409', () => {
+  it('refuses a missing classroom with 404 and a deleted one with 409; a legacy courseless homeroom still takes its roll call', () => {
     expect(() => assertSectionTakesAttendance(null, 's1')).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'SECTION_NOT_FOUND' }) }));
-    expect(() => assertSectionTakesAttendance({ sectionId: 's1' }, 's1')).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'SECTION_NOT_FOUND' }) }));
+    expect(() => assertSectionTakesAttendance({ sectionId: 's1' }, 's1')).not.toThrow();
     expect(() => assertSectionTakesAttendance({ sectionId: 's1', courseId: 'c', isActive: false }, 's1')).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'SECTION_DELETED' }) }));
     expect(() => assertSectionTakesAttendance({ sectionId: 's1', courseId: 'c', isActive: true }, 's1')).not.toThrow();
   });

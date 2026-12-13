@@ -987,7 +987,8 @@ function markEvent(schoolId: string, entityKey: string, before: Mark | undefined
 
 /** #1721: a roll call goes only to a live classroom: one that exists, is not deleted and has a course. */
 export function assertSectionTakesAttendance(section: CourseSection | null, sectionId: string): asserts section is CourseSection {
-  if (!section || !section.courseId) {
+  // A legacy courseless homeroom still takes its roll call; only a missing or deleted classroom is refused.
+  if (!section) {
     throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: 'This classroom does not exist.', meta: { sectionId } });
   }
   if (section.isActive === false) {
