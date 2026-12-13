@@ -46,6 +46,7 @@ class AcademicsTable {
     section(SCHOOL, '11111111-0000-4000-8000-000000000009', ONLY_ON_LAST_PAGE),
     enrollment(OWN),
     enrollment(OTHER),
+    enrollment(FOREIGN),
   ];
   writes = 0;
   async getClient() { return {}; }

@@ -50,6 +50,8 @@ import {
   createBulkSectionAttendanceResponse,
 } from '../common/mappers/section-attendance.mapper';
 import { populateEdFiDescriptors } from '../common/mappers/edfi-attendance-descriptors';
+import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { associationCoversDate } from '../sections/roster-as-of';
 import {
   SectionAttendanceTaken,
   createSectionAttendanceTakenEntity,
@@ -109,6 +111,8 @@ export class SectionAttendanceService {
     await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
     const academicYearId = await this.attendanceYear(section, dto.academicYearId, dto.schoolId, dto.date, context);
     const now = new Date().toISOString();
+
+    await this.assertOnRoster(client, context, dto.schoolId, dto.sectionId, dto.date, [dto.studentId]);
 
     // Check if record already exists for this student+section+date
     const existing = await this.dynamoDBClient.getItem<SectionAttendance>(
@@ -208,6 +212,8 @@ export class SectionAttendanceService {
     const academicYearId = await this.attendanceYear(section, bulkDto.academicYearId, bulkDto.schoolId, bulkDto.date, context);
     const now = new Date().toISOString();
     const courseName = section?.courseName;
+
+    await this.assertOnRoster(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date, bulkDto.records.map((r) => r.studentId));
 
     const results = {
       created: 0,
@@ -793,6 +799,38 @@ export class SectionAttendanceService {
   ): Promise<void> {
     await assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
       (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}, allowing: ${(err as Error)?.message}`)));
+  }
+
+  /**
+   * #1665 — a mark is only for a student on the classroom's roster on the
+   * attendance date (the same as-of roster the roll call shows), so a stale
+   * or truncated client roster cannot write marks for students who were not
+   * there. Refused before any write.
+   */
+  private async assertOnRoster(
+    client: any,
+    context: RequestContext,
+    schoolId: string,
+    sectionId: string,
+    date: string,
+    studentIds: string[],
+  ): Promise<void> {
+    const rows = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+        undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const roster = new Set(rows.filter((e) => associationCoversDate(e, date)).map((e) => e.studentId));
+    const missing = [...new Set(studentIds)].filter((id) => !roster.has(id));
+    if (missing.length) {
+      throw new ConflictException({
+        code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER',
+        message: `${missing.length === 1 ? 'A student was' : `${missing.length} students were`} not in this classroom on ${date}.`,
+        meta: { date, studentIds: missing },
+      });
+    }
   }
 
   /**
