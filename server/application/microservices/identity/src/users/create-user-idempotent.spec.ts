@@ -24,7 +24,7 @@ function build(opts: { existsIn?: string; failPut?: string; failInvite?: boolean
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     queryGSI: jest.fn().mockResolvedValue({ items: [] }),
-    getItem: jest.fn().mockResolvedValue({ tier: 'basic' }),
+    getItem: jest.fn().mockResolvedValue({ tier: 'basic', name: 'Test School Group' }),
     putItem: jest.fn(async (_c: unknown, item: Record<string, unknown>) => {
       if (item.entityType === opts.failPut) throw new Error('throttled');
       order.push(`put:${item.entityType}`);
@@ -58,6 +58,13 @@ describe('POST /users: invite after the rows, adopt, compensate (CORE-8.B06)', (
     expect(order.slice(createAt, inviteAt).filter((o) => o.startsWith('put:'))).toEqual(['put:USER', 'put:USER_INVITATION', 'put:USER_PREFERENCES']);
     const invite = send.mock.calls.map(([c]) => c).find((c) => c.params.MessageAction === 'RESEND')!;
     expect(invite.params).toMatchObject({ UserPoolId: 'pool-1', Username: 'new@example.test', DesiredDeliveryMediums: ['EMAIL'] });
+  });
+
+  it('the new login carries the tenant name, as the provisioned admin\'s does', async () => {
+    const { svc, send } = build();
+    await svc.createUser(dto, ctx);
+    const create = send.mock.calls.map(([c]) => c).find((c) => c.params.MessageAction === 'SUPPRESS')!;
+    expect(create.params.UserAttributes).toContainEqual({ Name: 'custom:tenantName', Value: 'Test School Group' });
   });
 
   it('adopts a Cognito user this tenant already has without a USER row; no second Cognito user', async () => {

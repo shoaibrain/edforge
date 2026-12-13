@@ -166,7 +166,7 @@ export class UsersService {
       // 1. Create the Cognito user without its invitation (CORE-8.B06: the
       //    invitation goes out once the rows exist), or adopt one this tenant
       //    already has that never got its USER row (an earlier attempt failed).
-      const cognitoAccount = await this.createOrAdoptCognitoUser(email, tenantId, tenantTier, createUserDto);
+      const cognitoAccount = await this.createOrAdoptCognitoUser(email, tenantId, tenantTier, createUserDto, tenantMeta?.name);
       const userId = cognitoAccount.userId;
       const now = new Date().toISOString();
 
@@ -1656,6 +1656,7 @@ export class UsersService {
     tenantId: string,
     tenantTier: string,
     dto: CreateUserDto,
+    tenantName?: string,
   ): Promise<{ userId: string; created: boolean }> {
     try {
       const response = await this.cognitoClient.send(new AdminCreateUserCommand({
@@ -1671,6 +1672,7 @@ export class UsersService {
           { Name: 'custom:tenantId', Value: tenantId },
           { Name: 'custom:userRole', Value: dto.globalRole || 'TenantUser' },
           { Name: 'custom:tenantTier', Value: tenantTier },
+          ...(tenantName ? [{ Name: 'custom:tenantName', Value: tenantName }] : []),
         ],
       }));
       return { userId: response.User?.Attributes?.find((a) => a.Name === 'sub')?.Value || uuid(), created: true };
