@@ -410,6 +410,9 @@ export class SectionsService {
     if (filters?.isActive !== undefined) {
       filterParts.push('isActive = :isActive');
       expressionValues[':isActive'] = filters.isActive;
+    } else {
+      filterParts.push('(attribute_not_exists(isActive) OR isActive <> :deleted)');
+      expressionValues[':deleted'] = false;
     }
 
     const expressionNames: Record<string, string> | undefined = filters?.status ? { '#status': 'status' } : undefined;
