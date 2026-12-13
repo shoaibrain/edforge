@@ -1,6 +1,6 @@
 {
   "name": "@aibrains/shared-types",
-  "version": "0.114.3",
+  "version": "0.115.0",
   "description": "Shared Zod schemas, TypeScript types, and validators for Education data models.",
   "license": "MIT",
   "author": "Shoaib Rain",

@@ -6,6 +6,24 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.115.0] — 2026-12-12
+
+Scheduling (#1638, #1627): shifts as bell sets, the whole-school timetable and calendar date ranges. Additive only; no existing field changes shape.
+
+### Added
+- Identity
+  - Bell schedule: optional `gradeLevels`, `startTime`, `endTime`, `dayType`; a bell with grades is a shift for those grades.
+  - `shiftProfileResponseSchema.gradeBells` — each grade set's own resolved bell; `gradeLevel` on the response.
+  - `bulkUpdateCalendarDatesSchema` accepts a `{ from, to }` range as well as `dates`; `BULK_CALENDAR_DATES_MAX = 100`; `bulkCalendarDates()` names the days a request touches.
+  - Class period: `periodSet` on create, update and response.
+  - `calendarBlockDeleteResponseSchema` / `CalendarBlockDeleteResponse` — `{ deletedChildren }` from `DELETE /calendar-blocks/:id`.
+- Academics
+  - `sectionTimetableResponseSchema`: `scope=school` with `limit`/`cursor`, `teacherLoad[]` (periods, covering), `nextCursor`, and `coverUnavailable` when the leave read failed.
+  - `sectionTimetableQuerySchema`: `scope`, `limit` and `cursor`.
+
+### Changed
+- `bulkUpdateCalendarDatesSchema` refuses a request that gives both `dates` and a range, or only one end of a range.
+
 ## [0.114.2] — prepared 2026-12-08 (publish is an owner action)
 
 Scheduling (#1627, story R4B-11 of #1628). Additive only.
