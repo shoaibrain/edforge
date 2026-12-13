@@ -281,6 +281,20 @@ describe('SectionsService', () => {
   // listSections
   // ------------------------------------------
   describe('listSections', () => {
+    it('leaves deleted classrooms out of the list and its count unless the caller asks for them', async () => {
+      mockDynamoDBClient.queryGSIFilled = jest.fn().mockResolvedValue({ items: [], hasMore: false });
+      mockDynamoDBClient.countGSI = jest.fn().mockResolvedValue(0);
+      await service.listSections('school-001', mockContext, 50);
+      const filter = mockDynamoDBClient.queryGSIFilled.mock.calls.at(-1).find((a: unknown) => typeof a === 'string' && a.includes('courseId'));
+      expect(filter).toContain('(attribute_not_exists(isActive) OR isActive <> :deleted)');
+      expect(mockDynamoDBClient.countGSI.mock.calls.at(-1)).toContain(filter);
+
+      await service.listSections('school-001', mockContext, 50, undefined, { isActive: false });
+      const asked = mockDynamoDBClient.queryGSIFilled.mock.calls.at(-1).find((a: unknown) => typeof a === 'string' && a.includes('courseId'));
+      expect(asked).toContain('isActive = :isActive');
+      expect(asked).not.toContain(':deleted');
+    });
+
     it('search matches section, course and teacher names across reads and resumes after the last row', async () => {
       const rows = Array.from({ length: 450 }, (_, i) => ({
         tenantId: 'tenant-001', entityKey: `SECTION#${i}`, gsi1pk: GSIKeyBuilder.schoolScope('tenant-001', 'school-001'), gsi1sk: `SECTION#${String(i).padStart(4, '0')}`,
