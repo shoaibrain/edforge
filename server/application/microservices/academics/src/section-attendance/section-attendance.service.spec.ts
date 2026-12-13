@@ -7,7 +7,7 @@
  * derive the descriptors from it.
  *
  * Built by direct construction + spies on the private helpers (validateInstructionalDay,
- * resolveCourseName, resolveStudentNames, recordAttendanceTaken) so the unit under
+ * loadSection, resolveStudentNames, recordAttendanceTaken) so the unit under
  * test is the bulk loop itself, not the surrounding I/O.
  */
 
@@ -15,6 +15,7 @@ import { SectionAttendanceService } from './section-attendance.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const STUDENT_ID = '11111111-1111-1111-1111-111111111111';
+const YEAR_ID = '44444444-4444-4444-4444-444444444444';
 
 const context = { tenantId: 't1', userId: 'u1', jwtToken: 'jwt' } as any;
 
@@ -30,6 +31,7 @@ const baseDto = {
 describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () => {
   let service: SectionAttendanceService;
   let mockDynamoDBClient: any;
+  let mockIdentity: any;
 
   beforeEach(() => {
     mockDynamoDBClient = {
@@ -47,10 +49,13 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     };
     const mockDerivation: any = { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined) };
 
+    mockIdentity = {
+      getAcademicYear: jest.fn().mockResolvedValue({ yearId: YEAR_ID, startDate: '2026-04-14', endDate: '2027-04-13' }),
+    };
     service = new SectionAttendanceService(
       mockDynamoDBClient,
       mockEvents,
-      {} as any,
+      mockIdentity,
       mockDataScope,
       mockDerivation,
       new AcademicAuditService(mockDynamoDBClient),
@@ -58,7 +63,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
 
     // Neutralize the surrounding I/O so the bulk loop is the unit under test.
     jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
-    jest.spyOn(service as any, 'resolveCourseName').mockResolvedValue('Math 101');
+    jest.spyOn(service as any, 'loadSection').mockResolvedValue({ courseName: 'Math 101', academicYearId: YEAR_ID });
     jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
     jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
   });
@@ -148,5 +153,102 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
 
     expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('SectionAttendanceService — academic year from the section (#1668)', () => {
+  const OTHER_YEAR = '55555555-5555-5555-5555-555555555555';
+  let service: SectionAttendanceService;
+  let db: any;
+  let identity: any;
+  let derive: jest.Mock;
+
+  beforeEach(() => {
+    db = {
+      getClient: jest.fn().mockResolvedValue({}),
+      batchGetItems: jest.fn().mockResolvedValue([]),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      updateItem: jest.fn().mockResolvedValue(undefined),
+      getItem: jest.fn().mockResolvedValue({ courseName: 'Math 101', academicYearId: YEAR_ID }),
+    };
+    identity = {
+      getAcademicYear: jest.fn().mockResolvedValue({ yearId: YEAR_ID, startDate: '2026-04-14', endDate: '2027-04-13' }),
+    };
+    derive = jest.fn().mockResolvedValue(undefined);
+    const events: any = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) });
+    const scope: any = {
+      resolveScope: jest.fn().mockResolvedValue({}),
+      isStudentInScope: jest.fn().mockReturnValue(true),
+      checkSectionWrite: jest.fn().mockResolvedValue(undefined),
+    };
+    service = new SectionAttendanceService(db, events, identity, scope, { deriveSchoolAttendance: derive } as any, new AcademicAuditService(db));
+    jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
+    jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
+  });
+
+  const expectNoSideEffects = () => {
+    expect(db.putItem).not.toHaveBeenCalled();
+    expect(db.updateItem).not.toHaveBeenCalled();
+    expect(derive).not.toHaveBeenCalled();
+    expect((service as any).recordAttendanceTaken).not.toHaveBeenCalled();
+  };
+
+  it('bulk: stamps the section year when the client sends none (no empty year)', async () => {
+    await service.recordBulkSectionAttendance(baseDto as any, context);
+    expect(db.putItem.mock.calls[0][1].academicYearId).toBe(YEAR_ID);
+  });
+
+  it('single: stamps the section year when the client sends none', async () => {
+    db.getItem.mockImplementation(async (_c: any, _t: any, key: string) =>
+      key.startsWith('SEC_ATTEND#') ? null : { courseName: 'Math 101', academicYearId: YEAR_ID });
+    await service.recordSectionAttendance({ ...baseDto, studentId: STUDENT_ID, status: 'present' } as any, context);
+    expect(db.putItem.mock.calls[0][1].academicYearId).toBe(YEAR_ID);
+  });
+
+  it('a backdated correction keeps the section year after the school moved to a new current year', async () => {
+    await service.recordBulkSectionAttendance({ ...baseDto, date: '2027-01-10' } as any, context);
+    expect(identity.getAcademicYear).toHaveBeenCalledWith(baseDto.schoolId, YEAR_ID, context);
+    expect(db.putItem.mock.calls[0][1].academicYearId).toBe(YEAR_ID);
+  });
+
+  it('refuses a client year that disagrees with the section, with no side effects', async () => {
+    await expect(service.recordBulkSectionAttendance({ ...baseDto, academicYearId: OTHER_YEAR } as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_YEAR_MISMATCH' } });
+    expectNoSideEffects();
+  });
+
+  it('refuses a date outside the section year, with no side effects', async () => {
+    await expect(service.recordBulkSectionAttendance({ ...baseDto, date: '2027-04-14' } as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_DATE_OUTSIDE_YEAR' } });
+    await expect(service.recordBulkSectionAttendance({ ...baseDto, date: '2026-04-13' } as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_DATE_OUTSIDE_YEAR' } });
+    expectNoSideEffects();
+  });
+
+  it('refuses when the section year no longer exists', async () => {
+    identity.getAcademicYear.mockResolvedValue(null);
+    await expect(service.recordBulkSectionAttendance(baseDto as any, context))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_YEAR_NOT_FOUND' } });
+    expectNoSideEffects();
+  });
+
+  it('an identity outage skips only the span check and still stamps the section year', async () => {
+    identity.getAcademicYear.mockRejectedValue(new Error('identity down'));
+    await service.recordBulkSectionAttendance(baseDto as any, context);
+    expect(db.putItem.mock.calls[0][1].academicYearId).toBe(YEAR_ID);
+  });
+
+  it('an update backfills a row saved with an empty year', async () => {
+    db.batchGetItems.mockResolvedValue([{ studentId: STUDENT_ID, status: 'present', academicYearId: '' }]);
+    await service.recordBulkSectionAttendance(baseDto as any, context);
+    expect(db.updateItem.mock.calls[0][3]).toContain('academicYearId = :year');
+    expect(db.updateItem.mock.calls[0][4][':year']).toBe(YEAR_ID);
+  });
+
+  it('an update leaves a row that already has a year alone', async () => {
+    db.batchGetItems.mockResolvedValue([{ studentId: STUDENT_ID, status: 'present', academicYearId: OTHER_YEAR }]);
+    await service.recordBulkSectionAttendance(baseDto as any, context);
+    expect(db.updateItem.mock.calls[0][3]).not.toContain('academicYearId');
   });
 });
