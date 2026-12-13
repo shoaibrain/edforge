@@ -24,7 +24,7 @@ type Row = Record<string, any>;
 function section(schoolId: string, sectionId: string, primaryTeacherId: string): Row {
   return {
     tenantId: TENANT, entityKey: `SECTION#${schoolId}#${sectionId}`, entityType: 'SECTION', sectionId, schoolId,
-    primaryTeacherId, coTeacherIds: [], isActive: true, courseName: 'Maths',
+    primaryTeacherId, coTeacherIds: [], isActive: true, courseId: 'course-1', courseName: 'Maths',
     gsi1pk: GSIKeyBuilder.schoolScope(TENANT, schoolId), gsi1sk: `SECTION#${sectionId}`,
   };
 }
@@ -137,7 +137,8 @@ describe('classroom scope on classwork and section-attendance writes (ACAD-1.B14
     const off = await routes('off', FOREIGN);
     const { classworkTable, attendanceTable } = await routes('enforce', FOREIGN);
     const refused = (table: Record<Persona, 'allow' | number>) =>
-      Object.fromEntries(PERSONAS.map(p => [p, table[p] === 'allow' ? 403 : table[p]]));
+      // Off mode lets a school-wide role through to the write, which finds no such classroom at this school (404, #1721).
+      Object.fromEntries(PERSONAS.map(p => [p, table[p] === 'allow' || table[p] === 404 ? 403 : table[p]]));
     expect(classworkTable).toEqual(refused(off.classworkTable));
     expect(attendanceTable).toEqual(refused(off.attendanceTable));
     expect(off.classworkTable).toEqual(classworkWriters);

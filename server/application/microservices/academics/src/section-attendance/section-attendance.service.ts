@@ -108,6 +108,7 @@ export class SectionAttendanceService {
     await this.dataScopeService.checkSectionWrite(dto.schoolId, dto.sectionId, context, 'sectionAttendance.record', scope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const section = await this.loadSection(client, context.tenantId, dto.schoolId, dto.sectionId);
+    assertSectionTakesAttendance(section, dto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
     const academicYearId = await this.attendanceYear(section, dto.academicYearId, dto.schoolId, dto.date, context);
     const now = new Date().toISOString();
@@ -208,6 +209,7 @@ export class SectionAttendanceService {
     await this.dataScopeService.checkSectionWrite(bulkDto.schoolId, bulkDto.sectionId, context, 'sectionAttendance.bulk', writeScope);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const section = await this.loadSection(client, context.tenantId, bulkDto.schoolId, bulkDto.sectionId);
+    assertSectionTakesAttendance(section, bulkDto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk', section);
     const academicYearId = await this.attendanceYear(section, bulkDto.academicYearId, bulkDto.schoolId, bulkDto.date, context);
     const now = new Date().toISOString();
@@ -981,4 +983,14 @@ function markEvent(schoolId: string, entityKey: string, before: Mark | undefined
     ...(before && { before: fields(before) }),
     after: fields(after),
   };
+}
+
+/** #1721: a roll call goes only to a live classroom: one that exists, is not deleted and has a course. */
+export function assertSectionTakesAttendance(section: CourseSection | null, sectionId: string): asserts section is CourseSection {
+  if (!section || !section.courseId) {
+    throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: 'This classroom does not exist.', meta: { sectionId } });
+  }
+  if (section.isActive === false) {
+    throw new ConflictException({ code: 'SECTION_DELETED', message: 'This classroom was deleted; attendance cannot be taken in it.', meta: { sectionId } });
+  }
 }
