@@ -284,3 +284,35 @@ describe('BellScheduleService — shifts and grade bells (#1638 B3/B5)', () => {
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });
+
+describe('BellScheduleService.bellsOutsideSchoolHours (#1694)', () => {
+  const narrowed = { startTime: '10:30', endTime: '16:00' };
+
+  it('names the live school-wide bells whose class blocks fall outside, across pages', async () => {
+    const { svc } = build({ pages: [[stored('regular')], [stored('late', { classPeriods: [p(1, '11:00', '11:45')] })]] });
+    const out = await svc.bellsOutsideSchoolHours({} as never, SCHOOL, narrowed, ctx);
+    expect(out).toEqual([{ bellScheduleId: 'regular', bellScheduleName: 'regular' }]);
+  });
+
+  it('skips inactive and ended bells, and shifts checked against their own hours', async () => {
+    const { svc } = build({
+      pages: [[
+        stored('inactive', { isActive: false }),
+        stored('ended', { endDate: '2000-01-01' }),
+        stored('shift', { gradeLevels: ['1'], startTime: '06:00', endTime: '11:00' }),
+      ]],
+    });
+    expect(await svc.bellsOutsideSchoolHours({} as never, SCHOOL, narrowed, ctx)).toEqual([]);
+  });
+
+  it('still checks a graded bell with no hours of its own, and ignores breaks outside', async () => {
+    const { svc } = build({
+      pages: [[
+        stored('graded-no-hours', { gradeLevels: ['1'] }),
+        stored('early-assembly', { classPeriods: [p(0, '10:00', '10:30', { periodType: 'assembly' }), p(1, '10:30', '11:15')] }),
+      ]],
+    });
+    const out = await svc.bellsOutsideSchoolHours({} as never, SCHOOL, narrowed, ctx);
+    expect(out.map((b) => b.bellScheduleId)).toEqual(['graded-no-hours']);
+  });
+});

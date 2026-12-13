@@ -1584,6 +1584,70 @@ describe('SchoolsService', () => {
     });
   });
 
+  describe('updateConfiguration school hours while a year is open (#1694)', () => {
+    const config = { schoolId: 'school-1', startTime: '10:00', endTime: '16:00', features: {} };
+    let bellsOutside: jest.Mock;
+
+    beforeEach(() => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(config).mockResolvedValueOnce(mockSchool);
+      mockDynamoDBClient.firstMatch = jest.fn().mockResolvedValue({ entityType: 'ACADEMIC_YEAR', status: 'active' });
+      bellsOutside = jest.fn().mockResolvedValue([]);
+      (service as any).bellScheduleService.bellsOutsideSchoolHours = bellsOutside;
+    });
+
+    it('widens the hours with an active year, without reading the bells', async () => {
+      mockDynamoDBClient.updateItem.mockResolvedValueOnce({ ...config, startTime: '06:00', endTime: '17:00' });
+
+      const out = await service.updateConfiguration('school-1', { startTime: '06:00', endTime: '17:00' }, mockContext);
+
+      expect(out.startTime).toBe('06:00');
+      expect(out.endTime).toBe('17:00');
+      expect(mockDynamoDBClient.updateItem.mock.calls[0][3]).toContain('#startTime = :startTime');
+      expect(mockDynamoDBClient.firstMatch).not.toHaveBeenCalled();
+      expect(bellsOutside).not.toHaveBeenCalled();
+    });
+
+    it('narrows the hours when every live school-wide bell still fits', async () => {
+      mockDynamoDBClient.updateItem.mockResolvedValueOnce({ ...config, endTime: '15:00' });
+
+      await service.updateConfiguration('school-1', { endTime: '15:00' }, mockContext);
+
+      expect(bellsOutside).toHaveBeenCalledWith(expect.anything(), 'school-1', { startTime: '10:00', endTime: '15:00' }, mockContext);
+      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a narrowing that would leave a bell outside, naming it', async () => {
+      bellsOutside.mockResolvedValueOnce([{ bellScheduleId: 'b1', bellScheduleName: 'Regular day' }]);
+
+      await expect(service.updateConfiguration('school-1', { startTime: '11:00' }, mockContext)).rejects.toMatchObject({
+        response: { code: 'SCHOOL_HOURS_EXCLUDE_BELL', meta: { bellSchedules: [{ bellScheduleId: 'b1', bellScheduleName: 'Regular day' }] } },
+      });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('refuses a start at or after the end, judged against the stored other half', async () => {
+      await expect(service.updateConfiguration('school-1', { startTime: '16:00' }, mockContext)).rejects.toMatchObject({
+        response: { code: 'SCHOOL_HOURS_INVALID' },
+      });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('compares times by minutes, so 9:00 is before 10:00', async () => {
+      mockDynamoDBClient.updateItem.mockResolvedValueOnce({ ...config, startTime: '9:00' });
+
+      await service.updateConfiguration('school-1', { startTime: '9:00' }, mockContext);
+
+      expect(bellsOutside).not.toHaveBeenCalled();
+      expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('still locks periodDuration while a year is open', async () => {
+      await expect(service.updateConfiguration('school-1', { periodDuration: 40 }, mockContext))
+        .rejects.toThrow('cannot be changed during an active academic year');
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+  });
+
   // ============================================
   // S0.6 — evaluateActivationRequirements (archetype-aware gate)
   // ============================================
