@@ -426,13 +426,17 @@ export class SectionAttendanceService {
     this.logger.debug(`getSectionAttendanceByDate: entry, sectionId=${sectionId}, schoolId=${schoolId}, date=${date}, limit=${limit}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
-    const result = await this.dynamoDBClient.queryGSI3<SectionAttendance>(
-      client,
-      GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date),
-      `SEC_ATTEND#${sectionId}#`,
-      'begins_with',
-      limit,
-    );
+    // #1665 — a section's marks for one date are bounded by its roster, so
+    // read every page: a roll call built from the first `limit` rows would
+    // show later students unmarked and could overwrite them on Save.
+    const items = await queryEveryPage<SectionAttendance>(async (startKey, pageSize) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionAttendance>(
+        client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), `SEC_ATTEND#${sectionId}#`,
+        'begins_with', undefined, undefined, undefined, pageSize, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    }, Math.max(limit, 100));
+    const result = { items, lastEvaluatedKey: undefined, hasMore: false };
 
     // Data scope filter
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
