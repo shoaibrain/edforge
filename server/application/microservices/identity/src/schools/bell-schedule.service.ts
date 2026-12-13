@@ -595,6 +595,40 @@ export class BellScheduleService {
   }
 
   /**
+   * #1694 — the bells still checked against the school's hours (no shift of
+   * their own) that are active and not ended, whose class blocks would fall
+   * outside `hours`. Changing the school's hours must not strand one, or its
+   * next edit would be refused.
+   */
+  async bellsOutsideSchoolHours(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    hours: { startTime: string; endTime: string },
+    context: RequestContext,
+  ): Promise<Array<{ bellScheduleId: string; bellScheduleName: string }>> {
+    const today = new Date().toISOString().slice(0, 10);
+    const bells = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+    );
+    const config: SchoolHoursConfig = { ...hours, schoolDays: [], periodDuration: 0 };
+    return bells
+      .filter((b) => b.isActive !== false && !(b.endDate && b.endDate < today))
+      .filter((b) => !(b.gradeLevels?.length && b.startTime && b.endTime))
+      .filter((b) => {
+        const periods = (b.classPeriods ?? []).map((p, i) => ({
+          number: i + 1,
+          startTime: p.startTime,
+          endTime: p.endTime,
+          type: toSchoolHoursPeriodKind(p.periodType),
+          label: p.classPeriodName || `Period ${i + 1}`,
+        }));
+        return periods.some((p) => p.type === 'class') && validateBellSchedule(periods, config).length > 0;
+      })
+      .map((b) => ({ bellScheduleId: b.bellScheduleId, bellScheduleName: b.bellScheduleName }));
+  }
+
+  /**
    * #1638 B3/B5 — a bell's grades, deduplicated: grades the school enables
    * (when it lists any); never on the school default, which is school-wide;
    * and no grade shared with another active bell of the same day type whose
