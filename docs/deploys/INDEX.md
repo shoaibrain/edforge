@@ -29,6 +29,28 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-13 — Runner deploy build 47 (`1fb2e8a7`): `#1712` release of the 2026-12-13 validation-run fixes — Green
+
+- **Scope** (`#1712` combines `#1691`, `#1696`, `#1700`–`#1711`):
+  - `#1665`: a roll-call save refuses a student not on the classroom's roster that day (`409 ATTENDANCE_STUDENT_NOT_ON_ROSTER`).
+  - `#1668`: a roll call takes its academic year from its classroom.
+  - Roll calls refuse future, out-of-year and off-week dates.
+  - The day profile falls back to the school week on a date with no calendar row.
+  - Event, monthly-test and short-day blocks keep the school day.
+  - The attendance trend counts the year's enrolled students.
+  - Roster dates must be real dates.
+  - A 4xx answer no longer counts against the circuit breaker.
+  - Room clashes are also checked for `roomId`.
+  - Deleted classrooms leave the classroom list and its count.
+  - Not deployed: the `#1653` read-only baseline script, the `#1691` seed script, and the `#1634` stray `.orig` removal.
+- **Pre-deploy gates** (local, on the merged tree; CI is billing-blocked):
+  - identity, academics and finance builds;
+  - 9,635 service tests, with 1 failure that is pre-existing on `main` (`academic-flags.spec`);
+  - `typecheck:cdk`, lint (0 errors), `lint:routes`, `openapi:check`, `lint:authz`, `test:abac`, `test:scripts`, `typecheck:qa-scripts` and the archetype lint.
+- **Diff build 46** (`tenant-template-stack-basic`, `ref main`): every gate passed. +0 ~8 -0: function code only.
+- **Deploy build 47:** `SUCCEEDED`. Health ok; runner smoke 7/7.
+- **Flag:** `acadSectionRules` set to `enforce` for all tenants before this deploy (teacher, room and staff clashes are refused).
+
 ### 2026-12-13 — Runner deploy build 45 (`542ff0e0`): `#1695` school hours during an open year, `#1697`/`#1698`/`#1699` attendance read integrity, `#1672` shared-types 0.115.0 pins — Green
 
 - **Scope:**
