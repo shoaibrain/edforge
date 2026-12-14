@@ -1201,21 +1201,22 @@ export class GradesService {
     assignments: AssignmentGrade[],
     policy: GradingPolicyEntity | null,
   ): {
-    numericGrade: number;
+    numericGrade: number | null;
     letterGrade: GradeLetter | undefined;
     gpaPoints: number | undefined;
-    isPassing: boolean;
+    isPassing: boolean | null;
     categoryGrades: CategoryGrade[];
   } {
     // Filter to gradable assignments (not excused)
     const gradable = assignments.filter(a => !a.isExcused);
 
+    // #1795: nothing scored is no grade (null), never 0% and never a fail.
     if (gradable.length === 0) {
       return {
-        numericGrade: 0,
+        numericGrade: null,
         letterGrade: undefined,
         gpaPoints: undefined,
-        isPassing: false,
+        isPassing: null,
         categoryGrades: [],
       };
     }
@@ -1224,10 +1225,10 @@ export class GradesService {
     const hasScored = gradable.some(hasScoredAssignment);
     if (!hasScored) {
       return {
-        numericGrade: 0,
+        numericGrade: null,
         letterGrade: undefined,
         gpaPoints: undefined,
-        isPassing: false,
+        isPassing: null,
         categoryGrades: [],
       };
     }
@@ -1244,10 +1245,10 @@ export class GradesService {
     assignments: AssignmentGrade[],
     policy: GradingPolicyEntity | null,
   ): {
-    numericGrade: number;
+    numericGrade: number | null;
     letterGrade: GradeLetter | undefined;
     gpaPoints: number | undefined;
-    isPassing: boolean;
+    isPassing: boolean | null;
     categoryGrades: CategoryGrade[];
   } {
     let totalEarned = 0;
@@ -1270,17 +1271,18 @@ export class GradesService {
 
     const numericGrade = totalPossible > 0
       ? roundPercent((totalEarned / totalPossible) * 100, policy?.roundingRule)
-      : 0;
+      : null;
+    if (numericGrade === null) return { numericGrade, letterGrade: undefined, gpaPoints: undefined, isPassing: null, categoryGrades: [] };
 
     const letterGrade = policy ? this.lookupLetterGrade(numericGrade, policy.letterGrades) : undefined;
     const gpaPoints = policy ? this.lookupGpaPoints(numericGrade, policy.letterGrades) : undefined;
-    const minimumPassing = policy?.minimumPassingGrade ?? 60;
 
     return {
       numericGrade,
       letterGrade,
       gpaPoints,
-      isPassing: numericGrade >= minimumPassing,
+      // #1795: without the school's pass mark the grade is not judged — never a US-style 60.
+      isPassing: passedAgainst(numericGrade, policy),
       categoryGrades: [],
     };
   }
@@ -1289,10 +1291,10 @@ export class GradesService {
     assignments: AssignmentGrade[],
     policy: GradingPolicyEntity,
   ): {
-    numericGrade: number;
+    numericGrade: number | null;
     letterGrade: GradeLetter | undefined;
     gpaPoints: number | undefined;
-    isPassing: boolean;
+    isPassing: boolean | null;
     categoryGrades: CategoryGrade[];
   } {
     // Group by category
@@ -1414,7 +1416,8 @@ export class GradesService {
     // Normalize if not all categories have assignments
     const numericGrade = totalWeight > 0
       ? roundPercent((weightedSum / (totalWeight / 100)), policy.roundingRule)
-      : 0;
+      : null;
+    if (numericGrade === null) return { numericGrade, letterGrade: undefined, gpaPoints: undefined, isPassing: null, categoryGrades };
 
     const letterGrade = this.lookupLetterGrade(numericGrade, policy.letterGrades);
     const gpaPoints = this.lookupGpaPoints(numericGrade, policy.letterGrades);
@@ -1423,7 +1426,7 @@ export class GradesService {
       numericGrade,
       letterGrade,
       gpaPoints,
-      isPassing: numericGrade >= policy.minimumPassingGrade,
+      isPassing: passedAgainst(numericGrade, policy),
       categoryGrades,
     };
   }
@@ -1515,4 +1518,10 @@ function gradeRecordedEvent(
     before: { [field]: mark(previous?.assignments?.find((a) => a.assignmentId === assignmentId)), numericGrade: previous?.numericGrade ?? null, letterGrade: previous?.letterGrade ?? null },
     after: { [field]: mark(entry), numericGrade: calculated.numericGrade ?? null, letterGrade: calculated.letterGrade ?? null },
   };
+}
+
+/** Pass/fail against the school's own pass mark; null (not judged) when the policy has none. */
+function passedAgainst(numericGrade: number, policy: Pick<GradingPolicyEntity, 'minimumPassingGrade'> | null): boolean | null {
+  const mark = policy?.minimumPassingGrade;
+  return typeof mark === 'number' && Number.isFinite(mark) ? numericGrade >= mark : null;
 }
