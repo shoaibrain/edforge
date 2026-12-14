@@ -974,7 +974,7 @@ export class SectionAttendanceService {
 type Mark = { status?: string; reason?: string; note?: string };
 
 /** ACAD-10.B01 — the audit event of a section attendance mark recorded or corrected (status, reason and note). */
-function markEvent(schoolId: string, entityKey: string, before: Mark | undefined, after: Mark): AcademicAuditEvent {
+export function markEvent(schoolId: string, entityKey: string, before: Mark | undefined, after: Mark): AcademicAuditEvent {
   const fields = (m: Mark) => ({ status: m.status ?? null, reason: m.reason ?? null, note: m.note ?? null });
   return {
     schoolId,

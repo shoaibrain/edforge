@@ -1,0 +1,277 @@
+/**
+ * ATT-S1.02 (#1658) — a section attendance save that commits atomically with
+ * the student's day-state (#1657), its audit row and its idempotency record.
+ *
+ * Each row is one transaction: the section mark (create if absent, else
+ * conditioned on the version the client loaded), the day-state conditioned on
+ * the version read here, condition checks that the classroom is live and open
+ * and that the roster row read here is unchanged, and the mutation record that
+ * makes a retried save replay its first outcome. A lost race on any of them
+ * re-reads and re-applies, a bounded number of times.
+ *
+ * Not wired to a route: the school-level cutover (#1660) consumes it, so it
+ * never activates on its own. Calendar and year checks that need Identity are
+ * the caller's, before this runs.
+ */
+import { createHash } from 'crypto';
+import { ConflictException } from '@nestjs/common';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import { v4 as uuid } from 'uuid';
+import type { AttendancePolicy } from '@aibrains/shared-types';
+import type { AcademicAuditEvent } from '@app/common-utils';
+import { EntityKeyBuilder, GSIKeyBuilder, type AttendanceStatus, type RequestContext } from '../common/entities/base.entity';
+import type { CourseSection } from '../common/entities/course.entity';
+import { createSectionAttendanceEntity, type SectionAttendance } from '../common/entities/section-attendance.entity';
+import { sectionEnrollmentKey, type SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { populateEdFiDescriptors } from '../common/mappers/edfi-attendance-descriptors';
+import { SECTION_OPEN } from '../common/section-state';
+import type { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { associationCoversDate } from '../sections/roster-as-of';
+import { markEvent } from '../section-attendance/section-attendance.service';
+import { applySectionMutation, DayStateKeys, emptyDayState, type DayState } from './day-state';
+
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
+export const MAX_ATTEMPTS = 3;
+/** How long a save's record answers its retries: long enough for an offline device to come back. */
+export const MUTATION_RECORD_DAYS = 30;
+
+export interface DayWriteRow {
+  studentId: string;
+  op: 'set' | 'clear';
+  status?: string;
+  reason?: string;
+  note?: string;
+  /** The mark's version the client loaded; absent or 0 means the client saw no mark. */
+  expectedVersion?: number;
+}
+
+export interface DayWriteRequest {
+  schoolId: string;
+  sectionId: string;
+  date: string;
+  academicYearId?: string;
+  /** Resolved by the caller; an unresolved policy is refused (`requirePolicy`). */
+  policy: AttendancePolicy;
+  /** One per deliberate Save, reused by the client on every retry of it. */
+  mutationId: string;
+  rows: DayWriteRow[];
+}
+
+export type RowOutcome =
+  | { studentId: string; result: 'created' | 'updated' | 'cleared' | 'unchanged'; version: number; ownerSectionId?: string }
+  | { studentId: string; result: 'conflict'; code: 'ATTENDANCE_VERSION_CONFLICT'; currentVersion: number }
+  | { studentId: string; result: 'refused'; code: 'ATTENDANCE_DAY_OWNED'; ownerSectionId: string; ownerStatus: string }
+  | { studentId: string; result: 'refused'; code: 'SECTION_NOT_FOUND' | 'SECTION_DELETED' | 'SECTION_CLOSED' | 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' }
+  | { studentId: string; result: 'refused'; code: 'IDEMPOTENCY_CONFLICT' };
+
+export type ReplayableOutcome = RowOutcome & { replayed?: true };
+
+interface MutationRecord {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'ATTEND_MUTATION';
+  payloadHash: string;
+  outcome: RowOutcome;
+  createdAt: string;
+  ttl: number;
+}
+
+const mutationKey = (mutationId: string, studentId: string) => `ATTEND_MUTATION#${mutationId}#${studentId}`;
+
+/** What makes two calls the same save: the classroom, the day and this row's intent. */
+export function payloadHash(req: Pick<DayWriteRequest, 'schoolId' | 'sectionId' | 'date'>, row: DayWriteRow): string {
+  const canonical = JSON.stringify([
+    req.schoolId, req.sectionId, req.date, row.studentId, row.op,
+    row.status ?? null, row.reason?.trim() || null, row.note ?? null, row.expectedVersion ?? 0,
+  ]);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+const sameMark = (a: Pick<SectionAttendance, 'status' | 'reason' | 'note'>, row: DayWriteRow) =>
+  a.status === row.status && (a.reason || null) === (row.reason?.trim() || null) && (a.note || null) === (row.note || null);
+
+function cancelledOnCondition(error: unknown): boolean {
+  const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  return e?.name === 'TransactionCanceledException' && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+}
+
+export class AttendanceDayWriter {
+  constructor(
+    private readonly ddb: DynamoDBClientService,
+    private readonly audit: AcademicAuditService,
+    private readonly now: () => string = () => new Date().toISOString(),
+  ) {}
+
+  async write(client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest): Promise<ReplayableOutcome[]> {
+    const outcomes: ReplayableOutcome[] = [];
+    for (const row of req.rows) outcomes.push(await this.writeRow(client, context, req, row));
+    return outcomes;
+  }
+
+  private async writeRow(client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest, row: DayWriteRow): Promise<ReplayableOutcome> {
+    const hash = payloadHash(req, row);
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const plan = await this.plan(client, context, req, row, hash);
+      if ('replay' in plan) return plan.replay;
+      try {
+        await this.audit.transact(client, context, plan.items, plan.events);
+        return plan.outcome;
+      } catch (error) {
+        if (!cancelledOnCondition(error)) throw error;
+      }
+    }
+    throw new ConflictException({
+      code: 'ATTENDANCE_CONTENDED',
+      message: 'Other saves for this student landed at the same time. Retry.',
+      meta: { studentId: row.studentId, date: req.date },
+    });
+  }
+
+  /** Reads what the row depends on, strongly consistent, and decides the outcome and the items that commit it. */
+  private async plan(
+    client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest, row: DayWriteRow, hash: string,
+  ): Promise<{ replay: ReplayableOutcome } | { items: TransactItem[]; events: AcademicAuditEvent[]; outcome: RowOutcome }> {
+    const t = context.tenantId;
+    const markKey = EntityKeyBuilder.sectionAttendance(req.date, req.sectionId, row.studentId);
+    const sectionKey = EntityKeyBuilder.section(req.schoolId, req.sectionId);
+    const enrollKey = sectionEnrollmentKey(req.schoolId, req.sectionId, row.studentId);
+    const dayKey = DayStateKeys.entityKey(req.date, row.studentId);
+    const [record, mark, section, enrollment, day] = await Promise.all([
+      this.ddb.getItem<MutationRecord>(client, t, mutationKey(req.mutationId, row.studentId), true),
+      this.ddb.getItem<SectionAttendance>(client, t, markKey, true),
+      this.ddb.getItem<CourseSection>(client, t, sectionKey, true),
+      this.ddb.getItem<SectionEnrollment>(client, t, enrollKey, true),
+      this.ddb.getItem<DayState & { entityKey: string }>(client, t, dayKey, true),
+    ]);
+
+    if (record) {
+      if (record.payloadHash !== hash) return { replay: { studentId: row.studentId, result: 'refused', code: 'IDEMPOTENCY_CONFLICT' } };
+      return { replay: { ...record.outcome, replayed: true } };
+    }
+
+    const table = this.ddb.getTableName();
+    const now = this.now();
+    const remember = (outcome: RowOutcome): TransactItem => ({
+      Put: {
+        TableName: table,
+        Item: {
+          tenantId: t, entityKey: mutationKey(req.mutationId, row.studentId), entityType: 'ATTEND_MUTATION', payloadHash: hash, outcome, createdAt: now,
+          ttl: Math.floor(Date.parse(now) / 1000) + MUTATION_RECORD_DAYS * 86400,
+        },
+        ConditionExpression: 'attribute_not_exists(entityKey)',
+      },
+    });
+    // A refusal is the save's outcome too: a retry of it replays the refusal, never a later different result.
+    const refuse = (outcome: RowOutcome) => ({ items: [remember(outcome)], events: [], outcome });
+
+    if (!section) return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_NOT_FOUND' });
+    if (section.isActive === false) return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_DELETED' });
+    if (section.status === 'closed') return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_CLOSED' });
+    if (!enrollment || !associationCoversDate(enrollment as never, req.date)) {
+      return refuse({ studentId: row.studentId, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' });
+    }
+
+    const current = mark?.version ?? 0;
+    if ((row.expectedVersion ?? 0) !== current) {
+      return refuse({ studentId: row.studentId, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: current });
+    }
+    if ((row.op === 'clear' && !mark) || (row.op === 'set' && mark && sameMark(mark, row))) {
+      return refuse({ studentId: row.studentId, result: 'unchanged', version: current, ownerSectionId: day?.ownerSectionId });
+    }
+
+    const edfi = row.op === 'set' ? populateEdFiDescriptors(row.status as AttendanceStatus, row.reason?.trim() || undefined) : undefined;
+    const before = day ?? emptyDayState({ schoolId: req.schoolId, studentId: row.studentId, date: req.date, academicYearId: req.academicYearId }, req.policy);
+    const applied = applySectionMutation(before, row.op === 'clear'
+      ? { kind: 'clear', sectionId: req.sectionId }
+      : { kind: 'set', sectionId: req.sectionId, status: row.status!, reason: row.reason?.trim() || undefined, environment: edfi?.educationalEnvironment, at: now });
+    if (applied.ok === false) {
+      const owned = applied as Extract<typeof applied, { ok: false }>;
+      return refuse({ studentId: row.studentId, result: 'refused', code: owned.code, ownerSectionId: owned.ownerSectionId, ownerStatus: owned.ownerStatus });
+    }
+    const state = (applied as Extract<typeof applied, { ok: true }>).state;
+
+    const items: TransactItem[] = [];
+    let outcome: RowOutcome;
+    if (row.op === 'clear') {
+      items.push({ Delete: { TableName: table, Key: { tenantId: t, entityKey: markKey }, ConditionExpression: 'version = :v', ExpressionAttributeValues: { ':v': current } } });
+      outcome = { studentId: row.studentId, result: 'cleared', version: 0, ownerSectionId: state.ownerSectionId };
+    } else if (!mark) {
+      const entity = createSectionAttendanceEntity(t, uuid(), row.studentId, req.schoolId, req.sectionId, req.date, {
+        status: row.status!, courseName: section.courseName, academicYearId: req.academicYearId,
+        note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
+        recordedBy: context.userId, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
+      } as never);
+      items.push({ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } });
+      outcome = { studentId: row.studentId, result: 'created', version: 1, ownerSectionId: state.ownerSectionId };
+    } else {
+      items.push({
+        Update: {
+          TableName: table,
+          Key: { tenantId: t, entityKey: markKey },
+          UpdateExpression: 'SET #status = :status, note = :note, reason = :reason, attendanceEventCategory = :aec, '
+            + 'educationalEnvironment = :ee, attendanceEventReason = :aer, updatedAt = :now, updatedBy = :by, #version = :next',
+          ConditionExpression: '#version = :v',
+          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+          ExpressionAttributeValues: {
+            ':status': row.status, ':note': row.note ?? null, ':reason': row.reason?.trim() || null,
+            ':aec': edfi!.attendanceEventCategory, ':ee': edfi!.educationalEnvironment, ':aer': edfi!.attendanceEventReason ?? null,
+            ':now': now, ':by': context.userId, ':v': current, ':next': current + 1,
+          },
+        },
+      });
+      outcome = { studentId: row.studentId, result: 'updated', version: current + 1, ownerSectionId: state.ownerSectionId };
+    }
+
+    const dayItem = {
+      ...state,
+      tenantId: t,
+      entityKey: dayKey,
+      entityType: 'ATTEND_DAY',
+      gsi3pk: GSIKeyBuilder.attendanceDate(t, req.schoolId, req.date),
+      gsi3sk: DayStateKeys.gsi3sk(row.studentId),
+      updatedAt: now,
+    };
+    items.push({
+      Put: {
+        TableName: table,
+        Item: dayItem,
+        ConditionExpression: day ? '#version = :dv' : 'attribute_not_exists(entityKey)',
+        ...(day && { ExpressionAttributeNames: { '#version': 'version' }, ExpressionAttributeValues: { ':dv': day.version } }),
+      },
+    });
+    items.push({
+      ConditionCheck: {
+        TableName: table,
+        Key: { tenantId: t, entityKey: sectionKey },
+        ConditionExpression: `attribute_exists(entityKey) AND (attribute_not_exists(isActive) OR isActive <> :false) AND ${SECTION_OPEN.condition}`,
+        ExpressionAttributeNames: { ...SECTION_OPEN.names },
+        ExpressionAttributeValues: { ':false': false, ...SECTION_OPEN.values },
+      },
+    });
+    // The roster row this decision read is the one still there: a drop or move since then aborts the save.
+    items.push({
+      ConditionCheck: {
+        TableName: table,
+        Key: { tenantId: t, entityKey: enrollKey },
+        ConditionExpression: enrollment.updatedAt ? 'updatedAt = :seen' : 'attribute_exists(entityKey) AND attribute_not_exists(updatedAt)',
+        ...(enrollment.updatedAt && { ExpressionAttributeValues: { ':seen': enrollment.updatedAt } }),
+      },
+    });
+    items.push(remember(outcome));
+
+    const mutationId = `${req.mutationId}#${row.studentId}`;
+    const event: AcademicAuditEvent = row.op === 'clear'
+      ? {
+        schoolId: req.schoolId,
+        action: 'SECTION_ATTENDANCE_CLEARED',
+        target: { type: 'StudentSectionAttendanceEvent', id: markKey },
+        // The whole deleted record, without its table and index keys, so the audit row can restore it.
+        before: Object.fromEntries(Object.entries(mark!).filter(([k]) => k !== 'tenantId' && k !== 'entityKey' && !/^gsi\d+(pk|sk)$/.test(k))),
+        mutationId,
+      }
+      : { ...markEvent(req.schoolId, markKey, mark ?? undefined, { status: row.status, reason: row.reason?.trim() || undefined, note: row.note }), mutationId };
+    return { items, events: [event], outcome };
+  }
+}
