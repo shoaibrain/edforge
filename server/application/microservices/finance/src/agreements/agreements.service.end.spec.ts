@@ -48,6 +48,7 @@ describe('AgreementsService.end (#1493)', () => {
     const { service, s } = build(existing({ effectiveFrom: '2026-10-01', effectiveTo: '2027-01-08', terms: { agreementType: 'fixed_total', totalAmount: 6000, allocation: [{ studentId: 'st', amount: 6000 }] } }), [paid], '2026-11-15');
     const res = await code(service.end('s', 'a1', dto({ endsOn: '2026-10-30' }), ctx));
     expect(res).toMatchObject({ code: 'PAID_AHEAD_DECISION_REQUIRED', paidAhead: { amount: 4200 } });
+    s.paymentsForInvoice = jest.fn().mockResolvedValue([]);
     const out = await service.end('s', 'a1', dto({ endsOn: '2026-10-30', paidAhead: { action: 'refund' } }), ctx);
     expect(out.paidAhead).toEqual({ amount: 4200, action: 'refund' });
     expect(s.cancel.mock.calls[0][2].reason).toContain('paid ahead 4200: refund');
@@ -78,5 +79,36 @@ describe('AgreementsService.end (#1493)', () => {
     const { service } = build(existing(), []);
     expect((await code(service.end('s', 'a1', dto({ endsOn: '2027-06-01' }), ctx))).code).toBe('INVALID_DATE_RANGE');
     expect((await code(service.end('s', 'a1', dto({}), ctx))).code).toBe('INVALID_DATE_RANGE');
+  });
+
+  it('plans the refund requests for money paid ahead, newest payment first, within what each payment holds', async () => {
+    const paid = inv({ status: 'paid', amountDue: 0, amountPaid: 6000, grandTotal: 6000 });
+    const { service, s } = build(existing({ effectiveFrom: '2026-10-01', effectiveTo: '2027-01-08', terms: { agreementType: 'fixed_total', totalAmount: 6000, allocation: [{ studentId: 'st', amount: 6000 }] } }), [paid], '2026-11-15');
+    s.paymentsForInvoice = jest.fn().mockResolvedValue([
+      { paymentId: 'p-old', invoiceId: 'i1', amount: 3000, status: 'completed', paidAt: '2026-10-05', refunds: [] },
+      { paymentId: 'p-new', invoiceId: 'i1', amount: 3000, status: 'completed', paidAt: '2026-11-01', refunds: [{ status: 'completed', amount: 500 }] },
+    ]);
+    const out = await service.end('s', 'a1', dto({ endsOn: '2026-10-30', paidAhead: { action: 'refund' } }), ctx);
+    expect(out.refundPlan).toEqual({
+      lines: [
+        { paymentId: 'p-new', invoiceId: 'i1', amount: 2500 },
+        { paymentId: 'p-old', invoiceId: 'i1', amount: 1700 },
+      ],
+      shortfall: 0,
+    });
+  });
+
+  it('reports a shortfall when the payments cannot cover the paid-ahead amount, and plans nothing for keep', async () => {
+    const paid = inv({ status: 'paid', amountDue: 0, amountPaid: 6000, grandTotal: 6000 });
+    const mk = () => build(existing({ effectiveFrom: '2026-10-01', effectiveTo: '2027-01-08', terms: { agreementType: 'fixed_total', totalAmount: 6000, allocation: [{ studentId: 'st', amount: 6000 }] } }), [paid], '2026-11-15');
+    const short = mk();
+    short.s.paymentsForInvoice = jest.fn().mockResolvedValue([{ paymentId: 'p1', invoiceId: 'i1', amount: 1000, status: 'completed', paidAt: '2026-10-05', refunds: [] }]);
+    const out = await short.service.end('s', 'a1', dto({ endsOn: '2026-10-30', paidAhead: { action: 'refund' } }), ctx);
+    expect(out.refundPlan).toEqual({ lines: [{ paymentId: 'p1', invoiceId: 'i1', amount: 1000 }], shortfall: 3200 });
+    const keep = mk();
+    keep.s.paymentsForInvoice = jest.fn();
+    const kept = await keep.service.end('s', 'a1', dto({ endsOn: '2026-10-30', paidAhead: { action: 'keep' } }), ctx);
+    expect(kept.refundPlan).toBeUndefined();
+    expect(keep.s.paymentsForInvoice).not.toHaveBeenCalled();
   });
 });
