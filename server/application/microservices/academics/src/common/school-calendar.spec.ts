@@ -117,6 +117,13 @@ describe('SchoolCalendarService', () => {
     await expect(make({ year: null }).svc.range(SCHOOL, { academicYearId: 'x' }, ctx)).rejects.toMatchObject({ status: 404, response: { code: 'ACADEMIC_YEAR_NOT_FOUND' } });
   });
 
+  it('#1716: an AD month sent to a Bikram Sambat school is 400 CALENDAR_MONTH_OUTSIDE_YEAR, not a 1970 range', async () => {
+    await expect(make({ archetype: 'PABSON' }).svc.range(SCHOOL, { calendarMonth: '2026-12' }, ctx))
+      .rejects.toMatchObject({ status: 400, response: { code: 'CALENDAR_MONTH_OUTSIDE_YEAR', meta: { calendarMonth: '2026-12', calendarSystem: 'bikram_sambat' } } });
+    await expect(make().svc.range(SCHOOL, { calendarMonth: '2030-01' }, ctx))
+      .rejects.toMatchObject({ status: 400, response: { code: 'CALENDAR_MONTH_OUTSIDE_YEAR' } });
+  });
+
   describe('include blocks', () => {
     const dashain = { blockId: 'blk-1', blockName: 'Dashain', blockDescriptor: 'religious_festival', startDate: '2026-10-20', endDate: '2026-10-28', childEventType: 'break', childDateCount: 9, source: { kind: 'x' } };
     const exams = { blockId: 'blk-2', blockName: 'Terminal exams', blockDescriptor: 'exam_block', startDate: '2026-11-01', endDate: '2026-11-05' };
