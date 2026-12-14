@@ -26,12 +26,13 @@ import { RolesModule } from '../roles/roles.module';
 import { IdentityAnalyticsEventsModule } from '../common/services/identity-analytics-events.module';
 import { IemisModule } from '../iemis/iemis.module';
 
+import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 
 @Module({
   imports: [forwardRef(() => UsersModule), RolesModule, IdentityAnalyticsEventsModule, IemisModule],
   controllers: [StaffController, SchoolStaffController, StaffAssignmentController],
-  providers: [StaffAttendanceTodayService, StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, StaffAccountService, StaffAccessService, LoginReissueService, IdempotencyService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
+  providers: [StaffAttendanceTodayService, StaffService, StaffAssignmentService, StaffEmploymentHistoryService, StaffLifecycleService, AcademicsSectionUsageReaderService, StaffAccountService, StaffAccessService, LoginReissueService, IdempotencyService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
   exports: [StaffService, StaffAssignmentService, StaffEmploymentHistoryService],
 })
 export class StaffModule {}

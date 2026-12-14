@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { StaffLifecycleEffect, StaffLifecyclePlanDto, StaffScheduledChangeDto, UpdateEmploymentStatusDto } from '@aibrains/shared-types';
 import { localIsoDate, type OutboxItem } from '@app/common-utils';
@@ -182,7 +183,32 @@ export class StaffLifecycleService {
     private readonly assignments: StaffAssignmentService,
     @Optional() private readonly moduleRef?: ModuleRef,
     @Optional() private readonly events: StaffStatusEventPublisher = new StaffStatusEventPublisher(),
+    @Optional() private readonly sectionReader?: AcademicsSectionUsageReaderService,
   ) {}
+
+  /**
+   * A teacher of record on an open class cannot leave without the admin
+   * seeing which classes lose their teacher (EdForge never reassigns them).
+   */
+  private async guardOpenClasses(staffId: string, subject: LifecycleSubject, dto: UpdateEmploymentStatusDto, context: RequestContext): Promise<void> {
+    if (!ENDED_EMPLOYMENT.has(dto.employmentStatus) || dto.confirmOpenClasses === true || !this.sectionReader) return;
+    const schoolIds = [...new Set(subject.assignments.map((a) => a.schoolId))];
+    const sections: Array<{ schoolId: string; sectionId: string; name: string }> = [];
+    for (const schoolId of schoolIds) {
+      const led = await this.sectionReader.openSectionsLedBy(context.tenantId, schoolId, staffId);
+      if (led === null) {
+        throw new ServiceUnavailableException({ code: 'STAFF_CLASSES_UNKNOWN', message: 'Could not check which classes this person teaches; try again' });
+      }
+      sections.push(...led.map((s) => ({ schoolId, ...s })));
+    }
+    if (sections.length) {
+      throw new ConflictException({
+        code: 'STAFF_LEADS_OPEN_CLASSES',
+        message: 'This person is teacher of record on open classes; reassign them or confirm',
+        sections,
+      });
+    }
+  }
 
   /** CORE-6.B04 — the account effects runner (users and auth resolved lazily, outside this module's imports). */
   accountEffects(): StaffAccountEffects {
@@ -211,6 +237,7 @@ export class StaffLifecycleService {
     opts: { scheduledRun?: boolean } = {},
   ): Promise<LifecycleExecution> {
     const subject = await this.load(staffId, context);
+    if (!opts.scheduledRun) await this.guardOpenClasses(staffId, subject, dto, context);
     const timeZone = await this.timeZone(context);
     const plan = await this.planFor(subject, dto, now, timeZone);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);

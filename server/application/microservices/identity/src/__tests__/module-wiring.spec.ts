@@ -282,6 +282,7 @@ describe('Module wiring contract — DI graph completeness', () => {
 
     it('StaffModule.providers contains StaffLifecycleService (CORE-6.B02; injected by StaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffLifecycleService);
+      expect(getModuleProviders(StaffModule)).toContain(AcademicsSectionUsageReaderService);
     });
 
     it('StaffModule.providers contains StaffAccountService (CORE-7.B01; injected by StaffController)', () => {

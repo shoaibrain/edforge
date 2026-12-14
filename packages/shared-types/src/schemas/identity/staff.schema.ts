@@ -440,6 +440,7 @@ export const updateEmploymentStatusSchema = z.object({
   effectiveDate: dateSchema,
   reason: z.string().max(255).optional(),
   notes: z.string().max(1000).optional(),
+  confirmOpenClasses: z.boolean().optional(),
 });
 
 export type UpdateEmploymentStatusDto = z.infer<typeof updateEmploymentStatusSchema>;
