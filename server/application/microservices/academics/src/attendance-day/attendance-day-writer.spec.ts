@@ -14,8 +14,16 @@ type Row = Record<string, any>;
  * An in-memory table that enforces the conditions this writer uses, all or
  * nothing per transaction, so races and retries run for real.
  */
-function table() {
+function table({ inFlightMs = 0 }: { inFlightMs?: number } = {}) {
   const rows = new Map<string, Row>();
+  /** Items a transaction holds while it runs: DynamoDB cancels another transaction that touches one (TransactionConflict). */
+  const inFlight = new Set<string>();
+  let conflicts = 0;
+  const conflict = (i: number, n: number) => Object.assign(new Error('Transaction cancelled'), {
+    name: 'TransactionCanceledException',
+    CancellationReasons: Array.from({ length: n }, (_, k) => ({ Code: k === i ? 'TransactionConflict' : 'None' })),
+  });
+  const keyOf = (it: Row) => (it.Put ? it.Put.Item.entityKey : (it.Update ?? it.Delete ?? it.ConditionCheck).Key.entityKey);
   const failed = (i: number, n: number) => Object.assign(new Error('cancelled'), {
     name: 'TransactionCanceledException',
     CancellationReasons: Array.from({ length: n }, (_, k) => ({ Code: k === i ? 'ConditionalCheckFailed' : 'None' })),
@@ -43,6 +51,17 @@ function table() {
       const hook = beforeCommit;
       beforeCommit = undefined;
       hook?.();
+      if (inFlightMs > 0) {
+        const keys = items.map(keyOf);
+        const busy = keys.findIndex((k) => inFlight.has(k));
+        if (busy >= 0) {
+          conflicts++;
+          throw conflict(busy, items.length);
+        }
+        keys.forEach((k) => inFlight.add(k));
+        await new Promise((r) => setTimeout(r, inFlightMs));
+        keys.forEach((k) => inFlight.delete(k));
+      }
       items.forEach((it, i) => {
         const op = it.Put ?? it.Update ?? it.Delete ?? it.ConditionCheck;
         const key = it.Put ? it.Put.Item.entityKey : op.Key.entityKey;
@@ -65,7 +84,7 @@ function table() {
   let tick = 0;
   const writer = new AttendanceDayWriter(ddb as never, audit as never, () => `2027-01-05T08:00:${String(tick++).padStart(2, '0')}Z`);
   return {
-    rows, writes, events, writer, ddb,
+    rows, writes, events, writer, ddb, conflicts: () => conflicts,
     land: (fn: () => void) => { beforeCommit = fn; },
     section: (id: string, extra: Row = {}) => rows.set(EntityKeyBuilder.section(SCHOOL, id), { entityKey: EntityKeyBuilder.section(SCHOOL, id), sectionId: id, courseName: 'Math', ...extra }),
     enroll: (sectionId: string, studentId: string, extra: Row = {}) => {
@@ -333,13 +352,21 @@ describe('AttendanceDayWriter — days saved before the cutover (ATT-S1.03)', ()
 });
 
 describe('AttendanceDayWriter — a full class at once', () => {
-  it('writes rows a few at a time and returns outcomes in request order', async () => {
+  it('plans rows a few at a time, commits them one at a time (#1806) and returns outcomes in request order', async () => {
     const db = table();
     db.section('sec-a');
     const ids = Array.from({ length: 30 }, (_, i) => `stu-${String(i).padStart(2, '0')}`);
     ids.forEach((id) => db.enroll('sec-a', id));
     let inFlight = 0;
     let peak = 0;
+    let reading = 0;
+    let peakReads = 0;
+    const read = db.ddb.getItem.getMockImplementation()!;
+    db.ddb.getItem.mockImplementation(async (...args: any[]) => {
+      peakReads = Math.max(peakReads, ++reading);
+      await new Promise((r) => setTimeout(r, 1));
+      try { return await (read as any)(...args); } finally { reading--; }
+    });
     const inner = db.ddb.transactWrite.getMockImplementation()!;
     db.ddb.transactWrite.mockImplementation(async (...args: any[]) => {
       peak = Math.max(peak, ++inFlight);
@@ -349,7 +376,75 @@ describe('AttendanceDayWriter — a full class at once', () => {
     const out = await db.writer.write({} as never, ctx, req('sec-a', 'm1', ids.map((id) => set(id, 'present'))));
     expect(out.map((o) => o.studentId)).toEqual(ids);
     expect(out.every((o) => o.result === 'created')).toBe(true);
-    expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(8);
+    expect(peak).toBe(1);
+    expect(peakReads).toBeGreaterThan(5);
+  });
+});
+
+describe('AttendanceDayWriter — a whole class in one save (#1806)', () => {
+  const klass = (db: ReturnType<typeof table>, n: number) => {
+    db.section('sec-a');
+    const ids = Array.from({ length: n }, (_, i) => `stu-${String(i + 1).padStart(2, '0')}`);
+    for (const id of ids) db.enroll('sec-a', id);
+    return ids;
+  };
+
+  it('saves all 45 rows when the table cancels overlapping transactions, as DynamoDB does', async () => {
+    const db = table({ inFlightMs: 2 });
+    const ids = klass(db, 45);
+    const statuses = ['present', 'absent', 'late'];
+    const out = await db.writer.write({} as never, ctx, req('sec-a', 'm1', ids.map((id, i) => set(id, statuses[i % 3], 0))));
+    expect(out.filter((o) => o.result !== 'created')).toEqual([]);
+    expect(out.map((o) => o.studentId)).toEqual(ids);
+    for (const [i, id] of ids.entries()) {
+      expect(db.mark('sec-a', id)).toMatchObject({ status: statuses[i % 3], version: 1 });
+      expect(db.day(id)).toMatchObject({ sections: { 'sec-a': { status: statuses[i % 3] } }, version: 1 });
+    }
+    expect(db.writes).toHaveLength(45);
+    expect(db.conflicts()).toBe(0);
+  });
+
+  it('a conflict with another request in flight is retried, not reported as failed', async () => {
+    const db = table();
+    const ids = klass(db, 3);
+    const lost = Object.assign(new Error('Transaction cancelled'), {
+      name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'TransactionConflict' }],
+    });
+    db.ddb.transactWrite.mockRejectedValueOnce(lost).mockRejectedValueOnce(Object.assign(new Error('slow down'), { name: 'ThrottlingException' }));
+    const out = await db.writer.write({} as never, ctx, req('sec-a', 'm1', ids.map((id) => set(id, 'present', 0))));
+    expect(out.map((o) => o.result)).toEqual(['created', 'created', 'created']);
+    expect(db.ddb.transactWrite).toHaveBeenCalledTimes(5);
+  });
+
+  it('a row that keeps losing is an explicit ATTENDANCE_CONTENDED failure, and the same mutationId saves it later without touching the saved rows', async () => {
+    const db = table();
+    const ids = klass(db, 3);
+    const real = db.ddb.transactWrite.getMockImplementation()!;
+    db.ddb.transactWrite.mockImplementation(async (c: unknown, items: Row[]) => {
+      if (items.some((it) => it.Put?.Item?.entityKey === EntityKeyBuilder.sectionAttendance(DATE, 'sec-a', 'stu-02'))) {
+        throw Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'TransactionConflict' }] });
+      }
+      return real(c, items);
+    });
+    const rows = ids.map((id) => set(id, 'absent', 0));
+    const first = await db.writer.write({} as never, ctx, req('sec-a', 'm1', rows));
+    expect(first).toEqual([
+      expect.objectContaining({ studentId: 'stu-01', result: 'created' }),
+      { studentId: 'stu-02', result: 'failed', code: 'ATTENDANCE_CONTENDED' },
+      expect.objectContaining({ studentId: 'stu-03', result: 'created' }),
+    ]);
+    expect(db.mark('sec-a', 'stu-02')).toBeUndefined();
+
+    db.ddb.transactWrite.mockImplementation(real);
+    const writes = db.writes.length;
+    const retry = await db.writer.write({} as never, ctx, req('sec-a', 'm1', rows));
+    expect(retry).toEqual([
+      expect.objectContaining({ studentId: 'stu-01', result: 'created', replayed: true }),
+      expect.objectContaining({ studentId: 'stu-02', result: 'created' }),
+      expect.objectContaining({ studentId: 'stu-03', result: 'created', replayed: true }),
+    ]);
+    expect(retry[1]).not.toHaveProperty('replayed');
+    expect(db.writes).toHaveLength(writes + 1);
+    expect(db.mark('sec-a', 'stu-02')).toMatchObject({ status: 'absent', version: 1 });
   });
 });
