@@ -57,6 +57,6 @@ describe('GET /academics/schools/:schoolId/movements role table', () => {
     }, async () => undefined);
     expect(out).toEqual(list);
     // The permission admits the portal roles too; the service refuses their student scope (MOVEMENTS_STAFF_ONLY, above).
-    expect(PERSONAS.filter((p) => out[p] === 'allow').sort()).toEqual(['Parent', 'Principal', 'Student', 'TenantAdmin', 'VicePrincipal']);
+    expect(PERSONAS.filter((p) => out[p] === 'allow').sort()).toEqual(['Parent', 'Principal', 'Student', 'Teacher', 'TenantAdmin', 'VicePrincipal']);
   });
 });

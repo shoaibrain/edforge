@@ -29,7 +29,7 @@ attendance:create | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 attendance:edit | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 attendance:delete | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 attendance:export | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
-enrollment:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓
+enrollment:view | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓
 enrollment:create | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 enrollment:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 enrollment:delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
