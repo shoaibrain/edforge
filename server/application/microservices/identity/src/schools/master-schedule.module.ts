@@ -13,6 +13,8 @@ import { BellScheduleController } from './bell-schedule.controller';
 import { ClassPeriodService } from './class-period.service';
 import { LocationService } from './location.service';
 import { BellScheduleService } from './bell-schedule.service';
+import { DayRoutineController } from './day-routine.controller';
+import { DayRoutineService } from './day-routine.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -25,11 +27,13 @@ import { AcademicsSectionUsageReaderService } from '../common/services/academics
     ClassPeriodController,
     LocationController,
     BellScheduleController,
+    DayRoutineController,
   ],
   providers: [
     ClassPeriodService,
     LocationService,
     BellScheduleService,
+    DayRoutineService,
     DynamoDBClientService,
     IdentityEventsService,
     // PermissionGuard (+ its RolesService dep) for guard-level @RequirePermission

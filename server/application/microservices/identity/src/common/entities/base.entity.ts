@@ -58,6 +58,7 @@ export type EntityType =
   | 'STAFF_ATTENDANCE'
   // Calendar Management
   | 'BELLSCHEDULE'
+  | 'DAY_ROUTINE'
   | 'CALENDARDATE'
   | 'CALENDAR'
   | 'CALENDARBLOCK'           // Sprint C4 — multi-day event blocks

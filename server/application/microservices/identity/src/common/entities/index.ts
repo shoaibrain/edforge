@@ -27,6 +27,7 @@ export * from './leave.entity';
 export * from './calendar.entity';
 export * from './calendar-date.entity';
 export * from './bell-schedule.entity';
+export * from './day-routine.entity';
 export * from './academic-session.entity';
 
 // Master Schedule (Ed-Fi aligned)
