@@ -33,6 +33,8 @@ import {
 import { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 import { feeFamilyOf, type FeeFamilies } from '../fee-structures/fee-families';
 import { findUnbilledChildren, type UnbilledChild } from './unbilled-report';
+import type { PaymentEntity } from '../common/entities/payment.entity';
+import { buildPaymentForecast, type ForecastPayment, type PaymentForecast } from './payment-forecast';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import {
   AdjustmentIdempotencySentinel,
@@ -1137,6 +1139,16 @@ export function invoiceTotalsCacheKey(
     .sort(([a], [b]) => (a < b ? -1 : 1));
   return `${tenantId}:${schoolId}:${JSON.stringify(normalized)}`;
 }
+
+const forecastRow = (i: Invoice) => ({
+  invoiceId: i.id,
+  studentId: i.studentId,
+  status: i.status,
+  grandTotal: i.grandTotal,
+  amountCredited: i.amountCredited,
+  amountDue: i.amountDue,
+  dueDate: (i.dueDate ?? '').slice(0, 10),
+});
 
 @Injectable()
 export class InvoicesService {
@@ -3389,6 +3401,67 @@ export class InvoicesService {
       totalOpen: fromPaisa(items.reduce((n, i) => n + toPaisa(i.openAmount), 0)),
       truncated: read.truncated,
     };
+  }
+
+  /**
+   * #1510 — for each due date in `from..to`, the part of the open amount
+   * likely paid on time (each family's share of its past-year invoices paid
+   * by the due date) and the part at risk (families already overdue today).
+   * A simple estimate; `schoolOnTimeShare` is the fallback for a family with
+   * no history, null when the school has none.
+   */
+  async paymentForecast(
+    schoolId: string,
+    context: RequestContext,
+    range: { from: string; to: string },
+  ): Promise<PaymentForecast & { schoolId: string; from: string; to: string; asOf: string; truncated: boolean }> {
+    const today = await this.schoolToday(context);
+    const yearAgo = addDays(today, -365);
+    const open = ['issued', 'partially_paid', 'overdue'];
+    const [upcoming, overdue, history, families, tz] = await Promise.all([
+      this.readStaffList(schoolId, context, { status: open, dueFrom: range.from, dueTo: range.to }),
+      this.readStaffList(schoolId, context, { status: open, dueTo: addDays(today, -1) }),
+      this.readStaffList(schoolId, context, { dueFrom: yearAgo, dueTo: addDays(today, -1) }),
+      this.identityClient.listFamilies(schoolId, context),
+      this.identityClient.getTenantTimezone(context).catch(() => null),
+    ]);
+    const familyKey = new Map<string, string>();
+    for (const f of families ?? []) for (const id of f.memberStudentIds) familyKey.set(id, f.id);
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const payments: ForecastPayment[] = [];
+    let cursor: ReturnType<typeof decodeCursor>;
+    let truncated = upcoming.truncated || overdue.truncated || history.truncated;
+    for (let page = 0; ; page++) {
+      if (page >= 40) {
+        truncated = true;
+        break;
+      }
+      const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'PAYMENT', 'begins_with',
+        undefined, undefined, undefined, 500, true, cursor,
+      );
+      for (const pay of result.items) {
+        if (pay.status !== 'completed' && pay.status !== 'partially_refunded') continue;
+        const day = localIsoDate(tz, new Date(pay.paidAt || pay.createdAt));
+        const legs = (pay.applications ?? []).length
+          ? pay.applications!.flatMap((a) => (a.targetType === 'invoice' ? [{ invoiceId: a.invoiceId, amount: a.amount }] : []))
+          : pay.invoiceId ? [{ invoiceId: pay.invoiceId, amount: pay.amount }] : [];
+        for (const leg of legs) payments.push({ ...leg, day });
+      }
+      if (!result.lastEvaluatedKey) break;
+      cursor = decodeCursor(result.lastEvaluatedKey);
+    }
+
+    const forecast = buildPaymentForecast({
+      today,
+      upcoming: upcoming.items.map(forecastRow),
+      overdue: overdue.items.map(forecastRow),
+      history: history.items.map(forecastRow),
+      payments,
+      familyOf: (studentId) => familyKey.get(studentId) ?? studentId,
+    });
+    return { schoolId, from: range.from, to: range.to, asOf: today, ...forecast, truncated };
   }
 
   /**
