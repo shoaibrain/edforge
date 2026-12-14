@@ -75,6 +75,7 @@ import { listAttendance } from './attendance-list';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
 import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto } from '@aibrains/shared-types';
+import { associationCoversDate, enrollmentCoversDate } from '../sections/roster-as-of';
 
 const POLICY_CACHE_TTL_MS = 60_000;
 const STUDENT_RATES_CACHE_TTL_MS = 60_000;
@@ -842,13 +843,13 @@ export class AttendanceService {
             'entityType = :entityType', { ':entityType': 'ENROLLMENT' },
           ),
         };
-        enrolledStudents = enrollmentResult.items.filter(
-          e => e.status === 'enrolled' || e.status === 'active',
-        );
+        enrolledStudents = enrollmentResult.items;
       } catch (error) {
         this.logger.warn(`Failed to fetch enrollments for totalStudents: ${error}`);
       }
     }
+    // #1724: the students enrolled on this date, not today's statuses.
+    enrolledStudents = enrolledStudents.filter(e => enrollmentCoversDate(e, date));
 
     // Apply scope to enrollments too (Teacher only sees their students)
     enrolledStudents = this.dataScopeService.filterByStudentScope(scope, enrolledStudents);
@@ -1203,9 +1204,7 @@ export class AttendanceService {
             'entityType = :entityType', { ':entityType': 'ENROLLMENT' },
           ),
         };
-        cachedEnrollments = enrollmentResult.items.filter(
-          e => e.status === 'enrolled' || e.status === 'active',
-        );
+        cachedEnrollments = enrollmentResult.items;
       } catch (error) {
         this.logger.warn(`Failed to pre-fetch enrollments for trend: ${error}`);
       }
@@ -2065,10 +2064,11 @@ export class AttendanceService {
       for (let i = 0; i < sections.length; i += SEC_BATCH_SIZE) {
         const batch = sections.slice(i, i + SEC_BATCH_SIZE);
         const rosters = await Promise.all(batch.map(section =>
-          gsiPages<SectionEnrollment>('GSI1', partition, `SEC_ENROLL#${section.sectionId}#`, 'isActive = :isActive', { ':isActive': true }),
+          gsiPages<SectionEnrollment>('GSI1', partition, `SEC_ENROLL#${section.sectionId}#`),
         ));
         batch.forEach((section, j) => {
-          const roster = new Set(rosters[j].map(e => e.studentId));
+          // #1724: the roster on this date, as `?date=` reads it, not the roster now.
+          const roster = new Set(rosters[j].filter(e => associationCoversDate(e as never, date)).map(e => e.studentId));
           const recorded = recordedBySection.get(section.sectionId) ?? new Set<string>();
           const recordedCount = [...roster].filter(id => recorded.has(id)).length;
           const attending = attendingBySection.get(section.sectionId) ?? new Set<string>();

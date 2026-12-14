@@ -23,3 +23,24 @@ export function associationCoversDate(a: Association, date: string): boolean {
   const dropped = a.droppedAt?.slice(0, 10);
   return !!dropped && date < dropped;
 }
+
+const OPEN_STATUSES: ReadonlySet<string> = new Set(['enrolled', 'active', 'suspended']);
+
+/**
+ * #1724 / #1655 — whether a school enrolment counts on a date. It starts on
+ * its entry date. An open one has no end; an exited one covers its
+ * exitWithdrawDate, the last day of enrolment, inclusive (the CEDS "last date
+ * enrolled" convention, matching the classroom association above). A pending
+ * or provisional enrolment never counts.
+ */
+export function enrollmentCoversDate(
+  e: { status?: string; isActive?: unknown; entryDate?: string; enrollmentDate?: string; startDate?: string; exitWithdrawDate?: string; withdrawalDate?: string; endDate?: string },
+  date: string,
+): boolean {
+  if (e.isActive === false || e.status === 'pending' || e.status === 'provisional') return false;
+  const start = (e.entryDate ?? e.enrollmentDate ?? e.startDate)?.slice(0, 10);
+  if (start && date < start) return false;
+  if (OPEN_STATUSES.has(e.status ?? '')) return true;
+  const end = (e.exitWithdrawDate ?? e.withdrawalDate ?? e.endDate)?.slice(0, 10);
+  return !!end && date <= end;
+}
