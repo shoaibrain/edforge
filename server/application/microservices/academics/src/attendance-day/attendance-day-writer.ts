@@ -9,9 +9,10 @@
  * makes a retried save replay its first outcome. A lost race on any of them
  * re-reads and re-applies, a bounded number of times.
  *
- * Not wired to a route: the school-level cutover (#1660) consumes it, so it
- * never activates on its own. Calendar and year checks that need Identity are
- * the caller's, before this runs.
+ * The roll-call routes use it when `acadDayState` is on for the tenant
+ * (#1659). Calendar, year, scope and roster checks that need Identity or the
+ * whole batch are the caller's, before this runs. A student-day with marks
+ * but no day-state yet is seeded from those marks (`seedDayState`).
  */
 import { createHash } from 'crypto';
 import { ConflictException } from '@nestjs/common';
@@ -29,7 +30,8 @@ import type { AcademicAuditService } from '../common/services/academic-audit.ser
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { associationCoversDate } from '../sections/roster-as-of';
 import { markEvent } from '../section-attendance/section-attendance.service';
-import { applySectionMutation, DayStateKeys, emptyDayState, type DayState } from './day-state';
+import { queryEveryPage, decodeKey } from '@app/common-utils';
+import { applySectionMutation, DayStateKeys, seedDayState, type DayState } from './day-state';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -43,8 +45,15 @@ export interface DayWriteRow {
   status?: string;
   reason?: string;
   note?: string;
-  /** The mark's version the client loaded; absent or 0 means the client saw no mark. */
-  expectedVersion?: number;
+  checkInTime?: string;
+  /** Denormalized for lists; not part of what makes two saves the same. */
+  studentName?: string;
+  /**
+   * The mark's version the client loaded; absent or 0 means the client saw no
+   * mark. `'any'` is a client that sends no version: last write wins, as
+   * before versions were carried.
+   */
+  expectedVersion?: number | 'any';
 }
 
 export interface DayWriteRequest {
@@ -64,7 +73,8 @@ export type RowOutcome =
   | { studentId: string; result: 'conflict'; code: 'ATTENDANCE_VERSION_CONFLICT'; currentVersion: number }
   | { studentId: string; result: 'refused'; code: 'ATTENDANCE_DAY_OWNED'; ownerSectionId: string; ownerStatus: string }
   | { studentId: string; result: 'refused'; code: 'SECTION_NOT_FOUND' | 'SECTION_DELETED' | 'SECTION_CLOSED' | 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' }
-  | { studentId: string; result: 'refused'; code: 'IDEMPOTENCY_CONFLICT' };
+  | { studentId: string; result: 'refused'; code: 'IDEMPOTENCY_CONFLICT' }
+  | { studentId: string; result: 'failed'; code: string };
 
 export type ReplayableOutcome = RowOutcome & { replayed?: true };
 
@@ -84,17 +94,31 @@ const mutationKey = (mutationId: string, studentId: string) => `ATTEND_MUTATION#
 export function payloadHash(req: Pick<DayWriteRequest, 'schoolId' | 'sectionId' | 'date'>, row: DayWriteRow): string {
   const canonical = JSON.stringify([
     req.schoolId, req.sectionId, req.date, row.studentId, row.op,
-    row.status ?? null, row.reason?.trim() || null, row.note ?? null, row.expectedVersion ?? 0,
+    row.status ?? null, row.reason?.trim() || null, row.note ?? null, row.expectedVersion ?? 0, row.checkInTime ?? null,
   ]);
   return createHash('sha256').update(canonical).digest('hex');
 }
 
-const sameMark = (a: Pick<SectionAttendance, 'status' | 'reason' | 'note'>, row: DayWriteRow) =>
-  a.status === row.status && (a.reason || null) === (row.reason?.trim() || null) && (a.note || null) === (row.note || null);
+const sameMark = (a: Pick<SectionAttendance, 'status' | 'reason' | 'note' | 'checkInTime'>, row: DayWriteRow) =>
+  a.status === row.status && (a.reason || null) === (row.reason?.trim() || null) && (a.note || null) === (row.note || null)
+  && (a.checkInTime || null) === (row.checkInTime || null);
 
 function cancelledOnCondition(error: unknown): boolean {
   const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
   return e?.name === 'TransactionCanceledException' && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+}
+
+export type MarksOf = (client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string, date: string) => Promise<SectionAttendance[]>;
+
+/** Every section mark of one student on one date, from the student's GSI2 partition. */
+export function gsiMarksOf(ddb: DynamoDBClientService): MarksOf {
+  return (client, tenantId, schoolId, studentId, date) => queryEveryPage<SectionAttendance>(async (startKey, limit) => {
+    const page = await ddb.queryGSI<SectionAttendance>(
+      client, 'GSI2', GSIKeyBuilder.attendanceStudent(tenantId, studentId), `SEC_ATTEND#${date}#`, 'begins_with',
+      'schoolId = :schoolId', { ':schoolId': schoolId }, undefined, limit, true, startKey,
+    );
+    return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+  });
 }
 
 export class AttendanceDayWriter {
@@ -102,11 +126,25 @@ export class AttendanceDayWriter {
     private readonly ddb: DynamoDBClientService,
     private readonly audit: AcademicAuditService,
     private readonly now: () => string = () => new Date().toISOString(),
+    private readonly marksOf: MarksOf = gsiMarksOf(ddb),
   ) {}
 
+  /**
+   * One outcome per row. A single row's error is thrown; in a batch it becomes
+   * that row's `failed` outcome, so rows already saved are never reported as
+   * unsaved and a retry with the same mutationId replays them.
+   */
   async write(client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest): Promise<ReplayableOutcome[]> {
     const outcomes: ReplayableOutcome[] = [];
-    for (const row of req.rows) outcomes.push(await this.writeRow(client, context, req, row));
+    for (const row of req.rows) {
+      try {
+        outcomes.push(await this.writeRow(client, context, req, row));
+      } catch (error) {
+        if (req.rows.length === 1) throw error;
+        const code = (error as { response?: { code?: unknown } })?.response?.code;
+        outcomes.push({ studentId: row.studentId, result: 'failed', code: typeof code === 'string' ? code : 'ATTENDANCE_WRITE_FAILED' });
+      }
+    }
     return outcomes;
   }
 
@@ -174,7 +212,7 @@ export class AttendanceDayWriter {
     }
 
     const current = mark?.version ?? 0;
-    if ((row.expectedVersion ?? 0) !== current) {
+    if (row.expectedVersion !== 'any' && (row.expectedVersion ?? 0) !== current) {
       return refuse({ studentId: row.studentId, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: current });
     }
     if ((row.op === 'clear' && !mark) || (row.op === 'set' && mark && sameMark(mark, row))) {
@@ -182,7 +220,13 @@ export class AttendanceDayWriter {
     }
 
     const edfi = row.op === 'set' ? populateEdFiDescriptors(row.status as AttendanceStatus, row.reason?.trim() || undefined) : undefined;
-    const before = day ?? emptyDayState({ schoolId: req.schoolId, studentId: row.studentId, date: req.date, academicYearId: req.academicYearId }, req.policy);
+    const before = day ?? seedDayState(
+      { schoolId: req.schoolId, studentId: row.studentId, date: req.date, academicYearId: req.academicYearId },
+      req.policy,
+      (await this.marksOf(client, t, req.schoolId, row.studentId, req.date)).map((m) => ({
+        sectionId: m.sectionId, status: m.status, reason: m.reason, environment: m.educationalEnvironment, createdAt: m.createdAt, version: m.version,
+      })),
+    );
     const applied = applySectionMutation(before, row.op === 'clear'
       ? { kind: 'clear', sectionId: req.sectionId }
       : { kind: 'set', sectionId: req.sectionId, status: row.status!, reason: row.reason?.trim() || undefined, environment: edfi?.educationalEnvironment, at: now });
@@ -209,7 +253,7 @@ export class AttendanceDayWriter {
     } else if (!mark) {
       const entity = createSectionAttendanceEntity(t, uuid(), row.studentId, req.schoolId, req.sectionId, req.date, {
         status: row.status!, courseName: section.courseName, academicYearId: req.academicYearId,
-        note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
+        studentName: row.studentName, checkInTime: row.checkInTime, note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
         recordedBy: context.userId, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
       } as never);
       items.push({ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } });
@@ -219,14 +263,17 @@ export class AttendanceDayWriter {
         Update: {
           TableName: table,
           Key: { tenantId: t, entityKey: markKey },
-          UpdateExpression: 'SET #status = :status, note = :note, reason = :reason, attendanceEventCategory = :aec, '
-            + 'educationalEnvironment = :ee, attendanceEventReason = :aer, updatedAt = :now, updatedBy = :by, #version = :next',
+          UpdateExpression: 'SET #status = :status, note = :note, reason = :reason, checkInTime = :cit, attendanceEventCategory = :aec, '
+            + 'educationalEnvironment = :ee, attendanceEventReason = :aer, updatedAt = :now, updatedBy = :by, #version = :next'
+            + (row.studentName ? ', studentName = :name' : '') + (!mark.academicYearId && req.academicYearId ? ', academicYearId = :year' : ''),
           ConditionExpression: markVersion.cond,
           ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
           ExpressionAttributeValues: {
             ':status': row.status, ':note': row.note ?? null, ':reason': row.reason?.trim() || null,
             ':aec': edfi!.attendanceEventCategory, ':ee': edfi!.educationalEnvironment, ':aer': edfi!.attendanceEventReason ?? null,
-            ':now': now, ':by': context.userId, ':v': current, ':next': current + 1,
+            ':now': now, ':by': context.userId, ':v': current, ':next': current + 1, ':cit': row.checkInTime ?? null,
+            ...(row.studentName && { ':name': row.studentName }),
+            ...(!mark.academicYearId && req.academicYearId && { ':year': req.academicYearId }),
           },
         },
       });
