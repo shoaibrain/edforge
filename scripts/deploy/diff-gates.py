@@ -125,27 +125,33 @@ def check_changes(lines: list[str]) -> list[str]:
 
 
 CHANGE_LINE = re.compile(r"^\[[-~+]\] ")
+# The commit stamp (props.commitId, set from the git SHA) changes with every
+# commit, so this output differs in every tenant-template diff.
+COMMIT_STAMP_OUTPUT = re.compile(r"^\[~\] Output S3SourceVersion\b")
 
 
 def classify(lines: list[str]) -> str:
     clean = [ANSI.sub("", line) for line in lines]
     if any(s in line for s in GUARDED_SECTIONS for line in clean):
         return "other"
-    changed = [line for line in clean if CHANGE_LINE.match(line)]
+    changed = [line for line in clean if CHANGE_LINE.match(line) and not COMMIT_STAMP_OUTPUT.match(line)]
     if not changed:
         return "noop"
     resources = parse_resources(changed)
     if len(resources) != len(changed):
         return "other"
+    has_function = False
     for r in resources:
         if r["op"] != "~":
             return "other"
         if r["type"] == "AWS::Lambda::Function" and not r["replace"]:
+            has_function = True
             continue
         if r["type"].startswith("Custom::") and r["logical_id"] in CUSTOM_REPLACE_ALLOWLIST:
             continue
         return "other"
-    return "function-only"
+    # Only the tenant-mapping row (it records the commit) changed: nothing to ship.
+    return "function-only" if has_function else "noop"
 
 
 def custom_notes(lines: list[str]) -> list[str]:
@@ -361,6 +367,11 @@ def self_test() -> int:
         ("iam section", ["[~] AWS::Lambda::Function A B \n", "IAM Statement Changes\n"], "other"),
         ("other custom", ["[~] Custom::SesIdentityPolicy Pol PolABC \n"], "other"),
         ("unparsed change line", ["[~] Output Foo\n"], "other"),
+        ("commit stamp and its mapping row alone are noop", ["Resources\n", "[~] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B may be replaced\n", "Outputs\n", "[~] Output S3SourceVersion\n"], "noop"),
+        ("commit stamp alone is noop", ["Outputs\n", "[~] Output S3SourceVersion\n", " └─ [~] Value\n"], "noop"),
+        ("commit stamp with a function update", ["Resources\n", "[~] AWS::Lambda::Function A B \n", "Outputs\n", "[~] Output S3SourceVersion\n"], "function-only"),
+        ("commit stamp does not hide another output", ["[~] Output S3SourceVersion\n", "[~] Output TenantWellKnownUrl\n"], "other"),
+        ("commit stamp does not hide a table change", ["[~] Output S3SourceVersion\n", "[~] AWS::DynamoDB::Table T T1 \n"], "other"),
     ]
     for name, lines, expect in classify_cases:
         got = classify(lines)
