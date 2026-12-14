@@ -157,7 +157,10 @@ export const dashboardSummarySchema = z.object({
   // is partial. Optional: absent from a backend older than FIN-8.10.
   truncated: z.boolean().optional(),
   overdue: z.number(),
-  collectionRate: z.number(),
+  /** #1794: collectedOnBills ÷ totalInvoiced; null when nothing is billed. */
+  collectionRate: z.number().nullable(),
+  /** #1794: paid against this view's bills; previous dues excluded. Optional: absent from an older backend. */
+  collectedOnBills: z.number().optional(),
   invoicesByStatus: z.record(z.number()),
   // FB-0.1(d): past-due partially_paid invoices, also counted under
   // `invoicesByStatus.overdue`. Optional: absent from an older backend.
