@@ -299,3 +299,25 @@ describe('AttendanceDayWriter — days saved before the cutover (ATT-S1.03)', ()
     expect(again).toMatchObject({ result: 'updated', version: 4, replayed: true });
   });
 });
+
+describe('AttendanceDayWriter — a full class at once', () => {
+  it('writes rows a few at a time and returns outcomes in request order', async () => {
+    const db = table();
+    db.section('sec-a');
+    const ids = Array.from({ length: 30 }, (_, i) => `stu-${String(i).padStart(2, '0')}`);
+    ids.forEach((id) => db.enroll('sec-a', id));
+    let inFlight = 0;
+    let peak = 0;
+    const inner = db.ddb.transactWrite.getMockImplementation()!;
+    db.ddb.transactWrite.mockImplementation(async (...args: any[]) => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      try { return await (inner as any)(...args); } finally { inFlight--; }
+    });
+    const out = await db.writer.write({} as never, ctx, req('sec-a', 'm1', ids.map((id) => set(id, 'present'))));
+    expect(out.map((o) => o.studentId)).toEqual(ids);
+    expect(out.every((o) => o.result === 'created')).toBe(true);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+  });
+});
