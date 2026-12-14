@@ -19,7 +19,7 @@
  * runs nothing. It is read on every event, so turning it off takes effect at
  * once.
  */
-import { parseDiffSummary, parseDeployReceipt } from './completion';
+import { parseDiffSummary, parseDeployReceipt, parseRetestReceipt } from './completion';
 import { type BuildInfo, type Config, type Deps, type HttpResponse, normalizeStacks } from './core';
 
 export type SwitchMode = 'on' | 'retest' | 'off';
@@ -131,11 +131,9 @@ export async function handlePullRequest(body: string, delivery: string, cfg: Con
 
   if ((await switchMode(cfg, deps)) !== 'on') return respond(204, '');
 
-  const recent = await deps.getBuilds(await deps.recentBuildIds(20));
-  if (recent.some((b) => b.env.TRIGGER_DELIVERY_ID === delivery)) return respond(200, 'duplicate');
-
-  const token = await deps.getParameter(cfg.tokenParam);
+  let token = '';
   const say = async (text: string) => {
+    if (!token) return;
     try {
       await deps.postComment(cfg.controlIssue, text, token);
     } catch (err) {
@@ -143,38 +141,74 @@ export async function handlePullRequest(body: string, delivery: string, cfg: Con
     }
   };
 
-  const verdict = verdictFor(await verdictSources(cfg, deps, number, token), headSha);
-  if (verdict !== 'safe') {
-    await say(
-      `PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with no "safe to merge at ${headSha.slice(0, 7)}" verdict ` +
-        `naming its head${verdict === 'not-safe' ? ' (the newest verdict says it is not safe)' : ''}. ` +
-        'Not auto-deployed: deploy it by hand with `/deploy diff` when it should ship.',
-    );
-    return respond(200, 'no verdict');
-  }
+  try {
+    const [recent, fetchedToken] = await Promise.all([
+      deps.getBuilds(await deps.recentBuildIds(20)),
+      deps.getParameter(cfg.tokenParam),
+    ]);
+    token = fetchedToken;
+    if (recent.some((b) => b.env.TRIGGER_DELIVERY_ID === delivery)) return respond(200, 'duplicate');
 
-  const build = await deps.startBuild({
-    sourceVersion: mergeSha,
-    env: {
-      PROFILE: cfg.profile,
-      STACKS: AUTO_STACKS,
-      MODE: 'diff',
-      GIT_REF: mergeSha,
-      ALLOW_IAM_CHANGES: 'false',
-      ALLOW_DDB_CHANGES: 'false',
-      AUTO_CHAIN: 'true',
-      TRIGGER_PR: String(number),
-      TRIGGER_HEAD: headSha,
-      TRIGGER_DELIVERY_ID: delivery,
-    },
-  });
-  deps.log(`auto: started diff build ${build.id} for PR ${number}`);
-  await say(
-    `Auto: PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with a safe verdict at \`${headSha.slice(0, 7)}\`. ` +
-      `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${AUTO_STACKS}\`. ` +
-      'It deploys on its own only if every stack is unchanged or function code only.',
-  );
-  return respond(202, 'started');
+    const verdict = verdictFor(await verdictSources(cfg, deps, number, token), headSha);
+    if (verdict !== 'safe') {
+      await say(
+        `PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with no "safe to merge at ${headSha.slice(0, 7)}" verdict ` +
+          `naming its head${verdict === 'not-safe' ? ' (the newest verdict says it is not safe)' : ''}. ` +
+          'Not auto-deployed: deploy it by hand with `/deploy diff` when it should ship.',
+      );
+      return respond(200, 'no verdict');
+    }
+
+    const build = await deps.startBuild({
+      sourceVersion: mergeSha,
+      env: {
+        PROFILE: cfg.profile,
+        STACKS: AUTO_STACKS,
+        MODE: 'diff',
+        GIT_REF: mergeSha,
+        ALLOW_IAM_CHANGES: 'false',
+        ALLOW_DDB_CHANGES: 'false',
+        AUTO_CHAIN: 'true',
+        TRIGGER_PR: String(number),
+        TRIGGER_HEAD: headSha,
+        TRIGGER_DELIVERY_ID: delivery,
+      },
+    });
+    deps.log(`auto: started diff build ${build.id} for PR ${number}`);
+    await say(
+      `Auto: PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with a safe verdict at \`${headSha.slice(0, 7)}\`. ` +
+        `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${AUTO_STACKS}\`. ` +
+        'It deploys on its own only if every stack is unchanged or function code only.',
+    );
+    return respond(202, 'started');
+  } catch (err) {
+    const reason = describeFailure(err);
+    deps.log(`auto: PR ${number} failed (${reason.log})`);
+    await say(
+      `PR #${number} merged as \`${mergeSha.slice(0, 12)}\`, but auto-deploy could not start: ${reason.text}. ` +
+        'Nothing was deployed. Deploy it by hand with `/deploy diff` when it should ship.',
+    );
+    return respond(200, 'failed');
+  }
+}
+
+/** A short, secret-free reason for a failed auto start (GitHub statuses are public; AWS messages are not logged). */
+function describeFailure(err: unknown): { log: string; text: string } {
+  const name = (err as Error)?.name ?? 'Error';
+  const github = /^GitHub read failed with (\d{3})$/.exec((err as Error)?.message ?? '');
+  if (github) {
+    return {
+      log: `GitHub read ${github[1]}`,
+      text: `GitHub refused the bot's read of the PR (HTTP ${github[1]}); check that its token has Pull requests: read and Contents: read`,
+    };
+  }
+  if (name === 'AccountLimitExceededException') {
+    return {
+      log: name,
+      text: 'another runner build is still running (the runner takes one build at a time). Once it finishes, post `/deploy diff all-basic-ordered main`',
+    };
+  }
+  return { log: name, text: `an unexpected ${name} error (see the webhook function's log)` };
 }
 
 /** Why an auto diff build must not deploy, or null when it may. */
@@ -211,7 +245,35 @@ export async function autoDeployBlocker(build: BuildInfo, status: string, cfg: C
   if (lastDeploy.status !== 'SUCCEEDED') {
     return `the last deploy build (#${lastDeploy.number ?? '?'}) was not GREEN, so auto-deploy waits until the owner ships a GREEN one`;
   }
-  return unreviewedSince(lastDeploy, sha, cfg, deps, token);
+  const baseline = baselineDeploy(recent);
+  if (!baseline) return `no GREEN deploy of each of ${AUTO_STACKS_LABEL} in the last ${HISTORY} runner builds to compare against`;
+  return unreviewedSince(baseline, sha, cfg, deps, token);
+}
+
+const AUTO_STACKS_LABEL = '`shared-infra-stack` and `tenant-template-stack-basic`';
+
+/**
+ * The baseline for "every commit since has a safe verdict": for each stack the
+ * auto chain deploys, that stack's own newest GREEN deploy; the oldest of those
+ * decides, so a deploy of other stacks (say analytics only) never hides
+ * commits that are still undeployed in a stack the chain would ship. Undefined
+ * when a stack has no GREEN deploy in the history window.
+ */
+function baselineDeploy(builds: BuildInfo[]): BuildInfo | undefined {
+  const perStack: BuildInfo[] = [];
+  for (const stack of normalizeStacks(AUTO_STACKS)) {
+    const newest = builds.find((b) => {
+      if (b.env.MODE !== 'deploy' || b.status !== 'SUCCEEDED') return false;
+      try {
+        return normalizeStacks(b.env.STACKS ?? '').includes(stack);
+      } catch {
+        return false;
+      }
+    });
+    if (!newest) return undefined;
+    perStack.push(newest);
+  }
+  return perStack.reduce((oldest, b) => ((b.startTimeMs ?? 0) < (oldest.startTimeMs ?? 0) ? b : oldest));
 }
 
 type RawPull = { number?: number; merged_at?: string | null; base?: { ref?: string }; head?: { sha?: string } };
@@ -321,5 +383,55 @@ export async function chainAfterBuild(
     return `Retest started: build #${retest.number ?? '?'} \`${retest.id}\` (read-only smoke + role checks on the test tenant).`;
   }
 
+  if (mode === 'retest') {
+    const receipt = parseRetestReceipt(build.exportedEnv?.RETEST_RECEIPT);
+    if (sw === 'on' && status === 'SUCCEEDED' && receipt?.verdict === 'GREEN') return catchUp(cfg, deps, token);
+  }
+
   return undefined;
+}
+
+/**
+ * A merge that arrives while a runner build is running cannot start its own
+ * diff (the project runs one build at a time). When a GREEN retest ends the
+ * chain, this starts the diff for main if it is ahead of the last GREEN
+ * deploy and every commit since has a safe verdict. The same gates apply to
+ * the diff it starts; nothing is stored between events.
+ */
+export async function catchUp(cfg: Config, deps: Deps, token: string): Promise<string | undefined> {
+  const main = await deps.githubGet<{ object?: { sha?: string } }>(`/repos/${cfg.repository}/git/ref/heads/main`, token);
+  const sha = (main?.object?.sha ?? '').toLowerCase();
+  if (!SHA_RE.test(sha)) return undefined;
+
+  const recent = (await deps.getBuilds(await deps.recentBuildIds(HISTORY))).sort((a, b) => (b.startTimeMs ?? 0) - (a.startTimeMs ?? 0));
+  if (recent.some((b) => b.status === 'IN_PROGRESS')) return undefined;
+  const lastDeploy = recent.find((b) => b.env.MODE === 'deploy');
+  if (!lastDeploy || lastDeploy.status !== 'SUCCEEDED') return undefined;
+  const baseline = baselineDeploy(recent);
+  if (!baseline) return undefined;
+  if ((baseline.resolvedSourceVersion ?? '').toLowerCase() === sha) return undefined;
+  if (recent.some((b) => b.env.MODE === 'diff' && b.env.AUTO_CHAIN === 'true' && (b.env.GIT_REF ?? '').toLowerCase() === sha)) return undefined;
+
+  const blocker = await unreviewedSince(baseline, sha, cfg, deps, token);
+  if (blocker) {
+    return `Main (\`${sha.slice(0, 12)}\`) is ahead of the last GREEN deploy but was not auto-deployed: ${blocker}. Deploy it by hand with \`/deploy diff all-basic-ordered main\` when it should ship.`;
+  }
+  const build = await deps.startBuild({
+    sourceVersion: sha,
+    env: {
+      PROFILE: cfg.profile,
+      STACKS: AUTO_STACKS,
+      MODE: 'diff',
+      GIT_REF: sha,
+      ALLOW_IAM_CHANGES: 'false',
+      ALLOW_DDB_CHANGES: 'false',
+      AUTO_CHAIN: 'true',
+    },
+  });
+  deps.log(`auto: catch-up started diff build ${build.id} for main`);
+  return (
+    `Catch-up: main (\`${sha.slice(0, 12)}\`) is ahead of the last GREEN deploy and every commit since has a safe verdict. ` +
+    `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${AUTO_STACKS}\`. ` +
+    'It deploys on its own only if every stack is unchanged or function code only.'
+  );
 }

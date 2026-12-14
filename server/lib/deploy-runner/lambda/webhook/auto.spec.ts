@@ -1,5 +1,5 @@
 import { type BuildInfo, type Config, type Deps } from './core';
-import { chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from './auto';
+import { catchUp, chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from './auto';
 
 const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'c0ffee' + '0'.repeat(34);
@@ -298,6 +298,53 @@ describe('handlePullRequest', () => {
     expect(started[0].env.ALLOW_IAM_CHANGES).toBe('false');
   });
 
+  it('answers 200, starts nothing and says why on #1585 when the GitHub read is refused', async () => {
+    const { deps, started, replies, logs } = fakeDeps();
+    const failing: Deps = {
+      ...deps,
+      githubGet: async () => {
+        throw new Error('GitHub read failed with 403');
+      },
+    };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'delivery-1', cfg, failing);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('auto-deploy could not start');
+    expect(replies[0]).toContain('HTTP 403');
+    expect(replies[0]).toContain('Pull requests: read');
+    expect(logs.join('\n')).toContain('GitHub read 403');
+  });
+
+  it('tells the owner a build is still running when CodeBuild is at its one-build limit', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const failing: Deps = {
+      ...deps,
+      startBuild: async () => {
+        throw Object.assign(new Error('Cannot have more than 0 builds in queue for the account'), { name: 'AccountLimitExceededException' });
+      },
+    };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'delivery-3', cfg, failing);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('another runner build is still running');
+    expect(replies[0]).toContain('/deploy diff all-basic-ordered main');
+  });
+
+  it('says only the error name for an unexpected failure', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const failing: Deps = {
+      ...deps,
+      startBuild: async () => {
+        throw Object.assign(new Error('arn:aws:codebuild:secret-detail'), { name: 'ResourceNotFoundException' });
+      },
+    };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'delivery-2', cfg, failing);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('ResourceNotFoundException');
+    expect(replies[0]).not.toContain('arn:aws');
+  });
+
   it('returns duplicate and does not build when delivery id is on a recent build', async () => {
     const recent = baseDiffBuild({}, { TRIGGER_DELIVERY_ID: 'abcdef01-2345' });
     const { deps, started } = fakeDeps({
@@ -534,5 +581,108 @@ describe('verdict wording and every commit since the last GREEN deploy', () => {
     const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
     expect(started).toHaveLength(0);
     expect(note).toContain('51 commits since the last GREEN deploy');
+  });
+});
+
+describe('catchUp after a GREEN retest', () => {
+  const MAIN_AHEAD = 'f'.repeat(40);
+  const retestBuild = (over: Partial<BuildInfo> = {}): BuildInfo => ({
+    id: RETEST_BUILD_ID,
+    number: 12,
+    projectName: 'edforge-deploy-runner',
+    status: 'SUCCEEDED',
+    resolvedSourceVersion: PREV_SHA,
+    startTimeMs: 5,
+    env: { MODE: 'retest', PROFILE: 'prod', STACKS: 'all-basic-ordered' },
+    exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=149/149;verdict=GREEN' },
+    ...over,
+  });
+  const pullsOk = { [MAIN_AHEAD]: [{ number: 7, merged_at: '2026-11-28T04:30:00Z', base: { ref: 'main' }, head: { sha: HEAD_SHA } }] };
+
+  it('starts the auto diff for main when it is ahead and every commit has a safe verdict', async () => {
+    const { deps, started, logs } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk });
+    const note = await chainAfterBuild(retestBuild(), RETEST_BUILD_ID, 'SUCCEEDED', 'retest', cfg, deps, 'tok');
+    expect(note).toContain('Catch-up');
+    expect(started).toHaveLength(1);
+    expect(started[0].env).toMatchObject({ MODE: 'diff', GIT_REF: MAIN_AHEAD, AUTO_CHAIN: 'true', ALLOW_IAM_CHANGES: 'false' });
+    expect(started[0].sourceVersion).toBe(MAIN_AHEAD);
+    expect(logs.join('\n')).toContain('catch-up');
+  });
+
+  it('does nothing when the switch is not on, the retest is RED, or main equals the last deploy', async () => {
+    const off = fakeDeps({ switchValue: 'retest', mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk });
+    expect(await chainAfterBuild(retestBuild(), RETEST_BUILD_ID, 'SUCCEEDED', 'retest', cfg, off.deps, 'tok')).toBeUndefined();
+    const red = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk });
+    expect(
+      await chainAfterBuild(retestBuild({ exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=1/2;verdict=RED' } }), RETEST_BUILD_ID, 'SUCCEEDED', 'retest', cfg, red.deps, 'tok'),
+    ).toBeUndefined();
+    const same = fakeDeps({ mainSha: PREV_SHA });
+    expect(await catchUp(cfg, same.deps, 'tok')).toBeUndefined();
+    expect(off.started.length + red.started.length + same.started.length).toBe(0);
+  });
+
+  it('does nothing while another build runs, or when a diff for that commit already started', async () => {
+    const running = fakeDeps({
+      mainSha: MAIN_AHEAD,
+      commits: [MAIN_AHEAD],
+      pullsFor: pullsOk,
+      builds: [{ ...PRIOR_GREEN, id: 'edforge-deploy-runner:busy', number: 3, status: 'IN_PROGRESS', env: { MODE: 'diff', PROFILE: 'prod' }, startTimeMs: 9 }],
+    });
+    expect(await catchUp(cfg, running.deps, 'tok')).toBeUndefined();
+    const dup = fakeDeps({
+      mainSha: MAIN_AHEAD,
+      commits: [MAIN_AHEAD],
+      pullsFor: pullsOk,
+      builds: [{ ...PRIOR_GREEN, id: 'edforge-deploy-runner:prev-diff', number: 3, status: 'SUCCEEDED', env: { MODE: 'diff', PROFILE: 'prod', AUTO_CHAIN: 'true', GIT_REF: MAIN_AHEAD }, startTimeMs: 0 }],
+    });
+    expect(await catchUp(cfg, dup.deps, 'tok')).toBeUndefined();
+    expect(running.started.length + dup.started.length).toBe(0);
+  });
+
+  it('explains instead of deploying when a commit since the last deploy has no safe verdict', async () => {
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: { [MAIN_AHEAD]: [] } });
+    const note = await catchUp(cfg, deps, 'tok');
+    expect(note).toContain('not auto-deployed');
+    expect(note).toContain('/deploy diff all-basic-ordered main');
+    expect(started).toHaveLength(0);
+  });
+
+  const analyticsDeploy: BuildInfo = {
+    ...PRIOR_GREEN,
+    id: 'edforge-deploy-runner:analytics-deploy',
+    number: 5,
+    resolvedSourceVersion: EARLIER_SHA,
+    startTimeMs: 9,
+    env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'analytics-stack' },
+  };
+
+  it('compares against the last GREEN deploy of the auto stacks, not a newer analytics-only deploy', async () => {
+    // fakeDeps only answers a compare from PREV_SHA; a compare from EARLIER_SHA would throw.
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [analyticsDeploy] });
+    const note = await catchUp(cfg, deps, 'tok');
+    expect(note).toContain('Catch-up');
+    expect(started).toHaveLength(1);
+  });
+
+  it('has no baseline when only a deploy of other stacks exists', async () => {
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [analyticsDeploy], noPriorGreen: true });
+    expect(await catchUp(cfg, deps, 'tok')).toBeUndefined();
+    expect(started).toHaveLength(0);
+  });
+
+  it('uses each stack\'s own last GREEN deploy and checks from the oldest of them', async () => {
+    const sharedOld: BuildInfo = { ...PRIOR_GREEN, id: 'edforge-deploy-runner:shared-old', number: 2, resolvedSourceVersion: PREV_SHA, startTimeMs: 1, env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'shared-infra-stack' } };
+    const tenantNew: BuildInfo = { ...PRIOR_GREEN, id: 'edforge-deploy-runner:tenant-new', number: 6, resolvedSourceVersion: EARLIER_SHA, startTimeMs: 7, env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'tenant-template-stack-basic' } };
+    // The compare fake only answers from PREV_SHA (the shared-infra baseline); EARLIER_SHA would throw.
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [sharedOld, tenantNew], noPriorGreen: true });
+    expect(await catchUp(cfg, deps, 'tok')).toContain('Catch-up');
+    expect(started).toHaveLength(1);
+  });
+
+  it('has no baseline when one of the auto stacks has no GREEN deploy', async () => {
+    const tenantOnly: BuildInfo = { ...PRIOR_GREEN, id: 'edforge-deploy-runner:tenant-only', number: 6, startTimeMs: 7, env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'tenant-template-stack-basic' } };
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [tenantOnly], noPriorGreen: true });
+    expect(await catchUp(cfg, deps, 'tok')).toBeUndefined();
+    expect(started).toHaveLength(0);
   });
 });
