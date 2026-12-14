@@ -286,13 +286,19 @@ describe('BrandingService', () => {
     });
 
     it('rejects an SVG upload for the signature assetType (per per-asset MIME allowlist)', async () => {
-      // SVG is allowed for logo, NOT for signature
+      // SVG is allowed for neither logo nor signature
       await expect(
         service.presignUploadUrl(
           SCHOOL_ID,
           { assetType: 'signature', contentType: 'image/svg+xml', contentLength: 100 },
           mockContext,
         ),
+      ).rejects.toThrow(UnsupportedMediaTypeException);
+    });
+
+    it('rejects an SVG logo upload; logos are PNG or JPEG only (#1569 BA20)', async () => {
+      await expect(
+        service.presignUploadUrl(SCHOOL_ID, { assetType: 'logo', contentType: 'image/svg+xml', contentLength: 100 }, mockContext),
       ).rejects.toThrow(UnsupportedMediaTypeException);
     });
 
