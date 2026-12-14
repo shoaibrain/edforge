@@ -319,6 +319,20 @@ describe('GradesService', () => {
       expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
     });
 
+    it('a later mark by another teacher leaves the grade row\'s original teacher alone (#1736)', async () => {
+      await service.recordAssignmentGrade(
+        {
+          ...baseRecordDto,
+          teacherId: 'teacher-new',
+          assignment: { assignmentName: 'Homework 2', assignmentType: 'homework', categoryId: 'hw', possiblePoints: 50, earnedPoints: 45 },
+        },
+        mockContext,
+      );
+      const written = JSON.stringify(mockDynamoDBClient.updateItem.mock.calls);
+      expect(written).not.toContain('teacherId');
+      expect(written).not.toContain('teacher-new');
+    });
+
     it('should throw ConflictException if grade is finalized', async () => {
       mockDynamoDBClient.getItem.mockReset();
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockGrade({ isFinal: true }));

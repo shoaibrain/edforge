@@ -261,7 +261,7 @@ export class CalendarDateService {
       const collected: CalendarDate[] = [];
       let ddbCursor: any | undefined = undefined;
       const PAGE_SIZE = 400;
-      const MAX_PAGES = 5;
+      const MAX_PAGES = 50;
 
       for (let i = 0; i < MAX_PAGES; i++) {
         const result = await this.dynamoDBClient.queryGSI<CalendarDate>(
@@ -305,7 +305,7 @@ export class CalendarDateService {
       const collected: CalendarDate[] = [];
       let ddbCursor: Record<string, any> | undefined = undefined;
       const PAGE_SIZE = 400;
-      const MAX_PAGES = 5;
+      const MAX_PAGES = 50;
 
       for (let i = 0; i < MAX_PAGES; i++) {
         const result = await this.dynamoDBClient.query<CalendarDate>(
