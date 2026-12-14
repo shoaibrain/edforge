@@ -159,9 +159,9 @@ export const studentAccountSummarySchema = z.object({
   // when the invoices could not be read in full. Invoice ages count only accounts that owe
   // (`balance > 0`); `owed.total` is the sum of those balances, so it also holds previous dues.
   owed: z.object({
-    total: z.number(), notDue: z.number(), d1_30: z.number(), d31_60: z.number(), d60plus: z.number(), previousDues: z.number(),
+    total: z.number(), notDue: z.number(), d1_30: z.number(), d31_60: z.number(), d61_90: z.number().optional(), d90plus: z.number().optional(), d60plus: z.number(), previousDues: z.number(),
   }).optional(),
-  age: z.object({ notDue: z.number(), d1_30: z.number(), d31_60: z.number(), d60plus: z.number() }).optional(),
+  age: z.object({ notDue: z.number(), d1_30: z.number(), d31_60: z.number(), d61_90: z.number().optional(), d90plus: z.number().optional(), d60plus: z.number() }).optional(),
   previousDues: z.number().optional(),
   byGrade: z.array(z.object({ gradeLevel: z.string(), owed: z.number(), late: z.number() })).optional(),
   /** Money held for families whose balance is below zero. */

@@ -10,6 +10,7 @@ import {
   type InvoiceTotalsResponse,
 } from '@aibrains/shared-types';
 import { fromPaisa, toPaisa } from '../common/utils/money';
+import { isBilled } from '../common/metrics/finance-definitions';
 import { billingPeriodKeyOf } from '../common/utils/billing-period';
 
 export type CalendarSystem = InvoiceTotalsResponse['calendarSystem'];
@@ -30,10 +31,18 @@ interface Tally {
 
 const tally = (): Tally => ({ count: 0, billed: 0, collected: 0, owed: 0 });
 
-function add(t: Tally, inv: Invoice, open: boolean): void {
+/**
+ * #1794: billed and collected follow the shared finance definitions — the
+ * charge net of credits, and the money paid on it — and count only billed
+ * invoices (issued, partially paid, paid, overdue). A per-status row reports
+ * its own invoices' net charge, so a draft row still shows what it would bill.
+ */
+function add(t: Tally, inv: Invoice, open: boolean, byOwnStatus = false): void {
   t.count++;
-  t.billed += toPaisa(inv.grandTotal ?? 0);
-  t.collected += toPaisa(inv.amountPaid ?? 0);
+  if (byOwnStatus || isBilled(inv)) {
+    t.billed += toPaisa(inv.grandTotal ?? 0) - toPaisa(inv.amountCredited ?? 0);
+    t.collected += toPaisa(inv.amountPaid ?? 0);
+  }
   if (open) t.owed += toPaisa(inv.amountDue ?? 0);
 }
 
@@ -95,7 +104,7 @@ export function summarizeInvoiceTotals(
     const isOpen = OPEN_STATUSES.has(inv.status);
     add(all, inv, isOpen);
     const statusTally = byStatus.get(inv.status);
-    if (statusTally) add(statusTally, inv, isOpen);
+    if (statusTally) add(statusTally, inv, isOpen, true);
     if (isOpen) {
       add(open, inv, true);
       if (inv.dueDate && inv.dueDate.slice(0, 10) < opts.asOf) add(late, inv, true);

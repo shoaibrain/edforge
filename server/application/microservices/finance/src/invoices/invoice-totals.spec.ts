@@ -33,7 +33,7 @@ function invoice(overrides: Partial<Invoice>): Invoice {
 const opts = { asOf: '2026-05-20', calendarSystem: 'gregorian' as const, monthBy: 'due' as const };
 
 describe('summarizeInvoiceTotals', () => {
-  it('billed, collected and owed: every status bills, only open statuses owe', () => {
+  it('billed, collected and owed: drafts and cancelled bills are not billed, only open statuses owe', () => {
     const t = summarizeInvoiceTotals([
       invoice({ status: 'draft', grandTotal: 500, amountDue: 500 }),
       invoice({ status: 'issued', grandTotal: 1000.1, amountDue: 1000.1 }),
@@ -42,7 +42,7 @@ describe('summarizeInvoiceTotals', () => {
       invoice({ status: 'cancelled', grandTotal: 300, amountDue: 300 }),
     ], opts);
 
-    expect(t).toMatchObject({ count: 5, billed: 3600.3, collected: 1200.1, owed: 1600.2 });
+    expect(t).toMatchObject({ count: 5, billed: 2800.3, collected: 1200.1, owed: 1600.2 });
     expect(t.open).toEqual({ count: 2, billed: 2000.3, collected: 400.1, owed: 1600.2 });
   });
 

@@ -27,20 +27,20 @@ describe('account report', () => {
 
   it('ages open invoices by days past due on the school day', () => {
     const a = facts.get('a')!;
-    expect(a.age).toEqual({ notDue: 300, d1_30: 400, d31_60: 600, d60plus: 0 });
+    expect(a.age).toEqual({ notDue: 300, d1_30: 400, d31_60: 600, d61_90: 0, d90plus: 0, d60plus: 0 });
     expect(a.overdue).toBe(1000);
     expect(a.oldestDaysLate).toBe(50);
     expect(a.nextDueDate).toBe('2026-12-20');
-    expect(facts.get('b')!.age.d60plus).toBe(900);
+    expect(facts.get('b')!.age).toMatchObject({ d61_90: 0, d90plus: 900, d60plus: 900 });
   });
 
   it('gives a credit balance no invoice buckets', () => {
-    expect(facts.get('c')!.age).toEqual({ notDue: 0, d1_30: 0, d31_60: 0, d60plus: 0 });
+    expect(facts.get('c')!.age).toEqual({ notDue: 0, d1_30: 0, d31_60: 0, d61_90: 0, d90plus: 0, d60plus: 0 });
   });
 
   it('sums owed, advances, grades and account counts', () => {
     const r = summarizeFacts(facts.values(), new Set(['a']));
-    expect(r.owed).toEqual({ total: 2400, notDue: 300, d1_30: 400, d31_60: 600, d60plus: 900, previousDues: 200 });
+    expect(r.owed).toEqual({ total: 2400, notDue: 300, d1_30: 400, d31_60: 600, d61_90: 0, d90plus: 900, d60plus: 900, previousDues: 200 });
     expect(r.advances).toEqual({ amount: 400, accounts: 1 });
     expect(r.byGrade).toEqual([{ gradeLevel: '2', owed: 1500, late: 1000 }, { gradeLevel: '3', owed: 900, late: 900 }]);
     expect(r.accounts).toEqual({

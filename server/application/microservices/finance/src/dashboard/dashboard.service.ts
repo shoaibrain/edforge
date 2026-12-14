@@ -1,3 +1,4 @@
+import { collectionRateOf, isBilled, isOpen, isOverdueOn } from '../common/metrics/finance-definitions';
 /**
  * Dashboard Service
  *
@@ -187,7 +188,10 @@ export interface DashboardSummary {
    * partial-payment signal, so the exposure figure derives it read-side.
    */
   overdue: number;
-  collectionRate: number;
+  /** #1794: collectedOnBills ÷ totalInvoiced; null when nothing is billed. */
+  collectionRate: number | null;
+  /** #1794: paid against this view's bills (the collection rate's numerator); previous dues excluded. */
+  collectedOnBills: number;
   /**
    * Counts by STORED status, with one deliberate FB-0.1(d) overlap: the
    * `overdue` key also counts past-due `partially_paid` rows (overdue
@@ -443,7 +447,8 @@ export class DashboardService {
         }
       }
 
-      const isActive = ['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status);
+      // #1794: billed = the shared definition (issued, partially paid, paid, overdue).
+      const isActive = isBilled(inv);
 
       // FB-5.5 — agreement-priced exposure. Respects the SAME draft
       // exclusion as the headline figures: drafts count only under the
@@ -463,7 +468,7 @@ export class DashboardService {
         totalInvoiced += netCharge;
         invoiceCollected += inv.amountPaid;
 
-        if (inv.status === 'overdue' || isPastDuePartial) {
+        if (isOverdueOn(inv, todayLocal)) {
           overdue += inv.amountDue;
         }
         if (inv.status !== 'paid') {
@@ -504,7 +509,7 @@ export class DashboardService {
       }
 
       // S3-T5: Aging report — only for overdue/unpaid invoices
-      if (OPEN_STATUSES.has(inv.status) && inv.dueDate) {
+      if (isOpen(inv) && inv.dueDate) {
         const daysPastDue = daysBetween(inv.dueDate, todayLocal);
         const daysOverdue = Math.max(0, daysPastDue);
 
@@ -529,9 +534,8 @@ export class DashboardService {
       }
     }
 
-    const collectionRate = totalInvoiced > 0
-      ? Math.round((invoiceCollected / totalInvoiced) * 10000) / 100
-      : 0;
+    // #1794: collected on bills ÷ billed; null (not 0) when nothing is billed.
+    const collectionRate = collectionRateOf(invoiceCollected, totalInvoiced);
 
     // Compute payment aggregates by gateway (count and amount per gateway)
     const paymentsByGateway: Record<string, number> = {};
@@ -668,6 +672,7 @@ export class DashboardService {
       truncated,
       overdue: roundMoney(overdue),
       collectionRate,
+      collectedOnBills: invoiceCollected,
       invoicesByStatus,
       pastDuePartiallyPaid: {
         count: pastDuePartialCount,

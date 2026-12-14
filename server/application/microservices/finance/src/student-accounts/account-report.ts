@@ -1,3 +1,4 @@
+import { ageBucketOf } from '../common/metrics/finance-definitions';
 import { addMoney } from '../common/utils/money';
 import { daysBetween } from '../common/utils/school-days';
 import type { BillingAccount } from '@aibrains/shared-types';
@@ -9,6 +10,9 @@ export interface AgeBuckets {
   notDue: number;
   d1_30: number;
   d31_60: number;
+  /** #1794: the dashboard's buckets; d60plus stays as their sum for older readers. */
+  d61_90: number;
+  d90plus: number;
   d60plus: number;
 }
 
@@ -27,7 +31,7 @@ export interface AccountFacts {
   familyName?: string;
 }
 
-const emptyAge = (): AgeBuckets => ({ notDue: 0, d1_30: 0, d31_60: 0, d60plus: 0 });
+const emptyAge = (): AgeBuckets => ({ notDue: 0, d1_30: 0, d31_60: 0, d61_90: 0, d90plus: 0, d60plus: 0 });
 
 /**
  * Per account, the open invoices spread by how late they are on `today` (school
@@ -65,8 +69,9 @@ export function buildAccountFacts(
     } else if (!f.nextDueDate || due < f.nextDueDate) {
       f.nextDueDate = due;
     }
-    const bucket = late <= 0 ? 'notDue' : late <= 30 ? 'd1_30' : late <= 60 ? 'd31_60' : 'd60plus';
+    const bucket = late <= 0 ? 'notDue' : ageBucketOf(late)!;
     f.age[bucket] = addMoney(f.age[bucket], inv.amountDue);
+    if (late > 60) f.age.d60plus = addMoney(f.age.d60plus, inv.amountDue);
   }
   return facts;
 }
