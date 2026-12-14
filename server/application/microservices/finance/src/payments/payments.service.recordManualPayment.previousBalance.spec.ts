@@ -680,11 +680,117 @@ describe('one invoice with a previous balance', () => {
     expect(h.books()).toEqual([]);
   });
 
-  it('refuses a sibling’s previous balance, which that stored shape could not reverse', async () => {
+  it('a sibling’s previous balance is not that student’s payment: it stores as a multi-leg payment (#531)', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+
+    expect(dto).toMatchObject({ invoiceId: null, studentAccountId: null, amount: 7100 });
+    expect(dto.studentId).toBeUndefined();
+    expect(h.paymentRow(dto.id)).toMatchObject({ invoiceId: null, studentId: null, applicationInvoiceIds: [KARTIK] });
+    expect(dto.applications).toEqual([
+      { targetType: 'invoice', invoiceId: KARTIK, amount: 4100 },
+      { targetType: 'opening_balance', studentId: YOUNGER, amount: 3000 },
+    ]);
+    expect(() => paymentResponseSchema.parse(dto)).not.toThrow();
+    expect(h.elder()).toMatchObject({ balance: 26650, totalPaid: 4100, openingBalanceSettled: 0 });
+    expect(h.younger()).toMatchObject({ balance: 2500, totalPaid: 3000, openingBalanceSettled: 3000 });
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ status: 'paid', amountDue: 0 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('writes one ledger payment entry on each student’s own account', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+    const payments = h.ledger.filter(l => l.entryType === 'payment' && l.referenceId === dto.id);
+    expect(payments).toEqual([
+      expect.objectContaining({ studentAccountId: accountIdOf(ELDER), credit: 4100 }),
+      expect.objectContaining({ studentAccountId: accountIdOf(YOUNGER), credit: 3000 }),
+    ]);
+  });
+
+  it('its receipt lists each leg with its student and adds up to the amount received', async () => {
+    const h = family();
+    h.identityClient.getSchoolName = jest.fn().mockResolvedValue('Test School');
+    h.identityClient.getUserDisplayName = jest.fn().mockResolvedValue('Counter Staff');
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+
+    const { receipt, ownershipStudentIds } = await h.service.getReceiptWithOwnershipTargets(SCHOOL, dto.id, ctx);
+
+    expect(receipt.lineItems.map(l => [l.description, l.amount])).toEqual([
+      [expect.stringMatching(/^Invoice .+/), 4100],
+      [expect.stringMatching(/^Previous dues — .+/), 3000],
+    ]);
+    expect(receipt.lineItems.reduce((n, l) => n + l.total, 0)).toBe(receipt.amount);
+    expect(receipt.amount).toBe(7100);
+    expect([...ownershipStudentIds].sort()).toEqual([ELDER, YOUNGER].sort());
+  });
+
+  it('a parent of one child sees only that child’s leg; the other child’s parent sees theirs', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+    const stored = h.paymentRow(dto.id);
+    h.dynamoDBClient.queryGSI = jest.fn().mockResolvedValue({ items: [stored], hasMore: false });
+    const as = async (linked: string[], invoiceId: string) => {
+      h.identityClient.getLinkedStudentIds = jest.fn().mockResolvedValue(linked);
+      const [row] = await h.service.listByInvoice(SCHOOL, invoiceId, ctx, { parentScoped: true });
+      return row;
+    };
+
+    const elderParent = await as([ELDER], KARTIK);
+    expect(elderParent.targets?.map(t => [t.kind, t.studentId, t.amount])).toEqual([['invoice', ELDER, 4100]]);
+    expect(elderParent.applications).toBeUndefined();
+    expect(elderParent.studentName ?? '').not.toContain('Younger');
+
+    const youngerParent = await as([YOUNGER], KARTIK);
+    expect(youngerParent.targets?.map(t => [t.kind, t.studentId, t.amount])).toEqual([['previous_balance', YOUNGER, 3000]]);
+    expect(youngerParent.applications).toBeUndefined();
+  });
+
+  it('void gives each child their own amount back', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+
+    await h.service.voidPayment(SCHOOL, dto.id, 'cheque bounced', ctx);
+
+    expect(h.elder()).toMatchObject({ balance: 30750, totalPaid: 0 });
+    expect(h.younger()).toMatchObject({ balance: 5500, totalPaid: 0, openingBalanceSettled: 0 });
+    expect(h.invoiceRow(KARTIK)).toMatchObject({ amountDue: 4100 });
+    expect(h.books()).toEqual([]);
+  });
+
+  it('is refused as a refund, like any payment that settled a previous balance without an invoice of its own', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+    await expect(
+      h.service.refund(SCHOOL, dto.id, { amount: 100, reason: 'x' } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_REFUND_PREVIOUS_BALANCE_UNSUPPORTED' } });
+  });
+
+  it('the same student’s own previous balance with their invoice still stores as that student’s payment', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(ELDER, 1000)]), ctx,
+    );
+    expect(h.paymentRow(dto.id)).toMatchObject({ invoiceId: KARTIK, studentId: ELDER });
+  });
+
+  it('a sibling’s previous balance beyond what remains is still refused', async () => {
     const h = family();
     await expect(
-      h.service.recordManualPayment(SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx),
-    ).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+      h.service.recordManualPayment(SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3001)]), ctx),
+    ).rejects.toMatchObject({ response: { code: 'PAYMENT_EXCEEDS_ALLOCATABLE' } });
     expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 });
