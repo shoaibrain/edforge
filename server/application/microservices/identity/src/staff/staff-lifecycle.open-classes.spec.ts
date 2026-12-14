@@ -57,6 +57,13 @@ describe('ending employment while teaching open classes (#1736)', () => {
     expect(reader.openSectionsLedBy).not.toHaveBeenCalled();
   });
 
+  it('archive with terminate is refused the same way, and confirmOpenClasses lets it through', async () => {
+    const { svc } = setup([{ sectionId: 's1', name: '5A Maths' }]);
+    await expect(svc.archive(STAFF, admin, { terminateFirst: true }, NOW)).rejects.toMatchObject({ response: { code: 'STAFF_LEADS_OPEN_CLASSES' } });
+    const staff = await svc.archive(STAFF, admin, { terminateFirst: true, confirmOpenClasses: true }, NOW);
+    expect(staff.archivedAt).toBe(NOW.toISOString());
+  });
+
   it('is 503 when the classes cannot be read to the end', async () => {
     const { svc } = setup(null);
     await expect(svc.execute(STAFF, dto('terminated'), admin, NOW)).rejects.toBeInstanceOf(ServiceUnavailableException);
