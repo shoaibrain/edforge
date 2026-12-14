@@ -108,6 +108,11 @@ jobs:
           bash scripts/lint/check-no-country-branch.sh --self-test
           bash scripts/lint/check-no-country-branch.sh
 
+      - name: School today, never the UTC date (#1793)
+        run: |
+          bash scripts/lint/check-no-utc-today.sh --self-test
+          bash scripts/lint/check-no-utc-today.sh
+
       - name: Dependency pin guard — zod ~3.24.4 & AdminWeb isolation (DR-016, DR-017)
         run: |
           python3 - <<'PY'

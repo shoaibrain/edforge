@@ -44,7 +44,7 @@ import {
   createInvoiceEntity,
 } from '../common/entities/invoice.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor, encodeCursor } from '../common/entities/base.entity';
-import { invoiceEntityToDto, todayIsoDate } from '../common/mappers/invoice.mapper';
+import { invoiceEntityToDto } from '../common/mappers/invoice.mapper';
 import { clampLimit, encodeKey, gsiItemKey, matchesSearch, searchTerm, localIsoDate } from '@app/common-utils';
 import {
   decodeWalk, matchStudents, numberSearch, resumeAt, searchableStudents, SEARCH_STUDENTS_PER_REQUEST, walkSubjects,
@@ -3053,7 +3053,7 @@ export class InvoicesService {
       const resolved = await this.agreementResolver.getActiveAgreementForStudent(
         studentId,
         schoolId,
-        todayIsoDate(),
+        await this.schoolToday(context),
         context,
       );
       if (!resolved) return null;
@@ -3088,6 +3088,7 @@ export class InvoicesService {
     filterParts: string[],
     filterValues: Record<string, any>,
     filterNames: Record<string, string>,
+    today: string,
   ): void {
     filterNames['#status'] = 'status';
     if (Array.isArray(statusOrList) && statusOrList.length > 1) {
@@ -3099,7 +3100,7 @@ export class InvoicesService {
       if (statusOrList.includes('overdue')) {
         matches.push('(#status = :partiallyPaid AND dueDate < :today)');
         filterValues[':partiallyPaid'] = 'partially_paid';
-        filterValues[':today'] = todayIsoDate();
+        filterValues[':today'] = today;
       }
       filterParts.push(`(${matches.join(' OR ')})`);
       return;
@@ -3111,7 +3112,7 @@ export class InvoicesService {
       );
       filterValues[':status'] = 'overdue';
       filterValues[':partiallyPaid'] = 'partially_paid';
-      filterValues[':today'] = todayIsoDate();
+      filterValues[':today'] = today;
     } else {
       filterParts.push('#status = :status');
       filterValues[':status'] = status;
@@ -3229,6 +3230,7 @@ export class InvoicesService {
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    const today = await this.schoolToday(context);
     const number = numberSearch(options.search);
     if (number?.kind === 'invoice' && !options.invoiceNumber) {
       return this.list(schoolId, context, { ...options, search: undefined, invoiceNumber: number.prefix });
@@ -3245,7 +3247,7 @@ export class InvoicesService {
       const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, options.studentId);
       // The student partition spans every school in the tenant; the caller is
       // authorized for the URL's school only, so keep the other schools out.
-      const filter = this.buildStudentListFilter(options);
+      const filter = this.buildStudentListFilter(options, today);
       const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
       const result = await this.queryInvoicesPage(
         client,
@@ -3257,7 +3259,7 @@ export class InvoicesService {
       );
 
       return {
-        items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })),
+        items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })),
         lastEvaluatedKey: result.lastEvaluatedKey,
         hasMore: result.hasMore,
       };
@@ -3269,7 +3271,7 @@ export class InvoicesService {
     // have. The search box previously filtered only the rows the client had
     // already loaded, so a real invoice number reported "no results" whenever
     // it was not on the loaded page.
-    const filter = this.buildSchoolListFilter(options);
+    const filter = this.buildSchoolListFilter(options, today);
     const invoiceNumber = options.invoiceNumber?.trim();
     if (invoiceNumber) {
       const result = await this.queryInvoicesPage(
@@ -3281,12 +3283,12 @@ export class InvoicesService {
         options.cursor,
         GSIKeyBuilder.invoiceNumber(invoiceNumber),
       );
-      return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })) };
+      return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })) };
     }
 
     const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
     const result = await this.queryInvoicesPage(client, 'GSI1', gsi1pk, filter, options.limit || 50, options.cursor);
-    return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })) };
+    return { ...result, items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })) };
   }
 
   /** The status, academic year, billing source and date filters of a school-wide read (GSI1 or GSI3). */
@@ -3295,12 +3297,12 @@ export class InvoicesService {
     academicYear?: string;
     billingSource?: 'agreement' | 'standard';
     agreementChainId?: string;
-  }): { expression?: string; values?: Record<string, any>; names?: Record<string, string> } {
+  }, today: string): { expression?: string; values?: Record<string, any>; names?: Record<string, string> } {
     const filterParts: string[] = [];
     const filterValues: Record<string, any> = {};
     const filterNames: Record<string, string> = {};
     if (options.status) {
-      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames);
+      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames, today);
     }
     if (options.academicYear) {
       filterParts.push('academicYear = :academicYear');
@@ -3628,7 +3630,8 @@ export class InvoicesService {
       term,
     );
     const limit = clampLimit(options.limit ?? 50);
-    const filter = this.buildStudentListFilter(options);
+    const today = await this.schoolToday(context);
+    const filter = this.buildStudentListFilter(options, today);
     const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
     const values = { ...filter.values, ':schoolId': schoolId };
     const { index, offset } = resumeAt(students, decodeWalk(options.cursor));
@@ -3645,7 +3648,7 @@ export class InvoicesService {
               client, 'GSI2', GSIKeyBuilder.studentScope(context.tenantId, student.id),
               { expression, values, names: filter.names }, SEARCH_STUDENT_INVOICE_PAGE, cursor,
             );
-            rows.push(...r.items.map(e => invoiceEntityToDto(e, { currentSchoolName })));
+            rows.push(...r.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })));
             if (!r.hasMore) return rows;
             cursor = r.lastEvaluatedKey;
           }
@@ -3707,6 +3710,7 @@ export class InvoicesService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    const today = await this.schoolToday(context);
     const gsi14pk = GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, gradeLevel);
 
     const filterParts: string[] = [];
@@ -3714,7 +3718,7 @@ export class InvoicesService {
     const filterNames: Record<string, string> = {};
 
     if (options.status) {
-      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames);
+      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames, today);
     }
     if (options.academicYear) {
       filterParts.push('academicYear = :academicYear');
@@ -3750,7 +3754,7 @@ export class InvoicesService {
     );
 
     return {
-      items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName })),
+      items: result.items.map(e => invoiceEntityToDto(e, { currentSchoolName, today })),
       lastEvaluatedKey: result.lastEvaluatedKey,
       hasMore: result.hasMore,
     };
@@ -3779,6 +3783,7 @@ export class InvoicesService {
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
+    const today = await this.schoolToday(context);
     const limit = options.limit || 50;
 
     // Issue #466 — one cursor cannot address N student partitions. The
@@ -3794,7 +3799,7 @@ export class InvoicesService {
     // Each student partition spans every school in the tenant. Every caller
     // acts on the URL's school (payments, cancels and reads key invoices by
     // INVOICE#{schoolId}#…), so keep the other schools' invoices out.
-    const filter = this.buildStudentListFilter(options);
+    const filter = this.buildStudentListFilter(options, today);
     const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
     const values = { ...filter.values, ':schoolId': schoolId };
 
@@ -3841,7 +3846,7 @@ export class InvoicesService {
     const hasMore = truncated || anyPartitionHasMore;
 
     return {
-      items: page.map(p => invoiceEntityToDto(p.entity, { currentSchoolName })),
+      items: page.map(p => invoiceEntityToDto(p.entity, { currentSchoolName, today })),
       lastEvaluatedKey: hasMore ? this.encodeStudentCursors(nextCursors) : undefined,
       hasMore,
     };
@@ -3860,7 +3865,7 @@ export class InvoicesService {
     agreementChainId?: string;
     invoiceNumber?: string;
     gradeLevel?: string;
-  }): {
+  }, today: string): {
     expression?: string;
     values?: Record<string, any>;
     names?: Record<string, string>;
@@ -3870,7 +3875,7 @@ export class InvoicesService {
     const filterNames: Record<string, string> = {};
 
     if (options.status) {
-      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames);
+      this.pushStatusFilter(options.status, filterParts, filterValues, filterNames, today);
     }
     if (options.academicYear) {
       filterParts.push('academicYear = :academicYear');
@@ -3972,7 +3977,8 @@ export class InvoicesService {
     if (!entity) throw new NotFoundException(`Invoice ${invoiceId} not found`);
 
     const currentSchoolName = await this.resolveCurrentSchoolName(schoolId, context);
-    return invoiceEntityToDto(entity, { currentSchoolName });
+    const today = await this.schoolToday(context);
+    return invoiceEntityToDto(entity, { currentSchoolName, today });
   }
 
   /**
@@ -6000,7 +6006,7 @@ export class InvoicesService {
 
     const agreementMemo: AgreementResolutionMemo = new Map();
     const siblingMemo = createSiblingDiscountMemo();
-    const dueDate = todayIsoDate();
+    const dueDate = await this.schoolToday(context);
     const rows: BulkPreviewStudentDetail[] = new Array(studentIds.length);
     // The roster `seedStudentGradeMemo` already read (cached), so naming the
     // rows costs no extra call. A student it lacks has no name on the row.
@@ -7112,7 +7118,7 @@ export class InvoicesService {
   /** Every invoice row for the student (GSI2, read to exhaustion). */
   /** FIN-AG.17 — today in the tenant's timezone (UTC when it is unknown; never throws). */
   private async schoolToday(context: RequestContext): Promise<string> {
-    return localIsoDate(await this.identityClient.getTenantTimezone(context));
+    return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
   }
 
   private async scanStudentInvoices(studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {

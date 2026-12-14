@@ -1,3 +1,4 @@
+import { localIsoDate } from '@app/common-utils';
 /**
  * Family billing read service — EPIC-FB Sprint FB-4.6.
  *
@@ -279,7 +280,7 @@ export class FamilyBillingService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const agreementsEnabled = process.env.BILLING_AGREEMENTS_ENABLED !== 'false';
-    const today = new Date().toISOString().split('T')[0];
+    const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
     const agreementMemo: AgreementResolutionMemo = new Map();
 
     const resolved = await Promise.all(
