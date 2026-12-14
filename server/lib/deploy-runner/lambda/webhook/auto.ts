@@ -245,7 +245,29 @@ export async function autoDeployBlocker(build: BuildInfo, status: string, cfg: C
   if (lastDeploy.status !== 'SUCCEEDED') {
     return `the last deploy build (#${lastDeploy.number ?? '?'}) was not GREEN, so auto-deploy waits until the owner ships a GREEN one`;
   }
-  return unreviewedSince(lastDeploy, sha, cfg, deps, token);
+  const baseline = baselineDeploy(recent);
+  if (!baseline) return `no GREEN deploy of ${AUTO_STACKS_LABEL} in the last ${HISTORY} runner builds to compare against`;
+  return unreviewedSince(baseline, sha, cfg, deps, token);
+}
+
+const AUTO_STACKS_LABEL = '`shared-infra-stack` and `tenant-template-stack-basic`';
+
+/**
+ * The newest GREEN deploy that shipped every stack the auto chain deploys. A
+ * deploy of fewer stacks (say analytics only) is not a baseline: commits before
+ * it may still be undeployed in the stacks the chain would ship.
+ */
+function baselineDeploy(builds: BuildInfo[]): BuildInfo | undefined {
+  const needed = normalizeStacks(AUTO_STACKS);
+  return builds.find((b) => {
+    if (b.env.MODE !== 'deploy' || b.status !== 'SUCCEEDED') return false;
+    try {
+      const stacks = normalizeStacks(b.env.STACKS ?? '');
+      return needed.every((stack) => stacks.includes(stack));
+    } catch {
+      return false;
+    }
+  });
 }
 
 type RawPull = { number?: number; merged_at?: string | null; base?: { ref?: string }; head?: { sha?: string } };
@@ -379,10 +401,12 @@ export async function catchUp(cfg: Config, deps: Deps, token: string): Promise<s
   if (recent.some((b) => b.status === 'IN_PROGRESS')) return undefined;
   const lastDeploy = recent.find((b) => b.env.MODE === 'deploy');
   if (!lastDeploy || lastDeploy.status !== 'SUCCEEDED') return undefined;
-  if ((lastDeploy.resolvedSourceVersion ?? '').toLowerCase() === sha) return undefined;
+  const baseline = baselineDeploy(recent);
+  if (!baseline) return undefined;
+  if ((baseline.resolvedSourceVersion ?? '').toLowerCase() === sha) return undefined;
   if (recent.some((b) => b.env.MODE === 'diff' && b.env.AUTO_CHAIN === 'true' && (b.env.GIT_REF ?? '').toLowerCase() === sha)) return undefined;
 
-  const blocker = await unreviewedSince(lastDeploy, sha, cfg, deps, token);
+  const blocker = await unreviewedSince(baseline, sha, cfg, deps, token);
   if (blocker) {
     return `Main (\`${sha.slice(0, 12)}\`) is ahead of the last GREEN deploy but was not auto-deployed: ${blocker}. Deploy it by hand with \`/deploy diff all-basic-ordered main\` when it should ship.`;
   }
