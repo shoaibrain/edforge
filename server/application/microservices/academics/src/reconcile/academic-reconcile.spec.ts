@@ -108,6 +108,29 @@ describe('reconcileTenant (ACAD-10.B02)', () => {
   });
 });
 
+describe('reconcileTenant attendance markers (#1666)', () => {
+  const marker = (sectionId: string, date: string, studentsRecorded: number) => ({ sectionId, date, studentsRecorded });
+  const mark = (sectionId: string, date: string) => ({ sectionId, date });
+
+  it('a marker that matches its saved marks is not drift', () => {
+    expect(nonZero(rows({
+      attendanceMarkers: [marker('sec-a', '2026-11-19', 2)],
+      attendanceMarks: [mark('sec-a', '2026-11-19'), mark('sec-a', '2026-11-19')],
+    }))).toEqual({});
+  });
+
+  it('counts a marker with a different count, marks with no marker, and a marker with no marks', () => {
+    expect(nonZero(rows({
+      attendanceMarkers: [marker('sec-a', '2026-11-19', 3), marker('sec-c', '2026-11-19', 1)],
+      attendanceMarks: [mark('sec-a', '2026-11-19'), mark('sec-b', '2026-11-18')],
+    }))).toEqual({ ATTENDANCE_MARKER_DRIFT: 3 });
+  });
+
+  it('is skipped when the run did not load attendance rows', () => {
+    expect(nonZero(rows({}))).toEqual({});
+  });
+});
+
 describe('runAcademicReconcile (ACAD-10.B02)', () => {
   const T1 = '11111111-1111-4111-8111-111111111111';
   const T2 = '22222222-2222-4222-8222-222222222222';
