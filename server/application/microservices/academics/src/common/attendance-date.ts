@@ -1,14 +1,14 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { localIsoDate } from '@app/common-utils';
 import { deriveNonInstructionalReason } from './school-calendar';
 import type { CalendarDateResponse } from './services/identity-client.service';
 
-/** What the date check reads; each read answers null when the fact is unknown. */
+/** What the date check reads: null when the school has none, undefined when the read failed. */
 export interface AttendanceDateReads {
   timeZone(): Promise<string | null>;
   calendarDate(): Promise<CalendarDateResponse | null | undefined>;
-  schoolWeek(): Promise<number[] | null>;
-  yearSpans(): Promise<Array<{ startDate: string; endDate: string }> | null>;
+  schoolWeek(): Promise<number[] | null | undefined>;
+  yearSpans(): Promise<Array<{ startDate: string; endDate: string }> | null | undefined>;
 }
 
 const refuse = (date: string, reason: string, message: string, description?: string) =>
@@ -24,16 +24,31 @@ const refuse = (date: string, reason: string, message: string, description?: str
  * day), no date outside every academic year of the school, and no
  * non-instructional day. A day the calendar has no row for falls back to the
  * school week, so a weekend is refused even before the year's days are
- * generated. A read that fails (identity down) leaves its check open, as the
- * calendar read did before; the fail-closed policy waits on #1654.
+ * generated. A read that fails (identity down) leaves its check open, unless
+ * `failClosed` (#1667, tenants on `acadDayState`): then the write is refused
+ * with 503 ATTENDANCE_CALENDAR_UNAVAILABLE and nothing is saved.
+ *
+ * Answers the school week, for the classroom-meeting check.
  */
-export async function assertAttendanceDate(date: string, reads: AttendanceDateReads, now: Date = new Date()): Promise<void> {
+export async function assertAttendanceDate(
+  date: string,
+  reads: AttendanceDateReads,
+  now: Date = new Date(),
+  opts: { failClosed?: boolean } = {},
+): Promise<number[] | null> {
   const [timeZone, row, week, spans] = await Promise.all([
     reads.timeZone().catch(() => null),
     reads.calendarDate(),
-    reads.schoolWeek().catch(() => null),
-    reads.yearSpans().catch(() => null),
+    reads.schoolWeek().catch(() => undefined),
+    reads.yearSpans().catch(() => undefined),
   ]);
+  if (opts.failClosed && (row === undefined || week === undefined || spans === undefined)) {
+    throw new ServiceUnavailableException({
+      code: 'ATTENDANCE_CALENDAR_UNAVAILABLE',
+      message: "The school's calendar could not be read, so attendance was not saved. Try again.",
+      details: { date, unavailable: [row === undefined && 'calendar', week === undefined && 'schoolWeek', spans === undefined && 'academicYears'].filter(Boolean) },
+    });
+  }
   const today = localIsoDate(timeZone, now);
   if (date > today) {
     throw new BadRequestException({
@@ -52,7 +67,7 @@ export async function assertAttendanceDate(date: string, reads: AttendanceDateRe
     });
   }
   if (row) {
-    if (row.isInstructionalDay) return;
+    if (row.isInstructionalDay) return week ?? null;
     const reason = deriveNonInstructionalReason(row);
     const description = row.calendarEvents?.[0]?.description;
     throw refuse(date, reason, `Attendance cannot be recorded on a non-instructional day (${date}: ${description || reason}).`, description);
@@ -61,6 +76,7 @@ export async function assertAttendanceDate(date: string, reads: AttendanceDateRe
     const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
     if (!week.includes(weekday)) throw refuse(date, 'weekend', `Attendance cannot be recorded on a non-instructional day (${date}: weekend).`);
   }
+  return week ?? null;
 }
 
 const TTL_MS = 5 * 60 * 1000;
@@ -107,11 +123,11 @@ export function identityAttendanceDateReads(
       return valid.length ? valid : null;
     }).catch((err) => {
       onReadFailure('school week', err);
-      return null;
+      return undefined;
     }),
     yearSpans: () => cached(`years:${key}`, () => identity.getAcademicYears(schoolId, ctx)).catch((err) => {
       onReadFailure('academic years', err);
-      return null;
+      return undefined;
     }),
   };
 }

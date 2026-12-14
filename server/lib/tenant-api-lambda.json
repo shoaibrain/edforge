@@ -14333,6 +14333,30 @@
           "passthroughBehavior": "when_no_match"
         }
       },
+      "post": {
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object"
+            }
+          }
+        ],
+        "responses": {},
+        "security": [
+          {
+            "sharedApigatewayTenantApiAuthorizer": []
+          }
+        ],
+        "x-amazon-apigateway-integration": {
+          "type": "aws_proxy",
+          "httpMethod": "POST",
+          "uri": "arn:aws:apigateway:{{region}}:lambda:path/2015-03-31/functions/arn:aws:lambda:{{region}}:{{account_id}}:function:${stageVariables.academicsFn}/invocations",
+          "passthroughBehavior": "when_no_match"
+        }
+      },
       "options": {
         "consumes": [
           "application/json"

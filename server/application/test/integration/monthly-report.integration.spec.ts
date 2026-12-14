@@ -100,10 +100,12 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-07' }, ctx);
     expect(out).toMatchObject({ calendarSystem: 'bikram_sambat', calendarMonth: '2083-07', startDate: '2026-10-17', endDate: '2026-11-15', rowCount: 699 });
     const three = out.rows.find((r) => r.studentId === id(3));
-    expect(three).toEqual({
-      studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 1, absentDays: 1, excusedDays: 0, totalSchoolDays: 2, schoolDays: 25,
-      reportingId: '', reportingGradeLevel: 'PPC',
+    // #1675: 2026-10-17 is a Saturday, off the school week, so its records are off-calendar anomalies, not counts.
+    expect(three).toMatchObject({
+      studentId: id(3), studentName: 'Student 3', gradeLevel: 'LKG', presentDays: 0, absentDays: 1, excusedDays: 0, totalSchoolDays: 1, schoolDays: 25,
+      reportingId: '', reportingGradeLevel: 'PPC', attendedDays: 0, iemisAttendanceDays: 0, expectedRate: 0, markedRate: 0, coveragePct: 4,
     });
+    expect(out).toMatchObject({ complete: false, anomalies: { offCalendarRecords: 698, orphanRecords: 0, outOfSpanRecords: 1 } });
     expect(out.rows.find((r) => r.studentId === id(4))).toMatchObject({ reportingId: 'EMIS-4', gradeLevel: '5', reportingGradeLevel: '5' });
     // 699 rows: the 350 odd students have no reporting ID (student 6, even, is the test record and has no row).
     expect(out).toMatchObject({ reportingIdMissingCount: 350, reportingGradeUnmappedCount: 0 });
@@ -112,8 +114,8 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
     const lines = auto.file!.content.trimEnd().split('\r\n');
     expect(auto.file!.templateId).toBe('IEMIS_NPL_MONTHLY_ATTENDANCE');
     expect(lines).toHaveLength(700);
-    expect(lines).toContain(`600123,2083-07,EMIS-4,Student 4,5,2,0,25`);
-    expect(out.rows.every((r) => r.totalSchoolDays === 2)).toBe(true);
+    expect(lines).toContain(`600123,2083-07,EMIS-4,Student 4,5,1,0,25`);
+    expect(out.rows.every((r) => r.totalSchoolDays === 1)).toBe(true);
   });
 
   it('ACAD-7.B02: calendar school days from the entry date, no test record, and the classroom day that was not recorded', async () => {
@@ -142,9 +144,10 @@ describe('monthly report by school-calendar month (DynamoDB Local, ACAD-7.B06)',
 
   it('an earlier month lists every member, with its own denominator', async () => {
     const out = await report.report(schoolId, { academicYearId: yearId, calendarMonth: '2083-06' }, ctx);
-    // Student 5 joins in Kartik: a stray Ashwin record (2026-10-16) is shown, over no school days of theirs.
-    expect(out.rows.filter((r) => [id(5), id(6)].includes(r.studentId)).map((r) => [r.studentId, r.schoolDays, r.absentDays])).toEqual([[id(5), 0, 1]]);
-    expect(out.rowCount).toBe(699);
-    expect(out.rows.filter((r) => r.studentId !== id(5)).every((r) => r.schoolDays === out.schoolDays)).toBe(true);
+    // #1670: student 5 joins in Kartik, so a stray Ashwin record (2026-10-16) is out of span: an anomaly, never a row.
+    expect(out.rows.filter((r) => [id(5), id(6)].includes(r.studentId))).toEqual([]);
+    expect(out.anomalies?.items).toContainEqual({ studentId: id(5), kind: 'out_of_span', dates: ['2026-10-16'] });
+    expect(out.rowCount).toBe(698);
+    expect(out.rows.every((r) => r.schoolDays === out.schoolDays)).toBe(true);
   });
 });

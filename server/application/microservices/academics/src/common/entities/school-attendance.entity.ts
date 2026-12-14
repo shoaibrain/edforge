@@ -51,6 +51,16 @@ export interface SchoolAttendance extends BaseEntity {
   // Derivation metadata
   derivedFrom?: 'section_attendance' | 'direct';
   derivedAt?: string;  // ISO timestamp
+  /** #1657: the section that owns the day under daily_presence, and the day's counting weight (#1655). */
+  ownerSectionId?: string;
+  dayWeight?: number;
+  /**
+   * #1660: a direct row kept while section roll call says otherwise. Set by the
+   * day-state projection, cleared by the school-level resolution.
+   */
+  legacyConflict?: 'DIRECT_WITH_SECTIONS';
+  sectionDayStatus?: string;
+  resolution?: SchoolDayResolution;
 
   // Times
   checkInTime?: string;
@@ -74,6 +84,15 @@ export interface SchoolAttendance extends BaseEntity {
   gsi3sk: string;
   gsi2pk: string;
   gsi2sk: string;
+}
+
+export interface SchoolDayResolution {
+  decision: 'keep_direct' | 'use_sections';
+  reason?: string;
+  resolvedBy: string;
+  resolvedAt: string;
+  /** The direct row as it was, when `use_sections` replaced it. */
+  replaced?: { status: string; recordedBy?: string; updatedAt?: string; reason?: string; note?: string };
 }
 
 /**

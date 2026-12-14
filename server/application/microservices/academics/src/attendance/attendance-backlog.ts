@@ -9,15 +9,13 @@ import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/co
 import { DEFAULT_ATTENDANCE_BACKLOG_DAYS, type AttendanceBacklogResponseDto, type AttendancePolicy } from '@aibrains/shared-types';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { CourseSection } from '../common/entities/course.entity';
-import { sectionOperational } from '../common/section-operational';
+import { sectionsDueOn } from '../common/section-operational';
 import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
 import type { DataScope, DataScopeService } from '../common/services/data-scope.service';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { IdentityClientService } from '../common/services/identity-client.service';
 import type { SchoolCalendarService } from '../common/services/school-calendar.service';
-import { meetsOn } from '../common/school-calendar';
 import { teachesOnDate } from '../sections/section-staff';
-import { attendanceDue } from './attendance-due';
 
 export interface AttendanceBacklogDeps {
   dynamoDBClient: DynamoDBClientService;
@@ -78,11 +76,11 @@ export async function attendanceBacklog(
 
   const owed: Array<{ date: string; section: CourseSection }> = [];
   for (const date of schoolDays) {
-    const candidates = sections.filter((s) => sectionOperational(s) &&
-      (!s.createdAt || s.createdAt.slice(0, 10) <= date) && (!staffId || teachesOnDate(s, staffId, date)));
-    const flags = candidates.map((s) => ({ keepsDailyRegister: s.keepsDailyRegister, meetsToday: meetsOn(s, date, calendar.schoolWeek, true) }));
-    const due = attendanceDue(flags, { isInstructionalDay: true }, flagOn, mode) ?? flags.map((f) => f.meetsToday !== false);
-    candidates.forEach((section, i) => { if (due[i]) owed.push({ date, section }); });
+    const due = sectionsDueOn(sections, date, {
+      schoolWeek: calendar.schoolWeek, registerFlagOn: flagOn, mode,
+      ...(staffId && { teaches: (s: CourseSection, d: string) => teachesOnDate(s, staffId, d) }),
+    });
+    for (const section of due) owed.push({ date, section });
   }
 
   let markers: SectionAttendanceTaken[];
@@ -94,7 +92,7 @@ export async function attendanceBacklog(
   } catch (err) {
     throw new ServiceUnavailableException({ code: 'ATTENDANCE_BACKLOG_UNAVAILABLE', message: 'The attendance backlog could not be read. Retry.', meta: {} });
   }
-  const taken = new Set(markers.map((m) => `${m.date}#${m.sectionId}`));
+  const taken = new Set(markers.filter((m) => (m.studentsRecorded ?? 1) > 0).map((m) => `${m.date}#${m.sectionId}`));
 
   const byDay = new Map<string, AttendanceBacklogResponseDto['days'][number]['sections']>();
   for (const { date, section } of owed) {

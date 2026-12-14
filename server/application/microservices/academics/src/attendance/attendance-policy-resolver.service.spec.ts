@@ -93,7 +93,7 @@ describe('AttendancePolicyResolverService.resolveEffectivePolicy', () => {
     const r = await h.service.resolveEffectivePolicy('sch', ctx);
     expect(r.countingPolicy.chronicThresholdPct).toBe(10);
     expect(r.countingPolicy.atRiskThresholdPct).toBe(90);
-    expect(r.countingPolicy.attendingCategories).toEqual(['present', 'late', 'tardy', 'remote']);
+    expect(r.countingPolicy.attendingCategories).toEqual(['present', 'late', 'tardy', 'remote', 'early_departure']);
     expect(r.countingPolicy.excusedTreatment).toBe('absent_for_rate');
     expect(r.countingPolicy.chronicCountsExcused).toBe(true);
   });

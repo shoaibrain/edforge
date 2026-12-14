@@ -29,7 +29,7 @@ describe('archetype attendance defaults', () => {
 
   it('platform counting policy encodes the researched Nepal/IEMIS + Ed-Fi defaults', () => {
     expect(PLATFORM_ATTENDANCE_COUNTING_POLICY).toEqual({
-      attendingCategories: ['present', 'late', 'tardy', 'remote'],
+      attendingCategories: ['present', 'late', 'tardy', 'remote', 'early_departure'],
       partialDayWeights: { half_day: 0.5 },
       excusedTreatment: 'absent_for_rate',
       chronicCountsExcused: true,

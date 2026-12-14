@@ -157,8 +157,18 @@ export class StudentsController {
     @Query('startDate') startDate: string,
     @Query('endDate') endDate: string,
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('sectionId') sectionId?: string,
+    @Query('absentToday') absentToday?: string,
+    @Query('backToday') backToday?: string,
+    @Query('feeOverdue') feeOverdue?: string,
   ): Promise<StudentListResponseDto> {
+    if (feeOverdue !== undefined && feeOverdue !== '') {
+      throw new BadRequestException({
+        code: 'STUDENT_FEE_OVERDUE_FILTER_UNSUPPORTED',
+        message: 'feeOverdue is read from finance: use GET /finance/schools/:schoolId/student-accounts with overdue filters',
+      });
+    }
     this.logger.log(`GET /academics/students — schoolId=${schoolId} gradeLevel=${gradeLevel || 'all'} status=${status || 'all'} search=${search ? '[provided]' : '[none]'} sort=${sort || 'none'} include=${include || 'none'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'}`);
     const sorted = sort === undefined ? undefined : studentListSortSchema.safeParse(sort);
     if (sorted && !sorted.success) {
@@ -224,7 +234,7 @@ export class StudentsController {
       context,
       limit ? parseInt(limit, 10) : 50,
       cursor,
-      { gradeLevel, status, search, sort: sorted?.data },
+      { gradeLevel, status, search, sort: sorted?.data, ...(sectionId && { sectionId }), ...(absentToday === 'true' && { absentToday: true }), ...(backToday === 'true' && { backToday: true }) },
       {
         linkedOnly: linked === 'true',
         withTotal: total === 'true',

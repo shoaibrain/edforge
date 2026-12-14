@@ -49,6 +49,17 @@ function parseTargetKind(raw: string | undefined): PaymentTargetKind | undefined
   return raw;
 }
 
+function parseTargetKind(raw: string | undefined): PaymentTargetKind | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  if (raw !== 'invoice' && raw !== 'previous_balance') {
+    throw new BadRequestException({
+      code: FinanceErrors.INVALID_TARGET_KIND,
+      message: `targetKind must be "invoice" or "previous_balance"; got ${JSON.stringify(raw)}`,
+    });
+  }
+  return raw;
+}
+
 @Controller('finance')
 @UseGuards(JwtAuthGuard)
 export class PaymentsController {

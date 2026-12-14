@@ -52,6 +52,11 @@ export function attendanceEntityToDto(entity: SchoolAttendance, studentName?: st
     updatedAt: entity.updatedAt!,
     createdBy: entity.createdBy,
     updatedBy: entity.updatedBy,
+    ...(entity.derivedFrom && { derivedFrom: entity.derivedFrom }),
+    ...(entity.ownerSectionId && { ownerSectionId: entity.ownerSectionId }),
+    ...(entity.legacyConflict && !entity.resolution && { legacyConflict: entity.legacyConflict, sectionDayStatus: entity.sectionDayStatus }),
+    ...(entity.resolution && { resolution: entity.resolution.decision }),
+    ...(entity.version !== undefined && { version: entity.version }),
   };
 }
 

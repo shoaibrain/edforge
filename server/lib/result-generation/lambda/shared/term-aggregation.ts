@@ -96,6 +96,8 @@ export interface AggEnrollment {
 
 export interface AggGradingPolicy {
   policyId: string;
+  policyName?: string;
+  minimumPassingGrade?: number;
   letterGrades: LetterGradeEntryDto[];
   roundingRule?: RoundingRule;
   /** P1.5a — 'division' aggregates by percentage band; default 'letter_gpa'. */

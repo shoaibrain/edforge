@@ -11,7 +11,11 @@
  *   moved association's `endDate` is exclusive.
  * - A legacy ended row with no `endDate` ends before the day it was dropped.
  */
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { decodeKey, queryEveryPage } from '@app/common-utils';
+import { GSIKeyBuilder } from '../common/entities/base.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 
 type Association = Pick<SectionEnrollment, 'enrolledAt' | 'beginDate' | 'endDate' | 'droppedAt' | 'dropReason'> & { isActive: unknown };
 
@@ -43,4 +47,27 @@ export function enrollmentCoversDate(
   if (OPEN_STATUSES.has(e.status ?? '')) return true;
   const end = (e.exitWithdrawDate ?? e.withdrawalDate ?? e.endDate)?.slice(0, 10);
   return !!end && date <= end;
+}
+
+/**
+ * #1664: the classroom's roster on a date, from every association page,
+ * ended ones included, each judged by `associationCoversDate`. The one
+ * resolver for write checks and the taken marker's roster size (#1666).
+ */
+export async function rosterOn(
+  ddb: Pick<DynamoDBClientService, 'queryGSI'>,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  schoolId: string,
+  sectionId: string,
+  date: string,
+): Promise<Set<string>> {
+  const rows = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+    const page = await ddb.queryGSI<SectionEnrollment>(
+      client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+      undefined, undefined, undefined, limit, true, startKey,
+    );
+    return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+  });
+  return new Set(rows.filter((e) => associationCoversDate(e as never, date)).map((e) => e.studentId));
 }

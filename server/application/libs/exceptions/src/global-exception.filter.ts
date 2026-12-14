@@ -204,36 +204,14 @@ export class GlobalExceptionFilter implements ExceptionFilter {
   }
 
   /**
-   * Extract request ID from request headers or JWT token
+   * Per-request id: the correlation middleware's id (client-echoed or generated).
+   * The JWT jti is shared by every call a token makes, so it is never used.
    */
   private extractRequestId(request: Request): string | undefined {
-    // Try X-Request-ID header first
-    const requestIdHeader = request.headers['x-request-id'];
-    if (requestIdHeader && typeof requestIdHeader === 'string') {
-      return requestIdHeader;
-    }
-
-    // Try X-Correlation-ID header
-    const correlationIdHeader = request.headers['x-correlation-id'];
-    if (correlationIdHeader && typeof correlationIdHeader === 'string') {
-      return correlationIdHeader;
-    }
-
-    // Try to extract from JWT token
-    const authHeader = request.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.substring(7);
-      try {
-        const payload = JSON.parse(
-          Buffer.from(token.split('.')[1], 'base64').toString()
-        );
-        return payload.requestId || payload.jti;
-      } catch {
-        // Ignore parsing errors
-      }
-    }
-
-    return undefined;
+    if (request.correlationId) return request.correlationId;
+    const header =
+      request.headers['x-request-id'] ?? request.headers['x-correlation-id'];
+    return typeof header === 'string' && header ? header : undefined;
   }
 
   /**

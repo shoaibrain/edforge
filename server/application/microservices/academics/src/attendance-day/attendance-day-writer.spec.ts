@@ -169,6 +169,27 @@ describe('AttendanceDayWriter — recorded context (#1722)', () => {
   });
 });
 
+describe('AttendanceDayWriter — a past mark keeps its original teacher (#1736)', () => {
+  it('a correction by someone else after the teacher left changes the status only; who recorded it and the teacher of record stay', async () => {
+    const db = school();
+    const lookup = async () => ({ teacherOfRecordId: 'T-ORIGINAL', teacherOfRecordName: 'Original Teacher' });
+    await db.writer.write({} as never, ctx, { ...req('sec-a', 'm1', [set('stu-1', 'present')]), recordedContext: lookup });
+
+    const admin = { tenantId: T, userId: 'admin-1', jwtToken: 'jwt' } as never;
+    const swapped = async () => ({ teacherOfRecordId: 'T-REPLACEMENT' });
+    await db.writer.write({} as never, admin, { ...req('sec-a', 'm2', [set('stu-1', 'absent', 1)]), recordedContext: swapped });
+
+    const update = db.writes.at(-1)!.map((it: any) => it.Update?.UpdateExpression).find(Boolean) as string;
+    expect(update).not.toMatch(/recordedBy|recordedContext|createdBy/);
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({
+      status: 'absent',
+      recordedBy: 'teacher-1',
+      createdBy: 'teacher-1',
+      recordedContext: { teacherOfRecordId: 'T-ORIGINAL', teacherOfRecordName: 'Original Teacher' },
+    });
+  });
+});
+
 describe('AttendanceDayWriter — one owner per day', () => {
   it('a later class records its own Present or Absent; the day stays with the first attending class', async () => {
     const db = school();

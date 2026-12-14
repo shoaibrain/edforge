@@ -4,7 +4,7 @@ import { assertAttendanceDate, clearAttendanceDateCache, identityAttendanceDateR
 const NOW = new Date('2026-12-13T02:15:00Z');
 const SUN_FRI = [0, 1, 2, 3, 4, 5];
 
-function reads(over: Partial<{ tz: string | null; row: any; week: number[] | null; spans: any }> = {}): AttendanceDateReads {
+function reads(over: Partial<{ tz: string | null; row: any; week: number[] | null | undefined; spans: any }> = {}): AttendanceDateReads {
   return {
     timeZone: async () => ('tz' in over ? over.tz! : 'Asia/Kathmandu'),
     calendarDate: async () => ('row' in over ? over.row : null),
@@ -13,7 +13,7 @@ function reads(over: Partial<{ tz: string | null; row: any; week: number[] | nul
   };
 }
 
-const codeOf = async (p: Promise<void>) => {
+const codeOf = async (p: Promise<unknown>) => {
   try {
     await p;
     return 'ok';
@@ -54,6 +54,16 @@ describe('assertAttendanceDate (validation F-03)', () => {
     expect(await codeOf(assertAttendanceDate('2026-04-10', reads({ spans: null }), NOW))).toBe('ok');
     expect(await codeOf(assertAttendanceDate('2026-12-14', reads({ spans: null, row: undefined, week: null }), NOW))).toBe('ATTENDANCE_DATE_IN_FUTURE');
   });
+
+  it('#1667 failClosed: a failed calendar, week or year read refuses; a day with no calendar row (sparse) still follows the week', async () => {
+    const closed = { failClosed: true };
+    const status = (p: Promise<unknown>) => p.then(() => 'ok', (e: any) => `${e.getStatus()}:${e.getResponse().code}`);
+    expect(await status(assertAttendanceDate('2026-12-11', reads({ row: undefined }), NOW, closed))).toBe('503:ATTENDANCE_CALENDAR_UNAVAILABLE');
+    expect(await status(assertAttendanceDate('2026-12-11', reads({ week: undefined }), NOW, closed))).toBe('503:ATTENDANCE_CALENDAR_UNAVAILABLE');
+    expect(await status(assertAttendanceDate('2026-12-11', reads({ spans: undefined }), NOW, closed))).toBe('503:ATTENDANCE_CALENDAR_UNAVAILABLE');
+    expect(await assertAttendanceDate('2026-12-11', reads(), NOW, closed)).toEqual(SUN_FRI);
+    expect(await status(assertAttendanceDate('2026-12-12', reads(), NOW, closed))).toBe('400:DATE_NOT_INSTRUCTIONAL');
+  });
 });
 
 describe('identityAttendanceDateReads', () => {
@@ -84,8 +94,8 @@ describe('identityAttendanceDateReads', () => {
     };
     const r = identityAttendanceDateReads(identity, 's1', '2026-12-12', ctx, failed);
     expect(await r.calendarDate()).toBeUndefined();
-    expect(await r.schoolWeek()).toBeNull();
-    expect(await r.yearSpans()).toBeNull();
+    expect(await r.schoolWeek()).toBeUndefined();
+    expect(await r.yearSpans()).toBeUndefined();
     expect(failed).toHaveBeenCalledTimes(3);
   });
 });

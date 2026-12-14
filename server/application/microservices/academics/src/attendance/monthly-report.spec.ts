@@ -71,7 +71,8 @@ describe('MonthlyReportService', () => {
     });
     const out = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
     expect(calendar.range).toHaveBeenCalledWith(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
-    expect(out.rows).toEqual([{ studentId: 's1', studentName: 'A', gradeLevel: 'NUR', presentDays: 1, absentDays: 0, excusedDays: 0, totalSchoolDays: 1, schoolDays: 3, reportingId: '' }]);
+    expect(out.rows).toEqual([{ studentId: 's1', studentName: 'A', gradeLevel: 'NUR', presentDays: 1, absentDays: 0, excusedDays: 0, totalSchoolDays: 1, schoolDays: 3, reportingId: '',
+      halfDays: 0, attendedDays: 1, iemisAttendanceDays: 1, expectedRate: 33.3, markedRate: 100, coveragePct: 33.3 }]);
     expect(out).toMatchObject({ calendarMonth: '2083-07', calendarSystem: 'bikram_sambat', startDate: '2026-10-17', endDate: '2026-10-21', rowCount: 1, schoolDays: 3, throughDate: '2026-10-21' });
   });
 
@@ -168,7 +169,7 @@ describe('MonthlyReportService', () => {
     const generic = make({ enrollments, students, archetype: 'GENERIC' });
     const g = await generic.svc.report(SCHOOL, { calendarMonth: '2026-10', format: 'auto' }, ctx);
     expect(g.file?.templateId).toBe('GENERIC_MONTHLY_ATTENDANCE');
-    expect(g.file?.content.split('\r\n')[1]).toBe('2026-10,b,Sita,LKG,0,0,0,3,0');
+    expect(g.file?.content.split('\r\n')[1]).toBe('2026-10,b,Sita,LKG,0,0,0,3,0,0,0,0');
     expect(generic.identity.getSchool).not.toHaveBeenCalled();
     expect((await generic.svc.report(SCHOOL, { calendarMonth: '2026-10' }, ctx)).file).toBeUndefined();
   });
@@ -218,15 +219,80 @@ describe('MonthlyReportService', () => {
   });
 });
 
+describe('#1675 unified monthly and IEMIS projection', () => {
+  const enrollments = [
+    { studentId: 'a', gradeLevel: '1', entryDate: '2026-04-14', status: 'enrolled' },
+    { studentId: 'left', gradeLevel: '1', entryDate: '2026-04-14', exitWithdrawDate: '2026-10-18', status: 'withdrawn' },
+    { studentId: 'canon', gradeLevel: '1', entryDate: '2026-04-14', status: 'enrolled' },
+    { studentId: 'wait', gradeLevel: '1', entryDate: '2026-04-14', status: 'pending' },
+  ];
+  const records = {
+    '2026-10-18': [
+      { studentId: 'a', status: 'half_day', academicYearId: 'ay' },
+      { studentId: 'left', status: 'present', academicYearId: 'ay' },
+      { studentId: 'ghost', status: 'present', academicYearId: 'ay' },
+      { studentId: 'canon', status: 'present', academicYearId: 'ay' },
+    ],
+    '2026-10-19': [
+      { studentId: 'a', status: 'half_day', academicYearId: 'ay' },
+      { studentId: 'left', status: 'present', academicYearId: 'ay' },
+      { studentId: 'wait', status: 'present', academicYearId: 'ay' },
+    ],
+    '2026-10-20': [{ studentId: 'a', status: 'present', academicYearId: 'ay' }],
+    '2026-10-21': [{ studentId: 'a', status: 'half_day', academicYearId: 'ay' }],
+  };
+  const students = [{ studentId: 'canon', isTestRecord: true }];
+
+  it('counts in-span records on school days only, weighs half days, rounds IEMIS half up, and reports every anomaly', async () => {
+    const out = await make({ enrollments, records, students }).svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
+    const rows = Object.fromEntries(out.rows.map((r) => [r.studentId, r]));
+    expect(Object.keys(rows).sort()).toEqual(['a', 'left']);
+    expect(rows.a).toMatchObject({ schoolDays: 3, totalSchoolDays: 3, presentDays: 3, halfDays: 3, attendedDays: 1.5, iemisAttendanceDays: 2, expectedRate: 50, markedRate: 50, coveragePct: 100 });
+    expect(rows.left).toMatchObject({ schoolDays: 1, totalSchoolDays: 1, attendedDays: 1, expectedRate: 100 });
+    expect(out.totals).toEqual({ schoolDays: 4, totalSchoolDays: 4, attendedDays: 2.5, iemisAttendanceDays: 3, expectedRate: 62.5, markedRate: 62.5, coveragePct: 100 });
+    expect(out.excludedTestRecords).toBe(1);
+    expect(out.complete).toBe(false);
+    expect(out.anomalies).toMatchObject({ orphanRecords: 1, outOfSpanRecords: 1, offCalendarRecords: 1, pendingStudents: 1, undatedExitStudents: 0 });
+    expect(out.anomalies?.items).toEqual(expect.arrayContaining([
+      { studentId: 'ghost', kind: 'orphan', dates: ['2026-10-18'] },
+      { studentId: 'left', kind: 'out_of_span', dates: ['2026-10-19'] },
+      { studentId: 'a', kind: 'off_calendar', dates: ['2026-10-20'] },
+      { studentId: 'wait', kind: 'pending', dates: ['2026-10-19'] },
+    ]));
+  });
+
+  it('the IEMIS export carries the same numbers as the monthly report', async () => {
+    const { svc, calendar } = make({ enrollments, records, students });
+    const monthly = await svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
+    const iemis = await svc.iemisExport(SCHOOL, '2026-10', 'ay', ctx);
+    expect(calendar.range).toHaveBeenLastCalledWith(SCHOOL, { academicYearId: 'ay', from: '2026-10-01', to: '2026-10-31' }, ctx);
+    expect(iemis.rows.map((r) => [r.studentId, r.presentDays, r.schoolDays, r.totalSchoolDays])).toEqual(
+      monthly.rows.map((r) => [r.studentId, r.iemisAttendanceDays, r.schoolDays, r.totalSchoolDays]),
+    );
+    expect(iemis).toMatchObject({ totals: monthly.totals, anomalies: monthly.anomalies, complete: false });
+  });
+
+  it('a clean month is complete', async () => {
+    const out = await make({ enrollments: enrollments.slice(0, 1), records: { '2026-10-18': [{ studentId: 'a', status: 'present', academicYearId: 'ay' }] } })
+      .svc.report(SCHOOL, { academicYearId: 'ay', calendarMonth: '2083-07' }, ctx);
+    expect(out).toMatchObject({ complete: true, anomalies: { items: [] } });
+  });
+
+  it('an unreadable counting policy is 503, never the platform default', async () => {
+    const { svc } = make();
+    (svc as any).policyResolver = { resolveEffectivePolicy: jest.fn().mockRejectedValue(new Error('down')) };
+    await expect(svc.report(SCHOOL, { calendarMonth: '2083-07' }, ctx)).rejects.toMatchObject({ status: 503, response: { code: 'ATTENDANCE_POLICY_UNAVAILABLE' } });
+  });
+});
+
 describe('GET /academics/attendance/monthly-report role table', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('attendance:export over the 14 personas for the report and its download log, as POST /attendance/iemis-export', async () => {
     const run = (route: 'monthly' | 'iemis') => {
       const h = createAccessHarness({ service: 'academics' });
-      const attendance = { getIemisAttendanceExport: jest.fn().mockResolvedValue({ rows: [] }) };
-      const monthly = { report: jest.fn().mockResolvedValue({ rows: [] }) };
-      const controller = new AttendanceController(attendance as never, {} as never, {} as never, monthly as never);
+      const monthly = { report: jest.fn().mockResolvedValue({ rows: [] }), iemisExport: jest.fn().mockResolvedValue({ rows: [] }) };
+      const controller = new AttendanceController({} as never, {} as never, {} as never, monthly as never);
       return route === 'monthly'
         ? roleTable(h, { controller: AttendanceController, handler: AttendanceController.prototype.getMonthlyReport, query: { schoolId: SCHOOL } },
           (tenant, req) => controller.getMonthlyReport(SCHOOL, undefined, '2083-07', tenant as never, req))

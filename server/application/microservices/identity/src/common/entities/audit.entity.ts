@@ -39,6 +39,7 @@ export interface AuditLogEntry extends BaseEntity {
     | 'CALENDAR_BLOCK'    // Sprint C4 — multi-day event blocks
     | 'HOLIDAY'           // CF-09a — holiday create/delete/reconcile
     | 'BELL_SCHEDULE'     // RO-01a — bell schedule rollover copy; R4B-11 create/update/delete
+    | 'DAY_ROUTINE'       // #1692 — hostel/school routine create/update/delete
     | 'CLASS_PERIOD'      // R4B-11 — class period create/update/delete
     | 'REPORTING_SNAPSHOT'; // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
   targetEntityId: string;

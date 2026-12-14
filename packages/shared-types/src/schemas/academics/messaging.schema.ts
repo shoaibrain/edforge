@@ -27,6 +27,15 @@ export type MessageOutcomeReason = z.infer<typeof messageOutcomeReasonSchema>;
 export const messagingSchoolQuerySchema = z.object({ schoolId: z.string().uuid() });
 export type MessagingSchoolQueryDto = z.infer<typeof messagingSchoolQuerySchema>;
 
+/** #1601 — what a reminder is about; the system knows the reason, so the message is a nudge, not free mail. */
+export const STAFF_REMINDER_REASONS = ['attendance_not_marked'] as const;
+export const staffReminderSchema = z.object({
+  reason: z.enum(STAFF_REMINDER_REASONS),
+  /** The class day the reminder is about. */
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+});
+export type StaffReminderDto = z.infer<typeof staffReminderSchema>;
+
 export const sendStaffMessageSchema = z.object({
   schoolId: z.string().uuid(),
   sectionIds: z.array(z.string().uuid()).min(1).max(50),
@@ -38,7 +47,9 @@ export const sendStaffMessageSchema = z.object({
   requestId: z.string().uuid().optional(),
   /** Work out the recipients and outcomes without sending or recording anything. */
   dryRun: z.boolean().optional(),
-});
+  /** Makes the message a reminder: school-lead senders only, once per classroom, reason and day. */
+  reminder: staffReminderSchema.optional(),
+}).refine((v) => !v.reminder || v.sectionIds.length <= 25, { message: 'A reminder names at most 25 classrooms', path: ['sectionIds'] });
 export type SendStaffMessageDto = z.infer<typeof sendStaffMessageSchema>;
 
 export const staffMessageRecipientSchema = z.object({
@@ -77,6 +88,8 @@ export type StaffMessageSendDto = z.infer<typeof staffMessageSendSchema>;
 
 export const messageInboxQuerySchema = z.object({
   schoolId: z.string().uuid(),
+  /** `reminder` reads only the reminders sent to the caller. */
+  kind: z.enum(['all', 'reminder']).optional(),
   cursor: z.string().optional(),
 });
 export type MessageInboxQueryDto = z.infer<typeof messageInboxQuerySchema>;
@@ -89,6 +102,7 @@ export const messageInboxItemSchema = z.object({
   sectionIds: z.array(z.string()),
   sentAt: isoDateSchema,
   sentBy: z.string(),
+  reminder: staffReminderSchema.optional(),
 });
 export type MessageInboxItemDto = z.infer<typeof messageInboxItemSchema>;
 

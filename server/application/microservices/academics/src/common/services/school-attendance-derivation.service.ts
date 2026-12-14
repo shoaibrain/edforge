@@ -37,6 +37,7 @@ import {
   type AttendanceCountingPolicy,
 } from '@aibrains/shared-types';
 import { AttendancePolicyResolverService } from '../../attendance/attendance-policy-resolver.service';
+import { DayStateKeys, type DayState } from '../../attendance-day/day-state';
 
 interface ResolvedPolicy {
   policy: AttendancePolicy;
@@ -309,6 +310,123 @@ export class SchoolAttendancDerivationService {
     await this.dynamoDBClient.putItem(client, schoolAttendance);
     this.logger.debug(`School attendance created (derived): ${studentId} on ${date} → ${derivedStatus}`);
     return schoolAttendance;
+  }
+
+  /**
+   * #1657: with `acadDayState` on, the school-day row is the day-state's own
+   * projection (owner, status, weight), read strongly consistently, never a
+   * query over whichever section rows the index has caught up with. A direct
+   * row is still never overwritten (#1660): when section roll call disagrees
+   * with it, the row is flagged `DIRECT_WITH_SECTIONS` for the school-level
+   * resolution, and a resolved row is left alone.
+   */
+  async projectDayState(
+    tenantId: string,
+    studentId: string,
+    schoolId: string,
+    date: string,
+    jwtToken: string,
+    userId: string,
+    attempt = 0,
+  ): Promise<SchoolAttendance | null> {
+    const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
+    const key = EntityKeyBuilder.schoolAttendance(date, studentId);
+    const [day, existing] = await Promise.all([
+      this.dynamoDBClient.getItem<DayState>(client, tenantId, DayStateKeys.entityKey(date, studentId), true),
+      this.dynamoDBClient.getItem<SchoolAttendance>(client, tenantId, key, true),
+    ]);
+    const projected = day?.schoolDay;
+    const now = new Date().toISOString();
+    const versioned = (v: number | undefined) => ({
+      cond: v === undefined ? 'attribute_exists(entityKey) AND attribute_not_exists(#version)' : '#version = :v',
+      values: v === undefined ? {} : { ':v': v },
+    });
+    const retry = async (error: unknown): Promise<SchoolAttendance | null> => {
+      const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      const lost = e?.name === 'ConditionalCheckFailedException'
+        || (e?.name === 'TransactionCanceledException' && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed'));
+      if (!lost || attempt >= 2) throw error;
+      return this.projectDayState(tenantId, studentId, schoolId, date, jwtToken, userId, attempt + 1);
+    };
+
+    if (existing && existing.derivedFrom !== 'section_attendance') {
+      if (existing.resolution) return existing;
+      const conflict = projected && projected.status !== existing.status ? projected.status : undefined;
+      if ((existing.sectionDayStatus ?? undefined) === conflict) return existing;
+      const v = versioned(existing.version);
+      try {
+        return await this.dynamoDBClient.updateItem<SchoolAttendance>(
+          client, tenantId, key,
+          conflict
+            ? 'SET legacyConflict = :conflict, sectionDayStatus = :sds, updatedAt = :now'
+            : 'REMOVE legacyConflict, sectionDayStatus SET updatedAt = :now',
+          { ':now': now, ...v.values, ...(conflict && { ':conflict': 'DIRECT_WITH_SECTIONS', ':sds': conflict }) },
+          v.cond,
+          { '#version': 'version' },
+        );
+      } catch (error) {
+        return retry(error);
+      }
+    }
+
+    if (!projected) {
+      if (!existing) return null;
+      try {
+        const v = versioned(existing.version);
+        await this.dynamoDBClient.transactWrite(client, [{
+          Delete: {
+            TableName: this.dynamoDBClient.getTableName(), Key: { tenantId, entityKey: key },
+            ConditionExpression: v.cond, ExpressionAttributeNames: { '#version': 'version' },
+            ...(existing.version !== undefined && { ExpressionAttributeValues: v.values }),
+          },
+        }]);
+      } catch (error) {
+        return retry(error);
+      }
+      return null;
+    }
+
+    if (existing && existing.status === projected.status && existing.ownerSectionId === day!.ownerSectionId && existing.dayWeight === projected.weight) {
+      return existing;
+    }
+    let studentName = existing?.studentName;
+    if (!existing) {
+      const anySection = day!.ownerSectionId ?? Object.keys(day!.sections)[0];
+      studentName = (await this.dynamoDBClient.getItem<SectionAttendance>(
+        client, tenantId, EntityKeyBuilder.sectionAttendance(date, anySection, studentId),
+      ))?.studentName;
+    }
+    const academicYearId = day!.academicYearId || existing?.academicYearId;
+    const row = createSchoolAttendanceEntity(tenantId, existing?.schoolAttendanceId ?? uuid(), studentId, schoolId, date, {
+      ...(academicYearId && { academicYearId }),
+      status: projected.status as AttendanceStatus,
+      ...(projected.reason && { reason: projected.reason }),
+      ...(studentName && { studentName }),
+      ...(day!.ownerSectionId && { ownerSectionId: day!.ownerSectionId }),
+      dayWeight: projected.weight,
+      derivedFrom: 'section_attendance',
+      derivedAt: now,
+      recordedBy: existing?.recordedBy ?? userId,
+      createdAt: existing?.createdAt ?? now,
+      createdBy: existing?.createdBy ?? userId,
+      updatedAt: now,
+      updatedBy: userId,
+      version: (existing?.version ?? 0) + 1,
+    } as never);
+    try {
+      const v = existing ? versioned(existing.version) : undefined;
+      await this.dynamoDBClient.transactWrite(client, [{
+        Put: {
+          TableName: this.dynamoDBClient.getTableName(), Item: row,
+          ConditionExpression: v ? v.cond : 'attribute_not_exists(entityKey)',
+          ...(v && { ExpressionAttributeNames: { '#version': 'version' } }),
+          ...(v && existing!.version !== undefined && { ExpressionAttributeValues: v.values }),
+        },
+      }]);
+    } catch (error) {
+      return retry(error);
+    }
+    return row;
   }
 
   /**

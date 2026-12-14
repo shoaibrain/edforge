@@ -24,6 +24,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { ExamProgressService } from './exam-progress.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
@@ -36,6 +37,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
     ExamsService,
     ExamCoursesService,
     ExamScoresService,
+    ExamProgressService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,

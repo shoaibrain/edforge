@@ -8,6 +8,7 @@ import {
   Post,
   Patch,
   Param,
+  Body,
   Query,
   UseGuards,
   UseInterceptors,
@@ -26,6 +27,7 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
+  resolveSchoolDaySchema,
   AttendanceResponseDto,
   AttendanceAlertsResponseDto,
   ChronicAbsenceResponseDto,
@@ -36,6 +38,7 @@ import {
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
   SchoolCalendarResponseDto,
+  SchoolCalendarUpcomingResponseDto,
   schoolCalendarIncludeSchema,
   MonthlyAttendanceReportResponseDto,
   MonthlyReportDownloadsResponseDto,
@@ -114,8 +117,17 @@ export class AttendanceController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Query('include') include?: string,
-  ): Promise<SchoolCalendarResponseDto> {
+    @Query('view') view?: string,
+    @Query('limit') limit?: string,
+  ): Promise<SchoolCalendarResponseDto | SchoolCalendarUpcomingResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    if (view === 'upcoming') {
+      const n = limit ? Math.max(1, Math.min(20, parseInt(limit, 10) || 5)) : 5;
+      return this.schoolCalendar.upcoming(schoolId, n, this.buildContext(tenant, req));
+    }
+    if (view) {
+      throw new BadRequestException({ code: 'SCHOOL_CALENDAR_VIEW_UNSUPPORTED', message: "view must be 'upcoming' when sent", meta: { view } });
+    }
     if (calendarMonth && (from || to)) {
       throw new BadRequestException({ code: 'INVALID_DATE_RANGE', message: 'Send calendarMonth or from/to, not both.', meta: {} });
     }
@@ -168,11 +180,10 @@ export class AttendanceController {
   }
 
   /**
-   * IEMiS attendance export (Layer 4) — recomputes the month's per-student
-   * present/absent/excused day counts (fresh + persisted) and returns them in
-   * IEMiS Flash II shape. POST because it recomputes + persists the monthly
-   * aggregate (not a side-effect-free read). Export-gated: Principal/VP
-   * (attendance:*) + TenantAdmin; teachers/staff denied.
+   * IEMiS attendance export (Layer 4) — the Gregorian month on the monthly
+   * report's projection (#1675): `presentDays` is whole attended days, half
+   * up. Export-gated: Principal/VP (attendance:*) + TenantAdmin;
+   * teachers/staff denied.
    * POST /academics/attendance/iemis-export?schoolId=&yearMonth=YYYY-MM&academicYearId=
    */
   @Post('iemis-export')
@@ -193,7 +204,7 @@ export class AttendanceController {
     }
     this.logger.log(`POST /academics/attendance/iemis-export — schoolId=${schoolId} yearMonth=${yearMonth}`);
     const context = this.buildContext(tenant, req);
-    return this.attendanceService.getIemisAttendanceExport(schoolId, yearMonth, academicYearId || undefined, context);
+    return this.monthlyReport.iemisExport(schoolId, yearMonth, academicYearId || undefined, context);
   }
 
   /**
@@ -530,11 +541,33 @@ export class AttendanceController {
     return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context, { all: all === 'true' });
   }
 
+  /**
+   * The direct school-day edit stays retired (410). A body with `resolution`
+   * is the #1660 school-level decision on a direct day that section roll call
+   * disagrees with: PATCH /academics/attendance/:date/:studentId
+   * { schoolId, resolution: keep_direct | use_sections, expectedVersion, reason? }.
+   */
   @Patch(':date/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
-  updateAttendance(): never {
-    throw directWriteRetired();
+  async updateAttendance(
+    @Param('date') date: string,
+    @Param('studentId') studentId: string,
+    @Body() body: unknown,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AttendanceResponseDto> {
+    if (!body || typeof body !== 'object' || !('resolution' in body)) throw directWriteRetired();
+    const dto = resolveSchoolDaySchema.safeParse(body);
+    if (!dto.success) {
+      throw new BadRequestException({
+        code: 'ATTENDANCE_RESOLUTION_INVALID',
+        message: 'Send schoolId, resolution (keep_direct or use_sections), expectedVersion and an optional reason.',
+        meta: { fields: dto.error.issues.map((i) => i.path.join('.')) },
+      });
+    }
+    this.logger.log(`PATCH /academics/attendance/${date}/${studentId} — resolution=${dto.data.resolution}`);
+    return this.attendanceService.resolveSchoolDay(date, studentId, dto.data, this.buildContext(tenant, req));
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

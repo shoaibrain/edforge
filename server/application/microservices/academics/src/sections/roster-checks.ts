@@ -5,6 +5,7 @@
  */
 import { sectionMeetings, type SectionEnrollIssue } from '@aibrains/shared-types';
 import type { CourseSection } from '../common/entities/course.entity';
+import { sameSlot, type PeriodTimes } from './section-rules.service';
 
 /** Two classrooms run at the same time of year: same year, and not two different terms. */
 function sameTime(a: Pick<CourseSection, 'academicYearId' | 'termId'>, b: Pick<CourseSection, 'academicYearId' | 'termId'>): boolean {
@@ -18,6 +19,7 @@ export function rosterConflict(
   target: CourseSection,
   others: readonly CourseSection[],
   schoolDays: readonly number[],
+  times: PeriodTimes = new Map(),
 ): SectionEnrollIssue | undefined {
   const live = others.filter((s) => s.isActive !== false && s.sectionId !== target.sectionId && sameTime(s, target));
   const sameCourse = live.find((s) => !!target.courseId && s.courseId === target.courseId);
@@ -28,10 +30,11 @@ export function rosterConflict(
       meta: { sectionId: sameCourse.sectionId },
     };
   }
-  const mine = new Set(sectionMeetings(target, schoolDays).map((m) => `${m.dayOfWeek}|${m.classPeriodId}`));
-  if (mine.size === 0) return undefined;
+  const mine = sectionMeetings(target, schoolDays);
+  if (mine.length === 0) return undefined;
+  // The same period, or, across period sets, periods whose times overlap (#1627 student clash).
   for (const s of live) {
-    const shared = sectionMeetings(s, schoolDays).find((m) => mine.has(`${m.dayOfWeek}|${m.classPeriodId}`));
+    const shared = sectionMeetings(s, schoolDays).find((m) => mine.some((t) => sameSlot(t, m, times)));
     if (shared) {
       return {
         code: 'SECTION_STUDENT_CLASH',
