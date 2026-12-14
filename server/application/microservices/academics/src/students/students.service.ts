@@ -30,7 +30,7 @@ import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestReco
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
-import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn } from '@app/common-utils';
+import { flag, flaggedRefusal, GUARDIAN_PROVISION_SCOPE, recordIamFailure, versionConflictOr, versionGuardIfOn, withGuard, type OutboxItem, type AcademicAuditEvent, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { provisionItems } from './guardian-portal-provisioning';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -126,6 +126,7 @@ function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListI
 
 /** Statuses of a student who has left the school. */
 const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
+const TERMINAL_ENROLLMENT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'expelled', 'completed']);
 
 /** Loop guard for `countStudentsByGrade`: 100 pages of 1,000 rows. */
 const GRADE_COUNT_MAX_PAGES = 100;
@@ -1716,7 +1717,8 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
 
-    // Cascade check: block if active section enrollments exist
+    await this.endOpenEnrollments(studentId, context);
+
     if (await this.hasActiveSectionEnrollment(client, context.tenantId, studentId)) {
       throw new BadRequestException(
         'Cannot deactivate student with active section enrollments. Drop all enrollments first.',
@@ -1738,6 +1740,34 @@ export class StudentsService {
     );
 
     this.logger.log(`Student deleted (soft): ${studentId}`);
+  }
+
+  /**
+   * Removing a student ends every open year enrollment (and the section
+   * associations under it) through the normal withdrawal path. Invoices are
+   * never touched here: voiding money stays a separate finance action.
+   */
+  private async endOpenEnrollments(studentId: string, context: RequestContext): Promise<void> {
+    const history = await this.enrollmentService.getStudentEnrollmentHistory(studentId, context);
+    const open = history.filter((e) => !TERMINAL_ENROLLMENT_STATUSES.has(e.status));
+    if (open.length === 0) return;
+
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null) ?? null;
+    const today = localIsoDate(timeZone);
+    for (const enrollment of open) {
+      const entry = enrollment.entryDate ?? enrollment.enrollmentDate;
+      await this.enrollmentService.withdrawStudent(
+        enrollment.schoolId,
+        enrollment.academicYearId,
+        studentId,
+        {
+          withdrawalDate: entry && entry > today ? entry : today,
+          reason: 'Removed by an administrator',
+          exitWithdrawTypeDescriptor: 'Other',
+        },
+        context,
+      );
+    }
   }
 
   /**

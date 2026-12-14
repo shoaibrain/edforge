@@ -11,7 +11,7 @@ const T = 'tenant-1';
 const ctx = { tenantId: T, userId: 'admin', jwtToken: 'j', role: 'TenantAdmin' } as never;
 const cursor = (n: number) => Buffer.from(JSON.stringify({ k: n })).toString('base64');
 
-function build(pages: Array<{ items: unknown[]; lastEvaluatedKey?: string }>) {
+function build(pages: Array<{ items: unknown[]; lastEvaluatedKey?: string }>, history: unknown[] = []) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn().mockResolvedValue({ studentId: 's1', primarySchoolId: 'school-1', status: 'active' }),
@@ -21,8 +21,10 @@ function build(pages: Array<{ items: unknown[]; lastEvaluatedKey?: string }>) {
   for (const p of pages) ddb.queryGSI.mockResolvedValueOnce(p);
   const svc = Object.create(StudentsService.prototype) as StudentsService;
   const noop = new Proxy({}, { get: (_t, p) => (p === 'then' ? undefined : jest.fn().mockResolvedValue(undefined)) });
-  Object.assign(svc, { dynamoDBClient: ddb, logger: { debug: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() }, eventsService: noop, auditLogger: noop });
-  return { svc, ddb };
+  const enrollmentService = { getStudentEnrollmentHistory: jest.fn().mockResolvedValue(history), withdrawStudent: jest.fn().mockResolvedValue({}) };
+  const identityClient = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+  Object.assign(svc, { enrollmentService, identityClient, dynamoDBClient: ddb, logger: { debug: jest.fn(), log: jest.fn(), warn: jest.fn(), error: jest.fn() }, eventsService: noop, auditLogger: noop });
+  return { svc, ddb, enrollmentService };
 }
 
 describe('deleteStudent active-section guard (CORE-11.B02)', () => {
@@ -47,5 +49,26 @@ describe('deleteStudent active-section guard (CORE-11.B02)', () => {
     await svc.deleteStudent('s1', ctx).catch(() => undefined);
     expect(ddb.queryGSI).toHaveBeenCalledTimes(2);
     expect(ddb.updateItem).toHaveBeenCalled();
+  });
+
+  it('ends each open year enrollment through the withdrawal path, then deactivates', async () => {
+    const history = [
+      { schoolId: 'sc1', academicYearId: 'y1', status: 'enrolled', entryDate: '2020-01-01' },
+      { schoolId: 'sc1', academicYearId: 'y0', status: 'withdrawn', entryDate: '2019-01-01' },
+    ];
+    const { svc, ddb, enrollmentService } = build([{ items: [] }], history);
+    await svc.deleteStudent('s1', ctx);
+    expect(enrollmentService.withdrawStudent).toHaveBeenCalledTimes(1);
+    const [school, year, student, dto] = enrollmentService.withdrawStudent.mock.calls[0];
+    expect([school, year, student]).toEqual(['sc1', 'y1', 's1']);
+    expect(dto.exitWithdrawTypeDescriptor).toBe('Other');
+    expect(dto.withdrawalDate >= '2020-01-01').toBe(true);
+    expect(ddb.updateItem).toHaveBeenCalled();
+  });
+
+  it('never dates the withdrawal before the entry date', async () => {
+    const { svc, enrollmentService } = build([{ items: [] }], [{ schoolId: 'sc1', academicYearId: 'y1', status: 'enrolled', entryDate: '2999-01-01' }]);
+    await svc.deleteStudent('s1', ctx);
+    expect(enrollmentService.withdrawStudent.mock.calls[0][3].withdrawalDate).toBe('2999-01-01');
   });
 });
