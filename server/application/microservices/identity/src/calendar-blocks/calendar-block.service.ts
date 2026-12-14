@@ -390,7 +390,7 @@ export class CalendarBlockService {
     dto: CreateCalendarBlockDto,
     context: RequestContext,
   ): Promise<CalendarBlock | undefined> {
-    const name = dto.blockName.trim().toLowerCase();
+    const name = (dto.blockName ?? '').trim().toLowerCase();
     let startKey: Record<string, unknown> | undefined;
     for (let page = 0; page < 20; page++) {
       const result = await this.dynamoDBClient.queryGSI<CalendarBlock>(
