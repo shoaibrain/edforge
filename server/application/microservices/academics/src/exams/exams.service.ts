@@ -382,6 +382,7 @@ export class ExamsService {
         endDate,
         context,
       );
+      await this.assertSittingsWithinDates(client, examId, startDate, endDate);
     }
 
     const now = new Date().toISOString();
@@ -783,6 +784,30 @@ export class ExamsService {
   // ============================================================================
   // INTERNAL — CF-04 exam date bounds within grading period
   // ============================================================================
+
+  /** #1743 — moving an exam's dates must not strand a paper's sitting outside them. */
+  private async assertSittingsWithinDates(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    examId: string,
+    startDate: string,
+    endDate: string,
+  ): Promise<void> {
+    const papers = await queryEveryPage<ExamCourse>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ExamCourse>(
+        client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with',
+        undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const outside = papers.filter((p) => p.sittingDate && (p.sittingDate < startDate || p.sittingDate > endDate));
+    if (outside.length > 0) {
+      throw new ConflictException({
+        errorCode: 'EXAM_DATES_EXCLUDE_SITTINGS',
+        message: `${outside.length} paper(s) are sat outside ${startDate} to ${endDate}; move or clear their sittings first`,
+        examCourseIds: outside.map((p) => p.examCourseId),
+      });
+    }
+  }
 
   /**
    * CF-04 — assert that an exam's [startDate, endDate] falls within its

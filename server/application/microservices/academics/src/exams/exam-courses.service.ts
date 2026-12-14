@@ -38,6 +38,7 @@ import {
   PABSON_DEFAULT_PASSING_MARKS,
 } from '@aibrains/shared-types';
 import { examCourseEntityToDto } from '../common/mappers/exam-course.mapper';
+import { assertPaperSitting } from './paper-sitting';
 import { acceptsExamCourseMutations, isExamTombstoned } from './exam-state-machine';
 
 @Injectable()
@@ -136,6 +137,8 @@ export class ExamCoursesService {
       });
     }
 
+    assertPaperSitting(exam, dto);
+
     await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.create' });
     const now = new Date().toISOString();
     const examCourseId = uuid();
@@ -152,6 +155,9 @@ export class ExamCoursesService {
       creditHours: dto.creditHours,
       components: dto.components,
       ...(dto.learningStandardIds?.length && { learningStandardIds: [...new Set(dto.learningStandardIds)] }),
+      ...(dto.sittingDate && { sittingDate: dto.sittingDate }),
+      ...(dto.startTime && { startTime: dto.startTime }),
+      ...(dto.endTime && { endTime: dto.endTime }),
       createdAt: now,
       createdBy: context.userId,
       updatedAt: now,
@@ -302,12 +308,26 @@ export class ExamCoursesService {
         expressionValues[`:${f}`] = v;
       }
     }
+    const removeParts: string[] = [];
+    const sittingFields = ['sittingDate', 'startTime', 'endTime'] as const;
+    if (sittingFields.some((f) => dto[f] !== undefined)) {
+      const pick = (f: typeof sittingFields[number]) => (dto[f] === undefined ? existing[f] : dto[f]) ?? null;
+      assertPaperSitting(exam, { sittingDate: pick('sittingDate'), startTime: pick('startTime'), endTime: pick('endTime') });
+      for (const f of sittingFields) {
+        const v = dto[f];
+        if (v === null) removeParts.push(f);
+        else if (v !== undefined) {
+          updateParts.push(`${f} = :${f}`);
+          expressionValues[`:${f}`] = v;
+        }
+      }
+    }
 
     const updated = await this.dynamoDBClient.updateItem<ExamCourse>(
       client,
       context.tenantId,
       entityKey,
-      `SET ${updateParts.join(', ')}`,
+      `SET ${updateParts.join(', ')}${removeParts.length ? ` REMOVE ${removeParts.join(', ')}` : ''}`,
       expressionValues,
       'version = :currentVersion',
     );
