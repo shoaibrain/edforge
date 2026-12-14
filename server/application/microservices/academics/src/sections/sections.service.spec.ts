@@ -45,7 +45,7 @@ const mockEventsService = {
 const mockIdentityClient = {
   getSchool: jest.fn(),
   validateSchoolExists: jest.fn(),
-  validateStaffExists: jest.fn(),
+  getStaffIfExists: jest.fn(),
   getCurrentAcademicYear: jest.fn(),
   getAcademicYears: jest.fn(),
   getStaff: jest.fn().mockResolvedValue({ firstName: 'John', lastSurname: 'Smith' }),
@@ -167,7 +167,7 @@ describe('SectionsService', () => {
     beforeEach(() => {
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
       mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
-      mockIdentityClient.validateStaffExists.mockResolvedValue(true);
+      mockIdentityClient.getStaffIfExists.mockResolvedValue({ firstName: 'John', lastSurname: 'Smith', employmentStatus: 'active' });
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
       mockDynamoDBClient.putItem.mockResolvedValue(undefined);
     });
@@ -244,7 +244,7 @@ describe('SectionsService', () => {
     });
 
     it('should throw NotFoundException if teacher does not exist', async () => {
-      // The service validates the PRIMARY teacher via getStaff (validateStaffExists
+      // The service validates the PRIMARY teacher via getStaff (getStaffIfExists
       // is co-teacher only); a missing primary teacher resolves null -> NotFound.
       mockIdentityClient.getStaff.mockResolvedValueOnce(null);
 
@@ -522,7 +522,7 @@ describe('SectionsService', () => {
       const existing = makeMockSection();
       mockDynamoDBClient.getItem.mockResolvedValue(existing);
       // updateSection resolves the new teacher via getStaff inside try/catch and
-      // throws NotFound on failure (validateStaffExists is co-teacher only).
+      // throws NotFound on failure (getStaffIfExists is co-teacher only).
       mockIdentityClient.getStaff.mockRejectedValueOnce(new Error('not found'));
 
       const dto: UpdateSectionDto = { primaryTeacherId: 'new-teacher' };
@@ -540,7 +540,7 @@ describe('SectionsService', () => {
       const dto: UpdateSectionDto = { maxEnrollment: 35 };
       await service.updateSection('section-001', 'school-001', dto, mockContext);
 
-      expect(mockIdentityClient.validateStaffExists).not.toHaveBeenCalled();
+      expect(mockIdentityClient.getStaffIfExists).not.toHaveBeenCalled();
     });
 
     it('should check uniqueness if sectionNumber changed', async () => {
@@ -648,7 +648,7 @@ describe('SectionsService', () => {
     const P1 = '7c0d4e6f-8091-4a2b-b3c4-e6f7a8b9c0d1';
     beforeEach(() => {
       mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
-      mockIdentityClient.validateStaffExists.mockResolvedValue(true);
+      mockIdentityClient.getStaffIfExists.mockResolvedValue({ firstName: 'John', lastSurname: 'Smith', employmentStatus: 'active' });
       mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
     });
 
@@ -666,7 +666,32 @@ describe('SectionsService', () => {
         coTeacherIds: ['teacher-002'], meetings: [{ dayOfWeek: 0, classPeriodId: P1 }], educationalEnvironment: 'Laboratory', instructionLanguage: 'nep',
       });
       expect(result.staff).toEqual(stored.staff);
-      expect(mockIdentityClient.validateStaffExists).toHaveBeenCalledWith('teacher-002', expect.anything());
+      expect(mockIdentityClient.getStaffIfExists).toHaveBeenCalledWith('teacher-002', expect.anything());
+    });
+
+    describe('staff who have left (#1730 FE#1130)', () => {
+      const left = (employmentStatus: string) => ({ firstName: 'Asha', lastSurname: 'Rai', employmentStatus });
+
+      it('refuses a teacher of record whose employment ended, with the staff id and status', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
+        mockIdentityClient.getStaff.mockResolvedValueOnce(left('resigned'));
+        const err = await service.createSection({ ...mockCreateDto, primaryTeacherId: 'teacher-001' }, mockContext).catch((e) => e);
+        expect(err).toBeInstanceOf(ConflictException);
+        expect(err.getResponse()).toMatchObject({ code: 'STAFF_EMPLOYMENT_ENDED', staffId: 'teacher-001', employmentStatus: 'resigned' });
+        expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+      });
+
+      it('refuses a co-teacher who has left', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
+        mockIdentityClient.getStaffIfExists.mockResolvedValueOnce(left('terminated'));
+        await expect(service.createSection({ ...mockCreateDto, coTeacherIds: ['teacher-002'] }, mockContext)).rejects.toMatchObject({ response: { code: 'STAFF_EMPLOYMENT_ENDED' } });
+      });
+
+      it('lets a teacher on leave be given a classroom', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
+        mockIdentityClient.getStaff.mockResolvedValueOnce(left('on_leave'));
+        await expect(service.createSection({ ...mockCreateDto, primaryTeacherId: 'teacher-001' }, mockContext)).resolves.toBeDefined();
+      });
     });
 
     describe('class periods against bells and hours (#1752, #1763)', () => {
@@ -757,6 +782,15 @@ describe('SectionsService', () => {
         ':staffHistory': [{ staffId: 'teacher-001', classroomPosition: 'TeacherOfRecord', endDate: '2026-10-31' }],
       });
       expect(condition).toBe('version = :currentVersion');
+    });
+
+    it('refuses newly adding a teacher who has left, and leaves the classroom unchanged (FE#1130)', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection());
+      mockIdentityClient.getStaffIfExists.mockResolvedValueOnce({ firstName: 'Asha', lastSurname: 'Rai', employmentStatus: 'retired' });
+      await expect(service.updateSection('section-001', 'school-001', {
+        staff: [{ staffId: 'teacher-003', classroomPosition: 'TeacherOfRecord' }], effectiveDate: '2026-11-01',
+      }, mockContext)).rejects.toMatchObject({ response: { code: 'STAFF_EMPLOYMENT_ENDED', staffId: 'teacher-003' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     });
 
     it("today's full-body PATCH with the same teachers and period writes no staff or timetable change", async () => {
