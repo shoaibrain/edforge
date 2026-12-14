@@ -33,10 +33,11 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { ExamsService } from './exams.service';
+import { ExamProgressService } from './exam-progress.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { ExamResponseDto } from '@aibrains/shared-types';
+import { ExamResponseDto, ExamSummaryResponseDto } from '@aibrains/shared-types';
 import {
   CreateExamDtoZ,
   UpdateExamDtoZ,
@@ -55,7 +56,10 @@ interface ExamListResponseDto {
 export class ExamsController {
   private readonly logger = new Logger(ExamsController.name);
 
-  constructor(private readonly examsService: ExamsService) {}
+  constructor(
+    private readonly examsService: ExamsService,
+    private readonly progressService: ExamProgressService,
+  ) {}
 
   @Post()
   @UseGuards(PermissionGuard)
@@ -81,6 +85,7 @@ export class ExamsController {
     @Query('examType') examType: string,
     @Query('status') status: string,
     @Query('isActive') isActive: string,
+    @Query('progress') progress: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<ExamListResponseDto> {
@@ -100,6 +105,7 @@ export class ExamsController {
         examType: examType || undefined,
         status: status || undefined,
         isActive: isActive ? isActive === 'true' : undefined,
+        progress: progress === 'true',
       },
     );
   }
@@ -126,11 +132,15 @@ export class ExamsController {
   async getExam(
     @Param('examId') examId: string,
     @Query('schoolId') schoolId: string,
+    @Query('view') view: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<ExamResponseDto> {
+  ): Promise<ExamResponseDto | ExamSummaryResponseDto> {
     if (!schoolId) {
       throw new BadRequestException('schoolId query parameter is required');
+    }
+    if (view === 'summary') {
+      return this.progressService.summary(examId, schoolId, this.buildContext(tenant, req));
     }
     return this.examsService.getExam(examId, schoolId, this.buildContext(tenant, req));
   }

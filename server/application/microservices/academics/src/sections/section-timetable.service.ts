@@ -16,12 +16,15 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type {
   SectionTimetableQueryDto,
+  SectionTimetableRangeQueryDto,
+  SectionTimetableRangeResponseDto,
+  TimetableOccurrenceDto,
   SectionTimetableResponseDto,
   TeacherLoadDto,
   TimetableCoverDto,
   TimetablePeriodDto,
 } from '@aibrains/shared-types';
-import { TIMETABLE_PAGE_DEFAULT, isGradeInList } from '@aibrains/shared-types';
+import { TIMETABLE_PAGE_DEFAULT, TIMETABLE_PAGE_MAX, isGradeInList } from '@aibrains/shared-types';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
@@ -170,6 +173,22 @@ export function teacherLoadOf(periods: readonly TimetablePeriodDto[]): TeacherLo
   return [...load.values()].sort((a, b) => b.periods + b.covering - (a.periods + a.covering) || a.staffId.localeCompare(b.staffId));
 }
 
+const nextDay = (date: string): string => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+function decodeDate(cursor: string): string {
+  try {
+    const d = (JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { d?: unknown }).d;
+    if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+  } catch {
+    // fall through
+  }
+  throw new BadRequestException({ code: 'INVALID_TIMETABLE_QUERY', message: 'Invalid cursor', meta: { fields: ['cursor'] } });
+}
+
 const encodeOffset = (offset: number) => Buffer.from(JSON.stringify({ o: offset })).toString('base64url');
 
 function decodeOffset(cursor: string | undefined): number {
@@ -194,11 +213,79 @@ export class SectionTimetableService {
     private readonly sectionRules: SectionRulesService,
   ) {}
 
-  async timetable(query: SectionTimetableQueryDto, context: RequestContext): Promise<SectionTimetableResponseDto> {
+  /**
+   * #1651 — the timetable over a date range, one occurrence per meeting, paged
+   * by days. Each day is the day read; a parent or student gets the classes of
+   * their linked children without cover or attendance markers.
+   */
+  async timetableRange(query: SectionTimetableRangeQueryDto, context: RequestContext): Promise<SectionTimetableRangeResponseDto> {
+    const { schoolId } = query;
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    const portal = scope.type === 'student';
+    if (query.scope === 'school' && scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "The whole school's timetable needs a school-wide role." });
+    }
+    const first = query.cursor ? decodeDate(query.cursor) : query.from;
+    if (first < query.from || first > query.to) {
+      throw new BadRequestException({ code: 'INVALID_TIMETABLE_QUERY', message: 'Invalid cursor', meta: { fields: ['cursor'] } });
+    }
+    const dayCount = query.limit ?? 7;
+    const dates: string[] = [];
+    for (let d = first; d <= query.to && dates.length < dayCount; d = nextDay(d)) dates.push(d);
+    const students = portal ? scope.studentIds ?? [] : [undefined];
+
+    const items: TimetableOccurrenceDto[] = [];
+    const nonSchoolDates: string[] = [];
+    for (const date of dates) {
+      let schoolDay = true;
+      for (const studentId of students) {
+        const day = await this.dayFor(query, date, context, studentId);
+        if (day.isSchoolDay === false) schoolDay = false;
+        for (const p of day.periods) {
+          items.push({ ...p, date, ...(studentId && { studentId }), ...(portal && { cover: null, attendanceTaken: null }) });
+        }
+      }
+      if (!schoolDay) nonSchoolDates.push(date);
+    }
+    const next = dates.length === dayCount ? nextDay(dates[dates.length - 1]) : null;
+    return {
+      schoolId,
+      from: query.from,
+      to: query.to,
+      scope: query.scope,
+      items,
+      nonSchoolDates,
+      ...(next && next <= query.to && { nextCursor: Buffer.from(JSON.stringify({ d: next })).toString('base64url') }),
+    };
+  }
+
+  private async dayFor(
+    query: SectionTimetableRangeQueryDto,
+    date: string,
+    context: RequestContext,
+    studentId: string | undefined,
+  ): Promise<SectionTimetableResponseDto> {
+    const base = { schoolId: query.schoolId, view: 'timetable' as const, date, ...(query.academicYearId && { academicYearId: query.academicYearId }) };
+    if (query.scope === 'school') {
+      const periods: SectionTimetableResponseDto['periods'] = [];
+      let cursor: string | undefined;
+      let isSchoolDay: boolean | null = true;
+      do {
+        const page = await this.timetable({ ...base, scope: 'school', limit: TIMETABLE_PAGE_MAX, ...(cursor && { cursor }) }, context);
+        isSchoolDay = page.isSchoolDay;
+        periods.push(...page.periods);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return { date, schoolId: query.schoolId, isSchoolDay, bell: null, periods };
+    }
+    return this.timetable(studentId ? { ...base, studentId } : { ...base, teacher: 'me' }, context, studentId);
+  }
+
+  async timetable(query: SectionTimetableQueryDto, context: RequestContext, portalStudentId?: string): Promise<SectionTimetableResponseDto> {
     const { schoolId } = query;
     const date = query.date ?? localIsoDate(await this.identityClient.getTenantTimezone(context));
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    if (scope.type === 'student') throw new ForbiddenException({ code: 'TIMETABLE_STAFF_ONLY', message: 'The timetable read is for school staff.' });
+    if (scope.type === 'student' && !portalStudentId) throw new ForbiddenException({ code: 'TIMETABLE_STAFF_ONLY', message: 'The timetable read is for school staff.' });
     const leader = scope.type === 'school';
     const wholeSchool = query.scope === 'school';
     if (wholeSchool && !leader) {
@@ -216,7 +303,7 @@ export class SectionTimetableService {
     } else if (query.staffId) {
       staffId = query.staffId;
     }
-    if (query.studentId && !leader) {
+    if (query.studentId && !leader && query.studentId !== portalStudentId) {
       throw new ForbiddenException({ code: 'TIMETABLE_SCOPE', message: "A student's timetable needs a school-wide role." });
     }
 
@@ -251,7 +338,7 @@ export class SectionTimetableService {
     if (candidates.length === 0) return { ...base, periods: [], ...(wholeSchool && { teacherLoad: [] }) };
 
     const involvingMe = query.teacher === 'me' || !leader;
-    const leave = await this.identityClient.listApprovedLeave(schoolId, { from: date, to: date, ...(involvingMe && { involving: 'me' as const }) }, context).then(
+    const leave = portalStudentId ? undefined : await this.identityClient.listApprovedLeave(schoolId, { from: date, to: date, ...(involvingMe && { involving: 'me' as const }) }, context).then(
       (r) => (r.truncated ? undefined : r.rows),
       (error) => {
         this.logger.warn(`timetable: leave unavailable; cover null (${error instanceof Error ? error.message : String(error)})`);
@@ -268,7 +355,7 @@ export class SectionTimetableService {
     const taken = await this.attendanceTaken(client, context, date, [...new Set(draft.map((p) => p.sectionId))]);
     const periods = draft.map((p) => ({ ...p, attendanceTaken: taken ? taken.has(p.sectionId) : null }));
     this.logger.log(`timetable: periods=${periods.length} sections=${candidates.length} bell=${base.bell?.source ?? 'none'} cover=${leave ? 'read' : 'unavailable'}`);
-    return { ...base, periods, ...page, ...(leave === undefined && { coverUnavailable: true as const }) };
+    return { ...base, periods, ...page, ...(leave === undefined && !portalStudentId && { coverUnavailable: true as const }) };
   }
 
   private async readSections(

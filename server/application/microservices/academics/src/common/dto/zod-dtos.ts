@@ -85,6 +85,7 @@ import {
   updateResultCardConductSchema,
   updateResultCardRemarkSchema,
   resultCardPublishSchema,
+  bulkPublishResultCardsSchema,
   resultCardFilterSchema,
 
   // Enrollment schemas
@@ -454,6 +455,7 @@ export class ExamScoreFilterDtoZ extends createZodDto(examScoreFilterSchema) {}
 export class UpdateResultCardConductDtoZ extends createZodDto(updateResultCardConductSchema) {}
 export class UpdateResultCardRemarkDtoZ extends createZodDto(updateResultCardRemarkSchema) {}
 export class ResultCardPublishDtoZ extends createZodDto(resultCardPublishSchema) {}
+export class BulkPublishResultCardsDtoZ extends createZodDto(bulkPublishResultCardsSchema) {}
 export class ResultCardFilterDtoZ extends createZodDto(resultCardFilterSchema) {}
 
 // ============================================

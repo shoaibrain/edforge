@@ -30,6 +30,7 @@ export type AttentionSectionDto = z.infer<typeof attentionSectionSchema>;
 
 export const ATTENTION_KINDS = [
   'inactive_teacher',
+  'no_teacher',
   'no_meetings',
   'untimed_period',
   'teacher_clash',
@@ -56,6 +57,8 @@ export const attentionItemSchema = z.discriminatedUnion('kind', [
     staffName: z.string().nullable(),
     employmentStatus: z.string(),
   }),
+  /** Open classrooms with no class teacher (teacher of record). */
+  z.object({ kind: z.literal('no_teacher'), ...base }),
   /** Open classrooms with no weekly periods. */
   z.object({ kind: z.literal('no_meetings'), ...base }),
   /** Classrooms meet in a class period that the bell for their grade does not time, so those meetings do not take place. */

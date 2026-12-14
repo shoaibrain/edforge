@@ -103,6 +103,15 @@ export type StudentProfileDto = StudentProfileResponseDto;
  * CORE-11.B07 (POL-12) for the portal list: a contact-restricted guardian's
  * phone is not the reader's to know, so neither is whether one exists.
  */
+const splitList = (value: string | undefined): string[] =>
+  [...new Set((value ?? '').split(',').map((v) => v.trim()).filter(Boolean))];
+
+const rosterFilterKey = (f: { sectionId?: string; absentToday?: boolean; backToday?: boolean } | undefined): Record<string, string | undefined> => ({
+  sectionId: splitList(f?.sectionId).sort().join(',') || undefined,
+  absentToday: f?.absentToday ? '1' : undefined,
+  backToday: f?.backToday ? '1' : undefined,
+});
+
 function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListItemLimitedDto>(item: T, student: Student, readerUserId: string): T {
   if (!item.guardians?.length) return item;
   const guardians = item.guardians.map((g, i) => {
@@ -724,6 +733,10 @@ export class StudentsService {
       status?: string;
       search?: string;
       sort?: StudentListSort;
+      /** Comma-separated section ids: students rostered in any of them. */
+      sectionId?: string;
+      absentToday?: boolean;
+      backToday?: boolean;
     },
     options: {
       linkedOnly?: boolean;
@@ -765,9 +778,16 @@ export class StudentsService {
     // excluding the student's own record when N is small (e.g. limit=1).
     // Fail closed: any non-school scope sees only its own student ids, and an
     // empty one (no linked children, or a failed scope resolve) sees nobody.
-    const scopeIds = scope.type === 'school' ? undefined : new Set(scope.studentIds ?? []);
+    let scopeIds = scope.type === 'school' ? undefined : new Set(scope.studentIds ?? []);
     if (scopeIds && scopeIds.size === 0) {
       return { items: [], lastEvaluatedKey: undefined, hasMore: false };
+    }
+    const narrowed = await this.narrowByRosterFilters(client, schoolId, filters, context);
+    if (narrowed) {
+      scopeIds = scopeIds ? new Set([...scopeIds].filter((id) => narrowed.ids.has(id))) : narrowed.ids;
+      if (scopeIds.size === 0) {
+        return { items: [], lastEvaluatedKey: undefined, hasMore: false, ...(narrowed.partial && { partial: true }) };
+      }
     }
     const pageLimit = clampLimit(limit);
 
@@ -780,10 +800,10 @@ export class StudentsService {
         const s = await this.dynamoDBClient.getItem<Student>(
           client, context.tenantId, EntityKeyBuilder.student(sid),
         );
-        if (s && (!linkedTerm || rosterMatchesSearch(s, linkedTerm, { phones: false }))) linked.push(s);
+        if (s && (!narrowed || narrowed.ids.has(sid)) && (!linkedTerm || rosterMatchesSearch(s, linkedTerm, { phones: false }))) linked.push(s);
       }
       if (filters?.sort) linked.sort(compareStudents(filters.sort, await this.schoolGradeOrder(filters.sort, schoolId, context)));
-      const q = listFingerprint(schoolId, { scope: 'linked', gradeLevel: filters?.gradeLevel, status: filters?.status, search: filters?.search, sort: filters?.sort });
+      const q = listFingerprint(schoolId, { scope: 'linked', gradeLevel: filters?.gradeLevel, status: filters?.status, search: filters?.search, sort: filters?.sort, ...rosterFilterKey(filters) });
       const offset = lastEvaluatedKey ? Number(decodeKey(lastEvaluatedKey, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
       if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
       const items = linked.slice(offset, offset + pageLimit);
@@ -810,9 +830,13 @@ export class StudentsService {
         expressionValues[':gradeLevel'] = filters.gradeLevel;
       }
 
-      if (filters?.status) {
+      const statuses = splitList(filters?.status);
+      if (statuses.length === 1) {
         filterExpression += ' AND #status = :status';
-        expressionValues[':status'] = filters.status;
+        expressionValues[':status'] = statuses[0];
+      } else if (statuses.length > 1) {
+        filterExpression += ` AND #status IN (${statuses.map((_, i) => `:status${i}`).join(', ')})`;
+        statuses.forEach((v, i) => { expressionValues[`:status${i}`] = v; });
       }
 
       const searchTerm = toSearchTerm(filters?.search);
@@ -831,7 +855,7 @@ export class StudentsService {
 
         // A grade or status filter applies after Limit, so it reads through the
         // filling path below too.
-        if (!searchTerm && !scopeIds && !filters?.gradeLevel && !filters?.status) {
+        if (!searchTerm && !scopeIds && !filters?.gradeLevel && !filters?.status && !narrowed) {
           const result = await this.dynamoDBClient.queryGSI<Student>(
             client,
             'GSI1',
@@ -892,6 +916,8 @@ export class StudentsService {
       }
     }
 
+    if (narrowed?.partial) pageResult = { ...pageResult, partial: true };
+
     if (includes.size === 0 || pageResult.items.length === 0) {
       return pageResult;
     }
@@ -903,6 +929,43 @@ export class StudentsService {
       startDate: options.startDate,
       endDate: options.endDate,
     });
+  }
+
+  /**
+   * The students a roster filter leaves in play, or undefined when none is set:
+   * `sectionId` (several, comma-separated), `absentToday` and `backToday` combine
+   * as an intersection. An unreadable attendance day makes the page `partial`.
+   */
+  private async narrowByRosterFilters(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    filters: { sectionId?: string; absentToday?: boolean; backToday?: boolean } | undefined,
+    context: RequestContext,
+  ): Promise<{ ids: Set<string>; partial: boolean } | undefined> {
+    const sectionIds = splitList(filters?.sectionId);
+    if (sectionIds.length === 0 && !filters?.absentToday && !filters?.backToday) return undefined;
+    let ids: Set<string> | undefined;
+    let partial = false;
+    const intersect = (next: Set<string>) => { ids = ids ? new Set([...ids].filter((id) => next.has(id))) : next; };
+    if (sectionIds.length > 0) {
+      const rosters = await Promise.all(sectionIds.map((sectionId) =>
+        queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+            client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+            'isActive = :isActive', { ':isActive': true }, undefined, limit, true, startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        }),
+      ));
+      intersect(new Set(rosters.flat().map((e) => e.studentId).filter((id): id is string => !!id)));
+    }
+    if (filters?.absentToday || filters?.backToday) {
+      const today = await this.attendanceService.studentStatusToday(schoolId, context);
+      partial = today.partial;
+      if (filters.absentToday) intersect(today.absent);
+      if (filters.backToday) intersect(today.back);
+    }
+    return { ids: ids ?? new Set<string>(), partial };
   }
 
   /**
@@ -1150,13 +1213,13 @@ export class StudentsService {
     opts: {
       cursor?: string;
       limit: number;
-      filters: { gradeLevel?: string; status?: string; search?: string; sort?: StudentListSort };
+      filters: { gradeLevel?: string; status?: string; search?: string; sort?: StudentListSort; sectionId?: string; absentToday?: boolean; backToday?: boolean };
       match: (s: Student) => boolean;
       role: string | undefined;
     },
   ): Promise<PaginatedResult<StudentListItemDto>> {
     const { gradeLevel, status, search, sort } = opts.filters;
-    const q = listFingerprint(schoolId, { gradeLevel, status, search, sort });
+    const q = listFingerprint(schoolId, { gradeLevel, status, search, sort, ...rosterFilterKey(opts.filters) });
     const offset = opts.cursor ? Number(decodeKey(opts.cursor, { expected: { q }, keys: ['o', 'q'] })!.o) : 0;
     if (!Number.isInteger(offset) || offset < 0) throw new BadRequestException('Invalid cursor');
 

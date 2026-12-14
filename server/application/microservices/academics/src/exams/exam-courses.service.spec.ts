@@ -205,3 +205,32 @@ describe('ExamCoursesService — paper sitting (#1743)', () => {
       .rejects.toMatchObject({ response: { errorCode: 'PAPER_SITTING_INVALID' } });
   });
 });
+
+describe('ExamCoursesService.addExamCourse — default pass line (#1741)', () => {
+  const course = { courseId: COURSE_ID, courseName: 'Science', courseCode: 'SCI', academicSubject: 'science', gradeLevels: ['2'] } as Course;
+  const { passingMarks: _omit, ...noPass } = baseDto;
+
+  async function saved(archetype: string | undefined, maxMarks: number) {
+    const service = makeService({ gradeLevels: ['2'] }, course);
+    (service as any).tenantMetadataReader = { getArchetype: async () => archetype };
+    await service.addExamCourse(EXAM_ID, { ...noPass, maxMarks } as any, ctx);
+    const put = ((service as any).dynamoDBClient.putItem as jest.Mock).mock.calls[0] as any[];
+    return put[1].passingMarks as number;
+  }
+
+  it('PABSON papers default to the national 35%, scaled to the paper', async () => {
+    expect(await saved('PABSON', 100)).toBe(35);
+    expect(await saved('PABSON', 50)).toBe(18);
+  });
+
+  it('GENERIC follows its own archetype pass line; an unknown archetype falls back to 35%', async () => {
+    expect(await saved('GENERIC', 100)).toBe(60);
+    expect(await saved(undefined, 100)).toBe(35);
+  });
+
+  it('an explicit passingMarks is kept', async () => {
+    const service = makeService({ gradeLevels: ['2'] }, course);
+    await service.addExamCourse(EXAM_ID, { ...baseDto, passingMarks: 32 }, ctx);
+    expect(((service as any).dynamoDBClient.putItem as jest.Mock).mock.calls[0][1]).toMatchObject({ passingMarks: 32 });
+  });
+});

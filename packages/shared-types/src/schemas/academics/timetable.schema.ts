@@ -115,3 +115,50 @@ export const sectionTimetableResponseSchema = z.object({
   nextCursor: z.string().optional(),
 });
 export type SectionTimetableResponseDto = z.infer<typeof sectionTimetableResponseSchema>;
+
+/** Most days one page of the ranged timetable covers, and the widest range (a term). */
+export const TIMETABLE_RANGE_PAGE_DAYS_MAX = 14;
+export const TIMETABLE_RANGE_MAX_DAYS = 92;
+
+/**
+ * `GET /academics/sections?view=timetable&from=&to=&scope=me|classes|school`
+ * (#1651). `me` and `classes` follow the caller: staff get the classes they
+ * teach or cover; a parent or student gets the classes of their linked
+ * children (portal-safe: no cover, no attendance marker). `school` needs a
+ * school-wide role. Paged by days: `limit` days per page (default 7).
+ */
+export const sectionTimetableRangeQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  view: z.literal('timetable'),
+  from: dateSchema,
+  to: dateSchema,
+  scope: z.enum(['me', 'classes', 'school']),
+  academicYearId: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(TIMETABLE_RANGE_PAGE_DAYS_MAX).optional(),
+  cursor: z.string().min(1).optional(),
+}).refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['from'] })
+  .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 < TIMETABLE_RANGE_MAX_DAYS, {
+    message: `The range spans at most ${TIMETABLE_RANGE_MAX_DAYS} days`, path: ['to'],
+  });
+export type SectionTimetableRangeQueryDto = z.infer<typeof sectionTimetableRangeQuerySchema>;
+
+export const timetableOccurrenceSchema = timetablePeriodSchema.extend({
+  date: dateSchema,
+  /** Portal reads: the linked child the class belongs to. */
+  studentId: z.string().uuid().optional(),
+});
+export type TimetableOccurrenceDto = z.infer<typeof timetableOccurrenceSchema>;
+
+export const sectionTimetableRangeResponseSchema = z.object({
+  schoolId: z.string(),
+  from: dateSchema,
+  to: dateSchema,
+  scope: z.enum(['me', 'classes', 'school']),
+  /** One row per meeting, ordered by date then start time. */
+  items: z.array(timetableOccurrenceSchema),
+  /** Dates in this page that are not school days (closures, weekends). */
+  nonSchoolDates: z.array(dateSchema),
+  /** The next page's first date; absent on the last page. Re-read from page 1 after a write. */
+  nextCursor: z.string().optional(),
+});
+export type SectionTimetableRangeResponseDto = z.infer<typeof sectionTimetableRangeResponseSchema>;

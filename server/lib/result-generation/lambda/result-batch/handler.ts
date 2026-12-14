@@ -335,6 +335,7 @@ function buildResultCardItem(
   tenantId: string,
   row: AggregatedEnrollmentRow,
   now: string,
+  rule: { policyId: string; policyName?: string; minimumPassingGrade?: number },
 ): Record<string, AttributeValue> {
   const cardId = uuid();
   return marshall(
@@ -358,6 +359,9 @@ function buildResultCardItem(
       percentage: row.percentage,
       division: row.division,
       result: row.result,
+      gradingPolicyId: rule.policyId,
+      gradingPolicyName: rule.policyName,
+      minimumPassingGrade: rule.minimumPassingGrade,
       classRank: row.classRank ?? null,
       sectionRank: null,
       conduct: null,
@@ -667,7 +671,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
     const allWrites: TransactWriteItem[] = aggregated.perEnrollment.map((row) => ({
       Put: {
         TableName: ACADEMICS_TABLE,
-        Item: buildResultCardItem(tenantId, row, now),
+        Item: buildResultCardItem(tenantId, row, now, defaultPolicy),
         ConditionExpression:
           'attribute_not_exists(tenantId) AND attribute_not_exists(entityKey)',
       },

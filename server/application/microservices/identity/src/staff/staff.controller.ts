@@ -6,6 +6,7 @@
 
 import {
   Controller,
+  Optional,
   Get,
   Post,
   Patch,
@@ -33,6 +34,7 @@ import { StaffAccessService } from './staff-access.service';
 import { LoginReissueService } from '../users/login-reissue.service';
 import { IdempotencyConflictError, IdempotencyService } from '../common/services/idempotency.service';
 import { staffSummary } from './staff-summary';
+import { StaffAttendanceTodayService } from './staff-attendance-today.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
@@ -81,6 +83,7 @@ export class StaffController {
     private readonly access: StaffAccessService,
     private readonly idempotency: IdempotencyService,
     private readonly loginReissue: LoginReissueService,
+    @Optional() private readonly staffToday?: StaffAttendanceTodayService,
   ) {}
 
   // ============================================
@@ -218,7 +221,10 @@ export class StaffController {
     }
     const rows = await this.staffService.schoolStaff(query.schoolId, context);
     const access = await this.access.withAccess(rows.map((r) => ({ userId: r.staff.userId })), context);
-    return staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, assignment: r.assignment, accessStatus: access[i].accessStatus })));
+    const summary = staffSummary(query.schoolId, rows.map((r, i) => ({ ...r.staff, assignment: r.assignment, accessStatus: access[i].accessStatus })));
+    const onStaff = Object.values(summary.byAccessStatus).reduce((n, c) => n + c, 0);
+    const today = await this.staffToday?.forSchool(query.schoolId, onStaff, context).catch(() => undefined);
+    return today ? { ...summary, ...today } : summary;
   }
 
   @Get('by-email')
