@@ -38,6 +38,7 @@ export type FinanceEntityType =
   | 'DISCOUNT_RULE'
   | 'CREDIT_NOTE'
   | 'REFUND_REQUEST'
+  | 'DRAWER_CLOSE'
   // Sprint 0 foundations:
   | 'IDEMPOTENCY_KEY'
   | 'FINANCE_AUDIT_EVENT'

@@ -172,7 +172,7 @@ describe('StudentAccountsService — keyed lookup + summary', () => {
         .mockResolvedValueOnce({ items: [account({ balance: 200, totalPaid: 0 })], hasMore: false });
 
       const s = await service.getSummary(SCHOOL_ID, ctx);
-      expect(ddb.queryGSI).toHaveBeenCalledTimes(2);
+      expect(ddb.queryGSI.mock.calls.filter((c: any[]) => c[3] === 'BILLING_ACCOUNT')).toHaveLength(2);
       expect(s.totalAccounts).toBe(2);
       expect(s.totalOutstanding).toBe(300);
       expect(s.truncated).toBe(false);

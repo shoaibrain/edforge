@@ -1196,6 +1196,44 @@ export class IdentityClientService {
   }
 
   /**
+   * The school's active families with their member students, from academics'
+   * family list (`includeMembers=true`). Null when the list cannot be read in
+   * full, so a caller leaves family figures out instead of reporting them short.
+   */
+  async listFamilies(
+    schoolId: string,
+    context: RequestContext,
+  ): Promise<Array<{ id: string; name: string; memberStudentIds: string[] }> | null> {
+    const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+    const headers = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
+    const families: Array<{ id: string; name: string; memberStudentIds: string[] }> = [];
+    try {
+      let cursor: string | undefined;
+      for (let page = 0; page < 25; page++) {
+        const response = await this.httpClient.get<{
+          items: Array<{ id: string; name: string; memberStudentIds?: string[] }>;
+          hasMore?: boolean;
+          lastEvaluatedKey?: string;
+        }>(
+          `${academicsUrl}/academics/schools/${encodeURIComponent(schoolId)}/families`,
+          { params: { limit: 200, includeMembers: 'true', ...(cursor && { cursor }) } },
+          headers,
+        );
+        for (const f of response.data?.items ?? []) {
+          families.push({ id: f.id, name: f.name, memberStudentIds: f.memberStudentIds ?? [] });
+        }
+        if (!response.data?.hasMore) return families;
+        cursor = response.data.lastEvaluatedKey;
+        if (!cursor) return null;
+      }
+      return null;
+    } catch (error: any) {
+      this.logger.warn(`listFamilies: failed schoolId=${schoolId}: ${error?.message ?? error}`);
+      return null;
+    }
+  }
+
+  /**
    * Enforce that the caller may see this student's finance records: finance
    * staff see every student; a Parent or Student only their linked students;
    * anyone else none (FINANCE_STAFF_REQUIRED). Decided on every role the

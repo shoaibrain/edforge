@@ -80,6 +80,23 @@ export const monthlyCollectionSchema = z.object({
 
 export type MonthlyCollection = z.infer<typeof monthlyCollectionSchema>;
 
+// #1501 — the school months of the Overview strip. `billed`: invoices issued in
+// the month, net of discounts and credits; `paidOnBills`: paid so far on those
+// invoices; `moneyIn`: payments by payment date, net of refunds (never divide
+// it by `billed`). `byMethod`: cash, bank transfer, cheque, wallet (online).
+export const dashboardMonthSchema = z.object({
+  month: z.string(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+  billed: z.number(),
+  paidOnBills: z.number(),
+  moneyIn: z.number(),
+  payments: z.number().int(),
+  byMethod: z.object({ cash: z.number(), bank: z.number(), cheque: z.number(), wallet: z.number() }),
+});
+
+export type DashboardMonth = z.infer<typeof dashboardMonthSchema>;
+
 // W1C-2.3: today's collections in the school's timezone (NOW-state, not
 // narrowed by the date filters), net of completed refunds.
 export const dashboardCashTodaySchema = z.object({
@@ -170,6 +187,8 @@ export const dashboardSummarySchema = z.object({
     scope: overdueAccountsScopeSchema.optional(),
   }).optional(),
   monthlyCollections: z.array(monthlyCollectionSchema),
+  months: z.array(dashboardMonthSchema).optional(),
+  discounts: z.number().optional(),
   recentPayments: z.array(z.object({
     id: z.string(),
     amount: z.number(),
@@ -202,6 +221,9 @@ export const dashboardFiltersSchema = z.object({
   from: z.string().optional(),
   to: z.string().optional(),
   academicYear: z.string().optional(),
+  academicYearId: z.string().optional(),
+  // A school month YYYY-MM (Bikram Sambat on a BS school); sets from and to.
+  month: z.string().optional(),
   // FB-0.3(b): drafts are left out of the headline money figures unless this
   // is `false` (the query string 'false'); any other value keeps them out.
   excludeDrafts: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),

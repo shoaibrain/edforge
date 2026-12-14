@@ -254,6 +254,7 @@ export const FinanceErrors = {
   // A list date bound that is not a YYYY-MM-DD date, or a `from` after its `to`.
   INVALID_DATE: 'INVALID_DATE',
   INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
+  INVALID_ACTION: 'INVALID_ACTION',
   // A value of an invoice `status` list that is not an invoice status.
   INVALID_INVOICE_STATUS: 'INVALID_INVOICE_STATUS',
   // A fee-structure usage request without its year, or with a year id the school does not have.
@@ -261,6 +262,14 @@ export const FinanceErrors = {
   ACADEMIC_YEAR_NOT_FOUND: 'ACADEMIC_YEAR_NOT_FOUND',
   // A student-accounts `enrollment` filter other than `active`.
   INVALID_ENROLLMENT_FILTER: 'INVALID_ENROLLMENT_FILTER',
+  INVALID_YEAR_COPY: 'INVALID_YEAR_COPY',
+  INVALID_VIEW: 'INVALID_VIEW',
+  DRAWER_ALREADY_CLOSED: 'DRAWER_ALREADY_CLOSED',
+  DRAWER_DAY_IN_FUTURE: 'DRAWER_DAY_IN_FUTURE',
+  STANDARD_FEES_UNAVAILABLE: 'STANDARD_FEES_UNAVAILABLE',
+  AGREEMENT_HAS_OPEN_BALANCE: 'AGREEMENT_HAS_OPEN_BALANCE',
+  AGREEMENT_MISTAKE_AFTER_BILLING: 'AGREEMENT_MISTAKE_AFTER_BILLING',
+  PAID_AHEAD_DECISION_REQUIRED: 'PAID_AHEAD_DECISION_REQUIRED',
   // A payment list given more than one of studentId, familyId and search.
   PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',

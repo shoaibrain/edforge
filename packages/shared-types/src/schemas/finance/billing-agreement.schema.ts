@@ -760,6 +760,47 @@ export const agreementRelatedInvoiceSchema = z.object({
 });
 export type AgreementRelatedInvoice = z.infer<typeof agreementRelatedInvoiceSchema>;
 
+// ============================================================================
+// #1488 — what Fee Structures would bill for the term, against what was agreed
+// ============================================================================
+
+/**
+ * `total`: the standard fees of the covered fee types for each child over the
+ * term (grade, enrollment type; opt-in fees and taxed fees left out; one-time
+ * and annual fees already billed this year left out). `agreed`: the
+ * agreement's own total; `off = total - agreed`, `offPercent` its share of
+ * `total` (0 when `total` is 0).
+ */
+export const agreementStandardSchema = z.object({
+  total: z.number(),
+  agreed: z.number(),
+  off: z.number(),
+  offPercent: z.number(),
+  students: z.array(z.object({
+    studentId: z.string(),
+    total: z.number(),
+    lines: z.array(z.object({
+      feeType: z.string(),
+      feeStructureId: z.string(),
+      rate: z.number(),
+      frequency: z.string(),
+      cycles: z.number().int(),
+      amount: z.number(),
+    })),
+  })),
+});
+export type AgreementStandard = z.infer<typeof agreementStandardSchema>;
+
+/** `POST agreements?preview=true` — no write. */
+export const previewAgreementStandardSchema = z.object({
+  studentIds: z.array(z.string()).min(1).max(30),
+  coveredFeeTypes: z.array(feeTypeEnum).min(1),
+  effectiveFrom: z.string().date(),
+  effectiveTo: z.string().date(),
+  terms: agreementTermsSchema.optional(),
+});
+export type PreviewAgreementStandardDto = z.infer<typeof previewAgreementStandardSchema>;
+
 export const billingAgreementDetailExtrasSchema = z.object({
   /** The version chain id (`versionParentId ?? id`). */
   agreementChainId: z.string(),
@@ -773,6 +814,8 @@ export const billingAgreementDetailExtrasSchema = z.object({
    * `statusHistory[].changedBy`). An id identity cannot name is left out.
    */
   actorNames: z.record(z.string()).optional(),
+  /** #1488 — absent when the standard fees could not be read. */
+  standard: agreementStandardSchema.optional(),
 });
 export type BillingAgreementDetail = BillingAgreement & z.infer<typeof billingAgreementDetailExtrasSchema>;
 
@@ -805,8 +848,12 @@ export const billingAgreementListItemExtrasSchema = z.object({
       collected: z.number(),
       outstanding: z.number(),
       lateInvoiceCount: z.number().int().min(0),
+      /** Outstanding on the overdue invoices (#1509). */
+      arrears: z.number().optional(),
     })
     .optional(),
+  /** #1488 — absent when the standard fees could not be read. */
+  standard: agreementStandardSchema.optional(),
 });
 export type BillingAgreementListItem = BillingAgreement & z.infer<typeof billingAgreementListItemExtrasSchema>;
 

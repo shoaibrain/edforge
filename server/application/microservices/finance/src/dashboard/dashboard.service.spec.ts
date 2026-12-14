@@ -803,6 +803,23 @@ describe('DashboardService — monthlyCollections by school month', () => {
     ]);
   });
 
+  it('#1501: months carry billed, paid on those bills, money in and money in by method, by BS month', async () => {
+    const res = await build('bikram_sambat').getSummary(SCHOOL, CTX);
+    expect(res.months).toEqual([
+      { month: '2083-07', startDate: '2026-10-18', endDate: '2026-11-16', billed: 100, paidOnBills: 0, moneyIn: 15, payments: 1, byMethod: { cash: 15, bank: 0, cheque: 0, wallet: 0 } },
+      { month: '2083-08', startDate: '2026-11-17', endDate: '2026-12-15', billed: 40, paidOnBills: 40, moneyIn: 25, payments: 1, byMethod: { cash: 25, bank: 0, cheque: 0, wallet: 0 } },
+    ]);
+    expect(res.discounts).toBe(0);
+  });
+
+  it('#1501: month=2083-08 scopes the figures to that BS month; a bad month is a 400', async () => {
+    const svc = build('bikram_sambat');
+    const res = await svc.getSummary(SCHOOL, CTX, { month: '2083-08' });
+    expect(res.months.map((m) => m.month)).toEqual(['2083-08']);
+    expect(res.totalCollected).toBe(25);
+    await expect(svc.getSummary(SCHOOL, CTX, { month: '2083-13' })).rejects.toMatchObject({ response: { code: 'INVALID_MONTH' } });
+  });
+
   it('uses gregorian months on the school-local day for a gregorian school, and when settings are unreachable', async () => {
     for (const calendar of ['gregorian', new Error('down')] as const) {
       const res = await build(calendar).getSummary(SCHOOL, CTX);

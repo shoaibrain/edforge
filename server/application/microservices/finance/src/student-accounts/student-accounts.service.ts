@@ -31,6 +31,11 @@ import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { clampLimit, searchTerm, localIsoDate } from '@app/common-utils';
 import { decodeWalk, encodeWalk, matchStudents, resumeAt, searchableStudents } from '../common/search/finance-search';
+import {
+  ACCOUNT_VIEW_FILTERS, buildAccountFacts, matchesAccountView, sortAccountFacts, summarizeFacts,
+  type AccountFacts, type AccountViewQuery, type AccountViewSort,
+} from './account-report';
+import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { openInvoiceTotals, readOpenInvoices, type OpenInvoiceTotals } from './open-invoices';
 import type {
   BillingAccount,
@@ -63,6 +68,23 @@ export interface StudentAccountListOptions {
   sort?: StudentAccountsSort;
   minDaysLate?: number;
   include?: 'payerContact';
+  /** #1495 filters; any of them (or sort owed / name / lastPayment) serves the list from every account, sorted in memory. */
+  late?: boolean;
+  over60?: boolean;
+  previousDues?: boolean;
+  gradeLevel?: string;
+  familyId?: string;
+  onAgreement?: boolean;
+  neverPaid?: boolean;
+}
+
+const VIEW_SORTS = new Set<string>(['owed', 'name', 'lastPayment']);
+const VIEW_PAGE_SIZE = 50;
+const VIEW_MAX_PAGE_SIZE = 200;
+
+/** Whether the list needs the school's accounts and open invoices together (filters, or a sort the name index cannot give). */
+export function usesAccountView(o: StudentAccountListOptions): boolean {
+  return ACCOUNT_VIEW_FILTERS.some((k) => o[k] !== undefined && o[k] !== false) || (!!o.sort && VIEW_SORTS.has(o.sort));
 }
 
 export interface StudentAccountListResult {
@@ -257,6 +279,7 @@ export class StudentAccountsService {
         studentFullName: entry.fullName ?? account.studentFullName,
         gradeLevel: entry.gradeLevel ?? account.gradeLevel,
         ...(entry.status ? { studentStatus: entry.status } : {}),
+        ...(entry.studentNumber ? { studentNumber: entry.studentNumber } : {}),
       };
     });
   }
@@ -309,6 +332,7 @@ export class StudentAccountsService {
   ): Promise<StudentAccountListResult> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const enrolled = await this.enrolledPredicate(schoolId, context, options.enrollment);
+    if (usesAccountView(options)) return this.viewAccounts(schoolId, context, client, { ...options, enrolled });
     if (options.sort) return this.rankedAccounts(schoolId, context, client, { ...options, sort: options.sort, enrolled });
 
     // A caller that knows the student wants THAT student's account, not a
@@ -361,6 +385,178 @@ export class StudentAccountsService {
       items: await this.withOpenInvoices(
         await this.enrichWithStudentDirectory(page.items.map(billingAccountEntityToDto), schoolId, context), schoolId, context, client,
       ),
+    };
+  }
+
+  /** Every account of the school (GSI1 by name), up to the summary ceiling; `truncated` past it. */
+  private async readAllAccounts(
+    schoolId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    enrolled?: (studentId: string) => boolean,
+  ): Promise<{ items: BillingAccountEntity[]; truncated: boolean }> {
+    const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const items: BillingAccountEntity[] = [];
+    let exclusiveStartKey: Record<string, any> | undefined;
+    for (let page = 0; page < SUMMARY_SCAN_MAX_PAGES; page++) {
+      const result = await this.dynamoDBClient.queryGSI<BillingAccountEntity>(
+        client, 'GSI1', gsi1pk, 'BILLING_ACCOUNT', 'begins_with',
+        undefined, undefined, undefined, SUMMARY_SCAN_PAGE_SIZE, true, exclusiveStartKey,
+      );
+      for (const e of result.items) if (!enrolled || enrolled(e.studentId)) items.push(e);
+      if (!result.lastEvaluatedKey) return { items, truncated: false };
+      exclusiveStartKey = decodeCursor(result.lastEvaluatedKey);
+    }
+    return { items, truncated: true };
+  }
+
+  /** Students on an agreement active on `today`; undefined when the agreements cannot be read in full. */
+  private async readAgreementStudents(
+    schoolId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    today: string,
+  ): Promise<Set<string> | undefined> {
+    try {
+      const gsi1pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+      const students = new Set<string>();
+      let cursor: Record<string, any> | undefined;
+      for (let page = 0; page < 10; page++) {
+        const result = await this.dynamoDBClient.queryGSI<BillingAgreementEntity>(
+          client, 'GSI1', gsi1pk, 'AGREEMENT#active#', 'begins_with', undefined, undefined, undefined, 500, true, cursor,
+        );
+        for (const a of result.items) {
+          if (a.isActive === false || a.effectiveFrom > today || today > a.effectiveTo) continue;
+          for (const id of a.studentIds ?? []) students.add(id);
+        }
+        if (!result.lastEvaluatedKey) return students;
+        cursor = decodeCursor(result.lastEvaluatedKey);
+      }
+      return undefined;
+    } catch (err) {
+      this.logger.warn(`agreements unread for account figures: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Per-account facts for `accounts`: directory names and grades, open
+   * invoices aged on the school's today, and (when asked) families. Undefined
+   * when the open invoices cannot be read in full.
+   */
+  private async accountFacts(
+    accounts: BillingAccount[],
+    schoolId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    withFamilies: boolean,
+  ): Promise<{ facts: Map<string, AccountFacts>; today: string; onAgreement?: Set<string> } | undefined> {
+    const [enriched, rows, timeZone, families] = await Promise.all([
+      this.enrichWithStudentDirectory(accounts, schoolId, context),
+      readOpenInvoices(this.dynamoDBClient, client, context, schoolId),
+      this.identityClient.getTenantTimezone(context).catch(() => null),
+      withFamilies ? this.identityClient.listFamilies(schoolId, context) : Promise.resolve(null),
+    ]);
+    if (!rows) return undefined;
+    const today = localIsoDate(timeZone);
+    const facts = buildAccountFacts(enriched, rows, schoolId, today);
+    for (const family of families ?? []) {
+      for (const id of family.memberStudentIds) {
+        const f = facts.get(id);
+        if (f) {
+          f.familyId = family.id;
+          f.familyName = family.name;
+        }
+      }
+    }
+    return { facts, today, onAgreement: await this.readAgreementStudents(schoolId, context, client, today) };
+  }
+
+  /**
+   * #1495 — the accounts matching every filter, sorted, paged by an offset
+   * cursor. Read from all accounts and the school's open invoices (no index
+   * can sort by owed, days late or last payment). `partial` with no rows when
+   * the invoices cannot be read in full or the account scan hit its ceiling.
+   */
+  private async viewAccounts(
+    schoolId: string,
+    context: RequestContext,
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    options: StudentAccountListOptions & { enrolled?: (studentId: string) => boolean },
+  ): Promise<StudentAccountListResult> {
+    const sort: AccountViewSort = options.sort === 'overdueAmount' ? 'owed' : (options.sort as AccountViewSort | undefined) ?? 'name';
+    const read = await this.readAllAccounts(schoolId, context, client, options.enrolled);
+    const computed = await this.accountFacts(read.items.map(billingAccountEntityToDto), schoolId, context, client, true)
+      .catch((err) => {
+        this.logger.warn(`list view: open invoices unavailable: ${err instanceof Error ? err.message : String(err)}`);
+        return undefined;
+      });
+    if (!computed || read.truncated) return { items: [], hasMore: false, sort: options.sort, partial: true };
+
+    const term = searchTerm(options.search)?.toLowerCase();
+    const query: AccountViewQuery = options;
+    let list = [...computed.facts.values()].filter((f) => matchesAccountView(f, query, computed.onAgreement));
+    if (options.minDaysLate) list = list.filter((f) => (f.oldestDaysLate ?? 0) >= options.minDaysLate!);
+    if (term) {
+      list = list.filter((f) => `${f.account.studentFullName ?? f.account.studentName} ${f.account.studentNumber ?? ''}`.toLowerCase().includes(term));
+    }
+    const sorted = sortAccountFacts(list, sort);
+    const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
+    const offset = Math.max(0, parseInt(Buffer.from(options.cursor ?? '', 'base64url').toString(), 10) || 0);
+    const page = sorted.slice(offset, offset + limit);
+    const hasMore = offset + limit < sorted.length;
+    const items = page.map((f) => ({
+      ...f.account,
+      overdueAmount: f.overdue,
+      openInvoiceCount: f.openInvoices,
+      overdue: f.overdue,
+      ...(f.oldestDaysLate !== undefined ? { oldestDaysLate: f.oldestDaysLate, daysLate: f.oldestDaysLate } : {}),
+      ...(f.nextDueDate ? { nextDueDate: f.nextDueDate } : {}),
+      ...(f.familyId ? { familyId: f.familyId, familyName: f.familyName } : {}),
+    }));
+    return {
+      items,
+      hasMore,
+      ...(hasMore ? { lastEvaluatedKey: Buffer.from(String(offset + limit)).toString('base64url') } : {}),
+      sort: options.sort,
+    };
+  }
+
+  /**
+   * #1496 — families with their members' balances, paged by family name.
+   * Only families with at least one member that has an account are listed.
+   */
+  async familiesView(
+    schoolId: string,
+    context: RequestContext,
+    options: { limit?: number; cursor?: string; enrollment?: EnrollmentFilter } = {},
+  ): Promise<{ items: Array<{ familyId: string; name: string; owed: number; members: Array<{ studentId: string; name: string; gradeLevel?: string; owed: number }> }>; hasMore: boolean; lastEvaluatedKey?: string; partial?: boolean }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const enrolled = await this.enrolledPredicate(schoolId, context, options.enrollment);
+    const [families, read] = await Promise.all([
+      this.identityClient.listFamilies(schoolId, context),
+      this.readAllAccounts(schoolId, context, client, enrolled),
+    ]);
+    if (!families || read.truncated) return { items: [], hasMore: false, partial: true };
+    const accounts = await this.enrichWithStudentDirectory(read.items.map(billingAccountEntityToDto), schoolId, context);
+    const byStudent = new Map(accounts.map((a) => [a.studentId, a]));
+    const rows = families
+      .map((family) => {
+        const members = family.memberStudentIds.flatMap((id) => {
+          const a = byStudent.get(id);
+          return a ? [{ studentId: id, name: a.studentFullName ?? a.studentName, ...(a.gradeLevel ? { gradeLevel: a.gradeLevel } : {}), owed: Math.max(0, a.balance ?? 0) }] : [];
+        });
+        return { familyId: family.id, name: family.name, owed: members.reduce((sum, m) => addMoney(sum, m.owed), 0), members };
+      })
+      .filter((f) => f.members.length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name) || (a.familyId < b.familyId ? -1 : 1));
+    const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
+    const offset = Math.max(0, parseInt(Buffer.from(options.cursor ?? '', 'base64url').toString(), 10) || 0);
+    const hasMore = offset + limit < rows.length;
+    return {
+      items: rows.slice(offset, offset + limit),
+      hasMore,
+      ...(hasMore ? { lastEvaluatedKey: Buffer.from(String(offset + limit)).toString('base64url') } : {}),
     };
   }
 
@@ -532,6 +728,7 @@ export class StudentAccountsService {
     let totalOutstanding = 0;
     let totalPaid = 0;
     let truncated = true;
+    const scanned: BillingAccountEntity[] = [];
     let exclusiveStartKey: Record<string, any> | undefined;
 
     for (let page = 0; page < SUMMARY_SCAN_MAX_PAGES; page++) {
@@ -551,6 +748,7 @@ export class StudentAccountsService {
 
       for (const entity of result.items) {
         if (enrolled && !enrolled(entity.studentId)) continue;
+        scanned.push(entity);
         totalAccounts++;
         const paid = entity.totalPaid ?? 0;
         totalPaid = addMoney(totalPaid, paid);
@@ -583,7 +781,15 @@ export class StudentAccountsService {
 
     const roundMoney = (n: number) => Math.round(n * 100) / 100;
 
+    const report = await this.accountFacts(scanned.map(billingAccountEntityToDto), schoolId, context, client, false)
+      .then((computed) => (computed ? summarizeFacts(computed.facts.values(), computed.onAgreement) : undefined))
+      .catch((err) => {
+        this.logger.warn(`getSummary: age figures left out: ${err instanceof Error ? err.message : String(err)}`);
+        return undefined;
+      });
+
     return {
+      ...report,
       totalAccounts,
       accountsWithBalance,
       accountsFullyPaid,

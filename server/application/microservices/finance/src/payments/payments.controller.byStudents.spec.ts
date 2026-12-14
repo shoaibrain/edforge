@@ -19,7 +19,7 @@ function build() {
     }),
   };
   const controller = new PaymentsController(
-    paymentsService as any, {} as any, {} as any, {} as any, new JobsDispatcherService({}), {} as any, familyBilling as any,
+    paymentsService as any, {} as any, {} as any, {} as any, new JobsDispatcherService({}), {} as any, familyBilling as any, {} as any,
   );
   const list = (q: Record<string, string | undefined>) => controller.listSchoolPayments(
     SCHOOL, q.status as string, q.gateway as string, q.gradeLevel as string, q.limit as string, q.cursor as string,
