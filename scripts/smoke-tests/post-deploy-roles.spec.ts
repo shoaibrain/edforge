@@ -69,6 +69,19 @@ describe('post-deploy role retest', () => {
     expect(out.lines.filter((l) => l.includes('FAIL')).join('\n')).toContain('parent     GET /academics/students rows 10 < principal');
   });
 
+  it('probes the principal\'s own school when the configured school id is not theirs', async () => {
+    const real = '9d8c7b6a-1111-4222-8333-444455556666';
+    const inner = fakeFetch();
+    const fetchImpl = async (url: string, init: Parameters<typeof inner.fetchImpl>[1]) => {
+      if (new URL(url).pathname === '/prod/schools') return { status: 200, text: async () => JSON.stringify({ items: [{ schoolId: real }] }) };
+      return inner.fetchImpl(url, init);
+    };
+    const out = await runRoles(input(fetchImpl));
+    expect(out.lines.some((l) => l.includes('note SMOKE_SCHOOL_ID'))).toBe(true);
+    expect(inner.calls.some((c) => c.url.includes(real))).toBe(true);
+    expect(inner.calls.some((c) => c.url.includes(SCHOOL))).toBe(false);
+  });
+
   it('refuses a tenant that is not tagged internal-dev before any role probe', async () => {
     const { calls, fetchImpl } = fakeFetch({ tenantTag: 'production' });
     await expect(runRoles(input(fetchImpl))).rejects.toThrow();
