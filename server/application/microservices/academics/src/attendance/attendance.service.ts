@@ -15,9 +15,14 @@ import {
   Injectable,
   Logger,
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
+import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
+import { DayStateKeys, seedDayState, type DayState } from '../attendance-day/day-state';
+import { planSchoolDayResolution } from './school-day-resolution';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, encodeKey, localIsoDate, queryEveryPage, academicFlagOn } from '@app/common-utils';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -2135,6 +2140,67 @@ export class AttendanceService {
       const page = await this.dynamoDBClient.queryGSI<T>(client, index, pk, skPrefix, 'begins_with', filter, values, undefined, limit, true, startKey);
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
+  }
+
+  /**
+   * #1660: a school leader's decision on a directly recorded day that section
+   * roll call disagrees with (see `planSchoolDayResolution`). The section side
+   * is the day-state when there is one, else the day seeded from the marks.
+   */
+  async resolveSchoolDay(date: string, studentId: string, dto: ResolveSchoolDayDto, context: RequestContext): Promise<AttendanceResponseDto> {
+    const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'ATTENDANCE_RESOLUTION_FORBIDDEN', message: 'Only a school leader can resolve a school day.' });
+    }
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const key = EntityKeyBuilder.schoolAttendance(date, studentId);
+    const [row, day] = await Promise.all([
+      this.dynamoDBClient.getItem<SchoolAttendance>(client, context.tenantId, key, true),
+      this.dynamoDBClient.getItem<DayState>(client, context.tenantId, DayStateKeys.entityKey(date, studentId), true),
+    ]);
+    let sections: Pick<DayState, 'ownerSectionId' | 'schoolDay'> | undefined = day ?? undefined;
+    if (!sections && row && row.derivedFrom !== 'section_attendance') {
+      const marks = await this.everyGSIPage<SectionAttendance>(
+        client, 'GSI2', GSIKeyBuilder.attendanceStudent(context.tenantId, studentId), `SEC_ATTEND#${date}#`,
+        'schoolId = :schoolId', { ':schoolId': dto.schoolId },
+      );
+      if (marks.length) {
+        if (!this.policyResolver) throw new Error('AttendanceService: AttendancePolicyResolverService is not provided');
+        const { effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context);
+        sections = seedDayState({ schoolId: dto.schoolId, studentId, date }, effectiveMode, marks.map((m) => ({
+          sectionId: m.sectionId, status: m.status, reason: m.reason, environment: m.educationalEnvironment, createdAt: m.createdAt, version: m.version,
+        })));
+      }
+    }
+    const now = new Date().toISOString();
+    const plan = planSchoolDayResolution(row, dto.schoolId, dto, sections, context.userId, now);
+    try {
+      await this.academicAudit().commit(client, context, [{
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: key },
+          UpdateExpression: plan.updateExpression,
+          ConditionExpression: plan.condition,
+          ExpressionAttributeNames: plan.names,
+          ExpressionAttributeValues: plan.values,
+        },
+      }], [{
+        schoolId: dto.schoolId,
+        action: 'SCHOOL_ATTENDANCE_RESOLVED',
+        target: { type: 'StudentSchoolAttendanceEvent', id: key },
+        before: plan.before,
+        after: plan.after,
+        ...(dto.reason && { reason: dto.reason }),
+      }]);
+    } catch (error) {
+      const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({ code: 'ATTENDANCE_VERSION_CONFLICT', message: 'This day changed since you loaded it. Refresh and try again.' });
+      }
+      throw error;
+    }
+    const saved = await this.dynamoDBClient.getItem<SchoolAttendance>(client, context.tenantId, key, true);
+    return this.toAttendanceResponse(saved!);
   }
 
   /**

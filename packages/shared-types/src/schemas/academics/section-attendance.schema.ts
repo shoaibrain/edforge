@@ -36,6 +36,10 @@ export const createSectionAttendanceSchema = z.object({
   notes: z.string().max(500).optional(),
   parentNotified: z.boolean().default(false),
   parentNotifiedAt: isoDateSchema.optional(),
+  /** #1658: the mark's version as loaded; 0 when the client saw no mark. Omitted: last write wins. */
+  expectedVersion: z.number().int().min(0).optional(),
+  /** #1658: one per deliberate Save, reused on every retry of it. */
+  mutationId: z.string().uuid().optional(),
 });
 
 export type CreateSectionAttendanceDto = z.infer<typeof createSectionAttendanceSchema>;
@@ -55,9 +59,18 @@ export const updateSectionAttendanceSchema = z.object({
   parentNotified: z.boolean().optional(),
   parentNotifiedAt: isoDateSchema.optional(),
   expectedVersion: z.number().int().min(0).optional(),
+  /** #1658: one per deliberate Save, reused on every retry of it. */
+  mutationId: z.string().uuid().optional(),
 });
 
 export type UpdateSectionAttendanceDto = z.infer<typeof updateSectionAttendanceSchema>;
+
+/** #1658: DELETE /academics/section-attendance/:date/:sectionId/:studentId query, besides schoolId. */
+export const clearSectionAttendanceQuerySchema = z.object({
+  expectedVersion: z.coerce.number().int().min(0).optional(),
+  mutationId: z.string().uuid().optional(),
+});
+export type ClearSectionAttendanceQuery = z.infer<typeof clearSectionAttendanceQuerySchema>;
 
 // ============================================
 // Section Attendance Response Schema
