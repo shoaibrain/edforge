@@ -438,8 +438,8 @@ describe('CoursesService', () => {
         expect.any(String),
         'COURSE#',
         'begins_with',
-        'entityType = :entityType AND (attribute_not_exists(archived) OR archived = :archived)',
-        { ':entityType': 'COURSE', ':archived': false },
+        'entityType = :entityType AND (attribute_not_exists(isActive) OR isActive = :isActive) AND (attribute_not_exists(archived) OR archived = :archived)',
+        { ':entityType': 'COURSE', ':isActive': true, ':archived': false },
         undefined,
       );
     });
@@ -452,9 +452,23 @@ describe('CoursesService', () => {
       await service.listCourses('school-001', mockContext, 50, undefined, { archived: 'true' });
       await service.listCourses('school-001', mockContext, 50, undefined, { archived: 'any' });
 
-      expect(filterOf(0)).toEqual(['entityType = :entityType AND isActive = :isActive AND (attribute_not_exists(archived) OR archived = :archived)', { ':entityType': 'COURSE', ':isActive': true, ':archived': false }]);
-      expect(filterOf(1)).toEqual(['entityType = :entityType AND archived = :archived', { ':entityType': 'COURSE', ':archived': true }]);
-      expect(filterOf(2)).toEqual(['entityType = :entityType', { ':entityType': 'COURSE' }]);
+      expect(filterOf(0)).toEqual(['entityType = :entityType AND (attribute_not_exists(isActive) OR isActive = :isActive) AND (attribute_not_exists(archived) OR archived = :archived)', { ':entityType': 'COURSE', ':isActive': true, ':archived': false }]);
+      expect(filterOf(1)).toEqual(['entityType = :entityType AND (attribute_not_exists(isActive) OR isActive = :isActive) AND archived = :archived', { ':entityType': 'COURSE', ':isActive': true, ':archived': true }]);
+      expect(filterOf(2)).toEqual(['entityType = :entityType AND (attribute_not_exists(isActive) OR isActive = :isActive)', { ':entityType': 'COURSE', ':isActive': true }]);
+    });
+
+    it('leaves deleted courses out unless isActive=false is asked for (#1751)', async () => {
+      mockDynamoDBClient.queryGSIFilled.mockResolvedValue({ items: [], hasMore: false });
+      mockDynamoDBClient.countGSI.mockResolvedValue(0);
+      const filterOf = (n: number) => [mockDynamoDBClient.queryGSIFilled.mock.calls[n][5], mockDynamoDBClient.queryGSIFilled.mock.calls[n][6]];
+
+      await service.listCourses('school-001', mockContext);
+      await service.listCourses('school-001', mockContext, 50, undefined, { isActive: false });
+
+      expect(filterOf(0)[0]).toContain('(attribute_not_exists(isActive) OR isActive = :isActive)');
+      expect(filterOf(1)).toEqual(['entityType = :entityType AND isActive = :isActive AND (attribute_not_exists(archived) OR archived = :archived)', { ':entityType': 'COURSE', ':isActive': false, ':archived': false }]);
+      const count = mockDynamoDBClient.countGSI.mock.calls[0];
+      expect(count[5]).toBe(filterOf(0)[0]);
     });
 
     it('does NOT recompute total on a subsequent page (cursor present)', async () => {

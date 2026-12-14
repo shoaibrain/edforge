@@ -616,14 +616,14 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
       }),
     };
     const svc = new BellScheduleService(ddb as never, { emit: jest.fn().mockResolvedValue(undefined) } as never);
-    const create = (name: string, effectiveDate: string, gradeLevels: string[] | undefined, hours: [string, string], blocks: Array<[string, string]>, isDefault = false) =>
+    const create = (name: string, effectiveDate: string, gradeLevels: string[] | undefined, hours: [string, string], blocks: Array<[string, string]>, isDefault = false, extra: Record<string, unknown> = {}) =>
       svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse({
         bellScheduleName: name, effectiveDate, ...(gradeLevels && { gradeLevels }), startTime: hours[0], endTime: hours[1],
-        classPeriods: blocks.map(([s, e], i) => p(i + 1, s, e)), isDefault,
+        classPeriods: blocks.map(([s, e], i) => p(i + 1, s, e)), isDefault, ...extra,
       }), ctx);
     const byName = (name: string) => [...rows.values()].find((r) => r.bellScheduleName === name)!;
     const bells = () => [...rows.values()] as never as BellSchedule[];
-    return { ddb, create, byName, bells };
+    return { svc, ddb, create, byName, bells, rows };
   }
   const MORNING: Array<[string, string]> = [['05:45', '06:30'], ['06:30', '07:15']];
   const MORNING_WINTER: Array<[string, string]> = [['05:45', '06:25'], ['06:25', '07:05']];
@@ -676,9 +676,49 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
     const { create, byName } = school();
     await create('Morning shift', '2026-07-17', SENIOR, ['05:45', '10:30'], MORNING);
     await create('Day shift', '2026-07-17', JUNIOR, ['11:45', '16:15'], DAY);
-    await create('Whole school 2084', '2027-04-14', undefined, ['05:45', '10:30'], MORNING);
+    await create('Whole school 2084', '2027-04-14', undefined, ['05:45', '10:30'], MORNING, false, { confirmSupersede: true });
     expect(byName('Morning shift').endDate).toBe('2027-04-13');
     expect(byName('Day shift').endDate).toBe('2027-04-13');
+  });
+
+  it('#1749: a school-wide bell that would end the shifts is refused until confirmed, and nothing is written', async () => {
+    const { create, byName, ddb } = school();
+    await create('Morning shift', '2026-07-17', SENIOR, ['05:45', '10:30'], MORNING);
+    await create('Day shift', '2026-07-17', JUNIOR, ['11:45', '16:15'], DAY);
+    const writes = ddb.transactWrite.mock.calls.length + ddb.putItem.mock.calls.length;
+    const err = await create('Try a preset', '2026-08-01', undefined, ['05:45', '10:30'], MORNING).catch((e) => e);
+    expect(err.getStatus()).toBe(409);
+    expect(err.getResponse()).toMatchObject({
+      code: 'BELL_SUPERSEDES',
+      meta: { effectiveDate: '2026-08-01', endDate: '2026-07-31', bellScheduleIds: [byName('Morning shift').bellScheduleId, byName('Day shift').bellScheduleId] },
+    });
+    expect(ddb.transactWrite.mock.calls.length + ddb.putItem.mock.calls.length).toBe(writes);
+    expect(byName('Morning shift').endDate).toBeUndefined();
+    expect(byName('Day shift').endDate).toBeUndefined();
+  });
+
+  it('#1749: a later school-wide bell replacing only a school-wide bell needs no confirmation (#1733)', async () => {
+    const { create, byName } = school();
+    await create('Whole school', '2026-04-14', undefined, ['05:45', '10:30'], MORNING, true);
+    const next = await create('Whole school winter', '2026-12-15', undefined, ['05:45', '10:30'], MORNING_WINTER);
+    expect(byName('Whole school').endDate).toBe('2026-12-14');
+    expect(next.isDefault).toBe(true);
+  });
+
+  it('#1749: clearing a school-wide bell\'s end date never ends other bells', async () => {
+    const { svc, create, byName, rows } = school();
+    await create('Whole school', '2026-04-14', undefined, ['05:45', '10:30'], MORNING, true);
+    await create('Morning shift', '2026-07-17', SENIOR, ['05:45', '10:30'], MORNING);
+    await create('Day shift', '2026-07-17', JUNIOR, ['11:45', '16:15'], DAY);
+    // A school-wide bell that started after the shifts and was later ended.
+    const base = byName('Whole school');
+    const lateId = 'late-bell';
+    const lateKey = (base.entityKey as string).replace(base.bellScheduleId as string, lateId);
+    rows.set(lateKey, { ...base, entityKey: lateKey, bellScheduleId: lateId, bellScheduleName: 'Whole school late', effectiveDate: '2026-08-01', endDate: '2026-08-31', isDefault: false });
+    const reopened = await svc.updateBellSchedule(SCHOOL, lateId, { endDate: null } as never, ctx);
+    expect(reopened.endedBellScheduleIds).toBeUndefined();
+    expect(byName('Morning shift').endDate).toBeUndefined();
+    expect(byName('Day shift').endDate).toBeUndefined();
   });
 
   it('#1733: a later school-wide bell ends the earlier one and takes over the default flag', async () => {
@@ -688,7 +728,7 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
     await create('Day shift', '2026-07-17', JUNIOR, ['11:45', '16:15'], DAY);
     // The split keeps the school-wide default open: it is the fallback the shifts end into.
     expect(byName('Whole school').endDate).toBeUndefined();
-    const next = await create('Whole school 2084', '2027-04-14', undefined, ['05:45', '10:30'], MORNING);
+    const next = await create('Whole school 2084', '2027-04-14', undefined, ['05:45', '10:30'], MORNING, false, { confirmSupersede: true });
     expect(byName('Whole school').endDate).toBe('2027-04-13');
     expect(byName('Morning shift').endDate).toBe('2027-04-13');
     expect(byName('Day shift').endDate).toBe('2027-04-13');

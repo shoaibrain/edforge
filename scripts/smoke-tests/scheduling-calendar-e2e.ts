@@ -328,8 +328,24 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
 // A2. Class periods and bell sets
 // ---------------------------------------------------------------------------
 
+/**
+ * #1749: a school-wide bell that would end bells with grades (the shifts) is
+ * refused until confirmed. The run confirms, records that it was asked once,
+ * and its clean-up puts the end dates back.
+ */
+let supersedeAsked = false;
+async function postBell<T>(c: Ctx, path: string, body: Record<string, unknown>) {
+  let res = await c.api.post<T>(path, body);
+  if (res.status === 409 && res.code === 'BELL_SUPERSEDES') {
+    if (!supersedeAsked) r.record('a school-wide bell that would end the shifts asks first', 'pass', '409 BELL_SUPERSEDES');
+    supersedeAsked = true;
+    res = await c.api.post<T>(path, { ...body, confirmSupersede: true });
+  }
+  return res;
+}
+
 async function createBell(c: Ctx, body: Record<string, unknown>) {
-  const res = await c.api.post<{ bellScheduleId: string; classPeriods: Array<{ classPeriodName: string; periodType: string }> }>(`/schools/${SCHOOL}/bell-schedules`, body);
+  const res = await postBell<{ bellScheduleId: string; classPeriods: Array<{ classPeriodName: string; periodType: string }> }>(c, `/schools/${SCHOOL}/bell-schedules`, body);
   if (ok(res) && res.body?.bellScheduleId) c.created.bells.push(res.body.bellScheduleId);
   return res;
 }
@@ -386,11 +402,11 @@ async function a2(c: Ctx, regularDay: string | undefined, examDays: string[] = [
   r.expect('class periods: an overlap within one periodSet is refused', overlap.status === 409 && /overlaps with/.test(errorsOf(overlap)), `${statusText(overlap)} ${errorsOf(overlap)}`);
 
   // Bell sets: presets, blank-then-edited, the D1 reproduction, and the control with explicit ids.
-  const presetA = await c.api.post<{ bellScheduleId: string }>(`/schools/${SCHOOL}/bell-schedules/preset`, { type: 'academic', effectiveDate: c.today, bellScheduleName: `${c.label} Preset` });
+  const presetA = await postBell<{ bellScheduleId: string }>(c, `/schools/${SCHOOL}/bell-schedules/preset`, { type: 'academic', effectiveDate: c.today, bellScheduleName: `${c.label} Preset` });
   if (ok(presetA) && presetA.body?.bellScheduleId) c.created.bells.push(presetA.body.bellScheduleId);
   r.status('POST /bell-schedules/preset academic', presetA, [200, 201]);
   const tomorrow = addDays(c.today, 1);
-  const presetE = await c.api.post<{ bellScheduleId: string }>(`/schools/${SCHOOL}/bell-schedules/preset`, { type: 'exam_day', effectiveDate: tomorrow, bellScheduleName: `${c.label} Exam` });
+  const presetE = await postBell<{ bellScheduleId: string }>(c, `/schools/${SCHOOL}/bell-schedules/preset`, { type: 'exam_day', effectiveDate: tomorrow, bellScheduleName: `${c.label} Exam` });
   if (ok(presetE) && presetE.body?.bellScheduleId) c.created.bells.push(presetE.body.bellScheduleId);
   r.status('POST /bell-schedules/preset exam_day', presetE, [200, 201]);
 

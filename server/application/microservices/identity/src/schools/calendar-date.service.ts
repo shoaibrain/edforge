@@ -62,6 +62,11 @@ import { BellSchedule, BellScheduleKeyBuilder } from '../common/entities/bell-sc
 import { partitionRowsBySource } from '../common/utils/calendar-date-partition';
 export { partitionRowsBySource };
 
+type WeekDaySeeder = (client: DynamoDBDocumentClient) => Promise<{
+  years: Array<{ yearId: string; startDate: string; endDate: string }>;
+  week: Awaited<ReturnType<typeof resolveSchoolDayNames>>;
+}>;
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BS_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
@@ -374,17 +379,19 @@ export class CalendarDateService {
     date: string,
     updateDto: UpdateCalendarDateDto,
     context: RequestContext,
-    options: { skipAudit?: boolean; bell?: BellSchedule } = {},
+    options: { skipAudit?: boolean; bell?: BellSchedule; weekDay?: WeekDaySeeder } = {},
   ): Promise<CalendarDateResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const existing = await this.dynamoDBClient.getItem<CalendarDate>(
+    let existing = await this.dynamoDBClient.getItem<CalendarDate>(
       client,
       context.tenantId,
       CalendarDateKeyBuilder.calendarDate(schoolId, date)
     );
 
+    // #1750: the calendar is sparse, so an ordinary day inside a year has no
+    // row. Write the school week's plain day first, then apply the update.
     if (!existing) {
-      throw new NotFoundException(`Calendar date not found: ${date}`);
+      existing = await this.seedWeekDay(client, schoolId, date, context, options.weekDay ?? this.weekDaySeeder(schoolId, context));
     }
 
     const updates: string[] = [];
@@ -570,11 +577,12 @@ export class CalendarDateService {
       : undefined;
 
     const dates = bulkCalendarDates(dto);
+    const weekDay = this.weekDaySeeder(schoolId, context);
     let updatedCount = 0;
 
     for (const date of dates) {
       try {
-        await this.updateCalendarDate(schoolId, date, dto.updates, context, { skipAudit: true, bell });
+        await this.updateCalendarDate(schoolId, date, dto.updates, context, { skipAudit: true, bell, weekDay });
         updatedCount++;
       } catch (err) {
         this.logger.warn(`Failed to update calendar date ${date}: ${err}`);
@@ -599,6 +607,69 @@ export class CalendarDateService {
     }
 
     return { updated: updatedCount, skipped: dates.length - updatedCount };
+  }
+
+  /** Loads the school's years and week once, for every missing day of one request. */
+  private weekDaySeeder(schoolId: string, context: RequestContext): WeekDaySeeder {
+    let loaded: Promise<{ years: Array<{ yearId: string; startDate: string; endDate: string }>; week: Awaited<ReturnType<typeof resolveSchoolDayNames>> }> | undefined;
+    return (client) => {
+      loaded ??= (async () => ({
+        years: (await this.academicYearsService.listAcademicYears(schoolId, context, 100)).items,
+        week: await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId),
+      }))();
+      return loaded;
+    };
+  }
+
+  /**
+   * The row an ordinary day of the school week would have had, written as
+   * SYSTEM like the generator's rows. Refuses a day outside every year.
+   */
+  private async seedWeekDay(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    date: string,
+    context: RequestContext,
+    weekDay: WeekDaySeeder,
+  ): Promise<CalendarDate> {
+    const { years, week } = await weekDay(client);
+    const year = years.find((y) => date >= y.startDate.slice(0, 10) && date <= y.endDate.slice(0, 10));
+    if (!year) {
+      throw new NotFoundException({
+        code: 'DATE_OUTSIDE_SCHOOL_YEAR',
+        message: `${date} is not in any academic year of this school.`,
+        meta: { date },
+      });
+    }
+    const now = new Date().toISOString();
+    const weekend = isWeekendDate(date, week);
+    const row = createCalendarDateEntity(context.tenantId, schoolId, {
+      date,
+      academicYearId: year.yearId,
+      calendarEvents: [
+        weekend
+          ? { eventType: 'non_instructional_day', description: 'Weekend', isAllDay: true }
+          : { eventType: 'instructional_day', isAllDay: true },
+      ],
+      isInstructionalDay: !weekend,
+      isHoliday: false,
+      isWeekend: weekend,
+      dayOfWeek: this.getDayOfWeekFromDate(date),
+      createdAt: now,
+      createdBy: 'SYSTEM',
+      updatedAt: now,
+      updatedBy: 'SYSTEM',
+      version: 1,
+    });
+    try {
+      await this.dynamoDBClient.putItem(client, row, 'attribute_not_exists(entityKey)');
+      return row;
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
+      const raced = await this.dynamoDBClient.getItem<CalendarDate>(client, context.tenantId, CalendarDateKeyBuilder.calendarDate(schoolId, date));
+      if (!raced) throw err;
+      return raced;
+    }
   }
 
   /** A date may only name one of the school's active bell schedules. */
