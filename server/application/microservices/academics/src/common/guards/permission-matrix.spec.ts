@@ -62,6 +62,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'scheduling:view',
     'calendar:view', 'classwork:view',
     'exams:view',
+    'enrollment:view',
     'exam-scores:enter',
   ],
   Staff: [

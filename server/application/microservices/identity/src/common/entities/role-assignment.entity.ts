@@ -301,6 +301,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'scheduling:view',
     'gradelevels:view',  // Phase 1 — Teacher reads grade levels for course filters
     'exams:view',
+    'enrollment:view',  // exam mark sheet roster (FE#1141); students:view already lists every student
     'exam-scores:enter',  // D1 — academics limits it to the teacher's own course sections
   ],
   Accountant: [
