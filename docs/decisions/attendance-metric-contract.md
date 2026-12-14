@@ -107,10 +107,10 @@ Records: A on 04-12 counts; X (no association) is an orphan, and C's record is l
 | `GET /academics/attendance/summary` (daily), `…/overview` today card | rate ÷ enrolled with a recorded-count fallback | additive `expectedStudents`, `recordedStudents`, `attendedWeight`, `expectedRate`, `markedRate`, `dayState`; test associations out — **migrated**; `attendanceRate` kept as is | #1674 |
 | `GET /academics/attendance/trend`, overview `trend` | only days with records | every school day; `dayState` `recorded`/`unmarked`/`unavailable` — **migrated** (dashboard home trend keeps recorded-only) | #1674 |
 | overview `periodAverages` | mean of daily rates | weighted expected rate; `periodMetrics` adds marked, coverage, unmarked and unavailable days — **migrated**. The year average still reads at most 90 days. | #1674 |
-| overview `breakdowns` | attended ÷ recorded per grade/weekday | legacy exception: marked-rate semantics, labelled as such | #1673 follow-up |
-| student list rate, student profile, student trends | `computeStudentAttendanceRate` / `weighSchoolDays`, recorded-day denominator | legacy exception: markedRate semantics until each view adds expected days | #1673 follow-up |
+| overview `breakdowns` | attended ÷ recorded per grade/weekday | legacy exception (decision on #1673, 2026-12-14): marked-rate semantics, labelled as such; a grade or weekday cut has no single student span | #1673 |
+| student list rate, student profile summary, student trends | recorded-day denominator over any record | **migrated** (#1673): records counted only on the student's expected days (span + school days); additive `expectedDays`, `attendedDays`, `expectedRate`, `markedRate`, `coveragePct` (trends: `expectedDays`, `coveragePct`). `rate` keeps its meaning (= `markedRate`). Per-student headline is `markedRate` shown with `coveragePct`: an unmarked day is unknown, not an absence, and a teacher's missed register must not make a child look absent. `expectedRate` is for reports. | #1673 |
 | alerts, chronic | recorded days; chronic `MIN_RECORDED_SCHOOL_DAYS` 10 | assigned | #1676 |
 | Ed-Fi exports | — | assigned | #1685 |
-| guardian / parent views | student summary | follows the student profile row above | #1673 follow-up |
+| guardian / parent views | student summary | follows the student profile summary above (same fields) | #1673 |
 
 No legacy field is repurposed except `periodAverages`, whose numbers now carry the weighted expected rate (its old mean of daily rates had no stated semantics), and the IEMIS template's `total_attendance_days`, which now carries whole attended days.
