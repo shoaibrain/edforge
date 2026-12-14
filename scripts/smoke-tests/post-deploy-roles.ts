@@ -10,9 +10,9 @@
  * tenant (same guard as post-deploy-readonly.ts), then signs in the agent
  * personas from SMOKE_PERSONAS_KEY (the EDFORGE_TEST_PERSONAS bundle) and
  * refuses any whose token names another tenant or is not an agent persona
- * address. Then it sends GETs only: each route in ROLE_MATRIX must allow (2xx)
+ * address. Then it sends GETs: each route in ROLE_MATRIX must allow (2xx)
  * or deny (403) each role exactly as listed, and scoped lists must not show a
- * narrower role more rows than the principal sees.
+ * narrower role more rows than the principal sees. It also sends a few writes that must be refused before anything changes (REFUSED_WRITES).
  *
  * The matrix is the behaviour recorded on the test tenant on 2026-12-14, not a
  * spec: a failing line means a deploy changed who can read what, which a person
@@ -90,6 +90,17 @@ export const SCOPED_LISTS: ReadonlyArray<{ path: string; schoolQuery?: boolean; 
   { path: '/academics/students', schoolQuery: true, roles: ['teacher'], strict: false },
   { path: '/academics/students', schoolQuery: true, roles: ['parent', 'student'], strict: true },
   { path: '/finance/schools/{schoolId}/invoices', roles: ['parent', 'student'], strict: true },
+];
+
+/**
+ * Writes that must be refused before anything changes. The invoice one targets an
+ * unpaid invoice the accountant can see, so a role that is wrongly allowed would
+ * write off a test-tenant invoice and turn this red; a correct deploy changes nothing.
+ */
+export const REFUSED_WRITES: ReadonlyArray<{ name: string; roles: readonly Role[]; code?: string }> = [
+  { name: 'discount-rule create', roles: ['teacher', 'staff', 'counselor', 'nurse', 'parent', 'student'] },
+  { name: 'invoice write-off', roles: ['accountant', 'vice-principal'], code: 'APPROVER_REQUIRED' },
+  { name: 'invoice write-off', roles: ['teacher', 'staff', 'counselor', 'nurse', 'parent', 'student'] },
 ];
 
 const EMAIL_PREFIX = 'success+edf-agent-';
@@ -198,6 +209,45 @@ export async function runRoles(input: RolesInput): Promise<RolesOutcome> {
       const pass = ok(base) && ok(r) && (list.strict ? rows < baseRows || baseRows === 0 : rows <= baseRows);
       record(pass, `${role.padEnd(10)} GET ${list.path} rows ${rows} ${list.strict ? '<' : '<='} principal's ${baseRows}${baseRows === 0 ? ' (no rows to compare)' : ''}`);
     }
+  }
+
+  const unpaid = itemsOf<{ invoiceId?: string; id?: string; status?: string }>(
+    (await new Api(input.fetchImpl, input.base, input.tokens.accountant).get(`/finance/schools/${encodeURIComponent(schoolId)}/invoices`, { status: 'overdue', limit: 50 })).body,
+  ).find((i) => i.status === 'overdue' || i.status === 'partially_paid');
+  const unpaidId = unpaid?.invoiceId ?? unpaid?.id;
+  const finance = `/finance/schools/${encodeURIComponent(schoolId)}`;
+  for (const write of REFUSED_WRITES) {
+    const isInvoice = write.name === 'invoice write-off';
+    if (isInvoice && !unpaidId) {
+      lines.push('  note no unpaid invoice visible to the accountant; invoice write-off refusals not checked');
+      continue;
+    }
+    for (const role of write.roles) {
+      const api = new Api(input.fetchImpl, input.base, input.tokens[role]);
+      const r = isInvoice
+        ? await api.patch(`${finance}/invoices/${encodeURIComponent(unpaidId as string)}`, { status: 'written_off', reason: 'post-deploy role retest' })
+        : await api.post(`${finance}/discount-rules`, {});
+      const want = write.code ? ` ${write.code}` : '';
+      record(r.status === 403 && (!write.code || r.code === write.code), `${role.padEnd(10)} ${write.name} ${r.status} ${r.code ?? '-'} (want 403${want}) ${r.ms}ms`);
+    }
+  }
+
+  // A parent reads the statement of the child they are linked to and no other family's; other roles read neither through this route.
+  const kids = itemsOf<{ studentId?: string }>((await new Api(input.fetchImpl, input.base, input.tokens.parent).get('/academics/students', { schoolId, limit: 5 })).body);
+  const kid = kids.length === 1 ? kids[0].studentId : undefined;
+  const accounts = itemsOf<{ id?: string; studentId?: string }>((await new Api(input.fetchImpl, input.base, input.tokens.accountant).get(`${finance}/student-accounts`, { limit: 100 })).body);
+  const ownAccount = kid ? itemsOf<{ id?: string }>((await new Api(input.fetchImpl, input.base, input.tokens.accountant).get(`${finance}/student-accounts`, { studentId: kid })).body)[0]?.id : undefined;
+  const otherAccount = accounts.find((a) => a.id && a.studentId !== kid)?.id;
+  if (ownAccount && otherAccount) {
+    const statement = (id: string) => `${finance}/student-accounts/${encodeURIComponent(id)}/statement`;
+    const own = await new Api(input.fetchImpl, input.base, input.tokens.parent).get(statement(ownAccount));
+    record(ok(own), `parent     GET statement of own child ${own.status} (want 2xx) ${own.ms}ms`);
+    for (const role of ['parent', 'teacher', 'staff', 'student'] as const) {
+      const r = await new Api(input.fetchImpl, input.base, input.tokens[role]).get(statement(otherAccount));
+      record(r.status === 403, `${role.padEnd(10)} GET statement of another family ${r.status} (want 403) ${r.ms}ms`);
+    }
+  } else {
+    lines.push('  note parent persona has no single linked child with an account; statement checks not run');
   }
 
   lines.push(`ROLES_RESULT passed=${passed} total=${total}`);
