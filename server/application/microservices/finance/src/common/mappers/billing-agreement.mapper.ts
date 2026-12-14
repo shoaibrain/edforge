@@ -9,7 +9,8 @@ import { agreementTermsVersionOf, BillingAgreementEntity } from '../entities/bil
 
 export function billingAgreementEntityToDto(
   entity: BillingAgreementEntity,
-  todayISO: string = new Date().toISOString().slice(0, 10),
+  /** #1793: the school's today; callers pass it from the tenant timezone. */
+  todayISO: string = new Date().toISOString().slice(0, 10), // allow-utc-today: fallback for callers without a context
 ): BillingAgreement {
   // Lazy expiry (epic §3.2): no background job flips active → expired.
   // An 'active' agreement past effectiveTo is PRESENTED as 'expired' —

@@ -16,9 +16,11 @@ import {
   ConflictException,
   ForbiddenException,
   HttpException,
+  Optional,
 } from '@nestjs/common';
-import { decodeKey, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm, academicFlag, academicFlagOn } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, matchesSearch, queryEveryPage, searchTerm, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { associationCoversDate } from './roster-as-of';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -66,6 +68,7 @@ export class SectionEnrollmentService {
     private readonly dataScopeService: DataScopeService,
     private readonly sectionRules: SectionRulesService,
     private readonly audit: AcademicAuditService,
+    @Optional() private readonly identityClient?: IdentityClientService,
   ) {}
 
   /** The student's live classrooms in a year, across every page. */
@@ -261,7 +264,7 @@ export class SectionEnrollmentService {
     // Verify enrollment date range is current (not past-exited)
     const exitDate = annualEnrollment.exitWithdrawDate || annualEnrollment.withdrawalDate;
     if (exitDate) {
-      const today = new Date().toISOString().split('T')[0];
+      const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
       if (exitDate < today) {
         throw new BadRequestException({
           code: 'STUDENT_NOT_ENROLLED_FOR_YEAR',

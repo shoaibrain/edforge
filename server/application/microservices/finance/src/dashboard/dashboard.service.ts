@@ -21,7 +21,6 @@ import { PaymentEntity } from '../common/entities/payment.entity';
 import { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
-import { todayIsoDate } from '../common/mappers/invoice.mapper';
 import { fromPaisa, subMoney, toPaisa } from '../common/utils/money';
 import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
@@ -385,7 +384,8 @@ export class DashboardService {
     let draftAmount = 0;
     let agreementInvoiceCount = 0;
     let agreementInvoiceAmount = 0;
-    const today = todayIsoDate();
+    // #1793: agreement coverage on the school's day, like the rest of this method.
+    const today = todayLocal;
 
     // FB-5.5 — lazy-expiry re-check on the stored-active rows: stored
     // status is never trusted alone (epic §3.2); a stale `active` row past
