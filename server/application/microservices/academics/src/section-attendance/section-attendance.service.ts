@@ -83,11 +83,10 @@ const SAVED = new Set(['created', 'updated', 'cleared']);
 /** A single-row save's outcome as the route's answer: nothing for a save, else the matching 4xx. */
 export function throwUnlessSaved(o: ReplayableOutcome): void {
   if (o.result !== 'conflict' && o.result !== 'refused' && o.result !== 'failed') return;
-  const meta = { studentId: o.studentId, ...('currentVersion' in o && { currentVersion: o.currentVersion }), ...('ownerSectionId' in o && { ownerSectionId: o.ownerSectionId, ownerStatus: o.ownerStatus }) };
+  const meta = { studentId: o.studentId, ...('currentVersion' in o && { currentVersion: o.currentVersion }) };
   if (o.code === 'SECTION_NOT_FOUND') throw new NotFoundException({ code: o.code, message: 'Classroom not found.', meta });
   const messages: Record<string, string> = {
     ATTENDANCE_VERSION_CONFLICT: 'This mark changed since you loaded it. Refresh and try again.',
-    ATTENDANCE_DAY_OWNED: 'Another classroom already recorded this student for the day. You can still mark Late or Excused here.',
     SECTION_DELETED: 'This classroom was deleted.',
     SECTION_CLOSED: 'This classroom is closed; reopen it to make changes.',
     ATTENDANCE_STUDENT_NOT_ON_ROSTER: 'This student is not on the classroom roster on that date.',

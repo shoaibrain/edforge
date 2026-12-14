@@ -55,7 +55,7 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     const h = build();
     h.writer.write.mockResolvedValue([
       { studentId: S1, result: 'updated', version: 3, ownerSectionId: SECTION },
-      { studentId: S2, result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'other', ownerStatus: 'present' },
+      { studentId: S2, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' },
       { studentId: S3, result: 'failed', code: 'ATTENDANCE_CONTENDED' },
     ]);
     const res = await h.service.recordBulkSectionAttendance(bulk as any, context);
@@ -66,7 +66,7 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
       expect.objectContaining({ studentId: S2, expectedVersion: 'any' }),
       expect.objectContaining({ studentId: S3, expectedVersion: 'any' }),
     ]);
-    expect(res).toMatchObject({ success: false, recordsCreated: 0, recordsUpdated: 1, errors: [{ studentId: S2, error: 'ATTENDANCE_DAY_OWNED' }, { studentId: S3, error: 'ATTENDANCE_CONTENDED' }] });
+    expect(res).toMatchObject({ success: false, recordsCreated: 0, recordsUpdated: 1, errors: [{ studentId: S2, error: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' }, { studentId: S3, error: 'ATTENDANCE_CONTENDED' }] });
     expect(res.outcomes).toHaveLength(3);
     expect(h.ddb.batchGetItems).not.toHaveBeenCalled();
     expect(h.ddb.putItem).not.toHaveBeenCalled();
@@ -87,11 +87,11 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     expect(h.writer.write).not.toHaveBeenCalled();
   });
 
-  it('single save: a day owned by another classroom is 409 with the owner', async () => {
+  it('single save: a closed classroom is 409 with its code', async () => {
     const h = build();
-    h.writer.write.mockResolvedValue([{ studentId: S1, result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'other', ownerStatus: 'present' }]);
+    h.writer.write.mockResolvedValue([{ studentId: S1, result: 'refused', code: 'SECTION_CLOSED' }]);
     await expect(h.service.recordSectionAttendance({ schoolId: SCHOOL, sectionId: SECTION, date: DATE, studentId: S1, status: 'absent' } as any, context))
-      .rejects.toMatchObject({ status: 409, response: { code: 'ATTENDANCE_DAY_OWNED', meta: { ownerSectionId: 'other', ownerStatus: 'present' } } });
+      .rejects.toMatchObject({ status: 409, response: { code: 'SECTION_CLOSED' } });
   });
 
   it('correction: keeps the fields it does not change, sends the loaded version, and returns the saved mark', async () => {

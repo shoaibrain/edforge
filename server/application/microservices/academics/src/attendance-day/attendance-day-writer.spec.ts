@@ -155,17 +155,16 @@ describe('AttendanceDayWriter — create, update and clear (ATT-S1.02)', () => {
 });
 
 describe('AttendanceDayWriter — one owner per day', () => {
-  it('another section may add Late or Excused, but not Present or Absent, while the first owns the day', async () => {
+  it('a later class records its own Present or Absent; the day stays with the first attending class', async () => {
     const db = school();
     await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
-    const [owned] = await db.writer.write({} as never, ctx, req('sec-b', 'm2', [set('stu-1', 'absent')]));
-    expect(owned).toEqual({ studentId: 'stu-1', result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'sec-a', ownerStatus: 'present' });
-    expect(db.mark('sec-b', 'stu-1')).toBeUndefined();
-    const [late] = await db.writer.write({} as never, ctx, req('sec-b', 'm3', [set('stu-1', 'late')]));
-    expect(late).toMatchObject({ result: 'created', ownerSectionId: 'sec-a' });
+    const [absent] = await db.writer.write({} as never, ctx, req('sec-b', 'm2', [set('stu-1', 'absent')]));
+    expect(absent).toMatchObject({ result: 'created', ownerSectionId: 'sec-a' });
+    expect(db.mark('sec-b', 'stu-1')).toMatchObject({ status: 'absent' });
+    expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-a', schoolDay: { status: 'present' } });
   });
 
-  it('concurrent first writes: the loser re-reads, finds the day owned and writes nothing contradictory', async () => {
+  it('concurrent first writes: the loser re-reads, keeps the winner as owner and adds its own mark', async () => {
     const db = school();
     // sec-b's first Present commits after sec-a read the empty day and before sec-a commits.
     db.land(() => {
@@ -176,9 +175,8 @@ describe('AttendanceDayWriter — one owner per day', () => {
       });
     });
     const [a] = await db.writer.write({} as never, ctx, req('sec-a', 'ma', [set('stu-1', 'present')]));
-    expect(a).toEqual({ studentId: 'stu-1', result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'sec-b', ownerStatus: 'present' });
-    expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
-    expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-b', version: 1 });
+    expect(a).toMatchObject({ result: 'created', ownerSectionId: 'sec-b' });
+    expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-b', version: 2, sections: { 'sec-a': { status: 'present' }, 'sec-b': { status: 'present' } } });
     expect(db.ddb.transactWrite).toHaveBeenCalledTimes(2);
   });
 
@@ -282,8 +280,6 @@ describe('AttendanceDayWriter — days saved before the cutover (ATT-S1.03)', ()
   it('a day with marks but no day-state is seeded from them, so the earlier attending section still owns it', async () => {
     const db = school();
     legacy(db, 'sec-a', 'stu-1', 'present', { version: 1 });
-    const [out] = await db.writer.write({} as never, ctx, req('sec-b', 'm1', [set('stu-1', 'absent')]));
-    expect(out).toMatchObject({ result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'sec-a' });
     const [late] = await db.writer.write({} as never, ctx, req('sec-b', 'm2', [set('stu-1', 'late')]));
     expect(late).toMatchObject({ result: 'created', ownerSectionId: 'sec-a' });
     expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-a', version: 1, sections: { 'sec-a': { status: 'present', version: 1 }, 'sec-b': { status: 'late', version: 1 } } });

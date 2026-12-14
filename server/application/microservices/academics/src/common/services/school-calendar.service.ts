@@ -340,11 +340,21 @@ export class SchoolCalendarService {
 
   private window(query: SchoolCalendarQuery, system: SchoolCalendarSystem, year: { startDate: string; endDate: string }) {
     if (query.calendarMonth) {
+      let month: { startDate: string; endDate: string };
       try {
-        return calendarMonthWindow(query.calendarMonth, system);
+        month = calendarMonthWindow(query.calendarMonth, system);
       } catch (err) {
         throw new BadRequestException({ code: 'INVALID_CALENDAR_MONTH', message: (err as Error).message, meta: { calendarMonth: query.calendarMonth, calendarSystem: system } });
       }
+      // #1716: an AD month read as BS (2026-12 → 1970) is a valid BS month that no school year touches.
+      if (month.endDate < year.startDate || month.startDate > year.endDate) {
+        throw new BadRequestException({
+          code: 'CALENDAR_MONTH_OUTSIDE_YEAR',
+          message: `calendarMonth ${query.calendarMonth} is not in this academic year; give the month in the school's ${system === 'gregorian' ? 'Gregorian' : 'Bikram Sambat'} calendar.`,
+          meta: { calendarMonth: query.calendarMonth, calendarSystem: system },
+        });
+      }
+      return month;
     }
     if (!query.from && !query.to) return year;
     const startDate = query.from ?? year.startDate;
