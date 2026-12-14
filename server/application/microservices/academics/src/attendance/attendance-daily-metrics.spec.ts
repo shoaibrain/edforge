@@ -69,7 +69,7 @@ describe('periodMetric — weighted, never a mean of daily rates (#1674)', () =>
       { dayState: 'unavailable' },
     ] as any[];
     // mean of daily expected rates = (100 + 50 + 0) / 3 = 50; weighted = 25 / 80 = 31.25 -> 31.3
-    expect(periodMetric(days)).toEqual({ schoolDays: 3, unmarkedDays: 1, unavailableDays: 1, expectedRate: 31.3, markedRate: 100, coveragePct: 31.3 });
+    expect(periodMetric(days)).toEqual({ schoolDays: 3, unmarkedDays: 1, unavailableDays: 1, offDaysWithRecords: 0, expectedRate: 31.3, markedRate: 100, coveragePct: 31.3 });
     expect(periodMetric([])).toMatchObject({ expectedRate: null, markedRate: null, coveragePct: null });
   });
 });

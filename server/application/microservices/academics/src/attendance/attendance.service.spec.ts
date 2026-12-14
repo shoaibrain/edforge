@@ -287,7 +287,7 @@ describe('AttendanceService.getDailyAttendanceSummary (S4.T5 policy-weighted rat
     const summary = await svc.getDailyAttendanceSummary(SCHOOL, '2026-06-17', ctx, YEAR);
 
     // attendingWeight = present(1) + half_day(0.5) + absent(0) + excused(0) = 1.5
-    // rate = 1.5 / 4 enrolled = 37.5%  (old whole-day half_day counting → 50%)
+    // rate = 1.5 / 4 marked = 37.5%  (old whole-day half_day counting → 50%)
     expect(summary.attendanceRate).toBe(37.5);
     // every enrolled student has a record → 100% coverage
     expect(summary.coveragePct).toBe(100);
@@ -302,9 +302,10 @@ describe('AttendanceService.getDailyAttendanceSummary (S4.T5 policy-weighted rat
 
     const summary = await svc.getDailyAttendanceSummary(SCHOOL, '2026-06-17', ctx, YEAR);
 
-    // 1 of 4 enrolled recorded → 25% coverage; rate = 1/4 = 25%
+    // 1 of 4 enrolled recorded → 25% coverage; the rate is among the marked (#1789)
     expect(summary.coveragePct).toBe(25);
-    expect(summary.attendanceRate).toBe(25);
+    expect(summary.attendanceRate).toBe(100);
+    expect(summary.expectedRate).toBe(25);
   });
 });
 
