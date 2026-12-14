@@ -14,6 +14,7 @@ import {
   moveStudentBetweenSectionsSchema,
   reopenSectionSchema,
   sectionRollNumbersSchema,
+  sectionAttentionQuerySchema,
   sectionTimetableQuerySchema,
   updateSectionSchema,
   type CheckSectionRequestDto,
@@ -28,6 +29,7 @@ import {
   type SectionMoveResponseDto,
   type SectionRollNumbersResponseDto,
   type SectionTimetableResponseDto,
+  type SectionAttentionResponseDto,
 } from '@aibrains/shared-types';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { StrictBody } from '../common/dto/strict-body';
@@ -42,7 +44,6 @@ import {
   Param,
   Query,
   UseGuards,
-  UseInterceptors,
   Req,
   Res,
   HttpCode,
@@ -57,8 +58,6 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
-import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
-import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
   SectionResponseDto,
   StudentSectionResponseDto,
@@ -86,6 +85,7 @@ import { SectionLifecycleService } from './section-lifecycle.service';
 import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { SectionsSummaryService } from './sections-summary.service';
 import { SectionTimetableService } from './section-timetable.service';
+import { SectionAttentionService } from './section-attention.service';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -115,6 +115,7 @@ export class SectionsController {
     private readonly rosterPdf: SectionRosterPdfService,
     private readonly summaryService: SectionsSummaryService,
     private readonly timetableService: SectionTimetableService,
+    private readonly attentionService: SectionAttentionService,
   ) {}
 
   /**
@@ -139,12 +140,12 @@ export class SectionsController {
    * List sections for a school
    * GET /academics/sections?schoolId=xxx
    * R4B-11: `view=timetable&date=&(teacher=me|staffId|studentId|sectionId|scope=school)` is the day's ordered timetable.
+   * FE#1050: `view=attention[&academicYearId][&date]` is the school's setup problems.
+   * Never cached: an edit must show at once (#1737).
    */
   @Get()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'view' })
-  @UseInterceptors(CacheHeaderInterceptor)
-  @CacheTTL(300)
   async listSections(
     @Query('schoolId') schoolId: string,
     @Query('limit') limit: string,
@@ -165,9 +166,22 @@ export class SectionsController {
     @Query('sectionId') sectionId?: string,
     @Query('scope') scope?: string,
     @Res({ passthrough: true }) res?: Response,
-  ): Promise<SectionListResponseDto | SectionTimetableResponseDto> {
+  ): Promise<SectionListResponseDto | SectionTimetableResponseDto | SectionAttentionResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
+    res?.setHeader('Cache-Control', 'private, no-store');
+
+    if (view === 'attention') {
+      const parsed = sectionAttentionQuerySchema.safeParse({ schoolId, view, date, academicYearId: academicYearId || undefined });
+      if (!parsed.success) {
+        throw new BadRequestException({
+          code: 'INVALID_ATTENTION_QUERY',
+          message: parsed.error.issues[0]?.message ?? 'Invalid attention query',
+          meta: { fields: [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? 'view')))] },
+        });
+      }
+      return this.attentionService.attention(parsed.data, context);
+    }
 
     if (view !== undefined) {
       const parsed = sectionTimetableQuerySchema.safeParse({
@@ -181,7 +195,6 @@ export class SectionsController {
           meta: { fields: [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? 'view')))] },
         });
       }
-      res?.setHeader('Cache-Control', 'private, no-store');
       return this.timetableService.timetable(parsed.data, context);
     }
 
