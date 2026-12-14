@@ -14,6 +14,8 @@ import {
   Tooltip,
   ToggleButton,
   ToggleButtonGroup,
+  FormControlLabel,
+  Switch,
 } from "@mui/material";
 import {
   Add as AddIcon,
@@ -31,6 +33,7 @@ import { useTenants } from "../../hooks/useTenants";
 import { TIER_COLORS, STATUS_COLORS } from "../../constants/pricing";
 import { TENANT_TAG_OPTIONS } from "../../constants/tenant";
 import type { TenantTag } from "@aibrains/shared-types";
+import { isTenantInactive, tenantStatusLabel } from "./tenantListStatus";
 import "../../styles/index.css";
 
 /**
@@ -130,13 +133,14 @@ const TenantCard = React.memo<{
     const email =
       tenant.tenantData?.email || (tenant as any).email || "No email";
     const tier = tenant.tenantData?.tier || (tenant as any).tier || "unknown";
-    const status =
-      tenant.tenantRegistrationData?.registrationStatus ||
-      (tenant as any).registrationStatus ||
-      (tenant as any).status ||
-      (tenant as any).state ||
-      (tenant as any).tenantStatus ||
-      "complete";
+    const status = tenantStatusLabel({
+      sbtaws_active: tenant.sbtaws_active,
+      registrationStatus: tenant.tenantRegistrationData?.registrationStatus || (tenant as any).registrationStatus,
+      status:
+        (tenant as any).status ||
+        (tenant as any).state ||
+        (tenant as any).tenantStatus,
+    });
     const isActive = tenant.sbtaws_active !== false;
     const country = tenant.tenantData?.country || "";
     const useFederation = tenant.tenantData?.useFederation || "";
@@ -228,20 +232,22 @@ const TenantCard = React.memo<{
           </Typography>
 
           <div className="tenant-card-chips">
-            <Chip
-              label={tenantData.tenantTagLabel}
-              color={TAG_CHIP_COLOR[tenantData.tenantTag]}
-              size="small"
-              variant={tenantData.tenantTag === "production" ? "filled" : "outlined"}
-            />
+            {tenantData.isActive && (
+              <Chip
+                label={tenantData.tenantTagLabel}
+                color={TAG_CHIP_COLOR[tenantData.tenantTag]}
+                size="small"
+                variant={tenantData.tenantTag === "production" ? "filled" : "outlined"}
+              />
+            )}
             <Chip
               label={tenantData.tier.toUpperCase()}
               color={getTierColor(tenantData.tier.toLowerCase()) as any}
               size="small"
             />
             <Chip
-              label={tenantData.status.toUpperCase()}
-              color={getStatusColor(tenantData.status.toLowerCase()) as any}
+              label={tenantData.status}
+              color={(tenantData.isActive ? getStatusColor(tenantData.status.toLowerCase()) : "default") as any}
               size="small"
             />
           </div>
@@ -319,6 +325,26 @@ const TenantList: React.FC = () => {
     url.searchParams.set("tag", next);
     window.history.replaceState({}, "", url.toString());
   }, []);
+
+  // Deleted tenants stay hidden unless asked for (?deleted=1), composing with ?tag=.
+  const [showDeleted, setShowDeleted] = useState<boolean>(
+    () => new URLSearchParams(window.location.search).get("deleted") === "1",
+  );
+  const handleShowDeleted = useCallback((_: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+    setShowDeleted(checked);
+    const url = new URL(window.location.href);
+    if (checked) url.searchParams.set("deleted", "1");
+    else url.searchParams.delete("deleted");
+    window.history.replaceState({}, "", url.toString());
+  }, []);
+  const visibleTenants = useMemo(
+    () =>
+      tenants.filter(
+        (t: Tenant & Record<string, any>) =>
+          (showDeleted || !isTenantInactive(t)) && matchesFilter(tenantTagFor(t), tagFilter),
+      ),
+    [tenants, showDeleted, tagFilter],
+  );
 
   const navigate = useNavigate();
 
@@ -432,7 +458,11 @@ const TenantList: React.FC = () => {
           </Button>
         </Box>
 
-        <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 2 }}>
+        <Box sx={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 2, mb: 2 }}>
+          <FormControlLabel
+            control={<Switch size="small" checked={showDeleted} onChange={handleShowDeleted} />}
+            label="Show deleted"
+          />
           <ToggleButtonGroup
             value={tagFilter}
             exclusive
@@ -457,10 +487,7 @@ const TenantList: React.FC = () => {
         )}
 
         <Grid container spacing={3}>
-          {tenants
-            .filter((tenant: Tenant & Record<string, any>) =>
-              matchesFilter(tenantTagFor(tenant), tagFilter),
-            )
+          {visibleTenants
             .map((tenant: Tenant & Record<string, any>, index) => {
               const tenantId = tenant.tenantId || `tenant-${index}`;
               return (
@@ -484,7 +511,7 @@ const TenantList: React.FC = () => {
         </Grid>
 
         {tenants.length > 0 &&
-          tenants.filter((t) => matchesFilter(tenantTagFor(t), tagFilter)).length === 0 && (
+          visibleTenants.length === 0 && (
             <Box sx={{ display: "flex", justifyContent: "center", mt: 3 }}>
               <Typography variant="body2" color="text.secondary">
                 No tenants match the current filter.{" "}
