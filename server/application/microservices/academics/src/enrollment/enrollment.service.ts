@@ -1416,7 +1416,8 @@ export class EnrollmentService {
     this.logger.debug(`getEnrollmentSummary: entry, schoolId=${schoolId}, yearId=${academicYearId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     // CORE-12.B01 — the same definition the dashboard overview uses.
-    const counts = summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId), new Date(), recentSince);
+    const counts = summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId), new Date(), recentSince,
+      await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
     this.logger.debug(`getEnrollmentSummary: totalEnrolled=${counts.totalEnrolled}, recentEnrollments=${counts.recentEnrollments}, recentWithdrawals=${counts.recentWithdrawals}`);
     return { schoolId, academicYearId, ...counts, ...(recentSince && { recentSince }) };
   }

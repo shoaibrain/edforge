@@ -23,7 +23,7 @@
 
 import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag, localIsoDate } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
@@ -287,7 +287,7 @@ export class DataScopeService {
       // #1628 R4B-1: the teacher's sections are the ones they are on today by
       // `teachesOnDate` (staff[] plus dated staffHistory), the same rule the
       // section-staff write grant and the "sections I teach" reads use.
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
       const sections = (await this.everyGSI1Page<CourseSection>(
         client,
         GSIKeyBuilder.schoolScope(context.tenantId, schoolId),

@@ -175,7 +175,7 @@ export class DashboardService {
       }
       return date;
     }
-    return localIsoDate(await this.identityClient?.getTenantTimezone(context).catch(() => null) ?? null);
+    return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
   }
 
   private async attendanceTrend(schoolId: string, end: string, context: RequestContext) {
@@ -216,7 +216,8 @@ export class DashboardService {
   ): Promise<DashboardEnrollmentSummary> {
     try {
       if (!academicYearId) return summariseEnrollments([]);
-      return summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId));
+      return summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId), new Date(), undefined,
+        await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
     } catch (error) {
       this.logger.error(
         `Enrollment summary failed for school=${schoolId} year=${academicYearId}`,

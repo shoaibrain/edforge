@@ -1,0 +1,12 @@
+# #1793 baseline: UTC-today sites that predate check-no-utc-today.sh. Lower a count when you fix one; never raise it.
+# <count> <path>
+1 server/application/microservices/academics/src/common/mappers/student.mapper.ts
+2 server/application/microservices/academics/src/promotion/promotion-commit.service.ts
+1 server/application/microservices/academics/src/sections/section-enrollment.service.ts
+3 server/application/microservices/academics/src/students/students.service.ts
+1 server/application/microservices/finance/src/webhooks/enrollment-webhook.controller.ts
+1 server/application/microservices/identity/src/academic-years/academic-years.service.ts
+2 server/application/microservices/identity/src/schools/bell-schedule.service.ts
+1 server/application/microservices/identity/src/schools/class-period.service.ts
+1 server/application/microservices/identity/src/schools/schools.service.ts
+1 server/application/microservices/identity/src/staff/staff.controller.ts

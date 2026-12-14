@@ -153,7 +153,7 @@ export class CalendarFeedsService {
     if (user.globalRole !== 'TenantAdmin' && !CalendarFeedsService.activeAssignment(assignment, now)) return null;
     if (!school || RETIRED_SCHOOL_STATUSES.has(String(school.status)) || (school as { archivedAt?: string }).archivedAt) return null;
 
-    const today = now.toISOString().slice(0, 10);
+    const today = now.toISOString().slice(0, 10); // allow-utc-today: a feed window of weeks either side; a 5:45 h edge moves nothing a subscriber sees
     const events = await this.events(system, tenantId, schoolId, addDays(today, -PAST_DAYS), addDays(today, FUTURE_DAYS));
     return buildCalendar(school.name || 'School calendar', events, now);
   }

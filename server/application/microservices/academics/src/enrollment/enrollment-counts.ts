@@ -1,3 +1,5 @@
+import { localIsoDate } from '@app/common-utils';
+import { addDaysUTC } from '../common/school-calendar';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { GSIKeyBuilder } from '../common/entities/base.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
@@ -18,11 +20,14 @@ export interface EnrollmentCounts {
 
 export const isEnrolled = (status: string): boolean => status === 'enrolled' || status === 'active';
 
-/** `recentSince` (YYYY-MM-DD) widens or narrows the recent window, e.g. to the term start; default 30 days. */
-export function summariseEnrollments(items: Enrollment[], now: Date = new Date(), recentSince?: string): EnrollmentCounts {
+/**
+ * `recentSince` (YYYY-MM-DD) widens or narrows the recent window, e.g. to the
+ * term start; default the 30 days before the school's today in `timeZone` (#1793).
+ */
+export function summariseEnrollments(items: Enrollment[], now: Date = new Date(), recentSince?: string, timeZone?: string | null): EnrollmentCounts {
   const byGradeLevel: Record<string, number> = {};
   const byStatus: Record<string, number> = { enrolled: 0, pending: 0, withdrawn: 0, graduated: 0, transferred: 0 };
-  const since = recentSince ?? new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const since = recentSince ?? addDaysUTC(localIsoDate(timeZone, now), -30);
   let recentEnrollments = 0;
   let recentWithdrawals = 0;
   for (const e of items) {
