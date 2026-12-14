@@ -14,6 +14,7 @@
  * whole batch are the caller's, before this runs. A student-day with marks
  * but no day-state yet is seeded from those marks (`seedDayState`).
  */
+import type { SectionAttendanceRecordedContext } from '@aibrains/shared-types';
 import { createHash } from 'crypto';
 import { ConflictException } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
@@ -68,6 +69,8 @@ export interface DayWriteRequest {
   /** One per deliberate Save, reused by the client on every retry of it. */
   mutationId: string;
   rows: DayWriteRow[];
+  /** #1722: stamped on marks this request creates. */
+  recordedContext?: SectionAttendanceRecordedContext;
 }
 
 export type RowOutcome =
@@ -258,6 +261,7 @@ export class AttendanceDayWriter {
       const entity = createSectionAttendanceEntity(t, uuid(), row.studentId, req.schoolId, req.sectionId, req.date, {
         status: row.status!, courseName: section.courseName, academicYearId: req.academicYearId,
         studentName: row.studentName, checkInTime: row.checkInTime, note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
+        ...(req.recordedContext ? { recordedContext: req.recordedContext } : {}),
         recordedBy: context.userId, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
       } as never);
       items.push({ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } });
