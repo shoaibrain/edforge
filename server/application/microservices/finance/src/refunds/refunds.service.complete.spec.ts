@@ -12,7 +12,7 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 const SCHOOL = 'school-1';
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'jwt', email: 'e', role: 'Accountant' } as any;
 
-function build(opts: { requestStatus?: string; payment?: Record<string, unknown> | null } = {}) {
+function build(opts: { requestStatus?: string; payment?: Record<string, unknown> | null; closed?: Array<Record<string, unknown>> } = {}) {
   const request = {
     tenantId: 't',
     entityKey: EntityKeyBuilder.refundRequest(SCHOOL, 'refund-1'),
@@ -33,6 +33,7 @@ function build(opts: { requestStatus?: string; payment?: Record<string, unknown>
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
       key === request.entityKey ? request : key === EntityKeyBuilder.payment(SCHOOL, 'pay-1') ? payment : null,
     ),
+    queryGSI: jest.fn(async () => ({ items: opts.closed ?? [], hasMore: false })),
     updateItemWithAudit: jest.fn(async (..._args: any[]) => ({ ...request, status: 'completed' })),
     putItemWithAudit: jest.fn(),
     transactWrite: jest.fn(),
@@ -68,6 +69,27 @@ describe('RefundsService.complete', () => {
       response: { params: { requested: 1000, refunded: 600 } },
     });
     expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('is refused when another completed request already claimed the payment\'s refund', async () => {
+    const { service, dynamoDBClient } = build({
+      payment: { refunds: [refund(1000)] },
+      closed: [{ refundId: 'refund-0', paymentId: 'pay-1', amount: 1000, status: 'completed' }],
+    });
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
+      response: { params: { requested: 1000, refunded: 0 } },
+    });
+    expect(dynamoDBClient.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('ignores completed requests on other payments', async () => {
+    const { service } = build({
+      payment: { refunds: [refund(1000)] },
+      closed: [{ refundId: 'refund-9', paymentId: 'pay-2', amount: 1000, status: 'completed' }],
+    });
+
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).resolves.toBeDefined();
   });
 
   it.each([
