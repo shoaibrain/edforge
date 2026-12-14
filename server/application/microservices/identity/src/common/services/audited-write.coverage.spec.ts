@@ -34,6 +34,7 @@ describe('school audit-log writers (CORE-10.B02)', () => {
     'schools/bell-schedule.service.ts',
     'schools/calendar-date.service.ts',
     'schools/class-period.service.ts',
+    'schools/day-routine.service.ts',
     'schools/school-purge.service.ts',
     'schools/schools.service.ts',
   ])('%s passes the request context to AuditedWriteService.emit', (file) => {
@@ -53,6 +54,7 @@ describe('school audit-log writers (CORE-10.B02)', () => {
       'schools/bell-schedule.service.ts',
       'schools/calendar-date.service.ts',
       'schools/class-period.service.ts',
+      'schools/day-routine.service.ts',
       'schools/school-purge.service.ts',
       'schools/schools.service.ts',
     ]);
