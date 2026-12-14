@@ -151,6 +151,11 @@ export function clashIssues(
   times: PeriodTimes = new Map(),
 ): SectionRuleIssue[] {
   const busy = busyCells({ ...draft, staffIds: draft.staff.map((s) => s.staffId) }, sections, schoolDays);
+  const byId = new Map(sections.map((s) => [s.sectionId, s]));
+  // A co-teacher or support teacher in either classroom is the school's own arrangement (FE#1050): warn, never refuse.
+  const leadsBoth = (staffId: string, otherId: string) =>
+    draft.staff.some((m) => m.staffId === staffId && m.classroomPosition === 'TeacherOfRecord')
+    && (byId.has(otherId) ? currentStaff(byId.get(otherId)!) : []).some((m) => m.staffId === staffId && m.classroomPosition === 'TeacherOfRecord');
   const issues: SectionRuleIssue[] = [];
   const seen = new Set<string>();
   for (const b of busy) {
@@ -164,7 +169,7 @@ export function clashIssues(
       };
       issues.push(b.reason === 'teacher'
         ? {
-            code: 'SECTION_TEACHER_CLASH', severity: 'error', field: 'meetings',
+            code: 'SECTION_TEACHER_CLASH', severity: leadsBoth(b.staffId as string, b.sectionId) ? 'error' : 'warning', field: 'meetings',
             message: `A teacher already teaches ${b.label} at this time.`,
             meta: { ...slot, staffId: b.staffId as string, sectionId: b.sectionId },
           }
@@ -292,7 +297,7 @@ export class SectionRulesService {
         this.schoolDays(schoolId, context),
         this.periodTimes(schoolId, context),
       ]);
-      issues.push(...clashIssues(draft, sections, schoolDays, times));
+      issues.push(...clashIssues(draft, sections, schoolDays, times).filter((i) => i.severity === 'error'));
     }
     await this.flagged(mode, route, issues);
   }
@@ -379,8 +384,9 @@ export class SectionRulesService {
         this.periodTimes(schoolId, context),
       ]);
       if (draft.courseId) issues.push(...this.identifierIssue(sections.filter((s) => s.courseId === draft.courseId), draft, true));
-      issues.push(...clashIssues(draft, sections, schoolDays, times));
-      warnings.push(...loadWarnings(draft, sections, schoolDays));
+      const clashes = clashIssues(draft, sections, schoolDays, times);
+      issues.push(...clashes.filter((i) => i.severity === 'error'));
+      warnings.push(...clashes.filter((i) => i.severity === 'warning'), ...loadWarnings(draft, sections, schoolDays));
     }
     if (draft.maxEnrollment !== undefined && draft.enrolled !== undefined && draft.maxEnrollment < draft.enrolled) {
       issues.push({

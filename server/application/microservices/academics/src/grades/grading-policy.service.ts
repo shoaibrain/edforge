@@ -124,6 +124,9 @@ function parsePolicyFields<T>(schema: ZodType<T>, input: unknown): T {
 
 // Keep the original deterministic seed key for schools that already have it.
 const DEFAULT_POLICY_NAMESPACE = '4f2a9c7e-3b6d-4e21-9a8f-1c0d5e7b2a64';
+
+/** The id the app gives a school's first, archetype-seeded default policy. */
+export const seedPolicyId = (schoolId: string) => uuidv5(`grading-policy-default:${schoolId}`, DEFAULT_POLICY_NAMESPACE);
 const STANDARD_POLICY_NAME = 'Standard grading policy';
 
 interface DefaultSelection {
@@ -330,7 +333,7 @@ export class GradingPolicyService {
     const archetype = await this.resolveTenantArchetype(context.tenantId);
     const seed = this.buildSeedFromArchetype(archetype);
 
-    const seedId = uuidv5(`grading-policy-default:${schoolId}`, DEFAULT_POLICY_NAMESPACE);
+    const seedId = seedPolicyId(schoolId);
     const existingSeed = await this.dynamoDBClient.getItem<GradingPolicyEntity>(
       client, context.tenantId, EntityKeyBuilder.gradingPolicy(schoolId, seedId), true,
     );
@@ -851,7 +854,7 @@ export class GradingPolicyService {
   }
 }
 
-function comparePoliciesByName(a: GradingPolicyEntity, b: GradingPolicyEntity): number {
+export function comparePoliciesByName(a: GradingPolicyEntity, b: GradingPolicyEntity): number {
   return a.gsi1sk < b.gsi1sk ? -1 : a.gsi1sk > b.gsi1sk ? 1 : 0;
 }
 

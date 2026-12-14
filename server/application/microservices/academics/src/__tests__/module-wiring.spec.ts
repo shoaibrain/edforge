@@ -117,6 +117,7 @@ import { SectionLifecycleService } from '../sections/section-lifecycle.service';
 import { SectionRosterPdfService } from '../sections/section-roster-pdf.service';
 import { SectionsSummaryService } from '../sections/sections-summary.service';
 import { SectionTimetableService } from '../sections/section-timetable.service';
+import { SectionAttentionService } from '../sections/section-attention.service';
 import { PromotionEvaluatorService } from '../promotion/promotion-evaluator.service';
 import { SectionStaffAuthorityService } from '../common/services/section-staff-authority.service';
 import { SECTION_STAFF_WRITE_KEY } from '../common/decorators/section-staff-write.decorator';
@@ -206,13 +207,13 @@ describe('Course rules wiring (ACAD-2.B02)', () => {
 describe('Sections wiring (ACAD-3.B05, 3.B06, 3.B09)', () => {
   it('SectionsModule provides the classroom rules, close/reopen, the roster PDF, the audit writer and the staff-only guard with their deps', () => {
     expect(getModuleProviders(SectionsModule)).toEqual(expect.arrayContaining([
-      SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, AcademicAuditService,
+      SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SectionAttentionService, AcademicAuditService,
       AcademicAggregatesStaffOnlyGuard, IdentityClientService, DataScopeService, DynamoDBClientService,
       SchoolCalendarService, TenantMetadataReaderService,
     ]));
   });
 
-  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SchoolCalendarService, AcademicAggregatesStaffOnlyGuard])(
+  it.each([SectionRulesService, SectionLifecycleService, SectionRosterPdfService, SectionEnrollmentService, SectionsSummaryService, SectionTimetableService, SectionAttentionService, SchoolCalendarService, AcademicAggregatesStaffOnlyGuard])(
     'every constructor dependency of %p is provided by SectionsModule',
     (provider) => {
       const providers = getModuleProviders(SectionsModule);
