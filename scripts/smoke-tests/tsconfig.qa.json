@@ -34,6 +34,8 @@
     "a1-suite-bodies.spec.ts",
     "post-deploy-readonly.ts",
     "post-deploy-readonly.spec.ts",
+    "post-deploy-roles.ts",
+    "post-deploy-roles.spec.ts",
     "scheduling-calendar-e2e.ts",
     "scheduling-calendar-e2e.spec.ts",
     "attendance-baseline.ts",

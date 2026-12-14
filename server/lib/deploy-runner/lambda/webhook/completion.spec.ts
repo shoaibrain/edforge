@@ -6,6 +6,7 @@ import {
   isCodeBuildStateChangeEvent,
   parseDeployReceipt,
   parseDiffSummary,
+  parseRetestReceipt,
   sanitizeComment,
 } from './completion';
 import type { BuildInfo, Config, Deps } from './core';
@@ -24,17 +25,26 @@ const cfg: Config = {
   controlIssue: 1585,
   secretParam: '/edforge/prod/runner/webhook-secret',
   tokenParam: '/edforge/prod/runner/github-token',
+  switchParam: '/edforge/prod/runner/auto-deploy',
   maxCommentAgeSeconds: 300,
 };
 
-function fakeDeps(builds: BuildInfo[] = []) {
+function fakeDeps(builds: BuildInfo[] = [], opts: { switchValue?: string; mainSha?: string } = {}) {
+  const started: Array<{ sourceVersion: string; env: Record<string, string> }> = [];
   const comments: Array<{ issue: number; body: string; token: string }> = [];
   const requestedIds: string[][] = [];
   const logs: string[] = [];
   const deps: Deps = {
     getParameter: async (name) => (name === cfg.tokenParam ? 'gh-token' : 'webhook-secret'),
-    startBuild: async () => {
-      throw new Error('unexpected startBuild');
+    getSwitch: async () => opts.switchValue ?? '',
+    githubGet: async <T,>(path: string) => {
+      if (path.endsWith('/git/ref/heads/main')) return { object: { sha: opts.mainSha ?? SHA } } as T;
+      throw new Error(`unexpected githubGet ${path}`);
+    },
+    startBuild: async (input) => {
+      if (opts.switchValue === undefined) throw new Error('unexpected startBuild');
+      started.push(input);
+      return { id: 'edforge-deploy-runner:next-build', number: 99, env: input.env };
     },
     getBuilds: async (ids) => {
       requestedIds.push(ids);
@@ -47,7 +57,7 @@ function fakeDeps(builds: BuildInfo[] = []) {
     now: () => START_MS + 180_000,
     log: (m) => logs.push(m),
   };
-  return { deps, comments, requestedIds, logs };
+  return { deps, comments, requestedIds, logs, started };
 }
 
 function stateEvent(over: Partial<NonNullable<CodeBuildStateChangeEvent['detail']>> = {}): CodeBuildStateChangeEvent {
@@ -226,6 +236,97 @@ describe('handleBuildStateChange', () => {
     const { deps, comments } = fakeDeps([build]);
     await handleBuildStateChange(stateEvent(), cfg, deps);
     expect(comments[0].body).toContain('Health: `ok` · Smoke: `7/7` · Verdict: **GREEN**');
+  });
+
+  it('reports a retest receipt with smoke and role counts', async () => {
+    const build = runnerBuild(
+      { exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=103/103;verdict=GREEN' } },
+      { MODE: 'retest', RETEST_OF: 'edforge-deploy-runner:deploy-001' },
+    );
+    const { deps, comments } = fakeDeps([build]);
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(comments[0].body).toContain('**retest** build #14');
+    expect(comments[0].body).toContain('Retest of: `edforge-deploy-runner:deploy-001`');
+    expect(comments[0].body).toContain('Smoke: `7/7` · Roles: `103/103` · Verdict: **GREEN**');
+    expect(comments[0].body).not.toContain('/deploy run');
+  });
+
+  it('forces a retest RED when the build failed or the receipt is missing', async () => {
+    const failed = runnerBuild(
+      { status: 'FAILED', exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=103/103;verdict=GREEN' } },
+      { MODE: 'retest' },
+    );
+    const a = fakeDeps([failed]);
+    await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, a.deps);
+    expect(a.comments[0].body).toContain('Verdict: **RED**');
+    const missing = runnerBuild({}, { MODE: 'retest' });
+    const b = fakeDeps([missing]);
+    await handleBuildStateChange(stateEvent(), cfg, b.deps);
+    expect(b.comments[0].body).toContain('Smoke: `n/a` · Roles: `n/a` · Verdict: **RED**');
+  });
+
+  it('parses only a strictly structured retest receipt', () => {
+    expect(parseRetestReceipt('smoke=7/7;roles=missing;verdict=RED')).toEqual({ smoke: '7/7', roles: 'missing', verdict: 'RED' });
+    expect(parseRetestReceipt('smoke=7/7;roles=1/1;verdict=GREEN;x=1')).toBeNull();
+    expect(parseRetestReceipt(undefined)).toBeNull();
+  });
+
+  it('starts a retest after a GREEN deploy, notes it, and copies the result to the merged PR', async () => {
+    const build = runnerBuild(
+      { exportedEnv: { DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN' } },
+      { MODE: 'deploy', DIFF_BUILD_ID: 'edforge-deploy-runner:diff-001', TRIGGER_PR: '1812', AUTO_CHAIN: 'true' },
+    );
+    const { deps, comments, started } = fakeDeps([build], { switchValue: 'on' });
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(started).toHaveLength(1);
+    expect(started[0].env).toMatchObject({ MODE: 'retest', RETEST_OF: SAMPLE_BUILD_ID, TRIGGER_PR: '1812' });
+    expect(comments.map((c) => c.issue)).toEqual([1585, 1812]);
+    expect(comments[0].body).toContain('Retest started: build #99');
+    expect(comments[1].body).toBe(comments[0].body);
+  });
+
+  it('starts no retest and posts no PR comment while the switch is off', async () => {
+    const build = runnerBuild(
+      { exportedEnv: { DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN' } },
+      { MODE: 'deploy', DIFF_BUILD_ID: 'edforge-deploy-runner:diff-001' },
+    );
+    const { deps, comments, started } = fakeDeps([build], { switchValue: 'off' });
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(started).toHaveLength(0);
+    expect(comments.map((c) => c.issue)).toEqual([1585]);
+    expect(comments[0].body).not.toContain('Retest');
+  });
+
+  it('explains on the control issue and the PR why an auto diff was not deployed', async () => {
+    const build = runnerBuild(
+      {
+        exportedEnv: {
+          DIFF_SUMMARY: 'shared-infra-stack:+1~2-1:pass;tenant-template-stack-basic:+0~10-0:pass',
+          DIFF_CLASS: 'shared-infra-stack:other;tenant-template-stack-basic:function-only',
+        },
+      },
+      { AUTO_CHAIN: 'true', TRIGGER_PR: '1812' },
+    );
+    const { deps, comments, started } = fakeDeps([build], { switchValue: 'on' });
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(started).toHaveLength(0);
+    expect(comments.map((c) => c.issue)).toEqual([1585, 1812]);
+    expect(comments[0].body).toContain('/deploy run all-basic-ordered');
+    expect(comments[0].body).toContain('Not auto-deployed: `shared-infra-stack` changes more than function code (other)');
+  });
+
+  it('still posts the completion comment when the automatic step throws', async () => {
+    const build = runnerBuild(
+      { exportedEnv: { DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN' } },
+      { MODE: 'deploy', DIFF_BUILD_ID: 'edforge-deploy-runner:diff-001' },
+    );
+    const { deps, comments } = fakeDeps([build], { switchValue: 'on' });
+    deps.startBuild = async () => {
+      throw new Error('boom');
+    };
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(comments[0].body).toContain('Verdict: **GREEN**');
+    expect(comments[0].body).toContain('The automatic next step failed');
   });
 
   it('reports a failed smoke as RED', async () => {

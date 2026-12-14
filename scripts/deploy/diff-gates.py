@@ -16,6 +16,13 @@
       CloudFormation would reject the deploy with "Cannot update export ... as
       it is in use".
 
+  diff-gates.py classify <raw-diff-log>
+      Prints `noop`, `function-only` or `other`. `function-only` means every
+      changed resource is an in-place update of a Lambda function or of an
+      allowlisted custom resource, and there is no IAM or security group
+      section. The webhook bridge auto-deploys only noop and function-only
+      diffs; anything else waits for the owner.
+
   diff-gates.py --self-test
 
 Prints findings only; never prints parameter values.
@@ -115,6 +122,30 @@ def check_changes(lines: list[str]) -> list[str]:
         for item in dict.fromkeys(iam):
             problems.append(f"IAM or security group change needs ALLOW_IAM_CHANGES=true: {item}")
     return problems
+
+
+CHANGE_LINE = re.compile(r"^\[[-~+]\] ")
+
+
+def classify(lines: list[str]) -> str:
+    clean = [ANSI.sub("", line) for line in lines]
+    if any(s in line for s in GUARDED_SECTIONS for line in clean):
+        return "other"
+    changed = [line for line in clean if CHANGE_LINE.match(line)]
+    if not changed:
+        return "noop"
+    resources = parse_resources(changed)
+    if len(resources) != len(changed):
+        return "other"
+    for r in resources:
+        if r["op"] != "~":
+            return "other"
+        if r["type"] == "AWS::Lambda::Function" and not r["replace"]:
+            continue
+        if r["type"].startswith("Custom::") and r["logical_id"] in CUSTOM_REPLACE_ALLOWLIST:
+            continue
+        return "other"
+    return "function-only"
 
 
 def custom_notes(lines: list[str]) -> list[str]:
@@ -317,6 +348,26 @@ def self_test() -> int:
         print(f"FAIL: custom_notes: {notes}", file=sys.stderr)
         failed += 1
 
+    classify_cases = [
+        ("empty diff is noop", ["Resources\n", "There were no differences\n"], "noop"),
+        ("function update", ["Resources\n", "[~] AWS::Lambda::Function IdentityFn IdentityFn1234 \n",
+                             "[~] Custom::AWS CreateTenantMapping/Resource CreateTenantMappingA61F466B may be replaced\n"], "function-only"),
+        ("coloured function update", ["\x1b[33m[~]\x1b[39m AWS::Lambda::Function A B \n"], "function-only"),
+        ("function replace", ["[~] AWS::Lambda::Function A B replace\n"], "other"),
+        ("function added", ["[+] AWS::Lambda::Function A B\n"], "other"),
+        ("function removed", ["[-] AWS::Lambda::Function A B destroy\n"], "other"),
+        ("api change", ["[~] AWS::Lambda::Function A B \n", "[~] AWS::ApiGateway::RestApi Api ApiABCD \n"], "other"),
+        ("table change", ["[~] AWS::DynamoDB::Table T T1 \n"], "other"),
+        ("iam section", ["[~] AWS::Lambda::Function A B \n", "IAM Statement Changes\n"], "other"),
+        ("other custom", ["[~] Custom::SesIdentityPolicy Pol PolABC \n"], "other"),
+        ("unparsed change line", ["[~] Output Foo\n"], "other"),
+    ]
+    for name, lines, expect in classify_cases:
+        got = classify(lines)
+        if got != expect:
+            print(f"FAIL: classify {name}: {got} != {expect}", file=sys.stderr)
+            failed += 1
+
     if failed:
         return 1
     print(f"diff-gates self-test OK ({len(cases)} change cases, export cases)")
@@ -332,6 +383,10 @@ def main(argv: list[str]) -> int:
         for note in custom_notes(lines):
             print(f"    note: {note}", flush=True)
         return report("changes", check_changes(lines))
+    if len(argv) == 2 and argv[0] == "classify":
+        with open(argv[1], encoding="utf-8", errors="replace") as fh:
+            print(classify(fh.readlines()))
+        return 0
     if len(argv) == 4 and argv[0] == "exports":
         with open(argv[3], encoding="utf-8", errors="replace") as fh:
             return report("exports", check_exports(argv[1], argv[2], fh.readlines()))

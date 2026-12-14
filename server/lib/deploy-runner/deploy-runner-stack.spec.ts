@@ -235,6 +235,7 @@ describe('DeployRunnerStack webhook bridge', () => {
           CONTROL_ISSUE: '42',
           SECRET_PARAM: '/edforge/prod/runner/webhook-secret',
           TOKEN_PARAM: '/edforge/prod/runner/github-token',
+          SWITCH_PARAM: '/edforge/prod/runner/auto-deploy',
         }),
       },
     });
@@ -272,7 +273,7 @@ describe('DeployRunnerStack webhook bridge', () => {
     expect(Object.keys(vars).some((k) => /SECRET$|TOKEN$|PASSWORD/.test(k))).toBe(false);
   });
 
-  it('can only start and read builds of the runner and read its two parameters', () => {
+  it('can only start and read builds of the runner and read its three parameters', () => {
     const statements = bridgeRole();
     const allows = statements.filter((s) => s.Effect === 'Allow');
     expect(allows.map((s) => s.Sid)).toEqual(['StartAndReadRunnerBuilds', 'ReadWebhookSecrets', 'WriteOwnLogs']);
@@ -284,6 +285,7 @@ describe('DeployRunnerStack webhook bridge', () => {
     const ssmResources = JSON.stringify(ssm?.Resource);
     expect(ssmResources).toContain('parameter/edforge/prod/runner/webhook-secret');
     expect(ssmResources).toContain('parameter/edforge/prod/runner/github-token');
+    expect(ssmResources).toContain('parameter/edforge/prod/runner/auto-deploy');
     expect(ssmResources).not.toContain('*');
     const deny = statements.find((s) => s.Effect === 'Deny');
     expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:*', 'cognito-idp:*', 'codebuild:UpdateProject']));

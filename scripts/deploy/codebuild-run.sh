@@ -9,9 +9,11 @@
 #   scripts/deploy/codebuild-run.sh summary     # sanitized summary for CloudWatch
 #   scripts/deploy/codebuild-run.sh diff-summary # compact stack:+A~M-D:gate string for DIFF_SUMMARY
 #   scripts/deploy/codebuild-run.sh receipt     # health/smoke/verdict string for DEPLOY_RECEIPT
+#   scripts/deploy/codebuild-run.sh diff-class  # stack:noop|function-only|other;... for DIFF_CLASS
+#   scripts/deploy/codebuild-run.sh retest-receipt # smoke/roles/verdict string for RETEST_RECEIPT
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
-# Inputs (build env): PROFILE, STACKS, MODE (diff|deploy), GIT_REF, DIFF_BUILD_ID,
+# Inputs (build env): PROFILE, STACKS, MODE (diff|deploy|retest), GIT_REF, DIFF_BUILD_ID,
 # ALLOW_IAM_CHANGES, ALLOW_DDB_CHANGES, plus RUNNER_PROFILE / RUNNER_PROJECT_NAME
 # baked into the project by server/lib/deploy-runner/deploy-runner-stack.ts.
 #
@@ -22,7 +24,9 @@
 # flag is true, and no change to an export another stack imports.
 # A deploy build ends with a read-only smoke on the internal test tenant
 # (scripts/smoke-tests/post-deploy-readonly.ts); a failed or unconfigured smoke
-# fails the build.
+# fails the build. A MODE=retest build deploys and diffs nothing: it runs that
+# smoke and the read-only role retest (post-deploy-roles.ts) on the commit
+# that just went GREEN.
 
 set -euo pipefail
 
@@ -47,6 +51,8 @@ REQUIRED_KEYS="CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS"
 FORBIDDEN_KEYS="CDK_PARAM_SBT_SCRIPT_JOBS"
 # SecureString leaves under /edforge/<PROFILE>/smoke/ (scripts/deploy/README.md).
 SMOKE_LEAVES="USERNAME PASSWORD SCHOOL_ID TENANT_NAME"
+# Read only by MODE=retest: the agent persona bundle (EDFORGE_TEST_PERSONAS).
+RETEST_LEAVES="PERSONAS_KEY"
 
 fail() {
   echo "FATAL: $*" >&2
@@ -95,8 +101,8 @@ check_common_inputs() {
   [[ -n "${PROFILE:-}" ]] || fail "PROFILE is required"
   [[ "$PROFILE" == "$RUNNER_PROFILE" ]] || fail "PROFILE '$PROFILE' does not match this runner's profile '$RUNNER_PROFILE'"
   case "${MODE:-}" in
-    diff|deploy) ;;
-    *) fail "MODE must be 'diff' or 'deploy' (got '${MODE:-}')" ;;
+    diff|deploy|retest) ;;
+    *) fail "MODE must be 'diff', 'deploy' or 'retest' (got '${MODE:-}')" ;;
   esac
 }
 
@@ -149,6 +155,7 @@ print("\t".join([
 BINFMT_IMAGE="tonistiigi/binfmt:qemu-v9.2.2-52@sha256:1b804311fe87047a4c96d38b4b3ef6f62fca8cd125265917a9e3dc3c996c39e6"
 
 cmd_emulation() {
+  [[ "${MODE:-}" == "retest" ]] && { echo "==> MODE=retest: no Docker bundling"; return 0; }
   echo "==> Registering arm64 emulation for Docker bundling"
   docker run --privileged --rm "$BINFMT_IMAGE" --install arm64 >/dev/null
   # Registration lands in the Docker host's kernel; the build container cannot
@@ -163,6 +170,7 @@ cmd_emulation() {
 # bundles stale types). Then refuses if any workspace package imported by the
 # CDK app or the services still has no built entry point.
 cmd_packages() {
+  [[ "${MODE:-}" == "retest" ]] && { echo "==> MODE=retest: no workspace packages needed"; return 0; }
   echo "==> Building workspace packages"
   (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null)
   (cd "$REPO_ROOT" && npm --workspace=packages/tenant-settings-resolver run build >/dev/null)
@@ -265,7 +273,7 @@ health() {
 # names only.
 load_smoke_inputs() {
   # shellcheck disable=SC2086
-  python3 - "$PROFILE" "$1" "$REDACT_VALUES" $SMOKE_LEAVES <<'PY'
+  python3 - "$PROFILE" "$1" "$REDACT_VALUES" $SMOKE_LEAVES ${2:-} <<'PY'
 import json, os, shlex, subprocess, sys
 from urllib.parse import urlparse
 
@@ -306,6 +314,47 @@ with os.fdopen(fd, "w", encoding="utf-8") as fh:
     fh.write("".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items()))
 print(f"    smoke inputs: {', '.join(values)}")
 PY
+}
+
+# Read-only role retest (MODE=retest). Appends
+# "roles post-deploy <rc> <passed>/<total>|missing" to RESULTS.
+roles() {
+  local env_file="$STATE_DIR/roles.env" out="$STATE_DIR/roles.out" rc result
+  echo ""
+  echo "==> retest: roles (read-only, internal test tenant)"
+  if ! load_smoke_inputs "$env_file" "$RETEST_LEAVES"; then
+    rm -f "$env_file"
+    echo "roles post-deploy 1 missing" >> "$RESULTS"
+    return 1
+  fi
+  set +e
+  (
+    trap 'rm -f "$env_file"' EXIT
+    # shellcheck disable=SC1090
+    source "$env_file"
+    rm -f "$env_file"
+    cd "$REPO_ROOT" && npx --no-install ts-node --compiler-options '{"module":"commonjs"}' scripts/smoke-tests/post-deploy-roles.ts
+  ) 2>&1 | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES" | tee "$out"
+  rc=${PIPESTATUS[0]}
+  set -e
+  rm -f "$env_file"
+  result="$(sed -nE 's/^ROLES_RESULT passed=([0-9]+) total=([0-9]+)$/\1\/\2/p' "$out" | tail -n 1)"
+  rm -f "$out"
+  [[ -n "$result" ]] || result="0/0"
+  if [[ "$rc" -eq 0 ]] && { [[ "${result%/*}" != "${result#*/}" ]] || [[ "$result" == "0/0" ]]; }; then
+    rc=1
+  fi
+  echo "roles post-deploy $rc $result" >> "$RESULTS"
+  return "$rc"
+}
+
+# MODE=retest: nothing is diffed or deployed. Smoke and roles both run so the
+# receipt carries both counts; either failing fails the build.
+cmd_retest() {
+  local rc=0
+  smoke || rc=1
+  roles || rc=1
+  [[ "$rc" -eq 0 ]] || fail "post-deploy retest failed"
 }
 
 # Read-only post-deploy smoke (#1586). Appends
@@ -360,6 +409,11 @@ cmd_run() {
   [[ -f "$STATE_DIR/stacks" ]] || fail "preflight did not run"
   local stacks=() stack i
   while IFS= read -r stack; do stacks+=("$stack"); done < "$STATE_DIR/stacks"
+
+  if [[ "$MODE" == "retest" ]]; then
+    cmd_retest
+    return 0
+  fi
 
   load_cdk_params
   export EDFORGE_AWS_AUTH=oidc
@@ -425,6 +479,7 @@ cmd_summary() {
         diff) echo "    diff     $stack exit=$rc resources=$(diff_counts "$stack")" ;;
         gate) echo "    gates    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL)" ;;
         health) echo "    health   $stack $([[ "$rc" -eq 0 ]] && echo ok || echo UNHEALTHY)" ;;
+        roles) echo "    roles    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL) $extra" ;;
         smoke) echo "    smoke    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL) $extra" ;;
         *) echo "    deploy   $stack exit=$rc" ;;
       esac
@@ -501,6 +556,49 @@ cmd_receipt() {
   printf 'health=%s;smoke=%s;verdict=%s\n' "$health" "$smoke" "$verdict"
 }
 
+# Emits each diffed stack's class for CodeBuild's exported DIFF_CLASS variable:
+# "stack:noop|function-only|other;...". The webhook bridge auto-deploys only when
+# every stack is noop or function-only (diff-gates.py classify).
+cmd_diff_class() {
+  [[ -s "$RESULTS" ]] || return 0
+  local label stack rc extra log cls entries=()
+  while read -r label stack rc extra; do
+    [[ "$label" == "diff" ]] || continue
+    log="$(latest_diff_log "$stack")"
+    if [[ -n "$log" && "$rc" == "0" ]]; then
+      cls="$(python3 "$REPO_ROOT/scripts/deploy/diff-gates.py" classify "$log" 2>/dev/null || echo other)"
+    else
+      cls="other"
+    fi
+    [[ "$cls" =~ ^(noop|function-only|other)$ ]] || cls="other"
+    entries+=("${stack}:${cls}")
+  done < "$RESULTS"
+  if [[ ${#entries[@]} -gt 0 ]]; then
+    local IFS=';'
+    printf '%s\n' "${entries[*]}"
+  fi
+}
+
+# Emits the retest receipt for CodeBuild's exported RETEST_RECEIPT variable:
+# "smoke=<passed>/<total>|missing|n/a;roles=<passed>/<total>|missing|n/a;verdict=GREEN|RED".
+cmd_retest_receipt() {
+  [[ "${MODE:-}" == "retest" ]] || return 0
+  local smoke="n/a" roles="n/a" verdict="GREEN" label stack rc extra
+  if [[ -s "$RESULTS" ]]; then
+    while read -r label stack rc extra; do
+      [[ "$rc" == "0" ]] || verdict="RED"
+      case "$label" in
+        smoke) smoke="$extra" ;;
+        roles) roles="$extra" ;;
+      esac
+    done < "$RESULTS"
+  fi
+  [[ "$smoke" =~ ^([0-9]+/[0-9]+|missing)$ ]] || smoke="n/a"
+  [[ "$roles" =~ ^([0-9]+/[0-9]+|missing)$ ]] || roles="n/a"
+  [[ "$smoke" =~ ^[0-9]+/[0-9]+$ && "$roles" =~ ^[0-9]+/[0-9]+$ ]] || verdict="RED"
+  printf 'smoke=%s;roles=%s;verdict=%s\n' "$smoke" "$roles" "$verdict"
+}
+
 case "${1:-}" in
   preflight) cmd_preflight ;;
   emulation) cmd_emulation ;;
@@ -509,6 +607,8 @@ case "${1:-}" in
   summary) cmd_summary ;;
   diff-summary) cmd_diff_summary ;;
   receipt) cmd_receipt ;;
+  diff-class) cmd_diff_class ;;
+  retest-receipt) cmd_retest_receipt ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|diff-class|retest-receipt|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac
