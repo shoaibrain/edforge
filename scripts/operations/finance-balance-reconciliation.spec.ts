@@ -5,7 +5,7 @@
  * Run via: `npm run test:scripts`
  */
 
-import { loadRows, parseArgs } from './finance-balance-reconciliation';
+import { applyAcknowledged, loadRows, parseAcknowledged, parseArgs } from './finance-balance-reconciliation';
 
 describe('parseArgs', () => {
   const base = ['--table', 'edforge-finance-basic', '--region', 'ap-south-1'];
@@ -113,5 +113,26 @@ describe('loadRows', () => {
     const { doc } = fakeDoc([{ Items: [{ entityType: 'SOMETHING_ELSE' }, { entityType: 'CREDIT_NOTE' }] }]);
     const rows = await loadRows(doc, args);
     expect(rows.CREDIT_NOTE).toHaveLength(1);
+  });
+});
+
+describe('acknowledged violations (#831)', () => {
+  const v = (entryId: string | undefined, check = 'OPENING_REVISION_AS_CREDIT') =>
+    ({ check, tenantId: 't', entryId, expected: 0, actual: 1, detail: '' }) as any;
+
+  it('an acknowledged entry leaves the open list; a new one of the same check stays', () => {
+    const known = parseAcknowledged('[{"check":"OPENING_REVISION_AS_CREDIT","entryId":"e1"}]');
+    const { open, acknowledged } = applyAcknowledged([v('e1'), v('e2'), v(undefined), v('e1', 'BALANCE_MISMATCH')], known);
+    expect(acknowledged.map((x: any) => x.entryId)).toEqual(['e1']);
+    expect(open).toHaveLength(3);
+  });
+
+  it('refuses a malformed file', () => {
+    expect(() => parseAcknowledged('{}')).toThrow(/JSON array/);
+    expect(() => parseAcknowledged('[{"check":"X"}]')).toThrow(/entryId/);
+  });
+
+  it('parses the flag', () => {
+    expect(parseArgs(['--table', 't', '--region', 'r', '--tenant', 'x', '--acknowledge', 'k.json']).acknowledge).toBe('k.json');
   });
 });

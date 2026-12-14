@@ -950,6 +950,9 @@ export class StudentAccountsService {
         expr,
         attrValues,
       );
+      if (account.openingBalanceAsOf !== asOf) {
+        await this.redateLatestOpeningEntry(client, context.tenantId, account.accountId, referenceId, asOf);
+      }
 
       return {
         account: {
@@ -1094,6 +1097,47 @@ export class StudentAccountsService {
       ledgerEntryId: ledgerEntries[0].entryId,
       isRevision,
     };
+  }
+
+  /**
+   * A date-only edit moves the statement's "as of" with it: the newest
+   * previous-balance entry takes the new date. Amounts, `date` and balances
+   * are untouched; older revision entries keep the date they were written with.
+   */
+  private async redateLatestOpeningEntry(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    accountId: string,
+    referenceId: string,
+    asOf: string,
+  ): Promise<void> {
+    let latest: LedgerEntryEntity | undefined;
+    let startKey: Record<string, any> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<LedgerEntryEntity>(
+        client,
+        tenantId,
+        EntityKeyBuilder.ledgerEntry(accountId, ''),
+        'referenceId = :opening',
+        { ':opening': referenceId },
+        undefined,
+        100,
+        startKey,
+      );
+      for (const entry of page.items) {
+        if (!latest || entry.createdAt > latest.createdAt) latest = entry;
+      }
+      startKey = page.hasMore ? decodeCursor(page.lastEvaluatedKey) : undefined;
+    } while (startKey);
+    if (!latest) return;
+    await this.dynamoDBClient.updateItem(
+      client,
+      tenantId,
+      latest.entityKey,
+      'SET effectiveDate = :asOf',
+      { ':asOf': asOf },
+      'attribute_exists(entityKey)',
+    );
   }
 
   /** Any ledger entry on the account other than the previous balance and its revisions. */

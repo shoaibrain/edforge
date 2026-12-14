@@ -139,6 +139,8 @@ export interface Violation {
   invoiceId?: string;
   /** PAID_AT_INVALID names its payment (not a CSV column; the CLI output is unchanged). */
   paymentId?: string;
+  /** OPENING_REVISION_AS_CREDIT names its ledger entry (not a CSV column), so a known one can be acknowledged. */
+  entryId?: string;
   agreementId?: string;
   schoolId?: string;
   studentId?: string;
@@ -719,6 +721,7 @@ export function openingRevisionAsCredit(accounts: AccountRow[], ledger: LedgerRo
       check: 'OPENING_REVISION_AS_CREDIT',
       tenantId: e.tenantId,
       accountId: e.studentAccountId,
+      entryId: e.entryId,
       schoolId: a?.schoolId,
       studentId: a?.studentId,
       expected: 0,
