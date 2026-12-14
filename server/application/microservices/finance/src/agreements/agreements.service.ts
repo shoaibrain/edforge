@@ -65,6 +65,8 @@ import {
   decodeCursor,
 } from '../common/entities/base.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
+import type { PaymentEntity } from '../common/entities/payment.entity';
+import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { billingAgreementEntityToDto } from '../common/mappers/billing-agreement.mapper';
 import { isInvoiceOverdue } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -302,6 +304,12 @@ const GSI1_COUNT_PAGE_SIZE = 200;
 const GSI1_COUNT_MAX_PAGES = 50;
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/** What to refund when an agreement ends with money paid ahead; a plan only, see `paidAheadRefundPlan`. */
+export interface PaidAheadRefundPlan {
+  lines: Array<{ paymentId: string; invoiceId: string; amount: number }>;
+  shortfall: number;
+}
 
 /** FIN-AG.10 — an invoice of this chain that billed the agreement's prices. */
 function billedByChain(inv: InvoiceEntity, chainId: string): boolean {
@@ -936,7 +944,7 @@ export class AgreementsService {
     agreementId: string,
     dto: EndAgreementDtoZ,
     context: RequestContext,
-  ): Promise<{ agreement: BillingAgreement; endsOn: string; scheduled: boolean; paidAhead: { amount: number; action?: 'refund' | 'keep' } }> {
+  ): Promise<{ agreement: BillingAgreement; endsOn: string; scheduled: boolean; paidAhead: { amount: number; action?: 'refund' | 'keep' }; refundPlan?: PaidAheadRefundPlan }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existing = await this.loadAgreement(client, context.tenantId, schoolId, agreementId);
     if (!existing) {
@@ -1007,11 +1015,14 @@ export class AgreementsService {
       });
     }
     const paidAhead = { amount: paidAheadAmount, ...(paidAheadAmount > 0 && dto.paidAhead ? { action: dto.paidAhead.action } : {}) };
+    const refundPlan = paidAheadAmount > 0 && dto.paidAhead?.action === 'refund'
+      ? await this.paidAheadRefundPlan(client, schoolId, billed, paidAheadAmount, context)
+      : undefined;
     const note = `${dto.reason} [ended ${dto.mode} on ${endsOn}${paidAheadAmount > 0 ? `; paid ahead ${paidAheadAmount}: ${dto.paidAhead!.action}` : ''}]`;
 
     if (!scheduled) {
       const agreement = await this.cancel(schoolId, agreementId, { version: dto.version, reason: note }, context);
-      return { agreement, endsOn, scheduled: false, paidAhead };
+      return { agreement, endsOn, scheduled: false, paidAhead, ...(refundPlan ? { refundPlan } : {}) };
     }
 
     const now = new Date().toISOString();
@@ -1066,7 +1077,61 @@ export class AgreementsService {
       { type: 'AGREEMENT', id: agreementId, name: existing.title },
       { schoolId, scheduledEnd: endsOn, reason: dto.reason },
     );
-    return { agreement: billingAgreementEntityToDto(shortened, await this.schoolToday(context)), endsOn, scheduled: true, paidAhead };
+    return { agreement: billingAgreementEntityToDto(shortened, await this.schoolToday(context)), endsOn, scheduled: true, paidAhead, ...(refundPlan ? { refundPlan } : {}) };
+  }
+
+  /**
+   * The refund requests an accountant files for a paid-ahead amount (#1493):
+   * newest payment first, one line per payment and invoice, never more than a
+   * payment still holds. A plan only: no request is created and no money moves
+   * until the refund flow (request, approve, process, complete) is run on it.
+   */
+  private async paidAheadRefundPlan(
+    client: unknown,
+    schoolId: string,
+    billed: InvoiceEntity[],
+    paidAhead: number,
+    context: RequestContext,
+  ): Promise<PaidAheadRefundPlan> {
+    const lines: PaidAheadRefundPlan['lines'] = [];
+    let remaining = paidAhead;
+    const candidates: Array<{ payment: PaymentEntity; invoiceId: string; applied: number }> = [];
+    for (const inv of billed) {
+      for (const payment of await this.paymentsForInvoice(client, schoolId, inv.invoiceId, context)) {
+        if (payment.status !== 'completed' && payment.status !== 'partially_refunded') continue;
+        if (refundWouldStrandMoney(payment)) continue;
+        const applied = payment.invoiceId === inv.invoiceId
+          ? payment.amount
+          : (payment.applications ?? []).filter((a) => a.targetType === 'invoice' && a.invoiceId === inv.invoiceId).reduce((n, a) => n + a.amount, 0);
+        if (applied > 0) candidates.push({ payment, invoiceId: inv.invoiceId, applied });
+      }
+    }
+    candidates.sort((a, b) => String(b.payment.paidAt ?? '').localeCompare(String(a.payment.paidAt ?? '')));
+    const used = new Map<string, number>();
+    for (const { payment, invoiceId, applied } of candidates) {
+      if (remaining <= 0) break;
+      const refunded = (payment.refunds ?? []).reduce((n, r) => (r.status === 'completed' ? n + r.amount : n), 0);
+      const held = round2(payment.amount - refunded - (used.get(payment.paymentId) ?? 0));
+      const amount = round2(Math.min(remaining, held, applied));
+      if (amount <= 0) continue;
+      lines.push({ paymentId: payment.paymentId, invoiceId, amount });
+      used.set(payment.paymentId, round2((used.get(payment.paymentId) ?? 0) + amount));
+      remaining = round2(remaining - amount);
+    }
+    return { lines, shortfall: round2(Math.max(0, remaining)) };
+  }
+
+  private async paymentsForInvoice(client: unknown, schoolId: string, invoiceId: string, context: RequestContext): Promise<PaymentEntity[]> {
+    const result = await this.dynamoDBClient.queryGSI<PaymentEntity>(
+      client as any,
+      'GSI1',
+      GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
+      'PAYMENT',
+      'begins_with',
+      'invoiceId = :invoiceId OR contains(applicationInvoiceIds, :invoiceId)',
+      { ':invoiceId': invoiceId },
+    );
+    return result.items;
   }
 
   // ==========================================================================
