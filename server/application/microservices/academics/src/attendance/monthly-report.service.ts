@@ -1,9 +1,20 @@
-import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'crypto';
 import { decodeKey, queryEveryPage, academicFlagOn, localIsoDate } from '@app/common-utils';
 import {
+  classifyAttendanceRecords,
+  expectedDatesFor,
   getArchetypeDefaults,
+  iemisWholeDays,
+  membersInWindow,
+  PLATFORM_ATTENDANCE_COUNTING_POLICY,
+  resolveAttendanceMembership,
+  studentAttendanceMetrics,
+  sumAttendanceMetrics,
+  type AttendanceCountingPolicy,
+  type IemisAttendanceExportResponseDto,
+  type MonthlyAttendanceAnomaliesDto,
   monthlyAttendanceTemplateFor,
   renderMonthlyAttendanceCsv,
   schoolGradeToCanonical,
@@ -18,6 +29,7 @@ import { meetsOn, registerDue } from '../common/school-calendar';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
@@ -66,6 +78,7 @@ export class MonthlyReportService {
     private readonly schoolCalendar: SchoolCalendarService,
     private readonly tenantMetadataReader: TenantMetadataReaderService,
     private readonly identityClient: IdentityClientService,
+    @Optional() private readonly policyResolver?: AttendancePolicyResolverService,
   ) {}
 
   async report(
@@ -74,96 +87,195 @@ export class MonthlyReportService {
     context: RequestContext,
   ): Promise<MonthlyAttendanceReportResponseDto> {
     if (!query.calendarMonth) throw new BadRequestException({ code: 'INVALID_CALENDAR_MONTH', message: 'calendarMonth is required (YYYY-MM in the school calendar).', meta: {} });
-    const [calendar, timeZone] = await Promise.all([
-      this.schoolCalendar.range(schoolId, { academicYearId: query.academicYearId, calendarMonth: query.calendarMonth }, context),
-      this.identityClient.getTenantTimezone({ userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId } as RequestContext),
-    ]);
-    const today = localIsoDate(timeZone);
-    const throughDate = calendar.endDate < today ? calendar.endDate : today;
-    const elapsed = calendar.days.filter((d) => d.date <= throughDate);
-    const instructional = elapsed.filter((d) => d.isInstructionalDay);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const [enrollments, records, scope] = await Promise.all([
-      this.yearEnrollments(client, context, schoolId, calendar.academicYearId),
-      this.schoolDayRecords(client, context, schoolId, calendar.days.map((d) => d.date)),
-      this.dataScopeService.resolveScope(context.userId, schoolId, context),
-    ]);
-    const missingClassroomDays = await this.missingClassroomDays(client, context, schoolId, calendar.academicYearId, instructional, calendar.schoolWeek, scope);
-
-    const span = (e: Enrollment) => ({
-      from: (e.entryDate || e.enrollmentDate || '').slice(0, 10) || calendar.startDate,
-      to: (e.exitWithdrawDate || e.withdrawalDate || '').slice(0, 10) || '9999-12-31',
-    });
-    const overlaps = (e: Enrollment) => span(e).from <= calendar.endDate && span(e).to >= calendar.startDate;
-    const testStudents = new Set(enrollments.filter((e) => e.isTestRecord && overlaps(e)).map((e) => e.studentId));
-    const grade = new Map<string, string>();
-    const spans = new Map<string, Array<{ from: string; to: string }>>();
-    const members = new Set<string>();
-    for (const e of enrollments) {
-      if (e.isTestRecord) continue;
-      if (e.gradeLevel && !grade.has(e.studentId)) grade.set(e.studentId, e.gradeLevel);
-      spans.set(e.studentId, [...(spans.get(e.studentId) ?? []), span(e)]);
-      if (overlaps(e)) members.add(e.studentId);
-    }
-    type Counts = Omit<MonthlyAttendanceReportRowDto, 'reportingId' | 'reportingGradeLevel'>;
-    const blank = (studentId: string): Counts => ({ studentId, presentDays: 0, absentDays: 0, excusedDays: 0, totalSchoolDays: 0, schoolDays: 0 });
-    const byStudent = new Map<string, Counts>();
-    for (const studentId of members) byStudent.set(studentId, blank(studentId));
-    for (const e of enrollments) if (e.studentName && byStudent.has(e.studentId)) byStudent.get(e.studentId)!.studentName = e.studentName;
-    for (const r of records) {
-      if (r.academicYearId && r.academicYearId !== calendar.academicYearId) continue;
-      if (testStudents.has(r.studentId) && !members.has(r.studentId)) continue;
-      const row = byStudent.get(r.studentId) ?? blank(r.studentId);
-      if (r.studentName) row.studentName = r.studentName;
-      if (r.status === 'absent') row.absentDays++;
-      else if (r.status === 'excused') row.excusedDays++;
-      else row.presentDays++;
-      row.totalSchoolDays++;
-      byStudent.set(r.studentId, row);
-    }
-    for (const row of byStudent.values()) {
-      // A recorded student with no association of this year is counted over the whole month.
-      const own = spans.get(row.studentId);
-      row.schoolDays = instructional.filter((d) => !own || own.some((s) => s.from <= d.date && d.date <= s.to)).length;
-    }
-    const scoped = this.dataScopeService.filterByStudentScope(scope, [...byStudent.values()]);
-    const [reportingIds, archetype] = await Promise.all([
-      this.reportingIds(client, context.tenantId, scoped.map((r) => r.studentId)),
-      query.format === 'auto'
-        ? this.fileArchetype(context.tenantId)
-        : resolveArchetypeOrDegrade(this.tenantMetadataReader, context.tenantId, this.logger, 'monthly report uses the generic layout without a reporting grade'),
-    ]);
+    const p = await this.project(schoolId, { academicYearId: query.academicYearId, calendarMonth: query.calendarMonth }, context, true);
+    const archetype = query.format === 'auto'
+      ? await this.fileArchetype(context.tenantId)
+      : await resolveArchetypeOrDegrade(this.tenantMetadataReader, context.tenantId, this.logger, 'monthly report uses the generic layout without a reporting grade');
     const projectsGrades = reportsToBody(archetype);
-    const rows = scoped.map((r) => {
-      const gradeLevel = grade.get(r.studentId);
-      return {
-        ...r,
-        ...(gradeLevel && { gradeLevel }),
-        reportingId: reportingIds.get(r.studentId) ?? '',
-        ...(projectsGrades && { reportingGradeLevel: schoolGradeToCanonical(gradeLevel) }),
-      };
-    });
-    this.logger.log(`monthly report school=${schoolId} month=${query.calendarMonth} rows=${rows.length} records=${records.length}`);
+    const rows = p.rows.map((r) => ({ ...r, ...(projectsGrades && { reportingGradeLevel: schoolGradeToCanonical(r.gradeLevel) }) }));
+    this.logger.log(`monthly report school=${schoolId} month=${query.calendarMonth} rows=${rows.length} records=${p.recordCount} complete=${p.complete}`);
     const file = query.format === 'auto' ? await this.file(schoolId, archetype, query.calendarMonth, rows, context) : undefined;
-    if (file) await this.logDownload(client, context, schoolId, calendar.academicYearId, query.calendarMonth, file.templateId);
+    if (file) await this.logDownload(p.client, context, schoolId, p.calendar.academicYearId, query.calendarMonth, file.templateId);
     return {
       schoolId,
-      academicYearId: calendar.academicYearId,
-      calendarSystem: calendar.calendarSystem,
+      academicYearId: p.calendar.academicYearId,
+      calendarSystem: p.calendar.calendarSystem,
       calendarMonth: query.calendarMonth,
-      startDate: calendar.startDate,
-      endDate: calendar.endDate,
+      startDate: p.calendar.startDate,
+      endDate: p.calendar.endDate,
       generatedAt: new Date().toISOString(),
-      throughDate,
-      schoolDays: instructional.length,
-      missingClassroomDays,
-      excludedTestRecords: testStudents.size,
+      throughDate: p.throughDate,
+      schoolDays: p.schoolDays,
+      missingClassroomDays: p.missingClassroomDays,
+      excludedTestRecords: p.excludedTestRecords,
       reportingIdMissingCount: rows.filter((r) => !r.reportingId).length,
       reportingGradeUnmappedCount: rows.filter((r) => r.reportingGradeLevel === '').length,
       rowCount: rows.length,
       rows,
+      totals: p.totals,
+      anomalies: p.anomalies,
+      complete: p.complete,
       ...(file && { file }),
     };
+  }
+
+  /**
+   * #1675: the legacy IEMIS export (Gregorian `yearMonth`) on the same
+   * projection as the monthly report: one membership (#1670), one metric
+   * library (#1673). `presentDays` is the IEMIS whole-day count (half up);
+   * nothing is persisted.
+   */
+  async iemisExport(schoolId: string, yearMonth: string, academicYearId: string | undefined, context: RequestContext): Promise<IemisAttendanceExportResponseDto> {
+    const [y, m] = yearMonth.split('-').map(Number);
+    const to = `${yearMonth}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+    const p = await this.project(schoolId, { academicYearId, from: `${yearMonth}-01`, to }, context, false);
+    const rows = p.rows.map((r) => ({
+      studentId: r.studentId,
+      ...(r.studentName && { studentName: r.studentName }),
+      ...(r.gradeLevel && { gradeLevel: r.gradeLevel }),
+      presentDays: r.iemisAttendanceDays,
+      absentDays: r.absentDays,
+      excusedDays: r.excusedDays,
+      totalSchoolDays: r.totalSchoolDays,
+      schoolDays: r.schoolDays,
+      attendedDays: r.attendedDays,
+      expectedRate: r.expectedRate,
+      coveragePct: r.coveragePct,
+    }));
+    return { schoolId, yearMonth, generatedAt: new Date().toISOString(), rowCount: rows.length, rows, totals: p.totals, anomalies: p.anomalies, complete: p.complete };
+  }
+
+  /**
+   * The month's one projection. Members: valid spans overlapping the window,
+   * test records out (the student's own flag or the association's). Counts:
+   * in-span records on the member's expected school days only. Everything
+   * else is an anomaly, counted and listed, never a row's denominator.
+   */
+  private async project(
+    schoolId: string,
+    window: { academicYearId?: string; calendarMonth?: string; from?: string; to?: string },
+    context: RequestContext,
+    withMissingClassrooms: boolean,
+  ) {
+    const [calendar, timeZone, policy] = await Promise.all([
+      this.schoolCalendar.range(schoolId, window, context),
+      this.identityClient.getTenantTimezone({ userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId } as RequestContext),
+      this.countingPolicy(schoolId, context),
+    ]);
+    const today = localIsoDate(timeZone);
+    const throughDate = calendar.endDate < today ? calendar.endDate : today;
+    const instructional = calendar.days.filter((d) => d.date <= throughDate && d.isInstructionalDay);
+    const instructionalDates = instructional.map((d) => d.date);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [enrollments, allRecords, scope] = await Promise.all([
+      this.yearEnrollments(client, context, schoolId, calendar.academicYearId),
+      this.schoolDayRecords(client, context, schoolId, calendar.days.map((d) => d.date)),
+      this.dataScopeService.resolveScope(context.userId, schoolId, context),
+    ]);
+    const missingClassroomDays = withMissingClassrooms
+      ? await this.missingClassroomDays(client, context, schoolId, calendar.academicYearId, instructional, calendar.schoolWeek, scope)
+      : [];
+    const records = allRecords.filter((r) => !r.academicYearId || r.academicYearId === calendar.academicYearId);
+    const students = await this.students(client, context.tenantId, [...new Set([...enrollments.map((e) => e.studentId), ...records.map((r) => r.studentId)])]);
+    const membership = resolveAttendanceMembership(enrollments, {
+      testStudentIds: [...students.values()].filter((s) => s.isTestRecord).map((s) => s.studentId),
+    });
+    const classified = classifyAttendanceRecords(records, membership);
+    const members = membersInWindow(membership, { from: calendar.startDate, to: calendar.endDate });
+    const byStudent = new Map<string, SchoolAttendance[]>();
+    for (const r of classified.inSpan) byStudent.set(r.studentId, [...(byStudent.get(r.studentId) ?? []), r]);
+
+    const offCalendar = new Map<string, string[]>();
+    const built = members.map((m) => {
+      const own = byStudent.get(m.studentId) ?? [];
+      const metrics = studentAttendanceMetrics(expectedDatesFor(instructionalDates, m.spans), own, policy);
+      if (metrics.offCalendarRecords) {
+        const expected = new Set(expectedDatesFor(instructionalDates, m.spans));
+        offCalendar.set(m.studentId, own.filter((r) => !expected.has(r.date)).map((r) => r.date).sort());
+      }
+      const studentName = own.find((r) => r.studentName)?.studentName ?? m.studentName;
+      return {
+        metrics,
+        row: {
+          studentId: m.studentId,
+          ...(studentName && { studentName }),
+          ...(m.gradeLevel && { gradeLevel: m.gradeLevel }),
+          presentDays: metrics.presentDays,
+          absentDays: metrics.absentDays,
+          excusedDays: metrics.excusedDays,
+          totalSchoolDays: metrics.recordedDays,
+          schoolDays: metrics.expectedDays,
+          reportingId: students.get(m.studentId)?.emisStudentId ?? '',
+          halfDays: metrics.halfDays,
+          attendedDays: metrics.attendedDays,
+          iemisAttendanceDays: iemisWholeDays(metrics.attendedDays),
+          expectedRate: metrics.expectedRate,
+          markedRate: metrics.markedRate,
+          coveragePct: metrics.coveragePct,
+        },
+      };
+    });
+    const scoped = this.dataScopeService.filterByStudentScope(scope, built.map((b) => ({ studentId: b.row.studentId, b })));
+    const sum = sumAttendanceMetrics(scoped.map((s) => s.b.metrics));
+    const rows = scoped.map((s) => s.b.row);
+
+    const datesOf = (rs: Array<{ studentId: string; date: string }>) => {
+      const out = new Map<string, string[]>();
+      for (const r of rs) out.set(r.studentId, [...(out.get(r.studentId) ?? []), r.date]);
+      return out;
+    };
+    const items: MonthlyAttendanceAnomaliesDto['items'] = [];
+    const push = (kind: MonthlyAttendanceAnomaliesDto['items'][number]['kind'], m: Map<string, string[]>) => {
+      for (const [studentId, dates] of m) items.push({ studentId, kind, dates: [...dates].sort() });
+    };
+    const { pendingStudentIds: pending, undatedExitStudentIds: undated } = membership;
+    push('orphan', datesOf(classified.orphan.filter((r) => !pending.has(r.studentId) && !undated.has(r.studentId))));
+    push('out_of_span', datesOf(classified.outOfSpan));
+    push('off_calendar', offCalendar);
+    push('pending', datesOf(classified.orphan.filter((r) => pending.has(r.studentId))));
+    push('undated_exit', datesOf(classified.orphan.filter((r) => undated.has(r.studentId))));
+    const scopedItems = this.dataScopeService.filterByStudentScope(scope, items);
+    const count = (kind: string) => scopedItems.filter((i) => i.kind === kind).reduce((n, i) => n + Math.max(1, i.dates.length), 0);
+    const anomalies: MonthlyAttendanceAnomaliesDto = {
+      orphanRecords: count('orphan'),
+      outOfSpanRecords: count('out_of_span'),
+      offCalendarRecords: count('off_calendar'),
+      pendingStudents: scopedItems.filter((i) => i.kind === 'pending').length,
+      undatedExitStudents: scopedItems.filter((i) => i.kind === 'undated_exit').length,
+      items: scopedItems,
+    };
+    const testSeen = new Set([...classified.test.map((r) => r.studentId), ...enrollments.filter((e) => membership.testStudentIds.has(e.studentId)).map((e) => e.studentId)]);
+    return {
+      client,
+      calendar,
+      throughDate,
+      schoolDays: instructional.length,
+      missingClassroomDays,
+      excludedTestRecords: testSeen.size,
+      recordCount: records.length,
+      rows,
+      totals: {
+        schoolDays: sum.expectedDays,
+        totalSchoolDays: sum.recordedDays,
+        attendedDays: sum.attendedDays,
+        iemisAttendanceDays: rows.reduce((n, r) => n + r.iemisAttendanceDays, 0),
+        expectedRate: sum.expectedRate,
+        markedRate: sum.markedRate,
+        coveragePct: sum.coveragePct,
+      },
+      anomalies,
+      complete: scopedItems.length === 0,
+    };
+  }
+
+  private async countingPolicy(schoolId: string, context: RequestContext): Promise<AttendanceCountingPolicy> {
+    if (!this.policyResolver) return PLATFORM_ATTENDANCE_COUNTING_POLICY;
+    try {
+      return (await this.policyResolver.resolveEffectivePolicy(schoolId, context)).countingPolicy;
+    } catch (err) {
+      this.logger.error(`monthly report: counting policy unreadable for ${schoolId}: ${(err as Error).message}`);
+      throw new ServiceUnavailableException({ code: 'ATTENDANCE_POLICY_UNAVAILABLE', message: 'The school\'s attendance counting policy could not be read. Retry.', meta: {} });
+    }
   }
 
   /**
@@ -232,11 +344,11 @@ export class MonthlyReportService {
     return out;
   }
 
-  /** Each student's recorded reporting (EMIS) ID. */
-  private async reportingIds(client: DynamoDBDocumentClient, tenantId: string, studentIds: string[]): Promise<Map<string, string>> {
+  /** The students, for the canonical test flag and the reporting (EMIS) ID. */
+  private async students(client: DynamoDBDocumentClient, tenantId: string, studentIds: string[]): Promise<Map<string, Student>> {
     if (studentIds.length === 0) return new Map();
     const students = await this.dynamoDBClient.batchGetItems<Student>(client, studentIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })));
-    return new Map(students.filter((s) => s.emisStudentId).map((s) => [s.studentId, s.emisStudentId as string]));
+    return new Map(students.map((s) => [s.studentId, s]));
   }
 
   /** The year's downloads, newest first, and the latest per month. */
@@ -313,13 +425,14 @@ export class MonthlyReportService {
     for (let i = 0; i < dates.length; i += DATE_READ_BATCH) {
       const batch = await Promise.all(dates.slice(i, i + DATE_READ_BATCH).map(async (date) => {
         try {
-          return await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
+          const rows = await queryEveryPage<SchoolAttendance>(async (startKey, limit) => {
             const page = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
               client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SCH_ATTEND#', 'begins_with',
               undefined, undefined, undefined, limit, true, startKey,
             );
             return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
           });
+          return rows.map((r) => (r.date ? r : { ...r, date }));
         } catch (err) {
           this.logger.warn(`monthly report: school-day read failed for ${date}: ${(err as Error).message}`);
           unreadable.push(date);

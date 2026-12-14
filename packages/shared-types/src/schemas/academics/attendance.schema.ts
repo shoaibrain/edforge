@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { attendanceMetricsTotalsSchema, monthlyAttendanceAnomaliesSchema } from './monthly-attendance-report.schema';
 import { dayStatusSchema } from './school-calendar.schema';
 import { attendancePolicySchema } from '../common-policies';
 import { 
@@ -617,6 +618,11 @@ export const iemisAttendanceExportRowSchema = z.object({
   absentDays: z.number().int().min(0),
   excusedDays: z.number().int().min(0),
   totalSchoolDays: z.number().int().min(0),
+  /** #1675: expected school days in the student's span (presentDays is whole attended days, half up). */
+  schoolDays: z.number().int().min(0).optional(),
+  attendedDays: z.number().min(0).optional(),
+  expectedRate: z.number().min(0).max(100).nullable().optional(),
+  coveragePct: z.number().min(0).max(100).nullable().optional(),
 });
 export type IemisAttendanceExportRowDto = z.infer<typeof iemisAttendanceExportRowSchema>;
 
@@ -626,6 +632,9 @@ export const iemisAttendanceExportResponseSchema = z.object({
   generatedAt: z.string(),
   rowCount: z.number().int().min(0),
   rows: z.array(iemisAttendanceExportRowSchema),
+  totals: attendanceMetricsTotalsSchema.optional(),
+  anomalies: monthlyAttendanceAnomaliesSchema.optional(),
+  complete: z.boolean().optional(),
 });
 export type IemisAttendanceExportResponseDto = z.infer<typeof iemisAttendanceExportResponseSchema>;
 

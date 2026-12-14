@@ -170,11 +170,10 @@ export class AttendanceController {
   }
 
   /**
-   * IEMiS attendance export (Layer 4) — recomputes the month's per-student
-   * present/absent/excused day counts (fresh + persisted) and returns them in
-   * IEMiS Flash II shape. POST because it recomputes + persists the monthly
-   * aggregate (not a side-effect-free read). Export-gated: Principal/VP
-   * (attendance:*) + TenantAdmin; teachers/staff denied.
+   * IEMiS attendance export (Layer 4) — the Gregorian month on the monthly
+   * report's projection (#1675): `presentDays` is whole attended days, half
+   * up. Export-gated: Principal/VP (attendance:*) + TenantAdmin;
+   * teachers/staff denied.
    * POST /academics/attendance/iemis-export?schoolId=&yearMonth=YYYY-MM&academicYearId=
    */
   @Post('iemis-export')
@@ -195,7 +194,7 @@ export class AttendanceController {
     }
     this.logger.log(`POST /academics/attendance/iemis-export — schoolId=${schoolId} yearMonth=${yearMonth}`);
     const context = this.buildContext(tenant, req);
-    return this.attendanceService.getIemisAttendanceExport(schoolId, yearMonth, academicYearId || undefined, context);
+    return this.monthlyReport.iemisExport(schoolId, yearMonth, academicYearId || undefined, context);
   }
 
   /**

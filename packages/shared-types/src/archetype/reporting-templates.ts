@@ -23,6 +23,10 @@ export type MonthlyAttendanceField =
   | 'gradeLevel'
   | 'reportingGradeLevel'
   | 'presentDays'
+  | 'attendedDays'
+  | 'iemisAttendanceDays'
+  | 'expectedRate'
+  | 'coveragePct'
   | 'absentDays'
   | 'excusedDays'
   | 'schoolDays'
@@ -41,7 +45,7 @@ export const IEMIS_NPL_MONTHLY_ATTENDANCE: MonthlyAttendanceTemplate = {
     { header: 'student_iemis_id', field: 'reportingId' },
     { header: 'student_name', field: 'studentName' },
     { header: 'grade_level', field: 'reportingGradeLevel' },
-    { header: 'total_attendance_days', field: 'presentDays' },
+    { header: 'total_attendance_days', field: 'iemisAttendanceDays' },
     { header: 'absent_days', field: 'absentDays' },
     { header: 'school_days', field: 'schoolDays' },
   ],
@@ -59,6 +63,9 @@ export const GENERIC_MONTHLY_ATTENDANCE: MonthlyAttendanceTemplate = {
     { header: 'excused_days', field: 'excusedDays' },
     { header: 'school_days', field: 'schoolDays' },
     { header: 'recorded_days', field: 'totalSchoolDays' },
+    { header: 'attended_days', field: 'attendedDays' },
+    { header: 'expected_rate_pct', field: 'expectedRate' },
+    { header: 'coverage_pct', field: 'coveragePct' },
   ],
 };
 
