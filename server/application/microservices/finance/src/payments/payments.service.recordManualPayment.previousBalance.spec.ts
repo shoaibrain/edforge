@@ -700,6 +700,30 @@ describe('one invoice with a previous balance', () => {
     expect(h.books()).toEqual([]);
   });
 
+  it('keeps who paid at the counter as payerName (#1507)', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)], { payerName: 'Sita Rai' }), ctx,
+    );
+    expect(dto.payerName).toBe('Sita Rai');
+    expect(h.paymentRow(dto.id).metadata).toMatchObject({ payerName: 'Sita Rai' });
+  });
+
+  it('the list names the staff member who took each payment (#1507)', async () => {
+    const h = family();
+    const dto = await h.service.recordManualPayment(
+      SCHOOL, request([{ invoiceId: KARTIK, amount: 4100 }, opening(YOUNGER, 3000)]), ctx,
+    );
+    h.dynamoDBClient.queryGSI = jest.fn().mockResolvedValue({ items: [h.paymentRow(dto.id)], hasMore: false });
+    h.identityClient.getUserDisplayName = jest.fn().mockResolvedValue('Mina Shrestha');
+    h.identityClient.getStudentDirectoryBySchool = jest.fn().mockResolvedValue(new Map());
+
+    const page = await h.service.listBySchool(SCHOOL, ctx, {});
+
+    expect(page.items[0].createdByName).toBe('Mina Shrestha');
+    expect(h.identityClient.getUserDisplayName).toHaveBeenCalledTimes(1);
+  });
+
   it('writes one ledger payment entry on each student’s own account', async () => {
     const h = family();
     const dto = await h.service.recordManualPayment(

@@ -34,6 +34,7 @@ export function paymentEntityToDto(
     paidBy: entity.paidBy,
     receiptNumber: entity.receiptNumber,
     metadata: entity.metadata,
+    ...(typeof entity.metadata?.payerName === 'string' ? { payerName: entity.metadata.payerName } : {}),
     refunds: (entity.refunds ?? []).map(r => ({
       id: r.id,
       paymentId: r.paymentId,
