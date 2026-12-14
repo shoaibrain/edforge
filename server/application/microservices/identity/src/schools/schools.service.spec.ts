@@ -1349,6 +1349,18 @@ describe('SchoolsService', () => {
       expect(audit).toMatchObject({ targetEntity: 'SCHOOL', action: 'update', changedBy: mockContext.userId, changedByName: 'Asha Rai' });
     });
 
+    it('#1569 BA10: refuses a rename onto another school\'s short name, allows the same school\'s own', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockSchool, shortName: 'OLD' });
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [{ schoolId: 'other', shortName: 'taken' }], hasMore: false });
+      await expect(service.updateSchool('school-123', { shortName: 'TAKEN' }, mockContext)).rejects.toMatchObject({ response: { errorCode: 'SHORT_NAME_DUPLICATE' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+
+      mockDynamoDBClient.query.mockClear();
+      mockDynamoDBClient.updateItem.mockResolvedValue({ ...mockSchool, shortName: 'OLD' });
+      await service.updateSchool('school-123', { shortName: 'old' }, mockContext);
+      expect(mockDynamoDBClient.query).not.toHaveBeenCalled();
+    });
+
     it('should throw NotFoundException when school not found', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 
@@ -1534,7 +1546,7 @@ describe('SchoolsService', () => {
       await expect(
         service.updateConfiguration(
           'school-does-not-exist',
-          { timezone: 'Asia/Kathmandu' },
+          { periodDuration: 40 },
           mockContext,
         ),
       ).rejects.toThrow(NotFoundException);
@@ -1562,9 +1574,18 @@ describe('SchoolsService', () => {
 
     it('refuses any other field from a Principal with CONFIG_FIELD_ADMIN_ONLY', async () => {
       await expect(
-        service.updateConfiguration('school-1', { attendanceBacklogDays: 10, timezone: 'UTC' }, principalCtx),
+        service.updateConfiguration('school-1', { attendanceBacklogDays: 10, periodDuration: 40 }, principalCtx),
       ).rejects.toMatchObject({ response: { code: 'CONFIG_FIELD_ADMIN_ONLY' } });
       expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('ignores regional attributes stored on a legacy config row (#806)', async () => {
+      mockDynamoDBClient.getItem
+        .mockResolvedValueOnce({ role: 'Principal', isActive: true })
+        .mockResolvedValueOnce({ ...config, dateFormat: 'YYYY/MM/DD', timeFormat: '24h', locale: 'ne-NP' })
+        .mockResolvedValueOnce(mockSchool);
+      const out = await service.updateConfiguration('school-1', {}, principalCtx);
+      for (const field of ['timezone', 'locale', 'dateFormat', 'timeFormat']) expect(out).not.toHaveProperty(field);
     });
 
     it('refuses a Teacher, and a Principal of another school', async () => {

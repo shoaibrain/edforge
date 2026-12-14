@@ -51,12 +51,9 @@ export interface SchoolConfiguration extends BaseEntity {
   // Identity
   schoolId: string;
   
-  // General Settings
-  timezone: string;
-  locale: string;
-  dateFormat: string;
-  timeFormat: '12h' | '24h';
-  
+  // Regional settings (timezone, locale, date/time format) live only on the
+  // tenant's WorkspaceSettings; a school config carries none (#806).
+
   // Academic Settings
   academicCalendarType: 'semester' | 'quarter' | 'trimester' | 'annual';
   gradingScale: GradingScale;
@@ -196,10 +193,6 @@ type SchoolConfigDefaults = Omit<SchoolConfiguration, 'tenantId' | 'entityKey' |
  * Default school configuration (US defaults — generic fallback)
  */
 export const DEFAULT_SCHOOL_CONFIG: SchoolConfigDefaults = {
-  timezone: 'America/New_York',
-  locale: 'en-US',
-  dateFormat: 'MM/DD/YYYY',
-  timeFormat: '12h',
   academicCalendarType: 'semester',
   gradingScale: {
     type: 'letter',
@@ -237,10 +230,6 @@ export const DEFAULT_SCHOOL_CONFIG: SchoolConfigDefaults = {
  */
 const COUNTRY_CONFIG_OVERRIDES: Record<string, Partial<SchoolConfigDefaults>> = {
   NPL: {
-    timezone: 'Asia/Kathmandu',
-    locale: 'ne-NP',
-    dateFormat: 'YYYY/MM/DD',
-    timeFormat: '24h',
     academicCalendarType: 'annual',
     schoolDays: [0, 1, 2, 3, 4, 5], // Sun-Fri (Saturday off)
     startTime: '10:00',
@@ -262,22 +251,26 @@ const COUNTRY_CONFIG_OVERRIDES: Record<string, Partial<SchoolConfigDefaults>> = 
     },
   },
   IND: {
-    timezone: 'Asia/Kolkata',
-    locale: 'en-IN',
-    dateFormat: 'DD/MM/YYYY',
-    timeFormat: '12h',
     schoolDays: [1, 2, 3, 4, 5, 6], // Mon-Sat
     startTime: '08:00',
     endTime: '14:00',
     periodDuration: 40,
   },
-  GBR: {
-    timezone: 'Europe/London',
-    locale: 'en-GB',
-    dateFormat: 'DD/MM/YYYY',
-    timeFormat: '24h',
-  },
 };
+
+/**
+ * Timezone and locale a new School row starts with, by country. They are not
+ * part of the school configuration (#806): the tenant's WorkspaceSettings is
+ * the regional source, this only seeds the School entity's own fields.
+ */
+const COUNTRY_SCHOOL_REGION: Record<string, { timezone: string; locale: string }> = {
+  NPL: { timezone: 'Asia/Kathmandu', locale: 'ne-NP' },
+  IND: { timezone: 'Asia/Kolkata', locale: 'en-IN' },
+  GBR: { timezone: 'Europe/London', locale: 'en-GB' },
+};
+export function getSchoolRegionForCountry(countryCode: string): { timezone: string; locale: string } {
+  return COUNTRY_SCHOOL_REGION[countryCode] ?? { timezone: 'America/New_York', locale: 'en-US' };
+}
 
 /**
  * Get default school configuration for a specific country.

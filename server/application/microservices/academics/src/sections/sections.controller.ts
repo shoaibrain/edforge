@@ -91,6 +91,7 @@ import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { SectionsSummaryService } from './sections-summary.service';
 import { SectionTimetableService } from './section-timetable.service';
 import { SectionAttentionService } from './section-attention.service';
+import { PortalTimetableRead } from '../common/decorators/portal-timetable-read.decorator';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -170,6 +171,7 @@ export class SectionsController {
   @Get()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'view' })
+  @PortalTimetableRead()
   async listSections(
     @Query('schoolId') schoolId: string,
     @Query('limit') limit: string,

@@ -35,6 +35,8 @@ import { IdentityClientService } from '../services/identity-client.service';
 import { AuditLoggerService } from '@app/logger';
 import { SECTION_STAFF_WRITE_KEY } from '../decorators/section-staff-write.decorator';
 import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
+import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
+import { DataScopeService } from '../services/data-scope.service';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
@@ -97,6 +99,7 @@ export class PermissionGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly identityClient: IdentityClientService,
     @Optional() private readonly sectionStaff?: SectionStaffAuthorityService,
+    @Optional() private readonly dataScope?: DataScopeService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -178,6 +181,7 @@ export class PermissionGuard implements CanActivate {
       );
       if (!cached.allowed) {
         if (await this.sectionStaffGrants(context, request, schoolId)) return true;
+        if (await this.portalTimetableGrants(context, request, schoolId)) return true;
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -212,6 +216,7 @@ export class PermissionGuard implements CanActivate {
 
     if (!result.allowed) {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
+      if (await this.portalTimetableGrants(context, request, schoolId)) return true;
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -260,6 +265,28 @@ export class PermissionGuard implements CanActivate {
       `${request.method} ${request.path}`,
     );
     throw new ForbiddenException(`Permission denied: ${permission.resource}:${permission.action}`);
+  }
+
+  /** #1651: a refused ranged timetable read on a `@PortalTimetableRead()` route, granted to a Student or Parent of the school. */
+  private async portalTimetableGrants(context: ExecutionContext, request: GuardRequest & { method?: string }, schoolId: string): Promise<boolean> {
+    if (!this.dataScope) return false;
+    if (!this.reflector.getAllAndOverride<boolean>(PORTAL_TIMETABLE_READ_KEY, [context.getHandler(), context.getClass()])) return false;
+    const q = request.query ?? {};
+    if (request.method !== 'GET' || q.view !== 'timetable' || typeof q.from !== 'string' || typeof q.to !== 'string') return false;
+    const user = request.user;
+    try {
+      const scope = await this.dataScope.resolveScope(user.userId, schoolId, {
+        userId: user.userId,
+        tenantId: user.tenantId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      });
+      return scope.type === 'student';
+    } catch {
+      return false;
+    }
   }
 
   /** ACAD-4.B01: a refused write on a `@SectionStaffWrite()` route, granted to staff on that classroom. */
