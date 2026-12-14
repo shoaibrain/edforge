@@ -19,7 +19,7 @@
  * runs nothing. It is read on every event, so turning it off takes effect at
  * once.
  */
-import { parseDiffSummary, parseDeployReceipt } from './completion';
+import { parseDiffSummary, parseDeployReceipt, parseRetestReceipt } from './completion';
 import { type BuildInfo, type Config, type Deps, type HttpResponse, normalizeStacks } from './core';
 
 export type SwitchMode = 'on' | 'retest' | 'off';
@@ -355,5 +355,53 @@ export async function chainAfterBuild(
     return `Retest started: build #${retest.number ?? '?'} \`${retest.id}\` (read-only smoke + role checks on the test tenant).`;
   }
 
+  if (mode === 'retest') {
+    const receipt = parseRetestReceipt(build.exportedEnv?.RETEST_RECEIPT);
+    if (sw === 'on' && status === 'SUCCEEDED' && receipt?.verdict === 'GREEN') return catchUp(cfg, deps, token);
+  }
+
   return undefined;
+}
+
+/**
+ * A merge that arrives while a runner build is running cannot start its own
+ * diff (the project runs one build at a time). When a GREEN retest ends the
+ * chain, this starts the diff for main if it is ahead of the last GREEN
+ * deploy and every commit since has a safe verdict. The same gates apply to
+ * the diff it starts; nothing is stored between events.
+ */
+export async function catchUp(cfg: Config, deps: Deps, token: string): Promise<string | undefined> {
+  const main = await deps.githubGet<{ object?: { sha?: string } }>(`/repos/${cfg.repository}/git/ref/heads/main`, token);
+  const sha = (main?.object?.sha ?? '').toLowerCase();
+  if (!SHA_RE.test(sha)) return undefined;
+
+  const recent = (await deps.getBuilds(await deps.recentBuildIds(HISTORY))).sort((a, b) => (b.startTimeMs ?? 0) - (a.startTimeMs ?? 0));
+  if (recent.some((b) => b.status === 'IN_PROGRESS')) return undefined;
+  const lastDeploy = recent.find((b) => b.env.MODE === 'deploy');
+  if (!lastDeploy || lastDeploy.status !== 'SUCCEEDED') return undefined;
+  if ((lastDeploy.resolvedSourceVersion ?? '').toLowerCase() === sha) return undefined;
+  if (recent.some((b) => b.env.MODE === 'diff' && b.env.AUTO_CHAIN === 'true' && (b.env.GIT_REF ?? '').toLowerCase() === sha)) return undefined;
+
+  const blocker = await unreviewedSince(lastDeploy, sha, cfg, deps, token);
+  if (blocker) {
+    return `Main (\`${sha.slice(0, 12)}\`) is ahead of the last GREEN deploy but was not auto-deployed: ${blocker}. Deploy it by hand with \`/deploy diff all-basic-ordered main\` when it should ship.`;
+  }
+  const build = await deps.startBuild({
+    sourceVersion: sha,
+    env: {
+      PROFILE: cfg.profile,
+      STACKS: AUTO_STACKS,
+      MODE: 'diff',
+      GIT_REF: sha,
+      ALLOW_IAM_CHANGES: 'false',
+      ALLOW_DDB_CHANGES: 'false',
+      AUTO_CHAIN: 'true',
+    },
+  });
+  deps.log(`auto: catch-up started diff build ${build.id} for main`);
+  return (
+    `Catch-up: main (\`${sha.slice(0, 12)}\`) is ahead of the last GREEN deploy and every commit since has a safe verdict. ` +
+    `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${AUTO_STACKS}\`. ` +
+    'It deploys on its own only if every stack is unchanged or function code only.'
+  );
 }
