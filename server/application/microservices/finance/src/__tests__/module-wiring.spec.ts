@@ -289,6 +289,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: PaymentsModule, name: 'PaymentsModule' },
       // DashboardService buckets monthlyCollections by the school's calendar.
       { module: DashboardModule, name: 'DashboardModule' },
+      // AgreementsService counts billing cycles by the school's calendar (#1488).
+      { module: AgreementsModule, name: 'AgreementsModule' },
     ];
 
     it.each(consumerModules)(
