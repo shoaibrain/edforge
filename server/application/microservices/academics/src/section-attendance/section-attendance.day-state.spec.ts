@@ -25,7 +25,7 @@ function build(dayState = true) {
     putItem: jest.fn(), updateItem: jest.fn(), transactWrite: jest.fn(),
     getTableName: () => 'tbl',
   };
-  const derivation: any = { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined), requiredPolicy: jest.fn().mockResolvedValue('daily_presence') };
+  const derivation: any = { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined), projectDayState: jest.fn().mockResolvedValue(null), requiredPolicy: jest.fn().mockResolvedValue('daily_presence') };
   const scope: any = { resolveScope: jest.fn().mockResolvedValue({}), isStudentInScope: jest.fn().mockReturnValue(true), checkSectionWrite: jest.fn() };
   const events: any = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) });
   const service = new SectionAttendanceService(ddb, events, {} as any, scope, derivation, new AcademicAuditService(ddb));
@@ -37,7 +37,7 @@ function build(dayState = true) {
   jest.spyOn(service as any, 'attendanceYear').mockResolvedValue('y');
   jest.spyOn(service as any, 'assertOnRoster').mockResolvedValue(undefined);
   jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map([[S1, 'Asha']]));
-  jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
+  jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
   return { service, ddb, derivation, writer, mark };
 }
 
@@ -70,7 +70,8 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     expect(res.outcomes).toHaveLength(3);
     expect(h.ddb.batchGetItems).not.toHaveBeenCalled();
     expect(h.ddb.putItem).not.toHaveBeenCalled();
-    expect(h.derivation.deriveSchoolAttendance).toHaveBeenCalledTimes(1);
+    expect(h.derivation.projectDayState).toHaveBeenCalledTimes(1);
+    expect(h.derivation.deriveSchoolAttendance).not.toHaveBeenCalled();
   });
 
   it('with the flag off the writer is not used and the response has no outcomes', async () => {
@@ -119,5 +120,40 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     expect(h.ddb.transactWrite).not.toHaveBeenCalled();
     h.writer.write.mockResolvedValueOnce([{ studentId: S1, result: 'unchanged', version: 0 }]);
     await expect(h.service.clearSectionAttendance(DATE, SECTION, S1, SCHOOL, context)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('#1658: single save, correction and clear carry the client version and save id', async () => {
+    const h = build();
+    h.writer.write.mockResolvedValue([{ studentId: S1, result: 'created', version: 1 }]);
+    await h.service.recordSectionAttendance({ schoolId: SCHOOL, sectionId: SECTION, date: DATE, studentId: S1, status: 'present', expectedVersion: 0, mutationId: MUTATION } as any, context);
+    expect(h.writer.write.mock.calls[0][2]).toMatchObject({ mutationId: MUTATION, rows: [expect.objectContaining({ expectedVersion: 0 })] });
+    h.writer.write.mockResolvedValue([{ studentId: S1, result: 'updated', version: 3 }]);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', expectedVersion: 2, mutationId: MUTATION } as any, context);
+    expect(h.writer.write.mock.calls[1][2]).toMatchObject({ mutationId: MUTATION });
+    h.writer.write.mockResolvedValue([{ studentId: S1, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: 4 }]);
+    await expect(h.service.clearSectionAttendance(DATE, SECTION, S1, SCHOOL, context, { expectedVersion: 2, mutationId: MUTATION }))
+      .rejects.toMatchObject({ status: 409, response: { code: 'ATTENDANCE_VERSION_CONFLICT', meta: { currentVersion: 4 } } });
+    expect(h.writer.write.mock.calls[2][2]).toMatchObject({ mutationId: MUTATION, rows: [{ studentId: S1, op: 'clear', expectedVersion: 2 }] });
+  });
+
+  it('#1666: every saved write refreshes the taken marker from the records', async () => {
+    const h = build();
+    const refresh = (h.service as any).refreshTaken as jest.Mock;
+    h.writer.write.mockResolvedValue([{ studentId: S1, result: 'cleared', version: 0 }]);
+    await h.service.clearSectionAttendance(DATE, SECTION, S1, SCHOOL, context);
+    expect(refresh).toHaveBeenCalledWith(expect.anything(), context, SCHOOL, SECTION, DATE);
+  });
+
+  it('#1667: a new mark on a day the classroom does not meet is refused before the writer', async () => {
+    const h = build();
+    jest.spyOn(h.service as any, 'validateInstructionalDay').mockResolvedValue([0, 1, 2, 3, 4, 5]);
+    jest.spyOn(h.service as any, 'loadSection').mockResolvedValue({ courseId: 'c', academicYearId: 'y', meetings: [{ dayOfWeek: 0, classPeriodId: 'p' }] });
+    // 2027-01-05 is a Tuesday; the classroom meets on Sundays only.
+    await expect(h.service.recordBulkSectionAttendance(bulk as any, context)).rejects.toMatchObject({ status: 400, response: { code: 'ATTENDANCE_SECTION_NOT_MEETING' } });
+    expect(h.writer.write).not.toHaveBeenCalled();
+    const off = build(false);
+    jest.spyOn(off.service as any, 'validateInstructionalDay').mockResolvedValue([0, 1, 2, 3, 4, 5]);
+    jest.spyOn(off.service as any, 'loadSection').mockResolvedValue({ courseId: 'c', academicYearId: 'y', meetings: [{ dayOfWeek: 0, classPeriodId: 'p' }] });
+    await off.service.recordBulkSectionAttendance(bulk as any, context);
   });
 });

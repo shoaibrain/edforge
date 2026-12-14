@@ -69,7 +69,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
     jest.spyOn(service as any, 'loadSection').mockResolvedValue({ courseId: 'course-1', courseName: 'Math 101', academicYearId: YEAR_ID });
     jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
-    jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
   });
 
   it('1.2 create: persists reason and derives Ed-Fi descriptors from the reason (not notes)', async () => {
@@ -191,14 +191,14 @@ describe('SectionAttendanceService — academic year from the section (#1668)', 
     service = new SectionAttendanceService(db, events, identity, scope, { deriveSchoolAttendance: derive } as any, new AcademicAuditService(db));
     jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
     jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
-    jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
   });
 
   const expectNoSideEffects = () => {
     expect(db.putItem).not.toHaveBeenCalled();
     expect(db.updateItem).not.toHaveBeenCalled();
     expect(derive).not.toHaveBeenCalled();
-    expect((service as any).recordAttendanceTaken).not.toHaveBeenCalled();
+    expect((service as any).refreshTaken).not.toHaveBeenCalled();
   };
 
   it('bulk: stamps the section year when the client sends none (no empty year)', async () => {
@@ -285,7 +285,7 @@ describe('SectionAttendanceService — only students on the roster that day (#16
     service = new SectionAttendanceService(db, events, {} as any, scope, { deriveSchoolAttendance: jest.fn().mockResolvedValue(undefined) } as any, new AcademicAuditService(db));
     jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(undefined);
     jest.spyOn(service as any, 'resolveStudentNames').mockResolvedValue(new Map());
-    jest.spyOn(service as any, 'recordAttendanceTaken').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
   });
 
   it('a backdated roll accepts a student withdrawn later but still in the classroom that day', async () => {
