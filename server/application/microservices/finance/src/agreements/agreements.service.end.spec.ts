@@ -111,4 +111,14 @@ describe('AgreementsService.end (#1493)', () => {
     expect(kept.refundPlan).toBeUndefined();
     expect(keep.s.paymentsForInvoice).not.toHaveBeenCalled();
   });
+
+  it('ends the agreement without a plan when the payment lookup fails', async () => {
+    const paid = inv({ status: 'paid', amountDue: 0, amountPaid: 6000, grandTotal: 6000 });
+    const { service, s } = build(existing({ effectiveFrom: '2026-10-01', effectiveTo: '2027-01-08', terms: { agreementType: 'fixed_total', totalAmount: 6000, allocation: [{ studentId: 'st', amount: 6000 }] } }), [paid], '2026-11-15');
+    s.paymentsForInvoice = jest.fn().mockRejectedValue(new Error('ddb throttled'));
+    const out = await service.end('s', 'a1', dto({ endsOn: '2026-10-30', paidAhead: { action: 'refund' } }), ctx);
+    expect(out.paidAhead).toEqual({ amount: 4200, action: 'refund' });
+    expect(out.refundPlan).toBeUndefined();
+    expect(s.cancel).toHaveBeenCalled();
+  });
 });
