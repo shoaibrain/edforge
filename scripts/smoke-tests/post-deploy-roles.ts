@@ -232,6 +232,24 @@ export async function runRoles(input: RolesInput): Promise<RolesOutcome> {
     }
   }
 
+  // A parent reads the statement of the child they are linked to and no other family's; other roles read neither through this route.
+  const kids = itemsOf<{ studentId?: string }>((await new Api(input.fetchImpl, input.base, input.tokens.parent).get('/academics/students', { schoolId, limit: 5 })).body);
+  const kid = kids.length === 1 ? kids[0].studentId : undefined;
+  const accounts = itemsOf<{ id?: string; studentId?: string }>((await new Api(input.fetchImpl, input.base, input.tokens.accountant).get(`${finance}/student-accounts`, { limit: 100 })).body);
+  const ownAccount = kid ? itemsOf<{ id?: string }>((await new Api(input.fetchImpl, input.base, input.tokens.accountant).get(`${finance}/student-accounts`, { studentId: kid })).body)[0]?.id : undefined;
+  const otherAccount = accounts.find((a) => a.id && a.studentId !== kid)?.id;
+  if (ownAccount && otherAccount) {
+    const statement = (id: string) => `${finance}/student-accounts/${encodeURIComponent(id)}/statement`;
+    const own = await new Api(input.fetchImpl, input.base, input.tokens.parent).get(statement(ownAccount));
+    record(ok(own), `parent     GET statement of own child ${own.status} (want 2xx) ${own.ms}ms`);
+    for (const role of ['parent', 'teacher', 'staff', 'student'] as const) {
+      const r = await new Api(input.fetchImpl, input.base, input.tokens[role]).get(statement(otherAccount));
+      record(r.status === 403, `${role.padEnd(10)} GET statement of another family ${r.status} (want 403) ${r.ms}ms`);
+    }
+  } else {
+    lines.push('  note parent persona has no single linked child with an account; statement checks not run');
+  }
+
   lines.push(`ROLES_RESULT passed=${passed} total=${total}`);
   return { lines, passed, total };
 }

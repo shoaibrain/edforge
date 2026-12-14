@@ -16,7 +16,7 @@ function tokens(over: Partial<Record<Role, string>> = {}): Record<Role, string> 
 type Call = { url: string; method: string; role?: string; body?: string };
 
 /** Answers each persona exactly as ROLE_MATRIX expects, unless `flip` names a route+role to answer the other way. */
-function fakeFetch(opts: { tenantTag?: string; flip?: { path: string; role: Role }; rows?: Partial<Record<Role, number>>; allowWrite?: { method: string; role: Role }; noUnpaid?: boolean } = {}) {
+function fakeFetch(opts: { tenantTag?: string; flip?: { path: string; role: Role }; rows?: Partial<Record<Role, number>>; allowWrite?: { method: string; role: Role }; noUnpaid?: boolean; statements?: boolean } = {}) {
   const calls: Call[] = [];
   const fetchImpl = async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
     const token = init.headers.Authorization.replace('Bearer ', '');
@@ -31,6 +31,18 @@ function fakeFetch(opts: { tenantTag?: string; flip?: { path: string; role: Role
       if (refuse) return { status: 200, text: async () => '{}' };
       const code = path.includes('/invoices/') && (claims.role === 'accountant' || claims.role === 'vice-principal') ? 'APPROVER_REQUIRED' : 'FORBIDDEN';
       return { status: 403, text: async () => JSON.stringify({ code }) };
+    }
+    if (opts.statements && path === '/academics/students' && claims.role === 'parent') {
+      return { status: 200, text: async () => JSON.stringify({ items: [{ studentId: 'kid' }] }) };
+    }
+    if (opts.statements && path === '/finance/schools/{schoolId}/student-accounts' && claims.role === 'accountant') {
+      const mine = new URL(url).searchParams.get('studentId');
+      return { status: 200, text: async () => JSON.stringify({ items: mine ? [{ id: 'acc-own', studentId: 'kid' }] : [{ id: 'acc-other', studentId: 'x' }] }) };
+    }
+    if (opts.statements && path.endsWith('/statement')) {
+      const own = path.includes('acc-own');
+      const allow = own ? claims.role === 'parent' : false;
+      return { status: allow ? 200 : 403, text: async () => '{}' };
     }
     if (path === '/finance/schools/{schoolId}/invoices' && claims.role === 'accountant') {
       return { status: 200, text: async () => JSON.stringify({ items: opts.noUnpaid ? [] : [{ invoiceId: 'inv-1', status: 'overdue' }] }) };
@@ -78,6 +90,19 @@ describe('post-deploy role retest', () => {
     const out = await runRoles(input(fetchImpl));
     expect(out.passed).toBe(out.total - 1);
     expect(out.lines.find((l) => l.includes('FAIL'))).toContain('vice-principal invoice write-off 200');
+  });
+
+  it('checks that a parent reads the statement of their own child and no other family', async () => {
+    const { calls, fetchImpl } = fakeFetch({ statements: true });
+    const out = await runRoles(input(fetchImpl));
+    expect(out.passed).toBe(out.total);
+    expect(out.lines.filter((l) => l.includes('statement'))).toHaveLength(5);
+    expect(calls.filter((c) => c.url.endsWith('/statement')).every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('says so when the parent has no linked child to check statements for', async () => {
+    const out = await runRoles(input(fakeFetch().fetchImpl));
+    expect(out.lines.some((l) => l.includes('statement checks not run'))).toBe(true);
   });
 
   it('skips the invoice write-off refusals when no unpaid invoice is visible', async () => {
