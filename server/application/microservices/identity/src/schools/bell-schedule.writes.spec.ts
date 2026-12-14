@@ -213,7 +213,7 @@ describe('BellScheduleService — shifts and grade bells (#1638 B3/B5)', () => {
     const { svc, ddb } = build({ school: SCHOOL_ROW });
     const r = await svc.createBellSchedule(SCHOOL, createBellScheduleSchema.parse(morning), ctx);
     expect(r.gradeLevels).toEqual(['PG', 'NUR']);
-    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ startTime: '06:00', endTime: '09:00', gradeLevels: ['PG', 'NUR'] });
+    expect(ddb.transactWrite.mock.calls[0][1][0].Put.Item).toMatchObject({ startTime: '06:00', endTime: '09:00', gradeLevels: ['PG', 'NUR'] });
   });
 
   it('blocks outside the shift\'s own hours, or hours that end before they start, are refused', async () => {
@@ -252,9 +252,9 @@ describe('BellScheduleService — shifts and grade bells (#1638 B3/B5)', () => {
     const self = stored('morning', { gradeLevels: ['NUR'] });
     const { svc, ddb } = build({ row: self, school: SCHOOL_ROW, pages: [[self]] });
     await svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ gradeLevels: ['NUR', 'PG'] }), ctx);
-    expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':gradeLevels': ['NUR', 'PG'] });
+    expect(ddb.transactWrite.mock.calls[0][1][0].Update.ExpressionAttributeValues).toMatchObject({ ':gradeLevels': ['NUR', 'PG'] });
     await svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ gradeLevels: [] }), ctx);
-    expect(ddb.updateItem.mock.calls[1][4]).toMatchObject({ ':gradeLevels': [] });
+    expect(ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':gradeLevels': [] });
     await expect(svc.updateBellSchedule(SCHOOL, 'morning', updateBellScheduleSchema.parse({ isDefault: true }), ctx))
       .rejects.toMatchObject({ response: { code: 'BELL_DEFAULT_HAS_GRADES' } });
   });
@@ -359,7 +359,7 @@ describe('BellScheduleService.updateBellSchedule — a seasonal end may not leav
     const winter = stored('winter', { gradeLevels: ['1', '2'], effectiveDate: '2099-12-01' });
     const { svc, ddb } = build({ row: summer, pages: [[summer, winter]], school });
     await svc.updateBellSchedule(SCHOOL, 'summer', updateBellScheduleSchema.parse({ endDate: '2099-11-30' }), ctx);
-    expect(ddb.updateItem).toHaveBeenCalled();
+    expect(ddb.transactWrite).toHaveBeenCalled();
   });
 
   it('ending it is refused when the winter bell that follows has its own end, leaving a later gap', async () => {
@@ -380,7 +380,7 @@ describe('BellScheduleService.updateBellSchedule — a seasonal end may not leav
 
 describe('BellScheduleService — a shift-only school swaps its seasonal bell (#1714 review)', () => {
   // A stateful table: creates and the swap transaction change what later reads see, and the grade-clash check runs for real.
-  function school() {
+  function school(opts: { beforeCommit?: () => Promise<void> } = {}) {
     const rows = new Map<string, Record<string, unknown>>();
     const apply = (item: Record<string, unknown>) => rows.set(item.entityKey as string, item);
     const ddb = {
@@ -393,6 +393,19 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
       deleteItem: jest.fn(),
       firstMatch: jest.fn().mockResolvedValue(undefined),
       transactWrite: jest.fn(async (_c: unknown, items: Array<Record<string, any>>) => {
+        await opts.beforeCommit?.();
+        // The marker's condition is enforced, as DynamoDB would.
+        const reasons = items.map((it) => {
+          const put = it.Put;
+          if (!put || put.Item.entityType !== 'BELL_WRITE_MARKER') return { Code: 'None' };
+          const current = rows.get(put.Item.entityKey);
+          const ok = put.ConditionExpression === 'attribute_not_exists(entityKey)'
+            ? !current : current?.version === put.ExpressionAttributeValues[':markerVersion'];
+          return { Code: ok ? 'None' : 'ConditionalCheckFailed' };
+        });
+        if (reasons.some((r) => r.Code !== 'None')) {
+          throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: reasons });
+        }
         for (const it of items) {
           if (it.Put) apply(it.Put.Item);
           if (it.Update) {
@@ -404,7 +417,7 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
       query: jest.fn(async (...args: unknown[]) => {
         const prefix = args[2] as string;
         if (prefix.includes('#PERIOD#')) return { items: [], hasMore: false };
-        return { items: [...rows.values()], hasMore: false };
+        return { items: [...rows.values()].filter((r) => r.entityType === 'BELLSCHEDULE'), hasMore: false };
       }),
     };
     const svc = new BellScheduleService(ddb as never, { emit: jest.fn().mockResolvedValue(undefined) } as never);
@@ -423,8 +436,8 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
     await create('Winter', '2099-01-05');
     expect(byName('Summer').endDate).toBe('2099-01-04');
     expect(byName('Winter').endDate).toBeUndefined();
-    expect(ddb.transactWrite).toHaveBeenCalledTimes(1);
-    expect(ddb.transactWrite.mock.calls[0][1]).toHaveLength(2);
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(2);
+    expect(ddb.transactWrite.mock.calls[1][1]).toHaveLength(3);
   });
 
   it('spring after winter swaps again, and the summer bell is untouched', async () => {
@@ -473,7 +486,7 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
     const res = await svc.updateBellSchedule(SCHOOL, id, updateBellScheduleSchema.parse({ gradeLevels: ['1', '2'] }), ctx);
     expect(byName('Summer').endDate).toBe('2099-01-04');
     expect(res.endedBellScheduleIds).toEqual([byName('Summer').bellScheduleId]);
-    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(2);
+    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(3);
   });
 
   it('a PATCH that moves a bell onto another bell\'s start day for the same grade is a grade conflict', async () => {
@@ -490,6 +503,74 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
     await create('Summer', '2099-01-05');
     const err = await create('Winter', '2099-01-05').catch((e) => e);
     expect(err.getResponse()).toMatchObject({ code: 'BELL_GRADE_CONFLICT' });
+  });
+
+  it('#1729: two interleaved creates for the same grade and start day: one lands, the other is a grade conflict', async () => {
+    // Neither create commits until both have passed their grade-clash check.
+    let arrived = 0;
+    let release!: () => void;
+    const bothChecked = new Promise<void>((r) => { release = r; });
+    const { create, byName } = school({ beforeCommit: async () => { if (++arrived === 2) release(); await bothChecked; } });
+    const [a, b] = await Promise.allSettled([create('Summer', '2099-01-05'), create('Winter', '2099-01-05')]);
+    const outcomes = [a, b].map((r) => r.status);
+    expect(outcomes.sort()).toEqual(['fulfilled', 'rejected']);
+    const lost = (a.status === 'rejected' ? a : b) as PromiseRejectedResult;
+    expect(lost.reason.getResponse()).toMatchObject({ code: 'BELL_GRADE_CONFLICT' });
+    expect([byName('Summer'), byName('Winter')].filter(Boolean)).toHaveLength(1);
+  });
+
+  it('#1729: interleaved creates for different grades both land after a retry', async () => {
+    let arrived = 0;
+    let release!: () => void;
+    const bothChecked = new Promise<void>((r) => { release = r; });
+    const { create, byName } = school({ beforeCommit: async () => { if (arrived < 2 && ++arrived === 2) release(); await bothChecked; } });
+    await Promise.all([
+      create('One', '2099-01-05', { gradeLevels: ['1'] }),
+      create('Two', '2099-01-05', { gradeLevels: ['2'] }),
+    ]);
+    expect(byName('One')).toBeDefined();
+    expect(byName('Two')).toBeDefined();
+  });
+
+  it('#1727: a swap that starts before today is refused unless confirmed; today or later is unchanged', async () => {
+    const { create, byName } = school();
+    await create('Summer', '2020-04-14');
+    const err = await create('Winter', '2021-01-05').catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_BACKDATED_SWAP', meta: { effectiveDate: '2021-01-05', bellScheduleIds: [byName('Summer').bellScheduleId] } });
+    expect(byName('Summer').endDate).toBeUndefined();
+    await create('Winter', '2021-01-05', { confirmBackdatedSwap: true });
+    expect(byName('Summer').endDate).toBe('2021-01-04');
+    expect(byName('Winter').confirmBackdatedSwap).toBeUndefined();
+    await expect(create('Spring', new Date().toISOString().slice(0, 10))).resolves.toBeDefined();
+  });
+
+  it('#1717: a second live bell with the same name is refused, whatever its case and spaces', async () => {
+    const { create } = school();
+    await create('Summer', '2099-01-05', { gradeLevels: ['1'] });
+    const err = await create(' summer ', '2099-01-05', { gradeLevels: ['2'] }).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_NAME_TAKEN' });
+  });
+});
+
+describe('BellScheduleService — error codes (#1717)', () => {
+  it('a period outside the hours carries a code and names the period', async () => {
+    const { svc } = build();
+    const dto = createBellScheduleSchema.parse({ bellScheduleName: 'x', effectiveDate: '2099-04-01', classPeriods: [p(1, '10:00', '10:45'), p(2, '15:45', '16:30')] });
+    const err = await svc.createBellSchedule(SCHOOL, dto, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toMatchObject({
+      code: 'BELL_PERIOD_OUTSIDE_HOURS',
+      meta: { hoursOf: 'school', startTime: '10:00', endTime: '16:00', periods: [{ classPeriodName: 'P2', startTime: '15:45', endTime: '16:30' }] },
+    });
+  });
+
+  it('a rename onto another live bell\'s name is refused; an ended bell\'s name is free', async () => {
+    const live = stored('other', { bellScheduleName: 'Day shift' });
+    const gone = stored('gone', { bellScheduleName: 'Old bell', endDate: '2020-01-01' });
+    const { svc } = build({ row: stored('b1'), pages: [[stored('b1'), live, gone]] });
+    await expect(svc.updateBellSchedule(SCHOOL, 'b1', { bellScheduleName: 'DAY SHIFT' }, ctx))
+      .rejects.toMatchObject({ response: { code: 'BELL_NAME_TAKEN', meta: { bellScheduleId: 'other' } } });
+    await expect(svc.updateBellSchedule(SCHOOL, 'b1', { bellScheduleName: 'Old bell' }, ctx)).resolves.toBeDefined();
   });
 });
 
@@ -549,6 +630,14 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
   const DAY: Array<[string, string]> = [['11:45', '12:30'], ['12:30', '13:15']];
   const whichBell = (bells: BellSchedule[], date: string, grade: string) =>
     pickEffectiveDefault(bells.filter((b) => b.isActive !== false), date, 1 as never, grade)?.bellScheduleName;
+  // The year is set up before it starts (#1727 refuses swaps that start before today).
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date('2026-04-01T00:00:00Z'),
+      doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
 
   it('split, winter shrink and merge: every grade has exactly the bell the principal described on each date', async () => {
     const { create, byName, bells, ddb } = school();
@@ -561,7 +650,7 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
     // The day shift completes the split: the whole-school bell ends on the last day of Asadh, in one transaction.
     await create('Day shift', '2026-07-17', JUNIOR, ['11:45', '16:15'], DAY);
     expect(byName('Whole school').endDate).toBe('2026-07-16');
-    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(2);
+    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(3);
     // Winter: shorter morning periods from Poush 1 replace the morning shift only.
     await create('Morning shift (winter)', '2026-12-16', SENIOR, ['05:45', '10:30'], MORNING_WINTER);
     expect(byName('Morning shift').endDate).toBe('2026-12-15');
@@ -570,7 +659,7 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
     await create('Whole school 2084', '2027-04-14', GRADES, ['05:45', '10:30'], MORNING);
     expect(byName('Morning shift (winter)').endDate).toBe('2027-04-13');
     expect(byName('Day shift').endDate).toBe('2027-04-13');
-    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(3);
+    expect(ddb.transactWrite.mock.calls.at(-1)![1]).toHaveLength(4);
 
     const year = bells();
     expect(whichBell(year, '2026-05-01', 'NUR')).toBe('Whole school');

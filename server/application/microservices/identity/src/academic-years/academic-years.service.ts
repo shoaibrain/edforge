@@ -94,6 +94,8 @@ export interface HolidayOverlapWarning {
   blockId?: string;
 }
 
+const sameName = (a: string | undefined, b: string | undefined) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+
 type GradingPeriodWithWarnings = GradingPeriodResponseDto & {
   warnings?: HolidayOverlapWarning[];
 };
@@ -180,6 +182,12 @@ export class AcademicYearsService {
     if (new Date(endDate) <= new Date(startDate)) {
       throw new BadRequestException('End date must be after start date');
     }
+
+    // #1723 — a retried year setup finds its year: same name and dates.
+    const sameYear = (await this.yearRows(
+      await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), schoolId, context, true,
+    )).find((y) => y.startDate === startDate && y.endDate === endDate && sameName(y.name, createDto.name));
+    if (sameYear) return { ...this.toAcademicYearResponse(sameYear), alreadyExisted: true };
 
     // S0.12: reject AYs with date ranges that overlap an existing AY for
     // this school. Two AYs can have OVERLAPPING STATUSES during the
@@ -1475,6 +1483,13 @@ export class AcademicYearsService {
     // Validate dates
     if (new Date(createDto.endDate) <= new Date(createDto.startDate)) {
       throw new BadRequestException('End date must be after start date');
+    }
+
+    // #1723 — a retried year setup finds its term: same sequence, name and dates.
+    if (!options?.termId) {
+      const same = (await this.listGradingPeriods(schoolId, yearId, context)).items.find((t) => t.sequence === createDto.sequence
+        && t.startDate === createDto.startDate && t.endDate === createDto.endDate && sameName(t.name, createDto.name));
+      if (same) return { ...same, alreadyExisted: true };
     }
 
     // CF-04: terms within an academic year cannot overlap.

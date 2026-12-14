@@ -124,6 +124,8 @@ export type UpdateCalendarBlockDto = z.infer<typeof updateCalendarBlockSchema>;
 // ============================================
 
 export const calendarBlockResponseSchema = z.object({
+  /** #1723 — true when a create matched a row that already existed (a retried setup); nothing was written. */
+  alreadyExisted: z.boolean().optional(),
   blockId: z.string().uuid(),
   schoolId: z.string().uuid(),
   tenantId: z.string().uuid(),

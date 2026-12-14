@@ -2039,6 +2039,7 @@ describe('SchoolsService', () => {
     function mockPabsonWithBells(
       bells: Array<Record<string, unknown>>,
       schoolStatus: 'setup' | 'active' = 'setup',
+      yearStart?: string,
     ): void {
       mockDynamoDBClient.getItem.mockImplementation((_c: any, _t: string, key: string) => {
         if (key === 'METADATA') return Promise.resolve({ archetype: 'PABSON' });
@@ -2046,7 +2047,7 @@ describe('SchoolsService', () => {
         return Promise.resolve(null);
       });
       mockDynamoDBClient.query
-        .mockResolvedValueOnce({ items: [{ yearId: 'ay-current', isCurrent: true }] }) // findCurrentAcademicYear
+        .mockResolvedValueOnce({ items: [{ yearId: 'ay-current', isCurrent: true, ...(yearStart && { startDate: yearStart }) }] }) // findCurrentAcademicYear
         .mockResolvedValueOnce({ items: [{ status: 'active' }] })                      // academic_year_active
         .mockResolvedValueOnce({ items: Array(4).fill({ isActive: true }) })           // 4 terms in ay-current
         .mockResolvedValueOnce({ items: bells })                                       // bells
@@ -2066,6 +2067,34 @@ describe('SchoolsService', () => {
       const result = await service.evaluateActivationRequirements('school-123', mockContext);
       const bell = result.requirements.find((r) => r.key === 'bell_schedule')!;
       expect(bell.met).toBe(true);
+    });
+
+    describe('#1726 — a school set up before its year starts', () => {
+      const daysFromToday = (n: number) => {
+        const d = new Date();
+        d.setUTCDate(d.getUTCDate() + n);
+        return d.toISOString().slice(0, 10);
+      };
+      const yearStart = daysFromToday(30);
+      const bellFrom = (effectiveDate: string) => ({ dayType: 'regular', isActive: true, effectiveDate, classPeriods: Array(8).fill({}) });
+
+      it('bells that start on the year\'s first day meet the requirement before that day', async () => {
+        mockPabsonWithBells([bellFrom(yearStart)], 'setup', yearStart);
+        const result = await service.evaluateActivationRequirements('school-123', mockContext);
+        expect(result.requirements.find((r) => r.key === 'bell_schedule')!.met).toBe(true);
+      });
+
+      it('bells that start after the year begins still do not', async () => {
+        mockPabsonWithBells([bellFrom(daysFromToday(35))], 'setup', yearStart);
+        const result = await service.evaluateActivationRequirements('school-123', mockContext);
+        expect(result.requirements.find((r) => r.key === 'bell_schedule')!.met).toBe(false);
+      });
+
+      it('once the year has begun, bells starting after today still do not', async () => {
+        mockPabsonWithBells([bellFrom(daysFromToday(3))], 'setup', daysFromToday(-10));
+        const result = await service.evaluateActivationRequirements('school-123', mockContext);
+        expect(result.requirements.find((r) => r.key === 'bell_schedule')!.met).toBe(false);
+      });
     });
 
     it('a default + multi-period bell-schedule DOES count', async () => {

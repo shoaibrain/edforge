@@ -79,6 +79,8 @@ export type UpdateAcademicYearStatusDto = z.infer<typeof updateAcademicYearStatu
 // ============================================
 
 export const academicYearResponseSchema = z.object({
+  /** #1723 — true when a create matched a row that already existed (a retried setup); nothing was written. */
+  alreadyExisted: z.boolean().optional(),
   yearId: z.string(),
   schoolId: z.string(),
   name: z.string(),
@@ -240,6 +242,8 @@ export const updateGradingPeriodSchema = z.object({
 export type UpdateGradingPeriodDto = z.infer<typeof updateGradingPeriodSchema>;
 
 export const gradingPeriodResponseSchema = z.object({
+  /** #1723 — true when a create matched a row that already existed (a retried setup); nothing was written. */
+  alreadyExisted: z.boolean().optional(),
   termId: z.string(),
   yearId: z.string(),
   schoolId: z.string(),

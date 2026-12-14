@@ -116,9 +116,7 @@ export const createBellScheduleSchema = z.object({
    * without grades (every preset, every school-wide bell) is always checked
    * against the school's hours; its `startTime`/`endTime` are informational.
    *
-   * Known limits: the grade-conflict check (409 BELL_GRADE_CONFLICT) is a read
-   * then a write with no transaction, so two simultaneous saves can both pass;
-   * conflicts are counted within one `dayType` only (only regular bells stand
+   * Known limits: conflicts are counted within one `dayType` only (only regular bells stand
    * in for the default; other day types apply on the dates they are set on);
    * a course spanning grades on different bells follows the first of its
    * grades that has one.
@@ -133,6 +131,13 @@ export const createBellScheduleSchema = z.object({
   
   // Notes
   description: z.string().max(500).optional(),
+
+  /**
+   * #1727 — a bell that starts before today and replaces earlier bells ends
+   * them in the past. Refused with 409 BELL_BACKDATED_SWAP unless this is
+   * true. Not stored.
+   */
+  confirmBackdatedSwap: z.boolean().optional(),
 });
 
 export type CreateBellScheduleDto = z.infer<typeof createBellScheduleSchema>;
