@@ -532,6 +532,10 @@ export const attendanceAlertSchema = z.object({
   totalDays: z.number().int().min(0),
   absentDays: z.number().min(0),
   trend: z.enum(['improving', 'declining', 'stable']),
+  /** #1792: school days in the student's enrollment span over the window. */
+  expectedDays: z.number().int().min(0).optional(),
+  /** Marked days ÷ expected days, as a percent; null when nothing was expected. */
+  coveragePct: z.number().min(0).max(100).nullable().optional(),
 });
 
 /**
@@ -542,6 +546,8 @@ export const attendanceAlertSchema = z.object({
 export const attendanceAlertsResponseSchema = z.object({
   alerts: z.array(attendanceAlertSchema),
   totalAtRiskCount: z.number().int().min(0),
+  /** #1792: students expected at school in the window with no register entry at all: not known, never "fine". */
+  notKnownCount: z.number().int().min(0).optional(),
   hasMore: z.boolean(),
   lastEvaluatedKey: z.string().optional(),
   partial: z.literal(true).optional(),
@@ -557,6 +563,10 @@ export const chronicAbsenceStudentSchema = z.object({
   attendanceRate: z.number().min(0).max(100),
   recordedDays: z.number().int().min(0),
   absentDays: z.number().min(0),
+  /** #1792: school days in the student's enrollment span; the chronic denominator. */
+  expectedDays: z.number().int().min(0).optional(),
+  /** Marked days ÷ expected days, as a percent; null when nothing was expected. */
+  coveragePct: z.number().min(0).max(100).nullable().optional(),
 });
 
 /**
@@ -568,6 +578,10 @@ export const chronicAbsenceResponseSchema = z.object({
   items: z.array(chronicAbsenceStudentSchema),
   total: z.number().int().min(0),
   tooNewCount: z.number().int().min(0),
+  /** #1792: students not chronic on their marked days but with under half their school days marked: not known. */
+  notKnownCount: z.number().int().min(0).optional(),
+  /** `expected`: absences over school days in the student's span (#1792); `recorded`: over marked days, when the calendar could not be read. */
+  denominator: z.enum(['expected', 'recorded']).optional(),
   chronicThresholdPct: z.number().min(0).max(100),
   minimumRecordedDays: z.number().int().min(0),
   /** School days (instructional) from startDate to endDate inclusive; null when the school calendar could not be read. */

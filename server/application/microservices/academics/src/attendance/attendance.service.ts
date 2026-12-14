@@ -20,6 +20,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
+import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
 import { DayStateKeys, seedDayState, type DayState } from '../attendance-day/day-state';
 import { planSchoolDayResolution } from './school-day-resolution';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -66,6 +67,9 @@ import {
   type AttendancePolicy,
   type SchoolCalendarDay,
   type AttendanceBreakdownsDto as AttendanceBreakdowns,
+  expectedDatesFor,
+  resolveAttendanceMembership,
+  type MembershipSpan,
 } from '@aibrains/shared-types';
 import {
   attendanceEntityToDto,
@@ -1102,11 +1106,13 @@ export class AttendanceService {
   }
 
   /**
-   * The school's active enrollments for the year in the caller's scope, every
-   * page (no 500 cap), with each student's grade and name.
+   * #1792 — the year's members in the caller's scope on the monthly return's
+   * rule (span-aware: a withdrawn student belongs up to their exit date), with
+   * each student's grade and spans.
    */
-  private async yearEnrollments(client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext) {
-    if (!academicYearId) return new Map<string, string>();
+  private async yearMembers(client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext) {
+    const members = new Map<string, { gradeLevel: string; spans: MembershipSpan[] }>();
+    if (!academicYearId) return members;
     const enrollments = await queryEveryPage<Enrollment>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<Enrollment>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `ENROLLMENT#${academicYearId}#`, 'begins_with',
@@ -1115,11 +1121,32 @@ export class AttendanceService {
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const active = this.dataScopeService.filterByStudentScope(scope, enrollments)
-      .filter(e => e.status === 'enrolled' || e.status === 'active');
-    const grades = new Map<string, string>();
-    for (const e of active) if (!grades.has(e.studentId)) grades.set(e.studentId, e.gradeLevel || 'Unclassified');
-    return grades;
+    const scoped = this.dataScopeService.filterByStudentScope(scope, enrollments);
+    for (const m of resolveAttendanceMembership(scoped as unknown as Parameters<typeof resolveAttendanceMembership>[0]).students.values()) {
+      members.set(m.studentId, { gradeLevel: m.gradeLevel || 'Unclassified', spans: m.spans });
+    }
+    return members;
+  }
+
+  /**
+   * #1792 — instructional dates of [from, to], through the school's today;
+   * null when the school calendar cannot be read.
+   */
+  private async instructionalDatesThroughToday(
+    schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext,
+  ): Promise<string[] | null> {
+    if (!this.schoolCalendar || !academicYearId) return null;
+    try {
+      const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
+      const today = localIsoDate(timeZone);
+      const through = to < today ? to : today;
+      if (through < from) return [];
+      const calendar = await this.schoolCalendar.range(schoolId, { academicYearId, from, to: through }, context);
+      return calendar.days.filter((d) => d.isInstructionalDay).map((d) => d.date);
+    } catch (err) {
+      this.logger.warn(`school days unavailable for ${schoolId} ${from}..${to}: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   /**
@@ -1220,32 +1247,43 @@ export class AttendanceService {
       attendanceRate: number;
       totalDays: number;
       absentDays: number;
+      expectedDays: number;
+      coveragePct: number | null;
       trend: 'improving' | 'declining' | 'stable';
     }>;
     totalAtRiskCount: number;
+    notKnownCount: number;
     hasMore: boolean;
     lastEvaluatedKey?: string;
     partial?: true;
   }> {
     this.logger.debug(`getAttendanceAlerts: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, threshold=${threshold ?? 'policy'}, startDate=${startDate}, endDate=${endDate}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const [policy, grades] = await Promise.all([
+    const [policy, members, schoolDates] = await Promise.all([
       this.countingPolicy(schoolId, context),
-      this.yearEnrollments(client, schoolId, academicYearId, context),
+      this.yearMembers(client, schoolId, academicYearId, context),
+      this.instructionalDatesThroughToday(schoolId, academicYearId, startDate, endDate, context),
     ]);
     const limit = threshold ?? policy.atRiskThresholdPct;
-    if (grades.size === 0) return { alerts: [], totalAtRiskCount: 0, hasMore: false };
+    if (members.size === 0) return { alerts: [], totalAtRiskCount: 0, notKnownCount: 0, hasMore: false };
 
-    const dates = enumerateDatesUTC(startDate, endDate);
-    const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, new Set(grades.keys()), context);
+    const dates = schoolDates ?? enumerateDatesUTC(startDate, endDate);
+    const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, new Set(members.keys()), context);
 
-    const breaching: Array<{ studentId: string; attendanceRate: number; totalDays: number; absentDays: number; records: SchoolAttendance[] }> = [];
-    for (const studentId of grades.keys()) {
-      const recs = byStudent.get(studentId);
-      if (!recs || recs.length === 0) continue;
+    // #1792: a student's rate is over their marked school days inside their
+    // span; one never marked is "not known", counted, never skipped as fine.
+    let notKnownCount = 0;
+    const breaching: Array<{ studentId: string; attendanceRate: number; totalDays: number; absentDays: number; expectedDays: number; coveragePct: number | null; records: SchoolAttendance[] }> = [];
+    for (const [studentId, member] of members) {
+      const expected = expectedDatesFor(dates, member.spans);
+      if (expected.length === 0) continue;
+      const expectedSet = new Set(expected);
+      const recs = (byStudent.get(studentId) ?? []).filter((r) => expectedSet.has(r.date));
+      if (recs.length === 0) { notKnownCount++; continue; }
       const stats = weighSchoolDays(recs, policy);
       if (stats.rate < limit) {
-        breaching.push({ studentId, attendanceRate: stats.rate, totalDays: recs.length, absentDays: stats.absent, records: recs });
+        const m = measureAbsence(expected, recs, policy);
+        breaching.push({ studentId, attendanceRate: stats.rate, totalDays: recs.length, absentDays: stats.absent, expectedDays: m.expectedDays, coveragePct: m.coveragePct, records: recs });
       }
     }
     breaching.sort((a, b) => a.attendanceRate - b.attendanceRate || a.studentId.localeCompare(b.studentId));
@@ -1255,10 +1293,12 @@ export class AttendanceService {
     const alerts = top.map((b) => ({
       studentId: b.studentId,
       studentName: names.get(b.studentId) || 'Unknown Student',
-      gradeLevel: grades.get(b.studentId),
+      gradeLevel: members.get(b.studentId)?.gradeLevel,
       attendanceRate: b.attendanceRate,
       totalDays: b.totalDays,
       absentDays: b.absentDays,
+      expectedDays: b.expectedDays,
+      coveragePct: b.coveragePct,
       trend: computeRecentVsBaselineTrend(b.records, endDate, {}, policy),
     }));
 
@@ -1266,6 +1306,7 @@ export class AttendanceService {
     return {
       alerts,
       totalAtRiskCount: breaching.length,
+      notKnownCount,
       hasMore: next < breaching.length,
       ...(next < breaching.length && { lastEvaluatedKey: encodeKey({ offset: next }) }),
       ...(partial && { partial: true as const }),
@@ -1273,11 +1314,13 @@ export class AttendanceService {
   }
 
   /**
-   * ACAD-1.B10 (#1247.5) — students chronically absent this year: absent on at
-   * least the policy's `chronicThresholdPct` of their recorded school days
-   * (excused counts per `chronicCountsExcused`). Students with fewer than the
-   * minimum recorded days are counted in `tooNewCount`, not listed. Worst first,
-   * paged by offset; `total` is every chronic student, not a page.
+   * ACAD-1.B10 (#1247.5, #1792) — students chronically absent this year:
+   * marked absent on at least the policy's `chronicThresholdPct` of the school
+   * days they were expected (instructional days in their enrollment span,
+   * through today; excused counts per `chronicCountsExcused`). Fewer expected
+   * days than the minimum: `tooNewCount`; not chronic but under half their days
+   * marked: `notKnownCount`. Worst first, paged by offset; `total` is every
+   * chronic student, not a page.
    */
   async getChronicAbsence(
     schoolId: string,
@@ -1288,43 +1331,63 @@ export class AttendanceService {
     page: { limit: number; offset: number },
   ): Promise<ChronicAbsenceResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const [policy, grades, schoolDays] = await Promise.all([
+    const [policy, members, schoolDates] = await Promise.all([
       this.countingPolicy(schoolId, context),
-      this.yearEnrollments(client, schoolId, academicYearId, context),
-      this.schoolDaysIn(schoolId, academicYearId, startDate, endDate, context),
+      this.yearMembers(client, schoolId, academicYearId, context),
+      this.instructionalDatesThroughToday(schoolId, academicYearId, startDate, endDate, context),
     ]);
-    const dates = enumerateDatesUTC(startDate, endDate);
-    const { byStudent, partial } = grades.size
-      ? await this.schoolDayRecords(client, schoolId, dates, new Set(grades.keys()), context)
+    // #1792: absences over the school days each student was expected (their
+    // span), not the days a register was taken; recorded days only when the
+    // calendar cannot be read, and the response says which.
+    const denominator: 'expected' | 'recorded' = schoolDates ? 'expected' : 'recorded';
+    const dates = schoolDates ?? enumerateDatesUTC(startDate, endDate);
+    const { byStudent, partial } = members.size
+      ? await this.schoolDayRecords(client, schoolId, dates, new Set(members.keys()), context)
       : { byStudent: new Map<string, SchoolAttendance[]>(), partial: false };
 
     let tooNewCount = 0;
-    const chronic: Array<{ studentId: string; attendanceRate: number; recordedDays: number; absentDays: number }> = [];
-    for (const studentId of grades.keys()) {
+    let notKnownCount = 0;
+    const chronic: Array<{ studentId: string; attendanceRate: number; recordedDays: number; absentDays: number; expectedDays: number; coveragePct: number | null }> = [];
+    for (const [studentId, member] of members) {
       const recs = byStudent.get(studentId) ?? [];
-      const days = weighSchoolDays(recs, policy, chronicDayWeight);
-      const standing = absenceStanding(days.attended, days.recorded, policy, MIN_RECORDED_SCHOOL_DAYS);
+      let standing: string;
+      let measure;
+      if (schoolDates) {
+        const expected = expectedDatesFor(schoolDates, member.spans);
+        if (expected.length === 0) continue;
+        measure = measureAbsence(expected, recs, policy, chronicDayWeight);
+        standing = expectedAbsenceStanding(measure, policy, MIN_RECORDED_SCHOOL_DAYS);
+      } else {
+        const days = weighSchoolDays(recs, policy, chronicDayWeight);
+        measure = { expectedDays: days.recorded, recordedDays: days.recorded, attended: days.attended, missed: Math.round((days.recorded - days.attended) * 10) / 10, markedRate: days.recorded ? days.rate : null, coveragePct: null };
+        standing = absenceStanding(days.attended, days.recorded, policy, MIN_RECORDED_SCHOOL_DAYS);
+      }
       if (standing === 'too_new') tooNewCount++;
+      if (standing === 'not_known') notKnownCount++;
       if (standing !== 'chronic') continue;
       chronic.push({
         studentId,
-        attendanceRate: days.rate,
-        recordedDays: days.recorded,
-        absentDays: Math.round((days.recorded - days.attended) * 10) / 10,
+        attendanceRate: measure.markedRate ?? 0,
+        recordedDays: measure.recordedDays,
+        absentDays: measure.missed,
+        expectedDays: measure.expectedDays,
+        coveragePct: measure.coveragePct,
       });
     }
-    chronic.sort((a, b) => a.attendanceRate - b.attendanceRate || a.studentId.localeCompare(b.studentId));
+    chronic.sort((a, b) => b.absentDays / Math.max(1, b.expectedDays) - a.absentDays / Math.max(1, a.expectedDays) || a.studentId.localeCompare(b.studentId));
 
     const slice = chronic.slice(page.offset, page.offset + page.limit);
     const names = await this.resolveStudentNames(client, context.tenantId, slice.map(c => c.studentId));
     const next = page.offset + slice.length;
     return {
-      items: slice.map(c => ({ ...c, studentName: names.get(c.studentId) || 'Unknown Student', gradeLevel: grades.get(c.studentId) })),
+      items: slice.map(c => ({ ...c, studentName: names.get(c.studentId) || 'Unknown Student', gradeLevel: members.get(c.studentId)?.gradeLevel })),
       total: chronic.length,
       tooNewCount,
+      notKnownCount,
+      denominator,
       chronicThresholdPct: policy.chronicThresholdPct,
       minimumRecordedDays: MIN_RECORDED_SCHOOL_DAYS,
-      schoolDays,
+      schoolDays: schoolDates ? schoolDates.length : null,
       hasMore: next < chronic.length,
       ...(next < chronic.length && { lastEvaluatedKey: encodeKey({ offset: next }) }),
       ...(partial && { partial: true as const }),
@@ -1833,29 +1896,21 @@ export class AttendanceService {
   ): Promise<AttendanceBreakdowns | undefined> {
     if (!this.schoolCalendar || !academicYearId) return undefined;
     try {
-      const [calendar, policy, grades] = await Promise.all([
+      const [calendar, policy, members] = await Promise.all([
         this.schoolCalendar.range(schoolId, { academicYearId, from, to }, context),
         this.countingPolicy(schoolId, context),
-        this.yearEnrollments(client, schoolId, academicYearId, context),
+        this.yearMembers(client, schoolId, academicYearId, context),
       ]);
       const dates = calendar.days.filter((d) => d.isInstructionalDay).map((d) => d.date);
-      const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, new Set(grades.keys()), context);
+      const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, new Set(members.keys()), context);
       if (partial) return undefined;
-      return attendanceBreakdowns([...byStudent.values()].flat(), grades, calendar.days, calendar.schoolWeek, policy);
+      // #1792: the monthly return's membership; a record outside the student's span does not count.
+      const grades = new Map([...members].map(([id, m]) => [id, m.gradeLevel]));
+      const inSpan = [...byStudent].flatMap(([id, recs]) => recs.filter((r) => members.get(id)!.spans.some((sp) => sp.from <= r.date && r.date <= sp.to)));
+      return attendanceBreakdowns(inSpan, grades, calendar.days, calendar.schoolWeek, policy);
     } catch (err) {
       this.logger.warn(`overview breakdowns unavailable for ${schoolId}: ${(err as Error).message}`);
       return undefined;
-    }
-  }
-
-  /** Instructional days of [from, to] on the school calendar; null when the calendar cannot be read. */
-  private async schoolDaysIn(schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext): Promise<number | null> {
-    if (!this.schoolCalendar) return null;
-    try {
-      return (await this.schoolCalendar.range(schoolId, { academicYearId, from, to }, context)).instructionalDays;
-    } catch (err) {
-      this.logger.warn(`chronic report school days unavailable for ${schoolId} ${from}..${to}: ${(err as Error).message}`);
-      return null;
     }
   }
 
