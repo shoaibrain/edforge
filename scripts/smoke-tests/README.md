@@ -7,6 +7,13 @@ write data (fee structures, invoices, payments, credit notes) and do not clean
 up after themselves. Before a run, check that the token you export belongs to a
 dev-tenant user and that `SCHOOL_ID` and every other id belong to that tenant.
 
+`golden-thread-flow`, `rbac-smoke-test`, `parent-portal-smoke`,
+`identity-service-flow` and `finance-billing-flow` check this at run time: they
+read the token's tenant and exit 2 unless it is tagged `internal-dev` and
+`CONFIRM_TENANT` is its name exactly. `API_BASE_URL` has no default in any of
+them. `parent-portal-smoke` also needs `TENANT_ADMIN_TOKEN` (a TenantAdmin of
+the same tenant) for the check, since a parent token cannot read the tenant.
+
 Never commit a real URL, hostname, token, tenant id or school id: every value
 below comes from the environment. Tokens expire; export a fresh one per run.
 

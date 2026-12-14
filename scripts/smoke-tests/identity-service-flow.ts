@@ -26,6 +26,7 @@ import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { emisSchoolCodeFor, sesSimulatorEmail, staffBody } from './lib/academics-contracts';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION - Edit these values
@@ -2163,6 +2164,8 @@ async function main(): Promise<void> {
     console.error('You can obtain this from the AWS Cognito console or via the login API.');
     process.exit(1);
   }
+
+  await requireDevTenant(BASE_URL, ID_TOKEN);
 
   // Create log file
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');

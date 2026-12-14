@@ -24,6 +24,7 @@
 
 import { randomUUID } from 'crypto';
 import axios, { AxiosError } from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
@@ -143,6 +144,7 @@ let invoiceId: string | undefined;
 // ============================================
 
 async function main() {
+  await requireDevTenant(BASE_URL, TOKEN);
   console.log('='.repeat(62));
   console.log(' Finance Billing Flow — Smoke Test');
   console.log('='.repeat(62));
@@ -278,7 +280,7 @@ async function main() {
       const d = res.data;
       return {
         passed: true,
-        detail: `totalInvoiced=${d.totalInvoiced}, totalCollected=${d.totalCollected}, totalOutstanding=${d.totalOutstanding}`,
+        detail: `totalInvoiced=${d.totalInvoiced}, totalCollected=${d.totalCollected}, outstanding=${d.outstanding}`,
       };
     }
     return { passed: false, detail: `status=${res.status} body=${JSON.stringify(res.data)}` };
