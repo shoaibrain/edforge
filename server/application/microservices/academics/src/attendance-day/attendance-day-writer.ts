@@ -29,7 +29,7 @@ import { SECTION_OPEN } from '../common/section-state';
 import type { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { associationCoversDate } from '../sections/roster-as-of';
-import { markEvent } from '../section-attendance/section-attendance.service';
+import { markEvent } from '../section-attendance/mark-event';
 import { queryEveryPage, decodeKey } from '@app/common-utils';
 import { applySectionMutation, DayStateKeys, seedDayState, type DayState } from './day-state';
 

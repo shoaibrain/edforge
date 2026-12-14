@@ -1,0 +1,15 @@
+import type { AcademicAuditEvent } from '@app/common-utils';
+
+export type Mark = { status?: string; reason?: string; note?: string };
+
+/** ACAD-10.B01 — the audit event of a section attendance mark recorded or corrected (status, reason and note). */
+export function markEvent(schoolId: string, entityKey: string, before: Mark | undefined, after: Mark): AcademicAuditEvent {
+  const fields = (m: Mark) => ({ status: m.status ?? null, reason: m.reason ?? null, note: m.note ?? null });
+  return {
+    schoolId,
+    action: before ? 'SECTION_ATTENDANCE_UPDATED' : 'SECTION_ATTENDANCE_RECORDED',
+    target: { type: 'StudentSectionAttendanceEvent', id: entityKey },
+    ...(before && { before: fields(before) }),
+    after: fields(after),
+  };
+}
