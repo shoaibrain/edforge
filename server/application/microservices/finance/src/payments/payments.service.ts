@@ -1562,7 +1562,7 @@ export class PaymentsService {
     if (number?.kind === 'receipt') {
       page = await queryGSIMatches<PaymentEntity>(
         this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
-        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, match: filter.match, limit, cursor: options.cursor },
+        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, ...(options.targetKind ? { match: filter.match } : {}), limit, cursor: options.cursor },
       );
     } else if (number?.kind === 'invoice') {
       page = await this.paymentsOfInvoices(schoolId, number.prefix, context, client, filter.match, limit, options.cursor);
@@ -1582,7 +1582,7 @@ export class PaymentsService {
         gradeLevel
           ? GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, gradeLevel) as string
           : GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        { skPrefix: 'PAYMENT', ...filter.expression, match: filter.match, limit, cursor: options.cursor, scanIndexForward: false },
+        { skPrefix: 'PAYMENT', ...filter.expression, ...(options.targetKind ? { match: filter.match } : {}), limit, cursor: options.cursor, scanIndexForward: false },
       );
     }
 
