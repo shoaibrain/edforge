@@ -1,0 +1,350 @@
+/**
+ * edforge-saas-frontend#1050 (#1735, #1736) — the school's setup problems for
+ * an admin or principal to decide, each with the classrooms it touches:
+ * `GET /academics/sections?schoolId=&view=attention[&academicYearId=][&date=]`.
+ *
+ * Checks: open classrooms whose staff includes someone not active; open
+ * classrooms with no weekly periods; meetings in a class period that the
+ * grade's bell does not time on a school day (they do not take place, see
+ * `buildTimetablePeriods`); one person on two classrooms at the same time (the
+ * save-time clash rule, `sameSlot`); a year with no closed day besides the
+ * weekly days off; a class group's classroom with fewer students than the
+ * group's largest.
+ *
+ * Request budget: one year read, one school-week read, the year's calendar,
+ * the classrooms (every page), one batch get of their courses, the class
+ * periods, the school's staff (every page) and one shift profile per weekday
+ * checked. A read that fails names its check in `unchecked`.
+ */
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import type {
+  AttentionItemDto,
+  AttentionKind,
+  AttentionSectionDto,
+  SchoolCalendarDay,
+  SectionAttentionQueryDto,
+  SectionAttentionResponseDto,
+} from '@aibrains/shared-types';
+import { sectionMeetings } from '@aibrains/shared-types';
+import { localIsoDate } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityClientService, type ShiftDay } from '../common/services/identity-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { SchoolCalendarService } from '../common/services/school-calendar.service';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { Course, CourseSection } from '../common/entities/course.entity';
+import { meetingsOn } from '../common/school-calendar';
+import { SectionRulesService, periodTimes, sameSlot, type PeriodTimes } from './section-rules.service';
+import { bellFor } from './section-timetable.service';
+import { currentStaff } from './section-staff';
+
+export interface StaffFacts {
+  name: string | null;
+  employmentStatus: string;
+}
+
+export interface AttentionInputs {
+  /** The year's live classrooms. */
+  sections: readonly CourseSection[];
+  gradesBySection: ReadonlyMap<string, readonly string[]>;
+  schoolWeek: readonly number[];
+  /** Undefined when the staff read failed. */
+  staff?: ReadonlyMap<string, StaffFacts>;
+  /** The school days checked, one per weekday, with their shift profile; undefined when the bells could not be read. */
+  days?: ReadonlyArray<{ date: string; day: ShiftDay | null }>;
+  times: PeriodTimes;
+  periodNames: ReadonlyMap<string, string>;
+  /** The year's days; undefined when the calendar could not be read. */
+  yearDays?: readonly SchoolCalendarDay[];
+  academicYearId: string;
+}
+
+const label = (s: CourseSection) => s.sectionName?.trim() || [s.sectionNumber, s.courseName].filter(Boolean).join(' ');
+
+const isOpen = (s: CourseSection) => s.isActive !== false && s.status !== 'closed';
+
+const byName = (a: AttentionSectionDto, b: AttentionSectionDto) => a.name.localeCompare(b.name, undefined, { numeric: true });
+
+function refOf(s: CourseSection, grades: ReadonlyMap<string, readonly string[]>, enrolled?: number): AttentionSectionDto {
+  return { sectionId: s.sectionId, name: label(s), gradeLevels: [...(grades.get(s.sectionId) ?? [])], ...(enrolled !== undefined && { enrolled }) };
+}
+
+export function inactiveTeacherItems(input: AttentionInputs): AttentionItemDto[] {
+  const { staff } = input;
+  if (!staff) return [];
+  const held = new Map<string, CourseSection[]>();
+  for (const s of input.sections.filter(isOpen)) {
+    for (const id of new Set(currentStaff(s).map((m) => m.staffId))) {
+      const facts = staff.get(id);
+      if (!facts || facts.employmentStatus === 'active') continue;
+      held.set(id, [...(held.get(id) ?? []), s]);
+    }
+  }
+  return [...held].map(([staffId, sections]) => {
+    const facts = staff.get(staffId)!;
+    return {
+      kind: 'inactive_teacher' as const,
+      severity: facts.employmentStatus === 'on_leave' ? ('check' as const) : ('blocker' as const),
+      staffId,
+      staffName: facts.name,
+      employmentStatus: facts.employmentStatus,
+      sections: sections.map((s) => refOf(s, input.gradesBySection)).sort(byName),
+    };
+  });
+}
+
+export function noMeetingItems(input: AttentionInputs): AttentionItemDto[] {
+  const bare = input.sections.filter((s) => isOpen(s) && sectionMeetings(s, input.schoolWeek).length === 0);
+  return bare.length ? [{ kind: 'no_meetings', severity: 'blocker', sections: bare.map((s) => refOf(s, input.gradesBySection)).sort(byName) }] : [];
+}
+
+export function untimedPeriodItems(input: AttentionInputs): AttentionItemDto[] {
+  const found = new Map<string, { bellScheduleId: string | null; bellName: string | null; classPeriodId: string; weekdays: Set<number>; sections: Map<string, CourseSection> }>();
+  for (const { date, day } of input.days ?? []) {
+    if (day?.isInstructionalDay === false) continue;
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    for (const s of input.sections.filter(isOpen)) {
+      const bell = bellFor(day, input.gradesBySection.get(s.sectionId) ?? []);
+      const timed = new Set((bell?.periods ?? []).map((p) => p.classPeriodId).filter((id): id is string => !!id));
+      if (timed.size === 0) continue;
+      for (const m of meetingsOn(s, date, input.schoolWeek) ?? []) {
+        if (m.dayOfWeek !== weekday || timed.has(m.classPeriodId)) continue;
+        const key = `${bell?.bellScheduleId ?? ''}|${m.classPeriodId}`;
+        let row = found.get(key);
+        if (!row) found.set(key, (row = { bellScheduleId: bell?.bellScheduleId ?? null, bellName: bell?.name ?? null, classPeriodId: m.classPeriodId, weekdays: new Set(), sections: new Map() }));
+        row.weekdays.add(weekday);
+        row.sections.set(s.sectionId, s);
+      }
+    }
+  }
+  return [...found.values()].map((r) => ({
+    kind: 'untimed_period' as const,
+    severity: 'blocker' as const,
+    classPeriodId: r.classPeriodId,
+    periodName: input.periodNames.get(r.classPeriodId) ?? null,
+    bellScheduleId: r.bellScheduleId,
+    bellName: r.bellName,
+    weekdays: [...r.weekdays].sort(),
+    sections: [...r.sections.values()].map((s) => refOf(s, input.gradesBySection)).sort(byName),
+  }));
+}
+
+/** Classrooms of different terms of the same year never meet at the same time. */
+const overlapInYear = (a: CourseSection, b: CourseSection) => !(a.termId && b.termId && a.termId !== b.termId);
+
+export function teacherClashItems(input: AttentionInputs): AttentionItemDto[] {
+  const open = input.sections.filter(isOpen);
+  const cells = new Map<string, Array<{ s: CourseSection; m: ReturnType<typeof sectionMeetings>[number] }>>();
+  for (const s of open) {
+    const meetings = sectionMeetings(s, input.schoolWeek);
+    for (const staffId of new Set(currentStaff(s).map((m) => m.staffId))) {
+      const list = cells.get(staffId) ?? [];
+      for (const m of meetings) list.push({ s, m });
+      cells.set(staffId, list);
+    }
+  }
+  const found = new Map<string, { staffId: string; a: CourseSection; b: CourseSection; classPeriodId: string; weekdays: Set<number> }>();
+  for (const [staffId, list] of cells) {
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const x = list[i];
+        const y = list[j];
+        if (x.s.sectionId === y.s.sectionId || !overlapInYear(x.s, y.s) || !sameSlot(x.m, y.m, input.times)) continue;
+        const [a, b] = x.s.sectionId < y.s.sectionId ? [x, y] : [y, x];
+        const key = `${staffId}|${a.s.sectionId}|${b.s.sectionId}`;
+        let row = found.get(key);
+        if (!row) found.set(key, (row = { staffId, a: a.s, b: b.s, classPeriodId: a.m.classPeriodId, weekdays: new Set() }));
+        row.weekdays.add(x.m.dayOfWeek);
+      }
+    }
+  }
+  const nameOf = (staffId: string, ...sections: CourseSection[]) =>
+    input.staff?.get(staffId)?.name ?? sections.find((s) => s.primaryTeacherId === staffId && s.primaryTeacherName)?.primaryTeacherName ?? null;
+  return [...found.values()].map((r) => ({
+    kind: 'teacher_clash' as const,
+    severity: 'blocker' as const,
+    staffId: r.staffId,
+    staffName: nameOf(r.staffId, r.a, r.b),
+    periodName: input.periodNames.get(r.classPeriodId) ?? null,
+    weekdays: [...r.weekdays].sort(),
+    sections: [r.a, r.b].map((s) => refOf(s, input.gradesBySection)),
+  }));
+}
+
+export function noDaysOffItems(input: AttentionInputs): AttentionItemDto[] {
+  if (!input.yearDays?.length) return [];
+  const closed = input.yearDays.some((d) => !d.isInstructionalDay && input.schoolWeek.includes(d.weekday));
+  return closed ? [] : [{ kind: 'no_days_off', severity: 'check', academicYearId: input.academicYearId, sections: [] }];
+}
+
+const groupKey = (s: CourseSection, grades: readonly string[]) =>
+  `${[...grades].sort().join(',')}|${(s.sectionNumber ?? '').trim().toLowerCase()}`;
+
+export function smallRosterItems(input: AttentionInputs): AttentionItemDto[] {
+  const groups = new Map<string, CourseSection[]>();
+  for (const s of input.sections.filter(isOpen)) {
+    const grades = input.gradesBySection.get(s.sectionId) ?? [];
+    if (grades.length === 0 || !s.sectionNumber?.trim()) continue;
+    const key = groupKey(s, grades);
+    groups.set(key, [...(groups.get(key) ?? []), s]);
+  }
+  const items: AttentionItemDto[] = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const size = Math.max(...group.map((s) => s.currentEnrollment ?? 0));
+    const short = group.filter((s) => (s.currentEnrollment ?? 0) < size);
+    if (size === 0 || short.length === 0) continue;
+    items.push({
+      kind: 'small_roster',
+      severity: 'check',
+      sectionNumber: group[0].sectionNumber.trim(),
+      groupSize: size,
+      sections: short.map((s) => refOf(s, input.gradesBySection, s.currentEnrollment ?? 0)).sort(byName),
+    });
+  }
+  return items;
+}
+
+const ORDER: Record<AttentionKind, number> = {
+  inactive_teacher: 0,
+  untimed_period: 1,
+  teacher_clash: 2,
+  no_meetings: 3,
+  no_days_off: 4,
+  small_roster: 5,
+};
+
+export function findAttention(input: AttentionInputs): AttentionItemDto[] {
+  return [
+    ...inactiveTeacherItems(input),
+    ...untimedPeriodItems(input),
+    ...teacherClashItems(input),
+    ...noMeetingItems(input),
+    ...noDaysOffItems(input),
+    ...smallRosterItems(input),
+  ].sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
+}
+
+/** The next school day of each school weekday from `from`, within the year (at most two weeks ahead). */
+export function datesToCheck(yearDays: readonly SchoolCalendarDay[], from: string, schoolWeek: readonly number[]): string[] {
+  const picked = new Map<number, string>();
+  const last = addDays(from, 13);
+  for (const d of yearDays) {
+    if (d.date < from || d.date > last || !d.isInstructionalDay || !schoolWeek.includes(d.weekday) || picked.has(d.weekday)) continue;
+    picked.set(d.weekday, d.date);
+  }
+  return [...picked.values()].sort();
+}
+
+function addDays(date: string, n: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+const STAFF_PAGE = 100;
+const STAFF_PAGES = 20;
+
+@Injectable()
+export class SectionAttentionService {
+  private readonly logger = new Logger(SectionAttentionService.name);
+
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly identityClient: IdentityClientService,
+    private readonly dataScopeService: DataScopeService,
+    private readonly sectionRules: SectionRulesService,
+    private readonly schoolCalendar: SchoolCalendarService,
+  ) {}
+
+  async attention(query: SectionAttentionQueryDto, context: RequestContext): Promise<SectionAttentionResponseDto> {
+    const { schoolId } = query;
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'ATTENTION_SCOPE', message: "The school's setup problems need a school-wide role." });
+    }
+    const year = await this.schoolCalendar.academicYear(schoolId, query.academicYearId, context);
+    const from = query.date ?? localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (from > year.endDate) {
+      throw new BadRequestException({ code: 'ATTENTION_DATE_OUTSIDE_YEAR', message: 'The date is after the end of the year.', meta: { fields: ['date'] } });
+    }
+    const unchecked = new Set<AttentionKind>();
+    const warn = (what: string, kinds: AttentionKind[]) => (error: unknown) => {
+      this.logger.warn(`attention: ${what} unavailable (${error instanceof Error ? error.message : String(error)})`);
+      kinds.forEach((k) => unchecked.add(k));
+      return undefined;
+    };
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const schoolWeek = await this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context);
+    const [sections, yearDays, periods, staff] = await Promise.all([
+      this.sectionRules.yearSections(client, context, schoolId, year.yearId),
+      this.schoolCalendar
+        .days(schoolId, year.yearId, year.startDate, year.endDate, { system: 'gregorian', schoolWeek, year }, context)
+        .catch(warn('calendar', ['no_days_off', 'untimed_period'])),
+      this.identityClient.listClassPeriods(schoolId, context).catch(warn('class periods', [])),
+      this.schoolStaff(schoolId, context).catch(warn('staff', ['inactive_teacher'])),
+    ]);
+    const live = sections.filter((s) => !!s.courseId && s.isActive !== false);
+    const start = from < year.startDate ? year.startDate : from;
+    const dates = yearDays ? datesToCheck(yearDays, start, schoolWeek) : [];
+    const [gradesBySection, days] = await Promise.all([
+      this.courseGrades(client, context, schoolId, live),
+      yearDays
+        ? Promise.all(dates.map(async (date) => ({ date, day: await this.identityClient.getShiftDay(schoolId, date, context) }))).catch(warn('bells', ['untimed_period']))
+        : Promise.resolve(undefined),
+    ]);
+
+    const items = findAttention({
+      sections: live,
+      gradesBySection,
+      schoolWeek,
+      staff,
+      days,
+      times: periods ? periodTimes(periods) : new Map(),
+      periodNames: new Map((periods ?? []).map((p) => [p.periodId, p.classPeriodName])),
+      yearDays,
+      academicYearId: year.yearId,
+    });
+    this.logger.log(`attention: sections=${live.length} items=${items.length} days=${dates.length} unchecked=${[...unchecked].join(',') || 'none'}`);
+    return { schoolId, academicYearId: year.yearId, checkedDates: days ? dates : [], items, unchecked: [...unchecked] };
+  }
+
+  private async schoolStaff(schoolId: string, context: RequestContext): Promise<Map<string, StaffFacts>> {
+    const out = new Map<string, StaffFacts>();
+    let cursor: string | undefined;
+    for (let page = 0; page < STAFF_PAGES; page++) {
+      const res = await this.identityClient.getSchoolStaff(schoolId, context, { limit: STAFF_PAGE, ...(cursor && { cursor }) });
+      for (const s of res.items ?? []) {
+        const name = [s.firstName, s.lastSurname].filter(Boolean).join(' ').trim();
+        out.set(s.staffId, { name: name || null, employmentStatus: s.employmentStatus ?? 'active' });
+      }
+      cursor = res.hasMore ? res.lastEvaluatedKey : undefined;
+      if (!cursor) return out;
+    }
+    throw new Error('staff list longer than the read budget');
+  }
+
+  /** One batch get of the classrooms' courses; a classroom whose course cannot be read has no grades. */
+  private async courseGrades(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+    sections: readonly CourseSection[],
+  ): Promise<Map<string, readonly string[]>> {
+    const courseIds = [...new Set(sections.map((s) => s.courseId).filter((id): id is string => !!id))];
+    const out = new Map<string, readonly string[]>();
+    if (courseIds.length === 0) return out;
+    try {
+      const courses = await this.dynamoDBClient.batchGetItems<Course>(
+        client,
+        courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })),
+      );
+      const grades = new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []]));
+      for (const s of sections) out.set(s.sectionId, grades.get(s.courseId!) ?? []);
+    } catch (error) {
+      this.logger.warn(`attention: course grades unavailable (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return out;
+  }
+}
