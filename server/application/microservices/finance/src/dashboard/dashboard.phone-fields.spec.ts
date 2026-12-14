@@ -167,6 +167,26 @@ describe('payments: amount per gateway (#1611) and the payer grade on recent pay
   });
 });
 
+describe('payments by method match what was collected (admin pass, FE#1127)', () => {
+  it('counts partially refunded payments at their net, drops refunded and voided ones, and sums to the collected total', async () => {
+    const pay = (paymentId: string, gateway: string, amount: number, status: string, refundedAmount?: number) => ({
+      paymentId, gateway, amount, status, createdAt: '2026-12-01T05:00:00Z', paidAt: '2026-12-01T05:00:00Z', ...(refundedAmount !== undefined && { refunds: [{ amount: refundedAmount, status: 'completed' }] }),
+    });
+    const summary = await service('UTC', {
+      payments: [
+        pay('p1', 'cash', 1000, 'completed'),
+        pay('p2', 'cash', 2000, 'partially_refunded', 500),
+        pay('p3', 'bank_transfer', 800, 'refunded', 800),
+        pay('p4', 'cheque', 300, 'voided'),
+      ],
+    }).getSummary(SCHOOL, CTX);
+    expect(summary.paymentsByGateway).toEqual({ cash: 2 });
+    expect(summary.paymentsByGatewayAmount).toEqual({ cash: 2500 });
+    expect(summary.totalCollected).toBe(2500);
+    expect(summary.collectedPaymentCount).toBe(2);
+  });
+});
+
 describe('an empty school', () => {
   it('returns zeros and empty maps, never an error, and matches the contract', async () => {
     at('2026-12-05T06:00:00Z');
