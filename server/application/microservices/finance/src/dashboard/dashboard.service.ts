@@ -10,7 +10,8 @@
  * with single-instance deployment.
  */
 
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -40,6 +41,10 @@ export interface DashboardFilters {
   from?: string;   // ISO date YYYY-MM-DD
   to?: string;     // ISO date YYYY-MM-DD
   academicYear?: string;
+  /** #1501 — the year by id; its label scopes invoices and its dates scope payments when `from` and `to` are absent. */
+  academicYearId?: string;
+  /** #1501 — one school month `YYYY-MM` (Bikram Sambat on a BS school); sets `from` and `to`. */
+  month?: string;
   /**
    * EPIC-FB FB-0.3(b) — when true (the default), draft invoices are
    * excluded from the headline money figures (totalInvoiced /
@@ -101,10 +106,36 @@ export interface MonthlyCollection {
   collected: number;
   invoiced: number;
   paymentCount: number;
+  /** Working field of `months`; not part of `monthlyCollections` output. Paid so far on the invoices issued in the month. */
+  paidOnBills?: number;
+  /** Money in by payment date, net of refunds: `cash`, `bank` (bank transfer), `cheque`, `wallet` (every online gateway). */
+  byMethod?: MethodTotals;
   /** First and last AD day of the school month. */
   startDate?: string;
   endDate?: string;
 }
+
+export interface MethodTotals {
+  cash: number;
+  bank: number;
+  cheque: number;
+  wallet: number;
+}
+
+/** #1501 — one school month of the dashboard strip. `billed` is net of discounts and credits; `moneyIn` is by payment date. */
+export interface DashboardMonth {
+  month: string;
+  startDate?: string;
+  endDate?: string;
+  billed: number;
+  paidOnBills: number;
+  moneyIn: number;
+  payments: number;
+  byMethod: MethodTotals;
+}
+
+const methodBucket = (gateway: string | undefined): keyof MethodTotals =>
+  gateway === 'cash' ? 'cash' : gateway === 'bank_transfer' ? 'bank' : gateway === 'cheque' ? 'cheque' : 'wallet';
 
 export interface OverdueAccountsScope {
   academicYear?: string;
@@ -203,6 +234,10 @@ export interface DashboardSummary {
    */
   overdueAccounts: { over30: number; asOf: string; scope: OverdueAccountsScope };
   monthlyCollections: MonthlyCollection[];
+  /** #1501 — the same school months with billed, paid on those bills, money in and money in by method. */
+  months: DashboardMonth[];
+  /** #1501 — discounts given on the invoices counted in `totalInvoiced`. */
+  discounts: number;
   recentPayments: Array<{
     id: string;
     amount: number;
@@ -243,6 +278,12 @@ const MAX_ITEMS = 10_000;
 
 const OPEN_STATUSES = new Set(['issued', 'partially_paid', 'overdue']);
 
+const roundMoney = (n: number) => Math.round(n * 100) / 100;
+
+const roundMethods = (m: MethodTotals | undefined): MethodTotals => ({
+  cash: roundMoney(m?.cash ?? 0), bank: roundMoney(m?.bank ?? 0), cheque: roundMoney(m?.cheque ?? 0), wallet: roundMoney(m?.wallet ?? 0),
+});
+
 @Injectable()
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
@@ -262,6 +303,7 @@ export class DashboardService {
     // FB-0.3(b) — drafts excluded from headline figures unless explicitly
     // opted back in.
     const includeDrafts = filters.excludeDrafts === false;
+    filters = await this.resolvePeriod(schoolId, context, filters);
     const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`;
     const cached = this.cache.get(cacheKey);
 
@@ -506,7 +548,10 @@ export class DashboardService {
       const m = calendarMonthOf(day, calendarSystem);
       if (!m) return undefined;
       const entry = monthlyMap.get(m.month)
-        ?? { month: m.month, collected: 0, invoiced: 0, paymentCount: 0, startDate: m.startDate, endDate: m.endDate };
+        ?? {
+          month: m.month, collected: 0, invoiced: 0, paymentCount: 0, paidOnBills: 0,
+          byMethod: { cash: 0, bank: 0, cheque: 0, wallet: 0 }, startDate: m.startDate, endDate: m.endDate,
+        };
       monthlyMap.set(m.month, entry);
       return entry;
     };
@@ -527,14 +572,20 @@ export class DashboardService {
       if (month) {
         month.collected += net;
         month.paymentCount++;
+        month.byMethod![methodBucket(pay.gateway)] += net;
       }
     }
 
     // Fill in monthly invoiced amounts
+    let discountsGiven = 0;
     for (const inv of invoices) {
       if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && invoicedOn(inv)) {
         const month = monthEntry(invoicedOn(inv).slice(0, 10));
-        if (month) month.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+        if (month) {
+          month.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+          month.paidOnBills! += inv.amountPaid;
+        }
+        discountsGiven += inv.discountTotal ?? 0;
       }
     }
 
@@ -581,7 +632,6 @@ export class DashboardService {
       }));
 
     // Round monetary values in breakdowns
-    const roundMoney = (n: number) => Math.round(n * 100) / 100;
 
     // W1C-2.3 (#1552 Phase 1) — today's collections in the tenant's timezone
     // (NOW-state, independent of from/to range filters). Includes completed and
@@ -678,12 +728,25 @@ export class DashboardService {
         },
       },
       monthlyCollections: [...monthlyMap.values()]
-        .map(m => ({
+        .map(({ paidOnBills: _paid, byMethod: _methods, ...m }) => ({
           ...m,
           collected: roundMoney(m.collected),
           invoiced: roundMoney(m.invoiced),
         }))
         .sort((a, b) => a.month.localeCompare(b.month)),
+      months: [...monthlyMap.values()]
+        .sort((a, b) => a.month.localeCompare(b.month))
+        .map((m): DashboardMonth => ({
+          month: m.month,
+          startDate: m.startDate,
+          endDate: m.endDate,
+          billed: roundMoney(m.invoiced),
+          paidOnBills: roundMoney(m.paidOnBills ?? 0),
+          moneyIn: roundMoney(m.collected),
+          payments: m.paymentCount,
+          byMethod: roundMethods(m.byMethod),
+        })),
+      discounts: roundMoney(discountsGiven),
       recentPayments,
       recentInvoices,
     };
@@ -695,6 +758,44 @@ export class DashboardService {
     });
 
     return summary;
+  }
+
+  /**
+   * `month` and `academicYearId` turned into the date range and year label the
+   * rest of the summary filters on. An unknown year is a 400; a malformed month too.
+   */
+  private async resolvePeriod(schoolId: string, context: RequestContext, filters: DashboardFilters): Promise<DashboardFilters> {
+    if (!filters.month && !filters.academicYearId) return filters;
+    const out: DashboardFilters = { ...filters };
+    if (filters.month) {
+      const calendarSystem = await this.calendarSystem(context);
+      const m = /^(\d{4})-(\d{2})$/.exec(filters.month);
+      let first: string | undefined;
+      try {
+        first = m ? (calendarSystem === 'bikram_sambat' ? bsToGregorian(+m[1], +m[2], 1) : `${filters.month}-01`) : undefined;
+      } catch {
+        first = undefined;
+      }
+      const month = calendarMonthOf(first, calendarSystem);
+      if (!month) {
+        throw new BadRequestException({ code: 'INVALID_MONTH', message: 'month must be a school month as YYYY-MM' });
+      }
+      out.from = month.startDate;
+      out.to = month.endDate;
+    }
+    if (filters.academicYearId) {
+      const years = await this.identityClient?.getAcademicYears(schoolId, context);
+      const year = years?.find((y) => y.yearId === filters.academicYearId);
+      if (!year) {
+        throw new BadRequestException({ code: 'ACADEMIC_YEAR_NOT_FOUND', message: `Academic year ${filters.academicYearId} not found for this school` });
+      }
+      out.academicYear = year.name;
+      if (!filters.month) {
+        out.from = filters.from ?? year.startDate?.slice(0, 10);
+        out.to = filters.to ?? year.endDate?.slice(0, 10);
+      }
+    }
+    return out;
   }
 
   private async displayNames(userIds: Array<string | null | undefined>, context: RequestContext): Promise<Map<string, string>> {

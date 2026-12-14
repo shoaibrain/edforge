@@ -26,6 +26,8 @@ export class DashboardController {
     @Query('from') from: string,
     @Query('to') to: string,
     @Query('academicYear') academicYear: string,
+    @Query('academicYearId') academicYearId: string,
+    @Query('month') month: string,
     @Query('excludeDrafts') excludeDrafts: string,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
@@ -35,6 +37,8 @@ export class DashboardController {
       from: from || undefined,
       to: to || undefined,
       academicYear: academicYear || undefined,
+      academicYearId: academicYearId || undefined,
+      month: month || undefined,
       // FB-0.3(b) — default TRUE; only the literal 'false' opts drafts back
       // into the headline figures.
       excludeDrafts: excludeDrafts !== 'false',
