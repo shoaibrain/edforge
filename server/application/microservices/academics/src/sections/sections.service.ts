@@ -50,7 +50,7 @@ import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
-import { periodFitsShiftBell } from './period-hours';
+import { periodFitsShiftBell, periodsOutsideGradeBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
 
 @Injectable()
@@ -192,9 +192,19 @@ export class SectionsService {
       }
     }
 
-    // Validate class period against school hours (Sprint 7)
-    if (resolvedPeriod?.startTime && resolvedPeriod?.endTime) {
-      const schoolConfig = await this.identityClient.getSchoolConfiguration(dto.schoolId, identityCtx);
+    // #1752 / #1763: every period the classroom meets in must sit in its own bell's hours, else the school's.
+    const periodIds = [...new Set([
+      ...(dto.classPeriodId ? [dto.classPeriodId] : []),
+      ...(dto.meetings ?? []).map((m) => m.classPeriodId),
+    ])];
+    if (periodIds.length > 0) {
+      const { names, periods } = await this.sectionRules.periodDetails(dto.schoolId, context);
+      const byId = new Map<string, { startTime?: string; endTime?: string }>(periods.map((p) => [p.periodId, p]));
+      if (resolvedPeriod?.startTime && dto.classPeriodId) byId.set(dto.classPeriodId, resolvedPeriod);
+      const timed = periodIds.filter((id) => byId.get(id)?.startTime && byId.get(id)?.endTime);
+      const bells = await this.identityClient.listBellSchedules(dto.schoolId, identityCtx);
+      const today = todayIso();
+      const schoolConfig = timed.length > 0 ? await this.identityClient.getSchoolConfiguration(dto.schoolId, identityCtx) : null;
       if (schoolConfig?.startTime && schoolConfig?.endTime) {
         const hoursConfig: SchoolHoursConfig = {
           startTime: schoolConfig.startTime,
@@ -202,23 +212,26 @@ export class SectionsService {
           schoolDays: schoolConfig.schoolDays || [1, 2, 3, 4, 5],
           periodDuration: schoolConfig.periodDuration || 45,
         };
-        const slotError = validateScheduleSlot({
-          startTime: resolvedPeriod.startTime,
-          endTime: resolvedPeriod.endTime,
-          dayOfWeek: 1, // Validate time range only; day enforcement is at scheduling time
-          schoolConfig: hoursConfig,
-        });
-        if (slotError && !periodFitsShiftBell(
-          { periodId: dto.classPeriodId, startTime: resolvedPeriod.startTime, endTime: resolvedPeriod.endTime },
-          await this.identityClient.listBellSchedules(dto.schoolId, identityCtx),
-          todayIso(),
-        )) {
-          throw new BadRequestException({
-            code: 'SECTION_PERIOD_OUTSIDE_HOURS',
-            message: `Section schedule falls outside school hours: ${slotError}`,
-            meta: { fields: ['classPeriodId'], startTime: schoolConfig.startTime, endTime: schoolConfig.endTime },
-          });
+        for (const id of timed) {
+          const p = byId.get(id) as { startTime: string; endTime: string };
+          const slotError = validateScheduleSlot({ startTime: p.startTime, endTime: p.endTime, dayOfWeek: 1, schoolConfig: hoursConfig });
+          if (slotError && !periodFitsShiftBell({ periodId: id, startTime: p.startTime, endTime: p.endTime }, bells, today)) {
+            throw new BadRequestException({
+              code: 'SECTION_PERIOD_OUTSIDE_HOURS',
+              message: `${names.get(id) ?? 'A class period'} falls outside school hours: ${slotError}`,
+              meta: { fields: ['classPeriodId'], classPeriodId: id, periodName: names.get(id), startTime: schoolConfig.startTime, endTime: schoolConfig.endTime },
+            });
+          }
         }
+      }
+      const outside = periodsOutsideGradeBell(periodIds, gradeLevel ? [gradeLevel] : course.gradeLevels ?? [], bells, today);
+      if (outside) {
+        const named = outside.periodIds.map((id) => names.get(id) ?? id);
+        throw new BadRequestException({
+          code: 'SECTION_PERIOD_OUTSIDE_BELL',
+          message: `${named.join(', ')} ${named.length === 1 ? 'is' : 'are'} not in the ${outside.bellName ?? 'bell'} this grade follows, so the class would never be timed.`,
+          meta: { fields: ['classPeriodId'], classPeriodIds: outside.periodIds, ...(outside.bellName && { bellScheduleName: outside.bellName }) },
+        });
       }
     }
 

@@ -53,9 +53,19 @@ describe('classroom clashes (ACAD-3.B09)', () => {
       meetings: [{ dayOfWeek: 1, classPeriodId: P1 }, { dayOfWeek: 1, classPeriodId: P2 }],
     }, [other], [0, 1]);
     expect(issues).toEqual([
-      expect.objectContaining({ code: 'SECTION_TEACHER_CLASH', meta: { dayOfWeek: 1, classPeriodId: P1, staffId: 'teacher-1', sectionId: 's2' } }),
-      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, classPeriodId: P1, locationId: 'room-1', sectionId: 's2' } }),
+      expect.objectContaining({ code: 'SECTION_TEACHER_CLASH', meta: { dayOfWeek: 1, dayName: 'Monday', classPeriodId: P1, staffId: 'teacher-1', sectionId: 's2' } }),
+      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, dayName: 'Monday', classPeriodId: P1, locationId: 'room-1', sectionId: 's2' } }),
     ]);
+  });
+
+  it('names the teacher, the period and the day in a teacher clash (#1763)', () => {
+    const named = { ...other, primaryTeacherName: 'Sita Rai' };
+    const [clash] = clashIssues({
+      academicYearId: YEAR, staff: [{ staffId: 'teacher-1', classroomPosition: 'TeacherOfRecord' }],
+      meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+    }, [named], [0, 1], new Map(), { periods: new Map([[P1, 'Period 1']]) });
+    expect(clash.message).toBe('Sita Rai already teaches B Science on Monday, Period 1.');
+    expect(clash.meta).toMatchObject({ staffName: 'Sita Rai', periodName: 'Period 1', dayName: 'Monday' });
   });
 
   it('warns, never refuses, when the person is a co-teacher or support teacher in either classroom (FE#1050)', () => {
@@ -75,7 +85,7 @@ describe('classroom clashes (ACAD-3.B09)', () => {
       meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
     }, [roomOnly], [0, 1]);
     expect(issues).toEqual([
-      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, classPeriodId: P1, locationId: 'room-9', sectionId: 's3' } }),
+      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, dayName: 'Monday', classPeriodId: P1, locationId: 'room-9', sectionId: 's3' } }),
     ]);
     expect(clashIssues({
       academicYearId: YEAR, staff: [{ staffId: 'teacher-1', classroomPosition: 'TeacherOfRecord' }], roomId: 'room-8',
@@ -225,8 +235,8 @@ describe('time-based clashes across period sets (R4B-11, #1627 item 7)', () => {
   it('reports a teacher and room clash with the other classroom\'s period', () => {
     const issues = clashIssues({ academicYearId: YEAR, staff, locationId: 'room-1', meetings: [{ dayOfWeek: 1, classPeriodId: S1 }, { dayOfWeek: 1, classPeriodId: S2 }] }, [junior], [1], times);
     expect(issues).toEqual([
-      expect.objectContaining({ code: 'SECTION_TEACHER_CLASH', meta: { dayOfWeek: 1, classPeriodId: S1, otherClassPeriodId: J1, staffId: 'teacher-1', sectionId: 's2' } }),
-      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, classPeriodId: S1, otherClassPeriodId: J1, locationId: 'room-1', sectionId: 's2' } }),
+      expect.objectContaining({ code: 'SECTION_TEACHER_CLASH', meta: { dayOfWeek: 1, dayName: 'Monday', classPeriodId: S1, otherClassPeriodId: J1, staffId: 'teacher-1', sectionId: 's2' } }),
+      expect.objectContaining({ code: 'SECTION_ROOM_CLASH', meta: { dayOfWeek: 1, dayName: 'Monday', classPeriodId: S1, otherClassPeriodId: J1, locationId: 'room-1', sectionId: 's2' } }),
     ]);
   });
 
