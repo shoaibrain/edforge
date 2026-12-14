@@ -23,7 +23,9 @@ export interface DeployWebhookBridgeProps {
 /**
  * GitHub issue-comment webhook → this function's URL → edforge-deploy-runner,
  * plus an EventBridge rule on CodeBuild terminal state changes that posts a
- * sanitized completion comment back to the control issue.
+ * sanitized completion comment back to the control issue. With the SSM switch
+ * on, a reviewed merge (`pull_request` event) also starts the auto-deploy chain
+ * (lambda/webhook/auto.ts).
  * The URL has no AWS auth because GitHub cannot sign requests for AWS; every
  * request must instead carry a valid X-Hub-Signature-256 made with the secret
  * in SSM, from the allowed login on the control issue (see lambda/webhook).
@@ -39,6 +41,8 @@ export class DeployWebhookBridge extends Construct {
     const stack = cdk.Stack.of(this);
     const secretParam = `/edforge/${props.profile}/runner/webhook-secret`;
     const tokenParam = `/edforge/${props.profile}/runner/github-token`;
+    // on | retest | off (missing = off): the auto-deploy chain in lambda/webhook/auto.ts.
+    const switchParam = `/edforge/${props.profile}/runner/auto-deploy`;
     const paramArn = (name: string) =>
       stack.formatArn({ service: 'ssm', resource: 'parameter', resourceName: name.replace(/^\//, '') });
 
@@ -66,7 +70,7 @@ export class DeployWebhookBridge extends Construct {
             new iam.PolicyStatement({
               sid: 'ReadWebhookSecrets',
               actions: ['ssm:GetParameter'],
-              resources: [paramArn(secretParam), paramArn(tokenParam)],
+              resources: [paramArn(secretParam), paramArn(tokenParam), paramArn(switchParam)],
             }),
             new iam.PolicyStatement({
               sid: 'WriteOwnLogs',
@@ -113,6 +117,7 @@ export class DeployWebhookBridge extends Construct {
         CONTROL_ISSUE: String(props.controlIssue),
         SECRET_PARAM: secretParam,
         TOKEN_PARAM: tokenParam,
+        SWITCH_PARAM: switchParam,
         MAX_COMMENT_AGE_SECONDS: '300',
       },
       bundling: {

@@ -2,8 +2,8 @@
 
 `edforge-deploy-runner` is a CodeBuild project in each AWS account. It runs
 `scripts/deploy.sh` there, so a deploy needs no local build, no Docker on the
-operator's machine and no GitHub Actions minutes. It only starts manually (no
-webhook). `.github/workflows/deploy-prod.yml` stays as the fallback until the
+operator's machine and no GitHub Actions minutes. It has no CodeBuild webhook:
+builds start from `scripts/deploy-cloud.sh` or the webhook bridge below. `.github/workflows/deploy-prod.yml` stays as the fallback until the
 runner has been validated on non-prod and prod.
 
 | Piece | Where |
@@ -14,6 +14,8 @@ runner has been validated on non-prod and prod.
 | Operator CLI | [scripts/deploy-cloud.sh](../deploy-cloud.sh) |
 | Operator config in SSM | [seed-cdk-ssm.sh](seed-cdk-ssm.sh) → `/edforge/<profile>/cdk/*` |
 | Post-deploy smoke | [post-deploy-readonly.ts](../smoke-tests/post-deploy-readonly.ts), inputs in `/edforge/<profile>/smoke/*` |
+| Post-deploy role retest | [post-deploy-roles.ts](../smoke-tests/post-deploy-roles.ts), MODE=retest builds |
+| Auto-deploy chain | [lambda/webhook/auto.ts](../../server/lib/deploy-runner/lambda/webhook/auto.ts), switch `/edforge/<profile>/runner/auto-deploy` |
 | Comment trigger (optional) | [webhook-bridge.ts](../../server/lib/deploy-runner/webhook-bridge.ts) + [lambda/webhook](../../server/lib/deploy-runner/lambda/webhook/core.ts) |
 | Build artifacts | Runner stack bucket: each build's bundles, sharp layer and `SHA256SUMS`, kept 30 days |
 
@@ -184,6 +186,59 @@ Setup after the code is merged. These steps need an identity that can write SSM:
 
 Rotate the token before it expires. Turning `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK`
 off and redeploying removes the function and its URL.
+
+## Auto-deploy on reviewed merge, and retest after GREEN
+
+With the webhook bridge on, the SSM String parameter
+`/edforge/<profile>/runner/auto-deploy` decides what happens without a comment:
+
+| Value | Effect |
+|---|---|
+| missing or `off` | Nothing automatic. Only `/deploy` comments start builds. |
+| `retest` | After any deploy build ends GREEN, a MODE=retest build starts. |
+| `on` | The retest above, plus auto-deploy of reviewed merges (below). |
+
+It is read on every event, so setting it to `off` stops the chain at once.
+
+Auto-deploy (`on`):
+1. A pull request merged into `main` by the allowed login starts a diff build
+   of its merge commit (`all-basic-ordered`, no `--allow-*` flag), but only when
+   the newest verdict on the PR that names its head commit is
+   `safe to merge at <sha>` (7+ hex characters), posted by the owner account
+   as a review or comment. Otherwise the control issue gets a "not
+   auto-deployed" note.
+2. When that diff build succeeds, a deploy build of exactly that diff starts
+   only if every gate passed, every stack is `noop` or `function-only`
+   (`diff-gates.py classify`: in-place Lambda function updates and the
+   allowlisted tenant-mapping re-stamp only, no IAM or security group lines),
+   at least one stack changed, `main` still points at that commit, no deploy
+   build is running and the last finished deploy build succeeded. Any other
+   diff waits for the owner's `/deploy run` line, with the reason posted.
+3. A RED deploy pauses auto-deploy until the owner ships a GREEN one.
+
+Retest (`retest` or `on`): a MODE=retest build diffs and deploys nothing. It runs
+the read-only smoke and [post-deploy-roles.ts](../smoke-tests/post-deploy-roles.ts):
+seven agent personas on the internal test tenant (principal, teacher,
+accountant, staff, counselor, parent, student) must be allowed or refused each
+of 14 GET routes exactly as recorded on 2026-12-14, and scoped lists must not
+show a parent, student or teacher more rows than the principal. A changed
+answer fails the retest; look at it before the next deploy. `RETEST_RECEIPT`
+(`smoke=7/7;roles=103/103;verdict=GREEN`) goes into the completion comment.
+
+Deploy, retest and "not auto-deployed" comments are also posted on the merged
+pull request.
+
+Setup, in this order:
+1. Store the persona key (the `EDFORGE_TEST_PERSONAS` value) as a SecureString
+   at `/edforge/<profile>/smoke/PERSONAS_KEY`. The runner role can already read
+   `/smoke/*`.
+2. Give the bridge's GitHub token *Pull requests: read* and *Contents: read*
+   besides *Issues: read and write*.
+3. Diff, review, then deploy the runner stack (the bridge gains the switch
+   parameter read and the merge handler).
+4. Add the *Pull requests* event to the repository webhook.
+5. `aws ssm put-parameter --type String --name /edforge/<profile>/runner/auto-deploy --value retest`
+   first; after a GREEN retest, `--overwrite --value on`.
 
 ## Security notes
 

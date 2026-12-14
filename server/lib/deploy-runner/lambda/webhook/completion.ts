@@ -3,13 +3,17 @@
  * control issue. Pure logic; AWS and GitHub calls come in through `Deps`.
  *
  * Only comments on terminal runner builds (`SUCCEEDED`, `FAILED`, `STOPPED`)
- * belonging to the configured project, profile, mode (`diff` | `deploy`), and
+ * belonging to the configured project, profile, mode (`diff` | `deploy` | `retest`), and
  * allowlisted stacks. Manual/ad-hoc Console builds (missing PROFILE) and
  * non-runner builds are ignored cleanly without posting.
+ *
+ * Then runs the auto-deploy chain (auto.ts) and appends its note. Deploy and
+ * retest results, and auto-chain notes, also go to the merged PR (TRIGGER_PR).
  *
  * Output is strictly structured and sanitized (DR-021): never emits account
  * IDs, ARNs, emails, or raw build logs.
  */
+import { chainAfterBuild } from './auto';
 import { ALLOWED_STACKS, type BuildInfo, type Config, type Deps, normalizeStacks } from './core';
 
 export type TerminalBuildStatus = 'SUCCEEDED' | 'FAILED' | 'STOPPED';
@@ -24,6 +28,9 @@ const SAFE_PHASE_RE = /^[A-Z0-9_]{1,32}$/;
 const SAFE_REF_RE = /^[A-Za-z0-9._/-]{1,64}$/;
 const SAFE_RAW_STACKS_RE = /^[a-z0-9,-]{1,128}$/;
 const DEPLOY_RECEIPT_RE = /^health=(ok|unhealthy|n\/a);smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
+const RETEST_RECEIPT_RE = /^smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);roles=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
+const PR_RE = /^[1-9]\d{0,6}$/;
+export type RunnerMode = 'diff' | 'deploy' | 'retest';
 
 export interface CodeBuildStateChangeEvent {
   source?: string;
@@ -141,6 +148,19 @@ export function parseDeployReceipt(raw: string | undefined): DeployReceipt | nul
   return { health: match[1] as DeployReceipt['health'], smoke: match[2], verdict: match[3] as DeployReceipt['verdict'] };
 }
 
+export interface RetestReceipt {
+  smoke: string;
+  roles: string;
+  verdict: 'GREEN' | 'RED';
+}
+
+/** Parses the exported `RETEST_RECEIPT` ("smoke=7/7;roles=103/103;verdict=GREEN"). */
+export function parseRetestReceipt(raw: string | undefined): RetestReceipt | null {
+  const match = RETEST_RECEIPT_RE.exec((raw ?? '').trim());
+  if (!match) return null;
+  return { smoke: match[1], roles: match[2], verdict: match[3] as RetestReceipt['verdict'] };
+}
+
 /** Belt-and-suspenders DR-021 guard: strips ARNs, 12-digit account IDs, and emails. */
 export function sanitizeComment(text: string): string {
   return text
@@ -176,7 +196,7 @@ export function formatCompletionComment(
   build: BuildInfo,
   buildId: string,
   status: TerminalBuildStatus,
-  mode: 'diff' | 'deploy',
+  mode: RunnerMode,
   normalizedStacks: string[],
 ): string {
   const num = build.number !== undefined ? `#${build.number}` : '#?';
@@ -192,6 +212,10 @@ export function formatCompletionComment(
   if (mode === 'deploy' && SHORT_BUILD_ID_RE.test(diffBuildId)) {
     metaParts.push(`Diff build: \`${diffBuildId}\``);
   }
+  const retestOf = build.env.RETEST_OF ?? '';
+  if (mode === 'retest' && SHORT_BUILD_ID_RE.test(retestOf)) {
+    metaParts.push(`Retest of: \`${retestOf}\``);
+  }
 
   const lines = [
     `**${mode}** build ${num} \`${buildId}\` · ${statusPart} · duration \`${duration}\``,
@@ -206,6 +230,12 @@ export function formatCompletionComment(
       '',
       `Health: \`${receipt?.health ?? 'n/a'}\` · Smoke: \`${receipt?.smoke ?? 'n/a'}\` · Verdict: **${verdict}**`,
     );
+  }
+
+  if (mode === 'retest') {
+    const receipt = parseRetestReceipt(build.exportedEnv?.RETEST_RECEIPT);
+    const verdict = status === 'SUCCEEDED' && receipt ? receipt.verdict : 'RED';
+    lines.push('', `Smoke: \`${receipt?.smoke ?? 'n/a'}\` · Roles: \`${receipt?.roles ?? 'n/a'}\` · Verdict: **${verdict}**`);
   }
 
   if (mode === 'diff' && status === 'SUCCEEDED') {
@@ -264,7 +294,7 @@ export async function handleBuildStateChange(
   }
 
   const mode = build.env.MODE;
-  if (mode !== 'diff' && mode !== 'deploy') {
+  if (mode !== 'diff' && mode !== 'deploy' && mode !== 'retest') {
     deps.log(`ignored completion event: build ${buildId} has non-runner mode`);
     return { commented: false, reason: 'invalid_mode', buildId };
   }
@@ -281,9 +311,27 @@ export async function handleBuildStateChange(
     build.status && TERMINAL_STATUSES.has(build.status) ? build.status : eventStatus
   ) as TerminalBuildStatus;
 
-  const comment = formatCompletionComment(build, buildId, status, mode, normalizedStacks);
   const token = await deps.getParameter(cfg.tokenParam);
+  let note: string | undefined;
+  try {
+    note = await chainAfterBuild(build, buildId, status, mode, cfg, deps, token);
+  } catch (err) {
+    deps.log(`auto chain error: ${(err as Error).name}`);
+    note = 'The automatic next step failed, so nothing more was started. The owner decides the next step.';
+  }
+  const comment = sanitizeComment(
+    [formatCompletionComment(build, buildId, status, mode, normalizedStacks), ...(note ? ['', note] : [])].join('\n'),
+  );
   await deps.postComment(cfg.controlIssue, comment, token);
   deps.log(`posted completion comment for ${buildId} (${mode} ${status})`);
+
+  const pr = build.env.TRIGGER_PR ?? '';
+  if (PR_RE.test(pr) && pr !== String(cfg.controlIssue) && (mode !== 'diff' || note)) {
+    try {
+      await deps.postComment(Number(pr), comment, token);
+    } catch (err) {
+      deps.log(`PR comment failed: ${(err as Error).name}`);
+    }
+  }
   return { commented: true, buildId };
 }

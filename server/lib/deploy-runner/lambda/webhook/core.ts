@@ -13,8 +13,12 @@
  *
  * `/deploy run` starts a deploy pinned to the diff build's resolved commit, with
  * its stacks and ALLOW_* flags; the runner's own diff-first gate checks it again.
+ *
+ * A `pull_request` event (merged into main) goes to the auto-deploy chain in
+ * auto.ts, after the same signature and delivery checks.
  */
 import { createHmac, timingSafeEqual } from 'crypto';
+import { handlePullRequest } from './auto';
 
 export interface Config {
   projectName: string;
@@ -24,6 +28,8 @@ export interface Config {
   controlIssue: number;
   secretParam: string;
   tokenParam: string;
+  /** SSM switch for the auto-deploy chain (auto.ts): on | retest | off. */
+  switchParam: string;
   maxCommentAgeSeconds: number;
 }
 
@@ -64,6 +70,9 @@ export interface StartBuildInput {
 
 export interface Deps {
   getParameter(name: string): Promise<string>;
+  /** Uncached read of an SSM parameter; '' when it does not exist. */
+  getSwitch(name: string): Promise<string>;
+  githubGet<T>(path: string, token: string): Promise<T>;
   startBuild(input: StartBuildInput): Promise<BuildInfo>;
   getBuilds(ids: string[]): Promise<BuildInfo[]>;
   recentBuildIds(limit: number): Promise<string[]>;
@@ -171,10 +180,11 @@ export async function handleRequest(req: HttpRequest, cfg: Config, deps: Deps): 
 
   const event = req.headers['x-github-event'];
   if (event === 'ping') return respond(200, 'pong');
-  if (event !== 'issue_comment') return respond(204, '');
+  if (event !== 'issue_comment' && event !== 'pull_request') return respond(204, '');
 
   const delivery = req.headers['x-github-delivery'] ?? '';
   if (!/^[0-9A-Fa-f-]{8,64}$/.test(delivery)) return respond(400, 'bad delivery id');
+  if (event === 'pull_request') return handlePullRequest(req.body, delivery, cfg, deps);
 
   let payload: CommentPayload;
   try {
@@ -317,6 +327,7 @@ export function configFromEnv(env: Record<string, string | undefined>): Config {
     controlIssue: Number(need('CONTROL_ISSUE')),
     secretParam: need('SECRET_PARAM'),
     tokenParam: need('TOKEN_PARAM'),
+    switchParam: need('SWITCH_PARAM'),
     maxCommentAgeSeconds: Number(env.MAX_COMMENT_AGE_SECONDS ?? '300'),
   };
 }
