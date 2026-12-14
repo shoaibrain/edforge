@@ -31,7 +31,7 @@ const input = (o: Partial<AttentionInputs> = {}): AttentionInputs => ({
   sections: [],
   gradesBySection: new Map(),
   schoolWeek: SUN_FRI,
-  staff: new Map(),
+  staff: undefined,
   days: [],
   times: new Map(),
   periodNames: new Map(),
@@ -55,6 +55,11 @@ describe('findAttention', () => {
       kind: 'inactive_teacher', severity: 'blocker', staffId: 'anjali', staffName: 'Anjali Y', employmentStatus: 'resigned',
       sections: [expect.objectContaining({ sectionId: '1A Nepali' }), expect.objectContaining({ sectionId: '3B Nepali' })],
     })]);
+  });
+
+  it('asks for a check, by the classroom\'s name for them, when a teacher is not on the school\'s staff list at all', () => {
+    const items = findAttention(input({ sections: [section('A', { primaryTeacherName: 'Gone Person' })], staff: new Map() }));
+    expect(items).toEqual([expect.objectContaining({ kind: 'inactive_teacher', severity: 'check', staffId: 't1', staffName: 'Gone Person', employmentStatus: 'not_on_staff' })]);
   });
 
   it('asks only for a check when the teacher is on leave, and skips the staff check when the staff read failed', () => {
