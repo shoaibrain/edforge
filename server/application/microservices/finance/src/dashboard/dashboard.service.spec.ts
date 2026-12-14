@@ -243,7 +243,6 @@ describe('DashboardService — credits are netted out of invoiced (FIN-5.5)', ()
     const summary = await service.getSummary(SCHOOL, CTX);
 
     expect(summary.totalInvoiced).toBe(3000);
-    expect(summary.totalCollected).toBe(3000);
     expect(summary.collectionRate).toBe(100);
     expect(summary.outstanding).toBe(0);
     expect(summary.byGradeLevel).toEqual([expect.objectContaining({ gradeLevel: '5', totalInvoiced: 3000, outstanding: 0 })]);
@@ -285,7 +284,6 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     const summary = await service.getSummary(SCHOOL, CTX);
 
     expect(summary.totalInvoiced).toBe(2700); // issued 2000 + paid 700
-    expect(summary.totalCollected).toBe(700);
     expect(summary.outstanding).toBe(2000);
     // Past-due DRAFT is never overdue exposure.
     expect(summary.overdue).toBe(0);
@@ -306,7 +304,6 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
 
     expect(summary.totalInvoiced).toBe(2700 + 1500);
     expect(summary.outstanding).toBe(2000 + 1500);
-    expect(summary.totalCollected).toBe(700); // drafts carry no payments
     expect(summary.overdue).toBe(0);          // still never overdue exposure
     expect(summary.invoicesByStatus.draft).toBe(2);
     expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
@@ -491,8 +488,86 @@ describe('DashboardService — money collected against previous balances', () =>
     const summary = await service.getSummary(SCHOOL, CTX);
 
     expect(summary.previousBalanceCollected).toBe(1500);
-    expect(summary.totalCollected).toBe(2000);
+    expect(summary.totalCollected).toBe(3600);
+    expect(summary.collectedPaymentCount).toBe(3);
     expect(summary.collectionRate).toBe(100);
+  });
+});
+
+describe('DashboardService — money in by payment date, net of refunds (#1500)', () => {
+  const pay = (over: Record<string, unknown>) => ({
+    entityType: 'PAYMENT',
+    paymentId: `pay-${Math.random().toString(36).slice(2, 8)}`,
+    gateway: 'cash',
+    status: 'completed',
+    paidAt: '2026-06-10T04:00:00Z',
+    createdAt: '2026-06-10T04:00:00Z',
+    amount: 1000,
+    refunds: [],
+    ...over,
+  });
+  const serviceWith = (payments: unknown[], invoices: unknown[] = []) => {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
+      const prefix = args[3] as string;
+      if (prefix === 'PAYMENT') return { items: payments, hasMore: false };
+      if (prefix === 'INVOICE') return { items: invoices, hasMore: false };
+      return { items: [], hasMore: false };
+    });
+    return new DashboardService(ddb as never);
+  };
+
+  it('nets completed refunds, drops voided and fully refunded payments', async () => {
+    const service = serviceWith([
+      pay({ amount: 1000 }),
+      pay({ amount: 500, status: 'partially_refunded', refunds: [{ status: 'completed', amount: 200 }, { status: 'failed', amount: 100 }] }),
+      pay({ amount: 400, status: 'refunded', refunds: [{ status: 'completed', amount: 400 }] }),
+      pay({ amount: 300, status: 'cancelled' }),
+      pay({ amount: 300, status: 'pending' }),
+    ]);
+    const summary = await service.getSummary(SCHOOL, CTX);
+    expect(summary.totalCollected).toBe(1300);
+    expect(summary.collectedPaymentCount).toBe(2);
+    expect(summary.monthlyCollections.reduce((n, m) => n + m.collected, 0)).toBe(1300);
+  });
+
+  it('is independent of invoice amountPaid and of the invoice posting date', async () => {
+    const service = serviceWith(
+      [pay({ amount: 700 })],
+      [makeInvoiceItem({ status: 'paid', grandTotal: 9000, amountPaid: 9000, amountDue: 0, issuedDate: '2026-01-05', postedDate: '2026-01-05' })],
+    );
+    const summary = await service.getSummary(SCHOOL, CTX, { from: '2026-06-01', to: '2026-06-30' });
+    expect(summary.totalCollected).toBe(700);
+  });
+
+  it('ranges by the payment date in the school day, both ends inclusive', async () => {
+    const service = serviceWith([
+      pay({ amount: 100, paidAt: '2026-05-31T12:00:00Z' }),
+      pay({ amount: 200, paidAt: '2026-06-01T00:00:00Z' }),
+      pay({ amount: 400, paidAt: '2026-06-30T23:59:00Z' }),
+      pay({ amount: 800, paidAt: '2026-07-01T00:00:00Z' }),
+    ]);
+    const summary = await service.getSummary(SCHOOL, CTX, { from: '2026-06-01', to: '2026-06-30' });
+    expect(summary.totalCollected).toBe(600);
+    expect(summary.collectedPaymentCount).toBe(2);
+  });
+
+  it('names the student and the staff member on recentPayments', async () => {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => {
+      const prefix = args[3] as string;
+      if (prefix === 'PAYMENT') {
+        return { items: [pay({ invoiceId: 'inv-1', paidBy: 'staff-1', createdBy: 'staff-1' })], hasMore: false };
+      }
+      if (prefix === 'INVOICE') {
+        return { items: [makeInvoiceItem({ invoiceId: 'inv-1', studentId: 'stu-1', studentName: 'Asha Rai', invoiceNumber: 'INV-1' })], hasMore: false };
+      }
+      return { items: [], hasMore: false };
+    });
+    const identity = { getTenantTimezone: jest.fn<() => Promise<string>>().mockResolvedValue('Asia/Kathmandu'), getUserDisplayName: jest.fn<() => Promise<string>>().mockResolvedValue('Mina Shrestha') };
+    const service = new DashboardService(ddb as never, identity as never);
+    const summary = await service.getSummary(SCHOOL, CTX);
+    expect(summary.recentPayments[0]).toEqual(expect.objectContaining({ studentName: 'Asha Rai', createdByName: 'Mina Shrestha' }));
   });
 });
 
