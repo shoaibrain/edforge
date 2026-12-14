@@ -298,6 +298,38 @@ describe('handlePullRequest', () => {
     expect(started[0].env.ALLOW_IAM_CHANGES).toBe('false');
   });
 
+  it('answers 200, starts nothing and says why on #1585 when the GitHub read is refused', async () => {
+    const { deps, started, replies, logs } = fakeDeps();
+    const failing: Deps = {
+      ...deps,
+      githubGet: async () => {
+        throw new Error('GitHub read failed with 403');
+      },
+    };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'delivery-1', cfg, failing);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('auto-deploy could not start');
+    expect(replies[0]).toContain('HTTP 403');
+    expect(replies[0]).toContain('Pull requests: read');
+    expect(logs.join('\n')).toContain('GitHub read 403');
+  });
+
+  it('says only the error name for an unexpected failure', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const failing: Deps = {
+      ...deps,
+      startBuild: async () => {
+        throw Object.assign(new Error('arn:aws:codebuild:secret-detail'), { name: 'ResourceNotFoundException' });
+      },
+    };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'delivery-2', cfg, failing);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('ResourceNotFoundException');
+    expect(replies[0]).not.toContain('arn:aws');
+  });
+
   it('returns duplicate and does not build when delivery id is on a recent build', async () => {
     const recent = baseDiffBuild({}, { TRIGGER_DELIVERY_ID: 'abcdef01-2345' });
     const { deps, started } = fakeDeps({

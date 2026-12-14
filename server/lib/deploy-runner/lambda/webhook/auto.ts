@@ -131,11 +131,9 @@ export async function handlePullRequest(body: string, delivery: string, cfg: Con
 
   if ((await switchMode(cfg, deps)) !== 'on') return respond(204, '');
 
-  const recent = await deps.getBuilds(await deps.recentBuildIds(20));
-  if (recent.some((b) => b.env.TRIGGER_DELIVERY_ID === delivery)) return respond(200, 'duplicate');
-
-  const token = await deps.getParameter(cfg.tokenParam);
+  let token = '';
   const say = async (text: string) => {
+    if (!token) return;
     try {
       await deps.postComment(cfg.controlIssue, text, token);
     } catch (err) {
@@ -143,38 +141,68 @@ export async function handlePullRequest(body: string, delivery: string, cfg: Con
     }
   };
 
-  const verdict = verdictFor(await verdictSources(cfg, deps, number, token), headSha);
-  if (verdict !== 'safe') {
-    await say(
-      `PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with no "safe to merge at ${headSha.slice(0, 7)}" verdict ` +
-        `naming its head${verdict === 'not-safe' ? ' (the newest verdict says it is not safe)' : ''}. ` +
-        'Not auto-deployed: deploy it by hand with `/deploy diff` when it should ship.',
-    );
-    return respond(200, 'no verdict');
-  }
+  try {
+    const [recent, fetchedToken] = await Promise.all([
+      deps.getBuilds(await deps.recentBuildIds(20)),
+      deps.getParameter(cfg.tokenParam),
+    ]);
+    token = fetchedToken;
+    if (recent.some((b) => b.env.TRIGGER_DELIVERY_ID === delivery)) return respond(200, 'duplicate');
 
-  const build = await deps.startBuild({
-    sourceVersion: mergeSha,
-    env: {
-      PROFILE: cfg.profile,
-      STACKS: AUTO_STACKS,
-      MODE: 'diff',
-      GIT_REF: mergeSha,
-      ALLOW_IAM_CHANGES: 'false',
-      ALLOW_DDB_CHANGES: 'false',
-      AUTO_CHAIN: 'true',
-      TRIGGER_PR: String(number),
-      TRIGGER_HEAD: headSha,
-      TRIGGER_DELIVERY_ID: delivery,
-    },
-  });
-  deps.log(`auto: started diff build ${build.id} for PR ${number}`);
-  await say(
-    `Auto: PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with a safe verdict at \`${headSha.slice(0, 7)}\`. ` +
-      `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${AUTO_STACKS}\`. ` +
-      'It deploys on its own only if every stack is unchanged or function code only.',
-  );
-  return respond(202, 'started');
+    const verdict = verdictFor(await verdictSources(cfg, deps, number, token), headSha);
+    if (verdict !== 'safe') {
+      await say(
+        `PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with no "safe to merge at ${headSha.slice(0, 7)}" verdict ` +
+          `naming its head${verdict === 'not-safe' ? ' (the newest verdict says it is not safe)' : ''}. ` +
+          'Not auto-deployed: deploy it by hand with `/deploy diff` when it should ship.',
+      );
+      return respond(200, 'no verdict');
+    }
+
+    const build = await deps.startBuild({
+      sourceVersion: mergeSha,
+      env: {
+        PROFILE: cfg.profile,
+        STACKS: AUTO_STACKS,
+        MODE: 'diff',
+        GIT_REF: mergeSha,
+        ALLOW_IAM_CHANGES: 'false',
+        ALLOW_DDB_CHANGES: 'false',
+        AUTO_CHAIN: 'true',
+        TRIGGER_PR: String(number),
+        TRIGGER_HEAD: headSha,
+        TRIGGER_DELIVERY_ID: delivery,
+      },
+    });
+    deps.log(`auto: started diff build ${build.id} for PR ${number}`);
+    await say(
+      `Auto: PR #${number} merged as \`${mergeSha.slice(0, 12)}\` with a safe verdict at \`${headSha.slice(0, 7)}\`. ` +
+        `Started **diff** build #${build.number ?? '?'} \`${build.id}\` · stacks \`${AUTO_STACKS}\`. ` +
+        'It deploys on its own only if every stack is unchanged or function code only.',
+    );
+    return respond(202, 'started');
+  } catch (err) {
+    const reason = describeFailure(err);
+    deps.log(`auto: PR ${number} failed (${reason.log})`);
+    await say(
+      `PR #${number} merged as \`${mergeSha.slice(0, 12)}\`, but auto-deploy could not start: ${reason.text}. ` +
+        'Nothing was deployed. Deploy it by hand with `/deploy diff` when it should ship.',
+    );
+    return respond(200, 'failed');
+  }
+}
+
+/** A short, secret-free reason for a failed auto start (GitHub statuses are public; AWS messages are not logged). */
+function describeFailure(err: unknown): { log: string; text: string } {
+  const name = (err as Error)?.name ?? 'Error';
+  const github = /^GitHub read failed with (\d{3})$/.exec((err as Error)?.message ?? '');
+  if (github) {
+    return {
+      log: `GitHub read ${github[1]}`,
+      text: `GitHub refused the bot's read of the PR (HTTP ${github[1]}); check that its token has Pull requests: read and Contents: read`,
+    };
+  }
+  return { log: name, text: `an unexpected ${name} error (see the webhook function's log)` };
 }
 
 /** Why an auto diff build must not deploy, or null when it may. */
