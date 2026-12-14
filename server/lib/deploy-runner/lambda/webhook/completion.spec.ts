@@ -6,6 +6,7 @@ import {
   isCodeBuildStateChangeEvent,
   parseDeployReceipt,
   parseDiffSummary,
+  parseRetestFailures,
   parseRetestReceipt,
   sanitizeComment,
 } from './completion';
@@ -269,6 +270,24 @@ describe('handleBuildStateChange', () => {
     expect(parseRetestReceipt('smoke=7/7;roles=missing;verdict=RED')).toEqual({ smoke: '7/7', roles: 'missing', verdict: 'RED' });
     expect(parseRetestReceipt('smoke=7/7;roles=1/1;verdict=GREEN;x=1')).toBeNull();
     expect(parseRetestReceipt(undefined)).toBeNull();
+  });
+
+  it('lists the failed retest checks in the comment, keeping only route-shaped lines, at most 30', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => `teacher GET /finance/x${i} 200 (want deny)`);
+    const raw = ['parent GET /finance/schools/{schoolId}/payments 200 (want deny)', 'a@b.com GET /x 200', '<email> GET /y 200', ...many].join('|');
+    const build = runnerBuild(
+      { status: 'FAILED', exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=81/149;verdict=RED', RETEST_FAILURES: raw } },
+      { MODE: 'retest' },
+    );
+    const { deps, comments } = fakeDeps([build]);
+    await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, deps);
+    expect(comments[0].body).toContain('Failed checks (role, route, status):');
+    expect(comments[0].body).toContain('parent GET /finance/schools/{schoolId}/payments 200 (want deny)');
+    expect(comments[0].body).not.toContain('a@b.com');
+    expect(comments[0].body).not.toContain('<email>');
+    expect(comments[0].body).not.toContain('/finance/x29');
+    expect(parseRetestFailures(raw)).toHaveLength(30);
+    expect(parseRetestFailures(undefined)).toEqual([]);
   });
 
   it('starts a retest after a GREEN deploy, notes it, and copies the result to the merged PR', async () => {

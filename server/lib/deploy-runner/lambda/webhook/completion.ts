@@ -161,6 +161,18 @@ export function parseRetestReceipt(raw: string | undefined): RetestReceipt | nul
   return { smoke: match[1], roles: match[2], verdict: match[3] as RetestReceipt['verdict'] };
 }
 
+const RETEST_FAILURE_RE = /^[A-Za-z0-9 /_{}.<=>()'-]{1,110}$/;
+const MAX_RETEST_FAILURES = 30;
+
+/** Parses the exported `RETEST_FAILURES` ("role GET /route 403 (want allow)|..."). */
+export function parseRetestFailures(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split('|')
+    .map((line) => line.trim())
+    .filter((line) => RETEST_FAILURE_RE.test(line) && !/<[a-z-]+>/.test(line))
+    .slice(0, MAX_RETEST_FAILURES);
+}
+
 /** Belt-and-suspenders DR-021 guard: strips ARNs, 12-digit account IDs, and emails. */
 export function sanitizeComment(text: string): string {
   return text
@@ -236,6 +248,10 @@ export function formatCompletionComment(
     const receipt = parseRetestReceipt(build.exportedEnv?.RETEST_RECEIPT);
     const verdict = status === 'SUCCEEDED' && receipt ? receipt.verdict : 'RED';
     lines.push('', `Smoke: \`${receipt?.smoke ?? 'n/a'}\` · Roles: \`${receipt?.roles ?? 'n/a'}\` · Verdict: **${verdict}**`);
+    const failures = parseRetestFailures(build.exportedEnv?.RETEST_FAILURES);
+    if (failures.length > 0) {
+      lines.push('', 'Failed checks (role, route, status):', '```', ...failures, '```');
+    }
   }
 
   if (mode === 'diff' && status === 'SUCCEEDED') {
