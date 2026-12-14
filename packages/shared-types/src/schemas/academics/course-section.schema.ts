@@ -121,6 +121,8 @@ const createSectionObject = z.object({
     .min(1, 'Section number is required')
     .max(20, 'Section number must not exceed 20 characters'),
   sectionName: z.string().max(100).optional(),
+  /** #1758: the grade this classroom teaches; one of the course's gradeLevels. */
+  gradeLevel: z.string().trim().min(1).max(20).optional(),
 
   // Teacher assignment (Ed-Fi: StaffSectionAssociation)
   primaryTeacherId: z.string().uuid(),
@@ -204,6 +206,8 @@ export const sectionResponseSchema = z.object({
   // Section identity
   sectionNumber: z.string(),
   sectionName: z.string().optional(),
+  /** #1758: absent on classrooms not yet given one. */
+  gradeLevel: z.string().optional(),
 
   // Teacher assignment
   primaryTeacherId: z.string().uuid(),
