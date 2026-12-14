@@ -49,6 +49,7 @@ import {
   AttendanceResponseDto,
   ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
+  attendanceStatusSchema,
   StudentAttendanceSummaryDto,
   StudentListAttendanceRateDto,
   PresenceLockResponseDto,
@@ -637,7 +638,13 @@ export class AttendanceService {
 
     // Row-level security: filter attendance records by user's data scope
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-    const scopedAttendance = this.dataScopeService.filterByStudentScope(scope, result.items);
+    // #1796: a status outside the enum is an anomaly, never counted as present or absent.
+    const inScope = this.dataScopeService.filterByStudentScope(scope, result.items);
+    const scopedAttendance = inScope.filter((a) => KNOWN_ATTENDANCE_STATUSES.has(a.status));
+    const unknownStatusRecords = inScope.length - scopedAttendance.length;
+
+    // #1789: the same date gives the same figures with or without the year.
+    if (!academicYearId && !cachedEnrollments?.length) academicYearId = await this.yearForDate(schoolId, date, context);
 
     // Task 1.1: Query enrollment records to get actual student count
     // Ticket 11: Use pre-fetched enrollments if provided (avoids N redundant queries in trend)
@@ -677,7 +684,8 @@ export class AttendanceService {
       excused: 0,
       halfDay: 0,
       remote: 0,
-      attendanceRate: 0,
+      attendanceRate: null,
+      ...(unknownStatusRecords > 0 && { unknownStatusRecords }),
     };
 
     // Task 1.6: Build grade-level map from enrollment data
@@ -775,19 +783,13 @@ export class AttendanceService {
     summary.remote = remoteStudents.size;
 
     this.logger.debug(`getDailyAttendanceSummary: totalStudents=${totalStudents}, totalRecorded=${scopedAttendance.length}, enrolledCount=${enrolledStudents.length}`);
-    // S4.T5: rate numerator is the policy-weighted attending total (half_day=0.5,
-    // excused per excusedTreatment); denominator stays the enrolled count so a
-    // partial-day student is "half present" against a full expected day.
-    summary.attendanceRate = totalStudents > 0
-      ? Math.round((attendingWeight / totalStudents) * 100 * 100) / 100
-      : 0;
-
-    // S4.T5: surface recording coverage (recorded ÷ enrolled) in the response —
-    // the same denominator the rate uses — so the UI can distinguish a low rate
-    // caused by sparse recording from one caused by genuine absence.
-    summary.coveragePct = totalStudents > 0
-      ? Math.round((scopedAttendance.length / totalStudents) * 100 * 100) / 100
-      : 0;
+    // #1789/#1797: one meaning for the day's rate — policy-weighted attended ÷
+    // students marked; null when nobody is marked. How much of the school was
+    // marked is coverage (recorded ÷ enrolled), null without enrolment, so a
+    // half-taken morning reads as low coverage rather than low attendance.
+    summary.attendanceRate = percent2(attendingWeight, scopedAttendance.length);
+    summary.markedRate = summary.attendanceRate === null ? null : Math.round(summary.attendanceRate * 10) / 10;
+    summary.coveragePct = enrolledStudents.length > 0 ? percent2(scopedAttendance.length, enrolledStudents.length) ?? undefined : undefined;
 
     // #1674: the shared metrics over the day's members only (no fallback denominator).
     if (enrolledStudents.length > 0) {
@@ -800,7 +802,6 @@ export class AttendanceService {
         recordedStudents: day.recordedDays,
         attendedWeight: day.attendedDays,
         expectedRate: day.expectedRate,
-        markedRate: day.markedRate,
         dayState: day.recordedDays > 0 ? 'recorded' : 'unmarked',
       });
     }
@@ -812,7 +813,7 @@ export class AttendanceService {
       date,
       recorded: scopedAttendance.length,
       enrolled: totalStudents,
-      attendanceRate: summary.attendanceRate,
+      attendanceRate: summary.attendanceRate ?? 0,
     }));
 
     // Task 1.6: Convert grade aggregation to DTO format
@@ -1052,7 +1053,8 @@ export class AttendanceService {
           try {
             const summary = await this.getDailyAttendanceSummary(schoolId, dateStr, context, academicYearId, cachedEnrollments);
             const recorded = ((summary as { totalRecorded?: number }).totalRecorded ?? 0) > 0;
-            if (recorded) return { ...summary, dayState: 'recorded' };
+            // #1790: records on a day the calendar says is not a school day are an anomaly, not a school day.
+            if (recorded) return { ...summary, dayState: 'recorded', ...(instructional && !schoolDay && { offDay: true }) };
             return schoolDay ? { ...summary, dayState: 'unmarked' } : null;
           } catch (error) {
             this.logger.warn(`Failed to get attendance summary for ${dateStr}: ${error}`);
@@ -1067,6 +1069,18 @@ export class AttendanceService {
 
     this.logger.debug(`getAttendanceTrend: completed, ${summaries.length} daily summaries returned`);
     return summaries;
+  }
+
+  /** The school's academic year holding `date`, else its current year; undefined when neither can be read. */
+  private async yearForDate(schoolId: string, date: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const years = await this.identityClient.getAcademicYears(schoolId, context);
+      const holding = years.find((y) => y.startDate && y.endDate && y.startDate.slice(0, 10) <= date && date <= y.endDate.slice(0, 10));
+      return (holding ?? years.find((y) => y.isCurrent))?.yearId;
+    } catch (err) {
+      this.logger.warn(`academic year for ${schoolId} ${date} unavailable: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   /** The school's counting policy (archetype default until schools can override it). */
@@ -1617,17 +1631,19 @@ export class AttendanceService {
     ) {
       throw new BadRequestException('date query parameter must be in YYYY-MM-DD format');
     }
-    const effectiveAcademicYearId = academicYearId?.trim() || '';
+    const requestedYearId = academicYearId?.trim() || '';
 
-    this.logger.debug(`getAttendanceOverview: entry, schoolId=${schoolId}, academicYearId=${effectiveAcademicYearId || '[none]'}, date=${effectiveDate}`);
+    this.logger.debug(`getAttendanceOverview: entry, schoolId=${schoolId}, academicYearId=${requestedYearId || '[none]'}, date=${effectiveDate}`);
     // Check cache first — include tenantId and userId to prevent cross-tenant/cross-role leakage
-    const cacheKey = `${context.tenantId}:${context.userId}:${schoolId}:${effectiveDate}:${effectiveAcademicYearId}`;
+    const cacheKey = `${context.tenantId}:${context.userId}:${schoolId}:${effectiveDate}:${requestedYearId}`;
     const cached = this.overviewCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < OVERVIEW_CACHE_TTL_MS) {
       this.logger.debug(`getAttendanceOverview: cache HIT`);
       return cached.data;
     }
     this.logger.debug(`getAttendanceOverview: cache MISS, computing`);
+    // #1790: without a year there is no enrolment, so no expected days to average over.
+    const effectiveAcademicYearId = requestedYearId || (await this.yearForDate(schoolId, effectiveDate, context)) || '';
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -1645,8 +1661,9 @@ export class AttendanceService {
       // Track A: 30-day trend + academic year avg + today's summary
       (async () => {
         // Pre-fetch academic year info in parallel with trend
-        const [trend, academicYear] = await Promise.all([
-          this.getAttendanceTrend(schoolId, thirtyDaysAgoStr, effectiveDate, context, effectiveAcademicYearId || undefined),
+        // #1790: every window reads the same day set — the school calendar's days.
+        const [schoolDays30, academicYear] = await Promise.all([
+          this.getAttendanceTrend(schoolId, thirtyDaysAgoStr, effectiveDate, context, effectiveAcademicYearId || undefined, { schoolDays: true }),
           this.identityClient.getCurrentAcademicYear(schoolId, context).catch(() => null),
         ]);
 
@@ -1659,27 +1676,31 @@ export class AttendanceService {
 
         // #1674: weighted period aggregation — attended student-days over
         // expected student-days across the period, never a mean of daily rates.
-        const last7 = trend.slice(-7);
-        let yearDays: DailyAttendanceSummaryDto[] = trend;
+        const trend = schoolDays30.filter((d) => d.dayState === undefined || d.dayState === 'recorded');
+        const sevenDaysAgoStr = addDaysUTC(effectiveDate, -7);
+        const last7 = schoolDays30.filter((d) => d.date > sevenDaysAgoStr);
+        let yearDays: DailyAttendanceSummaryDto[] = schoolDays30;
         try {
           if (academicYear?.startDate && new Date(academicYear.startDate) < thirtyDaysAgo) {
             const extendedTrend = await this.getAttendanceTrend(
               schoolId, academicYear.startDate, dayBeforeUTC(thirtyDaysAgoStr), context, effectiveAcademicYearId || undefined, { schoolDays: true },
             );
-            yearDays = [...extendedTrend, ...trend];
+            yearDays = [...extendedTrend, ...schoolDays30];
           }
         } catch (error) {
           this.logger.warn(`Failed to compute academic year average: ${error}`);
         }
         const periodMetrics = {
           last7Days: periodMetric(last7),
-          last30Days: periodMetric(trend),
+          last30Days: periodMetric(schoolDays30),
           academicYear: periodMetric(yearDays),
         };
+        // #1790: the rate among the students marked, null when nothing was
+        // marked; how much was marked is periodMetrics' coveragePct.
         const periodAverages = {
-          last7Days: periodMetrics.last7Days.expectedRate ?? 0,
-          last30Days: periodMetrics.last30Days.expectedRate ?? 0,
-          academicYear: periodMetrics.academicYear.expectedRate ?? 0,
+          last7Days: periodMetrics.last7Days.markedRate,
+          last30Days: periodMetrics.last30Days.markedRate,
+          academicYear: periodMetrics.academicYear.markedRate,
         };
 
         return { trend, todaySummary, periodAverages, periodMetrics };
@@ -1727,15 +1748,15 @@ export class AttendanceService {
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const dayGroups = new Map<string, { rates: number[]; absents: number[] }>();
 
-    for (const dayData of trend.filter((d) => d.dayState === undefined || d.dayState === 'recorded')) {
-      const dayOfWeek = new Date(dayData.date).getDay();
+    for (const dayData of trend.filter((d) => !d.offDay && d.attendanceRate !== null)) {
+      const dayOfWeek = new Date(`${dayData.date}T00:00:00Z`).getUTCDay();
       const dayName = dayNames[dayOfWeek];
       let group = dayGroups.get(dayName);
       if (!group) {
         group = { rates: [], absents: [] };
         dayGroups.set(dayName, group);
       }
-      group.rates.push(dayData.attendanceRate);
+      group.rates.push(dayData.attendanceRate as number);
       group.absents.push(dayData.absent);
     }
 
@@ -2061,10 +2082,17 @@ export class AttendanceService {
   }
 }
 
+const KNOWN_ATTENDANCE_STATUSES = new Set<string>(attendanceStatusSchema.options);
+
+/** numerator ÷ denominator as a percentage to two decimals; null without a denominator. */
+function percent2(numerator: number, denominator: number): number | null {
+  return denominator > 0 ? Math.min(100, Math.round((numerator / denominator) * 10000) / 100) : null;
+}
+
 function unavailableDay(schoolId: string, date: string): DailyAttendanceSummaryDto {
   return {
     schoolId, date, totalStudents: 0, totalRecorded: 0, present: 0, absent: 0, late: 0, excused: 0, halfDay: 0,
-    attendanceRate: 0, expectedRate: null, markedRate: null, dayState: 'unavailable',
+    attendanceRate: null, expectedRate: null, markedRate: null, dayState: 'unavailable',
   };
 }
 
@@ -2074,7 +2102,7 @@ function unavailableDay(schoolId: string, date: string): DailyAttendanceSummaryD
  * students are left out and counted in `unavailableDays`.
  */
 export function periodMetric(days: ReadonlyArray<DailyAttendanceSummaryDto>): {
-  schoolDays: number; unmarkedDays: number; unavailableDays: number;
+  schoolDays: number; unmarkedDays: number; unavailableDays: number; offDaysWithRecords: number;
   expectedRate: number | null; markedRate: number | null; coveragePct: number | null;
 } {
   let expected = 0;
@@ -2082,7 +2110,9 @@ export function periodMetric(days: ReadonlyArray<DailyAttendanceSummaryDto>): {
   let attended = 0;
   let schoolDays = 0;
   let unavailableDays = 0;
+  let offDaysWithRecords = 0;
   for (const d of days) {
+    if (d.offDay) { offDaysWithRecords++; continue; }
     if (d.dayState === 'unavailable' || d.expectedStudents === undefined) { unavailableDays++; continue; }
     schoolDays++;
     expected += d.expectedStudents;
@@ -2093,6 +2123,7 @@ export function periodMetric(days: ReadonlyArray<DailyAttendanceSummaryDto>): {
     schoolDays,
     unmarkedDays: days.filter((d) => d.dayState === 'unmarked').length,
     unavailableDays,
+    offDaysWithRecords,
     expectedRate: percent(attended, expected),
     markedRate: percent(attended, recorded),
     coveragePct: percent(recorded, expected),
