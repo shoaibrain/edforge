@@ -920,6 +920,7 @@ export class AttendanceService {
 
     let attending = present + lateDates.size + halfDayDates.size + remoteDates.size;
     let totalDays = attendanceRecords.length;
+    const classroomDays: Array<{ date: string; status: string }> = [];
 
     // S6 dashboard-truth: union the student's SECTION attendance (post-collapse the
     // daily aggregate is present|excused|absent) so late/half_day reflect the days
@@ -942,7 +943,11 @@ export class AttendanceService {
       for (const r of inRange) {
         if (!markedDays.has(r.date)) classroomOnly.set(r.date, [...(classroomOnly.get(r.date) ?? []), r.status]);
       }
-      for (const statuses of classroomOnly.values()) {
+      for (const [date, statuses] of classroomOnly) {
+        classroomDays.push({
+          date,
+          status: statuses.some((st) => st !== 'absent' && st !== 'excused') ? 'present' : statuses.includes('excused') && !statuses.includes('absent') ? 'excused' : 'absent',
+        });
         totalDays++;
         if (statuses.some(st => st !== 'absent' && st !== 'excused')) {
           present++;
@@ -953,6 +958,12 @@ export class AttendanceService {
     } catch (err) {
       this.logger.warn(`getStudentAttendanceSummary: section overlay read failed for student=${studentId}; using direct-only: ${(err as Error).message}`);
     }
+
+    // #1673: the same days against the school days the student was expected at school.
+    const expectedFields = await this.studentExpectedFields(
+      client, studentId, schoolId, academicYearId, startDate, endDate, await this.countingPolicy(schoolId, context),
+      [...attendanceRecords.map((r) => ({ date: r.date, status: r.status })), ...classroomDays], context,
+    );
 
     // Overlays never feed the rate; a range with no marked day has no rate.
     const attendanceRate = totalDays > 0
@@ -971,8 +982,39 @@ export class AttendanceService {
       excused,
       halfDay: halfDayDates.size,
       attendanceRate,
+      ...expectedFields,
       dateRange: { start: startDate ?? '', end: endDate ?? '' },
     };
+  }
+
+  private async studentExpectedFields(
+    client: DynamoDBDocumentClient, studentId: string, schoolId: string, academicYearId: string | undefined,
+    startDate: string | undefined, endDate: string | undefined, policy: AttendanceCountingPolicy,
+    days: ReadonlyArray<{ date: string; status: string }>, context: RequestContext,
+  ): Promise<Pick<StudentAttendanceSummaryDto, 'expectedDays' | 'recordedDays' | 'expectedRate' | 'markedRate' | 'coveragePct'>> {
+    try {
+      const timeZone = await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null;
+      const to = endDate || localIsoDate(timeZone);
+      let from = startDate;
+      let yearId = academicYearId || undefined;
+      if (!from || !yearId) {
+        const years = await this.identityClient.getAcademicYears(schoolId, context);
+        const year = years.find((y) => y.yearId === yearId)
+          ?? years.find((y) => y.startDate && y.endDate && y.startDate.slice(0, 10) <= to && to <= y.endDate.slice(0, 10))
+          ?? years.find((y) => y.isCurrent);
+        yearId = yearId ?? year?.yearId;
+        from = from ?? year?.startDate?.slice(0, 10);
+      }
+      if (!from || !yearId) return {};
+      const basis = await this.expectedBasis(client, schoolId, yearId, from, to, context);
+      const member = basis?.members.get(studentId);
+      if (!basis || !member) return {};
+      const m = studentAttendanceMetrics(expectedDatesFor(basis.dates, member.spans), days, policy);
+      return { expectedDays: m.expectedDays, recordedDays: m.recordedDays, expectedRate: m.expectedRate, markedRate: m.markedRate, coveragePct: m.coveragePct };
+    } catch (err) {
+      this.logger.warn(`getStudentAttendanceSummary: expected days unavailable for student=${studentId}: ${(err as Error).message}`);
+      return {};
+    }
   }
 
   // ============================================
@@ -1084,6 +1126,28 @@ export class AttendanceService {
     } catch (err) {
       this.logger.warn(`academic year for ${schoolId} ${date} unavailable: ${(err as Error).message}`);
       return undefined;
+    }
+  }
+
+  /**
+   * #1673 — who was expected at school and on which dates, for per-student
+   * rates: the year's members with their spans, and the instructional dates of
+   * [from, to] through the school's today. Null when the year, the enrollments
+   * or the calendar cannot be read; callers then keep their recorded-day rate.
+   */
+  private async expectedBasis(
+    client: DynamoDBDocumentClient, schoolId: string, academicYearId: string | undefined, from: string, to: string, context: RequestContext,
+  ): Promise<{ members: Map<string, { gradeLevel: string; spans: MembershipSpan[] }>; dates: string[] } | null> {
+    try {
+      const yearId = academicYearId || (await this.yearForDate(schoolId, to, context));
+      if (!yearId) return null;
+      const dates = await this.instructionalDatesThroughToday(schoolId, yearId, from, to, context);
+      if (!dates) return null;
+      const members = await this.yearMembers(client, schoolId, yearId, context);
+      return members.size === 0 ? null : { members, dates };
+    } catch (err) {
+      this.logger.warn(`expected days unavailable for ${schoolId} ${from}..${to}: ${(err as Error).message}`);
+      return null;
     }
   }
 
@@ -1421,6 +1485,8 @@ export class AttendanceService {
         trend: 'improving' | 'declining' | 'stable';
         totalDays: number;
         absentDays: number;
+        expectedDays?: number;
+        coveragePct?: number | null;
       }
     >;
     partial?: true;
@@ -1475,11 +1541,20 @@ export class AttendanceService {
 
     const trends: Record<
       string,
-      { rate: number; series: number[]; trend: 'improving' | 'declining' | 'stable'; totalDays: number; absentDays: number }
+      { rate: number; series: number[]; trend: 'improving' | 'declining' | 'stable'; totalDays: number; absentDays: number; expectedDays?: number; coveragePct?: number | null }
     > = {};
-    for (const [studentId, recs] of byStudent) {
+    // #1673: a student's trend counts only marks on school days inside their enrollment span.
+    const basis = await this.expectedBasis(client, schoolId, undefined, startDate, endDate, context);
+    for (const [studentId, allRecs] of byStudent) {
+      const member = basis?.members.get(studentId);
+      if (basis && !member) continue;
+      const expected = member ? new Set(expectedDatesFor(basis!.dates, member.spans)) : undefined;
+      const recs = expected ? allRecs.filter((r) => expected.has(r.date.slice(0, 10))) : allRecs;
       if (recs.length === 0) continue;
-      trends[studentId] = computeStudentTrendFromRecords(recs, endDate, policy);
+      const trend = computeStudentTrendFromRecords(recs, endDate, policy);
+      trends[studentId] = expected
+        ? { ...trend, expectedDays: expected.size, coveragePct: percent(new Set(recs.map((r) => r.date.slice(0, 10))).size, expected.size) }
+        : trend;
     }
 
     this.logger.debug(
@@ -1604,8 +1679,32 @@ export class AttendanceService {
     }
 
     const rates = new Map<string, StudentListAttendanceRateDto>();
-    for (const [studentId, recs] of byStudent) {
-      rates.set(studentId, computeStudentAttendanceRate(studentId, recs, resolved.policy, resolved.mode));
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const basis = await this.expectedBasis(client, schoolId, options.academicYearId, startDate, endDate, context);
+    if (basis) {
+      // #1673: a student's rate is over the school days inside their enrollment
+      // span. Orphan, pending, test and out-of-span records are not counted.
+      const wanted = requestedSet ?? new Set(basis.members.keys());
+      for (const studentId of wanted) {
+        const member = basis.members.get(studentId);
+        if (!member) continue;
+        const m = studentAttendanceMetrics(expectedDatesFor(basis.dates, member.spans), byStudent.get(studentId) ?? [], resolved.policy);
+        rates.set(studentId, {
+          studentId,
+          presentDays: m.attendedDays,
+          recordedDays: m.recordedDays,
+          rate: m.markedRate,
+          expectedDays: m.expectedDays,
+          attendedDays: m.attendedDays,
+          expectedRate: m.expectedRate,
+          markedRate: m.markedRate,
+          coveragePct: m.coveragePct,
+        });
+      }
+    } else {
+      for (const [studentId, recs] of byStudent) {
+        rates.set(studentId, computeStudentAttendanceRate(studentId, recs, resolved.policy, resolved.mode));
+      }
     }
 
     this.logger.debug(

@@ -397,6 +397,16 @@ export const studentAttendanceSummarySchema = z.object({
   halfDay: z.number().int().min(0),
   /** W1C-2.5 (#1554) — null when no school day in the range has a mark: not measured, not 0%. */
   attendanceRate: z.number().min(0).max(100).nullable(),
+  /** #1673 — school days inside the student's enrollment span in the range. Absent when the calendar or enrollments cannot be read. */
+  expectedDays: z.number().int().min(0).optional(),
+  /** #1673 — expected days with a mark. */
+  recordedDays: z.number().int().min(0).optional(),
+  /** #1673 — attended ÷ expected days; unmarked days count as not attended. */
+  expectedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1673 — attended ÷ recorded expected days. The headline for one student. */
+  markedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1673 — recorded ÷ expected days. Show beside the rate. */
+  coveragePct: z.number().min(0).max(100).nullable().optional(),
   dateRange: z.object({
     start: dateSchema,
     end: dateSchema,

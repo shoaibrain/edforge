@@ -493,7 +493,22 @@ export const studentListAttendanceRateSchema = z.object({
   studentId: z.string().uuid(),
   presentDays: z.number().min(0),
   recordedDays: z.number().int().min(0),
+  /**
+   * Attended ÷ recorded school days (the marked rate), over the days the student
+   * was expected at school. Null when nothing is recorded. Same meaning as
+   * `markedRate`; kept for existing readers.
+   */
   rate: z.number().min(0).max(100).nullable(),
+  /** #1673 — school days inside the student's enrollment span, through the window end. Absent when the calendar or enrollments cannot be read. */
+  expectedDays: z.number().int().min(0).optional(),
+  /** #1673 — policy-weighted attended days (half day 0.5), one decimal. */
+  attendedDays: z.number().min(0).optional(),
+  /** #1673 — attended ÷ expected days; unmarked days count as not attended. Null with no expected days. */
+  expectedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1673 — attended ÷ recorded days. The headline for one student: unmarked days are unknown, not absences. */
+  markedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1673 — recorded ÷ expected days: how much of the student's school time has a mark. Show beside the rate. */
+  coveragePct: z.number().min(0).max(100).nullable().optional(),
 });
 export type StudentListAttendanceRateDto = z.infer<typeof studentListAttendanceRateSchema>;
 
