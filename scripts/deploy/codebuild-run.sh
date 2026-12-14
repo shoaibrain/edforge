@@ -11,6 +11,7 @@
 #   scripts/deploy/codebuild-run.sh receipt     # health/smoke/verdict string for DEPLOY_RECEIPT
 #   scripts/deploy/codebuild-run.sh diff-class  # stack:noop|function-only|other;... for DIFF_CLASS
 #   scripts/deploy/codebuild-run.sh retest-receipt # smoke/roles/verdict string for RETEST_RECEIPT
+#   scripts/deploy/codebuild-run.sh retest-failures # failed check lines for RETEST_FAILURES
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
 # Inputs (build env): PROFILE, STACKS, MODE (diff|deploy|retest), GIT_REF, DIFF_BUILD_ID,
@@ -322,6 +323,16 @@ print(f"    smoke inputs: {', '.join(values)}")
 PY
 }
 
+# MODE=retest: keeps the FAIL lines of a smoke/roles run (role, route, status,
+# nothing else) so the completion comment can name them. Only lines made of
+# route-shaped characters survive; the timing is dropped.
+keep_failures() {
+  [[ "${MODE:-}" == "retest" ]] || return 0
+  grep -E '^ *FAIL ' "$1" 2>/dev/null \
+    | sed -E 's/^ *FAIL +//; s/ +[0-9]+ms$//; s/ +/ /g' \
+    | grep -E "^[A-Za-z0-9 /_{}.<=>()'-]{1,110}$" | grep -vE '<[a-z-]+>' >> "$STATE_DIR/retest-failures" || true
+}
+
 # Read-only role retest (MODE=retest). Appends
 # "roles post-deploy <rc> <passed>/<total>|missing" to RESULTS.
 roles() {
@@ -345,6 +356,7 @@ roles() {
   set -e
   rm -f "$env_file"
   result="$(sed -nE 's/^ROLES_RESULT passed=([0-9]+) total=([0-9]+)$/\1\/\2/p' "$out" | tail -n 1)"
+  keep_failures "$out"
   rm -f "$out"
   [[ -n "$result" ]] || result="0/0"
   if [[ "$rc" -eq 0 ]] && { [[ "${result%/*}" != "${result#*/}" ]] || [[ "$result" == "0/0" ]]; }; then
@@ -386,6 +398,7 @@ smoke() {
   set -e
   rm -f "$env_file"
   result="$(sed -nE 's/^SMOKE_RESULT passed=([0-9]+) total=([0-9]+)$/\1\/\2/p' "$out" | tail -n 1)"
+  keep_failures "$out"
   rm -f "$out"
   [[ -n "$result" ]] || result="0/0"
   if [[ "$rc" -eq 0 ]] && { [[ "${result%/*}" != "${result#*/}" ]] || [[ "$result" == "0/0" ]]; }; then
@@ -605,6 +618,13 @@ cmd_retest_receipt() {
   printf 'smoke=%s;roles=%s;verdict=%s\n' "$smoke" "$roles" "$verdict"
 }
 
+# Emits the failed checks for CodeBuild's exported RETEST_FAILURES variable:
+# up to 30 "role GET /route status (want allow|deny)" entries joined by "|".
+cmd_retest_failures() {
+  [[ "${MODE:-}" == "retest" && -s "$STATE_DIR/retest-failures" ]] || return 0
+  head -n 30 "$STATE_DIR/retest-failures" | paste -sd '|' - | cut -c1-3500
+}
+
 case "${1:-}" in
   preflight) cmd_preflight ;;
   emulation) cmd_emulation ;;
@@ -615,6 +635,7 @@ case "${1:-}" in
   receipt) cmd_receipt ;;
   diff-class) cmd_diff_class ;;
   retest-receipt) cmd_retest_receipt ;;
+  retest-failures) cmd_retest_failures ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|diff-class|retest-receipt|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|diff-class|retest-receipt|retest-failures|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac

@@ -16,6 +16,7 @@ env:
     - DEPLOY_RECEIPT
     - DIFF_CLASS
     - RETEST_RECEIPT
+    - RETEST_FAILURES
   variables:
     PROFILE: ''
     STACKS: 'all-basic-ordered'
@@ -51,6 +52,7 @@ phases:
       - DEPLOY_RECEIPT="$(bash scripts/deploy/codebuild-run.sh receipt)" && export DEPLOY_RECEIPT
       - DIFF_CLASS="$(bash scripts/deploy/codebuild-run.sh diff-class)" && export DIFF_CLASS
       - RETEST_RECEIPT="$(bash scripts/deploy/codebuild-run.sh retest-receipt)" && export RETEST_RECEIPT
+      - RETEST_FAILURES="$(bash scripts/deploy/codebuild-run.sh retest-failures)" && export RETEST_FAILURES
 
 # Kept 30 days in the runner's artifact bucket for byte-level comparisons.
 artifacts:
