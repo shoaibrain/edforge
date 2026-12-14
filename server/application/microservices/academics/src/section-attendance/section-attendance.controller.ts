@@ -5,7 +5,7 @@
  * Section attendance is the primary entry point for teachers.
  */
 
-import { bulkSectionAttendanceSchema, createSectionAttendanceSchema, updateSectionAttendanceSchema } from '@aibrains/shared-types';
+import { bulkSectionAttendanceSchema, clearSectionAttendanceQuerySchema, createSectionAttendanceSchema, updateSectionAttendanceSchema } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
 import { BulkSectionAttendanceDtoZ, CreateSectionAttendanceDtoZ, UpdateSectionAttendanceDtoZ } from '../common/dto/zod-dtos';
 import {
@@ -182,7 +182,7 @@ export class SectionAttendanceController {
 
   /**
    * Clear one student's saved mark for a date (ACAD-4.B05), audited.
-   * DELETE /academics/section-attendance/:date/:sectionId/:studentId?schoolId=xxx
+   * DELETE /academics/section-attendance/:date/:sectionId/:studentId?schoolId=xxx[&expectedVersion=n][&mutationId=uuid]
    */
   @Delete(':date/:sectionId/:studentId')
   @HttpCode(204)
@@ -196,11 +196,21 @@ export class SectionAttendanceController {
     @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Query('expectedVersion') expectedVersion?: string,
+    @Query('mutationId') mutationId?: string,
   ): Promise<void> {
     this.logger.log(`DELETE /academics/section-attendance/${date}/${sectionId}/${studentId} — schoolId=${schoolId}`);
     if (!schoolId) throw new BadRequestException({ code: 'SCHOOL_ID_REQUIRED', message: 'schoolId is required' });
+    const opts = clearSectionAttendanceQuerySchema.safeParse({ expectedVersion, mutationId });
+    if (!opts.success) {
+      throw new BadRequestException({
+        code: 'SECTION_ATTENDANCE_CLEAR_INVALID',
+        message: 'expectedVersion must be a whole number and mutationId a UUID.',
+        meta: { fields: opts.error.issues.map((i) => i.path.join('.')) },
+      });
+    }
     const context = this.buildContext(tenant, req);
-    await this.sectionAttendanceService.clearSectionAttendance(date, sectionId, studentId, schoolId, context);
+    await this.sectionAttendanceService.clearSectionAttendance(date, sectionId, studentId, schoolId, context, opts.data);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

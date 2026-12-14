@@ -216,7 +216,7 @@ export class AttendanceDayWriter {
     const refuse = (outcome: RowOutcome) => ({ items: [remember(outcome)], events: [], outcome });
 
     if (!section) return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_NOT_FOUND' });
-    if (section.isActive === false) return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_DELETED' });
+    if (section.isActive === false || (section.isActive as unknown) === 'false') return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_DELETED' });
     if (section.status === 'closed') return refuse({ studentId: row.studentId, result: 'refused', code: 'SECTION_CLOSED' });
     if (!enrollment || !associationCoversDate(enrollment as never, req.date)) {
       return refuse({ studentId: row.studentId, result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' });

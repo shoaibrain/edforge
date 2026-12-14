@@ -55,12 +55,9 @@ import {
   createBulkSectionAttendanceResponse,
 } from '../common/mappers/section-attendance.mapper';
 import { populateEdFiDescriptors } from '../common/mappers/edfi-attendance-descriptors';
-import { SectionEnrollment } from '../common/entities/section-enrollment.entity';
-import { associationCoversDate } from '../sections/roster-as-of';
-import {
-  SectionAttendanceTaken,
-  createSectionAttendanceTakenEntity,
-} from '../common/entities/section-attendance-taken.entity';
+import { rosterOn } from '../sections/roster-as-of';
+import { attendanceWriteBlock } from '../common/section-operational';
+import { refreshAttendanceTaken } from './attendance-taken';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
@@ -140,8 +137,8 @@ export class SectionAttendanceService {
     const outcomes = await this.writer.write(client, context, { ...req, policy, mutationId: req.mutationId ?? uuid() });
     for (const o of outcomes) {
       if (!SAVED.has(o.result)) continue;
-      this.derivationService.deriveSchoolAttendance(context.tenantId, o.studentId, req.schoolId, req.date, context.jwtToken, context.userId)
-        .catch(err => this.logger.error('Failed to derive school attendance', err));
+      this.derivationService.projectDayState(context.tenantId, o.studentId, req.schoolId, req.date, context.jwtToken, context.userId)
+        .catch(err => this.logger.error('Failed to project the school day', err));
     }
     return outcomes;
   }
@@ -161,7 +158,7 @@ export class SectionAttendanceService {
     context: RequestContext,
   ): Promise<SectionAttendanceResponseDto> {
     this.logger.debug(`recordSectionAttendance: entry, sectionId=${dto.sectionId}, studentId=${dto.studentId}, schoolId=${dto.schoolId}, date=${dto.date}, status=${dto.status}`);
-    await this.validateInstructionalDay(dto.schoolId, dto.date, context);
+    const week = await this.validateInstructionalDay(dto.schoolId, dto.date, context);
 
     const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
     if (!this.dataScopeService.isStudentInScope(scope, dto.studentId)) {
@@ -172,6 +169,7 @@ export class SectionAttendanceService {
     const section = await this.loadSection(client, context.tenantId, dto.schoolId, dto.sectionId);
     assertSectionTakesAttendance(section, dto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, dto.schoolId, dto.sectionId, 'sectionAttendance.record', section);
+    await this.assertTakesRollCall(context, section, dto.date, week);
     const academicYearId = await this.attendanceYear(section, dto.academicYearId, dto.schoolId, dto.date, context);
     const now = new Date().toISOString();
 
@@ -180,14 +178,15 @@ export class SectionAttendanceService {
     if (await this.dayStateOn(context)) {
       const names = await this.resolveStudentNames(client, context.tenantId, [dto.studentId]);
       const [outcome] = await this.writeDay(client, context, {
-        schoolId: dto.schoolId, sectionId: dto.sectionId, date: dto.date, academicYearId,
+        schoolId: dto.schoolId, sectionId: dto.sectionId, date: dto.date, academicYearId, mutationId: dto.mutationId,
         recordedContext: this.recordedContext(section, dto.schoolId, dto.date, context),
         rows: [{
           studentId: dto.studentId, op: 'set', status: dto.status, reason: dto.excuseReason, note: dto.notes,
-          checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: 'any',
+          checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: dto.expectedVersion ?? 'any',
         }],
       });
       throwUnlessSaved(outcome);
+      await this.refreshTaken(client, context, dto.schoolId, dto.sectionId, dto.date);
       return this.savedMark(client, context, dto.date, dto.sectionId, dto.studentId);
     }
 
@@ -202,7 +201,7 @@ export class SectionAttendanceService {
       this.logger.debug(`recordSectionAttendance: existing record found, delegating to update`);
       return this.updateSectionAttendance(
         dto.date, dto.sectionId, dto.studentId,
-        { status: dto.status, notes: dto.notes, excuseReason: dto.excuseReason },
+        { status: dto.status, notes: dto.notes, excuseReason: dto.excuseReason, ...(dto.expectedVersion !== undefined && { expectedVersion: dto.expectedVersion }) },
         context,
       );
     }
@@ -255,6 +254,7 @@ export class SectionAttendanceService {
       dto.date, context.jwtToken, context.userId,
     ).catch(err => this.logger.error('Failed to derive school attendance', err));
 
+    await this.refreshTaken(client, context, dto.schoolId, dto.sectionId, dto.date);
     this.logger.debug(`recordSectionAttendance: created new record for studentId=${dto.studentId}, sectionId=${dto.sectionId}`);
     return sectionAttendanceEntityToDto(entity);
   }
@@ -272,7 +272,7 @@ export class SectionAttendanceService {
       throw new BadRequestException('sectionId is required for section attendance');
     }
 
-    await this.validateInstructionalDay(bulkDto.schoolId, bulkDto.date, context);
+    const week = await this.validateInstructionalDay(bulkDto.schoolId, bulkDto.date, context);
 
     // Validate all students in data scope
     const writeScope = await this.dataScopeService.resolveScope(context.userId, bulkDto.schoolId, context);
@@ -288,6 +288,7 @@ export class SectionAttendanceService {
     const section = await this.loadSection(client, context.tenantId, bulkDto.schoolId, bulkDto.sectionId);
     assertSectionTakesAttendance(section, bulkDto.sectionId);
     await assertSectionOpen(this.dynamoDBClient, context, bulkDto.schoolId, bulkDto.sectionId, 'sectionAttendance.bulk', section);
+    await this.assertTakesRollCall(context, section, bulkDto.date, week);
     const academicYearId = await this.attendanceYear(section, bulkDto.academicYearId, bulkDto.schoolId, bulkDto.date, context);
     const now = new Date().toISOString();
     const courseName = section?.courseName;
@@ -511,12 +512,7 @@ export class SectionAttendanceService {
       ).catch(err => this.logger.error(`Failed to derive school attendance for ${sid}`, err));
     }
 
-    // Record attendance-taken marker (Ed-Fi: SectionAttendanceTakenEvent)
-    this.recordAttendanceTaken(
-      client, context.tenantId, bulkDto.sectionId, bulkDto.schoolId,
-      bulkDto.date, bulkDto.records.length,
-      results.created + results.updated, context.userId, now,
-    ).catch(err => this.logger.error('Failed to record attendance-taken marker', err));
+    await this.refreshTaken(client, context, bulkDto.schoolId, bulkDto.sectionId, bulkDto.date);
 
     this.logger.debug(`recordBulkSectionAttendance: completed, created=${results.created}, updated=${results.updated}, errors=${results.errors.length}`);
     return {
@@ -655,7 +651,7 @@ export class SectionAttendanceService {
         });
       }
       const [outcome] = await this.writeDay(client, context, {
-        schoolId: existing.schoolId, sectionId, date, academicYearId: existing.academicYearId,
+        schoolId: existing.schoolId, sectionId, date, academicYearId: existing.academicYearId, mutationId: updateDto.mutationId,
         rows: [{
           studentId, op: 'set',
           status: updateDto.status ?? existing.status,
@@ -666,6 +662,7 @@ export class SectionAttendanceService {
         }],
       });
       throwUnlessSaved(outcome);
+      await this.refreshTaken(client, context, existing.schoolId, sectionId, date);
       return this.savedMark(client, context, date, sectionId, studentId);
     }
 
@@ -755,9 +752,11 @@ export class SectionAttendanceService {
       );
     } catch (error: any) {
       if (error.name === 'ConditionalCheckFailedException') {
-        throw new ConflictException(
-          'Record was modified by another user. Refresh and try again.',
-        );
+        throw new ConflictException({
+          code: 'ATTENDANCE_VERSION_CONFLICT',
+          message: 'This mark changed since you loaded it. Refresh and try again.',
+          meta: { studentId, currentVersion: (await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, existing.entityKey, true))?.version ?? 0 },
+        });
       }
       throw error;
     }
@@ -769,6 +768,7 @@ export class SectionAttendanceService {
       EntityKeyBuilder.sectionAttendance(date, sectionId, studentId),
     );
 
+    await this.refreshTaken(client, context, existing.schoolId, sectionId, date);
     // Re-derive school attendance after status update (fire-and-forget)
     this.derivationService.deriveSchoolAttendance(
       context.tenantId, studentId, existing.schoolId,
@@ -790,6 +790,7 @@ export class SectionAttendanceService {
     studentId: string,
     schoolId: string,
     context: RequestContext,
+    opts: { expectedVersion?: number; mutationId?: string } = {},
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const key = EntityKeyBuilder.sectionAttendance(date, sectionId, studentId);
@@ -807,17 +808,25 @@ export class SectionAttendanceService {
 
     if (await this.dayStateOn(context)) {
       const [outcome] = await this.writeDay(client, context, {
-        schoolId, sectionId, date, academicYearId: existing.academicYearId,
-        rows: [{ studentId, op: 'clear', expectedVersion: 'any' }],
+        schoolId, sectionId, date, academicYearId: existing.academicYearId, mutationId: opts.mutationId,
+        rows: [{ studentId, op: 'clear', expectedVersion: opts.expectedVersion ?? 'any' }],
       });
       if (outcome.result === 'unchanged') {
         throw new NotFoundException({ code: 'SECTION_ATTENDANCE_NOT_FOUND', message: 'Section attendance record not found' });
       }
       throwUnlessSaved(outcome);
+      await this.refreshTaken(client, context, schoolId, sectionId, date);
       this.logger.log(`Section attendance cleared: date=${date} sectionId=${sectionId} studentId=${studentId}`);
       return;
     }
 
+    if (opts.expectedVersion !== undefined && opts.expectedVersion !== (existing.version ?? 0)) {
+      throw new ConflictException({
+        code: 'ATTENDANCE_VERSION_CONFLICT',
+        message: 'This mark changed since you loaded it. Refresh and try again.',
+        meta: { studentId, currentVersion: existing.version ?? 0 },
+      });
+    }
     const table = this.dynamoDBClient.getTableName();
     const lock = await sectionLockEnforced(context.tenantId);
     const items = [
@@ -860,11 +869,12 @@ export class SectionAttendanceService {
         throw new ConflictException({ code: 'SECTION_CLOSED', message: 'This classroom is closed; reopen it to make changes.', meta: { sectionId } });
       }
       if (reasons[0]?.Code === 'ConditionalCheckFailed') {
-        throw new ConflictException('Record was modified by another user. Refresh and try again.');
+        throw new ConflictException({ code: 'ATTENDANCE_VERSION_CONFLICT', message: 'This mark changed since you loaded it. Refresh and try again.', meta: { studentId } });
       }
       throw error;
     }
 
+    await this.refreshTaken(client, context, schoolId, sectionId, date);
     this.logger.log(`Section attendance cleared: date=${date} sectionId=${sectionId} studentId=${studentId}`);
     this.derivationService.deriveSchoolAttendance(
       context.tenantId, studentId, schoolId, date, context.jwtToken, context.userId,
@@ -930,13 +940,32 @@ export class SectionAttendanceService {
   // HELPERS
   // ============================================================================
 
+  /** The date check; with `acadDayState` on, a failed calendar read refuses (#1667). Answers the school week. */
   private async validateInstructionalDay(
     schoolId: string,
     date: string,
     context: RequestContext,
-  ): Promise<void> {
-    await assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
-      (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}, allowing: ${(err as Error)?.message}`)));
+  ): Promise<number[] | null> {
+    const failClosed = await this.dayStateOn(context);
+    return assertAttendanceDate(date, identityAttendanceDateReads(this.identityClient, schoolId, date, context,
+      (what, err) => this.logger.warn(`Attendance date check: ${what} unavailable for ${date}${failClosed ? '' : ', allowing'}: ${(err as Error)?.message}`)),
+    new Date(), { failClosed });
+  }
+
+  /**
+   * #1664 / #1667, with `acadDayState` on: a new roll-call mark only for a
+   * classroom that is live, open and meets on the date by the timetable then
+   * in effect. Corrections of an existing mark are not refused here.
+   */
+  private async assertTakesRollCall(context: RequestContext, section: CourseSection, date: string, week: number[] | null): Promise<void> {
+    if (!(await this.dayStateOn(context))) return;
+    const block = attendanceWriteBlock(section, date, week);
+    if (!block) return;
+    const meta = { sectionId: section.sectionId, date };
+    if (block === 'ATTENDANCE_SECTION_NOT_MEETING') {
+      throw new BadRequestException({ code: block, message: `This classroom does not meet on ${date}.`, meta });
+    }
+    throw new ConflictException({ code: block, message: block === 'SECTION_CLOSED' ? 'This classroom is closed; reopen it to make changes.' : 'This classroom was deleted.', meta });
   }
 
   /**
@@ -953,14 +982,7 @@ export class SectionAttendanceService {
     date: string,
     studentIds: string[],
   ): Promise<void> {
-    const rows = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
-        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
-        undefined, undefined, undefined, limit, true, startKey,
-      );
-      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-    });
-    const roster = new Set(rows.filter((e) => associationCoversDate(e, date)).map((e) => e.studentId));
+    const roster = await rosterOn(this.dynamoDBClient, client, context.tenantId, schoolId, sectionId, date);
     const missing = [...new Set(studentIds)].filter((id) => !roster.has(id));
     if (missing.length) {
       throw new ConflictException({
@@ -1079,60 +1101,10 @@ export class SectionAttendanceService {
     });
   }
 
-  /**
-   * Record attendance-taken marker (Ed-Fi: SectionAttendanceTakenEvent).
-   * Upserts a single record per section per date.
-   */
-  private async recordAttendanceTaken(
-    client: any,
-    tenantId: string,
-    sectionId: string,
-    schoolId: string,
-    date: string,
-    totalStudents: number,
-    studentsRecorded: number,
-    userId: string,
-    now: string,
-  ): Promise<void> {
-    const existingKey = EntityKeyBuilder.sectionAttendanceTaken(date, sectionId);
-    const existing = await this.dynamoDBClient.getItem<SectionAttendanceTaken>(
-      client, tenantId, existingKey,
-    );
-
-    if (existing) {
-      // Update counts
-      await this.dynamoDBClient.updateItem(
-        client, tenantId, existingKey,
-        'SET studentsRecorded = :recorded, totalStudents = :total, updatedAt = :now, updatedBy = :userId, #version = #version + :inc',
-        {
-          ':recorded': studentsRecorded,
-          ':total': totalStudents,
-          ':now': now,
-          ':userId': userId,
-          ':inc': 1,
-        },
-        undefined,
-        { '#version': 'version' },
-      );
-    } else {
-      const entity = createSectionAttendanceTakenEntity(
-        tenantId, sectionId, schoolId, date,
-        {
-          totalStudents,
-          studentsRecorded,
-          takenBy: userId,
-          takenAt: now,
-          createdAt: now,
-          createdBy: userId,
-          updatedAt: now,
-          updatedBy: userId,
-          version: 1,
-        },
-      );
-      await this.dynamoDBClient.putItem(client, entity);
-    }
-
-    this.logger.debug(`Attendance-taken recorded: section ${sectionId} on ${date} (${studentsRecorded}/${totalStudents})`);
+  /** #1666: the classroom's taken marker, recomputed from its saved marks; a failure is logged, never the save's. */
+  private async refreshTaken(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, sectionId: string, date: string): Promise<void> {
+    await refreshAttendanceTaken(this.dynamoDBClient, client, { tenantId: context.tenantId, userId: context.userId, schoolId, sectionId, date })
+      .catch((err) => this.logger.error(`Failed to refresh the attendance-taken marker for ${sectionId} on ${date}`, err));
   }
 }
 
@@ -1142,7 +1114,7 @@ export function assertSectionTakesAttendance(section: CourseSection | null, sect
   if (!section) {
     throw new NotFoundException({ code: 'SECTION_NOT_FOUND', message: 'This classroom does not exist.', meta: { sectionId } });
   }
-  if (section.isActive === false) {
+  if (section.isActive === false || (section.isActive as unknown) === 'false') {
     throw new ConflictException({ code: 'SECTION_DELETED', message: 'This classroom was deleted; attendance cannot be taken in it.', meta: { sectionId } });
   }
 }

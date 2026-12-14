@@ -8,6 +8,7 @@ import {
   Post,
   Patch,
   Param,
+  Body,
   Query,
   UseGuards,
   UseInterceptors,
@@ -26,6 +27,7 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
+  resolveSchoolDaySchema,
   AttendanceResponseDto,
   AttendanceAlertsResponseDto,
   ChronicAbsenceResponseDto,
@@ -530,11 +532,33 @@ export class AttendanceController {
     return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context, { all: all === 'true' });
   }
 
+  /**
+   * The direct school-day edit stays retired (410). A body with `resolution`
+   * is the #1660 school-level decision on a direct day that section roll call
+   * disagrees with: PATCH /academics/attendance/:date/:studentId
+   * { schoolId, resolution: keep_direct | use_sections, expectedVersion, reason? }.
+   */
   @Patch(':date/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
-  updateAttendance(): never {
-    throw directWriteRetired();
+  async updateAttendance(
+    @Param('date') date: string,
+    @Param('studentId') studentId: string,
+    @Body() body: unknown,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AttendanceResponseDto> {
+    if (!body || typeof body !== 'object' || !('resolution' in body)) throw directWriteRetired();
+    const dto = resolveSchoolDaySchema.safeParse(body);
+    if (!dto.success) {
+      throw new BadRequestException({
+        code: 'ATTENDANCE_RESOLUTION_INVALID',
+        message: 'Send schoolId, resolution (keep_direct or use_sections), expectedVersion and an optional reason.',
+        meta: { fields: dto.error.issues.map((i) => i.path.join('.')) },
+      });
+    }
+    this.logger.log(`PATCH /academics/attendance/${date}/${studentId} — resolution=${dto.data.resolution}`);
+    return this.attendanceService.resolveSchoolDay(date, studentId, dto.data, this.buildContext(tenant, req));
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

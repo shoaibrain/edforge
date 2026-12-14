@@ -106,6 +106,22 @@ export const updateAttendanceSchema = createAttendanceSchema.partial().omit({
 
 export type UpdateAttendanceDto = z.infer<typeof updateAttendanceSchema>;
 
+/**
+ * #1660: PATCH /academics/attendance/:date/:studentId — the school-level
+ * decision on a day recorded directly (before section roll call) that section
+ * roll call now disagrees with (`legacyConflict: 'DIRECT_WITH_SECTIONS'`).
+ * `keep_direct` keeps the recorded day; `use_sections` replaces it with the
+ * section projection and keeps the direct value on the row.
+ */
+export const resolveSchoolDaySchema = z.object({
+  schoolId: z.string().uuid(),
+  resolution: z.enum(['keep_direct', 'use_sections']),
+  /** The school-day row's version as loaded. */
+  expectedVersion: z.number().int().min(0),
+  reason: z.string().trim().min(1).max(500).optional(),
+}).strict();
+export type ResolveSchoolDayDto = z.infer<typeof resolveSchoolDaySchema>;
+
 // ============================================
 // Attendance Response Schema
 // ============================================
@@ -152,6 +168,14 @@ export const attendanceResponseSchema = z.object({
   
   // Location
   locationVerified: z.boolean(),
+
+  /** #1657/#1660: provenance, owner and the school-level decision on a direct day. */
+  derivedFrom: z.enum(['section_attendance', 'direct']).optional(),
+  ownerSectionId: z.string().optional(),
+  legacyConflict: z.literal('DIRECT_WITH_SECTIONS').optional(),
+  sectionDayStatus: z.string().optional(),
+  resolution: z.enum(['keep_direct', 'use_sections']).optional(),
+  version: z.number().int().optional(),
   
   // Metadata
   createdAt: isoDateSchema,
