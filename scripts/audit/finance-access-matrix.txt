@@ -32,6 +32,7 @@ staff POST /finance/schools/:schoolId/invoices/bulk-pdf-export
 staff POST /finance/schools/:schoolId/invoices/preview
 staff POST /finance/schools/:schoolId/payments/bulk-pdf-export
 staff POST /finance/schools/:schoolId/payments/manual
+staff POST /finance/schools/:schoolId/payments
 staff POST /finance/schools/:schoolId/refunds
 staff POST /finance/schools/:schoolId/refunds/:id/approve
 staff POST /finance/schools/:schoolId/refunds/:id/complete
