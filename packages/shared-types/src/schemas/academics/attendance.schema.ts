@@ -335,7 +335,16 @@ export const dailyAttendanceSummarySchema = z.object({
   excused: z.number().int().min(0),
   halfDay: z.number().int().min(0),
   remote: z.number().int().min(0).optional(),
-  attendanceRate: z.number().min(0).max(100),
+  /**
+   * #1789/#1797: policy-weighted attended ÷ students marked, two decimals;
+   * null when nobody is marked. Read with `coveragePct`: never a rate over
+   * students nobody marked.
+   */
+  attendanceRate: z.number().min(0).max(100).nullable(),
+  /** #1796: records whose status is not an attendance status; left out of every count. */
+  unknownStatusRecords: z.number().int().min(0).optional(),
+  /** #1790: the calendar says this is not a school day, yet it has records. Not averaged. */
+  offDay: z.boolean().optional(),
   /**
    * Recording coverage = recorded ÷ enrolled (S4.T5). The share of the rate
    * denominator that actually has a record for the day; a low value explains a
