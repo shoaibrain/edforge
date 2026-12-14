@@ -312,6 +312,7 @@ function normaliseApplications(applications: NonNullable<RecordManualPaymentDto[
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
+  private readonly displayNameCache = new Map<string, { name: string | null; until: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -1576,7 +1577,7 @@ export class PaymentsService {
 
     const targets = page.targets ?? await this.resolveTargets(schoolId, page.items, context);
     return {
-      items: this.toDtosWithTargets(page.items, targets),
+      items: await this.withCreatedByNames(this.toDtosWithTargets(page.items, targets), context),
       lastEvaluatedKey: page.lastEvaluatedKey,
       hasMore: page.hasMore,
       ...(page.partial ? { partial: true } : {}),
@@ -1901,6 +1902,23 @@ export class PaymentsService {
       this.logger.warn(`resolveTargets: payment targets unresolved for schoolId=${schoolId}: ${msg.slice(0, 200)}`);
       return entities.map(() => undefined);
     }
+  }
+
+  /** #1507: the display name of each payment's recorder, best-effort, one lookup per distinct user. */
+  private async withCreatedByNames(payments: Payment[], context: RequestContext): Promise<Payment[]> {
+    const ids = [...new Set(payments.map(p => p.paidBy).filter((id): id is string => !!id))];
+    const names = new Map<string, string>();
+    await Promise.all(ids.map(async (id) => {
+      const hit = this.displayNameCache.get(`${context.tenantId}:${id}`);
+      if (hit && hit.until > Date.now()) {
+        if (hit.name) names.set(id, hit.name);
+        return;
+      }
+      const name = (await this.identityClient.getUserDisplayName(id, context).catch(() => null))?.trim() || null;
+      this.displayNameCache.set(`${context.tenantId}:${id}`, { name, until: Date.now() + 5 * 60_000 });
+      if (name) names.set(id, name);
+    }));
+    return payments.map(p => (p.paidBy && names.has(p.paidBy) ? { ...p, createdByName: names.get(p.paidBy) } : p));
   }
 
   private toDtosWithTargets(entities: PaymentEntity[], targets: (PaymentTarget[] | undefined)[]): Payment[] {

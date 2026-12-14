@@ -21,9 +21,10 @@ import { BillingAgreementEntity } from '../common/entities/billing-agreement.ent
 import { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import { todayIsoDate } from '../common/mappers/invoice.mapper';
-import { subMoney } from '../common/utils/money';
+import { fromPaisa, subMoney, toPaisa } from '../common/utils/money';
 import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
+import { resolvePaymentTargets, targetSummary } from '../payments/payment-targets';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
@@ -113,13 +114,19 @@ export interface OverdueAccountsScope {
 
 export interface DashboardSummary {
   totalInvoiced: number;
-  totalCollected: number;
   /**
-   * Money received against previous (opening) balances in the period.
-   *
-   * `totalCollected` is what has been paid on INVOICES, so it never includes
-   * this, and neither does `collectionRate`: a previous balance was not
-   * invoiced here. Cash actually received is the two added together.
+   * Money received in the range by payment date (`paidAt`, school day), net of
+   * completed refunds; voided payments are out. The same figure as
+   * `GET payments/summary` `netCollected`, and it includes previous-balance
+   * money (see `previousBalanceCollected`).
+   */
+  totalCollected: number;
+  /** Payments counted in `totalCollected`. */
+  collectedPaymentCount: number;
+  /**
+   * Of `totalCollected`, what went to previous (opening) balances (gross of
+   * refunds). `collectionRate` stays on invoices (paid on invoices over
+   * invoiced), so it never counts this.
    */
   previousBalanceCollected: number;
   outstanding: number;
@@ -206,6 +213,10 @@ export interface DashboardSummary {
     createdAt: string;
     /** The payer's grade, snapshotted on the payment. */
     gradeLevel?: string;
+    /** Every student the payment touched, joined with ", "; absent when it could not be resolved. */
+    studentName?: string;
+    /** Display name of the staff member who took the payment; absent when unknown. */
+    createdByName?: string;
   }>;
   recentInvoices: Array<{
     id: string;
@@ -304,9 +315,11 @@ export class DashboardService {
     });
 
     const payments = allPayments.filter(pay => {
-      const payDate = pay.paidAt || pay.createdAt;
-      if (filters.from && payDate < filters.from) return false;
-      if (filters.to && payDate > filters.to + 'T23:59:59.999Z') return false;
+      if (!filters.from && !filters.to) return true;
+      const day = schoolDayOf(pay.paidAt || pay.createdAt, tz);
+      if (!day) return false;
+      if (filters.from && day < filters.from) return false;
+      if (filters.to && day > filters.to) return false;
       return true;
     });
 
@@ -321,7 +334,7 @@ export class DashboardService {
     };
 
     let totalInvoiced = 0;
-    let totalCollected = 0;
+    let invoiceCollected = 0;
     let outstanding = 0;
     let overdue = 0;
     let pastDuePartialCount = 0;
@@ -406,7 +419,7 @@ export class DashboardService {
       // Only count issued/active invoices for financial totals
       if (isActive) {
         totalInvoiced += netCharge;
-        totalCollected += inv.amountPaid;
+        invoiceCollected += inv.amountPaid;
 
         if (inv.status === 'overdue' || isPastDuePartial) {
           overdue += inv.amountDue;
@@ -475,13 +488,17 @@ export class DashboardService {
     }
 
     const collectionRate = totalInvoiced > 0
-      ? Math.round((totalCollected / totalInvoiced) * 10000) / 100
+      ? Math.round((invoiceCollected / totalInvoiced) * 10000) / 100
       : 0;
 
     // Compute payment aggregates by gateway (count and amount per gateway)
     const paymentsByGateway: Record<string, number> = {};
     const paymentsByGatewayAmount: Record<string, number> = {};
     const completedPayments = payments.filter(p => p.status === 'completed');
+    // Money in: completed and partially refunded payments, net of completed
+    // refunds (a fully refunded payment nets to nothing); voided ones are out.
+    const collectedPayments = payments.filter(p => p.status === 'completed' || p.status === 'partially_refunded');
+    let collectedPaisa = 0;
 
     // S3-T6: Monthly collection summary
     const monthlyMap = new Map<string, MonthlyCollection>();
@@ -502,10 +519,13 @@ export class DashboardService {
       const gateway = pay.gateway || 'unknown';
       paymentsByGateway[gateway] = (paymentsByGateway[gateway] || 0) + 1;
       paymentsByGatewayAmount[gateway] = (paymentsByGatewayAmount[gateway] || 0) + pay.amount;
-
+    }
+    for (const pay of collectedPayments) {
+      const net = netOfRefunds(pay);
+      collectedPaisa += toPaisa(net);
       const month = monthEntry(schoolDayOf(pay.paidAt || pay.createdAt, tz));
       if (month) {
-        month.collected += pay.amount;
+        month.collected += net;
         month.paymentCount++;
       }
     }
@@ -519,10 +539,18 @@ export class DashboardService {
     }
 
     // Recent payments (last 10 completed)
-    const recentPayments = completedPayments
+    const recentRows = [...completedPayments]
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 10)
-      .map(p => ({
+      .slice(0, 10);
+    const invoiceById = new Map(allInvoices.map(inv => [inv.invoiceId, inv]));
+    const accountByStudent = new Map(accountRead.items.map(a => [a.studentId, a]));
+    const resolved = await resolvePaymentTargets(recentRows, {
+      getInvoices: async (ids) => ids.flatMap(id => invoiceById.get(id) ?? []),
+      getAccounts: async (ids) => ids.flatMap(id => accountByStudent.get(id) ?? []),
+    }).catch(() => ({ targets: recentRows.map(() => undefined) }));
+    const names = await this.displayNames(recentRows.map(p => p.paidBy ?? p.createdBy), context);
+    const recentPayments = recentRows
+      .map((p, i) => ({
         id: p.paymentId,
         amount: p.amount,
         gateway: p.gateway || 'unknown',
@@ -531,6 +559,10 @@ export class DashboardService {
         paidAt: p.paidAt || undefined,
         createdAt: p.createdAt,
         ...(p.gradeLevel && { gradeLevel: p.gradeLevel }),
+        ...(resolved.targets[i] && targetSummary(resolved.targets[i]!).studentName
+          ? { studentName: targetSummary(resolved.targets[i]!).studentName }
+          : {}),
+        ...(names.get(p.paidBy ?? p.createdBy) ? { createdByName: names.get(p.paidBy ?? p.createdBy) } : {}),
       }));
 
     // Recent invoices (last 10 by creation date)
@@ -576,7 +608,8 @@ export class DashboardService {
 
     const summary: DashboardSummary = {
       totalInvoiced: roundMoney(totalInvoiced),
-      totalCollected: roundMoney(totalCollected),
+      totalCollected: fromPaisa(collectedPaisa),
+      collectedPaymentCount: collectedPayments.length,
       previousBalanceCollected: roundMoney(previousBalanceCollected),
       outstanding: roundMoney(outstanding),
       outstandingSource: 'invoices',
@@ -664,6 +697,18 @@ export class DashboardService {
     return summary;
   }
 
+  private async displayNames(userIds: Array<string | null | undefined>, context: RequestContext): Promise<Map<string, string>> {
+    const ids = [...new Set(userIds.filter((id): id is string => !!id))];
+    const out = new Map<string, string>();
+    if (!this.identityClient) return out;
+    const identity = this.identityClient;
+    await Promise.all(ids.map(async id => {
+      const name = await identity.getUserDisplayName(id, context).catch(() => null);
+      if (name?.trim()) out.set(id, name.trim());
+    }));
+    return out;
+  }
+
   private async calendarSystem(context: RequestContext): Promise<CalendarSystem> {
     return (await this.tenantSettings?.getCalendarSystem(context).catch(() => null)) ?? 'gregorian';
   }
@@ -744,6 +789,12 @@ export class DashboardService {
 
     return { items: allItems, truncated: false };
   }
+}
+
+/** A payment's amount less its completed refunds, never below zero. */
+function netOfRefunds(pay: PaymentEntity): number {
+  const refunded = (pay.refunds ?? []).reduce((sum, r) => (r.status === 'completed' ? sum + toPaisa(r.amount) : sum), 0);
+  return fromPaisa(Math.max(0, toPaisa(pay.amount) - refunded));
 }
 
 /** The school-local day of a stored date or timestamp; undefined when it is not a date. */

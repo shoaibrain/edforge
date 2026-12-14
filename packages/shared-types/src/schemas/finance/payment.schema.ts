@@ -150,6 +150,8 @@ export const paymentResponseSchema = z.object({
   status: paymentStatusEnum,
   paidAt: z.string().nullable(),
   paidBy: z.string().nullable(),
+  /** #1507: display name of the staff member who took the payment; absent when unknown. */
+  createdByName: z.string().optional(),
   receiptNumber: z.string().nullable(),
   metadata: z.record(z.unknown()).default({}),
   refunds: z.array(refundResponseSchema).default([]),
