@@ -430,7 +430,7 @@ export class StaffLifecycleService {
    * lifecycle command first. Archiving sets `archivedAt` once (409
    * STAFF_ALREADY_ARCHIVED after) and writes a STAFF_ARCHIVED audit row.
    */
-  async archive(staffId: string, context: RequestContext, opts: { terminateFirst?: boolean } = {}, now: Date = new Date()): Promise<Staff> {
+  async archive(staffId: string, context: RequestContext, opts: { terminateFirst?: boolean; confirmOpenClasses?: boolean } = {}, now: Date = new Date()): Promise<Staff> {
     let subject = await this.load(staffId, context);
     if (subject.staff.archivedAt) throw new ConflictException({ code: 'STAFF_ALREADY_ARCHIVED', message: 'This staff member is already archived' });
     if (!ENDED_EMPLOYMENT.has(subject.staff.employmentStatus)) {
@@ -441,7 +441,7 @@ export class StaffLifecycleService {
           use: 'PATCH /staff/:staffId/employment-status',
         });
       }
-      await this.execute(staffId, { employmentStatus: 'terminated', effectiveDate: localIsoDate(await this.timeZone(context), now), reason: 'archived' } as UpdateEmploymentStatusDto, context, now);
+      await this.execute(staffId, { employmentStatus: 'terminated', effectiveDate: localIsoDate(await this.timeZone(context), now), reason: 'archived', ...(opts.confirmOpenClasses && { confirmOpenClasses: true }) } as UpdateEmploymentStatusDto, context, now);
       subject = await this.load(staffId, context);
     }
 
