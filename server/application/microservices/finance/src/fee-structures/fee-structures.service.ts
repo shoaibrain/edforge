@@ -815,6 +815,31 @@ export class FeeStructuresService {
     // Deleting again keeps the first deletedAt.
     if (entity.deletedAt) return;
 
+    // Retire (isActive:false) keeps billing history whole; delete is only for
+    // a fee nothing was ever billed from, in any invoice status.
+    const [catalog, invoiceRead] = await Promise.all([
+      this.readCatalogForYear(schoolId, entity.academicYear, false, context),
+      this.readYearInvoices(schoolId, entity.academicYear, context),
+    ]);
+    const family = buildFeeFamilies(catalog, [entity.feeStructureId]).get(entity.feeStructureId)!;
+    const billed = invoiceRead.items.filter((inv) =>
+      (inv.lineItems ?? []).some((line) => family.has(line.feeStructureId)),
+    );
+    if (billed.length > 0) {
+      throw new ConflictException({
+        code: FinanceErrors.FEE_STRUCTURE_BILLED,
+        message: 'Invoices were billed from this fee; retire it instead of deleting it.',
+        feeStructureId,
+        invoiceCount: billed.length,
+      });
+    }
+    if (invoiceRead.truncated) {
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.BILLING_HISTORY_TOO_LARGE,
+        message: 'Billing history is too large to check right now; retire the fee instead or try again',
+      });
+    }
+
     const now = new Date().toISOString();
     await this.dynamoDBClient.updateItemWithAudit(
       client,

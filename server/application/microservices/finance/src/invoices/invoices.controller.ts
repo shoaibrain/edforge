@@ -21,6 +21,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { daysBetween } from '../common/utils/school-days';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ, CreateChargeAdjustmentDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
@@ -41,6 +42,7 @@ import type {
   Invoice,
   InvoicePreviewResponse,
   InvoiceTotalsResponse,
+  InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import type { InvoiceProvenanceDto } from './invoices.service';
 import type { BulkPreviewDuplicate } from './bulk-generate-result';
@@ -406,6 +408,35 @@ export class InvoicesController {
   // Static routes MUST be defined before dynamic :id routes in NestJS
 
   /**
+   * #1506 — open money by due date for `from..to` (inclusive, school days, at
+   * most 366 days apart): per due date the amount still due, invoices and
+   * students. Served by `totals?by=dueDate`: a route of its own would add an
+   * API Gateway resource node past the quota's 90% line (lint:routes).
+   */
+  private due(
+    schoolId: string,
+    from: string | undefined,
+    to: string | undefined,
+    tenant: TenantContext,
+    req: Request,
+  ): Promise<InvoicesDueResponse> {
+    const { dueFrom, dueTo } = parseInvoiceDateRange({ dueFrom: from, dueTo: to, issuedFrom: undefined, issuedTo: undefined });
+    if (!dueFrom || !dueTo) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: 'from and to (YYYY-MM-DD) are both required',
+      });
+    }
+    if (daysBetween(dueFrom, dueTo) > 366) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: 'The range may span at most 366 days',
+      });
+    }
+    return this.invoicesService.dueByDate(schoolId, buildRequestContext(tenant, req, schoolId), { from: dueFrom, to: dueTo });
+  }
+
+  /**
    * Totals of every invoice `GET …/invoices` returns for the same filters
    * (see `invoiceTotalsResponseSchema`), plus `monthBy=due|issued` for
    * `byMonth`. Finance staff only, like the school-wide list.
@@ -430,7 +461,17 @@ export class InvoicesController {
     @Query('monthBy') monthBy: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<InvoiceTotalsResponse> {
+    // #1506 — `by=dueDate` with `from` and `to` answers open money per due date instead.
+    @Query('by') by?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<InvoiceTotalsResponse | InvoicesDueResponse> {
+    if (by !== undefined && by !== '') {
+      if (by !== 'dueDate') {
+        throw new BadRequestException({ code: FinanceErrors.INVALID_DATE_RANGE, message: `Unknown by "${by}"; expected "dueDate".` });
+      }
+      return this.due(schoolId, from, to, tenant, req);
+    }
     if (monthBy !== undefined && !invoiceTotalsMonthByEnum.safeParse(monthBy).success) {
       throw new BadRequestException(`Unknown monthBy "${monthBy}"; expected "due" or "issued".`);
     }

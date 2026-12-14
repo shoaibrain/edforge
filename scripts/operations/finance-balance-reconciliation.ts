@@ -13,7 +13,10 @@
  * pooled table deliberately. `--student-schools <json>` (an academics export,
  * [{ studentId, schoolId, previousSchoolIds? }], previousSchoolIds from the
  * student's enrollment history) adds the academics side of
- * ACCOUNT_SCHOOL_MISMATCH and recognises transfers. Output: CSV of violations on stdout, summary on
+ * ACCOUNT_SCHOOL_MISMATCH and recognises transfers. `--acknowledge <json>`
+ * ([{ check, entryId }]) names known violations (OPENING_REVISION_AS_CREDIT
+ * carries an entryId) that are left out of the CSV and the exit code and only
+ * counted on stderr. Output: CSV of violations on stdout, summary on
  * stderr. Exit 0 clean, 2 violations found, 1 runtime error — the same
  * contract as finance-ledger-integrity-check.ts. Tee raw output to a private
  * path such as ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}; it carries
@@ -41,6 +44,7 @@ import {
   type InvoiceRow,
   type LedgerRow,
   type PaymentRow,
+  type Violation,
 } from '../../server/lib/finance-reconciliation/reconcile';
 
 // Other scripts import the checks from here, as they did before FIN-9.2.
@@ -78,6 +82,37 @@ interface Args {
   allTenants: boolean;
   /** JSON file: [{ studentId, schoolId }] exported from academics. */
   studentSchools?: string;
+  /** JSON file: [{ check, entryId }] — known violations that no longer fail the run. */
+  acknowledge?: string;
+}
+
+export interface Acknowledged {
+  check: Check;
+  entryId: string;
+}
+
+/** Splits `violations` into those not acknowledged (they decide the exit code) and those that are. */
+export function applyAcknowledged(
+  violations: Violation[],
+  acknowledged: readonly Acknowledged[],
+): { open: Violation[]; acknowledged: Violation[] } {
+  const known = new Set(acknowledged.map((a) => `${a.check}#${a.entryId}`));
+  const out = { open: [] as Violation[], acknowledged: [] as Violation[] };
+  for (const v of violations) {
+    (v.entryId && known.has(`${v.check}#${v.entryId}`) ? out.acknowledged : out.open).push(v);
+  }
+  return out;
+}
+
+export function parseAcknowledged(json: string): Acknowledged[] {
+  const parsed: unknown = JSON.parse(json);
+  if (!Array.isArray(parsed)) throw new Error('--acknowledge file must be a JSON array of { check, entryId }');
+  return parsed.map((a, i) => {
+    if (!a || typeof a.check !== 'string' || typeof a.entryId !== 'string' || !a.entryId) {
+      throw new Error(`--acknowledge entry ${i} needs a check and an entryId`);
+    }
+    return { check: a.check as Check, entryId: a.entryId };
+  });
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -98,7 +133,7 @@ export function parseArgs(argv: string[]): Args {
   // deliberate choice rather than the default.
   if (!tenant && !allTenants) throw new Error('Pass --tenant <id>, or --all-tenants to scan the whole table');
   if (tenant && allTenants) throw new Error('Pass --tenant or --all-tenants, not both');
-  return { table, region, tenant, allTenants, studentSchools: get('--student-schools') };
+  return { table, region, tenant, allTenants, studentSchools: get('--student-schools'), acknowledge: get('--acknowledge') };
 }
 
 const ENTITY_TYPES = ['BILLING_ACCOUNT', 'INVOICE', 'LEDGER_ENTRY', 'CREDIT_NOTE', 'PAYMENT'] as const;
@@ -163,7 +198,11 @@ async function main(): Promise<void> {
   const studentSchools = args.studentSchools
     ? parseStudentSchools(fs.readFileSync(args.studentSchools, 'utf8'))
     : undefined;
-  const violations = reconcile(accounts, invoices, ledger, creditNotes, payments, studentSchools);
+  const all = reconcile(accounts, invoices, ledger, creditNotes, payments, studentSchools);
+  const { open: violations, acknowledged } = applyAcknowledged(
+    all,
+    args.acknowledge ? parseAcknowledged(fs.readFileSync(args.acknowledge, 'utf8')) : [],
+  );
 
   console.log(csvRow(CSV_HEADER));
   for (const v of violations) console.log(violationToCsv(v));
@@ -177,7 +216,8 @@ async function main(): Promise<void> {
       `transfersRecognised=${countTransfers(accounts, studentSchools)}\n` +
       `[balance-reconciliation] violations=${violations.length}` +
       (violations.length ? ` (${[...byCheck].map(([c, n]) => `${c}=${n}`).join(' ')})` : '') +
-      '\n',
+      '\n' +
+      (acknowledged.length ? `[balance-reconciliation] acknowledged (not in the exit code)=${acknowledged.length}\n` : ''),
   );
   process.exit(violations.length === 0 ? 0 : 2);
 }

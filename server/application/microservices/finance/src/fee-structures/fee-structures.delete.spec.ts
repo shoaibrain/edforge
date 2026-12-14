@@ -3,7 +3,7 @@
  * fee vanished from the fee-family guard, so re-creating it billed a period
  * that was already billed.
  */
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { FeeStructuresService } from './fee-structures.service';
 
 const ctx = { tenantId: 'tenant-1', userId: 'op-1', jwtToken: 'jwt', role: 'TenantAdmin' } as any;
@@ -71,3 +71,42 @@ describe('FeeStructuresService.delete — always a soft delete', () => {
   });
 });
 
+describe('FeeStructuresService.delete — refused once billed (#1514)', () => {
+  const fee = { feeStructureId: 'fs-2', version: 2, versionParentId: 'fs-1', academicYear: '2083', isActive: true };
+  const feeRow = (id: string, extra: Record<string, unknown> = {}) => ({
+    entityType: 'FEE_STRUCTURE', schoolId: 'school-1', academicYear: '2083', name: 'Tuition', feeType: 'tuition',
+    frequency: 'monthly', gradeLevels: ['4'], isActive: true, version: 1, feeStructureId: id, ...extra,
+  });
+  const invoice = (status: string, feeId: string) => ({ entityType: 'INVOICE', status, studentId: 's1', lineItems: [{ feeStructureId: feeId, total: 100 }] });
+
+  function billedHarness(invoices: unknown[], truncated = false) {
+    const h = harness(fee);
+    (h.ddb as any).query = jest.fn().mockResolvedValue({ items: [feeRow('fs-1'), feeRow('fs-2', { version: 2, versionParentId: 'fs-1' })] });
+    h.ddb.queryGSI.mockImplementation(async (...args: unknown[]) =>
+      args[3] === 'INVOICE#'
+        ? { items: invoices, hasMore: truncated, lastEvaluatedKey: truncated ? Buffer.from('{"a":1}').toString('base64') : undefined }
+        : { items: [feeRow('fs-1'), feeRow('fs-2', { version: 2, versionParentId: 'fs-1' })], hasMore: false });
+    (h.service as any).usageLimits = { pageSize: 500, maxInvoices: 10_000, maxPages: 1, timeBudgetMs: 15_000 };
+    return h;
+  }
+
+  it.each(['issued', 'paid', 'draft', 'cancelled'])('409 FEE_STRUCTURE_BILLED when a %s invoice line names an earlier version of the fee', async (status) => {
+    const { ddb, service } = billedHarness([invoice(status, 'fs-1')]);
+    const err = await service.delete('school-1', 'fs-2', ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.getResponse()).toMatchObject({ code: 'FEE_STRUCTURE_BILLED', invoiceCount: 1 });
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it('deletes a fee that only other fees were billed from', async () => {
+    const { ddb, service } = billedHarness([invoice('issued', 'fs-other')]);
+    await service.delete('school-1', 'fs-2', ctx);
+    expect(ddb.updateItemWithAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses with 503 when the billing history could not be read to the end', async () => {
+    const { ddb, service } = billedHarness([invoice('issued', 'fs-other')], true);
+    await expect(service.delete('school-1', 'fs-2', ctx)).rejects.toThrow(ServiceUnavailableException);
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+});

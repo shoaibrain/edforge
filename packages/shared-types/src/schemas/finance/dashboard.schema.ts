@@ -116,9 +116,13 @@ export const overdueAccountsScopeSchema = z.object({
 export const dashboardSummarySchema = z.object({
   totalInvoiced: z.number(),
   totalCollected: z.number(),
-  // Money received against previous (opening) balances. Not part of
-  // `totalCollected` (invoice payments) or `collectionRate`. Optional: absent
-  // from a backend older than this field.
+  // #1500: `totalCollected` is money received in the range by payment date,
+  // net of refunds, previous-balance money included (= payments/summary
+  // `netCollected`); `collectedPaymentCount` counts those payments.
+  collectedPaymentCount: z.number().int().optional(),
+  // Of `totalCollected`, what went to previous (opening) balances. Not part of
+  // `collectionRate`, which stays on invoices. Optional: absent from a backend
+  // older than this field.
   previousBalanceCollected: z.number().optional(),
   outstanding: z.number(),
   // FIN-2: previous dues (opening balances) still owed today, summed over
@@ -176,6 +180,9 @@ export const dashboardSummarySchema = z.object({
     createdAt: z.string(),
     // The payer's grade, snapshotted on the payment.
     gradeLevel: z.string().optional(),
+    // #1507: the students the payment touched, and who took it.
+    studentName: z.string().optional(),
+    createdByName: z.string().optional(),
   })),
   recentInvoices: z.array(z.object({
     id: z.string(),

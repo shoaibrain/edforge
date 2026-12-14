@@ -50,7 +50,8 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
-import { addMoney, cmpMoney, round2 as roundMoney, subMoney, sumMoney } from '../common/utils/money';
+import { dueDateFromFees } from '../common/utils/due-date.util';
+import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney, toPaisa } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
@@ -94,6 +95,7 @@ import type {
   InvoicePreviewResponse,
   InvoiceTotalsMonthBy,
   InvoiceTotalsResponse,
+  InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
@@ -2723,7 +2725,7 @@ export class InvoicesService {
     siblingMemo?: SiblingDiscountMemo,
     opts?: InvoicePlanOptions,
   ): Promise<Invoice> {
-    const { agreementPlan, bypassMarker, built, families } = await this.planInvoice(
+    const { agreementPlan, bypassMarker, built, families, feeStructures: plannedFees } = await this.planInvoice(
       schoolId,
       dto,
       context,
@@ -2820,7 +2822,7 @@ export class InvoicesService {
         taxTotal: Math.round(taxTotal * 100) / 100,
         discountTotal: Math.round(discountTotal * 100) / 100,
         grandTotal: Math.round(grandTotal * 100) / 100,
-        dueDate: dto.dueDate,
+        dueDate: this.resolveDueDate(dto.dueDate, plannedFees, issuedDate),
         issuedDate,
         status: 'draft',
         notes: dto.notes,
@@ -3339,6 +3341,70 @@ export class InvoicesService {
     }
     this.totalsCache.set(key, { value, at: Date.now() });
     return value;
+  }
+
+  /**
+   * #1506 — open money by due date over `from..to` (school days): per due
+   * date the amount still due, the invoices and the distinct students.
+   * Issued, partially paid and overdue invoices only; the status-and-due-date
+   * sort key narrows the read to the range.
+   */
+  async dueByDate(
+    schoolId: string,
+    context: RequestContext,
+    range: { from: string; to: string },
+  ): Promise<InvoicesDueResponse> {
+    const [read, asOf] = await Promise.all([
+      this.readStaffList(schoolId, context, {
+        status: ['issued', 'partially_paid', 'overdue'],
+        dueFrom: range.from,
+        dueTo: range.to,
+      }),
+      this.schoolToday(context),
+    ]);
+    const days = new Map<string, { paisa: number; invoices: number; students: Set<string> }>();
+    for (const inv of read.items) {
+      if (!inv.dueDate || inv.amountDue <= 0) continue;
+      const day = days.get(inv.dueDate) ?? { paisa: 0, invoices: 0, students: new Set<string>() };
+      day.paisa += toPaisa(inv.amountDue);
+      day.invoices++;
+      if (inv.studentId) day.students.add(inv.studentId);
+      days.set(inv.dueDate, day);
+    }
+    const items = [...days.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([dueDate, d]) => ({
+        dueDate,
+        openAmount: fromPaisa(d.paisa),
+        invoiceCount: d.invoices,
+        studentCount: d.students.size,
+      }));
+    return {
+      schoolId,
+      from: range.from,
+      to: range.to,
+      asOf,
+      items,
+      totalOpen: fromPaisa(items.reduce((n, i) => n + toPaisa(i.openAmount), 0)),
+      truncated: read.truncated,
+    };
+  }
+
+  /** The operator's due date, else the earliest the fees' `dueDateRule`s give for an invoice issued on `issuedDate`. */
+  private resolveDueDate(
+    typed: string | undefined,
+    fees: ReadonlyArray<Pick<FeeStructureEntity, 'dueDateRule'>>,
+    issuedDate: string,
+  ): string {
+    if (typed) return typed;
+    const ruled = dueDateFromFees(fees, issuedDate);
+    if (!ruled) {
+      throw new BadRequestException({
+        code: FinanceErrors.DUE_DATE_REQUIRED,
+        message: 'A due date is required: none of the fees being billed has a due-date rule',
+      });
+    }
+    return ruled;
   }
 
   private async readStaffList(
@@ -6182,7 +6248,7 @@ export class InvoicesService {
       feeStructureIds: string[];
       academicYear: string;
       billingPeriod?: string;
-      dueDate: string;
+      dueDate?: string;
       notes?: string;
       customLineItems?: Array<{ name: string; amount: number; feeType: AdHocFeeType }>;
       skipZeroTotal?: boolean;
@@ -6532,7 +6598,7 @@ export class InvoicesService {
         taxTotal: Math.round(taxTotal * 100) / 100,
         discountTotal: Math.round(discountTotal * 100) / 100,
         grandTotal: Math.round(grandTotal * 100) / 100,
-        dueDate: dto.dueDate,
+        dueDate: this.resolveDueDate(dto.dueDate, feeStructures, issuedDate),
         issuedDate,
         status: 'draft',
         notes: dto.notes,

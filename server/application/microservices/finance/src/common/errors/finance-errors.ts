@@ -143,6 +143,11 @@ export const FinanceErrors = {
   // The fee is retired or replaced, or changed since it was read, so it can't
   // take a price change or be made active again.
   FEE_STRUCTURE_NOT_CURRENT: 'FEE_STRUCTURE_NOT_CURRENT',
+  // #1514 — a fee that invoices were billed from is retired, not deleted (409).
+  FEE_STRUCTURE_BILLED: 'FEE_STRUCTURE_BILLED',
+  // #1518 — no due date typed and none of the billed fees has a dueDateRule (400).
+  DUE_DATE_REQUIRED: 'DUE_DATE_REQUIRED',
+  BILLING_HISTORY_TOO_LARGE: 'BILLING_HISTORY_TOO_LARGE',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
@@ -234,8 +239,6 @@ export const FinanceErrors = {
   // FIN-AG.8 (AG-D3) — a live agreement invoice already covers the fee for the
   // year (or period); it is not billed again at catalog, even after a cancel.
   FEE_PRICED_BY_AGREEMENT: 'FEE_PRICED_BY_AGREEMENT',
-  // AG-D6 (ADR-AG-3) — activation and financial re-version are TenantAdmin only (403).
-  AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY: 'AGREEMENT_ACTIVATION_TENANT_ADMIN_ONLY',
   // AG-D11 — the agreement covers a fee type the school taxes (400).
   AGREEMENT_COVERS_TAXED_FEE: 'AGREEMENT_COVERS_TAXED_FEE',
   // Review F2 — the per-student GSI2 invoice scan hit the pagination
@@ -260,6 +263,7 @@ export const FinanceErrors = {
   INVALID_ENROLLMENT_FILTER: 'INVALID_ENROLLMENT_FILTER',
   // A payment list given more than one of studentId, familyId and search.
   PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
+  INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;
