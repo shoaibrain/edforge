@@ -20,7 +20,6 @@ const EXTRA_FILES = ['common/services/school-attendance-derivation.service.ts'];
 const projections: Record<string, { count: number; reason: string }> = {
   'section-attendance/attendance-taken.ts': { count: 2, reason: 'taken marker: recomputed from the saved marks (#1666)' },
   'common/services/school-attendance-derivation.service.ts': { count: 7, reason: 'school-day row: projected from the marks or the day-state (#1657)' },
-  'attendance/attendance.service.ts': { count: 1, reason: 'monthly attendance summary: a computed report row' },
   'attendance/monthly-report.service.ts': { count: 1, reason: 'monthly report download log' },
 };
 
