@@ -14,6 +14,7 @@ import {
   examCourseResponseSchema,
   examCourseFilterSchema,
   PABSON_DEFAULT_PASSING_MARKS,
+  paperSittingIssue,
 } from './exam-course.schema';
 
 describe('ExamCourse schemas (A.3.3 + A.3.6)', () => {
@@ -210,5 +211,29 @@ describe('ExamCourse schemas (A.3.3 + A.3.6)', () => {
       const r = examCourseFilterSchema.safeParse({ academicSubject: 'mathematics' });
       expect(r.success).toBe(true);
     });
+  });
+});
+
+describe('paper sitting (#1743)', () => {
+  const base = { schoolId: '22222222-2222-2222-2222-222222222222', courseId: '44444444-4444-4444-4444-444444444444', maxMarks: 100 };
+
+  it('accepts a day alone, or a day with both times', () => {
+    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06' }).success).toBe(true);
+    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '06:00', endTime: '09:00' }).success).toBe(true);
+  });
+
+  it('refuses one time alone, times without a day, or an end before the start', () => {
+    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '06:00' }).success).toBe(false);
+    expect(createExamCourseSchema.safeParse({ ...base, startTime: '06:00', endTime: '09:00' }).success).toBe(false);
+    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '09:00', endTime: '09:00' }).success).toBe(false);
+  });
+
+  it('lets an update clear the sitting with null', () => {
+    expect(updateExamCourseSchema.safeParse({ sittingDate: null, startTime: null, endTime: null }).success).toBe(true);
+  });
+
+  it('paperSittingIssue names the field at fault', () => {
+    expect(paperSittingIssue({ sittingDate: '2027-01-06', startTime: '10:00', endTime: '09:30' })?.path).toBe('endTime');
+    expect(paperSittingIssue({ sittingDate: '2027-01-06' })).toBeNull();
   });
 });

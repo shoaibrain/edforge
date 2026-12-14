@@ -21,7 +21,7 @@
  */
 
 import { z } from 'zod';
-import { isoDateSchema, createPaginatedResponseSchema } from '../common';
+import { isoDateSchema, dateSchema, timeSchema, createPaginatedResponseSchema } from '../common';
 import { academicSubjectSchema } from '../../descriptors/academic-subject';
 import { courseSubjectAreaSchema } from './course.schema';
 
@@ -80,6 +80,43 @@ function componentsSumToMax(e: { maxMarks?: number; components?: { fullMarks: nu
 }
 
 // ============================================
+// Paper sitting (the exam routine, #1743)
+// ============================================
+
+/**
+ * When a paper is sat: one day inside the exam's dates, with an optional
+ * start and end time. All sittings of an exam make its routine. Ed-Fi:
+ * `GradebookEntry.DateAssigned`.
+ */
+export interface PaperSitting {
+  sittingDate?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+}
+
+const toMinutes = (t: string) => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+};
+
+/** Times come as a pair, need a day, and the paper must end after it starts. */
+export function paperSittingIssue(s: PaperSitting): { path: string; message: string } | null {
+  const hasStart = !!s.startTime;
+  const hasEnd = !!s.endTime;
+  if (hasStart !== hasEnd) return { path: hasStart ? 'endTime' : 'startTime', message: 'startTime and endTime go together' };
+  if (hasStart && !s.sittingDate) return { path: 'sittingDate', message: 'a paper with times needs a sittingDate' };
+  if (hasStart && hasEnd && toMinutes(s.startTime as string) >= toMinutes(s.endTime as string)) {
+    return { path: 'endTime', message: 'endTime must be after startTime' };
+  }
+  return null;
+}
+
+function refineSitting(s: PaperSitting, ctx: z.RefinementCtx): void {
+  const issue = paperSittingIssue(s);
+  if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: issue.message });
+}
+
+// ============================================
 // Create ExamCourse
 // ============================================
 
@@ -114,7 +151,10 @@ export const createExamCourseSchema = z.object({
   components: z.array(examComponentSchema).min(1).optional(),
   /** ACAD-8.B05 — the paper's learning standards (ids of the school's catalogue). */
   learningStandardIds: z.array(z.string().uuid()).max(50).optional(),
-}).refine(
+  sittingDate: dateSchema.optional(),
+  startTime: timeSchema.optional(),
+  endTime: timeSchema.optional(),
+}).superRefine(refineSitting).refine(
   (e) => e.passingMarks <= e.maxMarks,
   {
     message: 'passingMarks must not exceed maxMarks',
@@ -147,6 +187,10 @@ export const updateExamCourseSchema = z.object({
   creditHours: z.number().min(0).max(10).optional(),
   components: z.array(examComponentSchema).min(1).optional(),
   learningStandardIds: z.array(z.string().uuid()).max(50).optional(),
+  // null clears; the service checks the merged sitting and the exam's dates.
+  sittingDate: dateSchema.nullable().optional(),
+  startTime: timeSchema.nullable().optional(),
+  endTime: timeSchema.nullable().optional(),
 }).refine(
   componentsSumToMax,
   { message: 'component fullMarks must sum to maxMarks', path: ['components'] },
@@ -183,6 +227,9 @@ export const examCourseResponseSchema = z.object({
   // P1.5b — Theory/Practical split (absent for single-component subjects).
   components: z.array(examComponentSchema).min(1).optional(),
   learningStandardIds: z.array(z.string().uuid()).optional(),
+  sittingDate: dateSchema.optional(),
+  startTime: timeSchema.optional(),
+  endTime: timeSchema.optional(),
 
   version: z.number().int().min(1),
   createdAt: isoDateSchema,
