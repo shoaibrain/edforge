@@ -35,6 +35,7 @@ import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { bulkRecordGradeSchema, isPrePrimary, recordAssignmentGradeSchema } from '@aibrains/shared-types';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 import {
   classPeriodBody, globalRoleBody, nonOverlappingWindow, periodSlotsWithin, schoolGradesFor, sectionBody, withinSchoolHours, type SchoolHours,
 } from './lib/academics-contracts';
@@ -1378,6 +1379,7 @@ async function module14_securityControls() {
 // ─────────────────────────────────────────
 
 async function main() {
+  await requireDevTenant(BASE_URL, ID_TOKEN);
   console.log('\x1b[1;35m');
   console.log('╔════════════════════════════════════════════════════════════════╗');
   console.log('║  EdForge — Golden Thread: Complete End-to-End Smoke Test      ║');
