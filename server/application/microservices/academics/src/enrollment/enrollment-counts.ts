@@ -18,10 +18,11 @@ export interface EnrollmentCounts {
 
 export const isEnrolled = (status: string): boolean => status === 'enrolled' || status === 'active';
 
-export function summariseEnrollments(items: Enrollment[], now: Date = new Date()): EnrollmentCounts {
+/** `recentSince` (YYYY-MM-DD) widens or narrows the recent window, e.g. to the term start; default 30 days. */
+export function summariseEnrollments(items: Enrollment[], now: Date = new Date(), recentSince?: string): EnrollmentCounts {
   const byGradeLevel: Record<string, number> = {};
   const byStatus: Record<string, number> = { enrolled: 0, pending: 0, withdrawn: 0, graduated: 0, transferred: 0 };
-  const since = new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const since = recentSince ?? new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
   let recentEnrollments = 0;
   let recentWithdrawals = 0;
   for (const e of items) {

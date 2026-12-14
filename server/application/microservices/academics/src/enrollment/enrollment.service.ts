@@ -1410,14 +1410,15 @@ export class EnrollmentService {
   async getEnrollmentSummary(
     schoolId: string,
     academicYearId: string,
-    context: RequestContext
+    context: RequestContext,
+    recentSince?: string,
   ): Promise<EnrollmentSummaryDto> {
     this.logger.debug(`getEnrollmentSummary: entry, schoolId=${schoolId}, yearId=${academicYearId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     // CORE-12.B01 — the same definition the dashboard overview uses.
-    const counts = summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId));
+    const counts = summariseEnrollments(await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId), new Date(), recentSince);
     this.logger.debug(`getEnrollmentSummary: totalEnrolled=${counts.totalEnrolled}, recentEnrollments=${counts.recentEnrollments}, recentWithdrawals=${counts.recentWithdrawals}`);
-    return { schoolId, academicYearId, ...counts };
+    return { schoolId, academicYearId, ...counts, ...(recentSince && { recentSince }) };
   }
 
   /**

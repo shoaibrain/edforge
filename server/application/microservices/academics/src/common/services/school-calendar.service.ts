@@ -11,7 +11,11 @@ import {
   type SchoolCalendarResponseDto,
   type SchoolCalendarSystem,
   type SchoolCalendarTerm,
+  type SchoolCalendarUpcomingItem,
+  type SchoolCalendarUpcomingResponseDto,
+  gregorianToBs,
 } from '@aibrains/shared-types';
+import { localIsoDate } from '@app/common-utils';
 import { IdentityClientService, type AcademicYearResponse, type CalendarDateResponse } from './identity-client.service';
 import { TenantMetadataReaderService } from './tenant-metadata-reader.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
@@ -131,6 +135,37 @@ export class SchoolCalendarService {
       ...(fees !== undefined && { fees }),
       ...(leave !== undefined && { leave }),
     };
+  }
+
+  /**
+   * The next `limit` holidays, vacations, events and exams from `today` (the
+   * school's day) within the next 120 days. A layer the caller may not see or
+   * that cannot be read is simply absent from the list.
+   */
+  async upcoming(schoolId: string, limit: number, context: RequestContext, now?: Date): Promise<SchoolCalendarUpcomingResponseDto> {
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null), now);
+    const to = addDaysUTC(today, 120);
+    const cal = await this.range(schoolId, { from: today, to, includeBlocks: true, includeExams: true }, context);
+    const bs = (date: string) => {
+      if (cal.calendarSystem !== 'bikram_sambat') return {};
+      const { year, month, day } = gregorianToBs(date);
+      return { startDateBs: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
+    };
+    const items: SchoolCalendarUpcomingItem[] = [
+      ...(cal.blocks ?? []).map((b): SchoolCalendarUpcomingItem => ({
+        kind: b.blockDescriptor === 'religious_festival' || b.blockDescriptor === 'school_vacation' || b.blockDescriptor === 'national_observance' ? 'holiday' : 'event',
+        title: b.blockName,
+        startDate: b.startDate,
+        endDate: b.endDate,
+        blockId: b.blockId,
+      })),
+      ...(cal.exams ?? []).map((e): SchoolCalendarUpcomingItem => ({ kind: 'exam', title: e.examName, startDate: e.startDate, endDate: e.endDate, examId: e.examId })),
+    ]
+      .filter((i) => i.endDate >= today)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title))
+      .slice(0, limit)
+      .map((i) => ({ ...i, ...bs(i.startDate < today ? today : i.startDate) }));
+    return { schoolId, calendarSystem: cal.calendarSystem, items };
   }
 
   /** The year's terms overlapping the range; `null` when identity cannot answer. */

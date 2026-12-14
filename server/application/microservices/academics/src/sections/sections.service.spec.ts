@@ -189,6 +189,20 @@ describe('SectionsService', () => {
       expect(mockEventsService.publishSectionCreated).toHaveBeenCalled();
     });
 
+    it('creates a classroom with no teacher (#1693) and the setup check flags it', async () => {
+      const { primaryTeacherId: _omit, ...noTeacher } = mockCreateDto as any;
+      const result = await service.createSection(noTeacher, mockContext);
+
+      expect(result.primaryTeacherId).toBeUndefined();
+      expect(mockIdentityClient.getStaff).not.toHaveBeenCalled();
+      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('still 404s a named teacher that does not exist', async () => {
+      mockIdentityClient.getStaff.mockResolvedValueOnce(null);
+      await expect(service.createSection(mockCreateDto, mockContext)).rejects.toThrow('Teacher');
+    });
+
     it('keys the SECTION row under SECTION#<courseId>#<sectionNumber> in GSI1SK', async () => {
       await service.createSection(mockCreateDto, mockContext);
 
@@ -255,6 +269,43 @@ describe('SectionsService', () => {
 
       expect(result).toBeDefined();
       expect(result.sectionNumber).toBe('001');
+    });
+  });
+
+  describe('bulkCreateByGrade (#1693)', () => {
+    const dto = { schoolId: mockCreateDto.schoolId, academicYearId: mockCreateDto.academicYearId, gradeLevel: '7', count: 3, maxEnrollment: 40 } as any;
+
+    beforeEach(() => {
+      mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse({ gradeLevels: ['7'] } as any));
+      mockIdentityClient.validateSchoolExists.mockResolvedValue(true);
+      mockDynamoDBClient.putItem.mockResolvedValue(undefined);
+    });
+
+    it('creates A, B, C from the one course carrying the grade and skips letters that exist', async () => {
+      mockDynamoDBClient.queryGSI.mockImplementation(async (_c: any, _i: any, _pk: any, sk: string) =>
+        sk === 'COURSE#'
+          ? { items: [makeMockCourse({ gradeLevels: ['7'] } as any)], hasMore: false }
+          : { items: [], hasMore: false });
+      jest.spyOn(service, 'listSections').mockResolvedValue({ items: [{ sectionId: 'sec-b', sectionNumber: 'b' }], hasMore: false } as any);
+
+      const out = await service.bulkCreateByGrade(dto, mockContext);
+
+      expect(out.created.map((c) => c.sectionNumber)).toEqual(['A', 'C']);
+      expect(out.existing).toEqual([{ sectionId: 'sec-b', sectionNumber: 'B' }]);
+      expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('409s when two courses carry the grade and no courseId is sent', async () => {
+      mockDynamoDBClient.queryGSI.mockResolvedValue({
+        items: [makeMockCourse({ courseId: 'c1', gradeLevels: ['7'] } as any), makeMockCourse({ courseId: 'c2', gradeLevels: ['7'] } as any)],
+        hasMore: false,
+      });
+      await expect(service.bulkCreateByGrade(dto, mockContext)).rejects.toMatchObject({ response: { code: 'BULK_SECTIONS_COURSE_AMBIGUOUS' } });
+    });
+
+    it('404s when no course carries the grade', async () => {
+      mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [], hasMore: false });
+      await expect(service.bulkCreateByGrade(dto, mockContext)).rejects.toMatchObject({ response: { code: 'BULK_SECTIONS_COURSE_NOT_FOUND' } });
     });
   });
 

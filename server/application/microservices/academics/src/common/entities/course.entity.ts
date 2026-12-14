@@ -188,7 +188,7 @@ export interface CourseSection extends BaseEntity {
   // Teacher (Ed-Fi: StaffSectionAssociation)
   /** #1758: one of the course's gradeLevels. */
   gradeLevel?: string;
-  primaryTeacherId: string;
+  primaryTeacherId?: string;
   primaryTeacherName?: string;
   coTeacherIds?: string[];
 

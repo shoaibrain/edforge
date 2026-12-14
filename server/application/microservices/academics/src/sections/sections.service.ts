@@ -45,7 +45,7 @@ import {
   sectionMeetings,
   validateScheduleSlot,
 } from '@aibrains/shared-types';
-import type { SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types';
+import type { BulkCreateSectionsByGradeDto, BulkCreateSectionsByGradeResponseDto, SchoolHoursConfig, SectionRuleIssue } from '@aibrains/shared-types';
 import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
@@ -118,13 +118,13 @@ export class SectionsService {
       dto.academicYearId
         ? this.identityClient.getAcademicYears(dto.schoolId, identityCtx)
         : Promise.resolve(null),
-      this.identityClient.getStaff(dto.primaryTeacherId, identityCtx).catch(() => null),
+      (dto.primaryTeacherId ? this.identityClient.getStaff(dto.primaryTeacherId, identityCtx).catch(() => null) : Promise.resolve(null)),
     ]);
 
     if (!schoolExists) {
       throw new NotFoundException(`School ${dto.schoolId} not found`);
     }
-    if (!teacher) {
+    if (dto.primaryTeacherId && !teacher) {
       throw new NotFoundException(`Teacher ${dto.primaryTeacherId} not found`);
     }
     if (dto.academicYearId && years) {
@@ -249,7 +249,7 @@ export class SectionsService {
 
     const now = new Date().toISOString();
     const sectionId = uuid();
-    const primaryTeacherName = [teacher.firstName, teacher.lastSurname].filter(Boolean).join(' ');
+    const primaryTeacherName = teacher ? [teacher.firstName, teacher.lastSurname].filter(Boolean).join(' ') : undefined;
 
     const section = createSectionEntity(
       context.tenantId,
@@ -306,6 +306,67 @@ export class SectionsService {
     ).catch(err => this.logger.error('Failed to publish SectionCreated event', err));
 
     return sectionEntityToDto(section);
+  }
+
+  /**
+   * Creates `count` classrooms (A, B, C, ...) of a grade from the one course
+   * that carries it, each through createSection so every rule still applies.
+   * Letters already used for the course and year are returned as `existing`.
+   */
+  async bulkCreateByGrade(
+    dto: BulkCreateSectionsByGradeDto,
+    context: RequestContext,
+  ): Promise<BulkCreateSectionsByGradeResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const candidates = dto.courseId
+      ? [await this.dynamoDBClient.getItem<Course>(client, context.tenantId, EntityKeyBuilder.course(dto.schoolId, dto.courseId))]
+      : await queryEveryPage<Course>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<Course>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, dto.schoolId), 'COURSE#', 'begins_with',
+          'entityType = :entityType AND contains(gradeLevels, :gradeLevel) AND (attribute_not_exists(isActive) OR isActive = :live) AND (attribute_not_exists(archived) OR archived = :notArchived)',
+          { ':entityType': 'COURSE', ':gradeLevel': dto.gradeLevel, ':live': true, ':notArchived': false },
+          undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      });
+    const courses = candidates.filter((c): c is Course => !!c && c.isActive !== false && (c.gradeLevels ?? []).includes(dto.gradeLevel));
+    if (courses.length === 0) {
+      throw new NotFoundException({
+        code: 'BULK_SECTIONS_COURSE_NOT_FOUND',
+        message: `No active course carries grade ${dto.gradeLevel}`,
+        meta: { gradeLevel: dto.gradeLevel, ...(dto.courseId && { courseId: dto.courseId }) },
+      });
+    }
+    if (courses.length > 1) {
+      throw new ConflictException({
+        code: 'BULK_SECTIONS_COURSE_AMBIGUOUS',
+        message: `More than one course carries grade ${dto.gradeLevel}; send courseId`,
+        meta: { gradeLevel: dto.gradeLevel, courseIds: courses.map((c) => c.courseId) },
+      });
+    }
+    const course = courses[0];
+    const taken = await this.listSections(dto.schoolId, context, 500, undefined, { courseId: course.courseId, academicYearId: dto.academicYearId });
+    const byNumber = new Map(taken.items.map((s) => [s.sectionNumber.trim().toUpperCase(), s]));
+    const out: BulkCreateSectionsByGradeResponseDto = { courseId: course.courseId, gradeLevel: dto.gradeLevel, created: [], existing: [] };
+    for (let i = 0; i < dto.count; i++) {
+      const sectionNumber = String.fromCharCode(65 + i);
+      const found = byNumber.get(sectionNumber);
+      if (found) {
+        out.existing.push({ sectionId: found.sectionId, sectionNumber });
+        continue;
+      }
+      const made = await this.createSection({
+        courseId: course.courseId,
+        schoolId: dto.schoolId,
+        academicYearId: dto.academicYearId,
+        sectionNumber,
+        gradeLevel: dto.gradeLevel,
+        maxEnrollment: dto.maxEnrollment,
+        ...(dto.primaryTeacherId && { primaryTeacherId: dto.primaryTeacherId }),
+      }, context);
+      out.created.push({ sectionId: made.sectionId, sectionNumber });
+    }
+    return out;
   }
 
   /**

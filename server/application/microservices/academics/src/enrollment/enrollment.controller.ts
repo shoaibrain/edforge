@@ -138,12 +138,16 @@ export class EnrollmentController {
   async getEnrollmentSummary(
     @Param('schoolId') schoolId: string,
     @Param('yearId') yearId: string,
+    @Query('since') since: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<EnrollmentSummaryDto> {
     this.logger.log(`GET /academics/schools/${schoolId}/years/${yearId}/enrollments/summary`);
+    if (since !== undefined && since !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(since)) {
+      throw new BadRequestException({ code: 'INVALID_DATE', message: 'since must be YYYY-MM-DD', meta: { fields: ['since'] } });
+    }
     const context = this.buildContext(tenant, req);
-    return this.enrollmentService.getEnrollmentSummary(schoolId, yearId, context);
+    return this.enrollmentService.getEnrollmentSummary(schoolId, yearId, context, since || undefined);
   }
 
   /**

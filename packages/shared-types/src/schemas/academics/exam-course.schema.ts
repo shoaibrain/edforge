@@ -30,14 +30,14 @@ import { courseSubjectAreaSchema } from './course.schema';
 // ============================================
 
 /**
- * PABSON CDC standard passing threshold (32 / 100 = D grade, per CEHRD
- * 10-letter scale). V1 default for new ExamCourse rows when operator
- * doesn't override. GENERIC archetype operators override per write.
- *
- * Widening to read from `SchoolConfiguration.gradingScale` is tracked
- * as V1.5 (open decision §8.2 in sprint plan).
+ * PABSON national pass line: 35% per subject (Letter Grading Guideline 2021;
+ * #1741). Default for new ExamCourse rows when the operator doesn't set one,
+ * scaled to the paper's maxMarks. Rows already saved keep their value.
  */
-export const PABSON_DEFAULT_PASSING_MARKS = 32;
+export const PABSON_DEFAULT_PASSING_PERCENT = 35;
+
+export const defaultPassingMarks = (maxMarks: number, passPercent = PABSON_DEFAULT_PASSING_PERCENT): number =>
+  Math.min(maxMarks, Math.ceil((maxMarks * passPercent) / 100));
 
 // ============================================
 // Assessment components (P1.5b — Theory / Practical / …)
@@ -135,7 +135,7 @@ export const createExamCourseSchema = z.object({
     .int()
     .min(0)
     .max(1000)
-    .default(PABSON_DEFAULT_PASSING_MARKS),
+    .optional(),
 
   // Optional weighting; defaults to 1.0 (each course equal weight in term
   // aggregation unless operator specifies). A.4 term-aggregation reads.
@@ -150,7 +150,7 @@ export const createExamCourseSchema = z.object({
   startTime: timeSchema.optional(),
   endTime: timeSchema.optional(),
 }).refine(
-  (e) => e.passingMarks <= e.maxMarks,
+  (e) => e.passingMarks === undefined || e.passingMarks <= e.maxMarks,
   {
     message: 'passingMarks must not exceed maxMarks',
     path: ['passingMarks'],

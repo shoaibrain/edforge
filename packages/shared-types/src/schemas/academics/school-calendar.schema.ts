@@ -130,3 +130,23 @@ export const dayStatusSchema = z.object({
   reason: nonInstructionalReasonSchema.optional(),
 });
 export type DayStatusDto = z.infer<typeof dayStatusSchema>;
+
+/** One next event of `GET /academics/attendance/school-calendar?view=upcoming`: a calendar block (holiday, vacation, event) or an exam. */
+export const schoolCalendarUpcomingItemSchema = z.object({
+  kind: z.enum(['holiday', 'event', 'exam']),
+  title: z.string(),
+  startDate: z.string(),
+  endDate: z.string(),
+  /** Bikram Sambat start date (YYYY-MM-DD) when the school's calendar system is Bikram Sambat. */
+  startDateBs: z.string().optional(),
+  blockId: z.string().optional(),
+  examId: z.string().optional(),
+});
+export type SchoolCalendarUpcomingItem = z.infer<typeof schoolCalendarUpcomingItemSchema>;
+
+export const schoolCalendarUpcomingResponseSchema = z.object({
+  schoolId: z.string(),
+  calendarSystem: schoolCalendarSystemSchema,
+  items: z.array(schoolCalendarUpcomingItemSchema),
+});
+export type SchoolCalendarUpcomingResponseDto = z.infer<typeof schoolCalendarUpcomingResponseSchema>;
