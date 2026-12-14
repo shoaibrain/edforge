@@ -194,8 +194,17 @@ export class AttendanceDayWriter {
 
     const items: TransactItem[] = [];
     let outcome: RowOutcome;
+    // A mark saved before marks carried a version reads as version 0 and is written as version 1.
+    const markVersion = mark && mark.version === undefined
+      ? { cond: 'attribute_exists(entityKey) AND (attribute_not_exists(#version) OR #version = :v)' }
+      : { cond: '#version = :v' };
     if (row.op === 'clear') {
-      items.push({ Delete: { TableName: table, Key: { tenantId: t, entityKey: markKey }, ConditionExpression: 'version = :v', ExpressionAttributeValues: { ':v': current } } });
+      items.push({
+        Delete: {
+          TableName: table, Key: { tenantId: t, entityKey: markKey },
+          ConditionExpression: markVersion.cond, ExpressionAttributeNames: { '#version': 'version' }, ExpressionAttributeValues: { ':v': current },
+        },
+      });
       outcome = { studentId: row.studentId, result: 'cleared', version: 0, ownerSectionId: state.ownerSectionId };
     } else if (!mark) {
       const entity = createSectionAttendanceEntity(t, uuid(), row.studentId, req.schoolId, req.sectionId, req.date, {
@@ -212,7 +221,7 @@ export class AttendanceDayWriter {
           Key: { tenantId: t, entityKey: markKey },
           UpdateExpression: 'SET #status = :status, note = :note, reason = :reason, attendanceEventCategory = :aec, '
             + 'educationalEnvironment = :ee, attendanceEventReason = :aer, updatedAt = :now, updatedBy = :by, #version = :next',
-          ConditionExpression: '#version = :v',
+          ConditionExpression: markVersion.cond,
           ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
           ExpressionAttributeValues: {
             ':status': row.status, ':note': row.note ?? null, ':reason': row.reason?.trim() || null,

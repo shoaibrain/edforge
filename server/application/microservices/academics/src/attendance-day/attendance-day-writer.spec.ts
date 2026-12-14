@@ -24,6 +24,7 @@ function table() {
     if (!cond) return true;
     if (cond === 'attribute_not_exists(entityKey)') return !row;
     if (/^#?version = :d?v$/.test(cond)) return !!row && row.version === (values[':v'] ?? values[':dv']);
+    if (cond === 'attribute_exists(entityKey) AND (attribute_not_exists(#version) OR #version = :v)') return !!row && (row.version === undefined || row.version === values[':v']);
     if (cond === 'updatedAt = :seen') return !!row && row.updatedAt === values[':seen'];
     if (cond.startsWith('attribute_exists(entityKey) AND attribute_not_exists(updatedAt)')) return !!row && !row.updatedAt;
     if (cond.startsWith('attribute_exists(entityKey) AND (attribute_not_exists(isActive)')) return !!row && row.isActive !== false && row.status !== 'closed';
@@ -123,6 +124,23 @@ describe('AttendanceDayWriter — create, update and clear (ATT-S1.02)', () => {
     expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
     expect(db.day('stu-1')).toMatchObject({ sections: {}, version: 2 });
     expect(db.events.at(-1)).toMatchObject({ action: 'SECTION_ATTENDANCE_CLEARED', before: expect.objectContaining({ status: 'present' }) });
+  });
+
+  it('a legacy mark saved without a version is edited and cleared as version 0, not retried into contention', async () => {
+    const db = school();
+    const legacy = (studentId: string) => {
+      const key = EntityKeyBuilder.sectionAttendance(DATE, 'sec-a', studentId);
+      db.rows.set(key, { entityKey: key, studentId, sectionId: 'sec-a', status: 'absent' });
+    };
+    legacy('stu-1');
+    legacy('stu-2');
+    const [edited] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present', 0)]));
+    expect(edited).toMatchObject({ result: 'updated', version: 1 });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'present', version: 1 });
+    const [cleared] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [{ studentId: 'stu-2', op: 'clear' }]));
+    expect(cleared).toMatchObject({ result: 'cleared' });
+    expect(db.mark('sec-a', 'stu-2')).toBeUndefined();
+    expect(db.ddb.transactWrite).toHaveBeenCalledTimes(2);
   });
 
   it('bulk: each row keeps its own version and outcome', async () => {
