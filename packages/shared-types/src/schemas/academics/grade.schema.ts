@@ -464,7 +464,8 @@ export const courseGradeResponseSchema = z.object({
   teacherId: z.string(),
   academicYearId: z.string(),
   termId: z.string(),
-  numericGrade: z.number().optional(),
+  /** #1795: null when nothing is scored yet. */
+  numericGrade: z.number().nullable().optional(),
   letterGrade: z.string().optional(),
   gpaPoints: z.number().optional(),
   credits: z.number().optional(),
@@ -472,7 +473,8 @@ export const courseGradeResponseSchema = z.object({
   assignments: z.array(assignmentGradeSchema).optional(),
   isFinal: z.boolean(),
   isPassFail: z.boolean().optional(),
-  isPassing: z.boolean().optional(),
+  /** null: not judged (nothing scored, or the policy has no pass mark). */
+  isPassing: z.boolean().nullable().optional(),
   teacherComment: z.string().optional(),
   lastCalculatedAt: z.string().optional(),
   publishedAt: z.string().optional(),
@@ -560,9 +562,10 @@ export type BulkRecordGradeDto = z.infer<typeof bulkRecordGradeSchema>;
  */
 export const gradeOverviewResponseSchema = z.object({
   totalStudentsGraded: z.number(),
-  averageGpa: z.number(),
-  averageGrade: z.number(),
-  passRate: z.number(),
+  /** #1795: null with nothing graded, never 0. */
+  averageGpa: z.number().nullable(),
+  averageGrade: z.number().nullable(),
+  passRate: z.number().nullable(),
   atRiskCount: z.number(),
   gradeDistribution: z.array(z.object({
     range: z.string(),
@@ -573,9 +576,9 @@ export const gradeOverviewResponseSchema = z.object({
     courseName: z.string(),
     sectionCount: z.number(),
     studentCount: z.number(),
-    avgGrade: z.number(),
-    avgGpa: z.number(),
-    passRate: z.number(),
+    avgGrade: z.number().nullable(),
+    avgGpa: z.number().nullable(),
+    passRate: z.number().nullable(),
   })),
   atRiskStudents: z.array(z.object({
     studentId: z.string(),
@@ -595,21 +598,21 @@ export const gradeOverviewResponseSchema = z.object({
   totalSections: z.number(),
   sectionsWithGrades: z.number(),
   assessmentBreakdown: z.object({
-    formative: z.object({ count: z.number(), avgScore: z.number() }),
-    summative: z.object({ count: z.number(), avgScore: z.number() }),
-    unclassified: z.object({ count: z.number(), avgScore: z.number() }),
+    formative: z.object({ count: z.number(), avgScore: z.number().nullable() }),
+    summative: z.object({ count: z.number(), avgScore: z.number().nullable() }),
+    unclassified: z.object({ count: z.number(), avgScore: z.number().nullable() }),
   }).optional(),
   gradingProgress: z.object({
     totalAssignmentEntries: z.number(),
     gradedEntries: z.number(),
     ungradedStubs: z.number(),
-    completionRate: z.number(),
+    completionRate: z.number().nullable(),
   }).optional(),
   categoryPerformance: z.array(z.object({
     categoryId: z.string(),
     categoryName: z.string(),
     assignmentCount: z.number(),
-    avgScore: z.number(),
+    avgScore: z.number().nullable(),
   })).optional(),
 });
 export type GradeOverviewResponseDto = z.infer<typeof gradeOverviewResponseSchema>;

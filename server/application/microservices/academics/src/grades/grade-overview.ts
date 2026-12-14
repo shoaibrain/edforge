@@ -13,9 +13,10 @@ interface CourseResult {
 
 export interface GradeOverviewResponse {
   totalStudentsGraded: number;
-  averageGpa: number;
-  averageGrade: number;
-  passRate: number;
+  /** null with nothing graded (#1795): never 0. */
+  averageGpa: number | null;
+  averageGrade: number | null;
+  passRate: number | null;
   atRiskCount: number;
   gradeDistribution: { range: string; count: number }[];
   coursePerformance: {
@@ -23,9 +24,9 @@ export interface GradeOverviewResponse {
     courseName: string;
     sectionCount: number;
     studentCount: number;
-    avgGrade: number;
-    avgGpa: number;
-    passRate: number;
+    avgGrade: number | null;
+    avgGpa: number | null;
+    passRate: number | null;
   }[];
   atRiskStudents: {
     studentId: string;
@@ -39,21 +40,21 @@ export interface GradeOverviewResponse {
   totalSections: number;
   sectionsWithGrades: number;
   assessmentBreakdown: {
-    formative: { count: number; avgScore: number };
-    summative: { count: number; avgScore: number };
-    unclassified: { count: number; avgScore: number };
+    formative: { count: number; avgScore: number | null };
+    summative: { count: number; avgScore: number | null };
+    unclassified: { count: number; avgScore: number | null };
   };
   gradingProgress: {
     totalAssignmentEntries: number;
     gradedEntries: number;
     ungradedStubs: number;
-    completionRate: number;
+    completionRate: number | null;
   };
   categoryPerformance: {
     categoryId: string;
     categoryName: string;
     assignmentCount: number;
-    avgScore: number;
+    avgScore: number | null;
   }[];
 }
 
@@ -76,7 +77,8 @@ const emptyTotals = (): Totals => ({ sum: 0, count: 0 });
 const emptyStudent = (judged = false): StudentResult => ({ score: emptyTotals(), gpa: emptyTotals(), judged });
 const average = ({ sum, count }: Totals): number => count > 0 ? sum / count : 0;
 const rate = (n: number, total: number): number => total > 0 ? n * 100 / total : 0;
-const roundedAverage = (totals: Totals): number => roundPercent(average(totals));
+const averageOrNull = (totals: Totals): number | null => totals.count > 0 ? totals.sum / totals.count : null;
+const roundedAverage = (totals: Totals): number | null => totals.count > 0 ? roundPercent(average(totals)) : null;
 
 function add(totals: Totals, value: number): void {
   totals.sum += value;
@@ -107,7 +109,7 @@ function summarizeStudents(results: Iterable<StudentResult>) {
     judged++;
     if (!result.lowestFailure) passing++;
   }
-  return { averageGrade: average(scores), averageGpa: average(gpas), passRate: rate(passing, judged) };
+  return { averageGrade: averageOrNull(scores), averageGpa: averageOrNull(gpas), passRate: judged > 0 ? rate(passing, judged) : null };
 }
 
 export function summarizeGradeOverview(
@@ -247,7 +249,7 @@ export function summarizeGradeOverview(
     totalStudentsGraded: students.size,
     atRiskCount: atRiskStudents.length,
     gradeDistribution: distribution,
-    coursePerformance: coursePerformance.sort((a, b) => b.avgGrade - a.avgGrade),
+    coursePerformance: coursePerformance.sort((a, b) => (b.avgGrade ?? -1) - (a.avgGrade ?? -1)),
     atRiskStudents: atRiskStudents.sort((a, b) => a.numericGrade - b.numericGrade),
     totalSections: sections.length,
     sectionsWithGrades: gradedSections.size,
@@ -260,13 +262,13 @@ export function summarizeGradeOverview(
       totalAssignmentEntries,
       gradedEntries,
       ungradedStubs,
-      completionRate: roundPercent(rate(gradedEntries, totalAssignmentEntries)),
+      completionRate: totalAssignmentEntries > 0 ? roundPercent(rate(gradedEntries, totalAssignmentEntries)) : null,
     },
     categoryPerformance: Array.from(categories, ([categoryId, { name, totals }]) => ({
       categoryId,
       categoryName: name,
       assignmentCount: totals.count,
       avgScore: roundedAverage(totals),
-    })).sort((a, b) => b.avgScore - a.avgScore),
+    })).sort((a, b) => (b.avgScore ?? -1) - (a.avgScore ?? -1)),
   };
 }
