@@ -41,16 +41,15 @@ export function parseEnrollmentFilter(raw: unknown): EnrollmentFilter | undefine
   });
 }
 
-const rankingQuerySchema = studentAccountsListQuerySchema.pick({ sort: true, minDaysLate: true, include: true });
+const rankingQuerySchema = studentAccountsListQuerySchema.pick({
+  sort: true, minDaysLate: true, include: true,
+  late: true, over60: true, previousDues: true, gradeLevel: true, familyId: true, onAgreement: true, neverPaid: true, view: true,
+});
 
 /** `sort`, `minDaysLate` and `include` on the account list; an empty value is absent, anything invalid a 400. */
-export function parseRankingQuery(raw: { sort?: unknown; minDaysLate?: unknown; include?: unknown }) {
-  const blankToUndefined = (v: unknown) => (v === '' ? undefined : v);
-  const result = rankingQuerySchema.safeParse({
-    sort: blankToUndefined(raw.sort),
-    minDaysLate: blankToUndefined(raw.minDaysLate),
-    include: blankToUndefined(raw.include),
-  });
+export function parseRankingQuery(raw: Record<string, unknown>) {
+  const blankToUndefined = (v: unknown) => (v === '' || v === 'false' ? undefined : v);
+  const result = rankingQuerySchema.safeParse(Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, blankToUndefined(v)])));
   if (!result.success) {
     throw new BadRequestException({ message: 'Invalid student-accounts query', errors: result.error.issues });
   }
@@ -91,10 +90,21 @@ export class StudentAccountsController {
     @Query('minDaysLate') minDaysLate?: unknown,
     /** `payerContact`: each row's payer contact from academics. */
     @Query('include') include?: unknown,
+    /** #1495 filters, each `true`; `gradeLevel` and `familyId` take a value. */
+    @Query() query: Record<string, unknown> = {},
   ): Promise<StudentAccountListResult> {
     const enrollmentFilter = parseEnrollmentFilter(enrollment);
-    const ranking = parseRankingQuery({ sort, minDaysLate, include });
+    const { late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view } = query;
+    const ranking = parseRankingQuery({ sort, minDaysLate, include, late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view });
     const context = buildRequestContext(tenant, req, schoolId);
+    if (ranking.view === 'families') {
+      return this.studentAccountsService.familiesView(schoolId, context, {
+        limit: limit ? parseInt(limit, 10) : undefined,
+        cursor,
+        enrollment: enrollmentFilter,
+      }) as unknown as Promise<StudentAccountListResult>;
+    }
+    const { view: _view, late: l, over60: o, previousDues: p, onAgreement: a, neverPaid: n, ...rest } = ranking;
     return this.studentAccountsService.list(schoolId, context, {
       studentId: studentId || undefined,
       search,
@@ -102,7 +112,12 @@ export class StudentAccountsController {
       enrollment: enrollmentFilter,
       limit: limit ? parseInt(limit, 10) : ranking.sort ? undefined : 50,
       cursor,
-      ...ranking,
+      ...rest,
+      ...(l ? { late: true } : {}),
+      ...(o ? { over60: true } : {}),
+      ...(p ? { previousDues: true } : {}),
+      ...(a ? { onAgreement: true } : {}),
+      ...(n ? { neverPaid: true } : {}),
     });
   }
 

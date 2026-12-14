@@ -18,3 +18,4 @@ export * from './credit-note.schema';
 export * from './refund.schema';
 export * from './dashboard.schema';
 export * from './audit.schema';
+export * from './finance-reports.schema';

@@ -8,6 +8,7 @@ import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
 import {
   createFeeStructureSchema,
+  copyFeeYearSchema,
   updateFeeStructureSchema,
   createBillingAgreementSchema,
   updateBillingAgreementSchema,
@@ -34,6 +35,7 @@ import {
 
 // Fee Structure DTOs
 export class CreateFeeStructureDtoZ extends createZodDto(createFeeStructureSchema) {}
+export class CopyFeeYearDtoZ extends createZodDto(copyFeeYearSchema) {}
 export class UpdateFeeStructureDtoZ extends createZodDto(updateFeeStructureSchema) {}
 export class BulkStudentFeeAssignmentDtoZ extends createZodDto(bulkStudentFeeAssignmentSchema) {}
 
