@@ -48,6 +48,12 @@ export interface ReportRowAttendance {
   presentDays: number;
   absentDays: number;
   totalInstructionalDays: number;
+  /** School days with a register entry for the student. */
+  recordedDays?: number;
+  /** School days in the student's span nobody marked. */
+  unmarkedDays?: number;
+  /** Records on a non-school day or outside the student's spans; not counted. */
+  offCalendarRecords?: number;
 }
 
 import type { ReportRowResultCard } from './result-card-select';

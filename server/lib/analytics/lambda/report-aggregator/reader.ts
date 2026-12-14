@@ -21,7 +21,6 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import type {
-  ReportRowAttendance,
   ReportRowEnrollment,
   ReportRowSchool,
   ReportRowSession,
@@ -29,6 +28,8 @@ import type {
 } from './types';
 import type { ReportRowResultCard } from './result-card-select';
 import { deriveReportingEndStatus } from './academic-status-source';
+import type { MembershipEnrollment } from '@aibrains/shared-types';
+import { rulesFor, type AttendanceRecord, type AttendanceRules } from './attendance-days';
 
 // Identity + academics single-table designs store the tenant partition key
 // as the bare UUID (see school.entity.ts factory + tenant-settings-resolver).
@@ -131,9 +132,9 @@ export async function listEnrollmentsForSchoolYear(
   tenantId: string,
   schoolId: string,
   yearId: string,
-): Promise<(ReportRowEnrollment & { studentId: string })[]> {
+): Promise<(ReportRowEnrollment & { studentId: string; membership: MembershipEnrollment })[]> {
   // Enrollment SK: ENROLLMENT#{schoolId}#{yearId}#{studentId}
-  const items: (ReportRowEnrollment & { studentId: string })[] = [];
+  const items: (ReportRowEnrollment & { studentId: string; membership: MembershipEnrollment })[] = [];
   let exclusiveStartKey: Record<string, AttributeValue> | undefined;
   do {
     const page = await ddb.send(
@@ -165,6 +166,18 @@ export async function listEnrollmentsForSchoolYear(
         ),
         exitWithdrawDate: raw.exitWithdrawDate as string | undefined,
         studentId: raw.studentId as string,
+        // #1791: the association's own dates and status, for attendance spans.
+        membership: {
+          studentId: raw.studentId as string,
+          status: raw.status as string | undefined,
+          isActive: raw.isActive,
+          entryDate: raw.entryDate as string | undefined,
+          enrollmentDate: raw.enrollmentDate as string | undefined,
+          startDate: raw.startDate as string | undefined,
+          exitWithdrawDate: raw.exitWithdrawDate as string | undefined,
+          withdrawalDate: raw.withdrawalDate as string | undefined,
+          endDate: raw.endDate as string | undefined,
+        },
       });
     }
     exclusiveStartKey = page.LastEvaluatedKey;
@@ -283,53 +296,36 @@ export async function listResultCardsForSchoolYear(
 // runs in ~30s on a single Lambda — acceptable for a quarterly batch.
 // --------------------------------------------------------------------------
 
-// Statuses where the student was physically at school (count as a present day).
-// `half_day` counts as 0.5; `absent`/`excused`/unknown count as absent. The set
-// is a single point of change if CEHRD's `total_attendance_days` definition
-// firms up differently once a school runs Flash II.
-const PRESENT_FULL_STATUSES = new Set([
-  'present',
-  'late',
-  'tardy',
-  'early_departure',
-  'remote',
-]);
-
-export async function aggregateAttendance(
+/**
+ * #1791 — one student's school-day attendance rows for the year, as
+ * `{ date, status }`. Counting (expected days, policy weights, months) is in
+ * attendance-days.ts, on the IEMIS monthly return's definition. A row stamped
+ * with another academic year is left out, as the monthly return does.
+ */
+export async function readStudentAttendanceRecords(
   ddb: DynamoDBClient,
   academicsTable: string,
   tenantId: string,
   studentId: string,
   startDate: string,
   endDate: string,
-): Promise<ReportRowAttendance> {
+  academicYearId?: string,
+): Promise<AttendanceRecord[]> {
   // SchoolAttendance is one row per student per date, queryable student-centric
   // via GSI2 (gsi2pk=`TENANT#{tid}#STUDENT#{sid}`, gsi2sk=`SCH_ATTEND#{date}`).
-  // Range-bound by the academic year's Gregorian dates when available so a
-  // multi-year student isn't over-counted; otherwise sum all the student's days.
   const values: Record<string, AttributeValue> = {
     ':pk': { S: `TENANT#${tenantId}#STUDENT#${studentId}` },
+    ':lo': { S: `SCH_ATTEND#${startDate}` },
+    ':hi': { S: `SCH_ATTEND#${endDate}` },
   };
-  let keyCond = 'gsi2pk = :pk AND ';
-  if (startDate && endDate) {
-    keyCond += 'gsi2sk BETWEEN :lo AND :hi';
-    values[':lo'] = { S: `SCH_ATTEND#${startDate}` };
-    values[':hi'] = { S: `SCH_ATTEND#${endDate}` };
-  } else {
-    keyCond += 'begins_with(gsi2sk, :prefix)';
-    values[':prefix'] = { S: 'SCH_ATTEND#' };
-  }
-
-  let present = 0;
-  let absent = 0;
-  let total = 0;
+  const records: AttendanceRecord[] = [];
   let exclusiveStartKey: Record<string, AttributeValue> | undefined;
   do {
     const page = await ddb.send(
       new QueryCommand({
         TableName: academicsTable,
         IndexName: 'GSI2',
-        KeyConditionExpression: keyCond,
+        KeyConditionExpression: 'gsi2pk = :pk AND gsi2sk BETWEEN :lo AND :hi',
         ExpressionAttributeValues: values,
         ExclusiveStartKey: exclusiveStartKey,
       }),
@@ -337,22 +333,78 @@ export async function aggregateAttendance(
     for (const i of page.Items ?? []) {
       const raw = unmarshall(i);
       if (raw.entityType !== 'SCHOOL_ATTENDANCE') continue;
-      total += 1;
+      if (academicYearId && raw.academicYearId && raw.academicYearId !== academicYearId) continue;
+      const date = typeof raw.date === 'string' ? raw.date : String(raw.gsi2sk ?? '').replace('SCH_ATTEND#', '');
       const status = typeof raw.status === 'string' ? raw.status.toLowerCase() : '';
-      if (PRESENT_FULL_STATUSES.has(status)) present += 1;
-      else if (status === 'half_day') {
-        present += 0.5;
-        absent += 0.5;
-      } else absent += 1;
+      if (date) records.push({ date: date.slice(0, 10), status });
     }
     exclusiveStartKey = page.LastEvaluatedKey;
   } while (exclusiveStartKey);
+  return records;
+}
 
-  return {
-    presentDays: Math.round(present),
-    absentDays: Math.round(absent),
-    totalInstructionalDays: total,
+/**
+ * The school's attendance rules (archetype, school week) and its counting
+ * day: the tenant's today in its own time zone, or the UTC day without one.
+ */
+export async function readAttendanceRules(
+  ddb: DynamoDBClient,
+  identityTable: string,
+  tenantId: string,
+  schoolId: string,
+): Promise<AttendanceRules & { timeZone?: string }> {
+  const get = async (entityKey: string) => {
+    try {
+      const r = await ddb.send(new GetItemCommand({ TableName: identityTable, Key: { tenantId: tenantPk(tenantId), entityKey: { S: entityKey } } }));
+      return r.Item ? unmarshall(r.Item) : undefined;
+    } catch {
+      return undefined;
+    }
   };
+  const [metadata, config, settings] = await Promise.all([
+    get('METADATA'),
+    get(`SCHOOL#${schoolId}#CONFIG`),
+    get('SETTINGS#WORKSPACE'),
+  ]);
+  const timeZone = settings?.regional?.defaultTimezone;
+  return {
+    ...rulesFor(typeof metadata?.archetype === 'string' ? metadata.archetype : undefined, config?.schoolDays),
+    ...(typeof timeZone === 'string' && timeZone && { timeZone }),
+  };
+}
+
+/** CalendarDate rows in [startDate, endDate]: date → is it an instructional day. */
+export async function readCalendarDays(
+  ddb: DynamoDBClient,
+  identityTable: string,
+  tenantId: string,
+  schoolId: string,
+  startDate: string,
+  endDate: string,
+): Promise<Map<string, boolean>> {
+  const rows = new Map<string, boolean>();
+  let exclusiveStartKey: Record<string, AttributeValue> | undefined;
+  do {
+    const page = await ddb.send(
+      new QueryCommand({
+        TableName: identityTable,
+        KeyConditionExpression: 'tenantId = :tid AND entityKey BETWEEN :lo AND :hi',
+        ExpressionAttributeValues: {
+          ':tid': tenantPk(tenantId),
+          ':lo': { S: `SCHOOL#${schoolId}#DATE#${startDate}` },
+          ':hi': { S: `SCHOOL#${schoolId}#DATE#${endDate}` },
+        },
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+    for (const i of page.Items ?? []) {
+      const raw = unmarshall(i);
+      if (typeof raw.date !== 'string' || raw.isActive === false) continue;
+      rows.set(raw.date.slice(0, 10), raw.isInstructionalDay === true);
+    }
+    exclusiveStartKey = page.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return rows;
 }
 
 // --------------------------------------------------------------------------
