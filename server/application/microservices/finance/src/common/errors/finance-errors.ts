@@ -263,6 +263,7 @@ export const FinanceErrors = {
   INVALID_ENROLLMENT_FILTER: 'INVALID_ENROLLMENT_FILTER',
   // A payment list given more than one of studentId, familyId and search.
   PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
+  INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
 } as const;

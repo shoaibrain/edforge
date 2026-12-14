@@ -21,6 +21,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import type { PaymentTargetKind } from './payments.service';
 import { RecordManualPaymentDtoZ, InitiatePaymentDtoZ, VoidPaymentDtoZ, CreateRefundDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { ZodValidationPipe } from 'nestjs-zod';
@@ -35,6 +36,17 @@ import {
   type BulkReceiptPdfExportDto,
 } from '@aibrains/shared-types';
 import type { Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
+
+function parseTargetKind(raw: string | undefined): PaymentTargetKind | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  if (raw !== 'invoice' && raw !== 'previous_balance') {
+    throw new BadRequestException({
+      code: FinanceErrors.INVALID_TARGET_KIND,
+      message: `targetKind must be "invoice" or "previous_balance"; got ${JSON.stringify(raw)}`,
+    });
+  }
+  return raw;
+}
 
 @Controller('finance')
 @UseGuards(JwtAuthGuard)
@@ -143,8 +155,11 @@ export class PaymentsController {
     // The payments of one student, or of every member of a family; one of these or `search`.
     @Query('studentId') studentId?: string,
     @Query('familyId') familyId?: string,
+    // #894 — only payments that paid an invoice, or only ones that paid a previous balance.
+    @Query('targetKind') targetKindRaw?: string,
   ): Promise<PaymentListPage> {
     const context = buildRequestContext(tenant, req, schoolId);
+    const targetKind = parseTargetKind(targetKindRaw);
 
     const scopes = [studentId, familyId, search].filter((v) => typeof v === 'string' && v.trim() !== '');
     if ((studentId?.trim() || familyId?.trim()) && scopes.length > 1) {
@@ -159,7 +174,7 @@ export class PaymentsController {
         : (await this.familyBillingService.resolveFamilyMembersOrThrow(schoolId, familyId!.trim(), context))
           .members.map((m) => m.studentId);
       return this.paymentsService.listByStudents(schoolId, studentIds, context, {
-        status, gateway,
+        status, gateway, targetKind,
         gradeLevel: gradeLevel?.trim() ? gradeLevel : undefined,
         limit: limit ? parseInt(limit, 10) : undefined,
         cursor,
@@ -172,14 +187,14 @@ export class PaymentsController {
     // "Unknown" bucket via a separate path, post-Sprint-B fast-follow).
     if (gradeLevel && gradeLevel.trim()) {
       return this.paymentsService.listBySchoolAndGrade(schoolId, gradeLevel, context, {
-        status, gateway, search,
+        status, gateway, search, targetKind,
         limit: limit ? parseInt(limit, 10) : 50,
         cursor,
       });
     }
 
     return this.paymentsService.listBySchool(schoolId, context, {
-      status, gateway, search,
+      status, gateway, search, targetKind,
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
