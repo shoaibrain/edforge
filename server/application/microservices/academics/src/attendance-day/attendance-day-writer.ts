@@ -36,6 +36,8 @@ import { applySectionMutation, DayStateKeys, seedDayState, type DayState } from 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 export const MAX_ATTEMPTS = 3;
+/** How many rows of one save are written at once. */
+export const WRITE_LANES = 8;
 /** How long a save's record answers its retries: long enough for an offline device to come back. */
 export const MUTATION_RECORD_DAYS = 30;
 
@@ -135,16 +137,23 @@ export class AttendanceDayWriter {
    * unsaved and a retry with the same mutationId replays them.
    */
   async write(client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest): Promise<ReplayableOutcome[]> {
-    const outcomes: ReplayableOutcome[] = [];
-    for (const row of req.rows) {
-      try {
-        outcomes.push(await this.writeRow(client, context, req, row));
-      } catch (error) {
-        if (req.rows.length === 1) throw error;
-        const code = (error as { response?: { code?: unknown } })?.response?.code;
-        outcomes.push({ studentId: row.studentId, result: 'failed', code: typeof code === 'string' ? code : 'ATTENDANCE_WRITE_FAILED' });
+    const outcomes: ReplayableOutcome[] = new Array(req.rows.length);
+    let next = 0;
+    // Rows are separate students, so they never contend with each other; a few at a time keeps a full class inside the API's 29 s.
+    const lane = async () => {
+      while (next < req.rows.length) {
+        const i = next++;
+        const row = req.rows[i];
+        try {
+          outcomes[i] = await this.writeRow(client, context, req, row);
+        } catch (error) {
+          if (req.rows.length === 1) throw error;
+          const code = (error as { response?: { code?: unknown } })?.response?.code;
+          outcomes[i] = { studentId: row.studentId, result: 'failed', code: typeof code === 'string' ? code : 'ATTENDANCE_WRITE_FAILED' };
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(WRITE_LANES, req.rows.length) }, lane));
     return outcomes;
   }
 
