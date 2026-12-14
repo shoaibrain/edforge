@@ -40,7 +40,7 @@ import type { Course, CourseSection } from '../common/entities/course.entity';
 import type { Exam } from '../common/entities/exam.entity';
 import type { ExamCourse } from '../common/entities/exam-course.entity';
 import { defaultSelectionKey, type GradingPolicyEntity } from '../common/entities/grading-policy.entity';
-import { seedPolicyId } from '../grades/grading-policy.service';
+import { comparePoliciesByName, seedPolicyId } from '../grades/grading-policy.service';
 import { meetingsOn } from '../common/school-calendar';
 import { SectionRulesService, periodTimes, sameSlot, type PeriodTimes } from './section-rules.service';
 import { bellFor } from './section-timetable.service';
@@ -412,7 +412,14 @@ export class SectionAttentionService {
   ): Promise<NonNullable<AttentionInputs['grading']>> {
     const selection = await this.dynamoDBClient.getItem<{ policyId: string }>(client, context.tenantId, defaultSelectionKey(schoolId), true);
     const seedId = seedPolicyId(schoolId);
-    const policy = await this.dynamoDBClient.getItem<GradingPolicyEntity>(
+    // A school from before default selections keeps its default as an isDefault policy.
+    const legacy = selection ? undefined : (await queryEveryPage<GradingPolicyEntity>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.query<GradingPolicyEntity>(
+        client, context.tenantId, `GRADEPOLICY#${schoolId}#`, 'isActive = :true AND isDefault = :true', { ':true': true }, undefined, limit, startKey, true,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    })).sort(comparePoliciesByName)[0];
+    const policy = legacy ?? await this.dynamoDBClient.getItem<GradingPolicyEntity>(
       client, context.tenantId, EntityKeyBuilder.gradingPolicy(schoolId, selection?.policyId ?? seedId), true,
     );
     if (!policy || policy.isActive === false) {
@@ -437,10 +444,10 @@ export class SectionAttentionService {
       });
     const exams = (await read<Exam>(`exam#${academicYearId}#`)).filter((e) => e.entityType === 'EXAM' && e.isActive !== false);
     if (exams.length === 0) return [];
-    const papers = new Map<string, number>();
-    for (const c of await read<ExamCourse>('exam-course#')) {
-      if (c.entityType === 'EXAM_COURSE') papers.set(c.examId, (papers.get(c.examId) ?? 0) + 1);
-    }
+    const papers = new Map(await Promise.all(exams.map(async (e) => {
+      const courses = await read<ExamCourse>(`exam-course#${e.examId}#`);
+      return [e.examId, courses.filter((c) => c.entityType === 'EXAM_COURSE').length] as const;
+    })));
     return exams.map((e) => ({ examId: e.examId, examName: e.examName, startDate: e.startDate, endDate: e.endDate, status: e.status, papers: papers.get(e.examId) ?? 0 }));
   }
 

@@ -195,12 +195,15 @@ describe('datesToCheck', () => {
 
 describe('SectionAttentionService', () => {
   const year = { yearId: YEAR, schoolId: SCHOOL, name: '2083', startDate: '2026-04-28', endDate: '2027-04-13', status: 'active', isCurrent: true };
-  function make(o: { scope?: string; staff?: Error; shift?: Error } = {}) {
+  function make(o: { scope?: string; staff?: Error; shift?: Error; legacyDefault?: boolean } = {}) {
     const sections = [section('A', { meetings: [] })];
     const dynamo = {
       getClient: jest.fn().mockResolvedValue({}),
       batchGetItems: jest.fn().mockResolvedValue([{ courseId: 'c', gradeLevels: ['4'] }]),
       getItem: jest.fn().mockResolvedValue(null),
+      query: jest.fn().mockResolvedValue({
+        items: o.legacyDefault ? [{ policyId: 'p-old', policyName: 'School scale', isActive: true, isDefault: true, minimumPassingGrade: 32, version: 1, createdAt: 'x', updatedAt: 'x' }] : [],
+      }),
       queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => ({
         items: prefix.startsWith('exam#') ? [{ entityType: 'EXAM', examId: 'e1', examName: 'Second Term', startDate: '2026-12-20', endDate: '2026-12-28', status: 'scheduled', isActive: true }] : [],
         hasMore: false,
@@ -233,6 +236,12 @@ describe('SectionAttentionService', () => {
     expect(out.items.find((i) => i.kind === 'exam_not_ready')).toMatchObject({ severity: 'blocker', examName: 'Second Term', papers: 0 });
     expect(out.items.find((i) => i.kind === 'grading_unconfirmed')).toMatchObject({ policyId: null, passMark: null });
     expect(out.items[1].sections[0].gradeLevels).toEqual(['4']);
+  });
+
+  it('treats a default saved before default selections existed as the school\'s choice', async () => {
+    const { service } = make({ legacyDefault: true });
+    const out = await service.attention({ schoolId: SCHOOL, view: 'attention', date: '2026-12-14' }, ctx);
+    expect(out.items.map((i) => i.kind)).not.toContain('grading_unconfirmed');
   });
 
   it('names the checks whose reads failed instead of reporting them clear', async () => {

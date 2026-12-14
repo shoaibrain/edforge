@@ -854,7 +854,7 @@ export class GradingPolicyService {
   }
 }
 
-function comparePoliciesByName(a: GradingPolicyEntity, b: GradingPolicyEntity): number {
+export function comparePoliciesByName(a: GradingPolicyEntity, b: GradingPolicyEntity): number {
   return a.gsi1sk < b.gsi1sk ? -1 : a.gsi1sk > b.gsi1sk ? 1 : 0;
 }
 
