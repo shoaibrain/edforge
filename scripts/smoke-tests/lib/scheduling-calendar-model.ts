@@ -301,8 +301,11 @@ export interface Snapshot {
   sections: number;
   courses: number;
   calendarBlocks: number;
-  instructionalDays: number;
-  totalDays: number;
+  /**
+   * Each bell's end date, by id. A school-wide bell the run creates ends the
+   * bells already running the day before (#1733), so clean-up puts these back.
+   */
+  bellEnds: string;
 }
 
 export function snapshotDiff(before: Snapshot, after: Snapshot): string[] {
