@@ -170,7 +170,13 @@ cmd_emulation() {
 # bundles stale types). Then refuses if any workspace package imported by the
 # CDK app or the services still has no built entry point.
 cmd_packages() {
-  [[ "${MODE:-}" == "retest" ]] && { echo "==> MODE=retest: no workspace packages needed"; return 0; }
+  if [[ "${MODE:-}" == "retest" ]]; then
+    # The smoke's contract checks import @aibrains/shared-types, whose
+    # workspace entry point is dist/ (absent after npm ci --ignore-scripts).
+    echo "==> MODE=retest: building shared-types for the smoke"
+    (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null)
+    return 0
+  fi
   echo "==> Building workspace packages"
   (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null)
   (cd "$REPO_ROOT" && npm --workspace=packages/tenant-settings-resolver run build >/dev/null)
