@@ -3,9 +3,10 @@
  * that a dry run writes nothing. Run via: `npm run test:scripts`
  */
 
-import { QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { QueryCommand, ScanCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
   applyOne,
+  buildTransaction,
   buildUpdate,
   planBackfill,
   readRows,
@@ -87,7 +88,7 @@ describe('planBackfill', () => {
 });
 
 describe('the write', () => {
-  const p = { tenantId: T, entityKey: `LEDGER#${ACC}#e1`, entryId: 'e1', accountId: ACC, entryType: 'opening_balance' };
+  const p = { tenantId: T, entityKey: `LEDGER#${ACC}#e1`, entryId: 'e1', accountId: ACC, entryType: 'opening_balance', accountKey: 'BILLING_ACCOUNT#school-1#stu-1' };
 
   it('sets one attribute, only on a ledger entry that still has no date', () => {
     const u = buildUpdate('tbl', { ...p, effectiveDate: '2026-04-12' });
@@ -97,13 +98,25 @@ describe('the write', () => {
     expect(u.ExpressionAttributeValues).toMatchObject({ ':d': '2026-04-12', ':ledger': 'LEDGER_ENTRY' });
   });
 
+  it('the write is one transaction that also checks the account still has the date that was read (#831)', () => {
+    const t = buildTransaction('tbl', { ...p, effectiveDate: '2026-04-12' });
+    expect(t.TransactItems?.[0].ConditionCheck).toMatchObject({
+      Key: { tenantId: T, entityKey: p.accountKey },
+      ConditionExpression: 'openingBalanceAsOf = :d',
+      ExpressionAttributeValues: { ':d': '2026-04-12' },
+    });
+    expect(t.TransactItems?.[1].Update?.UpdateExpression).toBe('SET effectiveDate = :d');
+  });
+
   it('a lost condition is skipped_changed; other errors propagate; no date is never written', async () => {
     const send = jest.fn().mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'ConditionalCheckFailedException' }));
+    expect(await applyOne({ send } as any, 'tbl', { ...p, effectiveDate: '2026-04-12' })).toBe('skipped_changed');
+    send.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
     expect(await applyOne({ send } as any, 'tbl', { ...p, effectiveDate: '2026-04-12' })).toBe('skipped_changed');
     send.mockRejectedValueOnce(new Error('boom'));
     await expect(applyOne({ send } as any, 'tbl', { ...p, effectiveDate: '2026-04-12' })).rejects.toThrow('boom');
     expect(await applyOne({ send } as any, 'tbl', p)).toBe('skipped_no_as_of');
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -125,7 +138,7 @@ describe('reading and running', () => {
     const send = jest.fn().mockResolvedValue({ Items: rows });
     const lines: string[] = [];
     const { counts } = await run({ send } as any, parseArgs(['--table', 'tbl', '--region', 'r', '--tenant', T]), (l) => lines.push(l));
-    expect(send.mock.calls.some(([c]) => c instanceof UpdateCommand)).toBe(false);
+    expect(send.mock.calls.some(([c]) => c instanceof TransactWriteCommand || c instanceof UpdateCommand)).toBe(false);
     expect(counts).toMatchObject({ would_write: 1, skipped_no_as_of: 1, written: 0 });
     expect(lines).toEqual([
       'tenantId,accountId,entryId,entryType,effectiveDate,outcome',
@@ -135,14 +148,14 @@ describe('reading and running', () => {
   });
 
   it('--apply writes, and --limit stops after N writes', async () => {
-    const send = jest.fn().mockImplementation(async (c) => (c instanceof UpdateCommand ? {} : { Items: [account(), ledger('e1'), ledger('e2')] }));
+    const send = jest.fn().mockImplementation(async (c) => (c instanceof TransactWriteCommand ? {} : { Items: [account(), ledger('e1'), ledger('e2')] }));
     const { counts } = await run(
       { send } as any,
       parseArgs(['--table', 'tbl', '--region', 'r', '--tenant', T, '--apply', '--limit', '1']),
       () => undefined,
     );
     expect(counts).toMatchObject({ written: 1, not_attempted_limit: 1 });
-    expect(send.mock.calls.filter(([c]) => c instanceof UpdateCommand)).toHaveLength(1);
+    expect(send.mock.calls.filter(([c]) => c instanceof TransactWriteCommand)).toHaveLength(1);
   });
 
   it('CSV rows carry no amounts', () => {

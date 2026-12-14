@@ -20,7 +20,9 @@
  * (`skipped_no_as_of`) and not written.
  *
  * Idempotent: the update is conditional on the row still being a ledger
- * entry with no `effectiveDate`. A re-run, or a row written mid-run, is
+ * entry with no `effectiveDate`, and, in the same transaction, on the
+ * account's `openingBalanceAsOf` still being the date that was read (an edit
+ * mid-run skips the row as `skipped_changed`). A re-run, or a row written mid-run, is
  * skipped. `OPENING_EFFECTIVE_DATE_MISSING` in
  * finance-balance-reconciliation.ts uses the same predicate, so after
  * `--apply` it reports 0 (apart from any `skipped_no_as_of` rows).
@@ -44,6 +46,7 @@ import {
   DynamoDBDocumentClient,
   QueryCommand,
   ScanCommand,
+  TransactWriteCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { parseArgs, type Args } from './finance-backfill-billing-period-key';
@@ -71,27 +74,31 @@ export interface PlannedDate {
   accountId: string;
   entryType: string;
   effectiveDate?: string;
+  /** The account row the date was read from; the write checks its as-of date is still that date. */
+  accountKey?: string;
 }
 
 export function planBackfill(rows: OpeningRow[]): PlannedDate[] {
-  const asOfByAccount = new Map<string, string>();
+  const asOfByAccount = new Map<string, { asOf: string; key: string }>();
   for (const r of rows) {
     if (r.entityType !== 'BILLING_ACCOUNT' || !r.accountId) continue;
     if (typeof r.openingBalanceAsOf === 'string' && AS_OF.test(r.openingBalanceAsOf)) {
-      asOfByAccount.set(`${r.tenantId}#${r.accountId}`, r.openingBalanceAsOf);
+      asOfByAccount.set(`${r.tenantId}#${r.accountId}`, { asOf: r.openingBalanceAsOf, key: r.entityKey });
     }
   }
   const out: PlannedDate[] = [];
   for (const r of rows) {
     if (r.entityType !== 'LEDGER_ENTRY' || !needsEffectiveDate(r)) continue;
     const accountId = r.studentAccountId ?? '';
+    const account = asOfByAccount.get(`${r.tenantId}#${accountId}`);
     out.push({
       tenantId: r.tenantId,
       entityKey: r.entityKey,
       entryId: r.entryId,
       accountId,
       entryType: r.entryType!,
-      effectiveDate: asOfByAccount.get(`${r.tenantId}#${accountId}`),
+      effectiveDate: account?.asOf,
+      accountKey: account?.key,
     });
   }
   return out;
@@ -110,17 +117,42 @@ export function buildUpdate(table: string, p: PlannedDate & { effectiveDate: str
   };
 }
 
+/**
+ * The ledger write plus a check, in one transaction, that the account's as-of
+ * date is still the one the plan copied: an edit between the read and the
+ * write cancels it (`skipped_changed`).
+ */
+export function buildTransaction(
+  table: string,
+  p: PlannedDate & { effectiveDate: string; accountKey: string },
+): ConstructorParameters<typeof TransactWriteCommand>[0] {
+  return {
+    TransactItems: [
+      {
+        ConditionCheck: {
+          TableName: table,
+          Key: { tenantId: p.tenantId, entityKey: p.accountKey },
+          ConditionExpression: 'openingBalanceAsOf = :d',
+          ExpressionAttributeValues: { ':d': p.effectiveDate },
+        },
+      },
+      { Update: buildUpdate(table, p) as never },
+    ],
+  };
+}
+
 export async function applyOne(
   doc: Pick<DynamoDBDocumentClient, 'send'>,
   table: string,
   p: PlannedDate,
 ): Promise<Outcome> {
-  if (!p.effectiveDate) return 'skipped_no_as_of';
+  if (!p.effectiveDate || !p.accountKey) return 'skipped_no_as_of';
   try {
-    await doc.send(new UpdateCommand(buildUpdate(table, { ...p, effectiveDate: p.effectiveDate })));
+    await doc.send(new TransactWriteCommand(buildTransaction(table, { ...p, effectiveDate: p.effectiveDate, accountKey: p.accountKey })));
     return 'written';
   } catch (err) {
-    if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') return 'skipped_changed';
+    const name = (err as { name?: string })?.name;
+    if (name === 'TransactionCanceledException' || name === 'ConditionalCheckFailedException') return 'skipped_changed';
     throw err;
   }
 }
