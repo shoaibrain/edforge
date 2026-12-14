@@ -315,6 +315,21 @@ describe('handlePullRequest', () => {
     expect(logs.join('\n')).toContain('GitHub read 403');
   });
 
+  it('tells the owner a build is still running when CodeBuild is at its one-build limit', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const failing: Deps = {
+      ...deps,
+      startBuild: async () => {
+        throw Object.assign(new Error('Cannot have more than 0 builds in queue for the account'), { name: 'AccountLimitExceededException' });
+      },
+    };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'delivery-3', cfg, failing);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('another runner build is still running');
+    expect(replies[0]).toContain('/deploy diff all-basic-ordered main');
+  });
+
   it('says only the error name for an unexpected failure', async () => {
     const { deps, started, replies } = fakeDeps();
     const failing: Deps = {
