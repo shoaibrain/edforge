@@ -1016,7 +1016,10 @@ export class AgreementsService {
     }
     const paidAhead = { amount: paidAheadAmount, ...(paidAheadAmount > 0 && dto.paidAhead ? { action: dto.paidAhead.action } : {}) };
     const refundPlan = paidAheadAmount > 0 && dto.paidAhead?.action === 'refund'
-      ? await this.paidAheadRefundPlan(client, schoolId, billed, paidAheadAmount, context)
+      ? await this.paidAheadRefundPlan(client, schoolId, billed, paidAheadAmount, context).catch((err) => {
+        this.logger.warn(`Refund plan for agreement ${agreementId} could not be built: ${(err as Error).message}`);
+        return undefined;
+      })
       : undefined;
     const note = `${dto.reason} [ended ${dto.mode} on ${endsOn}${paidAheadAmount > 0 ? `; paid ahead ${paidAheadAmount}: ${dto.paidAhead!.action}` : ''}]`;
 
