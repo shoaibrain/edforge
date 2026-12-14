@@ -111,17 +111,12 @@ export function paperSittingIssue(s: PaperSitting): { path: string; message: str
   return null;
 }
 
-function refineSitting(s: PaperSitting, ctx: z.RefinementCtx): void {
-  const issue = paperSittingIssue(s);
-  if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: issue.message });
-}
-
 // ============================================
 // Create ExamCourse
 // ============================================
 
 /**
- * Create-exam-course DTO. Service-layer validates:
+ * Create-exam-course DTO. The sitting itself (times in pairs, a day, end after start) is checked by the service, which answers PAPER_SITTING_INVALID. Service-layer validates:
  *   - examId exists + Exam.status ∈ {draft, scheduled} (cannot add courses
  *     after exam goes in_progress)
  *   - courseId exists for the school (via coursesService.getCourse)
@@ -154,7 +149,7 @@ export const createExamCourseSchema = z.object({
   sittingDate: dateSchema.optional(),
   startTime: timeSchema.optional(),
   endTime: timeSchema.optional(),
-}).superRefine(refineSitting).refine(
+}).refine(
   (e) => e.passingMarks <= e.maxMarks,
   {
     message: 'passingMarks must not exceed maxMarks',

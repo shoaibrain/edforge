@@ -684,7 +684,7 @@ export class IdentityClientService {
     try {
       const response = await this.httpClient.get<{ items: AcademicYearResponse[] }>(
         `${this.identityServiceUrl}/schools/${schoolId}/academic-years`,
-        {},
+        { params: { limit: 200 } },
         context
       );
       return response.data.items;
