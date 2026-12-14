@@ -1,0 +1,281 @@
+import { AttendanceDayWriter, MAX_ATTEMPTS, type DayWriteRequest, type DayWriteRow } from './attendance-day-writer';
+import { DayStateKeys } from './day-state';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { sectionEnrollmentKey } from '../common/entities/section-enrollment.entity';
+
+const T = 'tenant-1';
+const SCHOOL = 'school-1';
+const DATE = '2027-01-05';
+const ctx = { tenantId: T, userId: 'teacher-1', jwtToken: 'jwt' } as never;
+
+type Row = Record<string, any>;
+
+/**
+ * An in-memory table that enforces the conditions this writer uses, all or
+ * nothing per transaction, so races and retries run for real.
+ */
+function table() {
+  const rows = new Map<string, Row>();
+  const failed = (i: number, n: number) => Object.assign(new Error('cancelled'), {
+    name: 'TransactionCanceledException',
+    CancellationReasons: Array.from({ length: n }, (_, k) => ({ Code: k === i ? 'ConditionalCheckFailed' : 'None' })),
+  });
+  const holds = (row: Row | undefined, cond: string | undefined, values: Row = {}): boolean => {
+    if (!cond) return true;
+    if (cond === 'attribute_not_exists(entityKey)') return !row;
+    if (/^#?version = :d?v$/.test(cond)) return !!row && row.version === (values[':v'] ?? values[':dv']);
+    if (cond === 'attribute_exists(entityKey) AND (attribute_not_exists(#version) OR #version = :v)') return !!row && (row.version === undefined || row.version === values[':v']);
+    if (cond === 'updatedAt = :seen') return !!row && row.updatedAt === values[':seen'];
+    if (cond.startsWith('attribute_exists(entityKey) AND attribute_not_exists(updatedAt)')) return !!row && !row.updatedAt;
+    if (cond.startsWith('attribute_exists(entityKey) AND (attribute_not_exists(isActive)')) return !!row && row.isActive !== false && row.status !== 'closed';
+    throw new Error(`unhandled condition ${cond}`);
+  };
+  /** Runs before a transaction is checked: lets a test land a competing write in the gap. */
+  let beforeCommit: (() => void) | undefined;
+  const writes: Row[][] = [];
+  const ddb = {
+    getTableName: () => 'tbl',
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (rows.has(key) ? structuredClone(rows.get(key)) : null)),
+    transactWrite: jest.fn(async (_c: unknown, items: Row[]) => {
+      const hook = beforeCommit;
+      beforeCommit = undefined;
+      hook?.();
+      items.forEach((it, i) => {
+        const op = it.Put ?? it.Update ?? it.Delete ?? it.ConditionCheck;
+        const key = it.Put ? it.Put.Item.entityKey : op.Key.entityKey;
+        if (!holds(rows.get(key), op.ConditionExpression, op.ExpressionAttributeValues)) throw failed(i, items.length);
+      });
+      writes.push(items);
+      for (const it of items) {
+        if (it.Put) rows.set(it.Put.Item.entityKey, structuredClone(it.Put.Item));
+        if (it.Delete) rows.delete(it.Delete.Key.entityKey);
+        if (it.Update) {
+          const v = it.Update.ExpressionAttributeValues;
+          const row = rows.get(it.Update.Key.entityKey)!;
+          rows.set(it.Update.Key.entityKey, { ...row, status: v[':status'], note: v[':note'], reason: v[':reason'], version: v[':next'] });
+        }
+      }
+    }),
+  };
+  const events: Row[] = [];
+  const audit = { transact: jest.fn(async (c: unknown, _ctx: unknown, items: Row[], ev: Row[]) => { await ddb.transactWrite(c, items); events.push(...ev); }) };
+  let tick = 0;
+  const writer = new AttendanceDayWriter(ddb as never, audit as never, () => `2027-01-05T08:00:${String(tick++).padStart(2, '0')}Z`);
+  return {
+    rows, writes, events, writer, ddb,
+    land: (fn: () => void) => { beforeCommit = fn; },
+    section: (id: string, extra: Row = {}) => rows.set(EntityKeyBuilder.section(SCHOOL, id), { entityKey: EntityKeyBuilder.section(SCHOOL, id), sectionId: id, courseName: 'Math', ...extra }),
+    enroll: (sectionId: string, studentId: string, extra: Row = {}) => {
+      const key = sectionEnrollmentKey(SCHOOL, sectionId, studentId);
+      rows.set(key, { entityKey: key, studentId, sectionId, isActive: true, beginDate: '2026-04-14', updatedAt: '2026-04-14T00:00:00Z', ...extra });
+    },
+    mark: (sectionId: string, studentId: string) => rows.get(EntityKeyBuilder.sectionAttendance(DATE, sectionId, studentId)),
+    day: (studentId: string) => rows.get(DayStateKeys.entityKey(DATE, studentId)),
+  };
+}
+
+const req = (sectionId: string, mutationId: string, rows: DayWriteRow[]): DayWriteRequest =>
+  ({ schoolId: SCHOOL, sectionId, date: DATE, academicYearId: 'year-1', policy: 'daily_presence', mutationId, rows });
+const set = (studentId: string, status: string, expectedVersion?: number, extra: Partial<DayWriteRow> = {}): DayWriteRow =>
+  ({ studentId, op: 'set', status, ...(expectedVersion !== undefined && { expectedVersion }), ...extra });
+
+function school() {
+  const db = table();
+  for (const s of ['sec-a', 'sec-b']) {
+    db.section(s);
+    for (const st of ['stu-1', 'stu-2']) db.enroll(s, st);
+  }
+  return db;
+}
+
+describe('AttendanceDayWriter — create, update and clear (ATT-S1.02)', () => {
+  it('a first mark creates the row at version 1 and the day-state in one transaction, with its audit row', async () => {
+    const db = school();
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    expect(out).toEqual({ studentId: 'stu-1', result: 'created', version: 1, ownerSectionId: 'sec-a' });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'present', version: 1, academicYearId: 'year-1' });
+    expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-a', version: 1, schoolDay: { status: 'present' } });
+    expect(db.writes).toHaveLength(1);
+    expect(db.events).toEqual([expect.objectContaining({ action: 'SECTION_ATTENDANCE_RECORDED', mutationId: 'm1#stu-1' })]);
+  });
+
+  it('an update needs the version the client loaded; a stale one gets the current version and changes nothing', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    const [ok] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-1', 'late', 1)]));
+    expect(ok).toMatchObject({ result: 'updated', version: 2 });
+    const [stale] = await db.writer.write({} as never, ctx, req('sec-a', 'm3', [set('stu-1', 'absent', 1)]));
+    expect(stale).toEqual({ studentId: 'stu-1', result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: 2 });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'late', version: 2 });
+    const [blind] = await db.writer.write({} as never, ctx, req('sec-a', 'm4', [set('stu-1', 'absent')]));
+    expect(blind).toMatchObject({ result: 'conflict', currentVersion: 2 });
+  });
+
+  it('an unchanged mark is a no-op that keeps the version; a clear with the loaded version deletes the row and frees the day', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    const [same] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-1', 'present', 1)]));
+    expect(same).toMatchObject({ result: 'unchanged', version: 1 });
+    expect(db.day('stu-1')!.version).toBe(1);
+    const [stale] = await db.writer.write({} as never, ctx, req('sec-a', 'm3', [{ studentId: 'stu-1', op: 'clear', expectedVersion: 0 }]));
+    expect(stale).toMatchObject({ result: 'conflict', currentVersion: 1 });
+    const [cleared] = await db.writer.write({} as never, ctx, req('sec-a', 'm4', [{ studentId: 'stu-1', op: 'clear', expectedVersion: 1 }]));
+    expect(cleared).toMatchObject({ result: 'cleared', version: 0 });
+    expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
+    expect(db.day('stu-1')).toMatchObject({ sections: {}, version: 2 });
+    expect(db.events.at(-1)).toMatchObject({ action: 'SECTION_ATTENDANCE_CLEARED', before: expect.objectContaining({ status: 'present' }) });
+  });
+
+  it('a legacy mark saved without a version is edited and cleared as version 0, not retried into contention', async () => {
+    const db = school();
+    const legacy = (studentId: string) => {
+      const key = EntityKeyBuilder.sectionAttendance(DATE, 'sec-a', studentId);
+      db.rows.set(key, { entityKey: key, studentId, sectionId: 'sec-a', status: 'absent' });
+    };
+    legacy('stu-1');
+    legacy('stu-2');
+    const [edited] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present', 0)]));
+    expect(edited).toMatchObject({ result: 'updated', version: 1 });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'present', version: 1 });
+    const [cleared] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [{ studentId: 'stu-2', op: 'clear' }]));
+    expect(cleared).toMatchObject({ result: 'cleared' });
+    expect(db.mark('sec-a', 'stu-2')).toBeUndefined();
+    expect(db.ddb.transactWrite).toHaveBeenCalledTimes(2);
+  });
+
+  it('bulk: each row keeps its own version and outcome', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    const out = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-1', 'absent', 0), set('stu-2', 'present')]));
+    expect(out.map((o) => o.result)).toEqual(['conflict', 'created']);
+  });
+});
+
+describe('AttendanceDayWriter — one owner per day', () => {
+  it('another section may add Late or Excused, but not Present or Absent, while the first owns the day', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    const [owned] = await db.writer.write({} as never, ctx, req('sec-b', 'm2', [set('stu-1', 'absent')]));
+    expect(owned).toEqual({ studentId: 'stu-1', result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'sec-a', ownerStatus: 'present' });
+    expect(db.mark('sec-b', 'stu-1')).toBeUndefined();
+    const [late] = await db.writer.write({} as never, ctx, req('sec-b', 'm3', [set('stu-1', 'late')]));
+    expect(late).toMatchObject({ result: 'created', ownerSectionId: 'sec-a' });
+  });
+
+  it('concurrent first writes: the loser re-reads, finds the day owned and writes nothing contradictory', async () => {
+    const db = school();
+    // sec-b's first Present commits after sec-a read the empty day and before sec-a commits.
+    db.land(() => {
+      db.rows.set(EntityKeyBuilder.sectionAttendance(DATE, 'sec-b', 'stu-1'), { entityKey: EntityKeyBuilder.sectionAttendance(DATE, 'sec-b', 'stu-1'), status: 'present', version: 1 });
+      db.rows.set(DayStateKeys.entityKey(DATE, 'stu-1'), {
+        entityKey: DayStateKeys.entityKey(DATE, 'stu-1'), schoolId: SCHOOL, studentId: 'stu-1', date: DATE, policy: 'daily_presence',
+        sections: { 'sec-b': { status: 'present', attendingSince: '2027-01-05T07:59:59Z', version: 1 } }, ownerSectionId: 'sec-b', version: 1,
+      });
+    });
+    const [a] = await db.writer.write({} as never, ctx, req('sec-a', 'ma', [set('stu-1', 'present')]));
+    expect(a).toEqual({ studentId: 'stu-1', result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'sec-b', ownerStatus: 'present' });
+    expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
+    expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-b', version: 1 });
+    expect(db.ddb.transactWrite).toHaveBeenCalledTimes(2);
+  });
+
+  it('a Late from another section landing mid-save is retried, not lost', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    db.land(() => {
+      const day = db.day('stu-1')!;
+      db.rows.set(DayStateKeys.entityKey(DATE, 'stu-1'), { ...day, sections: { ...day.sections, 'sec-b': { status: 'late', version: 1 } }, version: day.version + 1 });
+    });
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-1', 'remote', 1)]));
+    expect(out).toMatchObject({ result: 'updated', version: 2 });
+    expect(db.day('stu-1')!.sections).toMatchObject({ 'sec-a': { status: 'remote' }, 'sec-b': { status: 'late' } });
+  });
+
+  it(`gives up with 409 ATTENDANCE_CONTENDED after ${MAX_ATTEMPTS} lost races`, async () => {
+    const db = school();
+    const bump = () => {
+      const key = DayStateKeys.entityKey(DATE, 'stu-1');
+      const day = db.rows.get(key) ?? { entityKey: key, sections: {}, policy: 'daily_presence', version: 0 };
+      db.rows.set(key, { ...day, version: day.version + 1 });
+      db.land(bump);
+    };
+    db.land(bump);
+    await expect(db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'excused')])))
+      .rejects.toMatchObject({ response: { code: 'ATTENDANCE_CONTENDED' } });
+    expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
+  });
+});
+
+describe('AttendanceDayWriter — retries of the same save', () => {
+  it('the same mutationId and payload replays the first outcome with no new writes or audit rows', async () => {
+    const db = school();
+    const first = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-1', 'late', 1)]));
+    const writes = db.writes.length;
+    const again = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    expect(again).toEqual([{ ...first[0], replayed: true }]);
+    expect(db.writes).toHaveLength(writes);
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'late', version: 2 });
+  });
+
+  it('the same mutationId with another payload is IDEMPOTENCY_CONFLICT', async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'absent')]));
+    expect(out).toEqual({ studentId: 'stu-1', result: 'refused', code: 'IDEMPOTENCY_CONFLICT' });
+  });
+
+  it('a refusal is the save\'s outcome: its retry replays the refusal', async () => {
+    const db = school();
+    db.section('sec-a', { status: 'closed' });
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    db.section('sec-a');
+    const [again] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    expect(again).toMatchObject({ result: 'refused', code: 'SECTION_CLOSED', replayed: true });
+  });
+});
+
+describe('AttendanceDayWriter — the classroom and roster decide, with no side effects on refusal', () => {
+  it.each([
+    ['a closed classroom', (db: ReturnType<typeof table>) => db.section('sec-a', { status: 'closed' }), 'SECTION_CLOSED'],
+    ['a deleted classroom', (db: ReturnType<typeof table>) => db.section('sec-a', { isActive: false }), 'SECTION_DELETED'],
+    ['a missing classroom', (db: ReturnType<typeof table>) => db.rows.delete(EntityKeyBuilder.section(SCHOOL, 'sec-a')), 'SECTION_NOT_FOUND'],
+    ['a student not on the roster that day', (db: ReturnType<typeof table>) => db.enroll('sec-a', 'stu-1', { isActive: false, endDate: '2027-01-01' }), 'ATTENDANCE_STUDENT_NOT_ON_ROSTER'],
+  ])('%s refuses with no mark, day-state or audit row', async (_label, arrange, code) => {
+    const db = school();
+    arrange(db);
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    expect(out).toMatchObject({ result: 'refused', code });
+    expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
+    expect(db.day('stu-1')).toBeUndefined();
+    expect(db.events).toEqual([]);
+  });
+
+  it('a drop or a close landing between the read and the commit aborts the save, and the re-read refuses it', async () => {
+    const db = school();
+    db.land(() => db.enroll('sec-a', 'stu-1', { isActive: false, endDate: '2027-01-01', updatedAt: '2027-01-05T07:59:00Z' }));
+    const [dropped] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    expect(dropped).toMatchObject({ result: 'refused', code: 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' });
+    db.land(() => db.section('sec-a', { status: 'closed' }));
+    const [closed] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [set('stu-2', 'present')]));
+    expect(closed).toMatchObject({ result: 'refused', code: 'SECTION_CLOSED' });
+    expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
+    expect(db.mark('sec-a', 'stu-2')).toBeUndefined();
+  });
+
+  it('an unresolved attendance policy is refused, never counted under another policy', async () => {
+    const db = school();
+    await expect(db.writer.write({} as never, ctx, { ...req('sec-a', 'm1', [set('stu-1', 'present')]), policy: undefined as never }))
+      .rejects.toMatchObject({ code: 'ATTENDANCE_POLICY_UNAVAILABLE' });
+  });
+});
+
+describe('AttendanceDayWriter — not active on its own', () => {
+  it('no route, service or module uses it yet: the school-level cutover (#1660) is its only consumer', () => {
+    const { execFileSync } = jest.requireActual('child_process') as typeof import('child_process');
+    const root = require('path').resolve(__dirname, '..');
+    const users = execFileSync('grep', ['-rl', '--include=*.ts', 'attendance-day-writer', root], { encoding: 'utf8' })
+      .split('\n').filter((f: string) => f && !f.includes('/attendance-day/'));
+    expect(users).toEqual([]);
+  });
+});
