@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenEx
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
-import { cmpMoney, sumMoney } from '../common/utils/money';
+import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
@@ -366,6 +366,25 @@ export class RefundsService {
     return this.applyTransition(client, context, schoolId, existing, 'processing');
   }
 
+  /** What other completed requests on this payment have already claimed of its refunds. */
+  private async completedAmountOnPayment(
+    schoolId: string,
+    paymentId: string,
+    exceptRefundId: string,
+    context: RequestContext,
+  ): Promise<number> {
+    let claimed = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await this.list(schoolId, context, { status: 'completed', limit: 200, cursor });
+      for (const r of page.items) {
+        if (r.paymentId === paymentId && r.id !== exceptRefundId) claimed = addMoney(claimed, r.amount);
+      }
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+    } while (cursor);
+    return claimed;
+  }
+
   /**
    * Closes a request whose money has actually been returned.
    *
@@ -397,7 +416,9 @@ export class RefundsService {
       });
     }
 
-    const refunded = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    const refundedOnPayment = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    const alreadyClosed = await this.completedAmountOnPayment(schoolId, existing.paymentId, refundId, context);
+    const refunded = subMoney(refundedOnPayment, alreadyClosed);
     if (cmpMoney(refunded, existing.amount) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
