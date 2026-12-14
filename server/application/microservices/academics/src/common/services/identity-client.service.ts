@@ -850,12 +850,13 @@ export class IdentityClientService {
   async getSchoolStaff(
     schoolId: string,
     context: RequestContext,
-    filters?: { role?: string; limit?: number },
+    filters?: { role?: string; limit?: number; cursor?: string },
   ): Promise<StaffListResponse> {
     try {
       const params: Record<string, any> = {};
       if (filters?.role) params.role = filters.role;
       if (filters?.limit) params.limit = filters.limit;
+      if (filters?.cursor) params.cursor = filters.cursor;
 
       const response = await this.httpClient.get<StaffListResponse>(
         `${this.identityServiceUrl}/schools/${schoolId}/staff`,

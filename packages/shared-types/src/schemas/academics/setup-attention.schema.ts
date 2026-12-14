@@ -1,0 +1,94 @@
+/**
+ * edforge-saas-frontend#1050, #1735, #1736 — the school's setup problems an
+ * admin or principal has to decide, each naming the classrooms it touches:
+ * `GET /academics/sections?schoolId=&view=attention[&academicYearId=][&date=]`.
+ *
+ * Only what the server could read is reported: a check whose read failed is
+ * named in `unchecked` instead of being reported as clear.
+ */
+import { z } from 'zod';
+import { dateSchema } from '../common';
+
+export const sectionAttentionQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  view: z.literal('attention'),
+  /** Default: the school's current year. */
+  academicYearId: z.string().uuid().optional(),
+  /** The first day the bell checks look at (default today); they look at the next school day of each weekday from it. */
+  date: dateSchema.optional(),
+});
+export type SectionAttentionQueryDto = z.infer<typeof sectionAttentionQuerySchema>;
+
+export const attentionSectionSchema = z.object({
+  sectionId: z.string(),
+  name: z.string(),
+  gradeLevels: z.array(z.string()),
+  /** Students on the roster (small_roster only). */
+  enrolled: z.number().int().optional(),
+});
+export type AttentionSectionDto = z.infer<typeof attentionSectionSchema>;
+
+export const ATTENTION_KINDS = [
+  'inactive_teacher',
+  'no_meetings',
+  'untimed_period',
+  'teacher_clash',
+  'no_days_off',
+  'small_roster',
+] as const;
+export type AttentionKind = (typeof ATTENTION_KINDS)[number];
+
+const base = {
+  /** `blocker`: classes cannot run as planned; `check`: may be intended, the admin confirms. */
+  severity: z.enum(['blocker', 'check']),
+  sections: z.array(attentionSectionSchema),
+};
+
+export const attentionItemSchema = z.discriminatedUnion('kind', [
+  /** The classrooms' teacher of record or another member of their staff is not active. */
+  z.object({
+    kind: z.literal('inactive_teacher'),
+    ...base,
+    staffId: z.string(),
+    staffName: z.string().nullable(),
+    employmentStatus: z.string(),
+  }),
+  /** Open classrooms with no weekly periods. */
+  z.object({ kind: z.literal('no_meetings'), ...base }),
+  /** Classrooms meet in a class period that the bell for their grade does not time, so those meetings do not take place. */
+  z.object({
+    kind: z.literal('untimed_period'),
+    ...base,
+    classPeriodId: z.string(),
+    periodName: z.string().nullable(),
+    bellScheduleId: z.string().nullable(),
+    bellName: z.string().nullable(),
+    /** Weekdays (0 = Sunday) on which it happens. */
+    weekdays: z.array(z.number().int().min(0).max(6)),
+  }),
+  /** One person on the staff of two classrooms that meet at the same time. */
+  z.object({
+    kind: z.literal('teacher_clash'),
+    ...base,
+    staffId: z.string(),
+    staffName: z.string().nullable(),
+    periodName: z.string().nullable(),
+    weekdays: z.array(z.number().int().min(0).max(6)),
+  }),
+  /** The year has no closed day other than the weekly days off. */
+  z.object({ kind: z.literal('no_days_off'), ...base, academicYearId: z.string() }),
+  /** Classrooms of the same class group with fewer students than the group's largest classroom. */
+  z.object({ kind: z.literal('small_roster'), ...base, sectionNumber: z.string(), groupSize: z.number().int() }),
+]);
+export type AttentionItemDto = z.infer<typeof attentionItemSchema>;
+
+export const sectionAttentionResponseSchema = z.object({
+  schoolId: z.string(),
+  academicYearId: z.string().nullable(),
+  /** The school days the bell and clash checks looked at. */
+  checkedDates: z.array(dateSchema),
+  items: z.array(attentionItemSchema),
+  /** Checks that could not run because a read failed. */
+  unchecked: z.array(z.enum(ATTENTION_KINDS)),
+});
+export type SectionAttentionResponseDto = z.infer<typeof sectionAttentionResponseSchema>;
