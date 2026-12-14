@@ -98,6 +98,7 @@ if [[ "$*" == *post-deploy-roles.ts* ]]; then
   echo "debug $SMOKE_PERSONAS_KEY"
   if [[ -n "${FAKE_ROLES_FAIL:-}" ]]; then
     echo "  FAIL parent     GET /finance/schools/{schoolId}/payments 200 (want deny)"
+    echo "  FAIL leak@example.com GET /x 200 (want deny)"
     echo "ROLES_RESULT passed=9 total=10"
     exit 1
   fi
@@ -382,6 +383,8 @@ reset_fixtures
 RT_STATE="$(mktemp -d "$WORK/state.XXXX")"
 RT_OUT="$(retest_run "$RT_STATE" FAKE_ROLES_FAIL=1)" && RT_RC=0 || RT_RC=$?
 check "a failing role check fails the retest" '[[ "$RT_RC" -ne 0 ]] && grep -q "post-deploy retest failed" <<< "$RT_OUT"'
+check "retest-failures lists the failed role check without timing and drops unsafe lines" \
+  '[[ "$(env MODE=retest EDFORGE_RUNNER_STATE_DIR="$RT_STATE" bash "$T/scripts/deploy/codebuild-run.sh" retest-failures)" == "parent GET /finance/schools/{schoolId}/payments 200 (want deny)" ]]'
 check "retest receipt is RED after a role failure" '[[ "$(retest_receipt "$RT_STATE")" == "smoke=3/3;roles=9/10;verdict=RED" ]]'
 
 reset_fixtures
