@@ -222,10 +222,10 @@ describe('paper sitting (#1743)', () => {
     expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '06:00', endTime: '09:00' }).success).toBe(true);
   });
 
-  it('refuses one time alone, times without a day, or an end before the start', () => {
-    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '06:00' }).success).toBe(false);
-    expect(createExamCourseSchema.safeParse({ ...base, startTime: '06:00', endTime: '09:00' }).success).toBe(false);
-    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '09:00', endTime: '09:00' }).success).toBe(false);
+  it('leaves sitting checks to the service so it can name PAPER_SITTING_INVALID', () => {
+    expect(createExamCourseSchema.safeParse({ ...base, sittingDate: '2027-01-06', startTime: '09:00', endTime: '09:00' }).success).toBe(true);
+    expect(paperSittingIssue({ sittingDate: '2027-01-06', startTime: '06:00' })?.path).toBe('endTime');
+    expect(paperSittingIssue({ startTime: '06:00', endTime: '09:00' })?.path).toBe('sittingDate');
   });
 
   it('lets an update clear the sitting with null', () => {

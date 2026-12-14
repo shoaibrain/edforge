@@ -23,7 +23,7 @@ import {
   BellScheduleKeyBuilder,
   createBellScheduleEntity,
   calculateTotalInstructionalTime,
-  validatePeriodsNoOverlap,
+  findOverlappingPeriods,
 } from '../common/entities/bell-schedule.entity';
 import {
   CalendarDate,
@@ -60,6 +60,24 @@ const shiftDay = (iso: string, by: number) => {
 };
 const dayAfter = (iso: string) => shiftDay(iso, 1);
 const dayBefore = (iso: string) => shiftDay(iso, -1);
+
+const supersededEndsOf = (superseded: BellSchedule[]) =>
+  superseded.map((o) => ({ bellScheduleId: o.bellScheduleId, previousEndDate: o.endDate ?? null, ...(o.isDefault && { wasDefault: true }) }));
+
+function assertPeriodsUsable(classPeriods: Array<{ startTime: string; endTime: string; classPeriodName?: string }>): void {
+  if (classPeriods.length === 0) {
+    throw new BadRequestException({ code: 'BELL_NO_CLASS_PERIOD', message: 'A bell needs at least one class period' });
+  }
+  const clash = findOverlappingPeriods(classPeriods as any);
+  if (clash) {
+    const [a, b] = clash;
+    throw new ConflictException({
+      code: 'BELL_PERIODS_OVERLAP',
+      message: `${a.classPeriodName ?? 'A period'} (${a.startTime}-${a.endTime}) overlaps ${b.classPeriodName ?? 'the next period'} (${b.startTime}-${b.endTime})`,
+      meta: { periods: [a, b].map((p) => ({ classPeriodName: p.classPeriodName, startTime: p.startTime, endTime: p.endTime })) },
+    });
+  }
+}
 
 /**
  * Exhaustive classification of every Ed-Fi `PeriodType` for school-hours
@@ -129,9 +147,7 @@ export class BellScheduleService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Validate no overlapping periods within this schedule
-    if (!validatePeriodsNoOverlap(createDto.classPeriods as any)) {
-      throw new ConflictException('Class periods within this schedule have overlapping times');
-    }
+    assertPeriodsUsable(createDto.classPeriods);
 
     await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, context, createDto);
     const graded = (createDto.isActive ?? true) && (createDto.gradeLevels?.length ?? 0) > 0;
@@ -182,6 +198,7 @@ export class BellScheduleService {
       },
     );
 
+    if (superseded.length > 0) entity.supersededEnds = supersededEndsOf(superseded);
     if (entity.isActive !== false && (entity.dayType ?? 'regular') === 'regular' && (superseded.length > 0 || entity.endDate)) {
       const changes = new Map<string, BellSchedule | null>(superseded.map((o) => [o.bellScheduleId, { ...o, endDate: predecessorEnd }]));
       changes.set(entity.bellScheduleId, entity);
@@ -379,9 +396,7 @@ export class BellScheduleService {
 
     let blocks: CreateBellScheduleDto['classPeriods'] | undefined;
     if (updateDto.classPeriods) {
-      if (!validatePeriodsNoOverlap(updateDto.classPeriods as any)) {
-        throw new ConflictException('Class periods within this schedule have overlapping times');
-      }
+      assertPeriodsUsable(updateDto.classPeriods);
       const stored = new Set((entity.classPeriods ?? []).map((p) => p.classPeriodId).filter((id): id is string => !!id));
       blocks = await this.resolveClassPeriodRefs(client, schoolId, updateDto.classPeriods, context, stored);
     }
@@ -517,9 +532,16 @@ export class BellScheduleService {
       return this.toResponse(updateDto.isDefault === true ? { ...entity, isDefault: true } : entity);
     }
 
-    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy');
+    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', 'version = if_not_exists(version, :v0) + :v1');
     values[':updatedAt'] = new Date().toISOString();
     values[':updatedBy'] = context.userId;
+    values[':v0'] = 0;
+    values[':v1'] = 1;
+
+    if (superseded.length > 0) {
+      updates.push('supersededEnds = :supersededEnds');
+      values[':supersededEnds'] = supersededEndsOf(superseded);
+    }
 
     const expression = `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
     let updated: BellSchedule;
@@ -589,7 +611,10 @@ export class BellScheduleService {
     }
 
     const today = todayIso();
-    await this.assertKeepsCoverage(client, schoolId, context, new Map([[bellScheduleId, null]]), today);
+    const reopened = await this.endsToRestore(client, context, entity);
+    const changes = new Map<string, BellSchedule | null>(reopened.map((r) => [r.bell.bellScheduleId, { ...r.bell, endDate: r.previousEndDate ?? undefined }]));
+    changes.set(bellScheduleId, null);
+    await this.assertKeepsCoverage(client, schoolId, context, changes, today);
     const future = await this.dynamoDBClient.firstMatch<CalendarDate>(
       client,
       context.tenantId,
@@ -608,11 +633,39 @@ export class BellScheduleService {
       });
     }
 
-    await this.dynamoDBClient.deleteItem(
-      client,
-      context.tenantId,
-      BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
-    );
+    if (reopened.length > 0) {
+      const table = this.dynamoDBClient.getTableName();
+      const now = new Date().toISOString();
+      await this.dynamoDBClient.transactWrite(client, [
+        { Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: entity.entityKey }, ConditionExpression: 'attribute_exists(entityKey)' } },
+        ...reopened.map((r) => ({
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: r.bell.entityKey },
+            UpdateExpression: r.previousEndDate
+              ? 'SET endDate = :prev, updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :v0) + :v1'
+              : 'REMOVE endDate SET updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :v0) + :v1',
+            ConditionExpression: 'attribute_exists(entityKey) AND endDate = :cur',
+            ExpressionAttributeValues: { ':cur': r.bell.endDate, ':now': now, ':by': context.userId, ':v0': 0, ':v1': 1, ...(r.previousEndDate && { ':prev': r.previousEndDate }) },
+          },
+        })),
+      ]);
+      for (const r of reopened) {
+        await this.auditedWrite.emit(context, {
+          schoolId, targetEntity: 'BELL_SCHEDULE', targetEntityId: r.bell.bellScheduleId, action: 'update', changes: fieldsOnly(['endDate']),
+        });
+      }
+      const defaultBell = reopened.find((r) => r.wasDefault);
+      if (defaultBell) {
+        await this.claimDefault(client, schoolId, defaultBell.bell.entityKey, context, this.setDefaultItem(defaultBell.bell.entityKey, context));
+      }
+    } else {
+      await this.dynamoDBClient.deleteItem(
+        client,
+        context.tenantId,
+        BellScheduleKeyBuilder.bellSchedule(schoolId, bellScheduleId),
+      );
+    }
 
     this.logger.log(`BellSchedule deleted: ${bellScheduleId} from school ${schoolId}`);
     await this.auditedWrite.emit(context, {
@@ -922,6 +975,24 @@ export class BellScheduleService {
     }
   }
 
+  /**
+   * #1762 — the bells a confirmed swap ended, still ending the day before this
+   * bell starts, so deleting this bell can give them their old end back. A bell
+   * someone has changed since keeps what it has.
+   */
+  private async endsToRestore(client: DynamoDBDocumentClient, context: RequestContext, entity: BellSchedule) {
+    const recorded = entity.supersededEnds ?? [];
+    if (recorded.length === 0) return [];
+    const swapEnd = dayBefore(entity.effectiveDate);
+    const rows = await Promise.all(recorded.map(async (r) => ({
+      r,
+      bell: await this.dynamoDBClient.getItem<BellSchedule>(client, context.tenantId, BellScheduleKeyBuilder.bellSchedule(entity.schoolId, r.bellScheduleId)),
+    })));
+    return rows.flatMap(({ r, bell }) => bell && bell.endDate === swapEnd
+      ? [{ bell, previousEndDate: r.previousEndDate, wasDefault: r.wasDefault === true }]
+      : []);
+  }
+
   /** Transaction items that end each superseded bell the day before its successor starts. */
   private endPredecessors(superseded: BellSchedule[], end: string, start: string, context: RequestContext, now: string) {
     const table = this.dynamoDBClient.getTableName();
@@ -929,9 +1000,9 @@ export class BellScheduleService {
       Update: {
         TableName: table,
         Key: { tenantId: context.tenantId, entityKey: o.entityKey },
-        UpdateExpression: 'SET endDate = :end, updatedAt = :now, updatedBy = :by',
+        UpdateExpression: 'SET endDate = :end, updatedAt = :now, updatedBy = :by, version = if_not_exists(version, :v0) + :v1',
         ConditionExpression: 'attribute_exists(entityKey) AND (attribute_not_exists(endDate) OR endDate >= :start)',
-        ExpressionAttributeValues: { ':end': end, ':start': start, ':now': now, ':by': context.userId },
+        ExpressionAttributeValues: { ':end': end, ':start': start, ':now': now, ':by': context.userId, ':v0': 0, ':v1': 1 },
       },
     }));
   }
