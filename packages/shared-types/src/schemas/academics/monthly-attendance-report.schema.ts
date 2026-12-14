@@ -31,8 +31,56 @@ export const monthlyAttendanceReportRowSchema = z.object({
    * grade does not map.
    */
   reportingGradeLevel: z.string().optional(),
+  /** #1675: half days among `presentDays`. */
+  halfDays: z.number().int().min(0).optional(),
+  /** #1675: policy-weighted attended days to one decimal (half day 0.5). */
+  attendedDays: z.number().min(0).optional(),
+  /** #1675: whole attended days, half up, as IEMIS takes them. */
+  iemisAttendanceDays: z.number().int().min(0).optional(),
+  /** #1655: attendedDays ÷ schoolDays, percent to one decimal; null with no school days. */
+  expectedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1655: attendedDays ÷ totalSchoolDays; null with no recorded day. */
+  markedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1655: totalSchoolDays ÷ schoolDays; null with no school days. */
+  coveragePct: z.number().min(0).max(100).nullable().optional(),
 });
 export type MonthlyAttendanceReportRowDto = z.infer<typeof monthlyAttendanceReportRowSchema>;
+
+export const attendanceMetricsTotalsSchema = z.object({
+  schoolDays: z.number().int().min(0),
+  totalSchoolDays: z.number().int().min(0),
+  attendedDays: z.number().min(0),
+  iemisAttendanceDays: z.number().int().min(0),
+  expectedRate: z.number().min(0).max(100).nullable(),
+  markedRate: z.number().min(0).max(100).nullable(),
+  coveragePct: z.number().min(0).max(100).nullable(),
+});
+export type AttendanceMetricsTotalsDto = z.infer<typeof attendanceMetricsTotalsSchema>;
+
+export const MONTHLY_ATTENDANCE_ANOMALY_KINDS = ['orphan', 'out_of_span', 'off_calendar', 'pending', 'undated_exit'] as const;
+
+/**
+ * #1670: `orphan` — a record for a student with no valid membership in the
+ * year; `out_of_span` — a record before entry or after exit; `off_calendar` —
+ * a record on a day that is not a school day; `pending` — records of a
+ * student whose only association is pending or provisional; `undated_exit` —
+ * records of a student whose only association ended with no exit date. None
+ * of these count; history is never deleted. `pendingStudents` and
+ * `undatedExitStudents` count students, the others count records.
+ */
+export const monthlyAttendanceAnomaliesSchema = z.object({
+  orphanRecords: z.number().int().min(0),
+  outOfSpanRecords: z.number().int().min(0),
+  offCalendarRecords: z.number().int().min(0),
+  pendingStudents: z.number().int().min(0),
+  undatedExitStudents: z.number().int().min(0),
+  items: z.array(z.object({
+    studentId: z.string(),
+    kind: z.enum(MONTHLY_ATTENDANCE_ANOMALY_KINDS),
+    dates: z.array(z.string()),
+  })),
+});
+export type MonthlyAttendanceAnomaliesDto = z.infer<typeof monthlyAttendanceAnomaliesSchema>;
 
 export const monthlyAttendanceReportResponseSchema = z.object({
   schoolId: z.string(),
@@ -57,6 +105,12 @@ export const monthlyAttendanceReportResponseSchema = z.object({
   reportingGradeUnmappedCount: z.number().int().min(0),
   rowCount: z.number().int().min(0),
   rows: z.array(monthlyAttendanceReportRowSchema),
+  /** #1675: the rows summed (rates from the sums, never a mean of row rates). */
+  totals: attendanceMetricsTotalsSchema.optional(),
+  /** #1670: records and students that cannot enter the official counts. */
+  anomalies: monthlyAttendanceAnomaliesSchema.optional(),
+  /** #1655: false while any anomaly is unresolved; an incomplete return must not be filed as final. */
+  complete: z.boolean().optional(),
   /** ACAD-7.B04 (#1250.4): with `format=auto`, the return in the template of the school's archetype. */
   file: z.object({
     templateId: z.string(),
