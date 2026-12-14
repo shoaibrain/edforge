@@ -31,7 +31,7 @@ import { createHmac } from 'crypto';
 import { Api, assertTestTenant, claimsOf, FetchLike, itemsOf, ok, tenantOfToken } from './lib/qa-harness';
 import { checkedOutput, signIn } from './post-deploy-readonly';
 
-export const ROLES = ['principal', 'teacher', 'accountant', 'staff', 'counselor', 'parent', 'student'] as const;
+export const ROLES = ['principal', 'vice-principal', 'teacher', 'accountant', 'staff', 'counselor', 'nurse', 'parent', 'student'] as const;
 export type Role = (typeof ROLES)[number];
 type Access = 'allow' | 'deny';
 
@@ -44,24 +44,45 @@ export interface RoleProbe {
 
 const A: Access = 'allow';
 const D: Access = 'deny';
-const row = (principal: Access, teacher: Access, accountant: Access, staff: Access, counselor: Access, parent: Access, student: Access) =>
-  ({ principal, teacher, accountant, staff, counselor, parent, student });
+const row = (
+  principal: Access,
+  vicePrincipal: Access,
+  teacher: Access,
+  accountant: Access,
+  staff: Access,
+  counselor: Access,
+  nurse: Access,
+  parent: Access,
+  student: Access,
+): Record<Role, Access> => ({
+  principal,
+  'vice-principal': vicePrincipal,
+  teacher,
+  accountant,
+  staff,
+  counselor,
+  nurse,
+  parent,
+  student,
+});
 
 export const ROLE_MATRIX: readonly RoleProbe[] = [
-  { path: '/users/me', expect: row(A, A, A, A, A, A, A) },
-  { path: '/schools/{schoolId}', expect: row(A, A, A, A, A, A, A) },
-  { path: '/tenants/my/settings', expect: row(A, A, A, A, A, A, A) },
-  { path: '/users', expect: row(D, D, D, D, D, D, D) },
-  { path: '/academics/students', schoolQuery: true, expect: row(A, A, A, A, A, A, A) },
-  { path: '/academics/sections', schoolQuery: true, expect: row(A, A, D, A, A, D, D) },
-  { path: '/academics/courses', schoolQuery: true, expect: row(A, A, D, D, D, A, A) },
-  { path: '/academics/exams', schoolQuery: true, expect: row(A, A, D, D, D, D, D) },
-  { path: '/schools/{schoolId}/academic-years', expect: row(A, A, A, A, A, A, A) },
-  { path: '/schools/{schoolId}/staff', expect: row(A, A, A, A, A, D, D) },
-  { path: '/finance/schools/{schoolId}/fee-structures', expect: row(A, D, A, A, D, A, A) },
-  { path: '/finance/schools/{schoolId}/student-accounts/summary', expect: row(A, D, A, D, D, D, D) },
-  { path: '/finance/schools/{schoolId}/invoices', expect: row(A, D, A, D, D, A, A) },
-  { path: '/finance/schools/{schoolId}/payments', expect: row(A, D, A, D, D, D, D) },
+  { path: '/users/me', expect: row(A, A, A, A, A, A, A, A, A) },
+  { path: '/schools/{schoolId}', expect: row(A, A, A, A, A, A, A, A, A) },
+  { path: '/tenants/my/settings', expect: row(A, A, A, A, A, A, A, A, A) },
+  { path: '/users', expect: row(D, D, D, D, D, D, D, D, D) },
+  { path: '/academics/students', schoolQuery: true, expect: row(A, A, A, A, A, A, A, A, A) },
+  { path: '/academics/sections', schoolQuery: true, expect: row(A, A, A, D, A, A, D, D, D) },
+  { path: '/academics/courses', schoolQuery: true, expect: row(A, A, A, D, D, D, D, A, A) },
+  { path: '/academics/exams', schoolQuery: true, expect: row(A, A, A, D, D, D, D, D, D) },
+  { path: '/schools/{schoolId}/academic-years', expect: row(A, A, A, A, A, A, A, A, A) },
+  { path: '/schools/{schoolId}/staff', expect: row(A, A, A, A, A, A, A, D, D) },
+  { path: '/finance/schools/{schoolId}/fee-structures', expect: row(A, A, D, A, A, D, D, A, A) },
+  { path: '/finance/schools/{schoolId}/student-accounts/summary', expect: row(A, A, D, A, D, D, D, D, D) },
+  { path: '/finance/schools/{schoolId}/invoices', expect: row(A, A, D, A, D, D, D, A, A) },
+  { path: '/finance/schools/{schoolId}/student-accounts', expect: row(A, A, D, A, D, D, D, D, D) },
+  { path: '/finance/schools/{schoolId}/audit', expect: row(A, A, D, A, D, D, D, D, D) },
+  { path: '/finance/schools/{schoolId}/payments', expect: row(A, A, D, A, D, D, D, D, D) },
 ];
 
 /** Lists whose rows are scoped by role: these roles may never see more rows than the principal. */
