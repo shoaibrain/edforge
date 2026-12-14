@@ -73,3 +73,26 @@ export const endAgreementSchema = z.object({
   reason: z.string().min(1).max(500),
 });
 export type EndAgreementDto = z.infer<typeof endAgreementSchema>;
+
+/** #1504 — `POST drawer-closes`: the signed-in cashier counts their own cash for a school day. */
+export const closeDrawerSchema = z.object({
+  day: z.string().date(),
+  countedCash: z.number().min(0).max(100_000_000),
+  note: z.string().max(500).optional(),
+});
+export type CloseDrawerDto = z.infer<typeof closeDrawerSchema>;
+
+export const drawerCloseSchema = z.object({
+  schoolId: z.string(),
+  day: z.string(),
+  cashierId: z.string(),
+  /** Cash taken by the cashier that day, net of refunds on those payments. */
+  expectedCash: z.number(),
+  countedCash: z.number(),
+  /** `countedCash - expectedCash`; negative is short. */
+  difference: z.number(),
+  paymentCount: z.number().int(),
+  note: z.string().optional(),
+  closedAt: z.string(),
+});
+export type DrawerClose = z.infer<typeof drawerCloseSchema>;
