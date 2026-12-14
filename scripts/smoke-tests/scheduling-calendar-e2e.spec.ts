@@ -117,7 +117,7 @@ describe('helpers', () => {
     expect(weekdayNumber('2026-12-13')).toBe(0);
   });
   it('compares snapshots without printing ids', () => {
-    const s: Snapshot = { bellSets: 5, defaultBell: 'a', classPeriods: 2, sections: 33, courses: 10, calendarBlocks: 12, instructionalDays: 274, totalDays: 365 };
+    const s: Snapshot = { bellSets: 5, defaultBell: 'a', classPeriods: 2, sections: 33, courses: 10, calendarBlocks: 12, bellEnds: 'a:open' };
     expect(snapshotDiff(s, s)).toEqual([]);
     expect(snapshotDiff(s, { ...s, bellSets: 6, defaultBell: 'b' })).toEqual(['bellSets 5 → 6', 'the default bell changed']);
   });

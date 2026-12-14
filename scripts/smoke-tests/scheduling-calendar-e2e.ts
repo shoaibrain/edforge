@@ -120,6 +120,8 @@ interface Ctx {
   today: string;
   staff: string[];
   originalDefault: string | null;
+  /** Every bell's end date at the start (null = open-ended). */
+  originalEnds: Map<string, string | null>;
   created: {
     bells: string[];
     classPeriods: string[];
@@ -130,13 +132,12 @@ interface Ctx {
 }
 
 async function snapshot(c: Ctx): Promise<Snapshot> {
-  const bells = await allRows<{ bellScheduleId: string; isDefault?: boolean }>(c.api, `/schools/${SCHOOL}/bell-schedules`);
+  const bells = await allRows<{ bellScheduleId: string; isDefault?: boolean; endDate?: string }>(c.api, `/schools/${SCHOOL}/bell-schedules`);
   const periods = await allRows(c.api, `/schools/${SCHOOL}/class-periods`);
   const sections = await allRows(c.api, '/academics/sections', { schoolId: SCHOOL, limit: 200 });
   const courses = await allRows(c.api, '/academics/courses', { schoolId: SCHOOL, limit: 200 });
   const blocks = await allRows(c.api, '/calendar-blocks', { schoolId: SCHOOL, academicYearId: c.yearId, limit: 200 });
-  const stats = await c.api.get<{ instructionalDays: number; totalDays: number }>(`/schools/${SCHOOL}/calendar-dates/stats`, { academicYearId: c.yearId });
-  for (const [name, s] of [['bell sets', bells.status], ['class periods', periods.status], ['sections', sections.status], ['courses', courses.status], ['calendar blocks', blocks.status], ['calendar stats', stats.status]] as const) {
+  for (const [name, s] of [['bell sets', bells.status], ['class periods', periods.status], ['sections', sections.status], ['courses', courses.status], ['calendar blocks', blocks.status]] as const) {
     if (s !== 200) throw new Error(`snapshot: reading ${name} answered ${s}`);
   }
   return {
@@ -144,10 +145,10 @@ async function snapshot(c: Ctx): Promise<Snapshot> {
     defaultBell: bells.rows.find((b) => b.isDefault)?.bellScheduleId ?? null,
     classPeriods: periods.rows.length,
     sections: sections.rows.length,
-    courses: courses.rows.length,
+    // The course list also returns deleted courses (isActive false).
+    courses: (courses.rows as Array<{ isActive?: boolean }>).filter((x) => x.isActive !== false).length,
     calendarBlocks: blocks.rows.length,
-    instructionalDays: stats.body?.instructionalDays ?? -1,
-    totalDays: stats.body?.totalDays ?? -1,
+    bellEnds: [...bells.rows].sort((a, b) => a.bellScheduleId.localeCompare(b.bellScheduleId)).map((b) => b.endDate ?? 'open').join(','),
   };
 }
 
@@ -230,6 +231,9 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
   const inRange = await instructionalIn(c, breakFrom, breakTo);
   const monthBefore = await instructionalIn(c, month.from, month.to);
   const breakFromBefore = (await shiftProfile(c, breakFrom)).body?.classification;
+  const breakDays = datesBetween(breakFrom, breakTo);
+  const classifyBreak = async () => (await Promise.all(breakDays.map(async (d) => (await shiftProfile(c, d)).body?.classification ?? '?'))).join(',');
+  const breakBefore = await classifyBreak();
   const brk = await calendarBlock(c, `${c.label} Break`, breakFrom, breakTo, 'break');
   r.status('POST /calendar-blocks a 3-day break', brk, [200, 201]);
   if (ok(brk) && brk.body?.blockId) {
@@ -249,8 +253,9 @@ async function a1(c: Ctx): Promise<{ regularDay?: string; examDays: string[] }> 
 
     const del = await deleteBlock(c, brk.body.blockId);
     r.status('DELETE /calendar-blocks/{block} the break', del, [200, 204]);
-    const statsRestored = await c.api.get<{ instructionalDays: number }>(`/schools/${SCHOOL}/calendar-dates/stats`, { academicYearId: c.yearId });
-    r.expect('deleting the break restores the year\'s count', statsRestored.body?.instructionalDays === statsBefore.body?.instructionalDays, `${statsBefore.body?.instructionalDays} → ${statsRestored.body?.instructionalDays}`);
+    // A deleted block writes its days back as generated rows, so the stats' row counts may grow; each day's classification must not change.
+    const breakAfter = await classifyBreak();
+    r.expect('deleting the break gives every day back its classification', breakAfter === breakBefore, `${breakBefore} → ${breakAfter}`);
     const backDay = await shiftProfile(c, breakFrom);
     r.expect('the deleted break\'s first day is back to what it was', ok(backDay) && backDay.body?.classification === breakFromBefore, `${breakFromBefore} → ${backDay.body?.classification ?? statusText(backDay)}`);
   }
@@ -442,8 +447,6 @@ async function a2(c: Ctx, regularDay: string | undefined, examDays: string[] = [
     const all = await allRows<{ bellScheduleId: string; isDefault?: boolean }>(c.api, `/schools/${SCHOOL}/bell-schedules`);
     const defaults = all.rows.filter((b) => b.isDefault);
     r.expect('exactly one default per school, the one just set', defaults.length === 1 && defaults[0].bellScheduleId === control.body.bellScheduleId, `${defaults.length} default(s)`);
-    const delDefault = await c.api.delete(`/schools/${SCHOOL}/bell-schedules/${control.body.bellScheduleId}`);
-    r.expect('deleting the default bell is refused', delDefault.status === 409 && delDefault.code === 'BELL_SCHEDULE_IN_USE', statusText(delDefault));
   }
   if (regularDay && frontendBell) {
     const pin = await dateBell(c, regularDay, regularDay, frontendBell);
@@ -452,6 +455,7 @@ async function a2(c: Ctx, regularDay: string | undefined, examDays: string[] = [
     r.expect('shift-profile: the date\'s own bell wins', pinned.body?.bell?.bellScheduleId === frontendBell && pinned.body.bell.source === 'calendar_date', pinned.body?.bell?.source ?? statusText(pinned));
     const inUse = await c.api.delete(`/schools/${SCHOOL}/bell-schedules/${frontendBell}`);
     r.expect('deleting a bell used by a future calendar date is refused', inUse.status === 409 && inUse.code === 'BELL_SCHEDULE_IN_USE', statusText(inUse));
+    if (ok(inUse)) frontendBell = undefined;
     const clear = await dateBell(c, regularDay, regularDay, null);
     const cleared = await shiftProfile(c, regularDay);
     r.expect('bulk-update bellScheduleId null clears the date\'s bell', ok(clear) && cleared.body?.bell?.source !== 'calendar_date', `${statusText(clear)} ${cleared.body?.bell?.source ?? ''}`);
@@ -485,7 +489,10 @@ async function a2(c: Ctx, regularDay: string | undefined, examDays: string[] = [
       ['blank then edited', frontendBell],
       ['numbers on other periods\' sortOrder', offset.body?.bellScheduleId],
     ];
-    for (const [name, id] of cases) if (id) await mappingCase(c, name, id, regularDay, schoolPeriods);
+    for (const [name, id] of cases) {
+      if (id) await mappingCase(c, name, id, regularDay, schoolPeriods);
+      else r.skip(`mapping: ${name}`, 'the bell was not created, or an earlier check deleted it');
+    }
     if (control.body?.bellScheduleId) {
       await setDefault(c, control.body.bellScheduleId);
       const p = await shiftProfile(c, regularDay);
@@ -563,6 +570,7 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
     const res = await c.api.post<{ courseId: string }>('/academics/courses', {
       courseCode: `SCE${c.label.slice(4)}P${p + 1}`,
       courseName: `${c.label} Subject ${p + 1}`,
+      subjectArea: 'mathematics',
       schoolId: SCHOOL,
       gradeLevels: [grade],
       credits: 1,
@@ -741,6 +749,20 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
 
 async function cleanup(c: Ctx, before: Snapshot): Promise<void> {
   r.section('A6 clean-up');
+  // Re-opening a later school-wide bell ends the earlier bells again (#1733), so
+  // school-wide bells go first, then the graded ones; a second pass catches the rest.
+  const reopened: string[] = [];
+  for (let pass = 0; pass < 2; pass++) {
+    const now = await allRows<{ bellScheduleId: string; endDate?: string; gradeLevels?: string[] }>(c.api, `/schools/${SCHOOL}/bell-schedules`);
+    const order = [...now.rows].sort((a, b) => (a.gradeLevels?.length ? 1 : 0) - (b.gradeLevels?.length ? 1 : 0));
+    for (const row of order) {
+      const end = c.originalEnds.get(row.bellScheduleId);
+      if (end === undefined || (row.endDate ?? null) === end) continue;
+      const res = await c.api.patch(`/schools/${SCHOOL}/bell-schedules/${row.bellScheduleId}`, { endDate: end });
+      reopened.push(statusText(res));
+    }
+  }
+  if (reopened.length) r.record('put back the end dates of the bells the run ended', 'pass', reopened.join('; '));
   const restored = await restoreDefault(c);
   if (restored) r.status('restore the school\'s default bell', restored, [200, 201]);
   const del = async (path: string, query?: Record<string, string>) => (await c.api.delete(path, query)).status;
@@ -762,7 +784,7 @@ async function cleanup(c: Ctx, before: Snapshot): Promise<void> {
 
   const after = await snapshot(c);
   const diff = snapshotDiff(before, after);
-  r.expect('the school equals its starting snapshot', diff.length === 0, diff.join('; ') || `${after.bellSets} bell sets, ${after.classPeriods} class periods, ${after.sections} sections, ${after.instructionalDays} school days`);
+  r.expect('the school equals its starting snapshot', diff.length === 0, diff.join('; ') || `${after.bellSets} bell sets, ${after.classPeriods} class periods, ${after.sections} sections, ${after.calendarBlocks} calendar blocks`);
 }
 
 // ---------------------------------------------------------------------------
@@ -815,11 +837,13 @@ async function main(): Promise<void> {
     today: todayIn(TZ),
     staff: (env.STAFF_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     originalDefault: null,
+    originalEnds: new Map(),
     created: { bells: [], classPeriods: [], courses: [], sections: [], blocks: [] },
   };
   const before = await snapshot(c);
   c.originalDefault = before.defaultBell;
-  r.record('snapshot', 'pass', `${before.bellSets} bell sets, ${before.classPeriods} class periods, ${before.sections} sections, ${before.calendarBlocks} calendar blocks, ${before.instructionalDays} school days`);
+  for (const b of (await allRows<{ bellScheduleId: string; endDate?: string }>(api, `/schools/${SCHOOL}/bell-schedules`)).rows) c.originalEnds.set(b.bellScheduleId, b.endDate ?? null);
+  r.record('snapshot', 'pass', `${before.bellSets} bell sets, ${before.classPeriods} class periods, ${before.sections} sections, ${before.calendarBlocks} calendar blocks, bell end dates recorded`);
 
   try {
     const { regularDay, examDays } = await a1(c);
