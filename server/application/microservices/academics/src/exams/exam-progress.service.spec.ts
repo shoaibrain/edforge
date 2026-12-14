@@ -71,4 +71,26 @@ describe('ExamProgressService.summary', () => {
     (svc as any).ddb.getItem = jest.fn<any>().mockResolvedValue(null);
     await expect(svc.summary(EXAM, SCHOOL, ctx)).rejects.toMatchObject({ response: { errorCode: 'EXAM_NOT_FOUND' } });
   });
+
+  it('skips tombstoned papers (isActive: false) from progress totals and paper list (#1772)', async () => {
+    const EC3 = '55555555-5555-4555-8555-555555555553';
+    const C3 = '66666666-6666-4666-8666-666666666663';
+    const svc = build({ type: 'school' }, {
+      ec: [
+        ...papers,
+        { examCourseId: EC3, courseId: C3, courseName: 'History', isActive: false },
+      ],
+      enrollments: [enrol('s1'), enrol('s2')],
+      scores: [score(EC1, 's1'), score(EC1, 's2'), score(EC2, 's1')],
+    });
+    const out = await svc.summary(EXAM, SCHOOL, ctx);
+    expect(out).toMatchObject({
+      papersTotal: 2,
+      papersMarked: 1,
+      marksExpected: 4,
+      marksEntered: 3,
+      marksLeft: 1,
+    });
+    expect(out.papers.map((p) => p.examCourseId)).toEqual([EC1, EC2]);
+  });
 });

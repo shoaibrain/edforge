@@ -152,6 +152,21 @@ export interface ClashNames {
   staff?: ReadonlyMap<string, string>;
 }
 
+function staffNames(sections: readonly CourseSection[], extra?: CourseSection): Map<string, string> {
+  const names = new Map<string, string>();
+  const add = (s: CourseSection) => {
+    const primary = s.primaryTeacherName?.trim();
+    if (s.primaryTeacherId && primary) names.set(s.primaryTeacherId, primary);
+    for (const m of s.staff ?? []) {
+      const name = (m as { staffName?: string }).staffName?.trim();
+      if (name) names.set(m.staffId, name);
+    }
+  };
+  for (const s of sections) add(s);
+  if (extra) add(extra);
+  return names;
+}
+
 export function clashIssues(
   draft: SectionDraft,
   sections: readonly CourseSection[],
@@ -182,8 +197,9 @@ export function clashIssues(
       const named = { dayName, ...(periodName && { periodName }) };
       if (b.reason === 'teacher') {
         const other = byId.get(b.sectionId);
-        const who = names.staff?.get(b.staffId as string)
-          ?? (other?.primaryTeacherId === b.staffId ? other.primaryTeacherName : undefined);
+        const who = names.staff?.get(b.staffId as string)?.trim()
+          || (other?.primaryTeacherId === b.staffId ? other.primaryTeacherName?.trim() : undefined)
+          || undefined;
         issues.push({
           code: 'SECTION_TEACHER_CLASH', severity: leadsBoth(b.staffId as string, b.sectionId) ? 'error' : 'warning', field: 'meetings',
           message: `${who ?? 'A teacher'} already teaches ${b.label} on ${when}.`,
@@ -317,7 +333,7 @@ export class SectionRulesService {
         this.schoolDays(schoolId, context),
         this.periodDetails(schoolId, context),
       ]);
-      issues.push(...clashIssues(draft, sections, schoolDays, times, { periods: names }).filter((i) => i.severity === 'error'));
+      issues.push(...clashIssues(draft, sections, schoolDays, times, { periods: names, staff: staffNames(sections) }).filter((i) => i.severity === 'error'));
     }
     await this.flagged(mode, route, issues);
   }
@@ -404,7 +420,7 @@ export class SectionRulesService {
         this.periodDetails(schoolId, context),
       ]);
       if (draft.courseId) issues.push(...this.identifierIssue(sections.filter((s) => s.courseId === draft.courseId), draft, true));
-      const clashes = clashIssues(draft, sections, schoolDays, times, { periods: names });
+      const clashes = clashIssues(draft, sections, schoolDays, times, { periods: names, staff: staffNames(sections, existing) });
       issues.push(...clashes.filter((i) => i.severity === 'error'));
       warnings.push(...clashes.filter((i) => i.severity === 'warning'), ...loadWarnings(draft, sections, schoolDays));
     }

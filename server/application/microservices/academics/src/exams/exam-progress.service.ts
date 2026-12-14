@@ -93,11 +93,11 @@ export class ExamProgressService {
     const mine = scope.type === 'section';
 
     const [examCourses, scores, enrollments] = await Promise.all([
-      this.every<ExamCourse>(client, 'GSI2', `exam#${examId}`, 'course#'),
+      this.every<ExamCourse & { isActive?: boolean }>(client, 'GSI2', `exam#${examId}`, 'course#'),
       this.every<ExamScore>(client, 'GSI1', `tenant#${tenantId}#school#${schoolId}`, `exam-score#${examId}#`),
       this.every<Enrollment>(client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), `ENROLLMENT#${exam.academicYearId}#`),
     ]);
-    const live = examCourses;
+    const live = examCourses.filter((c) => c.isActive !== false);
     const enteredBy = new Map<string, Set<string>>();
     for (const s of scores) {
       if (s.isActive === false) continue;
