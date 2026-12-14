@@ -1,5 +1,5 @@
 import { type BuildInfo, type Config, type Deps } from './core';
-import { chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from './auto';
+import { catchUp, chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from './auto';
 
 const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'c0ffee' + '0'.repeat(34);
@@ -581,5 +581,69 @@ describe('verdict wording and every commit since the last GREEN deploy', () => {
     const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
     expect(started).toHaveLength(0);
     expect(note).toContain('51 commits since the last GREEN deploy');
+  });
+});
+
+describe('catchUp after a GREEN retest', () => {
+  const MAIN_AHEAD = 'f'.repeat(40);
+  const retestBuild = (over: Partial<BuildInfo> = {}): BuildInfo => ({
+    id: RETEST_BUILD_ID,
+    number: 12,
+    projectName: 'edforge-deploy-runner',
+    status: 'SUCCEEDED',
+    resolvedSourceVersion: PREV_SHA,
+    startTimeMs: 5,
+    env: { MODE: 'retest', PROFILE: 'prod', STACKS: 'all-basic-ordered' },
+    exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=149/149;verdict=GREEN' },
+    ...over,
+  });
+  const pullsOk = { [MAIN_AHEAD]: [{ number: 7, merged_at: '2026-11-28T04:30:00Z', base: { ref: 'main' }, head: { sha: HEAD_SHA } }] };
+
+  it('starts the auto diff for main when it is ahead and every commit has a safe verdict', async () => {
+    const { deps, started, logs } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk });
+    const note = await chainAfterBuild(retestBuild(), RETEST_BUILD_ID, 'SUCCEEDED', 'retest', cfg, deps, 'tok');
+    expect(note).toContain('Catch-up');
+    expect(started).toHaveLength(1);
+    expect(started[0].env).toMatchObject({ MODE: 'diff', GIT_REF: MAIN_AHEAD, AUTO_CHAIN: 'true', ALLOW_IAM_CHANGES: 'false' });
+    expect(started[0].sourceVersion).toBe(MAIN_AHEAD);
+    expect(logs.join('\n')).toContain('catch-up');
+  });
+
+  it('does nothing when the switch is not on, the retest is RED, or main equals the last deploy', async () => {
+    const off = fakeDeps({ switchValue: 'retest', mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk });
+    expect(await chainAfterBuild(retestBuild(), RETEST_BUILD_ID, 'SUCCEEDED', 'retest', cfg, off.deps, 'tok')).toBeUndefined();
+    const red = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk });
+    expect(
+      await chainAfterBuild(retestBuild({ exportedEnv: { RETEST_RECEIPT: 'smoke=7/7;roles=1/2;verdict=RED' } }), RETEST_BUILD_ID, 'SUCCEEDED', 'retest', cfg, red.deps, 'tok'),
+    ).toBeUndefined();
+    const same = fakeDeps({ mainSha: PREV_SHA });
+    expect(await catchUp(cfg, same.deps, 'tok')).toBeUndefined();
+    expect(off.started.length + red.started.length + same.started.length).toBe(0);
+  });
+
+  it('does nothing while another build runs, or when a diff for that commit already started', async () => {
+    const running = fakeDeps({
+      mainSha: MAIN_AHEAD,
+      commits: [MAIN_AHEAD],
+      pullsFor: pullsOk,
+      builds: [{ ...PRIOR_GREEN, id: 'edforge-deploy-runner:busy', number: 3, status: 'IN_PROGRESS', env: { MODE: 'diff', PROFILE: 'prod' }, startTimeMs: 9 }],
+    });
+    expect(await catchUp(cfg, running.deps, 'tok')).toBeUndefined();
+    const dup = fakeDeps({
+      mainSha: MAIN_AHEAD,
+      commits: [MAIN_AHEAD],
+      pullsFor: pullsOk,
+      builds: [{ ...PRIOR_GREEN, id: 'edforge-deploy-runner:prev-diff', number: 3, status: 'SUCCEEDED', env: { MODE: 'diff', PROFILE: 'prod', AUTO_CHAIN: 'true', GIT_REF: MAIN_AHEAD }, startTimeMs: 0 }],
+    });
+    expect(await catchUp(cfg, dup.deps, 'tok')).toBeUndefined();
+    expect(running.started.length + dup.started.length).toBe(0);
+  });
+
+  it('explains instead of deploying when a commit since the last deploy has no safe verdict', async () => {
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: { [MAIN_AHEAD]: [] } });
+    const note = await catchUp(cfg, deps, 'tok');
+    expect(note).toContain('not auto-deployed');
+    expect(note).toContain('/deploy diff all-basic-ordered main');
+    expect(started).toHaveLength(0);
   });
 });
