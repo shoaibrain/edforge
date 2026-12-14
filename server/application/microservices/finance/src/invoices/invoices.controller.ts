@@ -465,10 +465,15 @@ export class InvoicesController {
     @Query('by') by?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
-  ): Promise<InvoiceTotalsResponse | InvoicesDueResponse> {
+    // #1503 — `by=unbilled&period=2083-08`: children with a recurring fee and no invoice for the period.
+    @Query('period') period?: string,
+  ): Promise<InvoiceTotalsResponse | InvoicesDueResponse | object> {
     if (by !== undefined && by !== '') {
+      if (by === 'unbilled') {
+        return this.invoicesService.unbilled(schoolId, buildRequestContext(tenant, req, schoolId), { period: period ?? '', academicYear: academicYear || undefined });
+      }
       if (by !== 'dueDate') {
-        throw new BadRequestException({ code: FinanceErrors.INVALID_DATE_RANGE, message: `Unknown by "${by}"; expected "dueDate".` });
+        throw new BadRequestException({ code: FinanceErrors.INVALID_DATE_RANGE, message: `Unknown by "${by}"; expected "dueDate" or "unbilled".` });
       }
       return this.due(schoolId, from, to, tenant, req);
     }
