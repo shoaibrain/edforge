@@ -108,6 +108,7 @@ export class SectionsService {
       throw new BadRequestException(`Course ${dto.courseId} is inactive and cannot have new sections`);
     }
     await assertCourseOpen(course, 'sections.create', context.tenantId);
+    const gradeLevel = sectionGradeLevel(dto.gradeLevel, course);
 
     // Parallel Identity validation — Group 1: school, academic year, primary teacher
     const identityCtx = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
@@ -250,6 +251,7 @@ export class SectionsService {
         subjectArea: course.subjectArea,
         sectionNumber: dto.sectionNumber,
         sectionName: dto.sectionName,
+        ...(gradeLevel ? { gradeLevel } : {}),
         primaryTeacherId: dto.primaryTeacherId,
         primaryTeacherName,
         coTeacherIds: dto.coTeacherIds,
@@ -696,6 +698,14 @@ export class SectionsService {
       { key: 'keepsDailyRegister' },
     ];
 
+    if (dto.gradeLevel !== undefined) {
+      const course = existing.courseId
+        ? await this.dynamoDBClient.getItem<Course>(client, context.tenantId, EntityKeyBuilder.course(schoolId, existing.courseId))
+        : null;
+      updateParts.push('gradeLevel = :gradeLevel');
+      expressionValues[':gradeLevel'] = sectionGradeLevel(dto.gradeLevel, course);
+    }
+
     for (const field of updateableFields) {
       const value = dto[field.key];
       if (value !== undefined) {
@@ -900,4 +910,22 @@ function sectionVersionConflict(sectionId: string, currentVersion?: number): Con
     message: 'Someone else changed this classroom since you opened it. Reload it and make your change again.',
     meta: { sectionId, ...(currentVersion !== undefined && { currentVersion }) },
   });
+}
+
+/**
+ * #1758 — a classroom's grade must be one of its course's grades. With none
+ * sent, a single-grade course gives its grade; a multi-grade one leaves it unset.
+ */
+export function sectionGradeLevel(requested: string | undefined, course: Pick<Course, 'gradeLevels'> | null): string | undefined {
+  const grades = course?.gradeLevels ?? [];
+  if (requested === undefined) return grades.length === 1 ? grades[0] : undefined;
+  const match = grades.find((g) => g.toLowerCase() === requested.trim().toLowerCase());
+  if (!match) {
+    throw new BadRequestException({
+      code: 'SECTION_GRADE_NOT_IN_COURSE',
+      message: `Grade ${requested} is not one of the course's grades (${grades.join(', ') || 'none'})`,
+      meta: { fields: ['gradeLevel'], gradeLevels: grades },
+    });
+  }
+  return match;
 }
