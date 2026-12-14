@@ -254,6 +254,7 @@ export const FinanceErrors = {
   // A list date bound that is not a YYYY-MM-DD date, or a `from` after its `to`.
   INVALID_DATE: 'INVALID_DATE',
   INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
+  INVALID_ACTION: 'INVALID_ACTION',
   // A value of an invoice `status` list that is not an invoice status.
   INVALID_INVOICE_STATUS: 'INVALID_INVOICE_STATUS',
   // A fee-structure usage request without its year, or with a year id the school does not have.

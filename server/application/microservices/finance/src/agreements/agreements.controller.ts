@@ -43,9 +43,10 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import {
   ActivateAgreementDtoZ,
   CancelAgreementDtoZ,
-  EndAgreementDtoZ,
   CreateBillingAgreementDtoZ,
+  EndAgreementDtoZ,
   UpdateBillingAgreementDtoZ,
+  toEndAgreementInput,
 } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -207,23 +208,12 @@ export class AgreementsController {
     @Body() dto: CancelAgreementDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<BillingAgreement> {
-    const context = buildRequestContext(tenant, req, schoolId);
-    return this.agreementsService.cancel(schoolId, agreementId, dto, context);
-  }
-
-  @Post(':agreementId/end')
-  @UseGuards(PermissionGuard, FinanceStaffGuard)
-  @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
-  async end(
-    @Param('schoolId') schoolId: string,
-    @Param('agreementId') agreementId: string,
-    @Body() dto: EndAgreementDtoZ,
-    @TenantCredentials() tenant: any,
-    @Req() req: Request,
   ) {
     const context = buildRequestContext(tenant, req, schoolId);
-    return this.agreementsService.end(schoolId, agreementId, dto, context);
+    if (dto.mode === 'end') {
+      return this.agreementsService.end(schoolId, agreementId, toEndAgreementInput(dto) as EndAgreementDtoZ, context);
+    }
+    return this.agreementsService.cancel(schoolId, agreementId, dto, context);
   }
 
   @Post(':agreementId/activate')

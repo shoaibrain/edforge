@@ -15,7 +15,12 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { CopyFeeYearDtoZ, CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
+import { ZodValidationPipe } from 'nestjs-zod';
 import type { FeeStructure, FeeStructureUsageResponse } from '@aibrains/shared-types';
+
+function validateBody<T>(body: unknown, metatype: new () => T): T {
+  return new ZodValidationPipe().transform(body, { type: 'body', metatype }) as T;
+}
 
 @Controller('finance/schools/:schoolId/fee-structures')
 @UseGuards(JwtAuthGuard)
@@ -27,24 +32,21 @@ export class FeeStructuresController {
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async create(
     @Param('schoolId') schoolId: string,
-    @Body() dto: CreateFeeStructureDtoZ,
+    @Query('action') action: string | undefined,
+    @Body() body: unknown,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<FeeStructure> {
+  ): Promise<FeeStructure | Awaited<ReturnType<FeeStructuresService['copyYear']>>> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (action === 'copy-year') {
+      const dto = validateBody<CopyFeeYearDtoZ>(body, CopyFeeYearDtoZ);
+      return this.feeStructuresService.copyYear(schoolId, dto, context);
+    }
+    if (action) {
+      throw new BadRequestException({ code: FinanceErrors.INVALID_ACTION, message: `Unknown action ${action}` });
+    }
+    const dto = validateBody<CreateFeeStructureDtoZ>(body, CreateFeeStructureDtoZ);
     return this.feeStructuresService.create(schoolId, dto, context);
-  }
-
-  @Post('copy-year')
-  @UseGuards(PermissionGuard, FinanceStaffGuard)
-  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
-  async copyYear(
-    @Param('schoolId') schoolId: string,
-    @Body() dto: CopyFeeYearDtoZ,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request,
-  ) {
-    return this.feeStructuresService.copyYear(schoolId, dto, buildRequestContext(tenant, req, schoolId));
   }
 
   @Get()
