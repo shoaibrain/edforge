@@ -50,6 +50,7 @@ import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
+import { periodFitsShiftBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
 
 @Injectable()
@@ -206,8 +207,16 @@ export class SectionsService {
           dayOfWeek: 1, // Validate time range only; day enforcement is at scheduling time
           schoolConfig: hoursConfig,
         });
-        if (slotError) {
-          throw new BadRequestException(`Section schedule falls outside school hours: ${slotError}`);
+        if (slotError && !periodFitsShiftBell(
+          { periodId: dto.classPeriodId, startTime: resolvedPeriod.startTime, endTime: resolvedPeriod.endTime },
+          await this.identityClient.listBellSchedules(dto.schoolId, identityCtx),
+          todayIso(),
+        )) {
+          throw new BadRequestException({
+            code: 'SECTION_PERIOD_OUTSIDE_HOURS',
+            message: `Section schedule falls outside school hours: ${slotError}`,
+            meta: { fields: ['classPeriodId'], startTime: schoolConfig.startTime, endTime: schoolConfig.endTime },
+          });
         }
       }
     }
