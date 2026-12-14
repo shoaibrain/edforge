@@ -646,4 +646,27 @@ describe('catchUp after a GREEN retest', () => {
     expect(note).toContain('/deploy diff all-basic-ordered main');
     expect(started).toHaveLength(0);
   });
+
+  const analyticsDeploy: BuildInfo = {
+    ...PRIOR_GREEN,
+    id: 'edforge-deploy-runner:analytics-deploy',
+    number: 5,
+    resolvedSourceVersion: EARLIER_SHA,
+    startTimeMs: 9,
+    env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'analytics-stack' },
+  };
+
+  it('compares against the last GREEN deploy of the auto stacks, not a newer analytics-only deploy', async () => {
+    // fakeDeps only answers a compare from PREV_SHA; a compare from EARLIER_SHA would throw.
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [analyticsDeploy] });
+    const note = await catchUp(cfg, deps, 'tok');
+    expect(note).toContain('Catch-up');
+    expect(started).toHaveLength(1);
+  });
+
+  it('has no baseline when only a deploy of other stacks exists', async () => {
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [analyticsDeploy], noPriorGreen: true });
+    expect(await catchUp(cfg, deps, 'tok')).toBeUndefined();
+    expect(started).toHaveLength(0);
+  });
 });
