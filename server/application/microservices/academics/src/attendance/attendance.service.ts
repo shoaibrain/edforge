@@ -14,16 +14,12 @@
 import {
   Injectable,
   Logger,
-  NotFoundException,
   BadRequestException,
-  ConflictException,
-  ForbiddenException,
   InternalServerErrorException,
   Optional,
 } from '@nestjs/common';
-import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, encodeKey, localIsoDate, queryEveryPage, type AcademicAuditEvent, academicFlagOn } from '@app/common-utils';
+import { decodeKey, encodeKey, localIsoDate, queryEveryPage, academicFlagOn } from '@app/common-utils';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
@@ -31,7 +27,6 @@ import { AttendancePolicyResolverService } from './attendance-policy-resolver.se
 import { drainSectionAttendanceForDate, granularStudentSets, drainStudentSectionAttendance, granularDateSets } from '../common/services/section-attendance-granular.util';
 import {
   SchoolAttendance,
-  createSchoolAttendanceEntity,
 } from '../common/entities/school-attendance.entity';
 import { createStudentMonthlyAttendanceEntity } from '../common/entities/student-monthly-attendance.entity';
 import { Enrollment } from '../common/entities/enrollment.entity';
@@ -48,15 +43,11 @@ import {
   PaginatedResult,
 } from '../common/entities/base.entity';
 import {
-  CreateAttendanceDto,
-  BulkAttendanceDto,
-  UpdateAttendanceDto,
   AttendanceResponseDto,
   ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
   StudentListAttendanceRateDto,
-  BulkAttendanceResponseDto,
   PresenceLockResponseDto,
   StudentMonthlyAttendanceAggregateDto,
   IemisAttendanceExportResponseDto,
@@ -74,8 +65,6 @@ import {
 } from '@aibrains/shared-types';
 import {
   attendanceEntityToDto,
-  createAttendanceDtoToEntity,
-  createBulkAttendanceResponse,
 } from '../common/mappers';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -114,9 +103,6 @@ interface SectionCompletion {
   /** The classroom reads failed; the counts are not zero, they are unknown. */
   unavailable?: true;
 }
-
-// Type alias for backward compatibility
-type RecordAttendanceDto = CreateAttendanceDto;
 
 // In-memory overview cache entry
 interface OverviewCacheEntry {
@@ -446,278 +432,6 @@ export class AttendanceService {
     }
 
     return result;
-  }
-
-  /**
-   * Record attendance for a single student
-   * Task 1.4: Denormalizes studentName from enrollment lookup
-   */
-  async recordAttendance(
-    recordDto: RecordAttendanceDto,
-    context: RequestContext
-  ): Promise<AttendanceResponseDto> {
-    this.logger.debug(`recordAttendance: entry, studentId=${recordDto.studentId}, schoolId=${recordDto.schoolId}, date=${recordDto.date}, status=${recordDto.status}`);
-
-    // Calendar-aware validation: block attendance on non-instructional days (SP5-2)
-    await this.validateInstructionalDay(recordDto.schoolId, recordDto.date, context);
-
-    // Write authorization: verify student is in user's data scope
-    const scope = await this.dataScopeService.resolveScope(context.userId, recordDto.schoolId, context);
-    if (!this.dataScopeService.isStudentInScope(scope, recordDto.studentId)) {
-      throw new ForbiddenException('You do not have access to record attendance for this student');
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const now = new Date().toISOString();
-    const attendanceId = uuid();
-
-    // Check if attendance already exists for this date
-    const existing = await this.dynamoDBClient.getItem<SchoolAttendance>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.schoolAttendance(recordDto.date, recordDto.studentId)
-    );
-
-    if (existing) {
-      // Update existing record
-      return this.updateAttendance(
-        recordDto.date,
-        recordDto.studentId,
-        {
-          status: recordDto.status,
-          checkInTime: recordDto.checkInTime,
-          checkOutTime: recordDto.checkOutTime,
-          notes: recordDto.notes,
-          excuseReason: recordDto.excuseReason,
-        },
-        context
-      );
-    }
-
-    // Resolve student name via cached batch lookup
-    const nameMap = await this.resolveStudentNames(client, context.tenantId, [recordDto.studentId]);
-    const studentName = nameMap.get(recordDto.studentId);
-
-    // Convert DTO to entity fields using mapper
-    const entityData = createAttendanceDtoToEntity(recordDto);
-
-    const attendance = createSchoolAttendanceEntity(
-      context.tenantId,
-      attendanceId,
-      recordDto.studentId,
-      recordDto.schoolId,
-      recordDto.date,
-      {
-        ...entityData,
-        studentName,
-        recordedBy: context.userId,
-        createdAt: now,
-        createdBy: context.userId,
-        updatedAt: now,
-        updatedBy: context.userId,
-        version: 1,
-      }
-    );
-
-    await this.academicAudit().put(client, context, attendance, undefined, schoolMarkEvent(recordDto.schoolId, attendance.entityKey, undefined, attendance));
-
-    this.logger.log(`Attendance recorded: ${recordDto.studentId} on ${recordDto.date}`);
-
-    // Publish event (non-blocking)
-    this.eventsService.publishAttendanceRecorded(
-      context.tenantId,
-      recordDto.studentId,
-      recordDto.schoolId,
-      recordDto.date,
-      recordDto.status,
-    ).catch(err => this.logger.error('Failed to publish AttendanceRecorded event', err));
-
-    return this.toAttendanceResponse(attendance);
-  }
-
-  /**
-   * Record attendance in bulk (for a class/section)
-   * Task 1.4: Denormalizes studentName from enrollment records
-   */
-  async recordBulkAttendance(
-    bulkDto: BulkAttendanceDto,
-    context: RequestContext
-  ): Promise<BulkAttendanceResponseDto> {
-    this.logger.debug(`recordBulkAttendance: entry, schoolId=${bulkDto.schoolId}, date=${bulkDto.date}, batchSize=${bulkDto.records.length}`);
-
-    // Calendar-aware validation: block attendance on non-instructional days (SP5-2)
-    await this.validateInstructionalDay(bulkDto.schoolId, bulkDto.date, context);
-
-    // Write authorization: verify all students are in user's data scope (reject entire batch if any is out of scope)
-    const writeScope = await this.dataScopeService.resolveScope(context.userId, bulkDto.schoolId, context);
-    for (const record of bulkDto.records) {
-      if (!this.dataScopeService.isStudentInScope(writeScope, record.studentId)) {
-        throw new ForbiddenException(
-          `You do not have access to record attendance for student ${record.studentId}`,
-        );
-      }
-    }
-
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const now = new Date().toISOString();
-
-    const results = {
-      created: 0,
-      updated: 0,
-      errors: [] as Array<{ studentId: string; error: string }>,
-    };
-
-    // Resolve student names via cached batch lookup (replaces N+1 getItem calls)
-    const studentIds = bulkDto.records.map(r => r.studentId);
-    // Prefer DTO-provided names, then fall back to cached batch resolution
-    const dtoNameMap = new Map<string, string>();
-    for (const r of bulkDto.records) {
-      if ((r as any).studentName) dtoNameMap.set(r.studentId, (r as any).studentName);
-    }
-    const idsNeedingLookup = studentIds.filter(id => !dtoNameMap.has(id));
-    const resolvedNames = idsNeedingLookup.length > 0
-      ? await this.resolveStudentNames(client, context.tenantId, idsNeedingLookup)
-      : new Map<string, string>();
-    // Merge: DTO names take priority
-    const studentNameMap = new Map([...resolvedNames, ...dtoNameMap]);
-
-    // Ticket 10: Batch-check existence instead of N sequential getItem calls
-    const existingKeys = bulkDto.records.map(r => ({
-      tenantId: context.tenantId,
-      entityKey: EntityKeyBuilder.schoolAttendance(bulkDto.date, r.studentId),
-    }));
-    let existingRecords: SchoolAttendance[] = [];
-    try {
-      existingRecords = await this.dynamoDBClient.batchGetItems<SchoolAttendance>(client, existingKeys);
-    } catch (error) {
-      this.logger.warn(`Batch existence check failed, falling back to individual checks: ${error}`);
-    }
-    // Build lookup map for no-op detection (Ticket 15)
-    const existingMap = new Map<string, SchoolAttendance>();
-    for (const a of existingRecords) {
-      existingMap.set(a.studentId, a);
-    }
-
-    for (const record of bulkDto.records) {
-      try {
-        const resolvedName = studentNameMap.get(record.studentId);
-        const existing = existingMap.get(record.studentId);
-
-        if (existing) {
-          // Skip update if nothing changed (no-op detection)
-          if (existing.status === record.status &&
-              (existing.note || null) === (record.notes || null) &&
-              (existing.checkInTime || null) === (record.checkInTime || null)) {
-            results.updated++;
-            continue;
-          }
-
-          const updateExpr = 'SET #status = :status, checkInTime = :checkInTime, note = :note, studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc';
-          const updateValues: Record<string, any> = {
-            ':status': record.status,
-            ':checkInTime': record.checkInTime || null,
-            ':note': record.notes || null,
-            ':studentName': resolvedName,
-            ':updatedAt': now,
-            ':updatedBy': context.userId,
-            ':inc': 1,
-            ':zero': 0,
-          };
-          await this.academicAudit().update(
-            client,
-            context,
-            EntityKeyBuilder.schoolAttendance(bulkDto.date, record.studentId),
-            updateExpr,
-            updateValues,
-            undefined,
-            { '#status': 'status', '#version': 'version' },
-            schoolMarkEvent(bulkDto.schoolId, EntityKeyBuilder.schoolAttendance(bulkDto.date, record.studentId), existing, { status: record.status, note: record.notes }),
-          );
-          results.updated++;
-        } else {
-          // Create new — use condition expression to prevent TOCTOU race
-          // If another concurrent request created this record between our batchGetItems
-          // and this putItem, the condition fails and we fall through to update.
-          const attendanceId = uuid();
-          const attendance = createSchoolAttendanceEntity(
-            context.tenantId,
-            attendanceId,
-            record.studentId,
-            bulkDto.schoolId,
-            bulkDto.date,
-            {
-              academicYearId: '',
-              status: record.status,
-              studentName: resolvedName,
-              checkInTime: record.checkInTime,
-              note: record.notes,
-              recordedBy: context.userId,
-              createdAt: now,
-              createdBy: context.userId,
-              updatedAt: now,
-              updatedBy: context.userId,
-              version: 1,
-            }
-          );
-
-          try {
-            await this.academicAudit().put(client, context, attendance, 'attribute_not_exists(entityKey)', schoolMarkEvent(bulkDto.schoolId, attendance.entityKey, undefined, attendance));
-            results.created++;
-          } catch (putError: any) {
-            if (putError.name === 'ConditionalCheckFailedException') {
-              // Record was created by a concurrent request — fall through to update
-              this.logger.debug(`Concurrent create detected for student ${record.studentId} on ${bulkDto.date}, falling through to update`);
-              const updateExpr = 'SET #status = :status, checkInTime = :checkInTime, note = :note, studentName = :studentName, updatedAt = :updatedAt, updatedBy = :updatedBy, #version = if_not_exists(#version, :zero) + :inc';
-              const updateValues: Record<string, any> = {
-                ':status': record.status,
-                ':checkInTime': record.checkInTime || null,
-                ':note': record.notes || null,
-                ':studentName': resolvedName,
-                ':updatedAt': now,
-                ':updatedBy': context.userId,
-                ':inc': 1,
-                ':zero': 0,
-              };
-              await this.academicAudit().update(
-                client,
-                context,
-                attendance.entityKey,
-                updateExpr,
-                updateValues,
-                undefined,
-                { '#status': 'status', '#version': 'version' },
-                schoolMarkEvent(bulkDto.schoolId, attendance.entityKey, undefined, attendance),
-              );
-              results.updated++;
-            } else {
-              throw putError;
-            }
-          }
-        }
-      } catch (error: any) {
-        results.errors.push({
-          studentId: record.studentId,
-          error: error.message,
-        });
-      }
-    }
-
-    this.logger.debug(`recordBulkAttendance: completed, created=${results.created}, updated=${results.updated}, errors=${results.errors.length}`);
-    this.logger.log(`Bulk attendance recorded: ${results.created} created, ${results.updated} updated for ${bulkDto.date}`);
-
-    // Publish bulk event (non-blocking)
-    const presentCount = bulkDto.records.filter(r => r.status === 'present').length;
-    const absentCount = bulkDto.records.filter(r => r.status === 'absent').length;
-    this.eventsService.publishBulkAttendanceRecorded(
-      context.tenantId,
-      bulkDto.schoolId,
-      bulkDto.date,
-      results.created + results.updated,
-      presentCount,
-      absentCount,
-    ).catch(err => this.logger.error('Failed to publish BulkAttendanceRecorded event', err));
-
-    return createBulkAttendanceResponse(bulkDto.date, bulkDto.schoolId, results);
   }
 
   /**
@@ -1077,118 +791,6 @@ export class AttendanceService {
     );
 
     return result.items.map(a => this.toAttendanceResponse(a));
-  }
-
-  /**
-   * Update attendance record
-   * Task 4.7: Includes optimistic locking via version condition
-   */
-  async updateAttendance(
-    date: string,
-    studentId: string,
-    updateDto: UpdateAttendanceDto,
-    context: RequestContext
-  ): Promise<AttendanceResponseDto> {
-    this.logger.debug(`updateAttendance: entry, studentId=${studentId}, date=${date}, newStatus=${updateDto.status || 'unchanged'}`);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-    const attendance = await this.dynamoDBClient.getItem<SchoolAttendance>(
-      client,
-      context.tenantId,
-      EntityKeyBuilder.schoolAttendance(date, studentId)
-    );
-
-    if (!attendance) {
-      throw new NotFoundException('Attendance record not found');
-    }
-
-    // Write authorization: verify student is in user's data scope
-    if (attendance.schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, attendance.schoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
-        throw new ForbiddenException('You do not have access to update attendance for this student');
-      }
-    }
-
-    const updates: string[] = [];
-    const values: Record<string, any> = {};
-    const names: Record<string, string> = {};
-
-    if (updateDto.status) {
-      updates.push('#status = :status');
-      values[':status'] = updateDto.status;
-      names['#status'] = 'status';
-    }
-
-    if (updateDto.checkInTime !== undefined) {
-      updates.push('checkInTime = :checkInTime');
-      values[':checkInTime'] = updateDto.checkInTime;
-    }
-
-    if (updateDto.checkOutTime !== undefined) {
-      updates.push('checkOutTime = :checkOutTime');
-      values[':checkOutTime'] = updateDto.checkOutTime;
-    }
-
-    // Map DTO field names to entity field names
-    if (updateDto.notes !== undefined) {
-      updates.push('note = :note');
-      values[':note'] = updateDto.notes;  // notes (DTO) -> note (entity)
-    }
-
-    if (updateDto.excuseReason !== undefined) {
-      updates.push('reason = :reason');
-      values[':reason'] = updateDto.excuseReason;  // excuseReason (DTO) -> reason (entity)
-    }
-
-    // Task 4.5: Map excuseType from DTO
-    if ((updateDto as any).excuseType !== undefined) {
-      updates.push('excuseType = :excuseType');
-      values[':excuseType'] = (updateDto as any).excuseType;
-    }
-
-    if (updates.length === 0) {
-      return this.toAttendanceResponse(attendance);
-    }
-
-    updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
-    values[':updatedAt'] = new Date().toISOString();
-    values[':updatedBy'] = context.userId;
-    values[':inc'] = 1;
-    names['#version'] = 'version';
-
-    // Task 4.7: Optimistic locking - check version matches
-    const expectedVersion = updateDto.expectedVersion;
-    let conditionExpression: string | undefined;
-    if (expectedVersion !== undefined) {
-      conditionExpression = '#version = :expectedVersion';
-      values[':expectedVersion'] = expectedVersion;
-    }
-
-    try {
-      const updatedAttendance = await this.academicAudit().update<SchoolAttendance>(
-        client,
-        context,
-        attendance.entityKey,
-        `SET ${updates.join(', ')}`,
-        values,
-        conditionExpression,
-        names,
-        schoolMarkEvent(attendance.schoolId, attendance.entityKey, attendance, {
-          status: updateDto.status ?? attendance.status,
-          note: updateDto.notes ?? attendance.note,
-        }),
-      );
-
-      this.logger.log(`Attendance updated: ${studentId} on ${date}`);
-
-      return this.toAttendanceResponse(updatedAttendance);
-    } catch (error: any) {
-      if (error.name === 'ConditionalCheckFailedException') {
-        throw new ConflictException('Record was modified by another user. Please refresh to see their changes.');
-      }
-      throw error;
-    }
   }
 
   /**
@@ -2541,18 +2143,4 @@ export class AttendanceService {
   private toAttendanceResponse(attendance: SchoolAttendance): AttendanceResponseDto {
     return attendanceEntityToDto(attendance);
   }
-}
-
-type SchoolMark = { status?: string; note?: string };
-
-/** ACAD-10.B01 — the audit event of a school attendance mark recorded or corrected (status and note). */
-function schoolMarkEvent(schoolId: string, entityKey: string, before: SchoolMark | undefined, after: SchoolMark): AcademicAuditEvent {
-  const fields = (m: SchoolMark) => ({ status: m.status ?? null, note: m.note ?? null });
-  return {
-    schoolId,
-    action: before ? 'SCHOOL_ATTENDANCE_UPDATED' : 'SCHOOL_ATTENDANCE_RECORDED',
-    target: { type: 'StudentSchoolAttendanceEvent', id: entityKey },
-    ...(before && { before: fields(before) }),
-    after: fields(after),
-  };
 }

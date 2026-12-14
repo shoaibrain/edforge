@@ -41,3 +41,29 @@ describe('AttendanceController.getAttendancePolicy', () => {
     );
   });
 });
+
+describe('direct school-day writes are retired (ATT-S1.04, #1660)', () => {
+  const { controller } = makeController();
+
+  it.each(['recordAttendance', 'recordBulkAttendance', 'updateAttendance'] as const)('%s answers 410 and names the section roll call', (handler) => {
+    let thrown: any;
+    try { (controller[handler] as () => never)(); } catch (e) { thrown = e; }
+    expect(thrown?.getStatus()).toBe(410);
+    expect(thrown.getResponse()).toEqual(expect.objectContaining({ code: 'ATTENDANCE_DIRECT_WRITE_RETIRED', meta: { use: '/academics/section-attendance' } }));
+  });
+
+  it('only the derivation service writes school-day rows', () => {
+    const fs = require('fs') as typeof import('fs');
+    const path = require('path') as typeof import('path');
+    const src = path.join(__dirname, '..');
+    const files: string[] = [];
+    const walk = (dir: string) => fs.readdirSync(dir, { withFileTypes: true }).forEach((d) => {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) walk(p);
+      else if (p.endsWith('.ts') && !p.endsWith('.spec.ts')) files.push(p);
+    });
+    walk(src);
+    const writers = files.filter((f) => fs.readFileSync(f, 'utf8').includes('createSchoolAttendanceEntity(')).map((f) => path.relative(src, f)).sort();
+    expect(writers).toEqual(['common/entities/school-attendance.entity.ts', 'common/services/school-attendance-derivation.service.ts']);
+  });
+});

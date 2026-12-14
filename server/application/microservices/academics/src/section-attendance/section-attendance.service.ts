@@ -18,6 +18,7 @@ import {
 } from '@nestjs/common';
 import { SECTION_OPEN, assertSectionOpen, sectionLockEnforced } from '../common/section-state';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -43,7 +44,9 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { decodeKey, queryEveryPage, type AcademicAuditEvent } from '@app/common-utils';
+import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
+import { markEvent } from './mark-event';
 import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
   sectionAttendanceEntityToDto,
@@ -75,6 +78,24 @@ interface StudentNameCacheEntry {
 const CALENDAR_CACHE_TTL_MS = 5 * 60 * 1000;
 const STUDENT_NAME_CACHE_TTL_MS = 5 * 60 * 1000;
 
+const SAVED = new Set(['created', 'updated', 'cleared']);
+
+/** A single-row save's outcome as the route's answer: nothing for a save, else the matching 4xx. */
+export function throwUnlessSaved(o: ReplayableOutcome): void {
+  if (o.result !== 'conflict' && o.result !== 'refused' && o.result !== 'failed') return;
+  const meta = { studentId: o.studentId, ...('currentVersion' in o && { currentVersion: o.currentVersion }), ...('ownerSectionId' in o && { ownerSectionId: o.ownerSectionId, ownerStatus: o.ownerStatus }) };
+  if (o.code === 'SECTION_NOT_FOUND') throw new NotFoundException({ code: o.code, message: 'Classroom not found.', meta });
+  const messages: Record<string, string> = {
+    ATTENDANCE_VERSION_CONFLICT: 'This mark changed since you loaded it. Refresh and try again.',
+    ATTENDANCE_DAY_OWNED: 'Another classroom already recorded this student for the day. You can still mark Late or Excused here.',
+    SECTION_DELETED: 'This classroom was deleted.',
+    SECTION_CLOSED: 'This classroom is closed; reopen it to make changes.',
+    ATTENDANCE_STUDENT_NOT_ON_ROSTER: 'This student is not on the classroom roster on that date.',
+    IDEMPOTENCY_CONFLICT: 'This save was already used for different marks. Save again.',
+  };
+  throw new ConflictException({ code: o.code, message: messages[o.code] ?? 'The mark was not saved.', meta });
+}
+
 @Injectable()
 export class SectionAttendanceService {
   private readonly logger = new Logger(SectionAttendanceService.name);
@@ -89,6 +110,35 @@ export class SectionAttendanceService {
     private readonly derivationService: SchoolAttendancDerivationService,
     private readonly audit: AcademicAuditService,
   ) {}
+
+  private writer?: AttendanceDayWriter;
+
+  /** ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes through the day-state protocol. */
+  private dayStateOn(context: RequestContext): Promise<boolean> {
+    return academicFlagOn('acadDayState', context.tenantId);
+  }
+
+  private async writeDay(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    req: Omit<DayWriteRequest, 'policy' | 'mutationId'> & { mutationId?: string },
+  ): Promise<ReplayableOutcome[]> {
+    const policy = await this.derivationService.requiredPolicy(req.schoolId, context.tenantId, context.userId, context.jwtToken);
+    this.writer ??= new AttendanceDayWriter(this.dynamoDBClient, this.audit);
+    const outcomes = await this.writer.write(client, context, { ...req, policy, mutationId: req.mutationId ?? uuid() });
+    for (const o of outcomes) {
+      if (!SAVED.has(o.result)) continue;
+      this.derivationService.deriveSchoolAttendance(context.tenantId, o.studentId, req.schoolId, req.date, context.jwtToken, context.userId)
+        .catch(err => this.logger.error('Failed to derive school attendance', err));
+    }
+    return outcomes;
+  }
+
+  private async savedMark(client: DynamoDBDocumentClient, context: RequestContext, date: string, sectionId: string, studentId: string): Promise<SectionAttendanceResponseDto> {
+    const mark = await this.dynamoDBClient.getItem<SectionAttendance>(client, context.tenantId, EntityKeyBuilder.sectionAttendance(date, sectionId, studentId), true);
+    if (!mark) throw new NotFoundException({ code: 'SECTION_ATTENDANCE_NOT_FOUND', message: 'Section attendance record not found' });
+    return sectionAttendanceEntityToDto(mark);
+  }
 
   // ============================================================================
   // RECORD SINGLE SECTION ATTENDANCE
@@ -114,6 +164,19 @@ export class SectionAttendanceService {
     const now = new Date().toISOString();
 
     await this.assertOnRoster(client, context, dto.schoolId, dto.sectionId, dto.date, [dto.studentId]);
+
+    if (await this.dayStateOn(context)) {
+      const names = await this.resolveStudentNames(client, context.tenantId, [dto.studentId]);
+      const [outcome] = await this.writeDay(client, context, {
+        schoolId: dto.schoolId, sectionId: dto.sectionId, date: dto.date, academicYearId,
+        rows: [{
+          studentId: dto.studentId, op: 'set', status: dto.status, reason: dto.excuseReason, note: dto.notes,
+          checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: 'any',
+        }],
+      });
+      throwUnlessSaved(outcome);
+      return this.savedMark(client, context, dto.date, dto.sectionId, dto.studentId);
+    }
 
     // Check if record already exists for this student+section+date
     const existing = await this.dynamoDBClient.getItem<SectionAttendance>(
@@ -235,6 +298,24 @@ export class SectionAttendanceService {
       : new Map<string, string>();
     const studentNameMap = new Map([...resolvedNames, ...dtoNameMap]);
 
+    const dayState = await this.dayStateOn(context);
+    let outcomes: ReplayableOutcome[] | undefined;
+    if (dayState) {
+      outcomes = await this.writeDay(client, context, {
+        schoolId: bulkDto.schoolId, sectionId: bulkDto.sectionId, date: bulkDto.date, academicYearId, mutationId: bulkDto.mutationId,
+        rows: bulkDto.records.map((r) => ({
+          studentId: r.studentId, op: 'set' as const, status: r.status,
+          reason: r.excuseReason?.trim() || r.excuseType, note: r.notes, checkInTime: r.checkInTime,
+          studentName: studentNameMap.get(r.studentId), expectedVersion: r.expectedVersion ?? 'any',
+        })),
+      });
+      for (const o of outcomes) {
+        if (o.result === 'created') results.created++;
+        else if (o.result === 'updated') results.updated++;
+        else if (o.result === 'conflict' || o.result === 'refused' || o.result === 'failed') results.errors.push({ studentId: o.studentId, error: o.code });
+      }
+    }
+
     // Batch existence check — keys include sectionId so records are section-scoped
     const existingKeys = bulkDto.records.map(r => ({
       tenantId: context.tenantId,
@@ -242,7 +323,7 @@ export class SectionAttendanceService {
     }));
     let existingRecords: SectionAttendance[] = [];
     try {
-      existingRecords = await this.dynamoDBClient.batchGetItems<SectionAttendance>(client, existingKeys);
+      if (!dayState) existingRecords = await this.dynamoDBClient.batchGetItems<SectionAttendance>(client, existingKeys);
     } catch (error) {
       this.logger.warn(`Batch existence check failed, falling back to individual creates: ${error}`);
     }
@@ -251,7 +332,7 @@ export class SectionAttendanceService {
       existingMap.set(a.studentId, a);
     }
 
-    for (const record of bulkDto.records) {
+    for (const record of dayState ? [] : bulkDto.records) {
       try {
         const resolvedName = studentNameMap.get(record.studentId);
         const existing = existingMap.get(record.studentId);
@@ -407,7 +488,7 @@ export class SectionAttendanceService {
     const processedStudentIds = bulkDto.records
       .filter(r => !results.errors.find(e => e.studentId === r.studentId))
       .map(r => r.studentId);
-    for (const sid of processedStudentIds) {
+    for (const sid of dayState ? [] : processedStudentIds) {
       this.derivationService.deriveSchoolAttendance(
         context.tenantId, sid, bulkDto.schoolId,
         bulkDto.date, context.jwtToken, context.userId,
@@ -422,9 +503,10 @@ export class SectionAttendanceService {
     ).catch(err => this.logger.error('Failed to record attendance-taken marker', err));
 
     this.logger.debug(`recordBulkSectionAttendance: completed, created=${results.created}, updated=${results.updated}, errors=${results.errors.length}`);
-    return createBulkSectionAttendanceResponse(
-      bulkDto.date, bulkDto.schoolId, bulkDto.sectionId, results,
-    );
+    return {
+      ...createBulkSectionAttendanceResponse(bulkDto.date, bulkDto.schoolId, bulkDto.sectionId, results),
+      ...(outcomes && { outcomes }),
+    };
   }
 
   // ============================================================================
@@ -545,6 +627,31 @@ export class SectionAttendanceService {
     }
     await this.dataScopeService.checkSectionWrite(existing.schoolId, sectionId, context, 'sectionAttendance.update', scope);
     await assertSectionOpen(this.dynamoDBClient, context, existing.schoolId, sectionId, 'sectionAttendance.update');
+
+    const dayFields = updateDto.status !== undefined || updateDto.notes !== undefined || updateDto.excuseReason !== undefined;
+    if (dayFields && await this.dayStateOn(context)) {
+      const other = (['checkInTime', 'checkOutTime', 'durationMinutes', 'parentNotified', 'parentNotifiedAt'] as const).filter((k) => updateDto[k] !== undefined);
+      if (other.length) {
+        throw new BadRequestException({
+          code: 'ATTENDANCE_PATCH_MIXED',
+          message: 'Change the mark (status, note, reason) and the other fields in separate requests.',
+          meta: { fields: other },
+        });
+      }
+      const [outcome] = await this.writeDay(client, context, {
+        schoolId: existing.schoolId, sectionId, date, academicYearId: existing.academicYearId,
+        rows: [{
+          studentId, op: 'set',
+          status: updateDto.status ?? existing.status,
+          reason: updateDto.excuseReason ?? existing.reason,
+          note: updateDto.notes ?? existing.note,
+          checkInTime: existing.checkInTime,
+          expectedVersion: updateDto.expectedVersion ?? 'any',
+        }],
+      });
+      throwUnlessSaved(outcome);
+      return this.savedMark(client, context, date, sectionId, studentId);
+    }
 
     const now = new Date().toISOString();
 
@@ -681,6 +788,19 @@ export class SectionAttendanceService {
     }
     await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sectionAttendance.clear', scope);
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sectionAttendance.clear');
+
+    if (await this.dayStateOn(context)) {
+      const [outcome] = await this.writeDay(client, context, {
+        schoolId, sectionId, date, academicYearId: existing.academicYearId,
+        rows: [{ studentId, op: 'clear', expectedVersion: 'any' }],
+      });
+      if (outcome.result === 'unchanged') {
+        throw new NotFoundException({ code: 'SECTION_ATTENDANCE_NOT_FOUND', message: 'Section attendance record not found' });
+      }
+      throwUnlessSaved(outcome);
+      this.logger.log(`Section attendance cleared: date=${date} sectionId=${sectionId} studentId=${studentId}`);
+      return;
+    }
 
     const table = this.dynamoDBClient.getTableName();
     const lock = await sectionLockEnforced(context.tenantId);
@@ -969,20 +1089,6 @@ export class SectionAttendanceService {
 
     this.logger.debug(`Attendance-taken recorded: section ${sectionId} on ${date} (${studentsRecorded}/${totalStudents})`);
   }
-}
-
-type Mark = { status?: string; reason?: string; note?: string };
-
-/** ACAD-10.B01 — the audit event of a section attendance mark recorded or corrected (status, reason and note). */
-function markEvent(schoolId: string, entityKey: string, before: Mark | undefined, after: Mark): AcademicAuditEvent {
-  const fields = (m: Mark) => ({ status: m.status ?? null, reason: m.reason ?? null, note: m.note ?? null });
-  return {
-    schoolId,
-    action: before ? 'SECTION_ATTENDANCE_UPDATED' : 'SECTION_ATTENDANCE_RECORDED',
-    target: { type: 'StudentSectionAttendanceEvent', id: entityKey },
-    ...(before && { before: fields(before) }),
-    after: fields(after),
-  };
 }
 
 /** #1721: a roll call goes only to a live classroom: one that exists, is not deleted and has a course. */

@@ -174,10 +174,15 @@ export class CalendarBlockService {
       }
     }
 
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    // #1723 — a retried year setup finds its block (same year, kind, name and dates) instead of refusing it.
+    const same = await this.findSameBlock(client, dto, context);
+    if (same) return { ...this.toResponse(same), alreadyExisted: true };
+
     // 4. Merge-mode preflight: query existing CalendarDate rows for the
     //    AY + school, then in-memory filter to the block's date range.
     const childDateSet = new Set(childDates);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const existingRows = await this.dynamoDBClient.queryGSI<CalendarDate>(
       client,
       'GSI1',
@@ -378,6 +383,27 @@ export class CalendarBlockService {
     );
 
     return this.toResponse(blockEntity);
+  }
+
+  private async findSameBlock(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    dto: CreateCalendarBlockDto,
+    context: RequestContext,
+  ): Promise<CalendarBlock | undefined> {
+    const name = (dto.blockName ?? '').trim().toLowerCase();
+    let startKey: Record<string, unknown> | undefined;
+    for (let page = 0; page < 20; page++) {
+      const result = await this.dynamoDBClient.queryGSI<CalendarBlock>(
+        client, 'GSI1', CalendarBlockKeyBuilder.schoolScope(context.tenantId, dto.schoolId), 'CALBLOCK#', 'begins_with',
+        'entityType = :entityType', { ':entityType': 'CALENDARBLOCK' }, undefined, undefined, startKey,
+      );
+      const hit = result.items.find((b) => b.academicYearId === dto.academicYearId && b.childEventType === dto.childEventType
+        && b.startDate === dto.startDate && b.endDate === dto.endDate && (b.blockName ?? '').trim().toLowerCase() === name);
+      if (hit) return hit;
+      if (!result.lastEvaluatedKey) return undefined;
+      startKey = JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString());
+    }
+    return undefined;
   }
 
   // ------------------------------------------------------------------

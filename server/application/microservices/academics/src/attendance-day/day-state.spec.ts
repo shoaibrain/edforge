@@ -120,3 +120,27 @@ describe('day state: one owner per student per day (ATT-S1.01, #1657)', () => {
     expect(legacyBucket({ sectionStatuses: [{ sectionId: 'a', status: 'present' }], schoolDay: { status: 'present', derivedFrom: 'section_attendance' } })).toBeUndefined();
   });
 });
+
+describe('seedDayState (ATT-S1.03, #1659)', () => {
+  const key = { schoolId: 's', studentId: 'st', date: '2027-01-05' };
+  it('keeps every mark, owner is the earliest attending one, version 0', () => {
+    const { seedDayState } = jest.requireActual('./day-state') as typeof import('./day-state');
+    const state = seedDayState(key, 'daily_presence', [
+      { sectionId: 'b', status: 'present', createdAt: '2027-01-05T09:00:00Z', version: 2 },
+      { sectionId: 'a', status: 'late', createdAt: '2027-01-05T08:00:00Z', version: 1 },
+      { sectionId: 'c', status: 'absent', createdAt: '2027-01-05T07:00:00Z' },
+    ]);
+    expect(state.version).toBe(0);
+    expect(state.ownerSectionId).toBe('a');
+    expect(state.sections).toEqual({
+      b: { status: 'present', attendingSince: '2027-01-05T09:00:00Z', version: 2 },
+      a: { status: 'late', attendingSince: '2027-01-05T08:00:00Z', version: 1 },
+      c: { status: 'absent', version: 0 },
+    });
+    expect(state.schoolDay?.status).toBe('present');
+  });
+  it('no marks is the empty state', () => {
+    const { seedDayState, emptyDayState } = jest.requireActual('./day-state') as typeof import('./day-state');
+    expect(seedDayState(key, 'per_section_granular', [])).toEqual(emptyDayState(key, 'per_section_granular'));
+  });
+});

@@ -21,6 +21,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -560,6 +561,11 @@ export class SectionsService {
     if (!existing) {
       throw new NotFoundException(`Section ${sectionId} not found`);
     }
+    if (dto.expectedVersion === undefined) {
+      this.logger.warn(`updateSection: no expectedVersion, sectionId=${sectionId}; last write wins`);
+    } else if (dto.expectedVersion !== (existing.version ?? 0)) {
+      throw sectionVersionConflict(sectionId, existing.version ?? 0);
+    }
 
     await assertSectionOpen(this.dynamoDBClient, context, schoolId, sectionId, 'sections.update', existing);
     const effectiveDate = dto.effectiveDate ?? todayIso();
@@ -658,13 +664,14 @@ export class SectionsService {
     const updateParts: string[] = [
       'updatedAt = :updatedAt',
       'updatedBy = :updatedBy',
-      'version = version + :inc',
+      'version = if_not_exists(version, :zero) + :inc',
     ];
     const expressionValues: Record<string, any> = {
       ':updatedAt': now,
       ':updatedBy': context.userId,
       ':inc': 1,
-      ':currentVersion': existing.version,
+      ':zero': 0,
+      ...(existing.version !== undefined && { ':currentVersion': existing.version }),
     };
 
     const updateableFields: Array<{ key: keyof UpdateSectionDto; reserved?: boolean }> = [
@@ -737,14 +744,20 @@ export class SectionsService {
       expressionValues[':gsi1sk'] = `SECTION#${existing.courseId}#${dto.sectionNumber}`;
     }
 
-    const updated = await this.dynamoDBClient.updateItem<CourseSection>(
-      client,
-      context.tenantId,
-      entityKey,
-      `SET ${updateParts.join(', ')}`,
-      expressionValues,
-      'version = :currentVersion',
-    );
+    let updated: CourseSection;
+    try {
+      updated = await this.dynamoDBClient.updateItem<CourseSection>(
+        client,
+        context.tenantId,
+        entityKey,
+        `SET ${updateParts.join(', ')}`,
+        expressionValues,
+        existing.version !== undefined ? 'version = :currentVersion' : 'attribute_not_exists(version)',
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') throw sectionVersionConflict(sectionId);
+      throw err;
+    }
 
     this.logger.debug(`updateSection: persisted, sectionId=${sectionId}, newVersion=${(existing.version || 0) + 1}`);
     this.logger.log(`Section updated: ${sectionId}`);
@@ -869,4 +882,13 @@ export class SectionsService {
     this.logger.log(`Propagated teacher name to ${updated} sections for teacher ${teacherId}`);
     return updated;
   }
+}
+
+/** #1720 — the classroom changed since the editor read it. */
+function sectionVersionConflict(sectionId: string, currentVersion?: number): ConflictException {
+  return new ConflictException({
+    code: 'SECTION_VERSION_CONFLICT',
+    message: 'Someone else changed this classroom since you opened it. Reload it and make your change again.',
+    meta: { sectionId, ...(currentVersion !== undefined && { currentVersion }) },
+  });
 }
