@@ -386,6 +386,9 @@ export class RequestScopedSchoolCache {
   }
 }
 
+const TENANT_TIMEZONE_TTL_MS = 5 * 60_000;
+const tenantTimezoneCache = new Map<string, { timeZone: string; at: number }>();
+
 @Injectable()
 export class IdentityClientService {
   private readonly logger = new Logger(IdentityClientService.name);
@@ -1191,9 +1194,14 @@ export class IdentityClientService {
    * it is unavailable; callers then date by UTC. Never throws.
    */
   async getTenantTimezone(context: RequestContext): Promise<string | null> {
+    // #1793: read on every scope resolution, so successes are cached briefly per tenant.
+    const cached = tenantTimezoneCache.get(context.tenantId);
+    if (cached && Date.now() - cached.at < TENANT_TIMEZONE_TTL_MS) return cached.timeZone;
     try {
       const response = await this.httpClient.get<{ regional?: { defaultTimezone?: string } }>(`${this.identityServiceUrl}/tenants/my/settings`, {}, context);
-      return response.data?.regional?.defaultTimezone || null;
+      const timeZone = response.data?.regional?.defaultTimezone || null;
+      if (timeZone) tenantTimezoneCache.set(context.tenantId, { timeZone, at: Date.now() });
+      return timeZone;
     } catch (error) {
       this.logger.warn(`getTenantTimezone: identity settings unavailable; dating by UTC (${error instanceof Error ? error.message : String(error)})`);
       return null;

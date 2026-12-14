@@ -25,7 +25,9 @@ import {
   calculateCalendarSummary,
   isWeekend as isWeekendDate,
 } from '../common/entities/calendar-date.entity';
-import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
+import { EntityKeyBuilder, RequestContext, PaginatedResult } from '../common/entities/base.entity';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
+import { localIsoDate } from '@app/common-utils';
 import { resolveSchoolDayNames } from '../common/utils/school-week';
 import {
   filterCalendarEventsForFamily,
@@ -1054,6 +1056,17 @@ export class CalendarDateService {
    * Prior behavior returned a misleading "Academic year not found" 404 when
    * the query param was missing — see evidence §6 (F8).
    */
+  /** The tenant's timezone from the workspace regional settings; undefined (UTC) when it cannot be read. */
+  private async tenantTimeZone(context: RequestContext): Promise<string | undefined> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, context.tenantId, EntityKeyBuilder.workspaceSettings());
+      return settings?.regional?.defaultTimezone;
+    } catch {
+      return undefined;
+    }
+  }
+
   async getCalendarStats(
     schoolId: string,
     academicYearId: string | undefined,
@@ -1075,7 +1088,8 @@ export class CalendarDateService {
     }, context);
 
     const dates = result.items;
-    const today = new Date().toISOString().split('T')[0];
+    // #1793: days passed and remaining count from the school's today, not the UTC day.
+    const today = localIsoDate(await this.tenantTimeZone(context));
 
     const totalDays = dates.length;
     const instructionalDays = dates.filter(d => d.isInstructionalDay).length;

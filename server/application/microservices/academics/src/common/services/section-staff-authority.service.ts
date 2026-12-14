@@ -11,7 +11,7 @@
  * enforce grants.
  */
 import { Injectable, Logger } from '@nestjs/common';
-import { flaggedRefusal, academicFlag } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { IdentityClientService } from './identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../entities/base.entity';
@@ -39,9 +39,10 @@ export class SectionStaffAuthorityService {
   ) {}
 
   /** Whether a write the permission check refused is granted by the caller's place on the classroom. */
-  async grants(context: RequestContext, request: SectionStaffWriteRequest, today = new Date().toISOString().slice(0, 10)): Promise<boolean> {
+  async grants(context: RequestContext, request: SectionStaffWriteRequest, today?: string): Promise<boolean> {
     const mode = await academicFlag('acadSectionStaffWrite', context.tenantId);
     if (mode !== 'warn' && mode !== 'enforce') return false;
+    today ??= localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
     if (!request.sectionId || !(await this.onStaff(context, request, today))) return false;
     this.logger.warn(
       `section staff write: route=${request.route} mode=${mode} userId=${context.userId} sectionId=${request.sectionId} schoolId=${request.schoolId}`,

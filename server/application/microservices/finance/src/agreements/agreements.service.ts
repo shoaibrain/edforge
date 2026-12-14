@@ -454,7 +454,7 @@ export class AgreementsService {
       },
     );
 
-    return billingAgreementEntityToDto(entity);
+    return billingAgreementEntityToDto(entity, await this.schoolToday(context));
   }
 
   async get(
@@ -470,7 +470,7 @@ export class AgreementsService {
         message: `Agreement ${agreementId} not found`,
       });
     }
-    return billingAgreementEntityToDto(entity);
+    return billingAgreementEntityToDto(entity, await this.schoolToday(context));
   }
 
   /**
@@ -536,12 +536,13 @@ export class AgreementsService {
     }
 
     const presented = options.status === 'active' || options.status === 'expired' ? options.status : undefined;
+    const presentedOn = presented ? await this.schoolToday(context) : undefined;
     const result = await queryGSIMatches<BillingAgreementEntity>(this.dynamoDBClient, client, 'GSI1', gsi1pk, {
       skPrefix,
       filterExpression: filterParts.join(' AND '),
       expressionAttributeValues: filterValues,
       match: (entity) =>
-        (!presented || billingAgreementEntityToDto(entity).status === presented) &&
+        (!presented || billingAgreementEntityToDto(entity, presentedOn).status === presented) &&
         (!matched || (entity.studentIds ?? []).some((id) => matched.has(id))),
       limit: options.limit || 50,
       cursor: options.cursor,
@@ -585,7 +586,7 @@ export class AgreementsService {
         return name ? { studentId, name } : { studentId };
       });
       const standard = entity.status === 'superseded' ? undefined : await standardOf(entity);
-      const dto: BillingAgreementListItem = { ...billingAgreementEntityToDto(entity), studentNames, ...(standard ? { standard } : {}) };
+      const dto: BillingAgreementListItem = { ...billingAgreementEntityToDto(entity, today), studentNames, ...(standard ? { standard } : {}) };
       // A superseded version shares its chain's invoices with the version that
       // replaced it; the figures go on the current version only, as in the student summary.
       if (entity.status === 'draft' || entity.status === 'superseded') return dto;
@@ -668,10 +669,11 @@ export class AgreementsService {
       })),
     );
 
+    const today = await this.schoolToday(context);
     const items = agreements
       .filter((a) => a.isActive !== false)
       .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
-      .map((entity) => billingAgreementEntityToDto(entity))
+      .map((entity) => billingAgreementEntityToDto(entity, today))
       .filter((dto) => (options.status ? dto.status === options.status : true));
 
     return { items };
@@ -807,7 +809,7 @@ export class AgreementsService {
       },
     );
 
-    return billingAgreementEntityToDto(merged);
+    return billingAgreementEntityToDto(merged, await this.schoolToday(context));
   }
 
   async cancel(
@@ -914,7 +916,7 @@ export class AgreementsService {
       { schoolId, previousStatus: existing.status, reason: dto.reason },
     );
 
-    return billingAgreementEntityToDto(cancelled);
+    return billingAgreementEntityToDto(cancelled, await this.schoolToday(context));
   }
 
   /**
@@ -1064,7 +1066,7 @@ export class AgreementsService {
       { type: 'AGREEMENT', id: agreementId, name: existing.title },
       { schoolId, scheduledEnd: endsOn, reason: dto.reason },
     );
-    return { agreement: billingAgreementEntityToDto(shortened), endsOn, scheduled: true, paidAhead };
+    return { agreement: billingAgreementEntityToDto(shortened, await this.schoolToday(context)), endsOn, scheduled: true, paidAhead };
   }
 
   // ==========================================================================
@@ -1216,7 +1218,7 @@ export class AgreementsService {
       },
     );
 
-    return billingAgreementEntityToDto(activated);
+    return billingAgreementEntityToDto(activated, await this.schoolToday(context));
   }
 
   // ==========================================================================
@@ -2538,6 +2540,6 @@ export class AgreementsService {
       },
     );
 
-    return billingAgreementEntityToDto(newEntity);
+    return billingAgreementEntityToDto(newEntity, await this.schoolToday(context));
   }
 }

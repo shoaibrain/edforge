@@ -1,3 +1,4 @@
+import { localIsoDate } from '@app/common-utils';
 import { InvoiceEntity } from '../entities/invoice.entity';
 import type { Invoice } from '@aibrains/shared-types';
 
@@ -8,8 +9,9 @@ import type { Invoice } from '@aibrains/shared-types';
  */
 const OVERDUE_EXEMPT_STATUSES = new Set(['paid', 'cancelled', 'written_off']);
 
-export function todayIsoDate(): string {
-  return new Date().toISOString().split('T')[0];
+/** The school's day in `timeZone` (#1793); the UTC day only when the zone is unknown. */
+export function todayIsoDate(timeZone?: string | null): string {
+  return localIsoDate(timeZone ?? null);
 }
 
 /**
@@ -35,6 +37,8 @@ export interface InvoiceDtoOptions {
    * stored value (graceful degradation when the lookup fails).
    */
   currentSchoolName?: string | null;
+  /** #1793: the school's today (tenant timezone) for `isOverdue`; the UTC day when absent. */
+  today?: string;
 }
 
 export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOptions): Invoice {
@@ -88,7 +92,7 @@ export function invoiceEntityToDto(entity: InvoiceEntity, options?: InvoiceDtoOp
     dueDate: entity.dueDate,
     issuedDate: entity.issuedDate,
     status: entity.status,
-    isOverdue: isInvoiceOverdue(entity),
+    isOverdue: isInvoiceOverdue(entity, options?.today),
     notes: entity.notes,
     taxSummary: entity.taxSummary,
     enrollmentId: entity.enrollmentId,
