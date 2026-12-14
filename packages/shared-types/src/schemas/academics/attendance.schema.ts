@@ -343,6 +343,22 @@ export const dailyAttendanceSummarySchema = z.object({
    * "X of Y recorded" alongside the rate.
    */
   coveragePct: z.number().min(0).max(100).optional(),
+  /** #1674: members enrolled on the date (test records out); absent when enrolment could not be read. */
+  expectedStudents: z.number().int().min(0).optional(),
+  /** #1674: of `expectedStudents`, those with a record. */
+  recordedStudents: z.number().int().min(0).optional(),
+  /** #1674: policy-weighted attended student-days, one decimal. */
+  attendedWeight: z.number().min(0).optional(),
+  /** #1655: attendedWeight ÷ expectedStudents; null when not computable. */
+  expectedRate: z.number().min(0).max(100).nullable().optional(),
+  /** #1655: attendedWeight ÷ recordedStudents; null when nobody is recorded. */
+  markedRate: z.number().min(0).max(100).nullable().optional(),
+  /**
+   * #1674: `recorded`; `unmarked` — a school day with no record (coverage 0,
+   * not 0% attendance); `unavailable` — the day could not be read (rates
+   * null). Plot neither of the last two as an ordinary 0% day.
+   */
+  dayState: z.enum(['recorded', 'unmarked', 'unavailable']).optional(),
   byGradeLevel: z.record(z.string(), z.object({
     total: z.number().int().min(0),
     present: z.number().int().min(0),
