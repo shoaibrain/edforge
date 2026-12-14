@@ -7,8 +7,10 @@
  *    the merge commit (AUTO_CHAIN=true).
  * 2. When that diff build succeeds, every gate passed, no ALLOW_* flag is set,
  *    every stack is `noop` or `function-only` (diff-gates.py classify), main
- *    still points at that commit, no deploy build is running and the last
- *    finished deploy build succeeded, a deploy build of exactly that diff starts.
+ *    still points at that commit, no deploy build is running, the last
+ *    finished deploy build succeeded, and every commit since that deploy
+ *    belongs to a merged PR whose head has a safe verdict, a deploy build of
+ *    exactly that diff starts.
  *    Anything else waits for the owner's `/deploy run`.
  * 3. When any deploy build ends GREEN, a read-only MODE=retest build starts.
  *
@@ -26,7 +28,12 @@ export type SwitchMode = 'on' | 'retest' | 'off';
 export const AUTO_STACKS = 'all-basic-ordered';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
-const VERDICT_RE = /\b(not safe(?: to merge)?|changes requested|safe to merge)\s+at\s+`?([0-9a-f]{7,40})\b/gi;
+// "safe to merge at <sha>", "SAFE-TO-MERGE at head <sha>", "NOT SAFE at <sha>", "changes requested at <sha>".
+const VERDICT_RE = /\b(not[ -]safe(?:[ -]to[ -]merge)?|changes[ -]requested|safe[ -]to[ -]merge)\s+at\s+(?:head\s+)?`?([0-9a-f]{7,40})\b/gi;
+/** Builds read when looking for the last GREEN deploy (BatchGetBuilds takes at most 100). */
+const HISTORY = 50;
+/** More commits than this since the last GREEN deploy always wait for the owner. */
+const MAX_UNDEPLOYED_COMMITS = 50;
 const DIFF_CLASS_RE = /^([a-z0-9-]+):(noop|function-only|other)$/;
 
 export async function switchMode(cfg: Config, deps: Deps): Promise<SwitchMode> {
@@ -53,7 +60,7 @@ export function verdictFor(items: VerdictSource[], headSha: string): 'safe' | 'n
     const at = Date.parse(item.at ?? '');
     for (const m of (item.body ?? '').matchAll(VERDICT_RE)) {
       if (!head.startsWith(m[2].toLowerCase())) continue;
-      const safe = m[1].toLowerCase() === 'safe to merge';
+      const safe = m[1].toLowerCase().replace(/-/g, ' ') === 'safe to merge';
       if (!latest || (Number.isFinite(at) && at >= latest.at)) latest = { at: Number.isFinite(at) ? at : 0, safe };
     }
   }
@@ -195,13 +202,51 @@ export async function autoDeployBlocker(build: BuildInfo, status: string, cfg: C
   const main = await deps.githubGet<{ object?: { sha?: string } }>(`/repos/${cfg.repository}/git/ref/heads/main`, token);
   if ((main?.object?.sha ?? '').toLowerCase() !== sha) return 'main has moved past this commit (the newer merge decides)';
 
-  const recent = (await deps.getBuilds(await deps.recentBuildIds(20)))
+  const recent = (await deps.getBuilds(await deps.recentBuildIds(HISTORY)))
     .filter((b) => b.id !== build.id)
     .sort((a, b) => (b.startTimeMs ?? 0) - (a.startTimeMs ?? 0));
   if (recent.some((b) => b.env.MODE === 'deploy' && b.status === 'IN_PROGRESS')) return 'another deploy build is running';
   const lastDeploy = recent.find((b) => b.env.MODE === 'deploy' && b.status !== 'IN_PROGRESS');
-  if (lastDeploy && lastDeploy.status !== 'SUCCEEDED') {
+  if (!lastDeploy) return `no deploy build in the last ${HISTORY} runner builds to compare against`;
+  if (lastDeploy.status !== 'SUCCEEDED') {
     return `the last deploy build (#${lastDeploy.number ?? '?'}) was not GREEN, so auto-deploy waits until the owner ships a GREEN one`;
+  }
+  return unreviewedSince(lastDeploy, sha, cfg, deps, token);
+}
+
+type RawPull = { number?: number; merged_at?: string | null; base?: { ref?: string }; head?: { sha?: string } };
+
+/**
+ * Every commit between the last GREEN deploy and `sha` must belong to a PR
+ * merged into main whose head has a safe verdict, so an unreviewed earlier
+ * commit cannot ride along with a reviewed one.
+ */
+async function unreviewedSince(lastDeploy: BuildInfo, sha: string, cfg: Config, deps: Deps, token: string): Promise<string | null> {
+  const base = (lastDeploy.resolvedSourceVersion ?? '').toLowerCase();
+  if (!SHA_RE.test(base)) return 'the last GREEN deploy has no resolved commit';
+  if (base === sha) return null;
+  const cmp = await deps.githubGet<{ status?: string; total_commits?: number; commits?: Array<{ sha?: string }> }>(
+    `/repos/${cfg.repository}/compare/${base}...${sha}`,
+    token,
+  );
+  if (cmp?.status !== 'ahead') return 'this commit is not ahead of the last GREEN deploy';
+  const commits = (cmp.commits ?? []).map((c) => (c.sha ?? '').toLowerCase());
+  if (!cmp.total_commits || cmp.total_commits > MAX_UNDEPLOYED_COMMITS || commits.length !== cmp.total_commits) {
+    return `${cmp.total_commits ?? 0} commits since the last GREEN deploy; more than ${MAX_UNDEPLOYED_COMMITS} wait for the owner`;
+  }
+  const verdicts = new Map<number, boolean>();
+  for (const commit of commits) {
+    const pulls = await deps.githubGet<RawPull[]>(`/repos/${cfg.repository}/commits/${commit}/pulls`, token);
+    let covered = false;
+    for (const pr of (pulls ?? []).filter((p) => p.merged_at && p.base?.ref === 'main' && typeof p.number === 'number')) {
+      const number = pr.number as number;
+      if (!verdicts.has(number)) {
+        const head = (pr.head?.sha ?? '').toLowerCase();
+        verdicts.set(number, SHA_RE.test(head) && verdictFor(await verdictSources(cfg, deps, number, token), head) === 'safe');
+      }
+      if (verdicts.get(number)) covered = true;
+    }
+    if (!covered) return `commit \`${commit.slice(0, 12)}\` since the last GREEN deploy has no merged PR with a safe verdict on its head`;
   }
   return null;
 }

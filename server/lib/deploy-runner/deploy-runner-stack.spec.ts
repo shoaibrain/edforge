@@ -224,7 +224,7 @@ describe('DeployRunnerStack webhook bridge', () => {
       Runtime: 'nodejs22.x',
       Architectures: ['arm64'],
       MemorySize: 128,
-      Timeout: 10,
+      Timeout: 60,
       ReservedConcurrentExecutions: 2,
       Environment: {
         Variables: Match.objectLike({
