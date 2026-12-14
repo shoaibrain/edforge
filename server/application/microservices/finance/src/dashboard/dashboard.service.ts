@@ -223,7 +223,7 @@ export interface DashboardSummary {
   paymentsByGateway: Record<string, number>;
   byGradeLevel: GradeLevelBreakdown[];
   byFeeType: FeeTypeBreakdown[];
-  /** Σ amount of the completed payments counted in `paymentsByGateway`, by the same gateway keys. */
+  /** Σ net amount of the payments counted in `paymentsByGateway` (completed and partially refunded, net of refunds), by the same gateway keys; sums to `totalCollected`. */
   paymentsByGatewayAmount: Record<string, number>;
   agingReport: AgingBucket[];
   /** Kept out of `agingReport` so clients that sum or chart its buckets are unchanged. */
@@ -565,12 +565,12 @@ export class DashboardService {
       for (const app of pay.applications ?? []) {
         if (app.targetType === 'opening_balance') previousBalanceCollected += app.amount;
       }
-      const gateway = pay.gateway || 'unknown';
-      paymentsByGateway[gateway] = (paymentsByGateway[gateway] || 0) + 1;
-      paymentsByGatewayAmount[gateway] = (paymentsByGatewayAmount[gateway] || 0) + pay.amount;
     }
     for (const pay of collectedPayments) {
       const net = netOfRefunds(pay);
+      const gateway = pay.gateway || 'unknown';
+      paymentsByGateway[gateway] = (paymentsByGateway[gateway] || 0) + 1;
+      paymentsByGatewayAmount[gateway] = (paymentsByGatewayAmount[gateway] || 0) + net;
       collectedPaisa += toPaisa(net);
       const month = monthEntry(schoolDayOf(pay.paidAt || pay.createdAt, tz));
       if (month) {
