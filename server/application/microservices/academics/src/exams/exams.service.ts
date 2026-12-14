@@ -23,6 +23,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { ExamProgressService } from './exam-progress.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { ResultCard } from '../common/entities/result-card.entity';
 import { type ExamCourse, examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
@@ -66,6 +67,7 @@ export class ExamsService {
     private readonly identityClient: IdentityClientService,
     private readonly tenantMetadataReader: TenantMetadataReaderService,
     @Optional() private readonly audit?: AcademicAuditService,
+    @Optional() private readonly progressService?: ExamProgressService,
   ) {}
 
   // ============================================================================
@@ -164,6 +166,7 @@ export class ExamsService {
       examType?: string;
       status?: string;
       isActive?: boolean;
+      progress?: boolean;
     },
   ): Promise<PaginatedResult<ExamResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -223,15 +226,20 @@ export class ExamsService {
       exclusiveStartKey,
     );
 
-    const [papers, cards] = await Promise.all([
+    const [papers, cards, progress] = await Promise.all([
       this.papersByExam(client, context.tenantId, schoolId, result.items),
       this.resultCardsByExam(client, result.items),
+      filters?.progress && this.progressService
+        ? this.progressService.progressByExam(client, context, result.items.filter((e) => e.status !== 'draft'))
+        : undefined,
     ]);
     return {
       items: result.items.map((exam) => {
         const card = cards.get(exam.examId);
+        const marks = progress?.get(exam.examId);
         return {
           ...examEntityToDto(exam),
+          ...(marks && { papersMarked: marks.papersMarked, marksLeft: marks.marksLeft }),
           ...(papers && { papersTotal: papers.get(exam.examId) ?? 0 }),
           ...(card && { resultCardsDraftCount: card.draft, resultCardsPublishedCount: card.published }),
         };

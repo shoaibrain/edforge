@@ -32,7 +32,8 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
-import { trackPendingWork } from '@app/common-utils';
+import { trackPendingWork, decodeKey, queryEveryPage } from '@app/common-utils';
+import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import {
@@ -47,6 +48,8 @@ import type {
   UpdateResultCardConductDto,
   UpdateResultCardRemarkDto,
   ResultCardPublishDto,
+  BulkPublishResultCardsDto,
+  BulkPublishResultCardsResponseDto,
   ResultCardResponseDto,
   ResultCardFilterDto,
 } from '@aibrains/shared-types';
@@ -366,6 +369,52 @@ export class ResultCardsService {
     );
 
     return resultCardEntityToDto(entity);
+  }
+
+  /**
+   * Publishes every draft card of an exam through the single-card path, so
+   * each card still emits its event and drives the cross-year handoff. Cards
+   * already published are skipped; a card that fails is reported, not thrown.
+   */
+  async publishExamCards(
+    dto: BulkPublishResultCardsDto,
+    context: RequestContext,
+  ): Promise<BulkPublishResultCardsResponseDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const exam = await this.dynamoDBClient.getItem<Exam>(
+      client, context.tenantId, EntityKeyBuilder.exam(dto.schoolId, dto.examId),
+    );
+    if (!exam || exam.isActive === false) {
+      throw new NotFoundException({ errorCode: 'EXAM_NOT_FOUND', message: `Exam ${dto.examId} not found in school ${dto.schoolId}` });
+    }
+    const cards = await queryEveryPage<ResultCard>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<ResultCard>(
+        client, 'GSI3', `exam#${dto.examId}`, 'result-card#', 'begins_with',
+        undefined, undefined, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const live = cards.filter((c) => c.isActive !== false);
+    const draft = live.filter((c) => c.status === 'draft');
+    const out: BulkPublishResultCardsResponseDto = {
+      examId: dto.examId,
+      published: 0,
+      alreadyPublished: live.length - draft.length,
+      failed: [],
+    };
+    for (let i = 0; i < draft.length; i += 5) {
+      await Promise.all(draft.slice(i, i + 5).map(async (card) => {
+        try {
+          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context);
+          out.published++;
+        } catch (err) {
+          const code = (err as { response?: { errorCode?: string } }).response?.errorCode ?? 'RESULT_PUBLISH_FAILED';
+          if (code === 'RESULT_ALREADY_PUBLISHED') out.alreadyPublished++;
+          else out.failed.push({ cardId: card.cardId, errorCode: code });
+        }
+      }));
+    }
+    return out;
   }
 
   // ==========================================================================

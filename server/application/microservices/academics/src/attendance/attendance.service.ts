@@ -1109,11 +1109,48 @@ export class AttendanceService {
   }
 
   /**
+   * Who is out today and who is back (#1611): `absent` holds students whose
+   * school-day record today is absent or excused; `back` those attending today
+   * whose latest earlier record, within the last 7 days, was absent or excused.
+   * With no record yet today both sets are empty and `recorded` is false.
+   */
+  async studentStatusToday(
+    schoolId: string,
+    context: RequestContext,
+    now?: Date,
+  ): Promise<{ date: string; recorded: boolean; partial: boolean; absent: Set<string>; back: Set<string> }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const timeZone = await this.identityClient?.getTenantTimezone?.(context).catch(() => null) ?? null;
+    const today = localIsoDate(timeZone, now);
+    const dates = [today];
+    for (let i = 1; i <= 7; i++) {
+      dates.push(new Date(Date.parse(`${today}T00:00:00Z`) - i * 86_400_000).toISOString().slice(0, 10));
+    }
+    const { byStudent, partial } = await this.schoolDayRecords(client, schoolId, dates, { has: () => true }, context);
+    const out = (status: string) => status === 'absent' || status === 'excused';
+    const absent = new Set<string>();
+    const back = new Set<string>();
+    let recorded = false;
+    for (const [studentId, records] of byStudent) {
+      const todays = records.find((r) => r.date === today);
+      if (!todays) continue;
+      recorded = true;
+      if (out(todays.status)) {
+        absent.add(studentId);
+        continue;
+      }
+      const earlier = records.filter((r) => r.date < today).sort((a, b) => b.date.localeCompare(a.date))[0];
+      if (earlier && out(earlier.status)) back.add(studentId);
+    }
+    return { date: today, recorded, partial, absent, back };
+  }
+
+  /**
    * School-day records for `studentIds` over the dates, every page of each
    * date. A date that cannot be read makes the result `partial`, never zero.
    */
   private async schoolDayRecords(
-    client: DynamoDBDocumentClient, schoolId: string, dates: string[], studentIds: ReadonlySet<string>, context: RequestContext,
+    client: DynamoDBDocumentClient, schoolId: string, dates: string[], studentIds: { has(id: string): boolean }, context: RequestContext,
   ): Promise<{ byStudent: Map<string, SchoolAttendance[]>; partial: boolean }> {
     const byStudent = new Map<string, SchoolAttendance[]>();
     let partial = false;

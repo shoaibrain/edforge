@@ -113,6 +113,11 @@ export function inactiveTeacherItems(input: AttentionInputs): AttentionItemDto[]
   });
 }
 
+export function noTeacherItems(input: AttentionInputs): AttentionItemDto[] {
+  const open = input.sections.filter((s) => isOpen(s) && !currentStaff(s).some((m) => m.classroomPosition === 'TeacherOfRecord'));
+  return open.length ? [{ kind: 'no_teacher', severity: 'check', sections: open.map((s) => refOf(s, input.gradesBySection)).sort(byName) }] : [];
+}
+
 export function noMeetingItems(input: AttentionInputs): AttentionItemDto[] {
   const bare = input.sections.filter((s) => isOpen(s) && sectionMeetings(s, input.schoolWeek).length === 0);
   return bare.length ? [{ kind: 'no_meetings', severity: 'blocker', sections: bare.map((s) => refOf(s, input.gradesBySection)).sort(byName) }] : [];
@@ -273,6 +278,7 @@ export function examItems(input: AttentionInputs): AttentionItemDto[] {
 
 const ORDER: Record<AttentionKind, number> = {
   inactive_teacher: 0,
+  no_teacher: 1,
   untimed_period: 1,
   teacher_clash: 2,
   no_meetings: 3,
@@ -287,6 +293,7 @@ export function findAttention(input: AttentionInputs): AttentionItemDto[] {
   return [
     ...inactiveTeacherItems(input),
     ...untimedPeriodItems(input),
+    ...noTeacherItems(input),
     ...teacherClashItems(input),
     ...noMeetingItems(input),
     ...noDaysOffItems(input),

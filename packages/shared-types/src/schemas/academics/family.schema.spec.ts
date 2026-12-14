@@ -11,6 +11,7 @@
 import {
   familyResponseSchema,
   createFamilySchema,
+  createFamilyRequestSchema,
   updateFamilySchema,
   familyMemberSchema,
   addFamilyMemberSchema,
@@ -248,5 +249,28 @@ describe('studentFamilyViewSchema — FB-1.5 200-with-null contract', () => {
         siblings: [{ studentId: SIBLING_ID, studentName: 'X', status: 'enrolled-ish' }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('createFamilyRequestSchema (#1633)', () => {
+  const base = { schoolId: SCHOOL_ID, name: 'Adhikari family' };
+
+  it('rejects a body with neither primaryContact nor payerContactId', () => {
+    const r = createFamilyRequestSchema.safeParse(base);
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.error.issues[0].path).toEqual(['primaryContact']);
+  });
+
+  it('accepts payerContactId alone', () => {
+    expect(createFamilyRequestSchema.safeParse({ ...base, payerContactId: STUDENT_ID }).success).toBe(true);
+  });
+
+  it('accepts a primaryContact alone', () => {
+    const contact = (VALID_FAMILY.primaryContact ?? { name: 'Sita Adhikari', relationship: 'mother', phone: '9800000000' }) as Record<string, unknown>;
+    expect(createFamilyRequestSchema.safeParse({ ...base, primaryContact: contact }).success).toBe(true);
+  });
+
+  it('leaves createFamilySchema a plain object that admission can still omit from', () => {
+    expect(createFamilySchema.omit({ schoolId: true, payerContactId: true }).safeParse({ name: 'X' }).success).toBe(true);
   });
 });

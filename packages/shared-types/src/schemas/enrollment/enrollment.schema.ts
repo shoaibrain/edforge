@@ -644,6 +644,7 @@ export const enrollmentSummarySchema = z.object({
   byStatus: z.record(z.string(), z.number().int().min(0)),
   recentEnrollments: z.number().int().min(0),
   recentWithdrawals: z.number().int().min(0),
+  recentSince: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   attendanceRate: z.number().min(0).max(100).optional(),
 });
 

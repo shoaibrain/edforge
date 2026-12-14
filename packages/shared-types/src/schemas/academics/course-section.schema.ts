@@ -125,7 +125,8 @@ const createSectionObject = z.object({
   gradeLevel: z.string().trim().min(1).max(20).optional(),
 
   // Teacher assignment (Ed-Fi: StaffSectionAssociation)
-  primaryTeacherId: z.string().uuid(),
+  // Optional at create: a classroom without a class teacher is flagged by the setup check `no_teacher` (#1693).
+  primaryTeacherId: z.string().uuid().optional(),
   coTeacherIds: z.array(z.string().uuid()).max(5).optional(),
 
   // Physical location
@@ -155,6 +156,31 @@ const createSectionObject = z.object({
 export const createSectionSchema = createSectionObject;
 
 export type CreateSectionDto = z.infer<typeof createSectionSchema>;
+
+/**
+ * POST /academics/sections?mode=bulk-by-grade — stand up `count` classrooms
+ * (A, B, C, ...) of one grade from the course that carries that grade.
+ * Re-running converges: letters that already exist are skipped.
+ */
+export const bulkCreateSectionsByGradeSchema = z.object({
+  schoolId: z.string().uuid(),
+  academicYearId: z.string().uuid(),
+  gradeLevel: z.string().trim().min(1).max(20),
+  count: z.number().int().min(1).max(26),
+  /** Needed only when more than one course carries the grade. */
+  courseId: z.string().uuid().optional(),
+  primaryTeacherId: z.string().uuid().optional(),
+  maxEnrollment: z.number().int().min(1).max(500).default(40),
+});
+export type BulkCreateSectionsByGradeDto = z.infer<typeof bulkCreateSectionsByGradeSchema>;
+
+export const bulkCreateSectionsByGradeResponseSchema = z.object({
+  courseId: z.string().uuid(),
+  gradeLevel: z.string(),
+  created: z.array(z.object({ sectionId: z.string().uuid(), sectionNumber: z.string() })),
+  existing: z.array(z.object({ sectionId: z.string().uuid(), sectionNumber: z.string() })),
+});
+export type BulkCreateSectionsByGradeResponseDto = z.infer<typeof bulkCreateSectionsByGradeResponseSchema>;
 
 // ============================================
 // Update Section Schema
@@ -210,7 +236,7 @@ export const sectionResponseSchema = z.object({
   gradeLevel: z.string().optional(),
 
   // Teacher assignment
-  primaryTeacherId: z.string().uuid(),
+  primaryTeacherId: z.string().uuid().optional(),
   primaryTeacherName: z.string().optional(),
   coTeacherIds: z.array(z.string().uuid()).optional(),
 

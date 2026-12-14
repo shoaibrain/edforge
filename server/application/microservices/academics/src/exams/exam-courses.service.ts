@@ -17,8 +17,11 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { getArchetypeDefaults } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import {
   ExamCourse,
@@ -35,7 +38,7 @@ import {
   CreateExamCourseDto,
   UpdateExamCourseDto,
   ExamCourseResponseDto,
-  PABSON_DEFAULT_PASSING_MARKS,
+  defaultPassingMarks,
 } from '@aibrains/shared-types';
 import { examCourseEntityToDto } from '../common/mappers/exam-course.mapper';
 import { assertPaperSitting } from './paper-sitting';
@@ -50,6 +53,24 @@ export class ExamCoursesService {
     private readonly eventsService: AcademicsEventsService,
     private readonly alignment: StandardAlignmentService,
   ) {}
+
+  /** The archetype's pass line (PABSON 35%) scaled to the paper's full marks (#1741). */
+  private async defaultPassingMarksFor(tenantId: string, maxMarks: number): Promise<number> {
+    const archetype = await resolveArchetypeOrDegrade(
+      this.tenantMetadataReader ??= new TenantMetadataReaderService(),
+      tenantId,
+      this.logger,
+      'using the national 35% pass line',
+    );
+    let pct: number | undefined;
+    try {
+      pct = archetype ? getArchetypeDefaults(archetype).promotionDefaults.passingThresholdPct : undefined;
+    } catch {
+      pct = undefined;
+    }
+    return defaultPassingMarks(maxMarks, pct);
+  }
+  private tenantMetadataReader?: TenantMetadataReaderService;
 
   // ============================================================================
   // CREATE
@@ -129,7 +150,7 @@ export class ExamCoursesService {
     }
 
     // 3. Validate passingMarks ≤ maxMarks (defensive; Zod refine already enforces on create)
-    const passingMarks = dto.passingMarks ?? PABSON_DEFAULT_PASSING_MARKS;
+    const passingMarks = dto.passingMarks ?? await this.defaultPassingMarksFor(context.tenantId, dto.maxMarks);
     if (passingMarks > dto.maxMarks) {
       throw new BadRequestException({
         errorCode: 'PASSING_MARKS_EXCEEDS_MAX',

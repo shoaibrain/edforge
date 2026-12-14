@@ -43,7 +43,7 @@ export interface ExamCourse extends BaseEntity {
 
   // Marks
   maxMarks: number;                   // 1-1000, positive integer
-  passingMarks: number;               // 0-maxMarks, integer (default 32 / PABSON CDC)
+  passingMarks: number;               // 0-maxMarks, integer (default: archetype pass line, PABSON 35%)
   creditHours?: number;               // optional weighting for term-aggregation
 
   // P1.5b — optional Theory/Practical split; Σ component.fullMarks === maxMarks.
