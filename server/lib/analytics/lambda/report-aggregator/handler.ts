@@ -44,7 +44,9 @@ import {
 import { generateFlashICsv } from './flash-i.generator';
 import { generateFlashIICsv } from './flash-ii.generator';
 import {
-  aggregateAttendance,
+  readAttendanceRules,
+  readCalendarDays,
+  readStudentAttendanceRecords,
   buildSessionShape,
   listEnrollmentsForSchoolYear,
   listResultCardsForSchoolYear,
@@ -52,6 +54,7 @@ import {
   readStudents,
   resolveAcademicYearId,
 } from './reader';
+import { flashIIAttendance, instructionalDates, schoolToday } from './attendance-days';
 import type { ReportRowResultCard } from './result-card-select';
 import type { ReportAggregatorEventDetail, ReportRow } from './types';
 
@@ -238,6 +241,29 @@ async function buildReportRows(
     );
   }
 
+  // #1791: the school's instructional days through its counting day (the
+  // tenant's today, or the year's end once it has passed), read once.
+  let attendanceOf: ((studentId: string) => Promise<ReportRow['attendance']>) | undefined;
+  if (needsAttendance && yearStart && yearEnd) {
+    const rules = await readAttendanceRules(ddb, IDENTITY_TABLE, detail.tenantId, detail.schoolId);
+    const today = schoolToday(rules.timeZone);
+    const through = yearEnd < today ? yearEnd : today;
+    const calendarRows = through >= yearStart
+      ? await readCalendarDays(ddb, IDENTITY_TABLE, detail.tenantId, detail.schoolId, yearStart, through)
+      : new Map<string, boolean>();
+    const yearDates = through >= yearStart ? instructionalDates(yearStart, through, rules.schoolWeek, calendarRows) : [];
+    const byStudent = new Map<string, typeof enrollments[number]['membership'][]>();
+    for (const e of enrollments) byStudent.set(e.studentId, [...(byStudent.get(e.studentId) ?? []), e.membership]);
+    const cache = new Map<string, ReportRow['attendance']>();
+    attendanceOf = async (studentId) => {
+      if (!cache.has(studentId)) {
+        const records = await readStudentAttendanceRecords(ddb, ACADEMICS_TABLE, detail.tenantId, studentId, yearStart, yearEnd, yearId);
+        cache.set(studentId, flashIIAttendance(byStudent.get(studentId) ?? [], yearDates, records, rules));
+      }
+      return cache.get(studentId);
+    };
+  }
+
   const rows: ReportRow[] = [];
   for (const enrollment of enrollments) {
     const student = students.get(enrollment.studentId);
@@ -249,14 +275,7 @@ async function buildReportRows(
       school,
     };
     if (needsAttendance) {
-      row.attendance = await aggregateAttendance(
-        ddb,
-        ACADEMICS_TABLE,
-        detail.tenantId,
-        enrollment.studentId,
-        yearStart ?? '',
-        yearEnd ?? '',
-      );
+      if (attendanceOf) row.attendance = await attendanceOf(enrollment.studentId);
       row.resultCards = resultCardsByEnrollment?.get(enrollment.enrollmentId) ?? [];
     }
     rows.push(row);

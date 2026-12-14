@@ -352,8 +352,9 @@ describe('report-aggregator handler', () => {
   // -------------------------------------------------------------------------
 
   // Flash II read sequence: school, year(+dates), enrollments(+status),
-  // students, result-cards (GSI1), attendance (GSI2), updateSnapshotGenerated.
-  function stubFlashIIReads(opts: { cards?: unknown[]; attendance?: unknown[] }): void {
+  // students, result-cards (GSI1), attendance rules (METADATA, school config,
+  // workspace settings), calendar rows, attendance (GSI2), updateSnapshotGenerated.
+  function stubFlashIIReads(opts: { cards?: unknown[]; attendance?: unknown[]; calendar?: unknown[] }): void {
     ddbSend.mockResolvedValueOnce({
       Item: { tenantId: { S: 'tenant-A' }, emisSchoolCode: { S: '12345' } },
     });
@@ -376,6 +377,8 @@ describe('report-aggregator handler', () => {
           enrollmentType: { S: 'new' },
           studentId: { S: 'stu-1' },
           status: { S: 'promoted' },
+          entryDate: { S: '2026-04-14' },
+          exitWithdrawDate: { S: '2027-03-30' },
         },
       ],
     });
@@ -389,7 +392,11 @@ describe('report-aggregator handler', () => {
       },
     });
     ddbSend.mockResolvedValueOnce({ Items: opts.cards ?? [] }); // listResultCardsForSchoolYear (GSI1)
-    ddbSend.mockResolvedValueOnce({ Items: opts.attendance ?? [] }); // aggregateAttendance (GSI2)
+    ddbSend.mockResolvedValueOnce({ Item: { archetype: { S: 'PABSON' } } }); // METADATA
+    ddbSend.mockResolvedValueOnce({}); // SCHOOL#…#CONFIG (no school week: archetype's)
+    ddbSend.mockResolvedValueOnce({ Item: { regional: { M: { defaultTimezone: { S: 'Asia/Kathmandu' } } } } });
+    ddbSend.mockResolvedValueOnce({ Items: opts.calendar ?? [] }); // CalendarDate rows
+    ddbSend.mockResolvedValueOnce({ Items: opts.attendance ?? [] }); // student attendance (GSI2)
     ddbSend.mockResolvedValueOnce({}); // updateSnapshotGenerated
   }
 
@@ -409,9 +416,11 @@ describe('report-aggregator handler', () => {
         },
       ],
       attendance: [
-        { entityType: { S: 'SCHOOL_ATTENDANCE' }, status: { S: 'present' } },
-        { entityType: { S: 'SCHOOL_ATTENDANCE' }, status: { S: 'present' } },
-        { entityType: { S: 'SCHOOL_ATTENDANCE' }, status: { S: 'absent' } },
+        { entityType: { S: 'SCHOOL_ATTENDANCE' }, date: { S: '2026-04-15' }, status: { S: 'present' } },
+        { entityType: { S: 'SCHOOL_ATTENDANCE' }, date: { S: '2026-04-16' }, status: { S: 'present' } },
+        { entityType: { S: 'SCHOOL_ATTENDANCE' }, date: { S: '2026-04-17' }, status: { S: 'absent' } },
+        // Saturday: no school day for PABSON, so it does not count.
+        { entityType: { S: 'SCHOOL_ATTENDANCE' }, date: { S: '2026-04-18' }, status: { S: 'present' } },
       ],
     });
     s3Send.mockResolvedValueOnce({});
