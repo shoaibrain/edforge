@@ -204,7 +204,7 @@ Auto-deploy (`on`):
 1. A pull request merged into `main` by the allowed login starts a diff build
    of its merge commit (`all-basic-ordered`, no `--allow-*` flag), but only when
    the newest verdict on the PR that names its head commit is
-   `safe to merge at <sha>` (7+ hex characters), posted by the owner account
+   `safe to merge at <sha>` or `SAFE-TO-MERGE at head <sha>` (7+ hex characters), posted by the owner account
    as a review or comment. Otherwise the control issue gets a "not
    auto-deployed" note.
 2. When that diff build succeeds, a deploy build of exactly that diff starts
@@ -212,7 +212,9 @@ Auto-deploy (`on`):
    (`diff-gates.py classify`: in-place Lambda function updates and the
    allowlisted tenant-mapping re-stamp only, no IAM or security group lines),
    at least one stack changed, `main` still points at that commit, no deploy
-   build is running and the last finished deploy build succeeded. Any other
+   build is running, the last finished deploy build succeeded, and every
+   commit since that deploy (at most 50) belongs to a PR merged into `main`
+   whose head has a safe verdict, so an unreviewed commit cannot ride along. Any other
    diff waits for the owner's `/deploy run` line, with the reason posted.
 3. A RED deploy pauses auto-deploy until the owner ships a GREEN one.
 
