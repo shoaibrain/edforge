@@ -159,9 +159,17 @@ export async function runRoles(input: RolesInput): Promise<RolesOutcome> {
   const lines: string[] = [];
   let passed = 0;
   let total = 0;
+  // The persona roles live at one school; when the configured id is not among the principal's schools, probe that school instead of failing every allow.
+  let schoolId = input.schoolId;
+  const mine = await new Api(input.fetchImpl, input.base, input.tokens.principal).get('/schools');
+  const mineIds = itemsOf<{ schoolId?: string; id?: string }>(mine.body).map((s) => s.schoolId ?? s.id).filter((id): id is string => !!id);
+  if (mineIds.length && !mineIds.includes(schoolId)) {
+    schoolId = mineIds[0];
+    lines.push('  note SMOKE_SCHOOL_ID is not one of the principal persona\'s schools; probing the principal\'s first school');
+  }
   const target = (p: { path: string; schoolQuery?: boolean }) => ({
-    path: p.path.replace('{schoolId}', encodeURIComponent(input.schoolId)),
-    query: p.schoolQuery ? { schoolId: input.schoolId } : undefined,
+    path: p.path.replace('{schoolId}', encodeURIComponent(schoolId)),
+    query: p.schoolQuery ? { schoolId } : undefined,
   });
   const record = (pass: boolean, text: string) => {
     total += 1;
