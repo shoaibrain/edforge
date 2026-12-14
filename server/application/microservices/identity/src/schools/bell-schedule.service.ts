@@ -703,7 +703,7 @@ export class BellScheduleService {
     if (hoursErrors.length > 0) {
       const whose = shift ? 'its own hours' : 'school hours';
       const classes = periods.filter((p) => p.type === 'class');
-      const outside = classes.filter((p) => p.startTime < hoursConfig.startTime || p.endTime > hoursConfig.endTime);
+      const outside = periods.filter((p) => p.startTime < hoursConfig.startTime || p.endTime > hoursConfig.endTime);
       throw new BadRequestException({
         code: classes.length === 0 ? 'BELL_NO_CLASS_PERIOD' : 'BELL_PERIOD_OUTSIDE_HOURS',
         message: `Bell schedule violates ${whose}: ${hoursErrors.join('; ')}`,

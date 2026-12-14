@@ -664,13 +664,14 @@ export class SectionsService {
     const updateParts: string[] = [
       'updatedAt = :updatedAt',
       'updatedBy = :updatedBy',
-      'version = version + :inc',
+      'version = if_not_exists(version, :zero) + :inc',
     ];
     const expressionValues: Record<string, any> = {
       ':updatedAt': now,
       ':updatedBy': context.userId,
       ':inc': 1,
-      ':currentVersion': existing.version,
+      ':zero': 0,
+      ...(existing.version !== undefined && { ':currentVersion': existing.version }),
     };
 
     const updateableFields: Array<{ key: keyof UpdateSectionDto; reserved?: boolean }> = [
@@ -751,7 +752,7 @@ export class SectionsService {
         entityKey,
         `SET ${updateParts.join(', ')}`,
         expressionValues,
-        'version = :currentVersion',
+        existing.version !== undefined ? 'version = :currentVersion' : 'attribute_not_exists(version)',
       );
     } catch (err) {
       if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') throw sectionVersionConflict(sectionId);
