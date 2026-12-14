@@ -36,6 +36,9 @@ function table() {
   const ddb = {
     getTableName: () => 'tbl',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (rows.has(key) ? structuredClone(rows.get(key)) : null)),
+    queryGSI: jest.fn(async (_c: unknown, _i: string, pk: string, prefix: string) => ({
+      items: [...rows.values()].filter((r) => r.entityKey.startsWith(prefix) && pk.endsWith(`#STUDENT#${r.studentId}`)).map((r) => structuredClone(r)),
+    })),
     transactWrite: jest.fn(async (_c: unknown, items: Row[]) => {
       const hook = beforeCommit;
       beforeCommit = undefined;
@@ -270,12 +273,29 @@ describe('AttendanceDayWriter — the classroom and roster decide, with no side 
   });
 });
 
-describe('AttendanceDayWriter — not active on its own', () => {
-  it('no route, service or module uses it yet: the school-level cutover (#1660) is its only consumer', () => {
-    const { execFileSync } = jest.requireActual('child_process') as typeof import('child_process');
-    const root = require('path').resolve(__dirname, '..');
-    const users = execFileSync('grep', ['-rl', '--include=*.ts', 'attendance-day-writer', root], { encoding: 'utf8' })
-      .split('\n').filter((f: string) => f && !f.includes('/attendance-day/'));
-    expect(users).toEqual([]);
+describe('AttendanceDayWriter — days saved before the cutover (ATT-S1.03)', () => {
+  const legacy = (db: ReturnType<typeof table>, sectionId: string, studentId: string, status: string, extra: Row = {}) => {
+    const key = EntityKeyBuilder.sectionAttendance(DATE, sectionId, studentId);
+    db.rows.set(key, { entityKey: key, schoolId: SCHOOL, sectionId, studentId, date: DATE, status, createdAt: '2027-01-05T07:00:00Z', ...extra });
+  };
+
+  it('a day with marks but no day-state is seeded from them, so the earlier attending section still owns it', async () => {
+    const db = school();
+    legacy(db, 'sec-a', 'stu-1', 'present', { version: 1 });
+    const [out] = await db.writer.write({} as never, ctx, req('sec-b', 'm1', [set('stu-1', 'absent')]));
+    expect(out).toMatchObject({ result: 'refused', code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'sec-a' });
+    const [late] = await db.writer.write({} as never, ctx, req('sec-b', 'm2', [set('stu-1', 'late')]));
+    expect(late).toMatchObject({ result: 'created', ownerSectionId: 'sec-a' });
+    expect(db.day('stu-1')).toMatchObject({ ownerSectionId: 'sec-a', version: 1, sections: { 'sec-a': { status: 'present', version: 1 }, 'sec-b': { status: 'late', version: 1 } } });
+  });
+
+  it('a client that sends no version edits the current mark (last write wins), and its retry still replays', async () => {
+    const db = school();
+    legacy(db, 'sec-a', 'stu-1', 'present', { version: 3 });
+    const row = set('stu-1', 'absent', undefined, { expectedVersion: 'any' });
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [row]));
+    expect(out).toMatchObject({ result: 'updated', version: 4 });
+    const [again] = await db.writer.write({} as never, ctx, req('sec-a', 'm1', [row]));
+    expect(again).toMatchObject({ result: 'updated', version: 4, replayed: true });
   });
 });
