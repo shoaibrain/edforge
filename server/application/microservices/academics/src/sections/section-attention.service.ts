@@ -69,24 +69,28 @@ function refOf(s: CourseSection, grades: ReadonlyMap<string, readonly string[]>,
   return { sectionId: s.sectionId, name: label(s), gradeLevels: [...(grades.get(s.sectionId) ?? [])], ...(enrolled !== undefined && { enrolled }) };
 }
 
+/** Someone on a classroom's staff whom the school's staff list does not have: archived, or from another school. */
+const NOT_ON_STAFF: StaffFacts = { name: null, employmentStatus: 'not_on_staff' };
+
 export function inactiveTeacherItems(input: AttentionInputs): AttentionItemDto[] {
   const { staff } = input;
   if (!staff) return [];
   const held = new Map<string, CourseSection[]>();
   for (const s of input.sections.filter(isOpen)) {
     for (const id of new Set(currentStaff(s).map((m) => m.staffId))) {
-      const facts = staff.get(id);
-      if (!facts || facts.employmentStatus === 'active') continue;
+      const facts = staff.get(id) ?? NOT_ON_STAFF;
+      if (facts.employmentStatus === 'active') continue;
       held.set(id, [...(held.get(id) ?? []), s]);
     }
   }
   return [...held].map(([staffId, sections]) => {
-    const facts = staff.get(staffId)!;
+    const facts = staff.get(staffId) ?? NOT_ON_STAFF;
+    const named = sections.find((s) => s.primaryTeacherId === staffId && s.primaryTeacherName)?.primaryTeacherName ?? null;
     return {
       kind: 'inactive_teacher' as const,
-      severity: facts.employmentStatus === 'on_leave' ? ('check' as const) : ('blocker' as const),
+      severity: facts === NOT_ON_STAFF || facts.employmentStatus === 'on_leave' ? ('check' as const) : ('blocker' as const),
       staffId,
-      staffName: facts.name,
+      staffName: facts.name ?? named,
       employmentStatus: facts.employmentStatus,
       sections: sections.map((s) => refOf(s, input.gradesBySection)).sort(byName),
     };
@@ -282,7 +286,7 @@ export class SectionAttentionService {
       this.schoolCalendar
         .days(schoolId, year.yearId, year.startDate, year.endDate, { system: 'gregorian', schoolWeek, year }, context)
         .catch(warn('calendar', ['no_days_off', 'untimed_period'])),
-      this.identityClient.listClassPeriods(schoolId, context).catch(warn('class periods', [])),
+      this.identityClient.listClassPeriods(schoolId, context).catch(warn('class periods', ['teacher_clash'])),
       this.schoolStaff(schoolId, context).catch(warn('staff', ['inactive_teacher'])),
     ]);
     const live = sections.filter((s) => !!s.courseId && s.isActive !== false);
