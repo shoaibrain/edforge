@@ -1,4 +1,4 @@
-import { csvCell } from '@aibrains/shared-types';
+import { bsToGregorian, csvCell } from '@aibrains/shared-types';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import {
   InternalServerErrorException,
@@ -32,6 +32,7 @@ import {
 } from '../fee-structures/fee-applicability';
 import { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 import { feeFamilyOf, type FeeFamilies } from '../fee-structures/fee-families';
+import { findUnbilledChildren, type UnbilledChild } from './unbilled-report';
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import {
   AdjustmentIdempotencySentinel,
@@ -99,7 +100,7 @@ import type {
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
-import { summarizeInvoiceTotals } from './invoice-totals';
+import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { addDays } from '../common/utils/school-days';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
@@ -3387,6 +3388,82 @@ export class InvoicesService {
       items,
       totalOpen: fromPaisa(items.reduce((n, i) => n + toPaisa(i.openAmount), 0)),
       truncated: read.truncated,
+    };
+  }
+
+  /**
+   * #1503 — children enrolled now with a monthly or quarterly fee that applies
+   * to them and no non-cancelled invoice carrying `period` (a school month
+   * `YYYY-MM`, or the billing-period label). The school's current academic
+   * year, or the one named by `academicYear`.
+   */
+  async unbilled(
+    schoolId: string,
+    context: RequestContext,
+    request: { period: string; academicYear?: string },
+  ): Promise<{ schoolId: string; period: string; academicYear: string; items: UnbilledChild[]; estimatedTotal: number; truncated: boolean }> {
+    const periodKey = normaliseBillingPeriod(request.period);
+    if (!periodKey) {
+      throw new BadRequestException({ code: FinanceErrors.BILLING_PERIOD_REQUIRED, message: 'period is required' });
+    }
+    const [years, today, calendarSystem] = await Promise.all([
+      this.identityClient.getAcademicYears(schoolId, context),
+      this.schoolToday(context),
+      this.tenantSettings.getCalendarSystem(context),
+    ]);
+    if (!years) {
+      throw new ServiceUnavailableException({ code: FinanceErrors.IDENTITY_UNAVAILABLE, message: 'The academic year could not be looked up; try again' });
+    }
+    const wanted = request.academicYear?.trim().toLowerCase();
+    const year = wanted
+      ? years.find((y) => y.name.trim().toLowerCase() === wanted || y.yearId === request.academicYear)
+      : years.find((y) => y.startDate && y.endDate && y.startDate.slice(0, 10) <= today && today <= y.endDate.slice(0, 10));
+    if (!year) {
+      throw new BadRequestException({ code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND, message: 'No academic year found for this period; pass academicYear' });
+    }
+
+    const monthLike = /^\d{4}-\d{2}$/.test(periodKey);
+    const month = monthLike
+      ? calendarMonthOf(calendarSystem === 'bikram_sambat' ? bsToGregorian(+periodKey.slice(0, 4), +periodKey.slice(5), 1) : `${periodKey}-01`, calendarSystem)
+      : undefined;
+    const inPeriod = (inv: { billingPeriod?: string; issuedDate?: string }) => {
+      if (inv.billingPeriod) return normaliseBillingPeriod(inv.billingPeriod) === periodKey;
+      const issued = inv.issuedDate?.slice(0, 10);
+      return !!month && !!issued && issued >= month.startDate && issued <= month.endDate;
+    };
+
+    const [catalog, directory, invoiceRead] = await Promise.all([
+      this.feeStructuresService.listActiveForYear(schoolId, year.name, context),
+      this.identityClient.getStudentDirectoryBySchool(schoolId, context),
+      this.readStaffList(schoolId, context, { academicYear: year.name }),
+    ]);
+    const recurring = catalog.filter((fee) =>
+      (fee.frequency === 'monthly' || fee.frequency === 'quarterly')
+      && !fee.deletedAt && !fee.isOverride
+      && (!month || (fee.effectiveFrom.slice(0, 10) <= month.endDate && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= month.startDate))));
+    const active = [...directory].filter(([, d]) => d.status === 'active');
+    const optIn = await this.seedFeeAssignmentMemo(schoolId, recurring, context, month?.startDate ?? today);
+    const enrollmentMemo: EnrollmentTypeMemo = new Map();
+    await this.seedEnrollmentTypeMemo(schoolId, recurring, year.name, active.map(([id]) => id), context, enrollmentMemo);
+    const students = active.map(([studentId, d]) => ({
+      studentId,
+      studentName: d.fullName ?? studentId,
+      gradeLevel: d.gradeLevel,
+      fees: partitionFeesForStudent(recurring, {
+        gradeLevel: d.gradeLevel,
+        enrollmentType: enrollmentMemo.get(studentId) ?? null,
+        assignedFeeIds: optIn.get(studentId) ?? NO_ASSIGNED_FEES,
+      }).applicable,
+    }));
+    const families = await this.feeStructuresService.getFeeFamilies(schoolId, recurring, context);
+    const items = findUnbilledChildren(students, invoiceRead.items, families, inPeriod);
+    return {
+      schoolId,
+      period: request.period,
+      academicYear: year.name,
+      items,
+      estimatedTotal: fromPaisa(items.reduce((n, c) => n + toPaisa(c.estimatedAmount), 0)),
+      truncated: invoiceRead.truncated,
     };
   }
 
