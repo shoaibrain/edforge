@@ -376,4 +376,5 @@ export type {
   ErrorResponse,
 } from './schemas/common';
 export * from './utils/academic-policy';
+export * from './utils/attendance-metrics';
 export * from './utils/academic-policy.fixtures';

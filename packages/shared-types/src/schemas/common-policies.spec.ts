@@ -32,7 +32,11 @@ describe('attendanceRateWeight (platform policy)', () => {
   });
 
   it('treats an unknown status as non-attending (0)', () => {
-    expect(attendanceRateWeight('early_departure', PLATFORM_ATTENDANCE_COUNTING_POLICY)).toBe(0);
+    expect(attendanceRateWeight('unknown_status', PLATFORM_ATTENDANCE_COUNTING_POLICY)).toBe(0);
+  });
+
+  it('counts an early departure as a full day (#1655)', () => {
+    expect(attendanceRateWeight('early_departure', PLATFORM_ATTENDANCE_COUNTING_POLICY)).toBe(1);
   });
 
   it('defaults to the platform policy when none is passed', () => {

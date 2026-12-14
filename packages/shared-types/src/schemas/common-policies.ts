@@ -42,14 +42,15 @@ export type ExcusedTreatment = z.infer<typeof excusedTreatmentSchema>;
  * the platform default.
  *
  * Researched defaults (PABSON/Nepal IEMIS + Ed-Fi):
- *  - attending = present/late/tardy/remote; half-day counts 0.5.
+ *  - attending = present/late/tardy/remote/early_departure; half-day counts 0.5
+ *    (#1655: an early departure is a full attended day).
  *  - `excused` REDUCES the attendance rate (Nepal: approved leave is a non-
  *    attended day) but COUNTS toward chronic absenteeism (US ED / Ed-Fi count
  *    excused + unexcused). That is why rate and chronic diverge on excused.
  */
 export const attendanceCountingPolicySchema = z.object({
   /** Statuses counted as "attending" in the rate numerator. */
-  attendingCategories: z.array(z.string()).default(['present', 'late', 'tardy', 'remote']),
+  attendingCategories: z.array(z.string()).default(['present', 'late', 'tardy', 'remote', 'early_departure']),
   /** Fractional day weight per partial status (applied to numerator AND denominator). */
   partialDayWeights: z.record(z.number()).default({ half_day: 0.5 }),
   /** Excused reduces the attendance rate by default (Nepal/IEMIS). */
@@ -79,7 +80,7 @@ export const PLATFORM_ATTENDANCE_COUNTING_POLICY: AttendanceCountingPolicy =
  * counting policy. The one place the policy's rate semantics are interpreted, so
  * every rate computation (daily summary, ADA, reports) stays consistent.
  *
- *   1   — full attending day (present / late / tardy / remote by default)
+ *   1   — full attending day (present / late / tardy / remote / early departure by default)
  *   0.5 — partial-day status (half_day by default, via `partialDayWeights`)
  *   0   — non-attending (absent; excused under the default `absent_for_rate`)
  *
