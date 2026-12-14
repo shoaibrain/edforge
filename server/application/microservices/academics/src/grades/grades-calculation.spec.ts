@@ -213,12 +213,13 @@ describe('Grade Calculation Engine', () => {
 
       const result = service.calculateGrade(assignments, null);
 
-      // Only a1 counts: 0/100 = 0%
+      // Only a1 counts: 0/100 = 0%; no policy, so no pass mark to judge against (#1795)
       expect(result.numericGrade).toBe(0);
-      expect(result.isPassing).toBe(false);
+      expect(result.isPassing).toBeNull();
+      expect(service.calculateGrade(assignments, decimalPolicy).isPassing).toBe(false);
     });
 
-    it('should return 0 when all assignments are excused', () => {
+    it('should return no grade (null) when all assignments are excused (#1795)', () => {
       const assignments = [
         makeAssignment({ assignmentId: 'a1', assignmentName: 'HW1', possiblePoints: 100, isExcused: true }),
         makeAssignment({ assignmentId: 'a2', assignmentName: 'HW2', possiblePoints: 100, isExcused: true }),
@@ -226,12 +227,13 @@ describe('Grade Calculation Engine', () => {
 
       const result = service.calculateGrade(assignments, null);
 
-      expect(result.numericGrade).toBe(0);
+      expect(result.numericGrade).toBeNull();
+      expect(result.isPassing).toBeNull();
       expect(result.letterGrade).toBeUndefined();
       expect(result.gpaPoints).toBeUndefined();
     });
 
-    it('should return 0 when all assignments are stubs', () => {
+    it('should return no grade (null) when all assignments are stubs (#1795)', () => {
       const assignments = [
         makeAssignment({ assignmentId: 'a1', assignmentName: 'HW1', possiblePoints: 100, earnedPoints: undefined }),
         makeAssignment({ assignmentId: 'a2', assignmentName: 'HW2', possiblePoints: 100, earnedPoints: undefined }),
@@ -239,14 +241,15 @@ describe('Grade Calculation Engine', () => {
 
       const result = service.calculateGrade(assignments, null);
 
-      expect(result.numericGrade).toBe(0);
+      expect(result.numericGrade).toBeNull();
       expect(result.categoryGrades).toHaveLength(0);
     });
 
-    it('should return 0 with empty assignments array', () => {
+    it('should return no grade (null) with empty assignments array (#1795)', () => {
       const result = service.calculateGrade([], decimalPolicy);
 
-      expect(result.numericGrade).toBe(0);
+      expect(result.numericGrade).toBeNull();
+      expect(result.isPassing).toBeNull();
       expect(result.categoryGrades).toHaveLength(0);
     });
   });

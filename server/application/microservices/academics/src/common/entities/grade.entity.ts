@@ -49,7 +49,8 @@ export interface Grade extends BaseEntity {
   courseName?: string;
   
   // Grade details
-  numericGrade?: number;  // 0-100
+  /** 0-100; null when nothing is scored yet (#1795). */
+  numericGrade?: number | null;
   letterGrade?: GradeLetter;
   gpaPoints?: number;  // 0-4.0
   credits?: number;
@@ -63,7 +64,8 @@ export interface Grade extends BaseEntity {
   // Status
   isFinal: boolean;
   isPassFail?: boolean;
-  isPassing?: boolean;
+  /** null: not judged (nothing scored, or no pass mark in the policy). */
+  isPassing?: boolean | null;
   
   // Comments
   teacherComment?: string;

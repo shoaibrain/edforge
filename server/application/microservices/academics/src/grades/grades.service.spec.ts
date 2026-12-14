@@ -627,13 +627,14 @@ describe('GradesService', () => {
         });
         const overview = await service.getGradeOverview('pre-primary', 'year-001', mockContext);
         expect(overview).toMatchObject({ totalStudentsGraded: 2, averageGrade: 30, passRate: 100, atRiskCount: 0, atRiskStudents: [] });
-        expect(overview.coursePerformance.find(course => course.courseId === 'course-kg')).toMatchObject({ studentCount: 1, avgGrade: 10, passRate: 0 });
+        // #1795: nobody in an unjudged course is judged, so it has no pass rate.
+        expect(overview.coursePerformance.find(course => course.courseId === 'course-kg')).toMatchObject({ studentCount: 1, avgGrade: 10, passRate: null });
       } finally {
         delete process.env.CORE_FLAGS_JSON;
       }
     });
 
-    it('returns the configured buckets and finite zero metrics when scope contains only a placeholder', async () => {
+    it('returns the configured buckets and null averages when scope contains only a placeholder (#1795)', async () => {
       const placeholder = makeMockGrade({ numericGrade: 0, assignments: [] });
       mockDataScopeService.filterByStudentScope.mockReturnValueOnce([placeholder]);
       schoolRead([placeholder, makeMockGrade({ numericGrade: 90, assignments: [mark] })]);
@@ -641,7 +642,7 @@ describe('GradesService', () => {
       const overview = await service.getGradeOverview('blank-school', 'year-001', mockContext);
 
       expect(overview).toMatchObject({
-        totalStudentsGraded: 0, averageGrade: 0, averageGpa: 0, passRate: 0, atRiskCount: 0,
+        totalStudentsGraded: 0, averageGrade: null, averageGpa: null, passRate: null, atRiskCount: 0,
         sectionsWithGrades: 0, coursePerformance: [], atRiskStudents: [],
       });
       expect(overview.gradeDistribution.map(bucket => bucket.count)).toEqual([0, 0, 0, 0]);
@@ -706,10 +707,11 @@ describe('GradesService', () => {
   // calculateGrade (unit tests for calculation engine)
   // ------------------------------------------
   describe('calculateGrade', () => {
-    it('should return zero grade for empty assignments', () => {
+    it('should return no grade (null) for empty assignments (#1795)', () => {
       const result = service.calculateGrade([], mockPolicy);
 
-      expect(result.numericGrade).toBe(0);
+      expect(result.numericGrade).toBeNull();
+      expect(result.isPassing).toBeNull();
       expect(result.categoryGrades).toHaveLength(0);
     });
 
