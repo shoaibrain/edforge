@@ -112,7 +112,8 @@ export class SectionEnrollmentService {
     // Already here: the enroll transaction refuses it as SECTION_STUDENT_ALREADY_ENROLLED.
     if (others.length === 0 || others.some((s) => s.sectionId === section.sectionId)) return;
     const schoolDays = needsSchoolDays([section, ...others]) ? await this.sectionRules.schoolDays(schoolId, context) : [];
-    const conflict = rosterConflict(section, others, schoolDays);
+    const times = others.length > 0 ? (await this.sectionRules.periodDetails(schoolId, context)).times : undefined;
+    const conflict = rosterConflict(section, others, schoolDays, times);
     if (!conflict) return;
     this.logger.warn(`enrollStudent: ${conflict.code} mode=${mode} sectionId=${section.sectionId}`);
     if (flaggedRefusal(mode, 'AcadEnrollRosterCheck', { service: 'academics', code: conflict.code })) {
@@ -817,6 +818,7 @@ export class SectionEnrollmentService {
       this.sectionRules.yearSections(client, context, schoolId, section.academicYearId),
     ]);
     const schoolDays = needsSchoolDays([section, ...sections]) ? await this.sectionRules.schoolDays(schoolId, context) : [];
+    const times = (await this.sectionRules.periodDetails(schoolId, context)).times;
     const mine = new Set(sectionMeetings(section, schoolDays).map((m) => `${m.dayOfWeek}|${m.classPeriodId}`));
     const related = sections.filter((s) => s.sectionId !== sectionId && (
       s.courseId === section.courseId || sectionMeetings(s, schoolDays).some((m) => mine.has(`${m.dayOfWeek}|${m.classPeriodId}`))
@@ -857,7 +859,7 @@ export class SectionEnrollmentService {
       if ((!isEnrolled(e.status) && e.status !== 'pending') || (exitDate && exitDate < today)) {
         return { ...base, eligible: false, reason: 'STUDENT_NOT_ENROLLED_FOR_YEAR' as const };
       }
-      const conflict = rosterConflict(section, placesOf.get(e.studentId) ?? [], schoolDays);
+      const conflict = rosterConflict(section, placesOf.get(e.studentId) ?? [], schoolDays, times);
       return conflict ? { ...base, eligible: false, reason: conflict.code, meta: conflict.meta } : { ...base, eligible: true };
     })
       .filter((c) => !term || matchesSearch(term, c.studentName, c.studentNumber))
