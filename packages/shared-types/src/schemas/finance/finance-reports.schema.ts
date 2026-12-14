@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { uuidSchema } from '../common';
 
-/** #1513 — `POST fee-structures/copy-year`. */
+/** #1513 — `POST fee-structures?action=copy-year`. */
 export const copyFeeYearSchema = z.object({
   fromAcademicYearId: uuidSchema,
   toAcademicYearId: uuidSchema,
@@ -61,7 +61,7 @@ export const agreementsSummarySchema = z.object({
 export type AgreementsSummary = z.infer<typeof agreementsSummarySchema>;
 
 /**
- * #1493 — `POST agreements/:id/end`. `date` ends on `endsOn`, `termEnd` on the
+ * #1493 — `POST agreements/:id/cancel` with `mode: 'end'` and `endMode` (the mode below). `date` ends on `endsOn`, `termEnd` on the
  * agreement's own end date, `mistake` at once and only when nothing was billed.
  * `paidAhead.action` is required when money was paid past the end.
  */
@@ -74,7 +74,7 @@ export const endAgreementSchema = z.object({
 });
 export type EndAgreementDto = z.infer<typeof endAgreementSchema>;
 
-/** #1504 — `POST drawer-closes`: the signed-in cashier counts their own cash for a school day. */
+/** #1504 — `POST payments?action=drawer-close`: the signed-in cashier counts their own cash for a school day. */
 export const closeDrawerSchema = z.object({
   day: z.string().date(),
   countedCash: z.number().min(0).max(100_000_000),

@@ -53,7 +53,7 @@ describe('PaymentsController.listSchoolPayments — targetKind (#894)', () => {
   const build = () => {
     const paymentsService = { listBySchool: jest.fn().mockResolvedValue({ items: [], hasMore: false }) };
     const controller = new PaymentsController(
-      paymentsService as any, {} as any, {} as any, {} as any, new JobsDispatcherService({}), {} as any, {} as any,
+      paymentsService as any, {} as any, {} as any, {} as any, new JobsDispatcherService({}), {} as any, {} as any, {} as any,
     );
     const list = (targetKind?: string) => controller.listSchoolPayments(
       SCHOOL, '', '', '', '', '', { userId: 'u', tenantId: 't', email: '', globalRole: 'TenantAdmin' },

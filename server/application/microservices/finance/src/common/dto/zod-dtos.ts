@@ -108,7 +108,22 @@ const activateAgreementSchema = z.object({
 const cancelAgreementSchema = z.object({
   version: z.number().int().min(1),
   reason: z.string().max(500).optional(),
+  /** `end` turns the cancel into the dated end of #1511; `endMode` is then the end mode. */
+  mode: z.literal('end').optional(),
+  endMode: endAgreementSchema.shape.mode.optional(),
+  endsOn: endAgreementSchema.shape.endsOn,
+  paidAhead: endAgreementSchema.shape.paidAhead,
+}).superRefine((v, ctx) => {
+  if (v.mode !== 'end') return;
+  const r = endAgreementSchema.safeParse(toEndAgreementInput(v));
+  if (!r.success) r.error.issues.forEach((i) => ctx.addIssue(i));
 });
+
+export function toEndAgreementInput(v: {
+  version?: number; reason?: string; endMode?: string; endsOn?: string; paidAhead?: { action: 'refund' | 'keep' };
+}) {
+  return { version: v.version, mode: v.endMode, endsOn: v.endsOn, paidAhead: v.paidAhead, reason: v.reason };
+}
 
 export class ActivateAgreementDtoZ extends createZodDto(activateAgreementSchema) {}
 export class CancelAgreementDtoZ extends createZodDto(cancelAgreementSchema) {}
