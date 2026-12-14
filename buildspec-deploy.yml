@@ -1,11 +1,12 @@
 # AWS CodeBuild deploy runner (project `edforge-deploy-runner`, defined in
-# server/lib/deploy-runner/deploy-runner-stack.ts). Manual start only — use
-# scripts/deploy-cloud.sh. Every stack is diffed first; MODE=deploy also needs
+# server/lib/deploy-runner/deploy-runner-stack.ts). Started by
+# scripts/deploy-cloud.sh or the webhook bridge (scripts/deploy/README.md). Every stack is diffed first; MODE=deploy also needs
 # DIFF_BUILD_ID of a succeeded MODE=diff build for the same commit and stacks.
 # Operator config is read from SSM /edforge/<PROFILE>/cdk/* and never echoed;
 # all deploy output is redacted before it reaches CloudWatch. A deploy build
 # ends with a read-only smoke; DEPLOY_RECEIPT carries its GREEN/RED verdict to
-# the completion comment on the control issue.
+# the completion comment on the control issue. MODE=retest deploys nothing: it
+# runs the smoke and the role retest, and RETEST_RECEIPT carries their verdict.
 version: 0.2
 
 env:
@@ -13,6 +14,8 @@ env:
   exported-variables:
     - DIFF_SUMMARY
     - DEPLOY_RECEIPT
+    - DIFF_CLASS
+    - RETEST_RECEIPT
   variables:
     PROFILE: ''
     STACKS: 'all-basic-ordered'
@@ -46,6 +49,8 @@ phases:
       - bash scripts/deploy/codebuild-run.sh summary
       - DIFF_SUMMARY="$(bash scripts/deploy/codebuild-run.sh diff-summary)" && export DIFF_SUMMARY
       - DEPLOY_RECEIPT="$(bash scripts/deploy/codebuild-run.sh receipt)" && export DEPLOY_RECEIPT
+      - DIFF_CLASS="$(bash scripts/deploy/codebuild-run.sh diff-class)" && export DIFF_CLASS
+      - RETEST_RECEIPT="$(bash scripts/deploy/codebuild-run.sh retest-receipt)" && export RETEST_RECEIPT
 
 # Kept 30 days in the runner's artifact bucket for byte-level comparisons.
 artifacts:
