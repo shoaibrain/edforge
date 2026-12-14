@@ -38,6 +38,7 @@ import {
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
   SchoolCalendarResponseDto,
+  SchoolCalendarUpcomingResponseDto,
   schoolCalendarIncludeSchema,
   MonthlyAttendanceReportResponseDto,
   MonthlyReportDownloadsResponseDto,
@@ -116,8 +117,17 @@ export class AttendanceController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Query('include') include?: string,
-  ): Promise<SchoolCalendarResponseDto> {
+    @Query('view') view?: string,
+    @Query('limit') limit?: string,
+  ): Promise<SchoolCalendarResponseDto | SchoolCalendarUpcomingResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
+    if (view === 'upcoming') {
+      const n = limit ? Math.max(1, Math.min(20, parseInt(limit, 10) || 5)) : 5;
+      return this.schoolCalendar.upcoming(schoolId, n, this.buildContext(tenant, req));
+    }
+    if (view) {
+      throw new BadRequestException({ code: 'SCHOOL_CALENDAR_VIEW_UNSUPPORTED', message: "view must be 'upcoming' when sent", meta: { view } });
+    }
     if (calendarMonth && (from || to)) {
       throw new BadRequestException({ code: 'INVALID_DATE_RANGE', message: 'Send calendarMonth or from/to, not both.', meta: {} });
     }

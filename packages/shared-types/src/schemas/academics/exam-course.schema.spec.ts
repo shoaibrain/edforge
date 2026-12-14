@@ -4,7 +4,7 @@
  * Coverage:
  *   - createExamCourseSchema positives + negatives
  *   - passingMarks ≤ maxMarks refinement
- *   - PABSON_DEFAULT_PASSING_MARKS = 32
+ *   - PABSON default pass line = 35% (#1741)
  *   - update / response / filter shapes
  */
 
@@ -13,7 +13,8 @@ import {
   updateExamCourseSchema,
   examCourseResponseSchema,
   examCourseFilterSchema,
-  PABSON_DEFAULT_PASSING_MARKS,
+  PABSON_DEFAULT_PASSING_PERCENT,
+  defaultPassingMarks,
   paperSittingIssue,
 } from './exam-course.schema';
 
@@ -21,8 +22,11 @@ describe('ExamCourse schemas (A.3.3 + A.3.6)', () => {
   // ============================================
   // Constants
   // ============================================
-  it('PABSON_DEFAULT_PASSING_MARKS is 32 (CDC standard, master plan A.3.3)', () => {
-    expect(PABSON_DEFAULT_PASSING_MARKS).toBe(32);
+  it('PABSON default pass line is the national 35%, scaled to the paper (#1741)', () => {
+    expect(PABSON_DEFAULT_PASSING_PERCENT).toBe(35);
+    expect(defaultPassingMarks(100)).toBe(35);
+    expect(defaultPassingMarks(50)).toBe(18);
+    expect(defaultPassingMarks(100, 60)).toBe(60);
   });
 
   // ============================================
@@ -41,7 +45,7 @@ describe('ExamCourse schemas (A.3.3 + A.3.6)', () => {
       expect(r.success).toBe(true);
     });
 
-    it('defaults passingMarks to 32 (PABSON CDC) when not supplied', () => {
+    it('leaves passingMarks unset when not supplied (the service applies the archetype pass line)', () => {
       const r = createExamCourseSchema.safeParse({
         schoolId: validBase.schoolId,
         courseId: validBase.courseId,
@@ -49,7 +53,7 @@ describe('ExamCourse schemas (A.3.3 + A.3.6)', () => {
       });
       expect(r.success).toBe(true);
       if (r.success) {
-        expect(r.data.passingMarks).toBe(PABSON_DEFAULT_PASSING_MARKS);
+        expect(r.data.passingMarks).toBeUndefined();
       }
     });
 

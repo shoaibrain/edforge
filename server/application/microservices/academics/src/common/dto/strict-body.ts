@@ -58,6 +58,8 @@ export class StrictBodyInterceptor implements NestInterceptor {
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest();
+    // A `mode` query selects another body shape on the same route; its own parser checks it.
+    if (req?.query?.mode) return next.handle();
     return from(this.check(req?.body, req?.user?.tenantId)).pipe(switchMap(() => next.handle()));
   }
 

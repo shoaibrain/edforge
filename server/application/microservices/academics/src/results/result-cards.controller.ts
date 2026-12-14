@@ -23,6 +23,7 @@ import {
   Controller,
   Get,
   Patch,
+  Post,
   Body,
   Param,
   Query,
@@ -36,11 +37,12 @@ import { ResultCardsService } from './result-cards.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import type { ResultCardResponseDto } from '@aibrains/shared-types';
+import type { ResultCardResponseDto, BulkPublishResultCardsResponseDto } from '@aibrains/shared-types';
 import {
   UpdateResultCardConductDtoZ,
   UpdateResultCardRemarkDtoZ,
   ResultCardPublishDtoZ,
+  BulkPublishResultCardsDtoZ,
 } from '../common/dto/zod-dtos';
 import { RequestContext } from '../common/entities';
 
@@ -87,6 +89,25 @@ export class ResultCardsController {
   // ==========================================================================
   // GET list
   // ==========================================================================
+
+  @Post()
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'result-cards', action: 'publish' })
+  async bulkAction(
+    @Query('action') action: string,
+    @Body() dto: BulkPublishResultCardsDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<BulkPublishResultCardsResponseDto> {
+    if (action !== 'publish') {
+      throw new BadRequestException({
+        errorCode: 'RESULT_CARD_ACTION_UNSUPPORTED',
+        message: "action query parameter must be 'publish'",
+      });
+    }
+    this.logger.log(`POST /academics/result-cards?action=publish examId=${dto.examId}`);
+    return this.resultCardsService.publishExamCards(dto, this.buildContext(tenant, req));
+  }
 
   @Get()
   @UseGuards(PermissionGuard)

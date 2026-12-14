@@ -194,6 +194,11 @@ export const examResponseSchema = z.object({
   publishedAt: isoDateSchema.optional(),
   // #1612 — the exam's papers (exam subjects). List items only.
   papersTotal: z.number().int().min(0).optional(),
+  // Marks progress (`GET /academics/exams?progress=true`, and the summary view).
+  // A paper is marked once every expected student has a mark or a not-taking flag.
+  papersMarked: z.number().int().min(0).optional(),
+  // Marks still to enter across the exam; for a teacher, only for their own sections.
+  marksLeft: z.number().int().min(0).optional(),
   // The exam's live result cards by status. List items of exams whose
   // results are generated only; absent when the count could not be read.
   resultCardsDraftCount: z.number().int().min(0).optional(),
@@ -238,3 +243,30 @@ export const examFilterSchema = z.object({
 });
 
 export type ExamFilterDto = z.infer<typeof examFilterSchema>;
+
+/** One paper's marks progress inside `GET /academics/exams/:examId?view=summary`. */
+export const examPaperProgressSchema = z.object({
+  examCourseId: z.string().uuid(),
+  courseId: z.string().uuid(),
+  courseName: z.string().optional(),
+  expected: z.number().int().min(0),
+  entered: z.number().int().min(0),
+  marksLeft: z.number().int().min(0),
+  marked: z.boolean(),
+});
+export type ExamPaperProgressDto = z.infer<typeof examPaperProgressSchema>;
+
+export const examSummaryResponseSchema = z.object({
+  examId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  status: z.string(),
+  papersTotal: z.number().int().min(0),
+  papersMarked: z.number().int().min(0),
+  marksExpected: z.number().int().min(0),
+  marksEntered: z.number().int().min(0),
+  marksLeft: z.number().int().min(0),
+  scope: z.enum(['school', 'mine']),
+  papers: z.array(examPaperProgressSchema),
+  resultCards: z.object({ draft: z.number().int().min(0), published: z.number().int().min(0) }).optional(),
+});
+export type ExamSummaryResponseDto = z.infer<typeof examSummaryResponseSchema>;

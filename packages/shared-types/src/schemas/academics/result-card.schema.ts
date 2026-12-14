@@ -173,6 +173,25 @@ export const resultCardPublishSchema = z.object({
 });
 export type ResultCardPublishDto = z.infer<typeof resultCardPublishSchema>;
 
+/**
+ * POST /academics/result-cards?action=publish — publish every draft card of
+ * one exam. Cards already published are counted as skipped, not errors.
+ */
+export const bulkPublishResultCardsSchema = z.object({
+  schoolId: z.string().uuid(),
+  examId: z.string().uuid(),
+  notes: z.string().max(500).optional(),
+});
+export type BulkPublishResultCardsDto = z.infer<typeof bulkPublishResultCardsSchema>;
+
+export const bulkPublishResultCardsResponseSchema = z.object({
+  examId: z.string().uuid(),
+  published: z.number().int().min(0),
+  alreadyPublished: z.number().int().min(0),
+  failed: z.array(z.object({ cardId: z.string(), errorCode: z.string() })),
+});
+export type BulkPublishResultCardsResponseDto = z.infer<typeof bulkPublishResultCardsResponseSchema>;
+
 // ============================================
 // Response (GET)
 // ============================================
@@ -220,6 +239,11 @@ export const resultCardResponseSchema = z.object({
   percentage: z.number().min(0).max(100).optional(),
   division: z.string().min(1).max(60).nullable().optional(),
   result: z.enum(['pass', 'fail']).optional(),
+
+  // The grading policy and pass line this card was generated under (#1741).
+  gradingPolicyId: z.string().uuid().optional(),
+  gradingPolicyName: z.string().optional(),
+  minimumPassingGrade: z.number().min(0).max(100).optional(),
 
   // Cohort rank (the card's "Position"). P1.5d lands the field; the cohort
   // post-aggregation pass that fills it is V1.5 (decision §4.8). V1 = null.
