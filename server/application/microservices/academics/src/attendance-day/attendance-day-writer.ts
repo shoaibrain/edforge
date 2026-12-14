@@ -16,7 +16,7 @@
  */
 import type { SectionAttendanceRecordedContext } from '@aibrains/shared-types';
 import { createHash } from 'crypto';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { v4 as uuid } from 'uuid';
 import type { AttendancePolicy } from '@aibrains/shared-types';
@@ -36,9 +36,11 @@ import { applySectionMutation, DayStateKeys, seedDayState, type DayState } from 
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
-export const MAX_ATTEMPTS = 3;
-/** How many rows of one save are written at once. */
+export const MAX_ATTEMPTS = 5;
+/** How many rows of one save are read and planned at once. Their commits go one at a time (`serialized`). */
 export const WRITE_LANES = 8;
+/** First backoff after a transient cancellation; doubles per attempt, with full jitter. */
+export const BACKOFF_MS = 15;
 /** How long a save's record answers its retries: long enough for an offline device to come back. */
 export const MUTATION_RECORD_DAYS = 30;
 
@@ -107,9 +109,45 @@ const sameMark = (a: Pick<SectionAttendance, 'status' | 'reason' | 'note' | 'che
   a.status === row.status && (a.reason || null) === (row.reason?.trim() || null) && (a.note || null) === (row.note || null)
   && (a.checkInTime || null) === (row.checkInTime || null);
 
+type DdbError = { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+
 function cancelledOnCondition(error: unknown): boolean {
-  const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  const e = error as DdbError;
   return e?.name === 'TransactionCanceledException' && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+}
+
+const TRANSIENT_REASONS = new Set(['TransactionConflict', 'ThrottlingError', 'ProvisionedThroughputExceeded']);
+const TRANSIENT_ERRORS = new Set([
+  'TransactionConflictException', 'TransactionInProgressException', 'ThrottlingException',
+  'ProvisionedThroughputExceededException', 'RequestLimitExceeded', 'InternalServerError',
+]);
+
+/**
+ * #1806: a transaction that lost to another one in flight on any of its items
+ * (`TransactionConflict`) or was throttled. Nothing was written, so it is
+ * re-planned and sent again.
+ */
+export function transientCancellation(error: unknown): boolean {
+  const e = error as DdbError;
+  if (e?.name === 'TransactionCanceledException') return (e.CancellationReasons ?? []).some((r) => TRANSIENT_REASONS.has(r?.Code ?? ''));
+  return TRANSIENT_ERRORS.has(e?.name ?? '');
+}
+
+const reasonsOf = (error: unknown) => {
+  const e = error as DdbError & { message?: string };
+  return `${e?.name ?? 'Error'}${e?.CancellationReasons ? ` [${e.CancellationReasons.map((r) => r?.Code ?? 'None').join(',')}]` : ''}: ${e?.message ?? ''}`;
+};
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Runs the tasks it is given one after another, in the order they arrive. */
+function serialized(): <T>(task: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>) => {
+    const run = tail.then(task, task);
+    tail = run.catch(() => undefined);
+    return run;
+  };
 }
 
 export type MarksOf = (client: DynamoDBDocumentClient, tenantId: string, schoolId: string, studentId: string, date: string) => Promise<SectionAttendance[]>;
@@ -126,6 +164,8 @@ export function gsiMarksOf(ddb: DynamoDBClientService): MarksOf {
 }
 
 export class AttendanceDayWriter {
+  private readonly logger = new Logger(AttendanceDayWriter.name);
+
   constructor(
     private readonly ddb: DynamoDBClientService,
     private readonly audit: AcademicAuditService,
@@ -141,16 +181,20 @@ export class AttendanceDayWriter {
   async write(client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest): Promise<ReplayableOutcome[]> {
     const outcomes: ReplayableOutcome[] = new Array(req.rows.length);
     let next = 0;
-    // Rows are separate students, so they never contend with each other; a few at a time keeps a full class inside the API's 29 s.
+    // #1806: every row's transaction checks the same classroom item, and DynamoDB cancels a
+    // transaction that touches an item another one has in flight (TransactionConflict). So rows
+    // are read and planned a few at a time, and committed one at a time.
+    const commit = serialized();
     const lane = async () => {
       while (next < req.rows.length) {
         const i = next++;
         const row = req.rows[i];
         try {
-          outcomes[i] = await this.writeRow(client, context, req, row);
+          outcomes[i] = await this.writeRow(client, context, req, row, commit);
         } catch (error) {
           if (req.rows.length === 1) throw error;
           const code = (error as { response?: { code?: unknown } })?.response?.code;
+          this.logger.warn(`write: row failed, section=${req.sectionId} date=${req.date} mutation=${req.mutationId} student=${row.studentId}: ${reasonsOf(error)}`);
           outcomes[i] = { studentId: row.studentId, result: 'failed', code: typeof code === 'string' ? code : 'ATTENDANCE_WRITE_FAILED' };
         }
       }
@@ -159,16 +203,22 @@ export class AttendanceDayWriter {
     return outcomes;
   }
 
-  private async writeRow(client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest, row: DayWriteRow): Promise<ReplayableOutcome> {
+  private async writeRow(
+    client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest, row: DayWriteRow,
+    commit: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+  ): Promise<ReplayableOutcome> {
     const hash = payloadHash(req, row);
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const plan = await this.plan(client, context, req, row, hash);
       if ('replay' in plan) return plan.replay;
       try {
-        await this.audit.transact(client, context, plan.items, plan.events);
+        await commit(() => this.audit.transact(client, context, plan.items, plan.events));
         return plan.outcome;
       } catch (error) {
-        if (!cancelledOnCondition(error)) throw error;
+        if (cancelledOnCondition(error)) continue;
+        if (!transientCancellation(error)) throw error;
+        this.logger.warn(`writeRow: transient cancellation, attempt ${attempt + 1}/${MAX_ATTEMPTS}, student=${row.studentId}: ${reasonsOf(error)}`);
+        await sleep(Math.random() * BACKOFF_MS * 2 ** attempt);
       }
     }
     throw new ConflictException({
