@@ -41,3 +41,21 @@ export const feeCleanupReportSchema = z.object({
   gradesWithoutTuition: z.array(z.string()),
 });
 export type FeeCleanupReportResponse = z.infer<typeof feeCleanupReportSchema>;
+
+/** #1486 / #1509 — `GET agreements?view=summary`. */
+export const agreementsSummarySchema = z.object({
+  asOf: z.string(),
+  inForce: z.object({ agreements: z.number().int(), students: z.number().int(), families: z.number().int() }),
+  money: z.object({ agreed: z.number(), billed: z.number(), collected: z.number(), outstanding: z.number(), notYetBilled: z.number() }),
+  counts: z.object({
+    draft: z.number().int(), behind: z.number().int(), notBilledYet: z.number().int(), endingIn30Days: z.number().int(),
+    studentLeftSchool: z.number().int(), ended: z.number().int(),
+  }),
+  byMonth: z.array(z.object({ month: z.string(), billed: z.number(), collected: z.number() })),
+  /** Late money on the invoices each in-force agreement priced (#1509). */
+  arrears: z.object({ total: z.number(), agreements: z.array(z.object({ agreementId: z.string(), title: z.string(), amount: z.number() })) }),
+  /** What the in-force agreements bill below the standard fees, summed (#1509, from #1488). */
+  belowStandard: z.object({ total: z.number(), agreements: z.array(z.object({ agreementId: z.string(), title: z.string(), amount: z.number() })) }),
+  partial: z.boolean().optional(),
+});
+export type AgreementsSummary = z.infer<typeof agreementsSummarySchema>;

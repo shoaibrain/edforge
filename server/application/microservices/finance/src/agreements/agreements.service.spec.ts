@@ -1924,7 +1924,7 @@ describe('AgreementsService — list rows carry names and figures', () => {
       { studentId: STUDENT_B, name: 'Aashik Chaudhary' },
     ]);
     // 12,000 + 8,000 billed (the 900 is another fee); 12,000 + 5,000 collected; 3,000 owed on one late invoice.
-    expect(byId['ag-a'].figures).toEqual({ billed: 20000, collected: 17000, outstanding: 3000, lateInvoiceCount: 1 });
+    expect(byId['ag-a'].figures).toEqual({ billed: 20000, collected: 17000, outstanding: 3000, lateInvoiceCount: 1, arrears: 3000 });
     expect(byId['ag-d'].studentNames).toEqual([{ studentId: STUDENT_B, name: 'Aashik Chaudhary' }]);
     expect(byId['ag-d'].figures).toBeUndefined();
     expect(byId['ag-v1'].studentNames).toEqual([{ studentId: STUDENT_A, name: 'Aadesh Chaudhary' }]);
