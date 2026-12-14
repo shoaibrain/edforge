@@ -7,12 +7,9 @@
  */
 
 import { SchoolAttendance } from '../entities/school-attendance.entity';
-import type { AttendanceStatus } from '../entities/base.entity';
 import {
-  CreateAttendanceDto,
   UpdateAttendanceDto,
   AttendanceResponseDto,
-  BulkAttendanceResponseDto,
   DailyAttendanceSummaryDto,
   StudentAttendanceSummaryDto,
 } from '@aibrains/shared-types';
@@ -55,33 +52,6 @@ export function attendanceEntityToDto(entity: SchoolAttendance, studentName?: st
     updatedAt: entity.updatedAt!,
     createdBy: entity.createdBy,
     updatedBy: entity.updatedBy,
-  };
-}
-
-/**
- * Convert CreateAttendanceDto to SchoolAttendance entity fields
- */
-export function createAttendanceDtoToEntity(
-  dto: CreateAttendanceDto
-): {
-  status: AttendanceStatus;
-  academicYearId: string;
-  checkInTime?: string;
-  checkOutTime?: string;
-  note?: string;
-  reason?: string;
-  parentNotified?: boolean;
-  parentNotifiedAt?: string;
-} {
-  return {
-    status: dto.status as AttendanceStatus,
-    academicYearId: dto.academicYearId || '',
-    checkInTime: dto.checkInTime,
-    checkOutTime: dto.checkOutTime,
-    note: dto.notes,
-    reason: dto.excuseReason,
-    parentNotified: dto.parentNotified,
-    parentNotifiedAt: dto.parentNotifiedAt,
   };
 }
 
@@ -168,25 +138,3 @@ export function createDailyAttendanceSummary(
   };
 }
 
-/**
- * Create BulkAttendanceResponseDto
- */
-export function createBulkAttendanceResponse(
-  date: string,
-  schoolId: string,
-  results: {
-    created: number;
-    updated: number;
-    errors: Array<{ studentId: string; error: string }>;
-  }
-): BulkAttendanceResponseDto {
-  return {
-    success: results.errors.length === 0,
-    date,
-    schoolId,
-    totalProcessed: results.created + results.updated + results.errors.length,
-    recordsCreated: results.created,
-    recordsUpdated: results.updated,
-    errors: results.errors,
-  };
-}
