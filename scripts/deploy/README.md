@@ -225,7 +225,7 @@ accountant, staff, counselor, parent, student) must be allowed or refused each
 of 14 GET routes exactly as recorded on 2026-12-14, and scoped lists must not
 show a parent, student or teacher more rows than the principal. A changed
 answer fails the retest; look at it before the next deploy. `RETEST_RECEIPT`
-(`smoke=7/7;roles=149/149;verdict=GREEN`) goes into the completion comment.
+(`smoke=7/7;roles=163/163;verdict=GREEN`) goes into the completion comment.
 
 Deploy, retest and "not auto-deployed" comments are also posted on the merged
 pull request.
