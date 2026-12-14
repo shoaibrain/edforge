@@ -34,11 +34,14 @@ describe('InvoicesService.dueByDate (#1506)', () => {
   });
 });
 
-describe('InvoicesController.due (#1506)', () => {
+describe('InvoicesController.totals?by=dueDate (#1506)', () => {
   const build = () => {
     const invoicesService: any = { dueByDate: jest.fn().mockResolvedValue({ items: [] }) };
     const controller = new InvoicesController(invoicesService, {} as any, {} as any, {} as any, {} as any, new JobsDispatcherService({}));
-    return { controller, invoicesService };
+    const callDue = (from?: string, to?: string) =>
+      controller.totals(SCHOOL, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, tenant, req, 'dueDate', from, to);
+    return { controller, invoicesService, callDue };
   };
   const code = async (p: Promise<unknown>) => {
     try { await p; } catch (e) { expect(e).toBeInstanceOf(BadRequestException); return ((e as BadRequestException).getResponse() as any).code; }
@@ -46,16 +49,23 @@ describe('InvoicesController.due (#1506)', () => {
   };
 
   it('passes a valid range through', async () => {
-    const { controller, invoicesService } = build();
-    await controller.due(SCHOOL, '2026-12-14', '2027-01-17', tenant, req);
+    const { callDue, invoicesService } = build();
+    await callDue('2026-12-14', '2027-01-17');
     expect(invoicesService.dueByDate).toHaveBeenCalledWith(SCHOOL, expect.anything(), { from: '2026-12-14', to: '2027-01-17' });
   });
 
-  it('refuses a missing bound, an inverted range, a bad date and a range over a year', async () => {
+  it('an unknown by is a 400', async () => {
     const { controller } = build();
-    expect(await code(controller.due(SCHOOL, '2026-12-14', undefined, tenant, req))).toBe('INVALID_DATE_RANGE');
-    expect(await code(controller.due(SCHOOL, '2026-12-20', '2026-12-14', tenant, req))).toBe('INVALID_DATE_RANGE');
-    expect(await code(controller.due(SCHOOL, 'nope', '2026-12-14', tenant, req))).toBe('INVALID_DATE');
-    expect(await code(controller.due(SCHOOL, '2026-01-01', '2027-06-01', tenant, req))).toBe('INVALID_DATE_RANGE');
+    const call = controller.totals(SCHOOL, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, tenant, req, 'weekly');
+    expect(await code(call)).toBe('INVALID_DATE_RANGE');
+  });
+
+  it('refuses a missing bound, an inverted range, a bad date and a range over a year', async () => {
+    const { callDue } = build();
+    expect(await code(callDue('2026-12-14', undefined))).toBe('INVALID_DATE_RANGE');
+    expect(await code(callDue('2026-12-20', '2026-12-14'))).toBe('INVALID_DATE_RANGE');
+    expect(await code(callDue('nope', '2026-12-14'))).toBe('INVALID_DATE');
+    expect(await code(callDue('2026-01-01', '2027-06-01'))).toBe('INVALID_DATE_RANGE');
   });
 });

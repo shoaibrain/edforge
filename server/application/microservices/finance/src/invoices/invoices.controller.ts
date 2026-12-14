@@ -408,6 +408,35 @@ export class InvoicesController {
   // Static routes MUST be defined before dynamic :id routes in NestJS
 
   /**
+   * #1506 — open money by due date for `from..to` (inclusive, school days, at
+   * most 366 days apart): per due date the amount still due, invoices and
+   * students. Served by `totals?by=dueDate`: a route of its own would add an
+   * API Gateway resource node past the quota's 90% line (lint:routes).
+   */
+  private due(
+    schoolId: string,
+    from: string | undefined,
+    to: string | undefined,
+    tenant: TenantContext,
+    req: Request,
+  ): Promise<InvoicesDueResponse> {
+    const { dueFrom, dueTo } = parseInvoiceDateRange({ dueFrom: from, dueTo: to, issuedFrom: undefined, issuedTo: undefined });
+    if (!dueFrom || !dueTo) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: 'from and to (YYYY-MM-DD) are both required',
+      });
+    }
+    if (daysBetween(dueFrom, dueTo) > 366) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: 'The range may span at most 366 days',
+      });
+    }
+    return this.invoicesService.dueByDate(schoolId, buildRequestContext(tenant, req, schoolId), { from: dueFrom, to: dueTo });
+  }
+
+  /**
    * Totals of every invoice `GET …/invoices` returns for the same filters
    * (see `invoiceTotalsResponseSchema`), plus `monthBy=due|issued` for
    * `byMonth`. Finance staff only, like the school-wide list.
@@ -432,7 +461,17 @@ export class InvoicesController {
     @Query('monthBy') monthBy: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<InvoiceTotalsResponse> {
+    // #1506 — `by=dueDate` with `from` and `to` answers open money per due date instead.
+    @Query('by') by?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<InvoiceTotalsResponse | InvoicesDueResponse> {
+    if (by !== undefined && by !== '') {
+      if (by !== 'dueDate') {
+        throw new BadRequestException({ code: FinanceErrors.INVALID_DATE_RANGE, message: `Unknown by "${by}"; expected "dueDate".` });
+      }
+      return this.due(schoolId, from, to, tenant, req);
+    }
     if (monthBy !== undefined && !invoiceTotalsMonthByEnum.safeParse(monthBy).success) {
       throw new BadRequestException(`Unknown monthBy "${monthBy}"; expected "due" or "issued".`);
     }
@@ -447,38 +486,6 @@ export class InvoicesController {
       ...listSearch(search, invoiceNumber || undefined),
       ...parseInvoiceDateRange({ dueFrom, dueTo, issuedFrom, issuedTo }),
     }, monthBy as InvoiceTotalsMonthBy | undefined);
-  }
-
-  /**
-   * #1506 — open money by due date for `from..to` (inclusive, school days,
-   * at most 366 days apart): per due date the amount still due, invoices and
-   * students. Finance staff only.
-   */
-  @Get('due')
-  @UseGuards(PermissionGuard, FinanceStaffGuard)
-  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
-  async due(
-    @Param('schoolId') schoolId: string,
-    @Query('from') from: string | undefined,
-    @Query('to') to: string | undefined,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request,
-  ): Promise<InvoicesDueResponse> {
-    const { dueFrom, dueTo } = parseInvoiceDateRange({ dueFrom: from, dueTo: to, issuedFrom: undefined, issuedTo: undefined });
-    if (!dueFrom || !dueTo) {
-      throw new BadRequestException({
-        code: FinanceErrors.INVALID_DATE_RANGE,
-        message: 'from and to (YYYY-MM-DD) are both required',
-      });
-    }
-    if (daysBetween(dueFrom, dueTo) > 366) {
-      throw new BadRequestException({
-        code: FinanceErrors.INVALID_DATE_RANGE,
-        message: 'The range may span at most 366 days',
-      });
-    }
-    const context = buildRequestContext(tenant, req, schoolId);
-    return this.invoicesService.dueByDate(schoolId, context, { from: dueFrom, to: dueTo });
   }
 
   /**
