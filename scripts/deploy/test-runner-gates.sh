@@ -92,6 +92,18 @@ for v in EDFORGE_API_BASE SMOKE_USER_POOL_ID SMOKE_CLIENT_ID SMOKE_USERNAME SMOK
   [[ -n "${!v:-}" ]] || { echo "stub: $v is unset"; exit 3; }
 done
 [[ ! -e "$EDFORGE_RUNNER_STATE_DIR/smoke.env" ]] || { echo "stub: smoke.env still on disk"; exit 3; }
+if [[ "$*" == *post-deploy-roles.ts* ]]; then
+  [[ -n "${SMOKE_PERSONAS_KEY:-}" ]] || { echo "stub: SMOKE_PERSONAS_KEY is unset"; exit 3; }
+  [[ ! -e "$EDFORGE_RUNNER_STATE_DIR/roles.env" ]] || { echo "stub: roles.env still on disk"; exit 3; }
+  echo "debug $SMOKE_PERSONAS_KEY"
+  if [[ -n "${FAKE_ROLES_FAIL:-}" ]]; then
+    echo "  FAIL parent     GET /finance/schools/{schoolId}/payments 200 (want deny)"
+    echo "ROLES_RESULT passed=9 total=10"
+    exit 1
+  fi
+  echo "ROLES_RESULT passed=10 total=10"
+  exit 0
+fi
 echo "debug $SMOKE_PASSWORD $SMOKE_USERNAME $SMOKE_TENANT_NAME $EDFORGE_API_BASE"
 printf '%s' "$SMOKE_PASSWORD" > "$FX/smoke-password-seen"
 [[ -n "${FAKE_SMOKE_SILENT:-}" ]] && exit 0
@@ -118,7 +130,8 @@ reset_fixtures() {
  "/edforge/prod/smoke/USERNAME": "smoke-login-fixture",
  "/edforge/prod/smoke/PASSWORD": "Pa55-smoke-fixture",
  "/edforge/prod/smoke/SCHOOL_ID": "school-fixture-id",
- "/edforge/prod/smoke/TENANT_NAME": "qa-tenant-fixture"}
+ "/edforge/prod/smoke/TENANT_NAME": "qa-tenant-fixture",
+ "/edforge/prod/smoke/PERSONAS_KEY": "edfp2.gfixture.personas-key-fixture"}
 EOF
   for s in shared-infra-stack tenant-template-stack-basic; do
     printf 'Resources\n[~] AWS::Lambda::Function Fn Fn1 \n' > "$FX/$s.diff"
@@ -336,6 +349,54 @@ if ! env PATH="$WORK/bin:$PATH" FX="$FX" RUNNER_PROFILE=prod PROFILE=prod MODE=d
 else
   echo "  FAIL: a loaded SSM value appeared in the output"; FAIL=$((FAIL + 1))
 fi
+
+# retest_run <state dir> [ENV=value ...]: preflight + run of a MODE=retest build.
+retest_run() {
+  local state="$1"; shift
+  env PATH="$WORK/bin:$PATH" FX="$FX" RUNNER_PROFILE=prod PROFILE=prod MODE=retest STACKS=all-basic-ordered \
+    RUNNER_PROJECT_NAME=edforge-deploy-runner CODEBUILD_RESOLVED_SOURCE_VERSION="$(printf 'b%.0s' {1..40})" EDFORGE_RUNNER_STATE_DIR="$state" "$@" \
+    bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight && bash '$T/scripts/deploy/codebuild-run.sh' emulation && bash '$T/scripts/deploy/codebuild-run.sh' packages && bash '$T/scripts/deploy/codebuild-run.sh' run" 2>&1
+}
+retest_receipt() {
+  env MODE=retest EDFORGE_RUNNER_STATE_DIR="$1" bash "$T/scripts/deploy/codebuild-run.sh" retest-receipt
+}
+
+reset_fixtures
+RT_STATE="$(mktemp -d "$WORK/state.XXXX")"
+RT_OUT="$(retest_run "$RT_STATE")" && RT_RC=0 || RT_RC=$?
+check "MODE=retest passes with smoke and roles green" '[[ "$RT_RC" -eq 0 ]]'
+check "MODE=retest diffs and deploys nothing and loads no CDK config" '[[ ! -e "$FX/deploy-calls" ]] && ! grep -q "/cdk/" "$FX/aws-calls"'
+check "MODE=retest runs the smoke, then the roles retest" '[[ "$(wc -l < "$FX/npx-calls")" -eq 2 ]] && head -n1 "$FX/npx-calls" | grep -q post-deploy-readonly.ts && tail -n1 "$FX/npx-calls" | grep -q post-deploy-roles.ts'
+check "the persona key never reaches the output" '! grep -q "personas-key-fixture" <<< "$RT_OUT" && grep -q "^debug <redacted>" <<< "$RT_OUT"'
+check "no roles env file is left behind" '[[ ! -e "$RT_STATE/roles.env" && ! -e "$RT_STATE/roles.out" ]]'
+check "retest receipt is GREEN" '[[ "$(retest_receipt "$RT_STATE")" == "smoke=3/3;roles=10/10;verdict=GREEN" ]]'
+check "a retest build emits no deploy receipt" '[[ -z "$(env MODE=retest EDFORGE_RUNNER_STATE_DIR="$RT_STATE" bash "$T/scripts/deploy/codebuild-run.sh" receipt)" ]]'
+
+reset_fixtures
+RT_STATE="$(mktemp -d "$WORK/state.XXXX")"
+RT_OUT="$(retest_run "$RT_STATE" FAKE_ROLES_FAIL=1)" && RT_RC=0 || RT_RC=$?
+check "a failing role check fails the retest" '[[ "$RT_RC" -ne 0 ]] && grep -q "post-deploy retest failed" <<< "$RT_OUT"'
+check "retest receipt is RED after a role failure" '[[ "$(retest_receipt "$RT_STATE")" == "smoke=3/3;roles=9/10;verdict=RED" ]]'
+
+reset_fixtures
+python3 - "$FX/ssm.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d.pop("/edforge/prod/smoke/PERSONAS_KEY"); json.dump(d, open(p, "w"))
+PY
+RT_STATE="$(mktemp -d "$WORK/state.XXXX")"
+RT_OUT="$(retest_run "$RT_STATE")" && RT_RC=0 || RT_RC=$?
+check "a missing persona key fails the retest" '[[ "$RT_RC" -ne 0 ]] && grep -q "smoke config missing: SMOKE_PERSONAS_KEY" <<< "$RT_OUT"'
+check "retest receipt is RED with roles=missing" '[[ "$(retest_receipt "$RT_STATE")" == "smoke=3/3;roles=missing;verdict=RED" ]]'
+
+reset_fixtures
+printf 'Resources\n[~] AWS::Lambda::Function Fn Fn1 \n[~] AWS::ApiGateway::RestApi Api Api1 \n' > "$FX/shared-infra-stack.diff"
+DC_STATE="$(mktemp -d "$WORK/state.XXXX")"
+DC_OUT="$(env PATH="$WORK/bin:$PATH" FX="$FX" RUNNER_PROFILE=prod PROFILE=prod MODE=diff STACKS=all-basic-ordered \
+  RUNNER_PROJECT_NAME=edforge-deploy-runner FAKE_MANIFEST="CDK_PARAM_STAGE,CDK_PARAM_SYSTEM_ADMIN_EMAIL,CDK_PARAM_CORS_ALLOWED_ORIGINS" \
+  CODEBUILD_RESOLVED_SOURCE_VERSION="$(printf 'a%.0s' {1..40})" EDFORGE_RUNNER_STATE_DIR="$DC_STATE" \
+  bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight >/dev/null && bash '$T/scripts/deploy/codebuild-run.sh' run >/dev/null && bash '$T/scripts/deploy/codebuild-run.sh' diff-class")"
+check "diff-class marks an API change other and a code update function-only" \
+  '[[ "$DC_OUT" == "shared-infra-stack:other;tenant-template-stack-basic:function-only" ]]'
 
 reset_fixtures
 DIFF_SUMMARY_STATE="$(mktemp -d "$WORK/state.XXXX")"

@@ -23,6 +23,7 @@ const cfg: Config = {
   controlIssue: 42,
   secretParam: '/edforge/prod/runner/webhook-secret',
   tokenParam: '/edforge/prod/runner/github-token',
+  switchParam: '/edforge/prod/runner/auto-deploy',
   maxCommentAgeSeconds: 300,
 };
 
@@ -32,6 +33,10 @@ function fakeDeps(builds: BuildInfo[] = []) {
   let replyFails = false;
   const deps: Deps = {
     getParameter: async (name) => (name === cfg.secretParam ? SECRET : 'gh-token'),
+    getSwitch: async () => '',
+    githubGet: async () => {
+      throw new Error('unexpected githubGet');
+    },
     startBuild: async (input) => {
       started.push(input);
       return { id: 'edforge-deploy-runner:new-build', number: 9, env: input.env };
@@ -170,6 +175,28 @@ describe('handleRequest refusals', () => {
     expect((await handleRequest(signed({ zen: 'hi' }, { event: 'ping' }), cfg, deps)).statusCode).toBe(200);
     expect((await handleRequest(signed(commentPayload(), { event: 'push' }), cfg, deps)).statusCode).toBe(204);
     expect((await handleRequest(signed(commentPayload({ action: 'edited' })), cfg, deps)).statusCode).toBe(204);
+    expect(started).toHaveLength(0);
+  });
+
+  it('routes a signed pull_request event to the auto chain and refuses an unsigned one', async () => {
+    const merged = {
+      action: 'closed',
+      repository: { full_name: cfg.repository },
+      sender: { login: cfg.allowedLogin },
+      pull_request: {
+        number: 7,
+        merged: true,
+        merge_commit_sha: SHA,
+        base: { ref: 'main' },
+        head: { sha: 'c'.repeat(40) },
+        merged_by: { login: cfg.allowedLogin },
+      },
+    };
+    const { deps, started } = fakeDeps();
+    expect((await handleRequest(signed(merged, { event: 'pull_request', secret: 'wrong' }), cfg, deps)).statusCode).toBe(401);
+    // Switch off (fake getSwitch returns ''): accepted, nothing started.
+    expect((await handleRequest(signed(merged, { event: 'pull_request' }), cfg, deps)).statusCode).toBe(204);
+    expect((await handleRequest(signed(merged, { event: 'pull_request', delivery: 'x' }), cfg, deps)).statusCode).toBe(400);
     expect(started).toHaveLength(0);
   });
 

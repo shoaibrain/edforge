@@ -83,6 +83,30 @@ export function createAwsDeps(projectName: string, repository: string, cacheMs =
       return value;
     },
 
+    async getSwitch(name: string): Promise<string> {
+      const { mod, client } = await sm();
+      try {
+        const res = await client.send(new mod.GetParameterCommand({ Name: name }));
+        return res.Parameter?.Value ?? '';
+      } catch (err) {
+        if ((err as Error).name === 'ParameterNotFound') return '';
+        throw err;
+      }
+    },
+
+    async githubGet<T>(path: string, token: string): Promise<T> {
+      const res = await fetch(`https://api.github.com${path}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'edforge-deploy-runner-webhook',
+        },
+      });
+      if (!res.ok) throw new Error(`GitHub read failed with ${res.status}`);
+      return (await res.json()) as T;
+    },
+
     async startBuild(input: StartBuildInput): Promise<BuildInfo> {
       const { mod, client } = await cb();
       const res = await client.send(

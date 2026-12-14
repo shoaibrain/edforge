@@ -1,0 +1,457 @@
+import { type BuildInfo, type Config, type Deps } from './core';
+import { chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from './auto';
+
+const MERGE_SHA = 'a'.repeat(40);
+const HEAD_SHA = 'c0ffee' + '0'.repeat(34);
+const MAIN_OTHER_SHA = 'b'.repeat(40);
+const DIFF_BUILD_ID = 'edforge-deploy-runner:diff-build-1';
+const DEPLOY_BUILD_ID = 'edforge-deploy-runner:deploy-build-1';
+const RETEST_BUILD_ID = 'edforge-deploy-runner:retest-build-1';
+
+const cfg: Config = {
+  projectName: 'edforge-deploy-runner',
+  profile: 'prod',
+  repository: 'example-owner/example-repo',
+  allowedLogin: 'example-owner',
+  controlIssue: 42,
+  secretParam: '/edforge/prod/runner/webhook-secret',
+  tokenParam: '/edforge/prod/runner/github-token',
+  maxCommentAgeSeconds: 300,
+  switchParam: '/edforge/prod/runner/auto-deploy',
+};
+
+interface FakeDepsOptions {
+  builds?: BuildInfo[];
+  switchValue?: string;
+  reviews?: Array<{ body?: string; submitted_at?: string; author_association?: string }>;
+  comments?: Array<{ body?: string; created_at?: string; updated_at?: string; author_association?: string }>;
+  mainSha?: string;
+}
+
+function fakeDeps(opts: FakeDepsOptions = {}) {
+  const builds = opts.builds ?? [];
+  const switchValue = opts.switchValue ?? 'on';
+  const reviews = opts.reviews ?? [];
+  const comments = opts.comments ?? [];
+  const mainSha = opts.mainSha ?? MERGE_SHA;
+  const started: Array<{ sourceVersion: string; env: Record<string, string> }> = [];
+  const replies: string[] = [];
+  const logs: string[] = [];
+  const deps: Deps = {
+    getParameter: async (name) => (name === cfg.secretParam ? 'secret' : 'gh-token'),
+    startBuild: async (input) => {
+      started.push(input);
+      return { id: 'edforge-deploy-runner:new-build', number: 9, env: input.env };
+    },
+    getBuilds: async (ids) => builds.filter((b) => ids.includes(b.id)),
+    recentBuildIds: async () => builds.map((b) => b.id),
+    postComment: async (_issue, body) => {
+      replies.push(body);
+    },
+    now: () => Date.parse('2026-11-28T05:00:00Z'),
+    log: (message) => {
+      logs.push(message);
+    },
+    getSwitch: async () => switchValue,
+    githubGet: async <T>(path: string): Promise<T> => {
+      if (path.includes('/pulls/7/reviews')) return reviews as unknown as T;
+      if (path.includes('/issues/7/comments')) return comments as unknown as T;
+      if (path.includes('/git/ref/heads/main')) return { object: { sha: mainSha } } as unknown as T;
+      throw new Error(`unexpected githubGet path: ${path}`);
+    },
+  };
+  return { deps, started, replies, logs };
+}
+
+function prPayload(over: {
+  action?: string;
+  merged?: boolean;
+  baseRef?: string;
+  mergeSha?: string;
+  headSha?: string;
+  mergedBy?: string;
+  repository?: string;
+  sender?: string;
+} = {}) {
+  return {
+    action: over.action ?? 'closed',
+    repository: { full_name: over.repository ?? cfg.repository },
+    sender: { login: over.sender ?? cfg.allowedLogin },
+    pull_request: {
+      number: 7,
+      merged: over.merged ?? true,
+      merge_commit_sha: over.mergeSha ?? MERGE_SHA,
+      base: { ref: over.baseRef ?? 'main' },
+      head: { sha: over.headSha ?? HEAD_SHA },
+      merged_by: { login: over.mergedBy ?? cfg.allowedLogin },
+    },
+  };
+}
+
+const baseDiffBuild = (
+  over: Partial<BuildInfo> = {},
+  env: Record<string, string> = {},
+  exportedEnv: Record<string, string> = {},
+): BuildInfo => ({
+  id: DIFF_BUILD_ID,
+  number: 11,
+  status: 'SUCCEEDED',
+  resolvedSourceVersion: MERGE_SHA,
+  startTimeMs: 1000,
+  env: {
+    MODE: 'diff',
+    STACKS: 'all-basic-ordered',
+    AUTO_CHAIN: 'true',
+    TRIGGER_PR: '7',
+    TRIGGER_HEAD: HEAD_SHA,
+    ALLOW_IAM_CHANGES: 'false',
+    ALLOW_DDB_CHANGES: 'false',
+    ...env,
+  },
+  exportedEnv: {
+    DIFF_SUMMARY: 'shared-infra-stack:+0~0-0:pass;tenant-template-stack-basic:+0~10-0:pass',
+    DIFF_CLASS: 'shared-infra-stack:noop;tenant-template-stack-basic:function-only',
+    ...exportedEnv,
+  },
+  ...over,
+});
+
+const baseDeployBuild = (
+  over: Partial<BuildInfo> = {},
+  env: Record<string, string> = {},
+  exportedEnv: Record<string, string> = {},
+): BuildInfo => ({
+  id: DEPLOY_BUILD_ID,
+  number: 12,
+  status: 'SUCCEEDED',
+  resolvedSourceVersion: MERGE_SHA,
+  startTimeMs: 2000,
+  env: {
+    MODE: 'deploy',
+    STACKS: 'all-basic-ordered',
+    AUTO_CHAIN: 'true',
+    DIFF_BUILD_ID,
+    ...env,
+  },
+  exportedEnv: {
+    DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN',
+    ...exportedEnv,
+  },
+  ...over,
+});
+
+describe('verdictFor', () => {
+  it('returns safe for a verdict naming the 7-char prefix of head', () => {
+    const items = [
+      { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('safe');
+  });
+
+  it('returns none when the verdict names another sha', () => {
+    const items = [
+      { body: `safe to merge at ${'d'.repeat(7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('none');
+  });
+
+  it('newest verdict wins: not-safe after safe', () => {
+    const items = [
+      { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+      { body: `NOT SAFE at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:01:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('not-safe');
+  });
+
+  it('newest verdict wins: safe after not-safe', () => {
+    const items = [
+      { body: `NOT SAFE at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+      { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:01:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('safe');
+  });
+
+  it('ignores verdicts from NONE and CONTRIBUTOR associations', () => {
+    const items = [
+      { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'NONE' },
+      { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'CONTRIBUTOR' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('none');
+  });
+
+  it('treats changes requested as not-safe', () => {
+    const items = [
+      { body: `changes requested at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('not-safe');
+  });
+
+  it('accepts a backticked sha', () => {
+    const items = [
+      { body: `safe to merge at \`${HEAD_SHA.slice(0, 7)}\``, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('safe');
+  });
+});
+
+describe('parseDiffClass', () => {
+  it('parses pairs', () => {
+    const m = parseDiffClass('a:noop;b:function-only');
+    expect(m.get('a')).toBe('noop');
+    expect(m.get('b')).toBe('function-only');
+    expect(m.size).toBe(2);
+  });
+
+  it('drops malformed tokens', () => {
+    const m = parseDiffClass('a:noop;garbage;b:weird;c:other;');
+    expect(m.get('a')).toBe('noop');
+    expect(m.has('garbage')).toBe(false);
+    expect(m.has('b')).toBe(false);
+    expect(m.get('c')).toBe('other');
+    expect(m.size).toBe(2);
+  });
+});
+
+describe('handlePullRequest', () => {
+  it('returns 204 and does not build when switch is off', async () => {
+    const { deps, started, replies } = fakeDeps({ switchValue: '' });
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(res.statusCode).toBe(204);
+    expect(started.length).toBe(0);
+    expect(replies.length).toBe(0);
+  });
+
+  it('returns 204 when PR is not merged', async () => {
+    const { deps, started } = fakeDeps();
+    const res = await handlePullRequest(JSON.stringify(prPayload({ merged: false })), 'abcdef01-2345', cfg, deps);
+    expect(res.statusCode).toBe(204);
+    expect(started.length).toBe(0);
+  });
+
+  it('returns 204 when base is not main', async () => {
+    const { deps, started } = fakeDeps();
+    const res = await handlePullRequest(JSON.stringify(prPayload({ baseRef: 'dev' })), 'abcdef01-2345', cfg, deps);
+    expect(res.statusCode).toBe(204);
+    expect(started.length).toBe(0);
+  });
+
+  it('returns 204 when merged_by is another login', async () => {
+    const { deps, started } = fakeDeps();
+    const res = await handlePullRequest(
+      JSON.stringify(prPayload({ mergedBy: 'someone-else' })),
+      'abcdef01-2345',
+      cfg,
+      deps,
+    );
+    expect(res.statusCode).toBe(204);
+    expect(started.length).toBe(0);
+  });
+
+  it('returns 200, no build, and comments on control issue when no verdict', async () => {
+    const { deps, started, replies } = fakeDeps({ reviews: [], comments: [] });
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(res.statusCode).toBe(200);
+    expect(started.length).toBe(0);
+    expect(replies.length).toBe(1);
+    expect(replies[0]).toContain('Not auto-deployed');
+  });
+
+  it('starts the diff build with the expected env when safe', async () => {
+    const { deps, started } = fakeDeps({
+      reviews: [
+        { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, submitted_at: '2026-11-28T05:00:00Z', author_association: 'OWNER' },
+      ],
+    });
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(res.statusCode).toBe(202);
+    expect(started.length).toBe(1);
+    expect(started[0].sourceVersion).toBe(MERGE_SHA);
+    expect(started[0].env.MODE).toBe('diff');
+    expect(started[0].env.STACKS).toBe('all-basic-ordered');
+    expect(started[0].env.AUTO_CHAIN).toBe('true');
+    expect(started[0].env.TRIGGER_PR).toBe('7');
+    expect(started[0].env.ALLOW_IAM_CHANGES).toBe('false');
+  });
+
+  it('returns duplicate and does not build when delivery id is on a recent build', async () => {
+    const recent = baseDiffBuild({}, { TRIGGER_DELIVERY_ID: 'abcdef01-2345' });
+    const { deps, started } = fakeDeps({
+      builds: [recent],
+      reviews: [
+        { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, submitted_at: '2026-11-28T05:00:00Z', author_association: 'OWNER' },
+      ],
+    });
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(res.body).toBe('duplicate');
+    expect(started.length).toBe(0);
+  });
+});
+
+describe('chainAfterBuild diff mode', () => {
+  it('starts the deploy build with DIFF_BUILD_ID and returns Auto-deploy started', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'on' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(1);
+    expect(started[0].env.MODE).toBe('deploy');
+    expect(started[0].env.DIFF_BUILD_ID).toBe(build.id);
+    expect(note).toContain('Auto-deploy started');
+  });
+
+  it('blocks when DIFF_CLASS has other for shared-infra-stack', async () => {
+    const build = baseDiffBuild({}, {}, {
+      DIFF_CLASS: 'shared-infra-stack:other;tenant-template-stack-basic:function-only',
+    });
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('changes more than function code');
+  });
+
+  it('blocks when a gate is fail', async () => {
+    const build = baseDiffBuild({}, {}, {
+      DIFF_SUMMARY: 'shared-infra-stack:+0~0-0:pass;tenant-template-stack-basic:+0~10-0:fail',
+    });
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('gates did not pass');
+  });
+
+  it('blocks when main sha differs', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MAIN_OTHER_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('main has moved');
+  });
+
+  it('blocks when ALLOW_IAM_CHANGES is true', async () => {
+    const build = baseDiffBuild({}, { ALLOW_IAM_CHANGES: 'true' });
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('allows IAM');
+  });
+
+  it('blocks when another deploy build is IN_PROGRESS', async () => {
+    const build = baseDiffBuild();
+    const running = baseDeployBuild({ id: 'edforge-deploy-runner:other', status: 'IN_PROGRESS', startTimeMs: 3000 }, { DIFF_BUILD_ID: 'other-diff' });
+    const { deps, started } = fakeDeps({ builds: [build, running], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('another deploy build is running');
+  });
+
+  it('blocks when the newest finished deploy build FAILED', async () => {
+    const build = baseDiffBuild();
+    const older = baseDeployBuild({ id: 'edforge-deploy-runner:older', status: 'SUCCEEDED', startTimeMs: 1000 }, { DIFF_BUILD_ID: 'older-diff' });
+    const newer = baseDeployBuild({ id: 'edforge-deploy-runner:newer', status: 'FAILED', startTimeMs: 5000 }, { DIFF_BUILD_ID: 'newer-diff' });
+    const { deps, started } = fakeDeps({ builds: [build, older, newer], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('was not GREEN');
+  });
+
+  it('blocks when all stacks are noop (nothing to deploy)', async () => {
+    const build = baseDiffBuild({}, {}, {
+      DIFF_CLASS: 'shared-infra-stack:noop;tenant-template-stack-basic:noop',
+    });
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Not auto-deployed');
+    expect(note).toContain('nothing changed');
+  });
+
+  it('contains switched off and does not build when switch is retest', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'retest' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('switched off');
+  });
+
+  it('contains switched off and does not build when switch is off', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'off' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('switched off');
+  });
+
+  it('returns undefined and does not build when AUTO_CHAIN is not true', async () => {
+    const build = baseDiffBuild({}, { AUTO_CHAIN: '' });
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(note).toBeUndefined();
+    expect(started.length).toBe(0);
+  });
+
+  it('does not start a new deploy build when one with the same DIFF_BUILD_ID exists', async () => {
+    const build = baseDiffBuild();
+    const prior = baseDeployBuild({ id: 'edforge-deploy-runner:prior-deploy', status: 'SUCCEEDED', startTimeMs: 3000 }, { DIFF_BUILD_ID: build.id });
+    const { deps, started } = fakeDeps({ builds: [build, prior], mainSha: MERGE_SHA });
+    await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+  });
+});
+
+describe('chainAfterBuild deploy mode', () => {
+  it('starts a retest build when switch is retest and receipt is GREEN', async () => {
+    const build = baseDeployBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'retest' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
+    expect(started.length).toBe(1);
+    expect(started[0].env.MODE).toBe('retest');
+    expect(started[0].env.RETEST_OF).toBe(build.id);
+    expect(note).toContain('Retest started');
+  });
+
+  it('starts a retest build when switch is on and receipt is GREEN', async () => {
+    const build = baseDeployBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'on' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
+    expect(started.length).toBe(1);
+    expect(started[0].env.MODE).toBe('retest');
+    expect(started[0].env.RETEST_OF).toBe(build.id);
+    expect(note).toContain('Retest started');
+  });
+
+  it('returns undefined and does not build when switch is off', async () => {
+    const build = baseDeployBuild();
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'off' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
+    expect(note).toBeUndefined();
+    expect(started.length).toBe(0);
+  });
+
+  it('does not build and mentions paused when receipt is RED and AUTO_CHAIN true', async () => {
+    const build = baseDeployBuild({}, {}, { DEPLOY_RECEIPT: 'health=ok;smoke=0/7;verdict=RED' });
+    const { deps, started } = fakeDeps({ builds: [build], mainSha: MERGE_SHA, switchValue: 'on' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('paused');
+  });
+
+  it('does not start a new retest build when one already exists with RETEST_OF', async () => {
+    const build = baseDeployBuild();
+    const priorRetest = {
+      id: RETEST_BUILD_ID,
+      number: 13,
+      status: 'SUCCEEDED',
+      resolvedSourceVersion: MERGE_SHA,
+      startTimeMs: 4000,
+      env: { MODE: 'retest', RETEST_OF: build.id },
+    } as BuildInfo;
+    const { deps, started } = fakeDeps({ builds: [build, priorRetest], mainSha: MERGE_SHA, switchValue: 'retest' });
+    await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+  });
+});
