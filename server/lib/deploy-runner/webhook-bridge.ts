@@ -103,7 +103,8 @@ export class DeployWebhookBridge extends Construct {
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 128,
-      timeout: cdk.Duration.seconds(10),
+      // The completion path reads up to 50 commits and their PR verdicts from GitHub.
+      timeout: cdk.Duration.seconds(60),
       // Caps what a flood of requests to the public URL can cost.
       reservedConcurrentExecutions: 2,
       role: role.withoutPolicyUpdates(),

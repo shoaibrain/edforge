@@ -4,6 +4,18 @@ import { chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from '
 const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'c0ffee' + '0'.repeat(34);
 const MAIN_OTHER_SHA = 'b'.repeat(40);
+const PREV_SHA = 'd'.repeat(40);
+const EARLIER_SHA = 'e'.repeat(40);
+const SAFE_REVIEW = { body: `SAFE-TO-MERGE at head ${HEAD_SHA.slice(0, 7)}`, submitted_at: '2026-11-28T04:00:00Z', author_association: 'OWNER' };
+const PRIOR_GREEN = {
+  id: 'edforge-deploy-runner:green-0',
+  number: 1,
+  projectName: 'edforge-deploy-runner',
+  status: 'SUCCEEDED',
+  resolvedSourceVersion: PREV_SHA,
+  startTimeMs: 0,
+  env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'all-basic-ordered' },
+};
 const DIFF_BUILD_ID = 'edforge-deploy-runner:diff-build-1';
 const DEPLOY_BUILD_ID = 'edforge-deploy-runner:deploy-build-1';
 const RETEST_BUILD_ID = 'edforge-deploy-runner:retest-build-1';
@@ -26,12 +38,17 @@ interface FakeDepsOptions {
   reviews?: Array<{ body?: string; submitted_at?: string; author_association?: string }>;
   comments?: Array<{ body?: string; created_at?: string; updated_at?: string; author_association?: string }>;
   mainSha?: string;
+  noPriorGreen?: boolean;
+  commits?: string[];
+  pullsFor?: Record<string, Array<{ number?: number; merged_at?: string | null; base?: { ref?: string }; head?: { sha?: string } }>>;
 }
 
 function fakeDeps(opts: FakeDepsOptions = {}) {
-  const builds = opts.builds ?? [];
+  const builds = [...(opts.builds ?? []), ...(opts.noPriorGreen ? [] : [PRIOR_GREEN])];
+  const commits = opts.commits ?? [MERGE_SHA];
+  const pullsFor = opts.pullsFor ?? {};
   const switchValue = opts.switchValue ?? 'on';
-  const reviews = opts.reviews ?? [];
+  const reviews = opts.reviews ?? [SAFE_REVIEW];
   const comments = opts.comments ?? [];
   const mainSha = opts.mainSha ?? MERGE_SHA;
   const started: Array<{ sourceVersion: string; env: Record<string, string> }> = [];
@@ -57,6 +74,14 @@ function fakeDeps(opts: FakeDepsOptions = {}) {
       if (path.includes('/pulls/7/reviews')) return reviews as unknown as T;
       if (path.includes('/issues/7/comments')) return comments as unknown as T;
       if (path.includes('/git/ref/heads/main')) return { object: { sha: mainSha } } as unknown as T;
+      if (path.includes(`/compare/${PREV_SHA}...`)) {
+        return { status: 'ahead', total_commits: commits.length, commits: commits.map((sha) => ({ sha })) } as unknown as T;
+      }
+      const pulls = /\/commits\/([0-9a-f]{40})\/pulls$/.exec(path);
+      if (pulls) {
+        return (pullsFor[pulls[1]] ?? [{ number: 7, merged_at: '2026-11-28T04:30:00Z', base: { ref: 'main' }, head: { sha: HEAD_SHA } }]) as unknown as T;
+      }
+      if (path.includes('/pulls/8/reviews') || path.includes('/issues/8/comments')) return [] as unknown as T;
       throw new Error(`unexpected githubGet path: ${path}`);
     },
   };
@@ -453,5 +478,61 @@ describe('chainAfterBuild deploy mode', () => {
     const { deps, started } = fakeDeps({ builds: [build, priorRetest], mainSha: MERGE_SHA, switchValue: 'retest' });
     await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
     expect(started.length).toBe(0);
+  });
+});
+
+describe('verdict wording and every commit since the last GREEN deploy', () => {
+  it("accepts Neon's SAFE-TO-MERGE at head <sha> and NOT-SAFE at head <sha>", () => {
+    const at = (body: string, t: string) => ({ body, at: t, authorAssociation: 'OWNER' });
+    expect(verdictFor([at(`SAFE-TO-MERGE at head ${HEAD_SHA.slice(0, 7)}`, '2026-11-28T01:00:00Z')], HEAD_SHA)).toBe('safe');
+    expect(
+      verdictFor(
+        [at(`SAFE-TO-MERGE at head ${HEAD_SHA.slice(0, 7)}`, '2026-11-28T01:00:00Z'), at(`NOT-SAFE at head \`${HEAD_SHA}\``, '2026-11-28T02:00:00Z')],
+        HEAD_SHA,
+      ),
+    ).toBe('not-safe');
+    expect(verdictFor([at(`Changes-Requested at ${HEAD_SHA.slice(0, 9)}`, '2026-11-28T01:00:00Z')], HEAD_SHA)).toBe('not-safe');
+  });
+
+  it('deploys when every commit since the last GREEN deploy belongs to the reviewed PR', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], commits: [EARLIER_SHA, MERGE_SHA] });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started).toHaveLength(1);
+    expect(note).toContain('Auto-deploy started');
+  });
+
+  it('refuses when an earlier undeployed commit came from a PR with no safe verdict', async () => {
+    const build = baseDiffBuild();
+    const unreviewed = [{ number: 8, merged_at: '2026-11-28T03:00:00Z', base: { ref: 'main' }, head: { sha: 'f'.repeat(40) } }];
+    const { deps, started } = fakeDeps({ builds: [build], commits: [EARLIER_SHA, MERGE_SHA], pullsFor: { [EARLIER_SHA]: unreviewed } });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started).toHaveLength(0);
+    expect(note).toContain(`commit \`${EARLIER_SHA.slice(0, 12)}\` since the last GREEN deploy has no merged PR with a safe verdict`);
+  });
+
+  it('refuses when an earlier undeployed commit was pushed without a PR', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], commits: [EARLIER_SHA, MERGE_SHA], pullsFor: { [EARLIER_SHA]: [] } });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started).toHaveLength(0);
+    expect(note).toContain('has no merged PR with a safe verdict');
+  });
+
+  it('refuses when no earlier deploy build is on record to compare against', async () => {
+    const build = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [build], noPriorGreen: true });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started).toHaveLength(0);
+    expect(note).toContain('no deploy build in the last');
+  });
+
+  it('refuses when too many commits are undeployed', async () => {
+    const build = baseDiffBuild();
+    const many = Array.from({ length: 51 }, (_, i) => i.toString(16).padStart(40, '0'));
+    const { deps, started } = fakeDeps({ builds: [build], commits: many });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started).toHaveLength(0);
+    expect(note).toContain('51 commits since the last GREEN deploy');
   });
 });
