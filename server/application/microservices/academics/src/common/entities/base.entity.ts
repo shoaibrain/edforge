@@ -75,6 +75,7 @@ export type EntityType =
   // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
   | 'MESSAGE_SEND'
   | 'MESSAGE_INBOX'
+  | 'MESSAGE_REMINDER_MARKER'
   | 'MESSAGING_SETTINGS'
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
@@ -473,6 +474,10 @@ export const EntityKeyBuilder = {
   messageInboxPrefix: (schoolId: string, staffId: string): string => {
     warnIfMissing('messageInboxPrefix', { schoolId, staffId });
     return `MESSAGE_INBOX#${schoolId}#${staffId}#`;
+  },
+  reminderMarker: (schoolId: string, reason: string, sectionId: string, date: string): string => {
+    warnIfMissing('reminderMarker', { schoolId, reason, sectionId, date });
+    return `MESSAGE_REMINDER#${schoolId}#${reason}#${sectionId}#${date}`;
   },
   messagingSettings: (schoolId: string): string => {
     warnIfMissing('messagingSettings', { schoolId });
