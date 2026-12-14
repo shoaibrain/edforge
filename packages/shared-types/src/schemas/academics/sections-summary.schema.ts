@@ -55,6 +55,8 @@ export const sectionSummaryItemSchema = z.object({
   sectionId: z.string(),
   sectionName: z.string().optional(),
   sectionNumber: z.string().optional(),
+  /** #1758 */
+  gradeLevel: z.string().optional(),
   courseId: z.string().optional(),
   courseName: z.string().optional(),
   courseCode: z.string().optional(),

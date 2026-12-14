@@ -76,7 +76,7 @@ function groupBy<T>(items: T[], key: (item: T) => string | undefined): Map<strin
   return out;
 }
 
-const SECTION_NAME_FIELDS = ['sectionName', 'sectionNumber', 'courseId', 'courseName', 'courseCode', 'primaryTeacherId', 'primaryTeacherName'] as const;
+const SECTION_NAME_FIELDS = ['sectionName', 'sectionNumber', 'gradeLevel', 'courseId', 'courseName', 'courseCode', 'primaryTeacherId', 'primaryTeacherName'] as const;
 
 function sectionNames(s: CourseSection): Partial<Record<typeof SECTION_NAME_FIELDS[number], string>> {
   const out: Partial<Record<typeof SECTION_NAME_FIELDS[number], string>> = {};
