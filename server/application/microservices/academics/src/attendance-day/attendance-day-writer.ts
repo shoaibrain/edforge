@@ -69,8 +69,8 @@ export interface DayWriteRequest {
   /** One per deliberate Save, reused by the client on every retry of it. */
   mutationId: string;
   rows: DayWriteRow[];
-  /** #1722: stamped on marks this request creates. */
-  recordedContext?: SectionAttendanceRecordedContext;
+  /** #1722: stamped on marks this request creates; called only when one is created. */
+  recordedContext?: () => Promise<SectionAttendanceRecordedContext | undefined>;
 }
 
 export type RowOutcome =
@@ -258,10 +258,11 @@ export class AttendanceDayWriter {
       });
       outcome = { studentId: row.studentId, result: 'cleared', version: 0, ownerSectionId: state.ownerSectionId };
     } else if (!mark) {
+      const recordedContext = await req.recordedContext?.();
       const entity = createSectionAttendanceEntity(t, uuid(), row.studentId, req.schoolId, req.sectionId, req.date, {
         status: row.status!, courseName: section.courseName, academicYearId: req.academicYearId,
         studentName: row.studentName, checkInTime: row.checkInTime, note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
-        ...(req.recordedContext ? { recordedContext: req.recordedContext } : {}),
+        ...(recordedContext ? { recordedContext } : {}),
         recordedBy: context.userId, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
       } as never);
       items.push({ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } });

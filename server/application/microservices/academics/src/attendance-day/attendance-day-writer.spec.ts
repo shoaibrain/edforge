@@ -154,6 +154,21 @@ describe('AttendanceDayWriter — create, update and clear (ATT-S1.02)', () => {
   });
 });
 
+describe('AttendanceDayWriter — recorded context (#1722)', () => {
+  it('looks the context up only when a save creates a mark, and stamps it on the new row', async () => {
+    const db = school();
+    const lookup = jest.fn(async () => ({ teacherOfRecordId: 'T1', bellScheduleName: 'Morning' }));
+    await db.writer.write({} as never, ctx, { ...req('sec-a', 'm1', [set('stu-1', 'present')]), recordedContext: lookup });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ recordedContext: { teacherOfRecordId: 'T1', bellScheduleName: 'Morning' } });
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    const again = jest.fn(async () => ({ teacherOfRecordId: 'T2' }));
+    await db.writer.write({} as never, ctx, { ...req('sec-a', 'm2', [set('stu-1', 'late', 1)]), recordedContext: again });
+    expect(again).not.toHaveBeenCalled();
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'late', recordedContext: { teacherOfRecordId: 'T1' } });
+  });
+});
+
 describe('AttendanceDayWriter — one owner per day', () => {
   it('a later class records its own Present or Absent; the day stays with the first attending class', async () => {
     const db = school();
