@@ -13,7 +13,7 @@ import { BusinessException } from './exceptions';
 
 const REQUEST_URL = '/finance/schools/s-1/agreements/a-1/activate';
 
-function runFilter(exception: unknown) {
+function runFilter(exception: unknown, req: Record<string, unknown> = {}) {
   const json = jest.fn();
   const status = jest.fn().mockReturnValue({ json });
   const host = {
@@ -23,6 +23,7 @@ function runFilter(exception: unknown) {
         url: REQUEST_URL,
         method: 'POST',
         headers: { 'x-request-id': 'req-1' },
+        ...req,
       }),
     }),
   } as unknown as ArgumentsHost;
@@ -311,6 +312,26 @@ describe('GlobalExceptionFilter', () => {
       expect(warnSpy()).not.toHaveBeenCalled();
       expect(errorSpy()).toHaveBeenCalledTimes(1);
       expect(errorSpy().mock.calls[0][0]).toContain('503 SERVICE_UNAVAILABLE');
+    });
+  });
+
+  describe('request id (#1718)', () => {
+    const jwt = (jti: string) =>
+      `Bearer h.${Buffer.from(JSON.stringify({ jti })).toString('base64')}.s`;
+
+    it('two calls with the same token get different ids from the correlation middleware', () => {
+      const headers = { authorization: jwt('shared-jti') };
+      const a = runFilter(new NotFoundException('x'), { headers, correlationId: 'corr-a' });
+      const b = runFilter(new NotFoundException('x'), { headers, correlationId: 'corr-b' });
+      expect(a.body.requestId).toBe('corr-a');
+      expect(b.body.requestId).toBe('corr-b');
+    });
+
+    it('never falls back to the token jti', () => {
+      const { body } = runFilter(new NotFoundException('x'), {
+        headers: { authorization: jwt('shared-jti') },
+      });
+      expect(body.requestId).toBeUndefined();
     });
   });
 });

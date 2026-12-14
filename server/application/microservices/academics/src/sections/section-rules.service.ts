@@ -144,11 +144,20 @@ export function sameSlot(a: SectionMeeting, b: SectionMeeting, times: PeriodTime
   return !!x && !!y && x.start < y.end && y.start < x.end;
 }
 
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** Names for the clash messages: periods by id, and teachers the caller already knows. */
+export interface ClashNames {
+  periods?: ReadonlyMap<string, string>;
+  staff?: ReadonlyMap<string, string>;
+}
+
 export function clashIssues(
   draft: SectionDraft,
   sections: readonly CourseSection[],
   schoolDays: readonly number[],
   times: PeriodTimes = new Map(),
+  names: ClashNames = {},
 ): SectionRuleIssue[] {
   const busy = busyCells({ ...draft, staffIds: draft.staff.map((s) => s.staffId) }, sections, schoolDays);
   const byId = new Map(sections.map((s) => [s.sectionId, s]));
@@ -167,17 +176,26 @@ export function clashIssues(
         dayOfWeek: m.dayOfWeek, classPeriodId: m.classPeriodId,
         ...(b.classPeriodId !== m.classPeriodId && { otherClassPeriodId: b.classPeriodId }),
       };
-      issues.push(b.reason === 'teacher'
-        ? {
-            code: 'SECTION_TEACHER_CLASH', severity: leadsBoth(b.staffId as string, b.sectionId) ? 'error' : 'warning', field: 'meetings',
-            message: `A teacher already teaches ${b.label} at this time.`,
-            meta: { ...slot, staffId: b.staffId as string, sectionId: b.sectionId },
-          }
-        : {
-            code: 'SECTION_ROOM_CLASH', severity: 'error', field: 'locationId',
-            message: `The room is already used by ${b.label} at this time.`,
-            meta: { ...slot, locationId: (draft.locationId ?? draft.roomId) as string, sectionId: b.sectionId },
-          });
+      const dayName = DAY_NAMES[m.dayOfWeek];
+      const periodName = names.periods?.get(m.classPeriodId);
+      const when = `${dayName}${periodName ? `, ${periodName}` : ''}`;
+      const named = { dayName, ...(periodName && { periodName }) };
+      if (b.reason === 'teacher') {
+        const other = byId.get(b.sectionId);
+        const who = names.staff?.get(b.staffId as string)
+          ?? (other?.primaryTeacherId === b.staffId ? other.primaryTeacherName : undefined);
+        issues.push({
+          code: 'SECTION_TEACHER_CLASH', severity: leadsBoth(b.staffId as string, b.sectionId) ? 'error' : 'warning', field: 'meetings',
+          message: `${who ?? 'A teacher'} already teaches ${b.label} on ${when}.`,
+          meta: { ...slot, ...named, staffId: b.staffId as string, ...(who && { staffName: who }), sectionId: b.sectionId },
+        });
+      } else {
+        issues.push({
+          code: 'SECTION_ROOM_CLASH', severity: 'error', field: 'locationId',
+          message: `The room is already used by ${b.label} on ${when}.`,
+          meta: { ...slot, ...named, locationId: (draft.locationId ?? draft.roomId) as string, sectionId: b.sectionId },
+        });
+      }
     }
   }
   return issues;
@@ -223,12 +241,14 @@ export class SectionRulesService {
   }
 
   /** The school's ClassPeriod times; an unreadable list compares periods by id only, as before. */
-  async periodTimes(schoolId: string, context: RequestContext): Promise<PeriodTimes> {
+  /** Period times and names in one read; empty when the read fails, so periods compare by id and go unnamed. */
+  async periodDetails(schoolId: string, context: RequestContext): Promise<{ times: PeriodTimes; names: Map<string, string>; periods: ClassPeriodResponse[] }> {
     try {
-      return periodTimes(await this.identityClient.listClassPeriods(schoolId, this.identityCtx(context)));
+      const periods = await this.identityClient.listClassPeriods(schoolId, this.identityCtx(context));
+      return { times: periodTimes(periods), names: new Map(periods.map((p) => [p.periodId, p.classPeriodName])), periods };
     } catch (error) {
       this.logger.warn(`section rules: class period times unavailable; comparing periods by id (${error instanceof Error ? error.message : String(error)})`);
-      return new Map();
+      return { times: new Map(), names: new Map(), periods: [] };
     }
   }
 
@@ -292,12 +312,12 @@ export class SectionRulesService {
         }]
       : [];
     if (draft.academicYearId && draft.meetings.length && (draft.staff.length || draft.locationId || draft.roomId)) {
-      const [sections, schoolDays, times] = await Promise.all([
+      const [sections, schoolDays, { times, names }] = await Promise.all([
         this.yearSections(client, context, schoolId, draft.academicYearId),
         this.schoolDays(schoolId, context),
-        this.periodTimes(schoolId, context),
+        this.periodDetails(schoolId, context),
       ]);
-      issues.push(...clashIssues(draft, sections, schoolDays, times).filter((i) => i.severity === 'error'));
+      issues.push(...clashIssues(draft, sections, schoolDays, times, { periods: names }).filter((i) => i.severity === 'error'));
     }
     await this.flagged(mode, route, issues);
   }
@@ -379,12 +399,12 @@ export class SectionRulesService {
     }
     const warnings: SectionRuleIssue[] = [];
     if (draft.academicYearId) {
-      const [sections, times] = await Promise.all([
+      const [sections, { times, names }] = await Promise.all([
         this.yearSections(client, context, schoolId, draft.academicYearId),
-        this.periodTimes(schoolId, context),
+        this.periodDetails(schoolId, context),
       ]);
       if (draft.courseId) issues.push(...this.identifierIssue(sections.filter((s) => s.courseId === draft.courseId), draft, true));
-      const clashes = clashIssues(draft, sections, schoolDays, times);
+      const clashes = clashIssues(draft, sections, schoolDays, times, { periods: names });
       issues.push(...clashes.filter((i) => i.severity === 'error'));
       warnings.push(...clashes.filter((i) => i.severity === 'warning'), ...loadWarnings(draft, sections, schoolDays));
     }

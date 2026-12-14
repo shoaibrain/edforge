@@ -50,6 +50,8 @@ const mockIdentityClient = {
   getAcademicYears: jest.fn(),
   getStaff: jest.fn().mockResolvedValue({ firstName: 'John', lastSurname: 'Smith' }),
   getSchoolConfiguration: jest.fn().mockResolvedValue({ schoolDays: [0, 1, 2, 3, 4, 5] }),
+  listBellSchedules: jest.fn().mockResolvedValue([]),
+  listClassPeriods: jest.fn().mockResolvedValue([]),
 };
 
 const mockDataScopeService = {
@@ -614,6 +616,61 @@ describe('SectionsService', () => {
       });
       expect(result.staff).toEqual(stored.staff);
       expect(mockIdentityClient.validateStaffExists).toHaveBeenCalledWith('teacher-002', expect.anything());
+    });
+
+    describe('class periods against bells and hours (#1752, #1763)', () => {
+      const MORNING = '11111111-1111-4111-8111-111111111111';
+      const DAY = '22222222-2222-4222-8222-222222222222';
+      const periods = [
+        { periodId: MORNING, schoolId: 'school-001', classPeriodName: 'Morning 1', startTime: '06:00', endTime: '06:40' },
+        { periodId: DAY, schoolId: 'school-001', classPeriodName: 'Day 1', startTime: '12:15', endTime: '12:55' },
+      ];
+      const bell = (name: string, grades: string[], ids: string[], extra = {}) => ({
+        bellScheduleName: name, gradeLevels: grades, startTime: '06:00', endTime: '17:00', isActive: true, dayType: 'regular',
+        effectiveDate: '2026-01-01', classPeriods: ids.map((classPeriodId) => ({ classPeriodId })), ...extra,
+      });
+      beforeEach(() => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourse());
+        mockIdentityClient.listClassPeriods.mockResolvedValue(periods);
+        mockIdentityClient.getSchoolConfiguration.mockResolvedValue({ startTime: '10:00', endTime: '16:00', schoolDays: [0, 1, 2, 3, 4, 5] });
+      });
+      afterEach(() => {
+        mockIdentityClient.listBellSchedules.mockResolvedValue([]);
+        mockIdentityClient.listClassPeriods.mockResolvedValue([]);
+        mockIdentityClient.getSchoolConfiguration.mockResolvedValue({ schoolDays: [0, 1, 2, 3, 4, 5] });
+      });
+
+      it('accepts every meeting inside its shift bell even when school hours are narrower', async () => {
+        mockIdentityClient.listBellSchedules.mockResolvedValue([bell('Morning shift', ['9', '10'], [MORNING])]);
+        await expect(service.createSection({
+          ...mockCreateDto, gradeLevel: '9', meetings: [{ dayOfWeek: 0, classPeriodId: MORNING }, { dayOfWeek: 1, classPeriodId: MORNING }],
+        }, mockContext)).resolves.toBeDefined();
+      });
+
+      it('checks every meeting, not just the first, against school hours', async () => {
+        await expect(service.createSection({
+          ...mockCreateDto, gradeLevel: '9', meetings: [{ dayOfWeek: 0, classPeriodId: DAY }, { dayOfWeek: 1, classPeriodId: MORNING }],
+        }, mockContext)).rejects.toMatchObject({ response: { code: 'SECTION_PERIOD_OUTSIDE_HOURS', meta: { classPeriodId: MORNING, periodName: 'Morning 1' } } });
+      });
+
+      it('refuses a period outside the bell its grade follows, naming the period and the bell', async () => {
+        mockIdentityClient.listBellSchedules.mockResolvedValue([
+          bell('Morning shift', ['9', '10'], [MORNING]),
+          bell('Day shift', ['1', '2'], [DAY]),
+        ]);
+        await expect(service.createSection({
+          ...mockCreateDto, gradeLevel: '9', meetings: [{ dayOfWeek: 0, classPeriodId: DAY }],
+        }, mockContext)).rejects.toMatchObject({
+          response: { code: 'SECTION_PERIOD_OUTSIDE_BELL', meta: { classPeriodIds: [DAY], bellScheduleName: 'Morning shift' } },
+        });
+        expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+      });
+
+      it('lets a grade with no bell of its own, or a bell that lists no periods, take any period', async () => {
+        mockIdentityClient.listBellSchedules.mockResolvedValue([bell('Day shift', ['1', '2'], [DAY])]);
+        await expect(service.createSection({ ...mockCreateDto, gradeLevel: '9', meetings: [{ dayOfWeek: 0, classPeriodId: DAY }] }, mockContext))
+          .resolves.toBeDefined();
+      });
     });
 
     it('refuses a staff list whose teacher of record is not primaryTeacherId, before writing', async () => {
