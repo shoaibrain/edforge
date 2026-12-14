@@ -71,12 +71,12 @@ describe('the resolved attendance mode', () => {
 });
 
 describe('sectionCompletion presentCount (#1612)', () => {
-  function build(sections: any[], dayRecords: any[], rosters: Record<string, string[]>) {
+  function build(sections: any[], dayRecords: any[], rosters: Record<string, any[]>) {
     const queryGSI = jest.fn<any>((_c: any, index: string, _pk: string, sk: string) => {
       if (sk === 'SECTION#') return Promise.resolve({ items: sections });
       if (sk === 'SEC_ATTEND#') return Promise.resolve({ items: dayRecords });
       const sectionId = sk.split('#')[1];
-      return Promise.resolve({ items: (rosters[sectionId] ?? []).map((studentId) => ({ studentId })) });
+      return Promise.resolve({ items: (rosters[sectionId] ?? []).map((s) => (typeof s === 'string' ? { studentId: s, isActive: true } : s)) });
     });
     const ddb = { queryGSI, batchGetItems: jest.fn<any>().mockResolvedValue([]) };
     const scope = { isSectionInScope: () => true };
@@ -92,6 +92,19 @@ describe('sectionCompletion presentCount (#1612)', () => {
     );
     const out = await svc.sectionCompletion({}, ctx, 'sch', 'ay', DATE, { type: 'school' });
     expect(out.sections[0]).toMatchObject({ studentCount: 5, recordedCount: 4, presentCount: 2, isComplete: false });
+  });
+
+  it('#1724: counts the roster on the date: a student withdrawn that day counts, one gone before or joining later does not', async () => {
+    const svc = build(
+      [{ sectionId: 'a', courseId: 'c1', isActive: true, sectionNumber: 'A', courseName: 'Class 7' }],
+      [],
+      { a: ['s1',
+        { studentId: 'w-today', isActive: false, endDate: DATE, dropReason: 'withdrawn' },
+        { studentId: 'w-before', isActive: false, endDate: '2000-01-01', dropReason: 'withdrawn' },
+        { studentId: 'joins-later', isActive: true, beginDate: '2999-01-01' }] },
+    );
+    const out = await svc.sectionCompletion({}, ctx, 'sch', 'ay', DATE, { type: 'school' });
+    expect(out.sections[0].studentCount).toBe(2);
   });
 
   it('an empty school: no classrooms, zero totals, no error', async () => {
