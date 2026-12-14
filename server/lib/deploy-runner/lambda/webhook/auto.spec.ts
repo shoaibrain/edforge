@@ -669,4 +669,20 @@ describe('catchUp after a GREEN retest', () => {
     expect(await catchUp(cfg, deps, 'tok')).toBeUndefined();
     expect(started).toHaveLength(0);
   });
+
+  it('uses each stack\'s own last GREEN deploy and checks from the oldest of them', async () => {
+    const sharedOld: BuildInfo = { ...PRIOR_GREEN, id: 'edforge-deploy-runner:shared-old', number: 2, resolvedSourceVersion: PREV_SHA, startTimeMs: 1, env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'shared-infra-stack' } };
+    const tenantNew: BuildInfo = { ...PRIOR_GREEN, id: 'edforge-deploy-runner:tenant-new', number: 6, resolvedSourceVersion: EARLIER_SHA, startTimeMs: 7, env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'tenant-template-stack-basic' } };
+    // The compare fake only answers from PREV_SHA (the shared-infra baseline); EARLIER_SHA would throw.
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [sharedOld, tenantNew], noPriorGreen: true });
+    expect(await catchUp(cfg, deps, 'tok')).toContain('Catch-up');
+    expect(started).toHaveLength(1);
+  });
+
+  it('has no baseline when one of the auto stacks has no GREEN deploy', async () => {
+    const tenantOnly: BuildInfo = { ...PRIOR_GREEN, id: 'edforge-deploy-runner:tenant-only', number: 6, startTimeMs: 7, env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'tenant-template-stack-basic' } };
+    const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [tenantOnly], noPriorGreen: true });
+    expect(await catchUp(cfg, deps, 'tok')).toBeUndefined();
+    expect(started).toHaveLength(0);
+  });
 });
