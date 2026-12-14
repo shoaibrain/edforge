@@ -1326,7 +1326,7 @@ export class SchoolsService {
   private async findCurrentAcademicYear(
     schoolId: string,
     context: RequestContext,
-  ): Promise<{ yearId?: string; status?: string } | null> {
+  ): Promise<{ yearId?: string; status?: string; startDate?: string } | null> {
     const client = await this.dynamoDBClient.getClient(
       context.tenantId,
       context.jwtToken,
@@ -1373,7 +1373,7 @@ export class SchoolsService {
     key: ActivationRequirementKey,
     schoolId: string,
     context: RequestContext,
-    currentYear: { yearId?: string; status?: string } | null,
+    currentYear: { yearId?: string; status?: string; startDate?: string } | null,
   ): Promise<number> {
     const client = await this.dynamoDBClient.getClient(
       context.tenantId,
@@ -1456,7 +1456,10 @@ export class SchoolsService {
           this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId)),
           this.dynamoDBClient.getItem<SchoolConfiguration>(client, context.tenantId, EntityKeyBuilder.schoolConfig(schoolId)),
         ]);
-        const gaps = uncoveredGrades(bells, school?.enabledGradeLevels ?? [], config?.schoolDays ?? [1, 2, 3, 4, 5], (b) => inEffectOn(new Date().toISOString().slice(0, 10))(b) && (b.classPeriods?.length ?? 0) > 1);
+        // #1726 — a school set up ahead of its year is judged on the year's first day.
+        const today = new Date().toISOString().slice(0, 10);
+        const on = currentYear?.startDate && currentYear.startDate > today ? currentYear.startDate : today;
+        const gaps = uncoveredGrades(bells, school?.enabledGradeLevels ?? [], config?.schoolDays ?? [1, 2, 3, 4, 5], (b) => inEffectOn(on)(b) && (b.classPeriods?.length ?? 0) > 1);
         return bells.length > 0 && gaps.length === 0 ? 1 : 0;
       }
       case 'calendar_generated': {

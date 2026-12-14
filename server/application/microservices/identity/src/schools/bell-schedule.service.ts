@@ -116,6 +116,14 @@ export class BellScheduleService {
     createDto: CreateBellScheduleDto,
     context: RequestContext,
   ): Promise<BellScheduleResponseDto> {
+    return this.retryOnWriteRace(() => this.createOnce(schoolId, createDto, context));
+  }
+
+  private async createOnce(
+    schoolId: string,
+    createDto: CreateBellScheduleDto,
+    context: RequestContext,
+  ): Promise<BellScheduleResponseDto> {
     const now = new Date().toISOString();
     const bellScheduleId = uuid();
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -126,6 +134,9 @@ export class BellScheduleService {
     }
 
     await this.assertWithinSchoolHours(client, schoolId, createDto.classPeriods, context, createDto);
+    const graded = (createDto.isActive ?? true) && (createDto.gradeLevels?.length ?? 0) > 0;
+    const marker = graded ? await this.readWriteMarker(client, schoolId, context) : undefined;
+    if (createDto.isActive ?? true) await this.assertNameFree(client, schoolId, context, createDto.bellScheduleName);
     const superseded: BellSchedule[] = [];
     const gradeLevels = await this.assertGradeLevels(client, schoolId, context, {
       gradeLevels: createDto.gradeLevels,
@@ -135,6 +146,7 @@ export class BellScheduleService {
       effectiveDate: createDto.effectiveDate,
       endDate: createDto.endDate,
     }, undefined, superseded);
+    assertNotBackdatedSwap(superseded, createDto.effectiveDate, createDto.confirmBackdatedSwap);
     const predecessorEnd = dayBefore(createDto.effectiveDate);
     const blocks = await this.resolveClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
@@ -187,6 +199,7 @@ export class BellScheduleService {
       await this.dynamoDBClient.transactWrite(client, [
         { Put: { TableName: table, Item: { ...entity, isDefault: false }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         ...this.endPredecessors(superseded, predecessorEnd, createDto.effectiveDate, context, now),
+        ...(marker ? [this.writeMarkerItem(schoolId, context, marker)] : []),
       ]);
       for (const o of superseded) {
         await this.auditedWrite.emit(context, {
@@ -197,6 +210,11 @@ export class BellScheduleService {
         await this.claimDefault(client, schoolId, entity.entityKey, context, this.setDefaultItem(entity.entityKey, context));
         entity.isDefault = true;
       }
+    } else if (marker) {
+      await this.dynamoDBClient.transactWrite(client, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        this.writeMarkerItem(schoolId, context, marker),
+      ]);
     } else {
       await this.dynamoDBClient.putItem(client, entity);
     }
@@ -336,6 +354,15 @@ export class BellScheduleService {
     updateDto: UpdateBellScheduleDto,
     context: RequestContext,
   ): Promise<BellScheduleResponseDto> {
+    return this.retryOnWriteRace(() => this.updateOnce(schoolId, bellScheduleId, updateDto, context));
+  }
+
+  private async updateOnce(
+    schoolId: string,
+    bellScheduleId: string,
+    updateDto: UpdateBellScheduleDto,
+    context: RequestContext,
+  ): Promise<BellScheduleResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entity = await this.dynamoDBClient.getItem<BellSchedule>(
       client,
@@ -366,7 +393,15 @@ export class BellScheduleService {
     const superseded: BellSchedule[] = [];
     const effectiveDate = updateDto.effectiveDate ?? entity.effectiveDate;
     const gradeFields = ['gradeLevels', 'isDefault', 'isActive', 'dayType', 'effectiveDate', 'endDate'] as const;
-    if (gradeFields.some((f) => updateDto[f] !== undefined)) {
+    const touchesGrades = gradeFields.some((f) => updateDto[f] !== undefined);
+    const activeAfter = updateDto.isActive ?? entity.isActive !== false;
+    const marker = touchesGrades && activeAfter && (updateDto.gradeLevels ?? entity.gradeLevels ?? []).length > 0
+      ? await this.readWriteMarker(client, schoolId, context) : undefined;
+    const renamed = updateDto.bellScheduleName !== undefined && updateDto.bellScheduleName.trim().toLowerCase() !== entity.bellScheduleName.trim().toLowerCase();
+    if (activeAfter && (renamed || (updateDto.isActive === true && entity.isActive === false))) {
+      await this.assertNameFree(client, schoolId, context, updateDto.bellScheduleName ?? entity.bellScheduleName, bellScheduleId);
+    }
+    if (touchesGrades) {
       gradeLevels = await this.assertGradeLevels(client, schoolId, context, {
         gradeLevels: updateDto.gradeLevels ?? entity.gradeLevels,
         isDefault: updateDto.isDefault ?? entity.isDefault,
@@ -376,6 +411,7 @@ export class BellScheduleService {
         endDate: updateDto.endDate === null ? undefined : updateDto.endDate ?? entity.endDate,
       }, bellScheduleId, (updateDto.dayType ?? entity.dayType ?? 'regular') === 'regular' ? superseded : undefined);
     }
+    assertNotBackdatedSwap(superseded, effectiveDate, updateDto.confirmBackdatedSwap);
     const predecessorEnd = dayBefore(effectiveDate);
 
     const ends = typeof updateDto.endDate === 'string' && updateDto.endDate !== entity.endDate;
@@ -479,7 +515,7 @@ export class BellScheduleService {
 
     const expression = `SET ${updates.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`;
     let updated: BellSchedule;
-    if (superseded.length > 0) {
+    if (superseded.length > 0 || marker) {
       const table = this.dynamoDBClient.getTableName();
       await this.dynamoDBClient.transactWrite(client, [
         {
@@ -493,6 +529,7 @@ export class BellScheduleService {
           },
         },
         ...this.endPredecessors(superseded, predecessorEnd, effectiveDate, context, values[':updatedAt']),
+        ...(marker ? [this.writeMarkerItem(schoolId, context, marker)] : []),
       ]);
       for (const o of superseded) {
         await this.auditedWrite.emit(context, {
@@ -665,7 +702,18 @@ export class BellScheduleService {
     const hoursErrors = validateBellSchedule(periods, hoursConfig, shift ? 'bell' : 'school');
     if (hoursErrors.length > 0) {
       const whose = shift ? 'its own hours' : 'school hours';
-      throw new BadRequestException(`Bell schedule violates ${whose}: ${hoursErrors.join('; ')}`);
+      const classes = periods.filter((p) => p.type === 'class');
+      const outside = classes.filter((p) => p.startTime < hoursConfig.startTime || p.endTime > hoursConfig.endTime);
+      throw new BadRequestException({
+        code: classes.length === 0 ? 'BELL_NO_CLASS_PERIOD' : 'BELL_PERIOD_OUTSIDE_HOURS',
+        message: `Bell schedule violates ${whose}: ${hoursErrors.join('; ')}`,
+        meta: {
+          hoursOf: shift ? 'bell' : 'school',
+          startTime: hoursConfig.startTime,
+          endTime: hoursConfig.endTime,
+          periods: outside.map((p) => ({ classPeriodName: p.label, startTime: p.startTime, endTime: p.endTime })),
+        },
+      });
     }
   }
 
@@ -796,6 +844,74 @@ export class BellScheduleService {
       });
     }
     return grades;
+  }
+
+  /**
+   * #1717 — two live bells of one school may not share a name (case and
+   * surrounding spaces ignored). Ended and switched-off bells free the name.
+   */
+  private async assertNameFree(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
+    name: string,
+    selfId?: string,
+  ): Promise<void> {
+    const wanted = name.trim().toLowerCase();
+    const today = todayIso();
+    const bells = await queryEveryPage<BellSchedule>(
+      this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
+      'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
+    );
+    const taken = bells.find((b) => b.bellScheduleId !== selfId && b.isActive !== false && !(b.endDate && b.endDate < today)
+      && (b.bellScheduleName ?? '').trim().toLowerCase() === wanted);
+    if (taken) {
+      throw new ConflictException({
+        code: 'BELL_NAME_TAKEN',
+        message: `This school already has a bell named ${taken.bellScheduleName}`,
+        meta: { bellScheduleId: taken.bellScheduleId },
+      });
+    }
+  }
+
+  /**
+   * #1729 — graded bell writes move a per-school version row in the same
+   * transaction, so two writes that both passed the grade-clash check cannot
+   * both commit: the second fails its condition and re-runs the check.
+   */
+  private async readWriteMarker(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<WriteMarker> {
+    const row = await this.dynamoDBClient.getItem<{ entityType?: string; version?: number }>(client, context.tenantId, bellWriteMarkerKey(schoolId), true);
+    return { version: row?.entityType === BELL_WRITE_MARKER && typeof row.version === 'number' ? row.version : undefined };
+  }
+
+  private writeMarkerItem(schoolId: string, context: RequestContext, marker: WriteMarker): NonNullable<TransactWriteCommandInput['TransactItems']>[number] {
+    return {
+      Put: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Item: {
+          tenantId: context.tenantId,
+          entityKey: bellWriteMarkerKey(schoolId),
+          entityType: BELL_WRITE_MARKER,
+          version: (marker.version ?? 0) + 1,
+          updatedAt: new Date().toISOString(),
+        },
+        ConditionExpression: marker.version === undefined ? 'attribute_not_exists(entityKey)' : 'version = :markerVersion',
+        ...(marker.version !== undefined && { ExpressionAttributeValues: { ':markerVersion': marker.version } }),
+      },
+    };
+  }
+
+  private async retryOnWriteRace<T>(write: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await write();
+      } catch (err) {
+        if (!isWriteRace(err)) throw err;
+        if (attempt >= WRITE_ATTEMPTS) {
+          throw new ConflictException({ code: 'BELL_WRITE_CONTENDED', message: 'Another bell change for this school landed at the same time. Retry.' });
+        }
+      }
+    }
   }
 
   /** Transaction items that end each superseded bell the day before its successor starts. */
@@ -938,6 +1054,34 @@ export class BellScheduleService {
       updatedAt: entity.updatedAt,
     };
   }
+}
+
+const BELL_WRITE_MARKER = 'BELL_WRITE_MARKER';
+const WRITE_ATTEMPTS = 3;
+const bellWriteMarkerKey = (schoolId: string) => `SCHOOL#${schoolId}#HOLDER#BELL_WRITES`;
+interface WriteMarker { version?: number }
+
+/** A graded bell write lost to a concurrent one (the marker's condition failed, or the transaction collided). */
+function isWriteRace(err: unknown): boolean {
+  const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string; Item?: Record<string, unknown> }> };
+  if (e?.name !== 'TransactionCanceledException') return false;
+  const codes = (e.CancellationReasons ?? []).map((r) => r?.Code ?? 'None').filter((c) => c !== 'None');
+  return codes.length > 0 && codes.every((c) => c === 'ConditionalCheckFailed' || c === 'TransactionConflict')
+    && (e.CancellationReasons ?? []).at(-1)?.Code !== 'None';
+}
+
+/**
+ * #1727 — a swap whose successor starts before today would end its
+ * predecessors in the past and rewrite the day profiles of days that already
+ * ran. It needs the caller's explicit confirmation.
+ */
+function assertNotBackdatedSwap(superseded: BellSchedule[], effectiveDate: string, confirmed?: boolean): void {
+  if (superseded.length === 0 || confirmed || effectiveDate >= todayIso()) return;
+  throw new ConflictException({
+    code: 'BELL_BACKDATED_SWAP',
+    message: `This bell starts on ${effectiveDate}, before today, so it would end ${superseded.map((o) => o.bellScheduleName).join(', ')} in the past. Confirm the backdated change to go ahead.`,
+    meta: { effectiveDate, bellScheduleIds: superseded.map((o) => o.bellScheduleId) },
+  });
 }
 
 const gradedDefault = () =>
