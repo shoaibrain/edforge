@@ -15,7 +15,9 @@ import { feeStructureEntityToDto } from '../common/mappers/fee-structure.mapper'
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-structure-identity';
 import { buildFeeFamilies, type FeeFamilies } from './fee-families';
+import { normalizeFeeName } from './fee-structure-identity';
 import { summarizeFeeUsage } from './fee-usage';
+import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { localIsoDate } from '@app/common-utils';
@@ -332,6 +334,118 @@ export class FeeStructuresService {
     }
     this.usageCache.set(key, { value, at: Date.now() });
     return value;
+  }
+
+  /** #1508 — children billed twice for one fee family in the year, with the invoice ids. */
+  async possibleDuplicates(
+    schoolId: string,
+    year: { academicYear?: string; academicYearId?: string },
+    context: RequestContext,
+  ): Promise<{ schoolId: string; academicYear: string; items: PossibleDuplicate[]; truncated: boolean }> {
+    const academicYear = await this.resolveYearLabel(schoolId, year, context);
+    const [catalog, invoiceRead] = await Promise.all([
+      this.readCatalogForYear(schoolId, academicYear, false, context),
+      this.readYearInvoices(schoolId, academicYear, context),
+    ]);
+    return { schoolId, academicYear, items: findPossibleDuplicates(catalog, invoiceRead.items), truncated: invoiceRead.truncated };
+  }
+
+  /** #1517 — same-name copies, test records and grades with no tuition fee in the year's catalog. */
+  async cleanupReport(
+    schoolId: string,
+    year: { academicYear?: string; academicYearId?: string },
+    context: RequestContext,
+  ): Promise<{ schoolId: string; academicYear: string } & FeeCleanupReport> {
+    const academicYear = await this.resolveYearLabel(schoolId, year, context);
+    const [catalog, school] = await Promise.all([
+      this.readCatalogForYear(schoolId, academicYear, false, context),
+      this.identityClient.getSchoolDetails(schoolId, context),
+    ]);
+    const report = feeCleanupReport(catalog, resolveValidGradeCodes(school) ?? []);
+    return { schoolId, academicYear, ...report };
+  }
+
+  /**
+   * #1513 — the live fees of one year copied into another as inactive drafts
+   * (price moved by `percentChange`), returned for review. The target year
+   * must exist; a fee already copied there (same name and type) is skipped.
+   */
+  async copyYear(
+    schoolId: string,
+    dto: { fromAcademicYearId: string; toAcademicYearId: string; feeStructureIds?: string[]; percentChange?: number },
+    context: RequestContext,
+  ): Promise<{ items: FeeStructure[]; skipped: Array<{ feeStructureId: string; reason: string }> }> {
+    const years = await this.identityClient.getAcademicYears(schoolId, context);
+    if (!years) {
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The academic years could not be looked up; try again',
+      });
+    }
+    const from = years.find((y) => y.yearId === dto.fromAcademicYearId);
+    const to = years.find((y) => y.yearId === dto.toAcademicYearId);
+    if (!from || !to) {
+      throw new BadRequestException({
+        code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND,
+        message: `Academic year ${!from ? dto.fromAcademicYearId : dto.toAcademicYearId} not found for this school`,
+      });
+    }
+    if (from.yearId === to.yearId) {
+      throw new BadRequestException({ code: FinanceErrors.INVALID_YEAR_COPY, message: 'The source and target years are the same' });
+    }
+    const [source, existing] = await Promise.all([
+      this.readCatalogForYear(schoolId, from.name, true, context),
+      this.readCatalogForYear(schoolId, to.name, false, context),
+    ]);
+    const wanted = dto.feeStructureIds?.length ? new Set(dto.feeStructureIds) : undefined;
+    const taken = new Set(existing.filter((fs) => !fs.deletedAt).map((fs) => `${fs.feeType}|${normalizeFeeName(fs.name)}`));
+    const factor = 1 + (dto.percentChange ?? 0) / 100;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const items: FeeStructure[] = [];
+    const skipped: Array<{ feeStructureId: string; reason: string }> = [];
+    for (const fs of source) {
+      if (fs.deletedAt || fs.isOverride || (wanted && !wanted.has(fs.feeStructureId))) continue;
+      const key = `${fs.feeType}|${normalizeFeeName(fs.name)}`;
+      if (taken.has(key)) {
+        skipped.push({ feeStructureId: fs.feeStructureId, reason: 'ALREADY_IN_TARGET_YEAR' });
+        continue;
+      }
+      taken.add(key);
+      const entity = createFeeStructureEntity(context.tenantId, schoolId, {
+        name: fs.name,
+        description: fs.description,
+        academicYear: to.name,
+        academicYearId: to.yearId,
+        feeType: fs.feeType,
+        amount: Math.round(fs.amount * factor * 100) / 100,
+        currency: fs.currency,
+        taxRate: fs.taxRate,
+        taxType: fs.taxType,
+        frequency: fs.frequency,
+        gradeLevels: fs.gradeLevels,
+        assignmentMode: fs.assignmentMode,
+        autoApplyOnEnrollment: fs.autoApplyOnEnrollment,
+        proRateOnMidTermEntry: fs.proRateOnMidTermEntry,
+        effectiveFrom: to.startDate ?? fs.effectiveFrom,
+        dueDateRule: fs.dueDateRule,
+        enrollmentTypes: fs.enrollmentTypes,
+      }, context.userId);
+      entity.isActive = false;
+      await this.dynamoDBClient.putItemWithAudit(
+        client,
+        entity,
+        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+          action: 'fee_structure.created',
+          subjectType: 'FEE_STRUCTURE',
+          subjectId: entity.feeStructureId,
+          schoolId,
+          amount: entity.amount,
+          after: { ...pickAuditFields(entity, ['feeType', 'amount', 'currency', 'frequency', 'academicYear']), copiedFrom: fs.feeStructureId },
+        }, context),
+      );
+      items.push(feeStructureEntityToDto(entity));
+    }
+    return { items, skipped };
   }
 
   private async resolveYearLabel(

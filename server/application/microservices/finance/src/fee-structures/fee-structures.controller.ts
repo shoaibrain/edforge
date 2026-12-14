@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get, Post, Patch, Delete,
   Body, Param, Query,
@@ -11,7 +12,8 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
-import { CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
+import { FinanceErrors } from '../common/errors/finance-errors';
+import { CopyFeeYearDtoZ, CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { FeeStructure, FeeStructureUsageResponse } from '@aibrains/shared-types';
 
@@ -31,6 +33,18 @@ export class FeeStructuresController {
   ): Promise<FeeStructure> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.feeStructuresService.create(schoolId, dto, context);
+  }
+
+  @Post('copy-year')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  async copyYear(
+    @Param('schoolId') schoolId: string,
+    @Body() dto: CopyFeeYearDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ) {
+    return this.feeStructuresService.copyYear(schoolId, dto, buildRequestContext(tenant, req, schoolId));
   }
 
   @Get()
@@ -65,8 +79,15 @@ export class FeeStructuresController {
     @Query('academicYearId') academicYearId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<FeeStructureUsageResponse> {
+    /** Absent: fee usage. `duplicates`: children billed twice for one fee (#1508). `cleanup`: catalog clean-up report (#1517). */
+    @Query('view') view?: string,
+  ): Promise<FeeStructureUsageResponse | object> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (view === 'duplicates') return this.feeStructuresService.possibleDuplicates(schoolId, { academicYear, academicYearId }, context);
+    if (view === 'cleanup') return this.feeStructuresService.cleanupReport(schoolId, { academicYear, academicYearId }, context);
+    if (view) {
+      throw new BadRequestException({ code: FinanceErrors.INVALID_VIEW, message: `Unknown view "${view}"; expected "duplicates" or "cleanup".` });
+    }
     return this.feeStructuresService.usage(schoolId, { academicYear, academicYearId }, context);
   }
 
