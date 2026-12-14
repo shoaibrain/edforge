@@ -246,28 +246,34 @@ export async function autoDeployBlocker(build: BuildInfo, status: string, cfg: C
     return `the last deploy build (#${lastDeploy.number ?? '?'}) was not GREEN, so auto-deploy waits until the owner ships a GREEN one`;
   }
   const baseline = baselineDeploy(recent);
-  if (!baseline) return `no GREEN deploy of ${AUTO_STACKS_LABEL} in the last ${HISTORY} runner builds to compare against`;
+  if (!baseline) return `no GREEN deploy of each of ${AUTO_STACKS_LABEL} in the last ${HISTORY} runner builds to compare against`;
   return unreviewedSince(baseline, sha, cfg, deps, token);
 }
 
 const AUTO_STACKS_LABEL = '`shared-infra-stack` and `tenant-template-stack-basic`';
 
 /**
- * The newest GREEN deploy that shipped every stack the auto chain deploys. A
- * deploy of fewer stacks (say analytics only) is not a baseline: commits before
- * it may still be undeployed in the stacks the chain would ship.
+ * The baseline for "every commit since has a safe verdict": for each stack the
+ * auto chain deploys, that stack's own newest GREEN deploy; the oldest of those
+ * decides, so a deploy of other stacks (say analytics only) never hides
+ * commits that are still undeployed in a stack the chain would ship. Undefined
+ * when a stack has no GREEN deploy in the history window.
  */
 function baselineDeploy(builds: BuildInfo[]): BuildInfo | undefined {
-  const needed = normalizeStacks(AUTO_STACKS);
-  return builds.find((b) => {
-    if (b.env.MODE !== 'deploy' || b.status !== 'SUCCEEDED') return false;
-    try {
-      const stacks = normalizeStacks(b.env.STACKS ?? '');
-      return needed.every((stack) => stacks.includes(stack));
-    } catch {
-      return false;
-    }
-  });
+  const perStack: BuildInfo[] = [];
+  for (const stack of normalizeStacks(AUTO_STACKS)) {
+    const newest = builds.find((b) => {
+      if (b.env.MODE !== 'deploy' || b.status !== 'SUCCEEDED') return false;
+      try {
+        return normalizeStacks(b.env.STACKS ?? '').includes(stack);
+      } catch {
+        return false;
+      }
+    });
+    if (!newest) return undefined;
+    perStack.push(newest);
+  }
+  return perStack.reduce((oldest, b) => ((b.startTimeMs ?? 0) < (oldest.startTimeMs ?? 0) ? b : oldest));
 }
 
 type RawPull = { number?: number; merged_at?: string | null; base?: { ref?: string }; head?: { sha?: string } };
