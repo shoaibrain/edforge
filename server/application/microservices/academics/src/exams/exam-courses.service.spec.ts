@@ -150,3 +150,58 @@ describe('ExamCoursesService.addExamCourse — ELS.2 grade-level overlap', () =>
     await expect(service.addExamCourse(EXAM_ID, baseDto, ctx)).resolves.toBeDefined();
   });
 });
+
+describe('ExamCoursesService — paper sitting (#1743)', () => {
+  const course = { courseId: COURSE_ID, courseName: 'Science', courseCode: 'SCI', gradeLevels: ['6', '7'] } as Course;
+  const exam = { gradeLevels: ['1', '6', '7'], startDate: '2027-01-05', endDate: '2027-01-14' };
+
+  it('stores a sitting inside the exam dates', async () => {
+    const service = makeService(exam, course);
+    const out = await service.addExamCourse(EXAM_ID, { ...baseDto, sittingDate: '2027-01-06', startTime: '06:00', endTime: '09:00' }, ctx);
+    expect(out).toMatchObject({ sittingDate: '2027-01-06', startTime: '06:00', endTime: '09:00' });
+  });
+
+  it('refuses a sitting outside the exam dates', async () => {
+    const service = makeService(exam, course);
+    await expect(service.addExamCourse(EXAM_ID, { ...baseDto, sittingDate: '2027-01-20' }, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'PAPER_SITTING_OUTSIDE_EXAM' } });
+  });
+
+  it('refuses times without a day, or an end before the start', async () => {
+    const service = makeService(exam, course);
+    await expect(service.addExamCourse(EXAM_ID, { ...baseDto, startTime: '06:00', endTime: '09:00' }, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'PAPER_SITTING_INVALID' } });
+    await expect(service.addExamCourse(EXAM_ID, { ...baseDto, sittingDate: '2027-01-06', startTime: '09:00', endTime: '06:00' }, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'PAPER_SITTING_INVALID' } });
+  });
+
+  it('accepts a course taught in only some of the exam grades', async () => {
+    const service = makeService(exam, course);
+    await expect(service.addExamCourse(EXAM_ID, baseDto, ctx)).resolves.toBeDefined();
+  });
+
+  it('clears a sitting with null on update', async () => {
+    const existing = { examCourseId: 'ec', examId: EXAM_ID, schoolId: SCHOOL_ID, courseId: COURSE_ID, maxMarks: 100, passingMarks: 35, version: 1, sittingDate: '2027-01-06', startTime: '06:00', endTime: '09:00' };
+    const updateItem = jest.fn(async () => ({ ...existing, version: 2 }));
+    const dynamoDBClient = {
+      getClient: jest.fn(async () => ({}) as any),
+      getItem: jest.fn(async (_c: any, _t: string, key: string) => (key.startsWith('EXAM#') ? { status: 'scheduled', schoolId: SCHOOL_ID, ...exam } : existing)),
+      updateItem,
+    } as any;
+    const service = new ExamCoursesService(dynamoDBClient, { publishExamCourseUpdated: jest.fn(async () => undefined) } as any, { check: async () => undefined } as never);
+    await service.updateExamCourse(EXAM_ID, 'ec', { sittingDate: null, startTime: null, endTime: null }, ctx);
+    expect((updateItem.mock.calls[0] as unknown[])[3]).toContain('REMOVE sittingDate, startTime, endTime');
+  });
+
+  it('refuses clearing the day while times stay', async () => {
+    const existing = { examCourseId: 'ec', examId: EXAM_ID, schoolId: SCHOOL_ID, courseId: COURSE_ID, maxMarks: 100, passingMarks: 35, version: 1, sittingDate: '2027-01-06', startTime: '06:00', endTime: '09:00' };
+    const dynamoDBClient = {
+      getClient: jest.fn(async () => ({}) as any),
+      getItem: jest.fn(async (_c: any, _t: string, key: string) => (key.startsWith('EXAM#') ? { status: 'draft', schoolId: SCHOOL_ID, ...exam } : existing)),
+      updateItem: jest.fn(),
+    } as any;
+    const service = new ExamCoursesService(dynamoDBClient, {} as any, { check: async () => undefined } as never);
+    await expect(service.updateExamCourse(EXAM_ID, 'ec', { sittingDate: null }, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'PAPER_SITTING_INVALID' } });
+  });
+});

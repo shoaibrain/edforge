@@ -50,6 +50,10 @@ export interface ExamCourse extends BaseEntity {
   components?: ExamComponentDto[];
   /** ACAD-8.B05 — the paper's learning standards. */
   learningStandardIds?: string[];
+  /** #1743 — when the paper is sat (the exam routine). */
+  sittingDate?: string;
+  startTime?: string;
+  endTime?: string;
 
   // GSI Keys (lowercase per S3.2)
   gsi1pk: string;  // 'tenant#{tid}#school#{schoolId}'
