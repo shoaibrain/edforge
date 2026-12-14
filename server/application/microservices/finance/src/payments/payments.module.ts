@@ -4,6 +4,8 @@ import { HttpClientModule } from '@app/http-client';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
 import { PaymentsSummaryService } from './payments-summary.service';
+import { DrawerClosesController } from './drawer-closes.controller';
+import { DrawerClosesService } from './drawer-closes.service';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { FamilyBillingService } from '../family-billing/family-billing.service';
 import { PaymentGatewaysModule } from '../payment-gateways/payment-gateways.module';
@@ -40,10 +42,11 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
   // InvoicesService) is a strict subset of this module's providers, and
   // the endpoint is a payments-flow read (mirrors the bulk-receipt
   // endpoint's placement beside the single-receipt endpoint).
-  controllers: [PaymentsController, FamilyBillingController],
+  controllers: [PaymentsController, FamilyBillingController, DrawerClosesController],
   providers: [
     PaymentsService,
     PaymentsSummaryService,
+    DrawerClosesService,
     FamilyBillingService,
     InvoicesService,
     // EPIC-FB FB-3.3 — ctor dep of the locally-provided InvoicesService
