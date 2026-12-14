@@ -152,6 +152,8 @@ export const paymentResponseSchema = z.object({
   paidBy: z.string().nullable(),
   /** #1507: display name of the staff member who took the payment; absent when unknown. */
   createdByName: z.string().optional(),
+  /** The guardian or other person who paid at the counter, when the operator entered one. */
+  payerName: z.string().optional(),
   receiptNumber: z.string().nullable(),
   metadata: z.record(z.unknown()).default({}),
   refunds: z.array(refundResponseSchema).default([]),
@@ -534,6 +536,8 @@ export const recordManualPaymentSchema = z.object({
   currency: currencyEnum.optional(),
   referenceNumber: z.string().max(100).optional(),
   notes: z.string().max(500).optional(),
+  /** #1507: who handed over the money at the counter (a guardian), free text; echoed as `payerName`. */
+  payerName: z.string().trim().min(1).max(100).optional(),
   /**
    * FIN-3.3 — a calendar date, `YYYY-MM-DD`, that exists. Anything else
    * (including '' and 'not-a-date') is a 400. Not after the school's

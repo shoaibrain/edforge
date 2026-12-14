@@ -590,6 +590,9 @@ export class PaymentsService {
     if (dto.notes) {
       paymentEntity.metadata = { ...paymentEntity.metadata, notes: dto.notes };
     }
+    if (dto.payerName) {
+      paymentEntity.metadata = { ...paymentEntity.metadata, payerName: dto.payerName };
+    }
     this.bindDiscountsToPayment(paymentEntity, discountPlan ? [discountPlan] : []);
 
     // 6. Sprint C2.B.T4 — atomic write of payment + invoice + ledger(s) + account.
@@ -1124,6 +1127,9 @@ export class PaymentsService {
     }
     if (dto.notes) {
       paymentEntity.metadata = { ...paymentEntity.metadata, notes: dto.notes };
+    }
+    if (dto.payerName) {
+      paymentEntity.metadata = { ...paymentEntity.metadata, payerName: dto.payerName };
     }
     const discountedInvoices = [...orderedInvoices, ...discountOnlyInvoices].filter(inv => discountPlanById.has(inv.invoiceId));
     this.bindDiscountsToPayment(paymentEntity, discountedInvoices.map(inv => discountPlanById.get(inv.invoiceId)!));
