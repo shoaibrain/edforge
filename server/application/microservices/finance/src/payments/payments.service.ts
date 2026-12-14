@@ -118,9 +118,13 @@ const STUDENT_PAYMENT_MAX_PAGES = 10;
 const STUDENTS_PAYMENT_PAGE_DEFAULT = 10;
 const STUDENTS_PAYMENT_PAGE_MAX = 50;
 
+/** #894 — what a payment paid: an invoice, or a student's previous balance. A payment may be both. */
+export type PaymentTargetKind = 'invoice' | 'previous_balance';
+
 export interface PaymentListOptions {
   status?: string;
   gateway?: string;
+  targetKind?: PaymentTargetKind;
   limit?: number;
   cursor?: string;
   /** Receipt number (`RCP…`), invoice number (`INV…`), or a student name or number. */
@@ -135,7 +139,7 @@ export interface PaymentListPage {
 }
 
 /** The status / gateway / grade filters, as a FilterExpression for an index read and as an in-memory predicate. */
-function paymentListFilter(options: { status?: string; gateway?: string; gradeLevel?: string }): {
+function paymentListFilter(options: { status?: string; gateway?: string; gradeLevel?: string; targetKind?: PaymentTargetKind }): {
   expression: { filterExpression?: string; expressionAttributeValues?: Record<string, unknown>; expressionAttributeNames?: Record<string, string> };
   match: (p: PaymentEntity) => boolean;
 } {
@@ -164,8 +168,16 @@ function paymentListFilter(options: { status?: string; gateway?: string; gradeLe
     match: p =>
       (!options.status || p.status === options.status) &&
       (!options.gateway || p.gateway === options.gateway) &&
-      (!options.gradeLevel || p.gradeLevel === options.gradeLevel),
+      (!options.gradeLevel || p.gradeLevel === options.gradeLevel) &&
+      (!options.targetKind || paysTargetKind(p, options.targetKind)),
   };
+}
+
+/** Whether the payment has a leg of this kind; a row from before applications is wholly its invoice's. */
+export function paysTargetKind(p: Pick<PaymentEntity, 'applications' | 'invoiceId'>, kind: PaymentTargetKind): boolean {
+  const apps = p.applications ?? [];
+  if (apps.length === 0) return kind === 'invoice' && !!p.invoiceId;
+  return apps.some(a => (kind === 'invoice' ? a.targetType === 'invoice' : a.targetType === 'opening_balance'));
 }
 
 const paidTime = (p: Pick<PaymentEntity, 'paidAt' | 'createdAt'>) => p.paidAt ?? p.createdAt;
@@ -1551,7 +1563,7 @@ export class PaymentsService {
     if (number?.kind === 'receipt') {
       page = await queryGSIMatches<PaymentEntity>(
         this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
-        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, limit, cursor: options.cursor },
+        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, match: filter.match, limit, cursor: options.cursor },
       );
     } else if (number?.kind === 'invoice') {
       page = await this.paymentsOfInvoices(schoolId, number.prefix, context, client, filter.match, limit, options.cursor);
@@ -1571,7 +1583,7 @@ export class PaymentsService {
         gradeLevel
           ? GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, gradeLevel) as string
           : GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        { skPrefix: 'PAYMENT', ...filter.expression, limit, cursor: options.cursor, scanIndexForward: false },
+        { skPrefix: 'PAYMENT', ...filter.expression, match: filter.match, limit, cursor: options.cursor, scanIndexForward: false },
       );
     }
 
@@ -1595,7 +1607,7 @@ export class PaymentsService {
     schoolId: string,
     studentIds: readonly string[],
     context: RequestContext,
-    options: { status?: string; gateway?: string; gradeLevel?: string; limit?: number; cursor?: string } = {},
+    options: { status?: string; gateway?: string; gradeLevel?: string; targetKind?: PaymentTargetKind; limit?: number; cursor?: string } = {},
   ): Promise<PaymentListPage> {
     const after = decodePaymentPosition(options.cursor);
     const limit = Math.min(STUDENTS_PAYMENT_PAGE_MAX, Math.max(1, Math.floor(options.limit || STUDENTS_PAYMENT_PAGE_DEFAULT)));
