@@ -35,6 +35,10 @@ const summary = {
   monthlyCollections: [
     { month: '2083-08', collected: 400, invoiced: 1500, paymentCount: 2, startDate: '2026-11-17', endDate: '2026-12-15' },
   ],
+  months: [
+    { month: '2083-08', startDate: '2026-11-17', endDate: '2026-12-15', billed: 1500, paidOnBills: 400, moneyIn: 400, payments: 2, byMethod: { cash: 400, bank: 0, cheque: 0, wallet: 0 } },
+  ],
+  discounts: 0,
   recentPayments: [
     { id: 'p1', amount: 150, gateway: 'cash', status: 'completed', receiptNumber: 'R-1', paidAt: '2026-12-05T04:00:00.000Z', createdAt: '2026-12-05T04:00:00.000Z', gradeLevel: '6' },
   ],
