@@ -9,6 +9,7 @@ import { z } from 'zod';
 import {
   createFeeStructureSchema,
   copyFeeYearSchema,
+  endAgreementSchema,
   updateFeeStructureSchema,
   createBillingAgreementSchema,
   updateBillingAgreementSchema,
@@ -109,5 +110,6 @@ const cancelAgreementSchema = z.object({
 
 export class ActivateAgreementDtoZ extends createZodDto(activateAgreementSchema) {}
 export class CancelAgreementDtoZ extends createZodDto(cancelAgreementSchema) {}
+export class EndAgreementDtoZ extends createZodDto(endAgreementSchema) {}
 
 export class LedgerAuditQueryDtoZ extends createZodDto(ledgerAuditQuerySchema) {}

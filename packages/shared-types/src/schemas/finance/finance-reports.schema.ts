@@ -59,3 +59,17 @@ export const agreementsSummarySchema = z.object({
   partial: z.boolean().optional(),
 });
 export type AgreementsSummary = z.infer<typeof agreementsSummarySchema>;
+
+/**
+ * #1493 — `POST agreements/:id/end`. `date` ends on `endsOn`, `termEnd` on the
+ * agreement's own end date, `mistake` at once and only when nothing was billed.
+ * `paidAhead.action` is required when money was paid past the end.
+ */
+export const endAgreementSchema = z.object({
+  version: z.number().int().min(1),
+  mode: z.enum(['date', 'termEnd', 'mistake']),
+  endsOn: z.string().date().optional(),
+  paidAhead: z.object({ action: z.enum(['refund', 'keep']) }).optional(),
+  reason: z.string().min(1).max(500),
+});
+export type EndAgreementDto = z.infer<typeof endAgreementSchema>;
