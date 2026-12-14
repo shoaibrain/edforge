@@ -121,7 +121,7 @@ function makeMockEnrollment(overrides: Partial<SectionEnrollment> = {}): Section
 // Tests
 // ============================================
 
-const mockSectionRules = { schoolDays: jest.fn().mockResolvedValue([0, 1, 2, 3, 4, 5]), yearSections: jest.fn().mockResolvedValue([]) };
+const mockSectionRules = { schoolDays: jest.fn().mockResolvedValue([0, 1, 2, 3, 4, 5]), yearSections: jest.fn().mockResolvedValue([]), periodDetails: jest.fn().mockResolvedValue({ times: new Map(), names: new Map(), periods: [] }) };
 
 describe('SectionEnrollmentService', () => {
   let service: SectionEnrollmentService;

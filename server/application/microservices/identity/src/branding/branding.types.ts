@@ -16,13 +16,13 @@ export const BRANDING_ASSET_TYPES = ['logo', 'signature', 'letterhead'] as const
 export type BrandingAssetType = (typeof BRANDING_ASSET_TYPES)[number];
 
 /**
- * Per-asset-type MIME allowlist. SVG is logo-only (font-fallback rendering
- * issues in @react-pdf/renderer for signature/letterhead would make SVGs
- * surprising on those slots). PDF is letterhead-only because PDFs as inline
- * letterheads is a common operator request; logo/signature stay raster.
+ * Per-asset-type MIME allowlist. Logos are PNG or JPEG only (BA20 of #1569: the
+ * PDF renderer takes no SVG); a logo uploaded as SVG before that is still
+ * served. PDF is letterhead-only because PDFs as inline letterheads is a
+ * common operator request; logo/signature stay raster.
  */
 export const ASSET_MIME_ALLOWLIST: Record<BrandingAssetType, readonly string[]> = {
-  logo: ['image/png', 'image/jpeg', 'image/svg+xml'],
+  logo: ['image/png', 'image/jpeg'],
   signature: ['image/png', 'image/jpeg'],
   letterhead: ['image/png', 'image/jpeg', 'application/pdf'],
 };

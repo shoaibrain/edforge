@@ -9,6 +9,7 @@ import type {
   SendStaffMessageDto,
   StaffMessageRecipientDto,
   StaffMessageSendDto,
+  StaffReminderDto,
   UpdateMessagingSettingsDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -26,6 +27,7 @@ export interface StaffMessageSendEntity extends BaseEntity, Omit<StaffMessageSen
   entityType: 'MESSAGE_SEND';
   kind: 'staff';
   requestId?: string;
+  reminder?: StaffReminderDto;
 }
 
 export interface MessageInboxEntity extends BaseEntity {
@@ -38,6 +40,15 @@ export interface MessageInboxEntity extends BaseEntity {
   sectionIds: string[];
   sentAt: string;
   sentBy: string;
+  reminder?: StaffReminderDto;
+}
+
+/** One reminder per classroom, reason and day: the marker row is written with the send and refuses a second. */
+export interface ReminderMarkerEntity extends BaseEntity {
+  entityType: 'MESSAGE_REMINDER_MARKER';
+  schoolId: string;
+  sectionId: string;
+  sendId: string;
 }
 
 export interface MessagingSettingsEntity extends BaseEntity {
@@ -47,6 +58,20 @@ export interface MessagingSettingsEntity extends BaseEntity {
 }
 
 const INBOX_PAGE = 50;
+
+function reminderRateLimited(sectionIds: string[]): ConflictException {
+  return new ConflictException({
+    code: 'REMINDER_RATE_LIMITED',
+    message: 'A reminder was already sent for these classrooms today',
+    meta: { sectionIds },
+  });
+}
+
+function markerConditionFailed(error: unknown, from: number, count: number): boolean {
+  const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | null;
+  if (e?.name !== 'TransactionCanceledException') return false;
+  return (e.CancellationReasons ?? []).slice(from, from + count).some((r) => r.Code === 'ConditionalCheckFailed');
+}
 /** The send row and its audit row leave the rest of the transaction for inbox rows. */
 export const MAX_STAFF_RECIPIENTS = MAX_TRANSACT_ITEMS - 2;
 
@@ -90,6 +115,9 @@ export class StaffMessagesService {
     if (outside.length) {
       throw new ForbiddenException({ code: 'SECTION_NOT_IN_SCOPE', message: 'Some classrooms are not in your scope at the school', meta: { sectionIds: outside } });
     }
+    if (dto.reminder && scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'REMINDER_LEADER_ONLY', message: 'Only a school lead can send a staff reminder' });
+    }
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const sendId = sendIdFor(context.tenantId, schoolId, 'staff', dto.requestId);
     if (!dryRun && dto.requestId) {
@@ -118,8 +146,24 @@ export class StaffMessagesService {
         byStaff.set(s.staffId, on);
       }
     }
-    if (byStaff.size > MAX_STAFF_RECIPIENTS) {
-      throw new ConflictException({ code: 'MESSAGE_TOO_MANY_RECIPIENTS', message: `A message reaches at most ${MAX_STAFF_RECIPIENTS} staff; send it in parts`, meta: { recipients: byStaff.size, limit: MAX_STAFF_RECIPIENTS } });
+    const limit = MAX_STAFF_RECIPIENTS - (dto.reminder ? sectionIds.length : 0);
+    if (byStaff.size > limit) {
+      throw new ConflictException({ code: 'MESSAGE_TOO_MANY_RECIPIENTS', message: `A message reaches at most ${limit} staff; send it in parts`, meta: { recipients: byStaff.size, limit } });
+    }
+    const markers: ReminderMarkerEntity[] = [];
+    if (dto.reminder) {
+      const sentAt = now.toISOString();
+      for (const sectionId of sectionIds) {
+        markers.push({
+          tenantId: context.tenantId,
+          entityKey: EntityKeyBuilder.reminderMarker(schoolId, dto.reminder.reason, sectionId, dto.reminder.date),
+          entityType: 'MESSAGE_REMINDER_MARKER', schoolId, sectionId, sendId,
+          createdAt: sentAt, createdBy: context.userId, updatedAt: sentAt, updatedBy: context.userId, version: 1,
+        });
+      }
+      const held = await this.dynamoDb.batchGetItems<ReminderMarkerEntity>(client, markers.map((m) => ({ tenantId: m.tenantId, entityKey: m.entityKey })));
+      const limited = held.filter((m) => m.sendId !== sendId).map((m) => m.sectionId);
+      if (limited.length) throw reminderRateLimited(limited);
     }
 
     const channels = [...new Set<MessageChannel>(dto.channels ?? ['in_app'])];
@@ -141,6 +185,7 @@ export class StaffMessagesService {
       sendId, schoolId, subject: dto.subject, body: dto.body, sectionIds, sectionsWithoutStaff, channels,
       recipients, counts: countOutcomes(recipients), sentAt, sentBy: context.userId,
       ...(dto.requestId && { requestId: dto.requestId }),
+      ...(dto.reminder && { reminder: dto.reminder }),
       createdAt: sentAt, createdBy: context.userId, updatedAt: sentAt, updatedBy: context.userId, version: 1,
     };
     if (dryRun) return sendDto(entity, true);
@@ -154,21 +199,25 @@ export class StaffMessagesService {
           entityType: 'MESSAGE_INBOX',
           staffId, sendId, schoolId, subject: dto.subject, body: dto.body,
           sectionIds: sections.map((s) => s.sectionId), sentAt, sentBy: context.userId,
+          ...(dto.reminder && { reminder: dto.reminder }),
           createdAt: sentAt, createdBy: context.userId, updatedAt: sentAt, updatedBy: context.userId, version: 1,
         }))
       : [];
     try {
-      await this.audit.commit(client, context, [put(entity), ...inbox.map(put)], [{
+      await this.audit.commit(client, context, [put(entity), ...inbox.map(put), ...markers.map(put)], [{
         schoolId,
-        action: 'STAFF_MESSAGE_SENT',
+        action: dto.reminder ? 'STAFF_REMINDER_SENT' : 'STAFF_MESSAGE_SENT',
         target: { type: 'MessageSend', id: sendId },
-        after: { sectionIds, channels, recipientCount: byStaff.size, counts: entity.counts },
+        after: { sectionIds, channels, recipientCount: byStaff.size, counts: entity.counts, ...(dto.reminder && { reminder: dto.reminder }) },
         mutationId: `message-send:${sendId}`,
       }]);
     } catch (error) {
       if (dto.requestId && conditionFailedAt(error, 0)) {
         const earlier = await this.load(client, schoolId, sendId, context);
         if (earlier) return sendDto(earlier);
+      }
+      if (markers.length && markerConditionFailed(error, 1 + inbox.length, markers.length)) {
+        throw reminderRateLimited(sectionIds);
       }
       throw error;
     }
@@ -195,9 +244,11 @@ export class StaffMessagesService {
     const startKey = decodeKey(query.cursor, { expected: { tenantId: context.tenantId }, keys: ['tenantId', 'entityKey'] });
     if (startKey && !String(startKey.entityKey).startsWith(prefix)) throw new BadRequestException('Invalid cursor');
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
-    const page = await this.dynamoDb.query<MessageInboxEntity>(client, context.tenantId, prefix, undefined, undefined, undefined, INBOX_PAGE, startKey);
+    const page = await this.dynamoDb.query<MessageInboxEntity>(
+      client, context.tenantId, prefix, query.kind === 'reminder' ? 'attribute_exists(reminder)' : undefined, undefined, undefined, INBOX_PAGE, startKey,
+    );
     return {
-      items: page.items.map((m) => ({ sendId: m.sendId, schoolId: m.schoolId, subject: m.subject, body: m.body, sectionIds: m.sectionIds, sentAt: m.sentAt, sentBy: m.sentBy })),
+      items: page.items.map((m) => ({ sendId: m.sendId, schoolId: m.schoolId, subject: m.subject, body: m.body, sectionIds: m.sectionIds, sentAt: m.sentAt, sentBy: m.sentBy, ...(m.reminder && { reminder: m.reminder }) })),
       ...(page.lastEvaluatedKey && { lastEvaluatedKey: page.lastEvaluatedKey }),
     };
   }

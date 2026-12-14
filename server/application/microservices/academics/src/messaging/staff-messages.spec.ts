@@ -186,3 +186,61 @@ describe('messages role table', () => {
     expect(allowed(await run(MessagesController.prototype.inbox))).toEqual(['Counselor', 'Principal', 'Staff', 'Teacher', 'TenantAdmin', 'VicePrincipal']);
   });
 });
+
+describe('StaffMessagesService reminders (#1601)', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const reminder = { reason: 'attendance_not_marked' as const, date: '2026-11-20' };
+  const teacherSections = [section(S1, { staff: [{ staffId: 'st-a', classroomPosition: 'TeacherOfRecord' }] }), section(S2, { staff: [{ staffId: 'st-b', classroomPosition: 'TeacherOfRecord' }] })];
+
+  it('the body takes a reason and a date, and at most 25 classrooms', () => {
+    expect(sendStaffMessageSchema.safeParse(send({ reminder })).success).toBe(true);
+    expect(sendStaffMessageSchema.safeParse(send({ reminder: { reason: 'x', date: '2026-11-20' } })).success).toBe(false);
+    expect(sendStaffMessageSchema.safeParse(send({ reminder: { ...reminder, date: 'today' } })).success).toBe(false);
+    const many = Array.from({ length: 26 }, (_, i) => `11111111-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    expect(sendStaffMessageSchema.safeParse(send({ reminder, sectionIds: many })).success).toBe(false);
+  });
+
+  it('is for school leads only', async () => {
+    flags('on');
+    const { svc, audit } = build({ sections: teacherSections, scope: { type: 'section', sectionIds: [S1, S2] } });
+    expect(await code(svc.send(send({ reminder }), ctx, NOW))).toBe('REMINDER_LEADER_ONLY');
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('writes the reminder, a marker per classroom and an audited send in one transaction', async () => {
+    flags('on');
+    const { svc, audit, ddb } = build({ sections: teacherSections });
+    ddb.batchGetItems.mockImplementation(async (_c: unknown, keys: any[]) => (keys[0].entityKey.startsWith('MESSAGE_REMINDER#') ? [] : teacherSections));
+    await svc.send(send({ reminder }), ctx, NOW);
+    const [, , items, events] = audit.commit.mock.calls[0];
+    expect(items).toHaveLength(1 + 2 + 2);
+    expect(items[1].Put.Item).toMatchObject({ entityType: 'MESSAGE_INBOX', reminder });
+    expect(items[3].Put.Item.entityKey).toBe(`MESSAGE_REMINDER#${SCHOOL}#attendance_not_marked#${S1}#2026-11-20`);
+    expect(events[0]).toMatchObject({ action: 'STAFF_REMINDER_SENT', after: { reminder } });
+  });
+
+  it('refuses a second reminder for the same classroom, reason and day, before and during the write', async () => {
+    flags('on');
+    const first = build({ sections: teacherSections });
+    first.ddb.batchGetItems.mockImplementation(async (_c: unknown, keys: any[]) =>
+      keys[0].entityKey.startsWith('MESSAGE_REMINDER#') ? [{ sectionId: S1, sendId: 'other' }] : teacherSections);
+    const err: any = await svc(first).send(send({ reminder }), ctx, NOW).catch((e) => e);
+    expect(err.response).toMatchObject({ code: 'REMINDER_RATE_LIMITED', meta: { sectionIds: [S1] } });
+    expect(first.audit.commit).not.toHaveBeenCalled();
+
+    const race = build({ sections: teacherSections });
+    race.ddb.batchGetItems.mockImplementation(async (_c: unknown, keys: any[]) => (keys[0].entityKey.startsWith('MESSAGE_REMINDER#') ? [] : teacherSections));
+    race.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{}, {}, {}, { Code: 'ConditionalCheckFailed' }, {}, {}] }));
+    expect(await code(race.svc.send(send({ reminder }), ctx, NOW))).toBe('REMINDER_RATE_LIMITED');
+  });
+
+  it('my reminders: the inbox filters to reminders and carries the reason and date', async () => {
+    const { svc: s, ddb } = build({ staffId: 'st-a' });
+    ddb.query.mockResolvedValue({ items: [{ sendId: 'm1', schoolId: SCHOOL, subject: 's', body: 'b', sectionIds: [S1], sentAt: NOW.toISOString(), sentBy: 'head-1', reminder }], hasMore: false });
+    const res = await s.inbox({ schoolId: SCHOOL, kind: 'reminder' }, ctx);
+    expect(ddb.query.mock.calls[0][3]).toBe('attribute_exists(reminder)');
+    expect(res.items[0].reminder).toEqual(reminder);
+  });
+});
+
+function svc(b: { svc: StaffMessagesService }) { return b.svc; }

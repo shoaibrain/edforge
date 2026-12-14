@@ -8,7 +8,6 @@ import { z } from 'zod';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
 import { attendancePolicySchema } from '../common-policies';
 import { academicCalendarTypeSchema, calendarSystemSchema } from './school.schema';
-import { timeFormatSchema } from './user.schema';
 
 // ============================================
 // Department Schemas
@@ -118,10 +117,6 @@ export const municipalityConfigSchema = z.object({
 export type MunicipalityConfigDto = z.infer<typeof municipalityConfigSchema>;
 
 export const updateSchoolConfigSchema = z.object({
-  timezone: z.string().optional(),
-  locale: z.string().optional(),
-  dateFormat: z.string().optional(),
-  timeFormat: timeFormatSchema.optional(),
   academicCalendarType: academicCalendarTypeSchema.optional(),
   gradingScale: schoolGradingScaleSchema.optional(),
   attendanceRequired: z.boolean().optional(),
@@ -145,15 +140,11 @@ export type UpdateSchoolConfigDto = z.infer<typeof updateSchoolConfigSchema>;
 
 export const schoolConfigResponseSchema = z.object({
   schoolId: z.string(),
-  timezone: z.string(),
-  locale: z.string(),
   // S0.4: calendarSystem is the school's primary calendar system (bikram_sambat
   // for PABSON, gregorian otherwise). It lives on the School entity itself but
   // is surfaced here as a read-through so frontend `DateInput` components can
   // route to the right picker from a single config-fetch.
   calendarSystem: calendarSystemSchema.optional(),
-  dateFormat: z.string(),
-  timeFormat: timeFormatSchema,
   // S0.2: academicCalendarType is duplicated with AcademicYear.calendarType
   // (the AY-level field is authoritative — a school could change calendar
   // shape between years). Kept here as optional for backward compatibility;

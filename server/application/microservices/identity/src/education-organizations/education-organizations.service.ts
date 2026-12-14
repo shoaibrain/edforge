@@ -9,10 +9,12 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { matchesSearch, searchTerm } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { queryEveryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
   EntityKeyBuilder,
@@ -377,6 +379,20 @@ export class EducationOrganizationsService {
 
     if (!lea) {
       throw new NotFoundException('Local Education Agency not found');
+    }
+
+    // #1569 BA9 — an agency that still has live schools linked is not removed from under them.
+    const linked = await queryEveryPage<{ schoolId: string; status?: string }>(
+      this.dynamoDBClient, client, context.tenantId, 'SCHOOL#',
+      'entityType = :et AND localEducationAgencyId = :lea', { ':et': 'SCHOOL', ':lea': leaId },
+    );
+    const live = linked.filter((s) => s.status !== 'inactive' && s.status !== 'archived' && s.status !== 'closed');
+    if (live.length > 0) {
+      throw new ConflictException({
+        code: 'LEA_HAS_ACTIVE_SCHOOLS',
+        message: `This agency still has ${live.length} school${live.length === 1 ? '' : 's'} linked. Move or archive them first.`,
+        meta: { schoolCount: live.length },
+      });
     }
 
     // Soft delete — set status to Inactive
