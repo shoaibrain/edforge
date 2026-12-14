@@ -26,7 +26,16 @@ export type FeeAssignmentMode = z.infer<typeof feeAssignmentModeEnum>;
 // ============================================================================
 
 export const dueDateRuleSchema = z.object({
-  type: z.enum(['days_after_enrollment', 'fixed_day_of_month', 'on_enrollment']),
+  /**
+   * Billing applies it to the invoice's issue date when the operator types no
+   * due date: `days_after_issue` (`days`), `fixed_day_of_next_month`
+   * (`dayOfMonth`, in the month after the issue date) and `fixed_day_of_month`
+   * (the next such day after it). The enrollment types apply to enrollment
+   * billing and, on other invoices, count from the issue date.
+   */
+  type: z.enum([
+    'days_after_enrollment', 'fixed_day_of_month', 'on_enrollment', 'days_after_issue', 'fixed_day_of_next_month',
+  ]),
   days: z.number().int().min(1).max(365).optional(),
   dayOfMonth: z.number().int().min(1).max(28).optional(),
 });

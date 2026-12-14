@@ -13,7 +13,7 @@ import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { FeeType, FeeFrequency, TaxType, FeeAssignmentMode } from '@aibrains/shared-types';
 
 export interface DueDateRule {
-  type: 'days_after_enrollment' | 'fixed_day_of_month' | 'on_enrollment';
+  type: 'days_after_enrollment' | 'fixed_day_of_month' | 'on_enrollment' | 'days_after_issue' | 'fixed_day_of_next_month';
   days?: number;
   dayOfMonth?: number;
 }
