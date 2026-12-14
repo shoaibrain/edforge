@@ -34,7 +34,7 @@ export class DiscountRulesController {
   }
 
   @Get()
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async list(
     @Param('schoolId') schoolId: string,
@@ -55,7 +55,7 @@ export class DiscountRulesController {
   }
 
   @Get(':id')
-  @UseGuards(PermissionGuard)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
   async get(
     @Param('schoolId') schoolId: string,
