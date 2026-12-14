@@ -1593,7 +1593,7 @@ describe('AcademicYearsService', () => {
     it('CF-04: createGradingPeriod rejects overlapping active sibling term with TERM_DATE_RANGE_OVERLAP and ignores inactive terms', async () => {
       const ay = makeYear({ yearId: 'y-2083', startDate: '2026-04-14', endDate: '2027-04-13' });
       mockDynamoDBClient.getItem.mockResolvedValue(ay);
-      mockDynamoDBClient.query.mockResolvedValueOnce({
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({
         items: [
           {
             entityType: 'TERM',
@@ -1622,7 +1622,7 @@ describe('AcademicYearsService', () => {
       ).rejects.toMatchObject({ response: { code: 'TERM_DATE_RANGE_OVERLAP' } });
 
       // Soft-deleted sibling term does NOT block creation
-      mockDynamoDBClient.query.mockResolvedValueOnce({
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [] }).mockResolvedValueOnce({
         items: [
           {
             entityType: 'TERM',

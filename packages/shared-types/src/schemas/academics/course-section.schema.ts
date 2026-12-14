@@ -167,6 +167,12 @@ export const updateSectionSchema = createSectionObject.partial().omit({
 }).extend({
   /** First day a staff or timetable change applies; earlier days keep the old assignment (default: today). */
   effectiveDate: dateSchema.optional(),
+  /**
+   * #1720 — the `version` the editor read. A stale one is refused with 409
+   * SECTION_VERSION_CONFLICT instead of overwriting another person's edit.
+   * Optional while clients move to sending it.
+   */
+  expectedVersion: z.number().int().min(0).optional(),
 });
 
 export type UpdateSectionDto = z.infer<typeof updateSectionSchema>;
@@ -178,6 +184,8 @@ export type UpdateSectionDto = z.infer<typeof updateSectionSchema>;
 export const sectionResponseSchema = z.object({
   sectionId: z.string().uuid(),
   tenantId: z.string(),
+  /** #1720 — send it back as `expectedVersion` on PATCH. */
+  version: z.number().int().optional(),
 
   // Course reference. Optional on the response only to tolerate reading legacy
   // courseless rows; every section created now carries a courseId.

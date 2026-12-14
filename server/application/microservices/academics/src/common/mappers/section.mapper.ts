@@ -15,6 +15,7 @@ export function sectionEntityToDto(entity: CourseSection): SectionResponseDto {
   return {
     sectionId: entity.sectionId,
     tenantId: entity.tenantId,
+    version: entity.version,
     courseId: entity.courseId,
     courseCode: entity.courseCode,
     courseName: entity.courseName,
