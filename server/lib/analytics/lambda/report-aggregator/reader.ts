@@ -357,7 +357,9 @@ export async function readAttendanceRules(
     try {
       const r = await ddb.send(new GetItemCommand({ TableName: identityTable, Key: { tenantId: tenantPk(tenantId), entityKey: { S: entityKey } } }));
       return r.Item ? unmarshall(r.Item) : undefined;
-    } catch {
+    } catch (e) {
+      // Falls back to the archetype's rules; say so, so a lost permission is visible.
+      console.warn(JSON.stringify({ level: 'warn', msg: 'attendance rules read failed; using archetype defaults', entityKey: entityKey.replace(/#[^#]+#/, '#<id>#'), error: String(e) }));
       return undefined;
     }
   };
