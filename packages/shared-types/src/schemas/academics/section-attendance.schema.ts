@@ -63,6 +63,24 @@ export type UpdateSectionAttendanceDto = z.infer<typeof updateSectionAttendanceS
 // Section Attendance Response Schema
 // ============================================
 
+/**
+ * #1722 — the classroom's teacher of record, class periods and bell on the
+ * date, as recorded when the mark was first saved. Absent on older rows.
+ */
+export const sectionAttendanceRecordedContextSchema = z.object({
+  teacherOfRecordId: z.string().optional(),
+  teacherOfRecordName: z.string().optional(),
+  classPeriods: z.array(z.object({
+    classPeriodId: z.string(),
+    classPeriodName: z.string().optional(),
+    startTime: z.string().optional(),
+    endTime: z.string().optional(),
+  })).optional(),
+  bellScheduleId: z.string().optional(),
+  bellScheduleName: z.string().optional(),
+});
+export type SectionAttendanceRecordedContext = z.infer<typeof sectionAttendanceRecordedContextSchema>;
+
 export const sectionAttendanceResponseSchema = z.object({
   sectionAttendanceId: z.string().uuid(),
   studentId: z.string().uuid(),
@@ -94,6 +112,7 @@ export const sectionAttendanceResponseSchema = z.object({
 
   // Communication
   parentNotified: z.boolean(),
+  recordedContext: sectionAttendanceRecordedContextSchema.optional(),
   parentNotifiedAt: z.string().optional(),
 
   // Metadata

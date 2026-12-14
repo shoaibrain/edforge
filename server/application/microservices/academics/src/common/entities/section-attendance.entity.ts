@@ -17,6 +17,7 @@
  * - GSI2SK: SEC_ATTEND#{date}#{sectionId}
  */
 
+import type { SectionAttendanceRecordedContext } from '@aibrains/shared-types';
 import {
   BaseEntity,
   EntityKeyBuilder,
@@ -59,6 +60,9 @@ export interface SectionAttendance extends BaseEntity {
   // Notes
   note?: string;
   reason?: string;  // For absences/excuses
+
+  /** #1722: teacher, periods and bell on the date when first saved; absent on older rows. */
+  recordedContext?: SectionAttendanceRecordedContext;
 
   // Verification
   recordedBy: string;

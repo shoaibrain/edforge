@@ -46,6 +46,8 @@ import {
 } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
+import { recordedContextFor, type RecordedContext } from './recorded-context';
+import { staffOnDate } from '../sections/section-staff';
 import { markEvent } from './mark-event';
 import { enumerateDatesUTC } from '../attendance/attendance.service';
 import {
@@ -168,6 +170,7 @@ export class SectionAttendanceService {
       const names = await this.resolveStudentNames(client, context.tenantId, [dto.studentId]);
       const [outcome] = await this.writeDay(client, context, {
         schoolId: dto.schoolId, sectionId: dto.sectionId, date: dto.date, academicYearId,
+        recordedContext: await this.recordedContext(section, dto.schoolId, dto.date, context),
         rows: [{
           studentId: dto.studentId, op: 'set', status: dto.status, reason: dto.excuseReason, note: dto.notes,
           checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: 'any',
@@ -216,6 +219,7 @@ export class SectionAttendanceService {
         note: dto.notes,
         reason: dto.excuseReason,
         ...populateEdFiDescriptors(dto.status, dto.excuseReason),
+        recordedContext: await this.recordedContext(section, dto.schoolId, dto.date, context),
         parentNotified: dto.parentNotified,
         parentNotifiedAt: dto.parentNotifiedAt,
         recordedBy: context.userId,
@@ -296,12 +300,13 @@ export class SectionAttendanceService {
       ? await this.resolveStudentNames(client, context.tenantId, idsNeedingLookup)
       : new Map<string, string>();
     const studentNameMap = new Map([...resolvedNames, ...dtoNameMap]);
+    const recordedContext = await this.recordedContext(section, bulkDto.schoolId, bulkDto.date, context);
 
     const dayState = await this.dayStateOn(context);
     let outcomes: ReplayableOutcome[] | undefined;
     if (dayState) {
       outcomes = await this.writeDay(client, context, {
-        schoolId: bulkDto.schoolId, sectionId: bulkDto.sectionId, date: bulkDto.date, academicYearId, mutationId: bulkDto.mutationId,
+        schoolId: bulkDto.schoolId, sectionId: bulkDto.sectionId, date: bulkDto.date, academicYearId, mutationId: bulkDto.mutationId, recordedContext,
         rows: bulkDto.records.map((r) => ({
           studentId: r.studentId, op: 'set' as const, status: r.status,
           reason: r.excuseReason?.trim() || r.excuseType, note: r.notes, checkInTime: r.checkInTime,
@@ -415,6 +420,7 @@ export class SectionAttendanceService {
               note: record.notes,
               reason,
               ...populateEdFiDescriptors(record.status, reason),
+              recordedContext,
               recordedBy: context.userId,
               createdAt: now,
               createdBy: context.userId,
@@ -999,6 +1005,27 @@ export class SectionAttendanceService {
     }
 
     return result;
+  }
+
+  /** #1722: the day's teacher, periods and bell for new marks; best effort, never blocks a save. */
+  private async recordedContext(section: CourseSection | null, schoolId: string, date: string, context: RequestContext): Promise<RecordedContext | undefined> {
+    if (!section) return undefined;
+    try {
+      const [config, shiftDay] = await Promise.all([
+        this.identityClient.getSchoolConfiguration(schoolId, context).catch(() => null),
+        this.identityClient.getShiftDay(schoolId, date, context).catch(() => null),
+      ]);
+      const teacherId = staffOnDate(section, date).find((s) => s.classroomPosition === 'TeacherOfRecord')?.staffId;
+      let teacherName: string | undefined;
+      if (teacherId && teacherId !== section.primaryTeacherId) {
+        const staff = await this.identityClient.getStaff(teacherId, context).catch(() => null);
+        teacherName = [staff?.firstName, staff?.lastSurname].filter(Boolean).join(' ') || undefined;
+      }
+      return recordedContextFor(section, date, config?.schoolDays ?? null, shiftDay, () => teacherName);
+    } catch (err) {
+      this.logger.warn(`recordedContext: unavailable for ${date} (${(err as Error)?.message})`);
+      return undefined;
+    }
   }
 
   private async loadSection(
