@@ -117,7 +117,7 @@ export async function runAcademicReconcile(deps: AcademicReconcileDeps): Promise
       break;
     }
     try {
-      const counts = reconcileTenant(await loadTenantRows(deps.doc, deps.env.TABLE_NAME, tenantId), today);
+      const counts = reconcileTenant(await loadTenantRows(deps.doc, deps.env.TABLE_NAME, tenantId, undefined, today), today);
       for (const code of RECONCILE_CHECKS) totals[code] += counts[code];
     } catch (err) {
       failedTenants++;

@@ -4,7 +4,10 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { Grade } from '../common/entities/grade.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { Student } from '../common/entities/student.entity';
+import type { SectionAttendance } from '../common/entities/section-attendance.entity';
+import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { associationCoversDate } from '../sections/roster-as-of';
 import { membersOutsideCourse } from '../sections/grade-mismatch';
 import { staffOnDate } from '../sections/section-staff';
 import { duplicateGroups } from '../students/duplicate-candidates';
@@ -35,6 +38,12 @@ import { duplicateGroups } from '../students/duplicate-candidates';
  *   SECTION_COUNTER_DRIFT        (6) an active classroom whose
  *                                `currentEnrollment` differs from its active
  *                                StudentSectionAssociations
+ *   ATTENDANCE_MARKER_DRIFT      (7) over the last ATTENDANCE_WINDOW_DAYS days,
+ *                                a classroom-day whose taken marker
+ *                                `studentsRecorded` differs from the marks
+ *                                saved for it, or that has marks and no marker;
+ *                                only marks of students on that day's roster
+ *                                count, as the marker does
  *
  * Pure apart from `loadTenantRows`, which only queries. Counts carry no
  * identifier. Repairs are ACAD-10.B03, owner-approved.
@@ -47,6 +56,7 @@ export const RECONCILE_CHECKS = [
   'DUPLICATE_CANDIDATE_GROUPS',
   'TEST_RECORD_IN_REPORTING',
   'SECTION_COUNTER_DRIFT',
+  'ATTENDANCE_MARKER_DRIFT',
 ] as const;
 export type ReconcileCheck = (typeof RECONCILE_CHECKS)[number];
 export type ReconcileCounts = Record<ReconcileCheck, number>;
@@ -58,9 +68,14 @@ export interface TenantRows {
   students: Student[];
   grades: Grade[];
   enrollments: Enrollment[];
+  attendanceMarkers?: SectionAttendanceTaken[];
+  attendanceMarks?: Array<Pick<SectionAttendance, 'sectionId' | 'date' | 'studentId'>>;
 }
 
-const PREFIXES: Record<keyof TenantRows, { prefix: string; entityType: string }> = {
+/** Days back from today the attendance marker check reads. */
+export const ATTENDANCE_WINDOW_DAYS = 14;
+
+const PREFIXES: Record<Exclude<keyof TenantRows, 'attendanceMarkers' | 'attendanceMarks'>, { prefix: string; entityType: string }> = {
   sections: { prefix: 'SECTION#', entityType: 'SECTION' },
   courses: { prefix: 'COURSE#', entityType: 'COURSE' },
   sectionEnrollments: { prefix: 'SEC_ENROLL#', entityType: 'SEC_ENROLL' },
@@ -106,11 +121,20 @@ async function queryPrefix<T>(
  * time and at most `cap` rows in all, so one large tenant cannot exhaust the
  * function's memory.
  */
-export async function loadTenantRows(doc: Pick<DynamoDBDocumentClient, 'send'>, table: string, tenantId: string, cap = TENANT_ROW_CAP): Promise<TenantRows> {
+export async function loadTenantRows(doc: Pick<DynamoDBDocumentClient, 'send'>, table: string, tenantId: string, cap = TENANT_ROW_CAP, today?: string): Promise<TenantRows> {
   const budget = { left: cap, cap };
   const rows: Partial<TenantRows> = {};
-  for (const k of Object.keys(PREFIXES) as Array<keyof TenantRows>) {
+  for (const k of Object.keys(PREFIXES) as Array<Exclude<keyof TenantRows, 'attendanceMarkers' | 'attendanceMarks'>>) {
     rows[k] = await queryPrefix(doc, table, tenantId, PREFIXES[k].prefix, PREFIXES[k].entityType, budget) as never;
+  }
+  if (today) {
+    rows.attendanceMarkers = [];
+    rows.attendanceMarks = [];
+    for (let i = 0; i < ATTENDANCE_WINDOW_DAYS; i++) {
+      const date = new Date(Date.parse(`${today}T00:00:00Z`) - i * 86_400_000).toISOString().slice(0, 10);
+      rows.attendanceMarkers.push(...await queryPrefix<SectionAttendanceTaken>(doc, table, tenantId, `SEC_ATTEND_TAKEN#${date}#`, 'SECTION_ATTENDANCE_TAKEN', budget));
+      rows.attendanceMarks.push(...await queryPrefix<SectionAttendance>(doc, table, tenantId, `SEC_ATTEND#${date}#`, 'SECTION_ATTENDANCE', budget));
+    }
   }
   return rows as TenantRows;
 }
@@ -149,6 +173,25 @@ export function reconcileTenant(rows: TenantRows, today: string): ReconcileCount
 
   for (const e of rows.enrollments) {
     if (studentById.get(e.studentId)?.isTestRecord && !e.isTestRecord) counts.TEST_RECORD_IN_REPORTING++;
+  }
+
+  if (rows.attendanceMarkers && rows.attendanceMarks) {
+    // The marker counts only students on that day's roster (refreshAttendanceTaken), so the marks are judged the same way.
+    const associations = new Map<string, SectionEnrollment[]>();
+    for (const m of rows.sectionEnrollments) associations.set(`${m.sectionId}#${m.studentId}`, [...(associations.get(`${m.sectionId}#${m.studentId}`) ?? []), m]);
+    const marked = new Map<string, Set<string>>();
+    for (const m of rows.attendanceMarks) {
+      if (!(associations.get(`${m.sectionId}#${m.studentId}`) ?? []).some((a) => associationCoversDate(a as never, m.date))) continue;
+      const key = `${m.date}#${m.sectionId}`;
+      marked.set(key, (marked.get(key) ?? new Set()).add(m.studentId));
+    }
+    const markers = new Set<string>();
+    for (const t of rows.attendanceMarkers) {
+      const key = `${t.date}#${t.sectionId}`;
+      markers.add(key);
+      if ((marked.get(key)?.size ?? 0) !== t.studentsRecorded) counts.ATTENDANCE_MARKER_DRIFT++;
+    }
+    for (const key of marked.keys()) if (!markers.has(key)) counts.ATTENDANCE_MARKER_DRIFT++;
   }
 
   const rosters = new Map<string, Student[]>();

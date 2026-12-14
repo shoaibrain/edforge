@@ -108,6 +108,40 @@ describe('reconcileTenant (ACAD-10.B02)', () => {
   });
 });
 
+describe('reconcileTenant attendance markers (#1666)', () => {
+  const marker = (sectionId: string, date: string, studentsRecorded: number) => ({ sectionId, date, studentsRecorded });
+  const mark = (sectionId: string, date: string, studentId: string) => ({ sectionId, date, studentId });
+  const roster = (sectionId: string, ...ids: string[]) => ids.map((id) => member(sectionId, id, { enrolledAt: '2026-01-01T00:00:00Z' }));
+
+  it('a marker that matches its saved marks is not drift', () => {
+    expect(nonZero(rows({
+      sectionEnrollments: roster('sec-a', 'st-1', 'st-2'),
+      attendanceMarkers: [marker('sec-a', '2026-11-19', 2)],
+      attendanceMarks: [mark('sec-a', '2026-11-19', 'st-1'), mark('sec-a', '2026-11-19', 'st-2')],
+    }))).toEqual({});
+  });
+
+  it('counts a marker with a different count, marks with no marker, and a marker with no marks', () => {
+    expect(nonZero(rows({
+      sectionEnrollments: roster('sec-a', 'st-1', 'st-2', 'st-3').concat(roster('sec-b', 'st-1')),
+      attendanceMarkers: [marker('sec-a', '2026-11-19', 3), marker('sec-c', '2026-11-19', 1)],
+      attendanceMarks: [mark('sec-a', '2026-11-19', 'st-1'), mark('sec-b', '2026-11-18', 'st-1')],
+    }))).toEqual({ ATTENDANCE_MARKER_DRIFT: 3 });
+  });
+
+  it('marks of students who were not on the roster that day are not drift, like the marker itself', () => {
+    expect(nonZero(rows({
+      sectionEnrollments: roster('sec-a', 'st-1').concat([member('sec-a', 'st-2', { enrolledAt: '2026-01-01T00:00:00Z', isActive: false, endDate: '2026-11-10' })]),
+      attendanceMarkers: [marker('sec-a', '2026-11-19', 1)],
+      attendanceMarks: [mark('sec-a', '2026-11-19', 'st-1'), mark('sec-a', '2026-11-19', 'st-2'), mark('sec-a', '2026-11-19', 'st-9')],
+    }))).toEqual({});
+  });
+
+  it('is skipped when the run did not load attendance rows', () => {
+    expect(nonZero(rows({}))).toEqual({});
+  });
+});
+
 describe('runAcademicReconcile (ACAD-10.B02)', () => {
   const T1 = '11111111-1111-4111-8111-111111111111';
   const T2 = '22222222-2222-4222-8222-222222222222';
