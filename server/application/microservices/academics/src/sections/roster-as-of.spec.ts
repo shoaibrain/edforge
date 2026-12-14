@@ -28,3 +28,20 @@ describe('associationCoversDate (#1664)', () => {
     expect(associationCoversDate({ ...base, isActive: 'true' }, '2026-05-01')).toBe(true);
   });
 });
+
+describe('enrollmentCoversDate (#1724)', () => {
+  const { enrollmentCoversDate } = jest.requireActual('./roster-as-of') as typeof import('./roster-as-of');
+  it('an open enrolment counts from its entry date; an exited one through its exit date, inclusive', () => {
+    expect(enrollmentCoversDate({ status: 'enrolled', entryDate: '2026-04-14' }, '2026-04-13')).toBe(false);
+    expect(enrollmentCoversDate({ status: 'enrolled', entryDate: '2026-04-14' }, '2026-12-14')).toBe(true);
+    const withdrawn = { status: 'withdrawn', entryDate: '2026-04-14', exitWithdrawDate: '2026-12-14' };
+    expect(enrollmentCoversDate(withdrawn, '2026-12-14')).toBe(true);
+    expect(enrollmentCoversDate(withdrawn, '2026-12-15')).toBe(false);
+    expect(enrollmentCoversDate(withdrawn, '2026-12-01')).toBe(true);
+  });
+  it('pending, provisional, deleted and exited-without-date rows never count', () => {
+    for (const e of [{ status: 'pending' }, { status: 'provisional' }, { status: 'enrolled', isActive: false }, { status: 'withdrawn' }]) {
+      expect(enrollmentCoversDate(e, '2026-12-14')).toBe(false);
+    }
+  });
+});
