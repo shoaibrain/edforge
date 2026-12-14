@@ -15,6 +15,7 @@
  *   DIRECT_WITH_SECTIONS  written directly while section rows exist: derivation
  *                         skips it, so the school level needs a decision
  *   SECTIONS_NO_DAY       section rows with no school-day row (derivation missed)
+ *   RESOLVED              a direct day a school leader already decided (#1660)
  *
  * Two flags count across buckets, per #1654: MULTI_ATTENDING (two or more
  * sections marked the student attending) and EMPTY_YEAR (a row with no
@@ -33,7 +34,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
 
-export const BUCKETS = ['DERIVED_OK', 'DERIVED_INCONSISTENT', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'SECTIONS_NO_DAY'] as const;
+export const BUCKETS = ['DERIVED_OK', 'DERIVED_INCONSISTENT', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'SECTIONS_NO_DAY', 'RESOLVED'] as const;
 export type Bucket = (typeof BUCKETS)[number];
 export const FLAGS = ['MULTI_ATTENDING', 'EMPTY_YEAR'] as const;
 export type Flag = (typeof FLAGS)[number];
@@ -45,6 +46,7 @@ export interface DayRow {
   status?: string;
   derivedFrom?: string;
   academicYearId?: string;
+  resolution?: unknown;
 }
 
 export interface SectionRow extends DayRow {
@@ -61,6 +63,7 @@ export function classifyDay(day: DayRow | undefined, sections: SectionRow[]): { 
 
   let bucket: Bucket;
   if (!day) bucket = 'SECTIONS_NO_DAY';
+  else if (day.resolution) bucket = 'RESOLVED';
   else if (day.derivedFrom !== 'section_attendance') bucket = sections.length ? 'DIRECT_WITH_SECTIONS' : 'DIRECT_ONLY';
   else if (!sections.length) bucket = 'DERIVED_INCONSISTENT';
   else {
@@ -106,7 +109,7 @@ export function renderReport(r: Report): string {
 }
 
 export function needsDecision(r: Report): boolean {
-  return r.studentDays !== r.buckets.DERIVED_OK || FLAGS.some((f) => r.flags[f] > 0);
+  return r.studentDays !== r.buckets.DERIVED_OK + r.buckets.RESOLVED || FLAGS.some((f) => r.flags[f] > 0);
 }
 
 export interface Args {
@@ -153,7 +156,7 @@ async function load<T>(doc: DynamoDBDocumentClient, args: Args, prefix: string):
       new QueryCommand({
         TableName: args.table,
         KeyConditionExpression: 'tenantId = :tenant AND begins_with(entityKey, :prefix)',
-        ProjectionExpression: 'studentId, schoolId, sectionId, #date, #status, derivedFrom, academicYearId, isActive',
+        ProjectionExpression: 'studentId, schoolId, sectionId, #date, #status, derivedFrom, academicYearId, isActive, resolution',
         ExpressionAttributeNames: { '#date': 'date', '#status': 'status' },
         ExpressionAttributeValues: { ':tenant': args.tenant, ':prefix': prefix },
         ExclusiveStartKey: startKey,

@@ -21,6 +21,11 @@ describe('classifyDay (ATT-S1.04, #1660)', () => {
     expect(classifyDay(untagged, [sec('a', 'absent')]).bucket).toBe('DIRECT_WITH_SECTIONS');
   });
 
+  it('a direct day a leader resolved is RESOLVED and needs no decision', () => {
+    expect(classifyDay({ ...day({ derivedFrom: 'direct' }), resolution: { decision: 'keep_direct' } }, [sec('a', 'absent')]).bucket).toBe('RESOLVED');
+    expect(needsDecision(classifyAll([{ ...day({ derivedFrom: 'direct' }), resolution: { decision: 'keep_direct' } }], [sec('a', 'present')]))).toBe(false);
+  });
+
   it('section rows with no day row are SECTIONS_NO_DAY', () => {
     expect(classifyDay(undefined, [sec('a', 'present')]).bucket).toBe('SECTIONS_NO_DAY');
   });
@@ -38,7 +43,7 @@ describe('classifyAll', () => {
     const sections = [sec('a', 'present'), sec('a', 'present', { studentId: 's3' })];
     const r = classifyAll(days, sections);
     expect(r.studentDays).toBe(4);
-    expect(r.buckets).toEqual({ DERIVED_OK: 1, DERIVED_INCONSISTENT: 1, DIRECT_ONLY: 1, DIRECT_WITH_SECTIONS: 0, SECTIONS_NO_DAY: 1 });
+    expect(r.buckets).toEqual({ DERIVED_OK: 1, DERIVED_INCONSISTENT: 1, DIRECT_ONLY: 1, DIRECT_WITH_SECTIONS: 0, SECTIONS_NO_DAY: 1, RESOLVED: 0 });
     expect(classifyAll([...days].reverse(), [...sections].reverse())).toEqual(r);
     expect(needsDecision(r)).toBe(true);
   });
@@ -48,7 +53,7 @@ describe('classifyAll', () => {
     expect(needsDecision(r)).toBe(false);
     const text = renderReport(classifyAll([day({ studentId: 'student-uuid-1', schoolId: 'school-uuid-1' })], []));
     expect(text).not.toMatch(/uuid/);
-    expect(text.split('\n')).toHaveLength(8);
+    expect(text.split('\n')).toHaveLength(9);
   });
 });
 

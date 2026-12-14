@@ -45,12 +45,34 @@ describe('AttendanceController.getAttendancePolicy', () => {
 describe('direct school-day writes are retired (ATT-S1.04, #1660)', () => {
   const { controller } = makeController();
 
-  it.each(['recordAttendance', 'recordBulkAttendance', 'updateAttendance'] as const)('%s answers 410 and names the section roll call', (handler) => {
+  it.each(['recordAttendance', 'recordBulkAttendance'] as const)('%s answers 410 and names the section roll call', (handler) => {
     let thrown: any;
     try { (controller[handler] as () => never)(); } catch (e) { thrown = e; }
     expect(thrown?.getStatus()).toBe(410);
     expect(thrown.getResponse()).toEqual(expect.objectContaining({ code: 'ATTENDANCE_DIRECT_WRITE_RETIRED', meta: { use: '/academics/section-attendance' } }));
   });
+
+  it('a school-day edit without a resolution still answers 410', async () => {
+    for (const body of [undefined, { status: 'present' }]) {
+      await expect(controller.updateAttendance('2026-12-01', 'st', body, tenant, req)).rejects.toMatchObject({ status: 410 });
+    }
+  });
+});
+
+describe('school-level resolution of a direct day (#1660)', () => {
+  const SCHOOL = '33333333-3333-3333-3333-333333333333';
+  const service = { resolveSchoolDay: jest.fn<any>().mockResolvedValue({ status: 'present' }) };
+  const controller = new AttendanceController(service as any, {} as any, {} as any, {} as any);
+
+  it('validates the decision (400) and passes a valid one to the service', async () => {
+    await expect(controller.updateAttendance('2026-12-01', 'st', { resolution: 'maybe', schoolId: SCHOOL, expectedVersion: 1 }, tenant, req))
+      .rejects.toMatchObject({ status: 400, response: expect.objectContaining({ code: 'ATTENDANCE_RESOLUTION_INVALID' }) });
+    await controller.updateAttendance('2026-12-01', 'st', { resolution: 'use_sections', schoolId: SCHOOL, expectedVersion: 1 }, tenant, req);
+    expect(service.resolveSchoolDay).toHaveBeenCalledWith('2026-12-01', 'st', { resolution: 'use_sections', schoolId: SCHOOL, expectedVersion: 1 }, expect.objectContaining({ tenantId: 't1' }));
+  });
+});
+
+describe('school-day rows', () => {
 
   it('only the derivation service writes school-day rows', () => {
     const fs = require('fs') as typeof import('fs');
