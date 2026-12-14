@@ -7,6 +7,7 @@ import type { Student } from '../common/entities/student.entity';
 import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
+import { associationCoversDate } from '../sections/roster-as-of';
 import { membersOutsideCourse } from '../sections/grade-mismatch';
 import { staffOnDate } from '../sections/section-staff';
 import { duplicateGroups } from '../students/duplicate-candidates';
@@ -40,7 +41,9 @@ import { duplicateGroups } from '../students/duplicate-candidates';
  *   ATTENDANCE_MARKER_DRIFT      (7) over the last ATTENDANCE_WINDOW_DAYS days,
  *                                a classroom-day whose taken marker
  *                                `studentsRecorded` differs from the marks
- *                                saved for it, or that has marks and no marker
+ *                                saved for it, or that has marks and no marker;
+ *                                only marks of students on that day's roster
+ *                                count, as the marker does
  *
  * Pure apart from `loadTenantRows`, which only queries. Counts carry no
  * identifier. Repairs are ACAD-10.B03, owner-approved.
@@ -66,7 +69,7 @@ export interface TenantRows {
   grades: Grade[];
   enrollments: Enrollment[];
   attendanceMarkers?: SectionAttendanceTaken[];
-  attendanceMarks?: Array<Pick<SectionAttendance, 'sectionId' | 'date'>>;
+  attendanceMarks?: Array<Pick<SectionAttendance, 'sectionId' | 'date' | 'studentId'>>;
 }
 
 /** Days back from today the attendance marker check reads. */
@@ -173,16 +176,20 @@ export function reconcileTenant(rows: TenantRows, today: string): ReconcileCount
   }
 
   if (rows.attendanceMarkers && rows.attendanceMarks) {
-    const marked = new Map<string, number>();
+    // The marker counts only students on that day's roster (refreshAttendanceTaken), so the marks are judged the same way.
+    const associations = new Map<string, SectionEnrollment[]>();
+    for (const m of rows.sectionEnrollments) associations.set(`${m.sectionId}#${m.studentId}`, [...(associations.get(`${m.sectionId}#${m.studentId}`) ?? []), m]);
+    const marked = new Map<string, Set<string>>();
     for (const m of rows.attendanceMarks) {
+      if (!(associations.get(`${m.sectionId}#${m.studentId}`) ?? []).some((a) => associationCoversDate(a as never, m.date))) continue;
       const key = `${m.date}#${m.sectionId}`;
-      marked.set(key, (marked.get(key) ?? 0) + 1);
+      marked.set(key, (marked.get(key) ?? new Set()).add(m.studentId));
     }
     const markers = new Set<string>();
     for (const t of rows.attendanceMarkers) {
       const key = `${t.date}#${t.sectionId}`;
       markers.add(key);
-      if ((marked.get(key) ?? 0) !== t.studentsRecorded) counts.ATTENDANCE_MARKER_DRIFT++;
+      if ((marked.get(key)?.size ?? 0) !== t.studentsRecorded) counts.ATTENDANCE_MARKER_DRIFT++;
     }
     for (const key of marked.keys()) if (!markers.has(key)) counts.ATTENDANCE_MARKER_DRIFT++;
   }
