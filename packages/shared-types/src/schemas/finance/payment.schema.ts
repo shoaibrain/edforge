@@ -313,7 +313,23 @@ export const paymentResponseSchema = z.object({
   //   - 0 invoice entries (opening-balance-only) → invoiceId MUST be
   //     null/undefined. One opening entry: studentAccountId MUST be present.
   //     Several (siblings): it MUST be null/undefined, as for multi-invoice.
-  if (invoiceApps.length === 1) {
+  // #531 — one invoice plus previous-balance legs naming other students (a
+  // sibling's) is a multi-leg payment: it belongs to no single student, so
+  // both scalars are absent, as for several invoices.
+  const sharedAcrossStudents =
+    invoiceApps.length === 1
+    && isAbsent(p.invoiceId)
+    && openingApps.length >= 1
+    && openingApps.every(a => a.studentId !== undefined);
+  if (sharedAcrossStudents) {
+    if (!isAbsent(p.studentAccountId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['studentAccountId'],
+        message: `Payment across students (one invoice plus other students' previous balances): top-level studentAccountId must be null/undefined.`,
+      });
+    }
+  } else if (invoiceApps.length === 1) {
     if (isAbsent(p.invoiceId) || invoiceApps[0].invoiceId !== p.invoiceId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

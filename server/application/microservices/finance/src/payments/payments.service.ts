@@ -795,10 +795,12 @@ export class PaymentsService {
    * items, under DynamoDB's 100; asserted defensively anyway.
    *
    * How the stored row is shaped (the response schema's matrix):
-   *   - exactly one invoice: `invoiceId`, `studentId`, `studentAccountId` and
-   *     the grade snapshot are that invoice's, as on a single-invoice payment.
-   *     Any previous-balance entry must be that same student's, because the
-   *     refund path reverses such a row against the payment's own student.
+   *   - exactly one invoice, and no previous-balance entry for another
+   *     student: `invoiceId`, `studentId`, `studentAccountId` and the grade
+   *     snapshot are that invoice's, as on a single-invoice payment.
+   *   - one invoice plus a sibling's previous balance (#531): all three null,
+   *     like several invoices; every leg names its student and a refund is
+   *     refused (void it).
    *   - no invoice, one previous balance: `invoiceId` null; `studentId` and
    *     `studentAccountId` are that student's.
    *   - anything else: all three null.
@@ -979,22 +981,13 @@ export class PaymentsService {
       .filter(app => !moneyIds.has(app.invoiceId))
       .map(app => invoiceById.get(app.invoiceId)!);
 
-    // A one-invoice payment is stored as that student's payment, so it can
-    // only settle that student's previous balance.
-    const soleInvoice = orderedInvoices.length === 1 ? orderedInvoices[0] : null;
-    if (soleInvoice) {
-      const other = openingInputs.find(o => o.studentId !== soleInvoice.studentId);
-      if (other) {
-        throw new BadRequestException({
-          code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
-          message:
-            `A payment for one invoice can settle only that student's previous dues. `
-            + `Invoice ${soleInvoice.invoiceNumber} belongs to another student than the `
-            + `previous-balance entry; record them as separate payments, or include a second invoice.`,
-          params: { invoiceId: soleInvoice.invoiceId, studentId: other.studentId },
-        });
-      }
-    }
+    // #531 — a one-invoice payment is stored as that student's payment when
+    // every previous-balance leg is that student's. With a sibling's leg it is
+    // a multi-leg payment: no single invoice, student or account, each leg
+    // naming its student.
+    const soleInvoice = orderedInvoices.length === 1 && openingInputs.every(o => o.studentId === orderedInvoices[0].studentId)
+      ? orderedInvoices[0]
+      : null;
 
     // 6. Billing accounts — one per DISTINCT student: invoice students in
     // first-appearance order of the plan, then students paying only a

@@ -809,3 +809,27 @@ describe('paymentFilterSchema — payments of a family', () => {
     expect(paymentFilterSchema.safeParse({ familyId: '' }).success).toBe(false);
   });
 });
+
+describe('paymentResponseSchema — one invoice plus a sibling’s previous balance (#531)', () => {
+  const invoiceId = '55555555-5555-4555-8555-555555555555';
+  const sibling = '66666666-6666-4666-8666-666666666666';
+  const legs = [
+    { targetType: 'invoice', invoiceId, amount: 600 },
+    { targetType: 'opening_balance', studentId: sibling, amount: 400 },
+  ];
+  const parse = (over: Record<string, unknown>) =>
+    paymentResponseSchema.safeParse({ ...VALID_BASE, amount: 1000, applications: legs, ...over });
+
+  it('accepts it with no top-level invoice or account', () => {
+    expect(parse({ invoiceId: null, studentAccountId: null }).success).toBe(true);
+  });
+
+  it('refuses a top-level account, which would pin it to one student', () => {
+    expect(parse({ invoiceId: null, studentAccountId: '77777777-7777-4777-8777-777777777777' }).success).toBe(false);
+  });
+
+  it('still needs the single-invoice scalars when the legs do not name a student', () => {
+    const unnamed = [legs[0], { targetType: 'opening_balance', amount: 400 }];
+    expect(parse({ invoiceId: null, studentAccountId: null, applications: unnamed }).success).toBe(false);
+  });
+});
