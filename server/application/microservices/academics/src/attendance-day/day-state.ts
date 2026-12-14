@@ -167,6 +167,34 @@ export function applySectionMutation(
   };
 }
 
+/**
+ * The day-state of a student-day that has section marks but no day-state yet
+ * (saved before the cutover, or on a correction to an earlier date). Every
+ * mark is kept as it is, even several attending ones; the owner is the
+ * earliest attending mark, as if each had been saved through the protocol.
+ */
+export function seedDayState(
+  key: Pick<DayState, 'schoolId' | 'studentId' | 'date' | 'academicYearId'>,
+  policy: AttendancePolicy,
+  marks: Array<{ sectionId: string; status: string; reason?: string; environment?: string; createdAt?: string; version?: number }>,
+  counting: AttendanceCountingPolicy = PLATFORM_ATTENDANCE_COUNTING_POLICY,
+): DayState {
+  const state = emptyDayState(key, policy);
+  if (marks.length === 0) return state;
+  const sections: Record<string, DaySectionEntry> = {};
+  for (const m of marks) {
+    sections[m.sectionId] = {
+      status: m.status,
+      ...(m.reason && { reason: m.reason }),
+      ...(m.environment && { environment: m.environment }),
+      ...(isAttending(m.status) && { attendingSince: m.createdAt ?? '' }),
+      version: m.version ?? 0,
+    };
+  }
+  const projection = projectSchoolDay({ policy, sections }, counting);
+  return { ...state, sections, ownerSectionId: projection.ownerSectionId, schoolDay: projection.schoolDay };
+}
+
 export type LegacyBucket = 'direct_only' | 'multi_attending' | 'inconsistent_derived';
 
 /**
