@@ -26,7 +26,7 @@ import {
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { ENDED_EMPLOYMENT, IdentityClientService, type StaffResponse } from '../common/services/identity-client.service';
 import {
   Course,
   CourseSection,
@@ -127,6 +127,7 @@ export class SectionsService {
     if (dto.primaryTeacherId && !teacher) {
       throw new NotFoundException(`Teacher ${dto.primaryTeacherId} not found`);
     }
+    if (dto.primaryTeacherId && teacher) assertCanTeach(dto.primaryTeacherId, teacher);
     if (dto.academicYearId && years) {
       const year = years.find(y => y.yearId === dto.academicYearId);
       if (!year) {
@@ -155,7 +156,7 @@ export class SectionsService {
     if (dto.coTeacherIds && dto.coTeacherIds.length > 0) {
       for (const coTeacherId of dto.coTeacherIds) {
         conditionalPromises.push(
-          this.identityClient.validateStaffExists(coTeacherId, identityCtx),
+          this.identityClient.getStaffIfExists(coTeacherId, identityCtx),
         );
       }
     }
@@ -186,9 +187,11 @@ export class SectionsService {
 
     if (dto.coTeacherIds && dto.coTeacherIds.length > 0) {
       for (let i = 0; i < dto.coTeacherIds.length; i++) {
-        if (!conditionalResults[coTeacherStartIdx + i]) {
+        const coTeacher = conditionalResults[coTeacherStartIdx + i] as StaffResponse | null;
+        if (!coTeacher) {
           throw new NotFoundException(`Co-teacher ${dto.coTeacherIds[i]} not found`);
         }
+        assertCanTeach(dto.coTeacherIds[i], coTeacher);
       }
     }
 
@@ -658,9 +661,10 @@ export class SectionsService {
     if (dto.staff) {
       const added = staffChange.staff.filter((s) => !storedStaff.some((o) => o.staffId === s.staffId));
       const identityCtx = { userId: context.userId, jwtToken: context.jwtToken, tenantId: context.tenantId };
-      const found = await Promise.all(added.map((s) => this.identityClient.validateStaffExists(s.staffId, identityCtx)));
+      const found = await Promise.all(added.map((s) => this.identityClient.getStaffIfExists(s.staffId, identityCtx)));
       const missing = added.find((_, i) => !found[i]);
       if (missing) throw new NotFoundException(`Staff member ${missing.staffId} not found`);
+      added.forEach((s, i) => assertCanTeach(s.staffId, found[i]!));
     }
     const timetableTouched = staffChange.changed || meetingChange.changed || (dto.locationId !== undefined && dto.locationId !== existing.locationId)
       || (dto.roomId !== undefined && dto.roomId !== existing.roomId);
@@ -677,6 +681,7 @@ export class SectionsService {
       } catch {
         throw new NotFoundException(`Teacher ${dto.primaryTeacherId} not found`);
       }
+      assertCanTeach(dto.primaryTeacherId, teacher);
       newTeacherName = `${teacher.firstName} ${teacher.lastSurname}`;
     }
 
@@ -968,6 +973,17 @@ export class SectionsService {
 }
 
 /** #1720 — the classroom changed since the editor read it. */
+/** Only a person still employed can be newly given a classroom; one already on it is left as the school set it. */
+function assertCanTeach(staffId: string, staff: Pick<StaffResponse, 'employmentStatus'>): void {
+  if (!ENDED_EMPLOYMENT.has(staff.employmentStatus)) return;
+  throw new ConflictException({
+    code: 'STAFF_EMPLOYMENT_ENDED',
+    message: 'This staff member has left and cannot be given a classroom',
+    staffId,
+    employmentStatus: staff.employmentStatus,
+  });
+}
+
 function sectionVersionConflict(sectionId: string, currentVersion?: number): ConflictException {
   return new ConflictException({
     code: 'SECTION_VERSION_CONFLICT',
