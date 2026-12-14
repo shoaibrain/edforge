@@ -103,7 +103,7 @@ describe('StudentAccountsService — studentStatus and enrollment=active', () =>
     await expect(service.getSummary(SCHOOL, ctx)).resolves.toMatchObject({
       totalAccounts: 3, accountsWithBalance: 2, accountsFullyPaid: 1, totalOutstanding: 400, totalPaid: 1000,
     });
-    await expect(service.getSummary(SCHOOL, ctx, { enrollment: 'active' })).resolves.toEqual({
+    await expect(service.getSummary(SCHOOL, ctx, { enrollment: 'active' })).resolves.toMatchObject({
       totalAccounts: 1, accountsWithBalance: 1, accountsFullyPaid: 0, totalOutstanding: 100, totalPaid: 50, truncated: false,
     });
   });

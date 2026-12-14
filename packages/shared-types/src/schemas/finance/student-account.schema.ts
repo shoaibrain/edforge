@@ -99,6 +99,16 @@ export const billingAccountResponseSchema = z.object({
   // supplied the name and phone. Null when no guardian can be contacted;
   // omitted when it could not be read.
   payerContact: payerContactSchema.nullable().optional(),
+  // #1495 — row figures on the filtered / re-sorted list (`late`, `over60`, `previousDues`, `gradeLevel`,
+  // `familyId`, `onAgreement`, `neverPaid`, or sort `owed` | `name` | `lastPayment`). `overdue` and
+  // `oldestDaysLate` repeat `overdueAmount` and `daysLate` under the names the Student accounts screen reads.
+  overdue: z.number().nonnegative().optional(),
+  oldestDaysLate: z.number().int().nonnegative().optional(),
+  /** Earliest `dueDate` among the open invoices not yet past due. */
+  nextDueDate: z.string().optional(),
+  studentNumber: z.string().optional(),
+  familyId: z.string().optional(),
+  familyName: z.string().optional(),
 });
 
 export type BillingAccount = z.infer<typeof billingAccountResponseSchema>;
@@ -145,6 +155,24 @@ export const studentAccountSummarySchema = z.object({
    * rather than presenting them as exact.
    */
   truncated: z.boolean(),
+  // #1494 / #1502 — from the open invoices and account balances, in the school's time zone. Absent
+  // when the invoices could not be read in full. Invoice ages count only accounts that owe
+  // (`balance > 0`); `owed.total` is the sum of those balances, so it also holds previous dues.
+  owed: z.object({
+    total: z.number(), notDue: z.number(), d1_30: z.number(), d31_60: z.number(), d60plus: z.number(), previousDues: z.number(),
+  }).optional(),
+  age: z.object({ notDue: z.number(), d1_30: z.number(), d31_60: z.number(), d60plus: z.number() }).optional(),
+  previousDues: z.number().optional(),
+  byGrade: z.array(z.object({ gradeLevel: z.string(), owed: z.number(), late: z.number() })).optional(),
+  /** Money held for families whose balance is below zero. */
+  advances: z.object({ amount: z.number(), accounts: z.number().int() }).optional(),
+  accounts: z.object({
+    total: z.number().int(), owes: z.number().int(), late: z.number().int(), previousDues: z.number().int(),
+    onAgreement: z.number().int(), nothingOwed: z.number().int(), neverBilled: z.number().int(),
+    owesNeverPaid: z.number().int(), over60: z.number().int(),
+  }).optional(),
+  /** Children sharing a name and grade with another child. Fee billed twice: `fee-structures/usage?view=duplicates`. */
+  possibleDuplicates: z.number().int().optional(),
 });
 
 export type StudentAccountSummary = z.infer<typeof studentAccountSummarySchema>;
@@ -197,7 +225,7 @@ export const studentAccountFilterSchema = z.object({
 
 export type StudentAccountFilterDto = z.infer<typeof studentAccountFilterSchema>;
 
-export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate']);
+export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate', 'owed', 'name', 'lastPayment']);
 export type StudentAccountsSort = z.infer<typeof studentAccountsSortEnum>;
 
 /**
@@ -213,12 +241,21 @@ export const studentAccountsListQuerySchema = z.object({
   search: z.string().optional(),
   enrollment: z.string().optional(),
   sort: studentAccountsSortEnum.optional().describe(
-    'Rank the accounts with overdue invoices, highest first (tie: the other key, then studentId). '
-      + 'One page only: `limit` defaults to 20 (max 100), `hasMore` is false and no cursor is returned. '
+    'overdueAmount | daysLate: rank the accounts with overdue invoices, highest first (tie: the other key, then studentId). '
+      + 'owed | name | lastPayment, or any filter: every account matching all filters, sorted, paged with `cursor`. '
+      + 'The overdueAmount / daysLate ranking is one page only: `limit` defaults to 20 (max 100), `hasMore` is false and no cursor is returned. '
       + 'Accounts with nothing past due are left out; `enrollment` applies, `studentId`, `search`, `cursor` and `hasOutstandingBalance` do not. `partial: true` (and no items) when the open invoices cannot be read in full.',
   ),
   minDaysLate: z.coerce.number().int().min(0).optional().describe('With `sort`: only accounts at least this many days late.'),
   include: z.enum(['payerContact']).optional().describe('`payerContact`: add each row\'s payer contact.'),
+  late: z.enum(['true']).optional(),
+  over60: z.enum(['true']).optional(),
+  previousDues: z.enum(['true']).optional(),
+  gradeLevel: z.string().max(40).optional(),
+  familyId: z.string().max(80).optional(),
+  onAgreement: z.enum(['true']).optional(),
+  neverPaid: z.enum(['true']).optional(),
+  view: z.enum(['families']).optional().describe('`families`: families with their members\' balances (#1496).'),
 });
 
 export type StudentAccountsListQuery = z.infer<typeof studentAccountsListQuerySchema>;

@@ -25,6 +25,7 @@ import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
@@ -41,6 +42,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
     // PermissionGuard injects IdentityClientService — must be declared here
     // (not inherited from root). See module-wiring.spec.ts.
     IdentityClientService,
+    TenantSettingsService,
     PermissionGuard,
     FinanceStaffGuard,
   ],

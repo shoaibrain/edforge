@@ -44,16 +44,45 @@ import {
   ActivateAgreementDtoZ,
   CancelAgreementDtoZ,
   CreateBillingAgreementDtoZ,
+  EndAgreementDtoZ,
   UpdateBillingAgreementDtoZ,
+  toEndAgreementInput,
 } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
+import { FinanceErrors } from '../common/errors/finance-errors';
 import type {
+  AgreementStandard,
+  AgreementsSummary,
   AgreementStatus,
   BillingAgreement,
   BillingAgreementDetail,
   BillingAgreementListCounts,
   StudentAgreementSummaryResponse,
 } from '@aibrains/shared-types';
+
+const STANDINGS = ['behind', 'notBilledYet', 'ending'] as const;
+const SORTS = ['owed', 'endDate', 'concession', 'newest'] as const;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** #1487 — the list's extra filters and sort; undefined when none is present. A bad value is a 400 INVALID_VIEW. */
+export function parseAgreementListView(q: Record<string, string | undefined>) {
+  const { standing, endsBefore, gradeLevel, studentId, sort, endingDays } = q;
+  if (!standing && !endsBefore && !gradeLevel && !studentId && !sort) return undefined;
+  const bad = (message: string) => new BadRequestException({ code: FinanceErrors.INVALID_VIEW, message });
+  if (standing && !(STANDINGS as readonly string[]).includes(standing)) throw bad(`standing must be one of ${STANDINGS.join(', ')}`);
+  if (sort && !(SORTS as readonly string[]).includes(sort)) throw bad(`sort must be one of ${SORTS.join(', ')}`);
+  if (endsBefore && !DAY.test(endsBefore)) throw bad('endsBefore must be YYYY-MM-DD');
+  const days = endingDays ? parseInt(endingDays, 10) : undefined;
+  if (endingDays && !(days! >= 0)) throw bad('endingDays must be a number of days');
+  return {
+    standing: standing as (typeof STANDINGS)[number] | undefined,
+    sort: sort as (typeof SORTS)[number] | undefined,
+    endsBefore: endsBefore || undefined,
+    gradeLevel: gradeLevel || undefined,
+    studentId: studentId || undefined,
+    endingDays: days,
+  };
+}
 
 @Controller('finance/schools/:schoolId/agreements')
 @UseGuards(JwtAuthGuard, BillingAgreementsFlagGuard)
@@ -69,8 +98,14 @@ export class AgreementsController {
     @Body() dto: CreateBillingAgreementDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<BillingAgreement> {
+    // #1488 — `preview=true` writes nothing and answers the standard-against-agreed figures for the body's terms.
+    @Query('preview') preview?: string,
+  ): Promise<BillingAgreement | AgreementStandard> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (preview === 'true') {
+      const { studentIds, coveredFeeTypes, effectiveFrom, effectiveTo, terms } = dto;
+      return this.agreementsService.previewStandard(schoolId, { studentIds, coveredFeeTypes, effectiveFrom, effectiveTo, terms }, context);
+    }
     return this.agreementsService.create(schoolId, dto, context);
   }
 
@@ -88,14 +123,30 @@ export class AgreementsController {
     @Req() req: Request,
     // A student name or number; matches agreements naming that student.
     @Query('search') search?: string,
+    // #1486 — `view=summary` answers the school-wide band instead of the list.
+    @Query('view') view?: string,
+    // #1487 — filters and sort; any of them reads every agreement and pages by offset.
+    @Query() query: Record<string, string | undefined> = {},
   ): Promise<{
     items: BillingAgreement[];
     lastEvaluatedKey?: string;
     hasMore: boolean;
     partial?: boolean;
     summary?: BillingAgreementListCounts;
-  }> {
+  } | AgreementsSummary> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (view !== undefined && view !== '') {
+      if (view !== 'summary') {
+        throw new BadRequestException({ code: FinanceErrors.INVALID_VIEW, message: `Unknown view "${view}"; expected "summary".` });
+      }
+      return this.agreementsService.schoolSummary(schoolId, context);
+    }
+    const viewOptions = parseAgreementListView(query);
+    if (viewOptions) {
+      return this.agreementsService.listView(schoolId, context, {
+        ...viewOptions, status, familyId, search, limit: limit ? parseInt(limit, 10) : 50, cursor,
+      });
+    }
     return this.agreementsService.list(schoolId, context, {
       status,
       familyId,
@@ -157,8 +208,11 @@ export class AgreementsController {
     @Body() dto: CancelAgreementDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<BillingAgreement> {
+  ) {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (dto.mode === 'end') {
+      return this.agreementsService.end(schoolId, agreementId, toEndAgreementInput(dto) as EndAgreementDtoZ, context);
+    }
     return this.agreementsService.cancel(schoolId, agreementId, dto, context);
   }
 

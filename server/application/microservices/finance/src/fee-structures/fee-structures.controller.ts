@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get, Post, Patch, Delete,
   Body, Param, Query,
@@ -11,9 +12,15 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, RequirePermission, type TenantContext } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
-import { CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
+import { FinanceErrors } from '../common/errors/finance-errors';
+import { CopyFeeYearDtoZ, CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
+import { ZodValidationPipe } from 'nestjs-zod';
 import type { FeeStructure, FeeStructureUsageResponse } from '@aibrains/shared-types';
+
+function validateBody<T>(body: unknown, metatype: new () => T): T {
+  return new ZodValidationPipe().transform(body, { type: 'body', metatype }) as T;
+}
 
 @Controller('finance/schools/:schoolId/fee-structures')
 @UseGuards(JwtAuthGuard)
@@ -25,11 +32,20 @@ export class FeeStructuresController {
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async create(
     @Param('schoolId') schoolId: string,
-    @Body() dto: CreateFeeStructureDtoZ,
+    @Query('action') action: string | undefined,
+    @Body() body: unknown,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<FeeStructure> {
+  ): Promise<FeeStructure | Awaited<ReturnType<FeeStructuresService['copyYear']>>> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (action === 'copy-year') {
+      const dto = validateBody<CopyFeeYearDtoZ>(body, CopyFeeYearDtoZ);
+      return this.feeStructuresService.copyYear(schoolId, dto, context);
+    }
+    if (action) {
+      throw new BadRequestException({ code: FinanceErrors.INVALID_ACTION, message: `Unknown action ${action}` });
+    }
+    const dto = validateBody<CreateFeeStructureDtoZ>(body, CreateFeeStructureDtoZ);
     return this.feeStructuresService.create(schoolId, dto, context);
   }
 
@@ -65,8 +81,15 @@ export class FeeStructuresController {
     @Query('academicYearId') academicYearId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<FeeStructureUsageResponse> {
+    /** Absent: fee usage. `duplicates`: children billed twice for one fee (#1508). `cleanup`: catalog clean-up report (#1517). */
+    @Query('view') view?: string,
+  ): Promise<FeeStructureUsageResponse | object> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (view === 'duplicates') return this.feeStructuresService.possibleDuplicates(schoolId, { academicYear, academicYearId }, context);
+    if (view === 'cleanup') return this.feeStructuresService.cleanupReport(schoolId, { academicYear, academicYearId }, context);
+    if (view) {
+      throw new BadRequestException({ code: FinanceErrors.INVALID_VIEW, message: `Unknown view "${view}"; expected "duplicates" or "cleanup".` });
+    }
     return this.feeStructuresService.usage(schoolId, { academicYear, academicYearId }, context);
   }
 

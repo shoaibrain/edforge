@@ -23,6 +23,7 @@ function setup() {
     new JobsDispatcherService({}),
     summary as any,
     {} as any,
+    {} as any,
   );
   const call = (user: any, from?: string, to?: string) =>
     h.call(
@@ -33,7 +34,7 @@ function setup() {
         params: { schoolId: SCHOOL },
         query: { from, to },
       },
-      (t, req) => controller.getPaymentsSummary(SCHOOL, from, to, t, req),
+      (t, req) => controller.getPaymentsSummary(SCHOOL, from, to, undefined, undefined, t, req),
     );
   return { h, call, summary };
 }

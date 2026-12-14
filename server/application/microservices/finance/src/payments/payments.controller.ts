@@ -35,7 +35,8 @@ import {
   bulkReceiptPdfExportSchema,
   type BulkReceiptPdfExportDto,
 } from '@aibrains/shared-types';
-import type { Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
+import { DrawerClosesService } from './drawer-closes.service';
+import type { DrawerClose, Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
 
 function parseTargetKind(raw: string | undefined): PaymentTargetKind | undefined {
   if (raw === undefined || raw === '') return undefined;
@@ -68,6 +69,7 @@ export class PaymentsController {
     private readonly jobsDispatcher: JobsDispatcherService,
     private readonly paymentsSummaryService: PaymentsSummaryService,
     private readonly familyBillingService: FamilyBillingService,
+    private readonly drawerCloses: DrawerClosesService,
   ) {}
 
   // =========================================================================
@@ -208,10 +210,18 @@ export class PaymentsController {
     @Param('schoolId') schoolId: string,
     @Query('from') from: string | undefined,
     @Query('to') to: string | undefined,
+    @Query('view') view: string | undefined,
+    @Query('day') day: string | undefined,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<PaymentsSummary> {
+  ): Promise<PaymentsSummary | { items: DrawerClose[] }> {
     const context = buildRequestContext(tenant, req, schoolId);
+    if (view === 'drawer') {
+      if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        throw new BadRequestException({ code: FinanceErrors.INVALID_DATE_RANGE, message: 'day (YYYY-MM-DD) is required' });
+      }
+      return this.drawerCloses.list(schoolId, day, context);
+    }
     return this.paymentsSummaryService.getSummary(schoolId, context, {
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
