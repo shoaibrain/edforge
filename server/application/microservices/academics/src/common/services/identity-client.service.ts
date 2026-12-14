@@ -5,6 +5,7 @@
  * Uses circuit breaker and retry strategy for resilience.
  */
 
+import type { ShiftBellHours } from '../../sections/period-hours';
 import { ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { maskEmail } from '@app/logger';
 import { HttpClientService, RequestContext } from '@app/http-client';
@@ -1196,6 +1197,21 @@ export class IdentityClientService {
     } catch (error) {
       this.logger.warn(`getTenantTimezone: identity settings unavailable; dating by UTC (${error instanceof Error ? error.message : String(error)})`);
       return null;
+    }
+  }
+
+  /** A school's bells, for checking a class period against a shift's own hours. Empty on failure. */
+  async listBellSchedules(schoolId: string, context: RequestContext): Promise<ShiftBellHours[]> {
+    try {
+      const response = await this.httpClient.get<{ items?: ShiftBellHours[] }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/bell-schedules`,
+        {},
+        context,
+      );
+      return response.data?.items ?? [];
+    } catch (error) {
+      this.logger.warn(`listBellSchedules: unavailable (${error instanceof Error ? error.message : String(error)})`);
+      return [];
     }
   }
 
