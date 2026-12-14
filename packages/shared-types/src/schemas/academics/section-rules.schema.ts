@@ -68,7 +68,9 @@ export const sectionRuleIssueSchema = z.discriminatedUnion('code', [
     meta: z.object({ ...meetingMeta, schoolDays: z.array(z.number().int()) }),
   }),
   z.object({
-    ...errorIssue,
+    ...issueBase,
+    /** `warning` when the person is a co-teacher or support teacher in either classroom (FE#1050): the school's own arrangement. */
+    severity: z.enum(['error', 'warning']),
     code: z.literal('SECTION_TEACHER_CLASH'),
     /** `otherClassPeriodId`: the other classroom's period, when a different period overlaps in time (R4B-11). */
     meta: z.object({ ...meetingMeta, staffId: z.string(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
