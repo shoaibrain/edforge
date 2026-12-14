@@ -531,7 +531,10 @@ export class SectionsService {
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
 
     const term = searchTerm(filters?.search);
-    if (term) {
+    // #1807: a teacher's classes are filtered in memory, so the page is filled with matches;
+    // a Limit-sized read of the school would come back empty with hasMore.
+    const scoped = scope.type === 'section';
+    if (term || scoped) {
       const page = await queryMatches<CourseSection>({
         read: async (startKey, pageSize) => {
           const r = await this.dynamoDBClient.queryGSI<CourseSection>(
@@ -545,7 +548,7 @@ export class SectionsService {
         keyOf: (s) => gsiItemKey('GSI1', s),
         match: (s) =>
           (scope.type !== 'section' || this.dataScopeService.isSectionInScope(scope, s.sectionId)) &&
-          matchesSearch(term, s.sectionName, s.sectionNumber, s.courseName, s.courseCode, s.primaryTeacherName),
+          (!term || matchesSearch(term, s.sectionName, s.sectionNumber, s.courseName, s.courseCode, s.primaryTeacherName)),
         limit,
         startKey: decodeKey(cursor, {
           expected: { tenantId: context.tenantId, gsi1pk: GSIKeyBuilder.schoolScope(context.tenantId, schoolId) },
@@ -557,6 +560,7 @@ export class SectionsService {
         lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
         hasMore: page.hasMore,
         ...(page.partial ? { partial: true } : {}),
+        ...(scoped && !term && !cursor && !page.hasMore ? { total: page.items.length } : {}),
       };
     }
 
@@ -577,20 +581,6 @@ export class SectionsService {
       true,
       exclusiveStartKey,
     );
-
-    // Apply section scope filtering (Teacher → only their assigned sections)
-    if (scope.type === 'section') {
-      const scopedItems = result.items.filter(s => this.dataScopeService.isSectionInScope(scope, s.sectionId));
-      this.logger.debug(`listSections: scope-filtered, totalFromQuery=${result.items.length}, afterScopeFilter=${scopedItems.length}, hasMore=${result.hasMore}`);
-      return {
-        items: scopedItems.map(sectionEntityToDto),
-        lastEvaluatedKey: result.lastEvaluatedKey,
-        hasMore: result.hasMore,
-        // Teacher scope is a small, in-memory-filtered set; the dense drain
-        // surfaces all of theirs, so the loaded count is the authoritative total.
-        total: !cursor ? scopedItems.length : undefined,
-      };
-    }
 
     // Authoritative total — first page only (client reads pages[0].total).
     // A filtered Query counts after the Limit, so item count understates the
