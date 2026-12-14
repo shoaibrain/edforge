@@ -150,6 +150,10 @@ export const paymentResponseSchema = z.object({
   status: paymentStatusEnum,
   paidAt: z.string().nullable(),
   paidBy: z.string().nullable(),
+  /** #1507: display name of the staff member who took the payment; absent when unknown. */
+  createdByName: z.string().optional(),
+  /** The guardian or other person who paid at the counter, when the operator entered one. */
+  payerName: z.string().optional(),
   receiptNumber: z.string().nullable(),
   metadata: z.record(z.unknown()).default({}),
   refunds: z.array(refundResponseSchema).default([]),
@@ -311,7 +315,23 @@ export const paymentResponseSchema = z.object({
   //   - 0 invoice entries (opening-balance-only) → invoiceId MUST be
   //     null/undefined. One opening entry: studentAccountId MUST be present.
   //     Several (siblings): it MUST be null/undefined, as for multi-invoice.
-  if (invoiceApps.length === 1) {
+  // #531 — one invoice plus previous-balance legs naming other students (a
+  // sibling's) is a multi-leg payment: it belongs to no single student, so
+  // both scalars are absent, as for several invoices.
+  const sharedAcrossStudents =
+    invoiceApps.length === 1
+    && isAbsent(p.invoiceId)
+    && openingApps.length >= 1
+    && openingApps.every(a => a.studentId !== undefined);
+  if (sharedAcrossStudents) {
+    if (!isAbsent(p.studentAccountId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['studentAccountId'],
+        message: `Payment across students (one invoice plus other students' previous balances): top-level studentAccountId must be null/undefined.`,
+      });
+    }
+  } else if (invoiceApps.length === 1) {
     if (isAbsent(p.invoiceId) || invoiceApps[0].invoiceId !== p.invoiceId) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -516,6 +536,8 @@ export const recordManualPaymentSchema = z.object({
   currency: currencyEnum.optional(),
   referenceNumber: z.string().max(100).optional(),
   notes: z.string().max(500).optional(),
+  /** #1507: who handed over the money at the counter (a guardian), free text; echoed as `payerName`. */
+  payerName: z.string().trim().min(1).max(100).optional(),
   /**
    * FIN-3.3 — a calendar date, `YYYY-MM-DD`, that exists. Anything else
    * (including '' and 'not-a-date') is a 400. Not after the school's

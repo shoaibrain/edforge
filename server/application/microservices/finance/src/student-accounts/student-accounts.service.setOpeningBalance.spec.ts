@@ -352,6 +352,53 @@ describe('StudentAccountsService.setOpeningBalance — PD.1.4', () => {
       expect(result.account.openingBalanceNote).toBe('updated note');
     });
 
+    it('a date-only edit re-dates the newest previous-balance ledger entry (#831)', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({ balance: 5000, openingBalance: 5000, openingBalanceAsOf: '2026-04-12' }));
+      mocks.dynamoDBClient.query.mockResolvedValueOnce({
+        items: [
+          { entityKey: 'LEDGER#old', createdAt: '2026-04-01T00:00:00Z' },
+          { entityKey: 'LEDGER#new', createdAt: '2026-04-20T00:00:00Z' },
+        ],
+        hasMore: false,
+      });
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-15', undefined, makeCtx());
+
+      expect(mocks.dynamoDBClient.updateItem).toHaveBeenCalledTimes(2);
+      const [, , key, expr, values] = mocks.dynamoDBClient.updateItem.mock.calls[1];
+      expect(key).toBe('LEDGER#new');
+      expect(expr).toBe('SET effectiveDate = :asOf');
+      expect(values).toEqual({ ':asOf': '2026-04-15' });
+    });
+
+    it('a note-only edit leaves the ledger alone', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({ balance: 5000, openingBalance: 5000, openingBalanceAsOf: '2026-04-12' }));
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 5000, '2026-04-12', 'n', makeCtx());
+
+      expect(mocks.dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+      expect(mocks.dynamoDBClient.query).not.toHaveBeenCalled();
+    });
+
+    it('a revision\'s account update carries the settled <= new amount condition (#831)', async () => {
+      const { service, mocks } = buildService();
+      mocks.dynamoDBClient.getItem
+        .mockResolvedValueOnce(makeLookup())
+        .mockResolvedValueOnce(makeAccount({ balance: 5000, openingBalance: 5000, openingBalanceAsOf: '2026-04-12' }));
+
+      await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 6000, '2026-04-12', undefined, makeCtx());
+
+      const items = mocks.dynamoDBClient.transactWrite.mock.calls[0][1];
+      const update = items[items.length - 2].Update ?? items.find((i: any) => i.Update).Update;
+      expect(update.ConditionExpression).toContain('openingBalanceSettled <= :ob');
+    });
+
     it('no-op revision with note cleared ⇒ REMOVE openingBalanceNote in UpdateExpression', async () => {
       const { service, mocks } = buildService();
       mocks.dynamoDBClient.getItem
@@ -751,7 +798,7 @@ describe('StudentAccountsService.setOpeningBalance — FIN-6.1 revision floor', 
 
       await service.setOpeningBalance(SCHOOL_ID, ACCOUNT_ID, 3000, '2026-04-10', undefined, makeCtx());
 
-      expect(mocks.dynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
+      expect(mocks.dynamoDBClient.updateItem.mock.calls[0][3]).toMatch(/^SET openingBalanceAsOf = :asOf/);
       expect(mocks.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
     });
   });

@@ -264,7 +264,8 @@ export const generateInvoiceSchema = z.object({
   academicYear: z.string().min(1).max(20),
   billingPeriod: z.string().max(50).optional(),
   feeStructureIds: z.array(uuidSchema).min(1, 'At least one fee structure required'),
-  dueDate: dateSchema,
+  /** Omit to take it from the fees' `dueDateRule` (400 `DUE_DATE_REQUIRED` when none has one). */
+  dueDate: dateSchema.optional(),
   notes: z.string().max(500).optional(),
   discounts: z.array(z.object({
     feeStructureId: uuidSchema,
@@ -306,7 +307,8 @@ const bulkBaseFields = {
   academicYear: z.string().min(1).max(20),
   billingPeriod: z.string().max(50).optional(),
   feeStructureIds: z.array(uuidSchema).min(1),
-  dueDate: dateSchema,
+  /** Omit to take it from the fees' `dueDateRule` (400 `DUE_DATE_REQUIRED` when none has one). */
+  dueDate: dateSchema.optional(),
   notes: z.string().max(500).optional(),
   /**
    * Sprint C Phase 1 — ad-hoc line items added to EVERY generated invoice
@@ -553,3 +555,21 @@ export const invoiceTotalsResponseSchema = invoiceTotalsFigureSchema.extend({
 });
 
 export type InvoiceTotalsResponse = z.infer<typeof invoiceTotalsResponseSchema>;
+
+/** #1506 — `GET …/invoices/due?from=&to=`: open money by due date (school days). */
+export const invoicesDueResponseSchema = z.object({
+  schoolId: z.string(),
+  from: dateSchema,
+  to: dateSchema,
+  asOf: dateSchema,
+  items: z.array(z.object({
+    dueDate: dateSchema,
+    openAmount: z.number(),
+    invoiceCount: z.number().int(),
+    studentCount: z.number().int(),
+  })),
+  totalOpen: z.number(),
+  truncated: z.boolean(),
+});
+
+export type InvoicesDueResponse = z.infer<typeof invoicesDueResponseSchema>;

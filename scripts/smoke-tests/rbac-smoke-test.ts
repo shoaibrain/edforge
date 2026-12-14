@@ -16,12 +16,17 @@
  */
 
 import axios, { AxiosError } from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
 // ============================================
 
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL ?? '';
+if (!BASE_URL) {
+  console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || '';
 
@@ -205,6 +210,7 @@ async function runTeacherScopeTests() {
 // ============================================
 
 async function main() {
+  await requireDevTenant(BASE_URL, TOKENS.TenantAdmin);
   console.log('RBAC/ABAC Smoke Test');
   console.log(`Base URL: ${BASE_URL}`);
   console.log(`School: ${SCHOOL_ID}`);

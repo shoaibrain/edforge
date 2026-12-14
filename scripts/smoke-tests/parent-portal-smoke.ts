@@ -18,6 +18,7 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIGURATION
@@ -29,7 +30,11 @@ if (!BASE_URL) {
   console.error('API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
   process.exit(2);
 }
-const SCHOOL_ID = process.env.SCHOOL_ID || 'd88860fe-306a-4a2e-b76a-b5eee861ff08';
+const SCHOOL_ID = process.env.SCHOOL_ID || '';
+if (!SCHOOL_ID) {
+  console.error('SCHOOL_ID is not set. Use a school of the dev tenant.');
+  process.exit(2);
+}
 
 if (!ID_TOKEN) {
   console.error('\x1b[31mERROR: ID_TOKEN environment variable is required (must be a Parent user JWT).\x1b[0m');
@@ -287,6 +292,8 @@ async function testDeniedActions() {
 // ─────────────────────────────────────────
 
 async function main() {
+  // A parent token cannot read the tenant, so the guard uses a TenantAdmin token of the same tenant.
+  await requireDevTenant(BASE_URL, process.env.TENANT_ADMIN_TOKEN || '');
   console.log('🔬 Parent Portal Smoke Test');
   console.log(`   Base URL: ${BASE_URL}`);
   console.log(`   School: ${SCHOOL_ID}`);

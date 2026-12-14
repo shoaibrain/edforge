@@ -118,9 +118,13 @@ const STUDENT_PAYMENT_MAX_PAGES = 10;
 const STUDENTS_PAYMENT_PAGE_DEFAULT = 10;
 const STUDENTS_PAYMENT_PAGE_MAX = 50;
 
+/** #894 — what a payment paid: an invoice, or a student's previous balance. A payment may be both. */
+export type PaymentTargetKind = 'invoice' | 'previous_balance';
+
 export interface PaymentListOptions {
   status?: string;
   gateway?: string;
+  targetKind?: PaymentTargetKind;
   limit?: number;
   cursor?: string;
   /** Receipt number (`RCP…`), invoice number (`INV…`), or a student name or number. */
@@ -135,7 +139,7 @@ export interface PaymentListPage {
 }
 
 /** The status / gateway / grade filters, as a FilterExpression for an index read and as an in-memory predicate. */
-function paymentListFilter(options: { status?: string; gateway?: string; gradeLevel?: string }): {
+function paymentListFilter(options: { status?: string; gateway?: string; gradeLevel?: string; targetKind?: PaymentTargetKind }): {
   expression: { filterExpression?: string; expressionAttributeValues?: Record<string, unknown>; expressionAttributeNames?: Record<string, string> };
   match: (p: PaymentEntity) => boolean;
 } {
@@ -164,8 +168,16 @@ function paymentListFilter(options: { status?: string; gateway?: string; gradeLe
     match: p =>
       (!options.status || p.status === options.status) &&
       (!options.gateway || p.gateway === options.gateway) &&
-      (!options.gradeLevel || p.gradeLevel === options.gradeLevel),
+      (!options.gradeLevel || p.gradeLevel === options.gradeLevel) &&
+      (!options.targetKind || paysTargetKind(p, options.targetKind)),
   };
+}
+
+/** Whether the payment has a leg of this kind; a row from before applications is wholly its invoice's. */
+export function paysTargetKind(p: Pick<PaymentEntity, 'applications' | 'invoiceId'>, kind: PaymentTargetKind): boolean {
+  const apps = p.applications ?? [];
+  if (apps.length === 0) return kind === 'invoice' && !!p.invoiceId;
+  return apps.some(a => (kind === 'invoice' ? a.targetType === 'invoice' : a.targetType === 'opening_balance'));
 }
 
 const paidTime = (p: Pick<PaymentEntity, 'paidAt' | 'createdAt'>) => p.paidAt ?? p.createdAt;
@@ -312,6 +324,7 @@ function normaliseApplications(applications: NonNullable<RecordManualPaymentDto[
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
+  private readonly displayNameCache = new Map<string, { name: string | null; until: number }>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -577,6 +590,9 @@ export class PaymentsService {
     if (dto.notes) {
       paymentEntity.metadata = { ...paymentEntity.metadata, notes: dto.notes };
     }
+    if (dto.payerName) {
+      paymentEntity.metadata = { ...paymentEntity.metadata, payerName: dto.payerName };
+    }
     this.bindDiscountsToPayment(paymentEntity, discountPlan ? [discountPlan] : []);
 
     // 6. Sprint C2.B.T4 — atomic write of payment + invoice + ledger(s) + account.
@@ -782,10 +798,12 @@ export class PaymentsService {
    * items, under DynamoDB's 100; asserted defensively anyway.
    *
    * How the stored row is shaped (the response schema's matrix):
-   *   - exactly one invoice: `invoiceId`, `studentId`, `studentAccountId` and
-   *     the grade snapshot are that invoice's, as on a single-invoice payment.
-   *     Any previous-balance entry must be that same student's, because the
-   *     refund path reverses such a row against the payment's own student.
+   *   - exactly one invoice, and no previous-balance entry for another
+   *     student: `invoiceId`, `studentId`, `studentAccountId` and the grade
+   *     snapshot are that invoice's, as on a single-invoice payment.
+   *   - one invoice plus a sibling's previous balance (#531): all three null,
+   *     like several invoices; every leg names its student and a refund is
+   *     refused (void it).
    *   - no invoice, one previous balance: `invoiceId` null; `studentId` and
    *     `studentAccountId` are that student's.
    *   - anything else: all three null.
@@ -966,22 +984,13 @@ export class PaymentsService {
       .filter(app => !moneyIds.has(app.invoiceId))
       .map(app => invoiceById.get(app.invoiceId)!);
 
-    // A one-invoice payment is stored as that student's payment, so it can
-    // only settle that student's previous balance.
-    const soleInvoice = orderedInvoices.length === 1 ? orderedInvoices[0] : null;
-    if (soleInvoice) {
-      const other = openingInputs.find(o => o.studentId !== soleInvoice.studentId);
-      if (other) {
-        throw new BadRequestException({
-          code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
-          message:
-            `A payment for one invoice can settle only that student's previous dues. `
-            + `Invoice ${soleInvoice.invoiceNumber} belongs to another student than the `
-            + `previous-balance entry; record them as separate payments, or include a second invoice.`,
-          params: { invoiceId: soleInvoice.invoiceId, studentId: other.studentId },
-        });
-      }
-    }
+    // #531 — a one-invoice payment is stored as that student's payment when
+    // every previous-balance leg is that student's. With a sibling's leg it is
+    // a multi-leg payment: no single invoice, student or account, each leg
+    // naming its student.
+    const soleInvoice = orderedInvoices.length === 1 && openingInputs.every(o => o.studentId === orderedInvoices[0].studentId)
+      ? orderedInvoices[0]
+      : null;
 
     // 6. Billing accounts — one per DISTINCT student: invoice students in
     // first-appearance order of the plan, then students paying only a
@@ -1118,6 +1127,9 @@ export class PaymentsService {
     }
     if (dto.notes) {
       paymentEntity.metadata = { ...paymentEntity.metadata, notes: dto.notes };
+    }
+    if (dto.payerName) {
+      paymentEntity.metadata = { ...paymentEntity.metadata, payerName: dto.payerName };
     }
     const discountedInvoices = [...orderedInvoices, ...discountOnlyInvoices].filter(inv => discountPlanById.has(inv.invoiceId));
     this.bindDiscountsToPayment(paymentEntity, discountedInvoices.map(inv => discountPlanById.get(inv.invoiceId)!));
@@ -1550,7 +1562,7 @@ export class PaymentsService {
     if (number?.kind === 'receipt') {
       page = await queryGSIMatches<PaymentEntity>(
         this.dynamoDBClient, client, 'GSI3', GSIKeyBuilder.invoiceLookup(context.tenantId, schoolId),
-        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, limit, cursor: options.cursor },
+        { skPrefix: GSIKeyBuilder.receiptNumber(number.prefix), ...filter.expression, ...(options.targetKind ? { match: filter.match } : {}), limit, cursor: options.cursor },
       );
     } else if (number?.kind === 'invoice') {
       page = await this.paymentsOfInvoices(schoolId, number.prefix, context, client, filter.match, limit, options.cursor);
@@ -1570,13 +1582,13 @@ export class PaymentsService {
         gradeLevel
           ? GSIKeyBuilder.schoolGradeScope(context.tenantId, schoolId, gradeLevel) as string
           : GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
-        { skPrefix: 'PAYMENT', ...filter.expression, limit, cursor: options.cursor, scanIndexForward: false },
+        { skPrefix: 'PAYMENT', ...filter.expression, ...(options.targetKind ? { match: filter.match } : {}), limit, cursor: options.cursor, scanIndexForward: false },
       );
     }
 
     const targets = page.targets ?? await this.resolveTargets(schoolId, page.items, context);
     return {
-      items: this.toDtosWithTargets(page.items, targets),
+      items: await this.withCreatedByNames(this.toDtosWithTargets(page.items, targets), context),
       lastEvaluatedKey: page.lastEvaluatedKey,
       hasMore: page.hasMore,
       ...(page.partial ? { partial: true } : {}),
@@ -1594,7 +1606,7 @@ export class PaymentsService {
     schoolId: string,
     studentIds: readonly string[],
     context: RequestContext,
-    options: { status?: string; gateway?: string; gradeLevel?: string; limit?: number; cursor?: string } = {},
+    options: { status?: string; gateway?: string; gradeLevel?: string; targetKind?: PaymentTargetKind; limit?: number; cursor?: string } = {},
   ): Promise<PaymentListPage> {
     const after = decodePaymentPosition(options.cursor);
     const limit = Math.min(STUDENTS_PAYMENT_PAGE_MAX, Math.max(1, Math.floor(options.limit || STUDENTS_PAYMENT_PAGE_DEFAULT)));
@@ -1901,6 +1913,23 @@ export class PaymentsService {
       this.logger.warn(`resolveTargets: payment targets unresolved for schoolId=${schoolId}: ${msg.slice(0, 200)}`);
       return entities.map(() => undefined);
     }
+  }
+
+  /** #1507: the display name of each payment's recorder, best-effort, one lookup per distinct user. */
+  private async withCreatedByNames(payments: Payment[], context: RequestContext): Promise<Payment[]> {
+    const ids = [...new Set(payments.map(p => p.paidBy).filter((id): id is string => !!id))];
+    const names = new Map<string, string>();
+    await Promise.all(ids.map(async (id) => {
+      const hit = this.displayNameCache.get(`${context.tenantId}:${id}`);
+      if (hit && hit.until > Date.now()) {
+        if (hit.name) names.set(id, hit.name);
+        return;
+      }
+      const name = (await this.identityClient.getUserDisplayName(id, context).catch(() => null))?.trim() || null;
+      this.displayNameCache.set(`${context.tenantId}:${id}`, { name, until: Date.now() + 5 * 60_000 });
+      if (name) names.set(id, name);
+    }));
+    return payments.map(p => (p.paidBy && names.has(p.paidBy) ? { ...p, createdByName: names.get(p.paidBy) } : p));
   }
 
   private toDtosWithTargets(entities: PaymentEntity[], targets: (PaymentTarget[] | undefined)[]): Payment[] {
