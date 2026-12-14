@@ -373,7 +373,8 @@ export class StaffController {
 
   /**
    * DELETE archives: employment must have ended (409 otherwise); with
-   * `?terminate=true` the staff member is terminated today first. Nothing is
+   * `?terminate=true` the staff member is terminated today first (and
+   * `?confirmOpenClasses=true` if they lead open classes). Nothing is
    * removed.
    */
   @Delete(':staffId')
@@ -385,9 +386,10 @@ export class StaffController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Query('terminate') terminate?: string,
+    @Query('confirmOpenClasses') confirmOpenClasses?: string,
   ): Promise<void> {
     const context = this.buildContext(tenant, req);
-    await this.lifecycle.archive(staffId, context, { terminateFirst: terminate === 'true' });
+    await this.lifecycle.archive(staffId, context, { terminateFirst: terminate === 'true', confirmOpenClasses: confirmOpenClasses === 'true' });
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

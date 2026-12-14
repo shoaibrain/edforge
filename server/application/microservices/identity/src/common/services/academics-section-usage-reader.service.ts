@@ -65,6 +65,67 @@ export class AcademicsSectionUsageReaderService {
     }
     return null;
   }
+
+  /**
+   * Open (not soft-deleted, not closed) sections where `staffId` is teacher of
+   * record. Null when the scan ran out of budget before it finished.
+   */
+  async openSectionsLedBy(tenantId: string, schoolId: string, staffId: string): Promise<LedSection[] | null> {
+    let startKey: QueryCommandInput['ExclusiveStartKey'];
+    const led: LedSection[] = [];
+    for (let page = 0; page < PAGE_BUDGET; page++) {
+      const out = await this.ddb.send(
+        new QueryCommand({
+          TableName: this.table,
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'gsi1pk = :pk AND begins_with(gsi1sk, :section)',
+          FilterExpression: 'tenantId = :t AND entityType = :type',
+          ProjectionExpression: 'sectionId, sectionName, sectionNumber, courseName, primaryTeacherId, #staff, isActive, #status',
+          ExpressionAttributeNames: { '#status': 'status', '#staff': 'staff' },
+          ExpressionAttributeValues: {
+            ':pk': `TENANT#${tenantId}#SCHOOL#${schoolId}`,
+            ':section': 'SECTION#',
+            ':t': tenantId,
+            ':type': 'SECTION',
+          },
+          ExclusiveStartKey: startKey,
+        }),
+      );
+      for (const item of out.Items ?? []) {
+        const section = item as SectionLeadership;
+        if (leadsOpenSection(section, staffId)) led.push({ sectionId: section.sectionId ?? '', name: sectionLabel(section) });
+      }
+      startKey = out.LastEvaluatedKey;
+      if (!startKey) return led;
+    }
+    return null;
+  }
+}
+
+export interface LedSection {
+  sectionId: string;
+  name: string;
+}
+
+interface SectionLeadership {
+  sectionId?: string;
+  sectionName?: string;
+  sectionNumber?: string;
+  courseName?: string;
+  primaryTeacherId?: string;
+  staff?: Array<{ staffId?: string; classroomPosition?: string }>;
+  isActive?: boolean;
+  status?: string;
+}
+
+export function leadsOpenSection(section: SectionLeadership, staffId: string): boolean {
+  if (section.isActive === false || section.status === 'closed') return false;
+  if (section.staff?.length) return section.staff.some((s) => s.staffId === staffId && s.classroomPosition === 'TeacherOfRecord');
+  return section.primaryTeacherId === staffId;
+}
+
+export function sectionLabel(section: SectionLeadership): string {
+  return section.sectionName?.trim() || [section.sectionNumber, section.courseName].filter(Boolean).join(' ') || section.sectionId || 'Class';
 }
 
 export function usesClassPeriod(section: SectionTimetable, classPeriodId: string, today: string): boolean {
