@@ -202,6 +202,12 @@ function describeFailure(err: unknown): { log: string; text: string } {
       text: `GitHub refused the bot's read of the PR (HTTP ${github[1]}); check that its token has Pull requests: read and Contents: read`,
     };
   }
+  if (name === 'AccountLimitExceededException') {
+    return {
+      log: name,
+      text: 'another runner build is still running (the runner takes one build at a time). Once it finishes, post `/deploy diff all-basic-ordered main`',
+    };
+  }
   return { log: name, text: `an unexpected ${name} error (see the webhook function's log)` };
 }
 
