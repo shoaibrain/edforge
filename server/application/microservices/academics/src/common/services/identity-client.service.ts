@@ -73,6 +73,9 @@ export interface AcademicYearResponse {
 /**
  * Staff response from Identity Service
  */
+/** Employment that has ended: the person cannot be given a classroom. */
+export const ENDED_EMPLOYMENT: ReadonlySet<string> = new Set(['terminated', 'resigned', 'retired']);
+
 export interface StaffResponse {
   staffId: string;
   staffUniqueId?: string;
@@ -870,6 +873,16 @@ export class IdentityClientService {
       return response.data;
     } catch (error: any) {
       this.handleError(error, 'getSchoolStaff', schoolId);
+    }
+  }
+
+  /** The staff member, or null when there is none (404). Other failures throw. */
+  async getStaffIfExists(staffId: string, context: RequestContext): Promise<StaffResponse | null> {
+    try {
+      return await this.getStaff(staffId, context);
+    } catch (error: any) {
+      if (error.response?.status === 404 || error instanceof NotFoundException) return null;
+      throw error;
     }
   }
 
