@@ -20,10 +20,11 @@ import {
   Query,
   UseGuards,
   Req,
+  Res,
   Logger,
   BadRequestException,
 } from '@nestjs/common';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { SectionAttendanceService } from './section-attendance.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
@@ -83,10 +84,14 @@ export class SectionAttendanceController {
     @Body() bulkDto: BulkSectionAttendanceDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
+    @Res({ passthrough: true }) res?: Response,
   ): Promise<BulkSectionAttendanceResponseDto> {
     this.logger.log(`POST /academics/section-attendance/bulk — bodyKeys=${Object.keys(bulkDto).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.sectionAttendanceService.recordBulkSectionAttendance(bulkDto, context);
+    const result = await this.sectionAttendanceService.recordBulkSectionAttendance(bulkDto, context);
+    // #1806: some rows were not saved. 207 says so in the status line; `outcomes` says which and why.
+    if (!result.success) res?.status(207);
+    return result;
   }
 
   /**
