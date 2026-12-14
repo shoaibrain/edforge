@@ -15,7 +15,10 @@ describe('getDefaultConfigForArchetype (GB1.2a)', () => {
   it('PABSON → Sun–Fri week, 24h clock, CEHRD percentage grading (regardless of country)', () => {
     const config = getDefaultConfigForArchetype('PABSON', 'USA');
     expect(config.schoolDays).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(config.timeFormat).toBe('24h');
+    expect(config).not.toHaveProperty('timeFormat');
+    expect(config).not.toHaveProperty('dateFormat');
+    expect(config).not.toHaveProperty('timezone');
+    expect(config).not.toHaveProperty('locale');
     expect(config.gradingScale.type).toBe('percentage');
     expect(config.gradingScale.passingGrade).toBe(32);
   });

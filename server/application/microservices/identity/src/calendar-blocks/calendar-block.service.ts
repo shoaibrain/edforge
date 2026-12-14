@@ -107,6 +107,56 @@ export function blockKeepsSchoolDay(childEventType: string, weekend: boolean): b
   return HELD_ON_SCHOOL_DAYS.has(childEventType) && !weekend;
 }
 
+interface ChildRowSpec {
+  blockId: string;
+  academicYearId: string;
+  blockName: string;
+  blockDescriptor: CalendarBlock['blockDescriptor'];
+  childEventType: string;
+  source?: CalendarBlock['source'];
+  subEvents?: CalendarBlock['subEvents'];
+}
+
+function buildChildRows(
+  context: RequestContext,
+  schoolId: string,
+  spec: ChildRowSpec,
+  childDates: string[],
+  schoolDays: DayOfWeek[],
+  now: string,
+): CalendarDate[] {
+  const subEventByDate = new Map<string, string>();
+  for (const se of spec.subEvents ?? []) subEventByDate.set(se.date, se.name);
+  return childDates.map((dateStr) => {
+    const weekend = isWeekend(dateStr, schoolDays);
+    return createCalendarDateEntity(context.tenantId, schoolId, {
+      date: dateStr,
+      academicYearId: spec.academicYearId,
+      calendarEvents: [
+        {
+          eventType: spec.childEventType as any,
+          description: spec.blockName,
+          isAllDay: true,
+          ...(spec.source ? { source: spec.source } : {}),
+        },
+      ],
+      isInstructionalDay: blockKeepsSchoolDay(spec.childEventType, weekend),
+      isHoliday: spec.childEventType === 'holiday',
+      isWeekend: weekend,
+      dayOfWeek: getDayOfWeek(dateStr),
+      blockId: spec.blockId,
+      blockName: spec.blockName,
+      blockDescriptor: spec.blockDescriptor,
+      subEventName: subEventByDate.get(dateStr),
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    });
+  });
+}
+
 @Injectable()
 export class CalendarBlockService {
   private readonly logger = new Logger(CalendarBlockService.name);
@@ -243,40 +293,15 @@ export class CalendarBlockService {
       context.tenantId,
       dto.schoolId,
     );
-    const subEventByDate = new Map<string, string>();
-    for (const se of dto.subEvents ?? []) {
-      subEventByDate.set(se.date, se.name);
-    }
-
-    const childRows: CalendarDate[] = childDates.map((dateStr) => {
-      const dayOfWeek = getDayOfWeek(dateStr);
-      const weekend = isWeekend(dateStr, schoolDays);
-      return createCalendarDateEntity(context.tenantId, dto.schoolId, {
-        date: dateStr,
-        academicYearId: dto.academicYearId,
-        calendarEvents: [
-          {
-            eventType: childEventType,
-            description: dto.blockName,
-            isAllDay: true,
-            ...(validatedSource ? { source: validatedSource } : {}),
-          },
-        ],
-        isInstructionalDay: blockKeepsSchoolDay(childEventType, weekend),
-        isHoliday: childEventType === 'holiday',
-        isWeekend: weekend,
-        dayOfWeek,
-        blockId,
-        blockName: dto.blockName,
-        blockDescriptor: dto.blockDescriptor,
-        subEventName: subEventByDate.get(dateStr),
-        createdAt: now,
-        createdBy: context.userId,
-        updatedAt: now,
-        updatedBy: context.userId,
-        version: 1,
-      });
-    });
+    const childRows = buildChildRows(context, dto.schoolId, {
+      blockId,
+      academicYearId: dto.academicYearId,
+      blockName: dto.blockName,
+      blockDescriptor: dto.blockDescriptor,
+      childEventType,
+      source: validatedSource,
+      subEvents: dto.subEvents,
+    }, childDates, schoolDays, now);
 
     // 7. Two-phase write (IAM-aware split — matches C3.8 generate-calendar
     //    merge-mode pattern):
@@ -527,6 +552,22 @@ export class CalendarBlockService {
       });
     }
 
+    if (dto.expectedVersion !== undefined && (existing.version ?? 1) !== dto.expectedVersion) {
+      throw new ConflictException({
+        errorCode: 'BLOCK_VERSION_CONFLICT',
+        message: 'This block was changed since you opened it. Reload it and make the change again.',
+        details: { currentVersion: existing.version ?? 1 },
+      });
+    }
+
+    if (
+      (dto.startDate !== undefined && dto.startDate !== existing.startDate) ||
+      (dto.endDate !== undefined && dto.endDate !== existing.endDate) ||
+      (dto.childEventType !== undefined && dto.childEventType !== existing.childEventType)
+    ) {
+      return this.replaceBlock(client, existing, dto, context);
+    }
+
     // sub-event date validation if provided
     if (dto.subEvents?.length) {
       for (const se of dto.subEvents) {
@@ -630,6 +671,181 @@ export class CalendarBlockService {
   }
 
   // ------------------------------------------------------------------
+  // PATCH with new dates or event type — #1764: one transaction, never a gap
+  // ------------------------------------------------------------------
+
+  /**
+   * Rewrites the block and its child CalendarDate rows in a single
+   * TransactWriteItems. The block's own rows are replaceable; rows another
+   * block or an operator wrote on a day the block newly takes still refuse.
+   * Days the block gives up go back to plain generated days (Put, not Delete,
+   * so the one transaction needs no extra IAM). A failure leaves the old
+   * block and its rows as they were.
+   */
+  private async replaceBlock(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    existing: CalendarBlock,
+    dto: UpdateCalendarBlockDto,
+    context: RequestContext,
+  ): Promise<CalendarBlockResponseDto> {
+    const schoolId = existing.schoolId;
+    const startDate = dto.startDate ?? existing.startDate;
+    const endDate = dto.endDate ?? existing.endDate;
+    const childEventType = dto.childEventType ?? existing.childEventType;
+    const newDates = enumerateBlockDates(startDate, endDate);
+    if (newDates.length === 0) {
+      throw new BadRequestException({ errorCode: 'INVALID_DATE_RANGE', message: 'startDate must be on or before endDate' });
+    }
+    if (newDates.length > MAX_BLOCK_DAYS) {
+      throw new BadRequestException({
+        errorCode: 'BLOCK_TOO_LONG',
+        message: `Block spans ${newDates.length} days; max is ${MAX_BLOCK_DAYS}.`,
+      });
+    }
+    const ay = await this.academicYearsService.getAcademicYear(schoolId, existing.academicYearId, context);
+    if (startDate < ay.startDate || endDate > ay.endDate) {
+      throw new BadRequestException({
+        errorCode: 'BLOCK_OUTSIDE_AY_RANGE',
+        message: `Block [${startDate}..${endDate}] is outside AY [${ay.startDate}..${ay.endDate}].`,
+        details: { ayStartDate: ay.startDate, ayEndDate: ay.endDate },
+      });
+    }
+    const subEvents = dto.subEvents ?? existing.subEvents;
+    for (const se of subEvents ?? []) {
+      if (se.date < startDate || se.date > endDate) {
+        throw new BadRequestException({
+          errorCode: 'SUB_EVENT_OUTSIDE_BLOCK',
+          message: `Sub-event '${se.name}' date ${se.date} is outside block range.`,
+        });
+      }
+    }
+    const source = dto.source !== undefined ? assertValidHolidaySeedProvenance(dto.source) : existing.source;
+
+    const [rows, own] = await Promise.all([
+      this.dynamoDBClient.queryGSI<CalendarDate>(
+        client, 'GSI1', CalendarDateKeyBuilder.academicYearLookup(existing.academicYearId), 'CALDATE#', 'begins_with',
+        'entityType = :entityType AND schoolId = :schoolId', { ':entityType': 'CALENDARDATE', ':schoolId': schoolId },
+        undefined, 400,
+      ),
+      this.dynamoDBClient.queryGSI<CalendarDate>(
+        client, 'GSI9', `BLOCK#${existing.blockId}`, 'DATE#', 'begins_with', undefined, undefined, undefined, 400,
+      ),
+    ]);
+    const newSet = new Set(newDates);
+    const ownDates = new Set(own.items.filter((cd) => cd.blockId === existing.blockId).map((cd) => cd.date));
+    const { preservedDates } = partitionRowsBySource(rows.items.filter((r) => newSet.has(r.date) && !ownDates.has(r.date)));
+    if (preservedDates.size > 0) {
+      throw new ConflictException({
+        errorCode: 'BLOCK_CONFLICTS_OPERATOR_DATES',
+        message:
+          `Block range overlaps ${preservedDates.size} operator-edited CalendarDate row(s). ` +
+          'Pick a different range, or first revert the conflicting dates via PATCH /calendar-dates/:date.',
+        details: { conflictingDates: [...preservedDates].sort(), operatorTouchedCount: preservedDates.size },
+      });
+    }
+
+    const removed = own.items.filter((cd) => cd.blockId === existing.blockId && !newSet.has(cd.date));
+    if (1 + newDates.length + removed.length > TRANSACT_WRITE_LIMIT) {
+      throw new BadRequestException({
+        errorCode: 'BLOCK_TOO_LONG',
+        message: `This change rewrites ${1 + newDates.length + removed.length} rows in one step; the limit is ${TRANSACT_WRITE_LIMIT}. Make it in smaller steps.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const blockName = dto.blockName ?? existing.blockName;
+    const blockDescriptor = dto.blockDescriptor ?? existing.blockDescriptor;
+    const version = (existing.version ?? 1) + 1;
+    const blockEntity = createCalendarBlockEntity(context.tenantId, schoolId, {
+      blockId: existing.blockId,
+      academicYearId: existing.academicYearId,
+      blockName,
+      blockDescriptor,
+      startDate,
+      endDate,
+      childEventType: childEventType as CalendarBlock['childEventType'],
+      childDateCount: newDates.length,
+      subEvents,
+      description: dto.description ?? existing.description,
+      ...(source ? { source } : {}),
+      createdAt: existing.createdAt,
+      createdBy: existing.createdBy,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version,
+    });
+    const schoolDays = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
+    const childRows = buildChildRows(context, schoolId, {
+      blockId: existing.blockId,
+      academicYearId: existing.academicYearId,
+      blockName,
+      blockDescriptor,
+      childEventType,
+      source,
+      subEvents,
+    }, newDates, schoolDays, now);
+    const table = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Put: {
+            TableName: table,
+            Item: blockEntity,
+            ConditionExpression: 'attribute_exists(entityKey) AND #version = :expected',
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':expected': existing.version ?? 1 },
+          },
+        },
+        ...childRows.map((Item) => ({ Put: { TableName: table, Item } })),
+        ...removed.map((cd) => ({ Put: { TableName: table, Item: restoredCalendarDate(context.tenantId, schoolId, cd, schoolDays, now) } })),
+      ]);
+    } catch (err: any) {
+      if (err?.name === 'TransactionCanceledException') {
+        throw new ConflictException({
+          errorCode: 'BLOCK_VERSION_CONFLICT',
+          message: 'This block was changed at the same time. Reload it and make the change again; nothing was written.',
+        });
+      }
+      throw err;
+    }
+
+    if (removed.length > 0) await this.resyncExamWindows(schoolId, existing.academicYearId, existing.startDate, existing.endDate, context, existing.blockId);
+
+    const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
+    if (startDate !== existing.startDate) changes.push({ field: 'startDate', oldValue: existing.startDate, newValue: startDate });
+    if (endDate !== existing.endDate) changes.push({ field: 'endDate', oldValue: existing.endDate, newValue: endDate });
+    if (childEventType !== existing.childEventType) changes.push({ field: 'childEventType', oldValue: existing.childEventType, newValue: childEventType });
+    if (blockName !== existing.blockName) changes.push({ field: 'blockName', oldValue: existing.blockName, newValue: blockName });
+    changes.push({ field: 'childDateCount', oldValue: existing.childDateCount ?? null, newValue: newDates.length });
+    await this.auditedWrite.emit(context, {
+      schoolId, targetEntity: 'CALENDAR_BLOCK', targetEntityId: existing.blockId, action: 'update', severity: 'normal', changes,
+    });
+    this.logger.log(`CalendarBlock replaced: ${existing.blockId} [${startDate}..${endDate}] ${childEventType}; ${removed.length} days given up`);
+    return this.toResponse(blockEntity);
+  }
+
+  /** A restored day inside a term's exam dates gets its exam_window back (best effort). */
+  private async resyncExamWindows(
+    schoolId: string, academicYearId: string, from: string, to: string, context: RequestContext, blockId: string,
+  ): Promise<void> {
+    try {
+      const terms = await this.academicYearsService.listGradingPeriods(schoolId, academicYearId, context);
+      for (const term of terms.items ?? []) {
+        if (!term.examStartDate || !term.examEndDate) continue;
+        if (term.examEndDate < from || term.examStartDate > to) continue;
+        await this.academicYearsService.resyncTermExamWindow(
+          schoolId,
+          academicYearId,
+          { termId: term.termId, name: term.name, examStartDate: term.examStartDate, examEndDate: term.examEndDate },
+          context,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(`Exam-window re-sync for block ${blockId} failed: ${(err as Error).message}`);
+    }
+  }
+
+  // ------------------------------------------------------------------
   // DELETE — C4.3.c: child dates (found via GSI9) go back to plain generated days
   // ------------------------------------------------------------------
 
@@ -691,22 +907,7 @@ export class CalendarBlockService {
       );
     }
 
-    // A restored day inside a term's exam dates gets its exam_window back.
-    try {
-      const terms = await this.academicYearsService.listGradingPeriods(schoolId, block.academicYearId, context);
-      for (const term of terms.items ?? []) {
-        if (!term.examStartDate || !term.examEndDate) continue;
-        if (term.examEndDate < block.startDate || term.examStartDate > block.endDate) continue;
-        await this.academicYearsService.resyncTermExamWindow(
-          schoolId,
-          block.academicYearId,
-          { termId: term.termId, name: term.name, examStartDate: term.examStartDate, examEndDate: term.examEndDate },
-          context,
-        );
-      }
-    } catch (err) {
-      this.logger.warn(`Exam-window re-sync after deleting block ${blockId} failed: ${(err as Error).message}`);
-    }
+    await this.resyncExamWindows(schoolId, block.academicYearId, block.startDate, block.endDate, context, blockId);
 
     await this.auditedWrite.emit(context, {
       schoolId,
@@ -750,6 +951,7 @@ export class CalendarBlockService {
       childEventType: b.childEventType as any,
       childDateCount:
         b.childDateCount ?? computeChildDateCount(b.startDate, b.endDate),
+      version: b.version ?? 1,
       subEvents: b.subEvents,
       description: familyScope ? undefined : b.description,
       ...(b.source ? { source: b.source } : {}),

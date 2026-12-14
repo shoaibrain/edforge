@@ -304,6 +304,7 @@ describe('EducationOrganizationsService', () => {
   describe('deleteLEA', () => {
     it('should soft-delete LEA by setting status to Inactive', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(mockLEA);
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [], hasMore: false });
       mockDynamoDBClient.updateItem.mockResolvedValue(undefined);
 
       await service.deleteLEA('lea-123', mockContext);
@@ -317,6 +318,13 @@ describe('EducationOrganizationsService', () => {
         undefined,
         expect.any(Object),
       );
+    });
+
+    it('#1569 BA9: refuses while live schools stay linked; archived ones do not block', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(mockLEA);
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [{ schoolId: 'a', status: 'active' }, { schoolId: 'b', status: 'archived' }], hasMore: false });
+      await expect(service.deleteLEA('lea-123', mockContext)).rejects.toMatchObject({ response: { code: 'LEA_HAS_ACTIVE_SCHOOLS', meta: { schoolCount: 1 } } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
     });
 
     it('should throw NotFoundException when LEA not found', async () => {

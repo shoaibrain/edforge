@@ -8,6 +8,7 @@ import {
   batchEnrollStudentsInSectionSchema,
   checkSectionRequestSchema,
   closeSectionSchema,
+  bulkCreateSectionsByGradeSchema,
   createSectionSchema,
   dropStudentFromSectionSchema,
   enrollStudentInSectionSchema,
@@ -16,7 +17,9 @@ import {
   sectionRollNumbersSchema,
   sectionAttentionQuerySchema,
   sectionTimetableQuerySchema,
+  sectionTimetableRangeQuerySchema,
   updateSectionSchema,
+  type BulkCreateSectionsByGradeResponseDto,
   type CheckSectionRequestDto,
   type CheckSectionResponseDto,
   type CloseSectionResponseDto,
@@ -29,9 +32,11 @@ import {
   type SectionMoveResponseDto,
   type SectionRollNumbersResponseDto,
   type SectionTimetableResponseDto,
+  type SectionTimetableRangeResponseDto,
   type SectionAttentionResponseDto,
 } from '@aibrains/shared-types';
 import { ZodValidationPipe } from 'nestjs-zod';
+import type { z } from 'zod';
 import { StrictBody } from '../common/dto/strict-body';
 import {
   Controller,
@@ -86,6 +91,7 @@ import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { SectionsSummaryService } from './sections-summary.service';
 import { SectionTimetableService } from './section-timetable.service';
 import { SectionAttentionService } from './section-attention.service';
+import { PortalTimetableRead } from '../common/decorators/portal-timetable-read.decorator';
 import { RequestContext } from '../common/entities';
 
 interface SectionListResponseDto {
@@ -100,6 +106,18 @@ export function isCalendarDate(date: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const d = new Date(`${date}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === date;
+}
+
+function parseBody<T extends z.ZodTypeAny>(schema: T, body: unknown): z.infer<T> {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    throw new BadRequestException({
+      code: 'VALIDATION_FAILED',
+      message: 'The request body is not valid.',
+      meta: { fields: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })) },
+    });
+  }
+  return parsed.data;
 }
 
 @Controller('academics/sections')
@@ -127,13 +145,20 @@ export class SectionsController {
   @RequirePermission({ resource: 'scheduling', action: 'create' })
   @StrictBody(createSectionSchema, 'sections.create')
   async createSection(
-    @Body() dto: CreateSectionDtoZ,
+    @Body() body: Record<string, unknown>,
+    @Query('mode') mode: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SectionResponseDto> {
-    this.logger.log(`POST /academics/sections — bodyKeys=${Object.keys(dto).join(',')}`);
+  ): Promise<SectionResponseDto | BulkCreateSectionsByGradeResponseDto> {
+    this.logger.log(`POST /academics/sections${mode ? `?mode=${mode}` : ''} — bodyKeys=${Object.keys(body ?? {}).join(',')}`);
     const context = this.buildContext(tenant, req);
-    return this.sectionsService.createSection(dto, context);
+    if (mode === 'bulk-by-grade') {
+      return this.sectionsService.bulkCreateByGrade(parseBody(bulkCreateSectionsByGradeSchema, body), context);
+    }
+    if (mode) {
+      throw new BadRequestException({ code: 'SECTION_CREATE_MODE_UNSUPPORTED', message: "mode must be 'bulk-by-grade' when sent" });
+    }
+    return this.sectionsService.createSection(parseBody(createSectionSchema, body), context);
   }
 
   /**
@@ -146,6 +171,7 @@ export class SectionsController {
   @Get()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'view' })
+  @PortalTimetableRead()
   async listSections(
     @Query('schoolId') schoolId: string,
     @Query('limit') limit: string,
@@ -166,7 +192,9 @@ export class SectionsController {
     @Query('sectionId') sectionId?: string,
     @Query('scope') scope?: string,
     @Res({ passthrough: true }) res?: Response,
-  ): Promise<SectionListResponseDto | SectionTimetableResponseDto | SectionAttentionResponseDto> {
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<SectionListResponseDto | SectionTimetableResponseDto | SectionTimetableRangeResponseDto | SectionAttentionResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
     res?.setHeader('Cache-Control', 'private, no-store');
@@ -181,6 +209,20 @@ export class SectionsController {
         });
       }
       return this.attentionService.attention(parsed.data, context);
+    }
+
+    if (view === 'timetable' && (from || to)) {
+      const ranged = sectionTimetableRangeQuerySchema.safeParse({
+        schoolId, view, from, to, scope, academicYearId: academicYearId || undefined, limit: limit || undefined, cursor: cursor || undefined,
+      });
+      if (!ranged.success) {
+        throw new BadRequestException({
+          code: 'INVALID_TIMETABLE_QUERY',
+          message: ranged.error.issues[0]?.message ?? 'Invalid timetable query',
+          meta: { fields: [...new Set(ranged.error.issues.map((i) => String(i.path[0] ?? 'view')))] },
+        });
+      }
+      return this.timetableService.timetableRange(ranged.data, context);
     }
 
     if (view !== undefined) {

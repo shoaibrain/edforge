@@ -117,14 +117,14 @@ Every change to AWS runtime state follows a ladder:
 │                                                                     │
 │  2. NON-PRODUCTION ENVIRONMENT                                      │
 │     cdk diff → review → cdk deploy →                               │
-│     build-application → ecs rolling update →                       │
+│     (function bundles ship with the deploy) →                       │
 │     smoke tests → runtime validation                               │
 │                                                                     │
 │  3. HUMAN APPROVAL GATE — review non-prod evidence                  │
 │                                                                     │
 │  4. PROD                                                            │
 │     cdk diff (must match non-prod modulo env vars) →               │
-│     cdk deploy → build-application → ecs rolling update →          │
+│     cdk deploy (function bundles ship with it) →                   │
 │     smoke tests → post-deploy monitor window                       │
 └────────────────────────────────────────────────────────────────────┘
 ```

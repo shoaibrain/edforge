@@ -102,6 +102,12 @@ export type CreateCalendarBlockDto = z.infer<typeof createCalendarBlockSchema>;
  * silently widened the range").
  */
 export const updateCalendarBlockSchema = z.object({
+  /** #1764 — a new range or event type rewrites the block and its day rows in one step. */
+  startDate: dateSchema.optional(),
+  endDate: dateSchema.optional(),
+  childEventType: calendarEventDescriptorSchema.optional(),
+  /** 409 BLOCK_VERSION_CONFLICT when the block has changed since this version. */
+  expectedVersion: z.number().int().min(1).optional(),
   blockName: z.string().min(1).max(120).optional(),
   blockDescriptor: calendarBlockDescriptorSchema.optional(),
   description: z.string().max(500).optional(),
@@ -109,6 +115,9 @@ export const updateCalendarBlockSchema = z.object({
   source: holidaySeedProvenanceSchema.optional(),
 }).refine(
   (data) =>
+    data.startDate !== undefined ||
+    data.endDate !== undefined ||
+    data.childEventType !== undefined ||
     data.blockName !== undefined ||
     data.blockDescriptor !== undefined ||
     data.description !== undefined ||
@@ -127,6 +136,8 @@ export const calendarBlockResponseSchema = z.object({
   /** #1723 — true when a create matched a row that already existed (a retried setup); nothing was written. */
   alreadyExisted: z.boolean().optional(),
   blockId: z.string().uuid(),
+  /** Pass back as expectedVersion on the next change. */
+  version: z.number().int().optional(),
   schoolId: z.string().uuid(),
   tenantId: z.string().uuid(),
   academicYearId: z.string().uuid(),

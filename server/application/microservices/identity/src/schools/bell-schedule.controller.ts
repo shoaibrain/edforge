@@ -32,17 +32,38 @@ import {
 import type {
   BellScheduleResponseDto,
   BellScheduleListResponseDto,
+  DayRoutineResponseDto,
+  DayRoutineListResponseDto,
 } from '@aibrains/shared-types';
 import { bellScheduleListQuerySchema } from '@aibrains/shared-types';
-import { createZodDto } from 'nestjs-zod';
+import { createZodDto, ZodValidationException } from 'nestjs-zod';
+import type { ZodTypeAny, z } from 'zod';
+import { createDayRoutineSchema, updateDayRoutineSchema, dayRoutineListQuerySchema } from '@aibrains/shared-types';
+import { DayRoutineService } from './day-routine.service';
 import { RequestContext } from '../common/entities';
 
 export class BellScheduleListQueryDtoZ extends createZodDto(bellScheduleListQuerySchema) {}
 
+/**
+ * `?kind=routine` serves the school's hostel/school day routines (#1692) on the
+ * bell-schedule routes: API Gateway is near its resource-node limit, so routines
+ * share these nodes instead of adding their own. A routine is never a bell.
+ */
+const ROUTINE = 'routine';
+
+function parseWith<S extends ZodTypeAny>(schema: S, value: unknown): z.infer<S> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new ZodValidationException(parsed.error);
+  return parsed.data;
+}
+
 @Controller('schools/:schoolId/bell-schedules')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class BellScheduleController {
-  constructor(private readonly bellScheduleService: BellScheduleService) {}
+  constructor(
+    private readonly bellScheduleService: BellScheduleService,
+    private readonly routines: DayRoutineService,
+  ) {}
 
   /**
    * Create bell schedule
@@ -52,12 +73,14 @@ export class BellScheduleController {
   @RequirePermission({ resource: 'scheduling', action: 'create', schoolIdParam: 'schoolId' })
   async createBellSchedule(
     @Param('schoolId') schoolId: string,
-    @Body() createDto: CreateBellScheduleDtoZ,
+    @Body() body: unknown,
+    @Query('kind') kind: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<BellScheduleResponseDto> {
+  ): Promise<BellScheduleResponseDto | DayRoutineResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.bellScheduleService.createBellSchedule(schoolId, createDto, context);
+    if (kind === ROUTINE) return this.routines.create(schoolId, parseWith(createDayRoutineSchema, body), context);
+    return this.bellScheduleService.createBellSchedule(schoolId, parseWith(CreateBellScheduleDtoZ.schema, body), context);
   }
 
   /**
@@ -89,10 +112,12 @@ export class BellScheduleController {
   async listBellSchedules(
     @Param('schoolId') schoolId: string,
     @Query() query: BellScheduleListQueryDtoZ,
+    @Query() rawQuery: Record<string, unknown>,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<BellScheduleListResponseDto> {
+  ): Promise<BellScheduleListResponseDto | DayRoutineListResponseDto> {
     const context = this.buildContext(tenant, req);
+    if (rawQuery.kind === ROUTINE) return this.routines.list(schoolId, parseWith(dayRoutineListQuerySchema, rawQuery), context);
     const result = await this.bellScheduleService.listBellSchedules(schoolId, context, { effectiveOn: query.effectiveOn });
     return {
       items: result.items,
@@ -110,10 +135,12 @@ export class BellScheduleController {
   async getBellSchedule(
     @Param('schoolId') schoolId: string,
     @Param('bellScheduleId') bellScheduleId: string,
+    @Query('kind') kind: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<BellScheduleResponseDto> {
+  ): Promise<BellScheduleResponseDto | DayRoutineResponseDto> {
     const context = this.buildContext(tenant, req);
+    if (kind === ROUTINE) return this.routines.get(schoolId, bellScheduleId, context);
     return this.bellScheduleService.getBellSchedule(schoolId, bellScheduleId, context);
   }
 
@@ -126,15 +153,17 @@ export class BellScheduleController {
   async updateBellSchedule(
     @Param('schoolId') schoolId: string,
     @Param('bellScheduleId') bellScheduleId: string,
-    @Body() updateDto: UpdateBellScheduleDtoZ,
+    @Body() body: unknown,
+    @Query('kind') kind: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<BellScheduleResponseDto> {
+  ): Promise<BellScheduleResponseDto | DayRoutineResponseDto> {
     const context = this.buildContext(tenant, req);
+    if (kind === ROUTINE) return this.routines.update(schoolId, bellScheduleId, parseWith(updateDayRoutineSchema, body), context);
     return this.bellScheduleService.updateBellSchedule(
       schoolId,
       bellScheduleId,
-      updateDto,
+      parseWith(UpdateBellScheduleDtoZ.schema, body),
       context,
     );
   }
@@ -149,10 +178,12 @@ export class BellScheduleController {
   async deleteBellSchedule(
     @Param('schoolId') schoolId: string,
     @Param('bellScheduleId') bellScheduleId: string,
+    @Query('kind') kind: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<void> {
     const context = this.buildContext(tenant, req);
+    if (kind === ROUTINE) return this.routines.remove(schoolId, bellScheduleId, context);
     return this.bellScheduleService.deleteBellSchedule(schoolId, bellScheduleId, context);
   }
 

@@ -26,8 +26,8 @@ describe('monthly attendance template by archetype (ACAD-7.B04)', () => {
     const csv = renderMonthlyAttendanceCsv(IEMIS_NPL_MONTHLY_ATTENDANCE, {
       calendarMonth: '2083-07', schoolReportingCode: '12345',
       rows: [
-        { reportingId: 'E-1', studentName: 'Sita, B', reportingGradeLevel: 'PPC', presentDays: 20, absentDays: 2, schoolDays: 25 },
-        { reportingId: '', studentName: 'Ram "Hari"', reportingGradeLevel: '4', presentDays: 0, absentDays: 0, schoolDays: 13 },
+        { reportingId: 'E-1', studentName: 'Sita, B', reportingGradeLevel: 'PPC', iemisAttendanceDays: 20, absentDays: 2, schoolDays: 25 },
+        { reportingId: '', studentName: 'Ram "Hari"', reportingGradeLevel: '4', iemisAttendanceDays: 0, absentDays: 0, schoolDays: 13 },
       ],
     });
     expect(csv.split('\r\n')).toEqual([

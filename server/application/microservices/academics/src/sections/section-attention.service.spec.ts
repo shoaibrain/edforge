@@ -41,6 +41,17 @@ const input = (o: Partial<AttentionInputs> = {}): AttentionInputs => ({
   ...o,
 });
 
+describe('no_teacher (#1693)', () => {
+  it('flags open classrooms without a teacher of record as a check, not a blocker', () => {
+    const items = findAttention(input({
+      sections: [section('A'), section('B', { primaryTeacherId: undefined, staff: undefined }), section('C', { primaryTeacherId: undefined, staff: undefined, isActive: false })],
+    }));
+    const found = items.find((i) => i.kind === 'no_teacher');
+    expect(found).toMatchObject({ severity: 'check' });
+    expect(found?.sections.map((s) => s.sectionId)).toEqual(['B']);
+  });
+});
+
 describe('findAttention', () => {
   it('names a resigned teacher once with every open class they still hold, and leaves active and closed classes out', () => {
     const items = findAttention(input({

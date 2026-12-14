@@ -128,6 +128,11 @@ export interface ResultCard extends BaseEntity {
   division?: string | null;
   result?: 'pass' | 'fail';
 
+  // The grading policy and pass line applied at generation (#1741).
+  gradingPolicyId?: string;
+  gradingPolicyName?: string;
+  minimumPassingGrade?: number;
+
   // V1 null; V1.5 computes
   classRank?: number | null;
   sectionRank?: number | null;

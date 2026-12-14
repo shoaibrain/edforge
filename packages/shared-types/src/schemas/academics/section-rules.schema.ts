@@ -33,6 +33,8 @@ const issueBase = { field: sectionRuleFieldSchema.optional(), message: z.string(
 const errorIssue = { ...issueBase, severity: z.literal('error') };
 const warningIssue = { ...issueBase, severity: z.literal('warning') };
 const meetingMeta = { dayOfWeek: z.number().int().min(0).max(6), classPeriodId: z.string() };
+/** #1763: the names the message already carries, for a form that wants to show them apart. */
+const clashNames = { dayName: z.string().optional(), periodName: z.string().optional() };
 
 export const sectionRuleIssueSchema = z.discriminatedUnion('code', [
   z.object({
@@ -73,12 +75,12 @@ export const sectionRuleIssueSchema = z.discriminatedUnion('code', [
     severity: z.enum(['error', 'warning']),
     code: z.literal('SECTION_TEACHER_CLASH'),
     /** `otherClassPeriodId`: the other classroom's period, when a different period overlaps in time (R4B-11). */
-    meta: z.object({ ...meetingMeta, staffId: z.string(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
+    meta: z.object({ ...meetingMeta, ...clashNames, staffId: z.string(), staffName: z.string().optional(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
   }),
   z.object({
     ...errorIssue,
     code: z.literal('SECTION_ROOM_CLASH'),
-    meta: z.object({ ...meetingMeta, locationId: z.string(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
+    meta: z.object({ ...meetingMeta, ...clashNames, locationId: z.string(), sectionId: z.string(), otherClassPeriodId: z.string().optional() }),
   }),
   z.object({
     ...errorIssue,

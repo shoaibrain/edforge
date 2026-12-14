@@ -40,6 +40,9 @@ export const staffSummarySchema = z.object({
   byEmploymentType: countsBy(employmentTypeSchema),
   byAccessStatus: countsBy(staffAccessStatusSchema),
   byAccessStatusScope: z.literal('on_staff').optional(),
+  /** Today's staff attendance, in the school's time zone. Left out when staff attendance is off or today is not marked. */
+  awayToday: count.optional(),
+  notSignedInToday: count.optional(),
   byRole: z.object(
     Object.fromEntries(staffRoleSchema.options.map((r) => [r, onStaffSplit])) as { [K in z.infer<typeof staffRoleSchema>]: typeof onStaffSplit },
   ).optional(),

@@ -23,7 +23,7 @@ import {
   TransactWriteItemsCommand,
   ConditionalCheckFailedException,
 } from '@aws-sdk/client-dynamodb';
-import { marshall } from '@aws-sdk/util-dynamodb';
+import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import { handler } from './handler';
 import { deriveLetterForPercentage, resolveNotGradedLetter } from '../shared/term-aggregation';
@@ -408,6 +408,8 @@ describe('result-batch-lambda', () => {
         Items: [
           marshall({
             policyId: 'policy-1',
+            policyName: 'Standard',
+            minimumPassingGrade: 35,
             letterGrades: PABSON_LETTERS,
             isDefault: true,
             isActive: true,
@@ -422,6 +424,8 @@ describe('result-batch-lambda', () => {
     // Before the hotfix, this would be 0 (everything filtered out).
     // After the hotfix, the single ResultCard is generated.
     expect(result.cardsCreated).toBe(1);
+    const written = unmarshall(ddbMock.commandCalls(TransactWriteItemsCommand)[0].args[0].input.TransactItems![0].Put!.Item!);
+    expect(written).toMatchObject({ gradingPolicyId: 'policy-1', gradingPolicyName: 'Standard', minimumPassingGrade: 35 });
     expect(result.enrollmentsAggregated).toBe(1);
   });
 

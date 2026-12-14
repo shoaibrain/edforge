@@ -84,6 +84,17 @@ export const createFamilySchema = z.object({
 export type CreateFamilyDto = z.infer<typeof createFamilySchema>;
 
 /**
+ * The create body with the payer rule applied, for clients to validate before
+ * calling (#1633). `createFamilySchema` stays a plain object: it backs a DTO
+ * class and admission's `.omit`. The service check (`FAMILY_CONTACT_REQUIRED`)
+ * stays the final guard.
+ */
+export const createFamilyRequestSchema = createFamilySchema.refine(
+  (v) => !!v.primaryContact || !!v.payerContactId,
+  { path: ['primaryContact'], message: 'Name the payer: primaryContact or payerContactId' },
+);
+
+/**
  * Partial update. Identity fields (`id`, `schoolId`) are immutable —
  * they come from the route, never the body.
  */

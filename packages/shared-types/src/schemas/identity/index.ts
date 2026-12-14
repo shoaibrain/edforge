@@ -48,6 +48,7 @@ export * from './staff-attendance.schema';
 
 // Calendar Management (Ed-Fi aligned)
 export * from './bell-schedule.schema';
+export * from './day-routine.schema';
 export * from './calendar.schema';
 export * from './calendar-date.schema';
 export * from './academic-session.schema';
