@@ -99,7 +99,7 @@ export const createBellScheduleSchema = z.object({
   
   // EdForge Extensions
   dayType: scheduleDayTypeSchema.default('regular'),
-  classPeriods: z.array(classPeriodSchema).min(1).max(20),
+  classPeriods: z.array(classPeriodSchema).max(20),
   
   // Calculated from periods (can be overridden)
   totalInstructionalTime: z.number().int().min(0).optional(), // Ed-Fi: totalInstructionalTime (minutes)

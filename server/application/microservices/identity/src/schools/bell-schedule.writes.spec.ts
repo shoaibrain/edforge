@@ -409,9 +409,12 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
         for (const it of items) {
           if (it.Put) apply(it.Put.Item);
           if (it.Update) {
-            const row = rows.get(it.Update.Key.entityKey)!;
-            rows.set(it.Update.Key.entityKey, { ...row, endDate: it.Update.ExpressionAttributeValues[':end'] });
+            const row = { ...rows.get(it.Update.Key.entityKey)! };
+            if (String(it.Update.UpdateExpression).startsWith('REMOVE endDate')) delete row.endDate;
+            else row.endDate = it.Update.ExpressionAttributeValues[':end'] ?? it.Update.ExpressionAttributeValues[':prev'];
+            rows.set(it.Update.Key.entityKey, row);
           }
+          if (it.Delete) rows.delete(it.Delete.Key.entityKey);
         }
       }),
       query: jest.fn(async (...args: unknown[]) => {
@@ -464,17 +467,35 @@ describe('BellScheduleService — a shift-only school swaps its seasonal bell (#
     expect(winter.endedBellScheduleIds).toEqual([byName('Summer').bellScheduleId]);
   });
 
-  it('deleting or turning off a future successor is refused: its predecessor already ends the day before', async () => {
+  it('turning off or moving a future successor is refused: its predecessor already ends the day before', async () => {
     const { svc, create, byName } = school();
     await create('Summer', '2026-04-14');
     await create('Winter', '2099-01-05');
     const id = byName('Winter').bellScheduleId as string;
-    const del = await svc.deleteBellSchedule(SCHOOL, id, ctx).catch((e) => e);
-    expect(del.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-01-05', gradeLevels: ['1', '2'] } });
     const off = await svc.updateBellSchedule(SCHOOL, id, updateBellScheduleSchema.parse({ isActive: false }), ctx).catch((e) => e);
     expect(off.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-01-05' } });
     const later = await svc.updateBellSchedule(SCHOOL, id, updateBellScheduleSchema.parse({ effectiveDate: '2099-02-01' }), ctx).catch((e) => e);
     expect(later.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED', meta: { date: '2099-01-05' } });
+  });
+
+  it('deleting a confirmed swap reopens the bell it ended, in one transaction (#1762)', async () => {
+    const { svc, ddb, create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05');
+    expect(byName('Winter').supersededEnds).toEqual([{ bellScheduleId: byName('Summer').bellScheduleId, previousEndDate: null }]);
+    await svc.deleteBellSchedule(SCHOOL, byName('Winter').bellScheduleId as string, ctx);
+    expect(byName('Winter')).toBeUndefined();
+    expect(byName('Summer').endDate).toBeUndefined();
+    expect(ddb.deleteItem).not.toHaveBeenCalled();
+  });
+
+  it('delete leaves alone a bell someone changed since the swap, and still refuses if grades would lose their bell', async () => {
+    const { svc, create, byName } = school();
+    await create('Summer', '2026-04-14');
+    await create('Winter', '2099-01-05');
+    (byName('Summer') as { endDate?: string }).endDate = '2099-01-02';
+    const err = await svc.deleteBellSchedule(SCHOOL, byName('Winter').bellScheduleId as string, ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_LEAVES_GRADES_UNCOVERED' });
   });
 
   it('a PATCH that makes a later bell time all of an earlier bell\'s grades ends it too, in one transaction', async () => {
@@ -743,5 +764,25 @@ describe('BellScheduleService — the pilot school\'s shift year (split at Shraw
     await create('Morning shift', '2026-07-17', SENIOR, ['05:45', '10:30'], MORNING);
     const err = await create('Other', '2026-07-17', ['4'], ['11:45', '16:15'], DAY).catch((e) => e);
     expect(err.getResponse()).toMatchObject({ code: 'BELL_GRADE_CONFLICT' });
+  });
+});
+
+describe('BellScheduleService.createBellSchedule — blocks (#1763)', () => {
+  const base = { bellScheduleName: 'Day', effectiveDate: '2026-04-14' };
+
+  it('an empty block list is BELL_NO_CLASS_PERIOD, not a generic validation failure', async () => {
+    const parsed = createBellScheduleSchema.safeParse({ ...base, classPeriods: [] });
+    expect(parsed.success).toBe(true);
+    const { svc } = build({});
+    const err = await svc.createBellSchedule(SCHOOL, parsed.success ? parsed.data : (undefined as never), ctx).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_NO_CLASS_PERIOD' });
+  });
+
+  it('overlapping blocks are a 409 BELL_PERIODS_OVERLAP naming both', async () => {
+    const { svc } = build({});
+    const dto = createBellScheduleSchema.parse({ ...base, classPeriods: [p(1, '10:00', '10:45'), p(2, '10:30', '11:15')] });
+    const err = await svc.createBellSchedule(SCHOOL, dto, ctx).catch((e) => e);
+    expect(err.getStatus()).toBe(409);
+    expect(err.getResponse()).toMatchObject({ code: 'BELL_PERIODS_OVERLAP', meta: { periods: [{ startTime: '10:00' }, { startTime: '10:30' }] } });
   });
 });

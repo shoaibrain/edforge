@@ -86,6 +86,8 @@ export interface BellSchedule extends BaseEntity {
   // Validity
   effectiveDate: string;
   endDate?: string;
+  /** The bells this one ended when it was confirmed, so deleting it can reopen them (#1762). */
+  supersededEnds?: Array<{ bellScheduleId: string; previousEndDate: string | null; wasDefault?: boolean }>;
   isDefault: boolean;
   isActive: boolean;
   
@@ -156,16 +158,20 @@ export function calculateTotalInstructionalTime(classPeriods: ClassPeriod[]): nu
 /**
  * Validate class periods don't overlap
  */
-export function validatePeriodsNoOverlap(classPeriods: ClassPeriod[]): boolean {
+export function findOverlappingPeriods(classPeriods: ClassPeriod[]): [ClassPeriod, ClassPeriod] | undefined {
   const sorted = [...classPeriods].sort((a, b) => a.startTime.localeCompare(b.startTime));
   
   for (let i = 1; i < sorted.length; i++) {
     if (sorted[i].startTime < sorted[i - 1].endTime) {
-      return false;
+      return [sorted[i - 1], sorted[i]];
     }
   }
-  
-  return true;
+
+  return undefined;
+}
+
+export function validatePeriodsNoOverlap(classPeriods: ClassPeriod[]): boolean {
+  return !findOverlappingPeriods(classPeriods);
 }
 
 /**
