@@ -116,6 +116,11 @@ echo "  pass identity GET /users/me 200"
 echo "SMOKE_RESULT passed=3 total=3"
 EOF
 chmod +x "$WORK/bin/npx"
+cat > "$WORK/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FX/npm-calls"
+EOF
+chmod +x "$WORK/bin/npm"
 
 FX="$WORK/fx"
 export FX
@@ -366,6 +371,7 @@ RT_STATE="$(mktemp -d "$WORK/state.XXXX")"
 RT_OUT="$(retest_run "$RT_STATE")" && RT_RC=0 || RT_RC=$?
 check "MODE=retest passes with smoke and roles green" '[[ "$RT_RC" -eq 0 ]]'
 check "MODE=retest diffs and deploys nothing and loads no CDK config" '[[ ! -e "$FX/deploy-calls" ]] && ! grep -q "/cdk/" "$FX/aws-calls"'
+check "MODE=retest builds shared-types (the smoke imports it) and nothing else" '[[ "$(cat "$FX/npm-calls")" == "run build:shared-types" ]]'
 check "MODE=retest runs the smoke, then the roles retest" '[[ "$(wc -l < "$FX/npx-calls")" -eq 2 ]] && head -n1 "$FX/npx-calls" | grep -q post-deploy-readonly.ts && tail -n1 "$FX/npx-calls" | grep -q post-deploy-roles.ts'
 check "the persona key never reaches the output" '! grep -q "personas-key-fixture" <<< "$RT_OUT" && grep -q "^debug <redacted>" <<< "$RT_OUT"'
 check "no roles env file is left behind" '[[ ! -e "$RT_STATE/roles.env" && ! -e "$RT_STATE/roles.out" ]]'
