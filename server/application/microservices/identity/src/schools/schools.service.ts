@@ -782,6 +782,21 @@ export class SchoolsService {
       );
     }
 
+    // #1569 BA10 — a rename re-checks the tenant-wide short-name uniqueness create enforces.
+    if (updateDto.shortName && updateDto.shortName.toUpperCase() !== school.shortName?.toUpperCase()) {
+      const everySchool = await this.dynamoDBClient.query<School>(
+        client, context.tenantId, 'SCHOOL#', 'entityType = :entityType', { ':entityType': 'SCHOOL' },
+      );
+      const clash = everySchool.items.find((s) => s.schoolId !== schoolId && s.shortName?.toUpperCase() === updateDto.shortName?.toUpperCase());
+      if (clash) {
+        throw new ConflictException({
+          message: 'A school with this short name already exists in this tenant',
+          errorCode: 'SHORT_NAME_DUPLICATE',
+          details: { field: 'shortName', value: updateDto.shortName },
+        });
+      }
+    }
+
     // Check for locked-during-active-year fields (without emergency override)
     const forceOverride = (updateDto as any).forceOverride === true;
     const overrideReason = (updateDto as any).overrideReason as string | undefined;

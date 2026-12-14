@@ -1349,6 +1349,18 @@ describe('SchoolsService', () => {
       expect(audit).toMatchObject({ targetEntity: 'SCHOOL', action: 'update', changedBy: mockContext.userId, changedByName: 'Asha Rai' });
     });
 
+    it('#1569 BA10: refuses a rename onto another school\'s short name, allows the same school\'s own', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockSchool, shortName: 'OLD' });
+      mockDynamoDBClient.query.mockResolvedValueOnce({ items: [{ schoolId: 'other', shortName: 'taken' }], hasMore: false });
+      await expect(service.updateSchool('school-123', { shortName: 'TAKEN' }, mockContext)).rejects.toMatchObject({ response: { errorCode: 'SHORT_NAME_DUPLICATE' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+
+      mockDynamoDBClient.query.mockClear();
+      mockDynamoDBClient.updateItem.mockResolvedValue({ ...mockSchool, shortName: 'OLD' });
+      await service.updateSchool('school-123', { shortName: 'old' }, mockContext);
+      expect(mockDynamoDBClient.query).not.toHaveBeenCalled();
+    });
+
     it('should throw NotFoundException when school not found', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 
