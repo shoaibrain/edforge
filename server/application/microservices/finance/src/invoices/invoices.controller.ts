@@ -21,6 +21,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { daysBetween } from '../common/utils/school-days';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ, CreateChargeAdjustmentDtoZ } from '../common/dto/zod-dtos';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { z } from 'zod';
@@ -41,6 +42,7 @@ import type {
   Invoice,
   InvoicePreviewResponse,
   InvoiceTotalsResponse,
+  InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import type { InvoiceProvenanceDto } from './invoices.service';
 import type { BulkPreviewDuplicate } from './bulk-generate-result';
@@ -445,6 +447,38 @@ export class InvoicesController {
       ...listSearch(search, invoiceNumber || undefined),
       ...parseInvoiceDateRange({ dueFrom, dueTo, issuedFrom, issuedTo }),
     }, monthBy as InvoiceTotalsMonthBy | undefined);
+  }
+
+  /**
+   * #1506 — open money by due date for `from..to` (inclusive, school days,
+   * at most 366 days apart): per due date the amount still due, invoices and
+   * students. Finance staff only.
+   */
+  @Get('due')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async due(
+    @Param('schoolId') schoolId: string,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<InvoicesDueResponse> {
+    const { dueFrom, dueTo } = parseInvoiceDateRange({ dueFrom: from, dueTo: to, issuedFrom: undefined, issuedTo: undefined });
+    if (!dueFrom || !dueTo) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: 'from and to (YYYY-MM-DD) are both required',
+      });
+    }
+    if (daysBetween(dueFrom, dueTo) > 366) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: 'The range may span at most 366 days',
+      });
+    }
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.invoicesService.dueByDate(schoolId, context, { from: dueFrom, to: dueTo });
   }
 
   /**

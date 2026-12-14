@@ -143,6 +143,11 @@ export const FinanceErrors = {
   // The fee is retired or replaced, or changed since it was read, so it can't
   // take a price change or be made active again.
   FEE_STRUCTURE_NOT_CURRENT: 'FEE_STRUCTURE_NOT_CURRENT',
+  // #1514 — a fee that invoices were billed from is retired, not deleted (409).
+  FEE_STRUCTURE_BILLED: 'FEE_STRUCTURE_BILLED',
+  // #1518 — no due date typed and none of the billed fees has a dueDateRule (400).
+  DUE_DATE_REQUIRED: 'DUE_DATE_REQUIRED',
+  BILLING_HISTORY_TOO_LARGE: 'BILLING_HISTORY_TOO_LARGE',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
