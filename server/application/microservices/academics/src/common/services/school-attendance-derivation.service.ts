@@ -17,7 +17,7 @@
  * Called after section attendance is recorded/updated.
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import {
@@ -62,6 +62,26 @@ export class SchoolAttendancDerivationService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly policyResolver: AttendancePolicyResolverService,
   ) {}
+
+  /**
+   * The school's effective policy for a day-state write (#1659): the cached
+   * value when there is one, otherwise a fresh read. Unlike derivation it never
+   * degrades to the platform default; a failed read refuses the write (503).
+   */
+  async requiredPolicy(schoolId: string, tenantId: string, userId: string, jwtToken: string): Promise<AttendancePolicy> {
+    const cached = this.policyCache.get(`${tenantId}#${schoolId}`);
+    if (cached && Date.now() - cached.at < SchoolAttendancDerivationService.POLICY_TTL_MS) return cached.value.policy;
+    try {
+      const resolved = await this.policyResolver.resolveEffectivePolicy(schoolId, { tenantId, userId, jwtToken } as any);
+      return resolved.effectiveMode;
+    } catch (err) {
+      this.logger.warn(`requiredPolicy: failed for ${schoolId}: ${(err as Error).message}`);
+      throw new ServiceUnavailableException({
+        code: 'ATTENDANCE_POLICY_UNAVAILABLE',
+        message: 'The school attendance policy could not be read. Try again; nothing was saved.',
+      });
+    }
+  }
 
   /**
    * Resolve a school's effective aggregation policy + counting policy (cached).

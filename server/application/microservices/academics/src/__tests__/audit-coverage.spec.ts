@@ -55,9 +55,9 @@ const covered: Covered[] = [
   { controller: GradesController, handler: 'updateAssessment', service: GradesService, method: 'updateAssessment', file: 'grades/grades.service.ts', actions: [] },
   { controller: GradesController, handler: 'deleteAssessment', service: GradesService, method: 'deleteAssessment', file: 'grades/grades.service.ts', actions: [] },
   // section attendance writes and deletes
-  { controller: SectionAttendanceController, handler: 'recordSectionAttendance', service: SectionAttendanceService, method: 'recordSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_RECORDED', 'SECTION_ATTENDANCE_UPDATED'] },
-  { controller: SectionAttendanceController, handler: 'recordBulkSectionAttendance', service: SectionAttendanceService, method: 'recordBulkSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
-  { controller: SectionAttendanceController, handler: 'updateSectionAttendance', service: SectionAttendanceService, method: 'updateSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_UPDATED'] },
+  { controller: SectionAttendanceController, handler: 'recordSectionAttendance', service: SectionAttendanceService, method: 'recordSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED', 'SECTION_ATTENDANCE_UPDATED'] },
+  { controller: SectionAttendanceController, handler: 'recordBulkSectionAttendance', service: SectionAttendanceService, method: 'recordBulkSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
+  { controller: SectionAttendanceController, handler: 'updateSectionAttendance', service: SectionAttendanceService, method: 'updateSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_UPDATED'] },
   { controller: SectionAttendanceController, handler: 'clearSectionAttendance', service: SectionAttendanceService, method: 'clearSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_CLEARED'] },
   // enrollment: enroll, drop, move, re-enroll, merge, and the exits
   { controller: SectionsController, handler: 'enrollStudent', service: SectionEnrollmentService, method: 'enrollStudent', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_ENROLLED'] },
