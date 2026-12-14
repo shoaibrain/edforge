@@ -157,13 +157,12 @@ class Runner {
     const studentId = process.env.SYNTH_STUDENT_ID;
     const today = new Date().toISOString().slice(0, 10);
     if (schoolId && sectionId && studentId) {
-      await this.call('attendance', 'POST', '/academics/attendance', {
+      await this.call('attendance', 'POST', '/academics/section-attendance', {
         schoolId,
         sectionId,
         studentId,
         date: today,
         status: 'present',
-        metadata,
       });
     } else {
       this.skip('attendance', 'SYNTH_SCHOOL_ID/SECTION_ID/STUDENT_ID not set');

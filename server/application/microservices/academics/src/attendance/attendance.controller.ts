@@ -7,7 +7,6 @@ import {
   Get,
   Post,
   Patch,
-  Body,
   Param,
   Query,
   UseGuards,
@@ -15,6 +14,7 @@ import {
   Req,
   Logger,
   BadRequestException,
+  GoneException,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { decodeOffset } from '@app/common-utils';
@@ -26,16 +26,12 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { CacheTTL } from '../common/decorators/cache-ttl.decorator';
 import { CacheHeaderInterceptor } from '../common/interceptors/cache-header.interceptor';
 import {
-  bulkAttendanceSchema,
-  createAttendanceSchema,
-  updateAttendanceSchema,
   AttendanceResponseDto,
   AttendanceAlertsResponseDto,
   ChronicAbsenceResponseDto,
   DailyAttendanceSummaryDto,
   AttendanceBacklogResponseDto,
   StudentAttendanceSummaryDto,
-  BulkAttendanceResponseDto,
   AttendancePolicyResponseDto,
   PresenceLockResponseDto,
   IemisAttendanceExportResponseDto,
@@ -50,8 +46,16 @@ import { RequestContext } from '../common/entities';
 import { AttendancePolicyResolverService } from './attendance-policy-resolver.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { MonthlyReportService } from './monthly-report.service';
-import { BulkAttendanceDtoZ, CreateAttendanceDtoZ, UpdateAttendanceDtoZ } from '../common/dto/zod-dtos';
-import { StrictBody } from '../common/dto/strict-body';
+
+export const DIRECT_WRITE_REPLACEMENT = '/academics/section-attendance';
+
+function directWriteRetired(): GoneException {
+  return new GoneException({
+    code: 'ATTENDANCE_DIRECT_WRITE_RETIRED',
+    message: 'Record attendance through section roll call; the school day is derived from it.',
+    meta: { use: DIRECT_WRITE_REPLACEMENT },
+  });
+}
 
 // Type alias for list responses
 interface AttendanceListResponseDto {
@@ -238,39 +242,23 @@ export class AttendanceController {
   }
 
   /**
-   * Record single attendance
-   * POST /academics/attendance
+   * ATT-S1.04 (#1660): the direct school-day writes are retired. A school-day
+   * row is derived from section roll call, so a direct write would bypass the
+   * day owner, the audit and the version checks. They answer 410 with the
+   * route that replaces them.
    */
   @Post()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
-  @StrictBody(createAttendanceSchema, 'attendance.record')
-  async recordAttendance(
-    @Body() recordDto: CreateAttendanceDtoZ,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<AttendanceResponseDto> {
-    this.logger.log(`POST /academics/attendance — bodyKeys=${Object.keys(recordDto).join(',')}`);
-    const context = this.buildContext(tenant, req);
-    return this.attendanceService.recordAttendance(recordDto, context);
+  recordAttendance(): never {
+    throw directWriteRetired();
   }
 
-  /**
-   * Record bulk attendance
-   * POST /academics/attendance/bulk
-   */
   @Post('bulk')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'create' })
-  @StrictBody(bulkAttendanceSchema, 'attendance.bulk')
-  async recordBulkAttendance(
-    @Body() bulkDto: BulkAttendanceDtoZ,
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<BulkAttendanceResponseDto> {
-    this.logger.log(`POST /academics/attendance/bulk — bodyKeys=${Object.keys(bulkDto).join(',')}`);
-    const context = this.buildContext(tenant, req);
-    return this.attendanceService.recordBulkAttendance(bulkDto, context);
+  recordBulkAttendance(): never {
+    throw directWriteRetired();
   }
 
   /**
@@ -542,25 +530,11 @@ export class AttendanceController {
     return this.attendanceService.getStudentTrends(schoolId, ids, startDate, endDate, context, { all: all === 'true' });
   }
 
-  /**
-   * Update attendance
-   * PATCH /academics/attendance/:date/:studentId?schoolId=xxx
-   */
   @Patch(':date/:studentId')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'attendance', action: 'edit' })
-  @StrictBody(updateAttendanceSchema, 'attendance.update')
-  async updateAttendance(
-    @Param('date') date: string,
-    @Param('studentId') studentId: string,
-    @Body() updateDto: UpdateAttendanceDtoZ,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard, not used in handler
-    @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
-  ): Promise<AttendanceResponseDto> {
-    this.logger.log(`PATCH /academics/attendance/${date}/${studentId} — schoolId=${_schoolId} bodyKeys=${Object.keys(updateDto).join(',')}`);
-    const context = this.buildContext(tenant, req);
-    return this.attendanceService.updateAttendance(date, studentId, updateDto, context);
+  updateAttendance(): never {
+    throw directWriteRetired();
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

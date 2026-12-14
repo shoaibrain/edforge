@@ -59,10 +59,6 @@ const covered: Covered[] = [
   { controller: SectionAttendanceController, handler: 'recordBulkSectionAttendance', service: SectionAttendanceService, method: 'recordBulkSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
   { controller: SectionAttendanceController, handler: 'updateSectionAttendance', service: SectionAttendanceService, method: 'updateSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_UPDATED'] },
   { controller: SectionAttendanceController, handler: 'clearSectionAttendance', service: SectionAttendanceService, method: 'clearSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_CLEARED'] },
-  // school attendance writes (academics has no school attendance delete route)
-  { controller: AttendanceController, handler: 'recordAttendance', service: AttendanceService, method: 'recordAttendance', file: 'attendance/attendance.service.ts', actions: ['SCHOOL_ATTENDANCE_RECORDED', 'SCHOOL_ATTENDANCE_UPDATED'] },
-  { controller: AttendanceController, handler: 'recordBulkAttendance', service: AttendanceService, method: 'recordBulkAttendance', file: 'attendance/attendance.service.ts', actions: ['SCHOOL_ATTENDANCE_RECORDED'] },
-  { controller: AttendanceController, handler: 'updateAttendance', service: AttendanceService, method: 'updateAttendance', file: 'attendance/attendance.service.ts', actions: ['SCHOOL_ATTENDANCE_UPDATED'] },
   // enrollment: enroll, drop, move, re-enroll, merge, and the exits
   { controller: SectionsController, handler: 'enrollStudent', service: SectionEnrollmentService, method: 'enrollStudent', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_ENROLLED'] },
   { controller: SectionsController, handler: 'enrollStudents', service: SectionEnrollmentService, method: 'enrollStudents', file: 'sections/section-enrollment.service.ts', actions: ['SECTION_STUDENT_ENROLLED'] },
@@ -88,6 +84,9 @@ const covered: Covered[] = [
 /** Write routes in these controllers that are not on the #1266.1 list, each with its reason. */
 const exempt: Record<string, string> = {
   'AttendanceController.getIemisAttendanceExport': 'a read with a POST body',
+  'AttendanceController.recordAttendance': 'retired (#1660): answers 410, writes nothing',
+  'AttendanceController.recordBulkAttendance': 'retired (#1660): answers 410, writes nothing',
+  'AttendanceController.updateAttendance': 'retired (#1660): answers 410, writes nothing',
   'SectionsController.createSection': 'classroom configuration, not on #1266.1 (follow-up)',
   'SectionsController.checkSection': 'a dry-run check; writes nothing',
   'SectionsController.updateSection': 'classroom configuration, not on #1266.1 (follow-up)',
