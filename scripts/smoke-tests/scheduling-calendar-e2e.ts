@@ -605,9 +605,23 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
   const sectionOf = new Map<string, string>();
   const cells: Array<Cell & { teacher: number }> = [];
   const failures: string[] = [];
+  // The test teachers already teach the school's own classes, and those may
+  // overlap the modelled periods. Each cell takes the first teacher, from its
+  // modelled one on, that the dry-run check finds free at that time.
+  const freeTeacher = async (p: number, modelled: number): Promise<number> => {
+    for (let i = 0; i < 4; i++) {
+      const t = (modelled + i) % 4;
+      const probe = await c.api.post<{ errors?: Array<{ code: string }> }>('/academics/sections/check', { mode: 'create', section: {
+        schoolId: SCHOOL, academicYearId: c.yearId, courseId: courses[p], sectionNumber: `${c.label}-X`, maxEnrollment: 40,
+        primaryTeacherId: c.staff[t], meetings: c.hours.schoolDays.map((dayOfWeek) => ({ dayOfWeek, classPeriodId: periodIds[p] })),
+      } });
+      if (ok(probe) && !probe.body?.errors?.some((e) => e.code === 'SECTION_TEACHER_CLASH')) return t;
+    }
+    return modelled;
+  };
   for (let k = 0; k < CLASSES; k++) {
     for (let p = 0; p < classBlocks.length; p++) {
-      const teacher = teacherFor(k, p, 4);
+      const teacher = await freeTeacher(p, teacherFor(k, p, 4));
       const res = await c.api.post<{ sectionId: string }>('/academics/sections', {
         courseId: courses[p],
         schoolId: SCHOOL,
@@ -633,7 +647,7 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
   // Clashes (dry run: nothing written).
   const day0 = c.hours.schoolDays[0];
   const check = (section: Record<string, unknown>) => c.api.post<{ errors: Array<{ code: string }>; warnings: Array<{ code: string }> }>('/academics/sections/check', { mode: 'create', section: { schoolId: SCHOOL, academicYearId: c.yearId, courseId: courses[0], sectionNumber: `${c.label}-X`, maxEnrollment: 40, ...section } });
-  const tClash = await check({ primaryTeacherId: c.staff[teacherFor(0, 0, 4)], meetings: [{ dayOfWeek: day0, classPeriodId: periodIds[0] }] });
+  const tClash = await check({ primaryTeacherId: c.staff[cells[0].teacher], meetings: [{ dayOfWeek: day0, classPeriodId: periodIds[0] }] });
   r.expect('clash: a teacher in two classes in one period', tClash.body?.errors?.some((e) => e.code === 'SECTION_TEACHER_CLASH') === true, statusText(tClash));
   const offDay = [0, 1, 2, 3, 4, 5, 6].find((d) => !c.hours.schoolDays.includes(d));
   if (offDay !== undefined) {
