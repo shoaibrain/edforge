@@ -41,6 +41,7 @@ export function sectionAttendanceEntityToDto(
     excuseReason: entity.reason,
     notes: entity.note,
     parentNotified: entity.parentNotified ?? false,
+    ...(entity.recordedContext ? { recordedContext: entity.recordedContext } : {}),
     parentNotifiedAt: entity.parentNotifiedAt,
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,
