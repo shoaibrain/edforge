@@ -147,6 +147,7 @@ export class BellScheduleService {
       endDate: createDto.endDate,
     }, undefined, superseded);
     assertNotBackdatedSwap(superseded, createDto.effectiveDate, createDto.confirmBackdatedSwap);
+    assertConfirmedMerge(superseded, gradeLevels, createDto.effectiveDate, createDto.confirmSupersede || createDto.confirmBackdatedSwap);
     const predecessorEnd = dayBefore(createDto.effectiveDate);
     const blocks = await this.resolveClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
 
@@ -285,6 +286,8 @@ export class BellScheduleService {
       isDefault: dto.isDefault ?? false,
       isActive: true,
       description: preset.description,
+      confirmSupersede: dto.confirmSupersede,
+      confirmBackdatedSwap: dto.confirmBackdatedSwap,
     };
 
     this.logger.log(
@@ -394,6 +397,10 @@ export class BellScheduleService {
     const effectiveDate = updateDto.effectiveDate ?? entity.effectiveDate;
     const gradeFields = ['gradeLevels', 'isDefault', 'isActive', 'dayType', 'effectiveDate', 'endDate'] as const;
     const touchesGrades = gradeFields.some((f) => updateDto[f] !== undefined);
+    // #1749: re-opening or moving a bell's end never ends other bells. Only a
+    // change to when it starts, what it times, or switching it back on does.
+    const startsAnew = updateDto.effectiveDate !== undefined || updateDto.gradeLevels !== undefined
+      || updateDto.dayType !== undefined || (updateDto.isActive === true && entity.isActive === false);
     const activeAfter = updateDto.isActive ?? entity.isActive !== false;
     const marker = touchesGrades && activeAfter && (updateDto.gradeLevels ?? entity.gradeLevels ?? []).length > 0
       ? await this.readWriteMarker(client, schoolId, context) : undefined;
@@ -409,9 +416,10 @@ export class BellScheduleService {
         dayType: updateDto.dayType ?? entity.dayType,
         effectiveDate,
         endDate: updateDto.endDate === null ? undefined : updateDto.endDate ?? entity.endDate,
-      }, bellScheduleId, (updateDto.dayType ?? entity.dayType ?? 'regular') === 'regular' ? superseded : undefined);
+      }, bellScheduleId, startsAnew && (updateDto.dayType ?? entity.dayType ?? 'regular') === 'regular' ? superseded : undefined);
     }
     assertNotBackdatedSwap(superseded, effectiveDate, updateDto.confirmBackdatedSwap);
+    assertConfirmedMerge(superseded, gradeLevels ?? entity.gradeLevels ?? [], effectiveDate, updateDto.confirmSupersede || updateDto.confirmBackdatedSwap);
     const predecessorEnd = dayBefore(effectiveDate);
 
     const ends = typeof updateDto.endDate === 'string' && updateDto.endDate !== entity.endDate;
@@ -1081,6 +1089,21 @@ function assertNotBackdatedSwap(superseded: BellSchedule[], effectiveDate: strin
     code: 'BELL_BACKDATED_SWAP',
     message: `This bell starts on ${effectiveDate}, before today, so it would end ${superseded.map((o) => o.bellScheduleName).join(', ')} in the past. Confirm the backdated change to go ahead.`,
     meta: { effectiveDate, bellScheduleIds: superseded.map((o) => o.bellScheduleId) },
+  });
+}
+
+/**
+ * #1749 — a school-wide bell replaces what runs before it (#1733), shifts
+ * included: that is how a school merges its shifts back. Ending another
+ * school-wide bell is the expected swap; ending bells with grades is not
+ * something a caller should do by accident, so it needs confirmation.
+ */
+function assertConfirmedMerge(superseded: BellSchedule[], gradeLevels: string[], effectiveDate: string, confirmed?: boolean): void {
+  if (confirmed || gradeLevels.length > 0 || !superseded.some((o) => (o.gradeLevels ?? []).length > 0)) return;
+  throw new ConflictException({
+    code: 'BELL_SUPERSEDES',
+    message: `This school-wide bell starts on ${effectiveDate} and would end ${superseded.map((o) => o.bellScheduleName).join(', ')} on ${dayBefore(effectiveDate)}. Confirm to replace them.`,
+    meta: { effectiveDate, endDate: dayBefore(effectiveDate), bellScheduleIds: superseded.map((o) => o.bellScheduleId) },
   });
 }
 

@@ -138,6 +138,12 @@ export const createBellScheduleSchema = z.object({
    * true. Not stored.
    */
   confirmBackdatedSwap: z.boolean().optional(),
+
+  /**
+   * #1749 — a school-wide bell that would end running bells with grades (the
+   * shifts) is refused with 409 BELL_SUPERSEDES unless this is true. Not stored.
+   */
+  confirmSupersede: z.boolean().optional(),
 });
 
 export type CreateBellScheduleDto = z.infer<typeof createBellScheduleSchema>;
@@ -316,6 +322,11 @@ export const applyBellSchedulePresetSchema = z.object({
 
   /** If true, the created schedule is promoted to school default. */
   isDefault: z.boolean().default(false),
+
+  /** #1749 — see `createBellScheduleSchema.confirmSupersede`. */
+  confirmSupersede: z.boolean().optional(),
+  /** #1727 — see `createBellScheduleSchema.confirmBackdatedSwap`. */
+  confirmBackdatedSwap: z.boolean().optional(),
 });
 
 export type ApplyBellSchedulePresetDto = z.infer<typeof applyBellSchedulePresetSchema>;

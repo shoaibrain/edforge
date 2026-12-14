@@ -14,20 +14,24 @@ const ctx: RequestContext = { tenantId: 't', userId: 'u', email: 'a@b.c', global
 
 const row = (date: string) => ({ tenantId: 't', entityKey: `SCHOOL#${SCHOOL}#DATE#${date}`, entityType: 'CALENDARDATE', schoolId: SCHOOL, date, calendarEvents: [], isInstructionalDay: true, isHoliday: false, isWeekend: false });
 
-function build(opts: { bell?: Record<string, unknown> | null; missing?: string[]; failing?: string[] } = {}) {
+function build(opts: { bell?: Record<string, unknown> | null; missing?: string[]; failing?: string[]; years?: Array<{ yearId: string; startDate: string; endDate: string }> } = {}) {
+  const written = new Map<string, Record<string, unknown>>();
   const getItem = jest.fn(async (_c: unknown, _t: string, key: string) => {
     if (key.includes('#BELL#')) return opts.bell === undefined ? { bellScheduleId: BELL, bellScheduleName: 'Exam Day', isActive: true } : opts.bell;
     const date = key.slice(key.lastIndexOf('#') + 1);
+    if (written.has(date)) return written.get(date);
     return opts.missing?.includes(date) ? undefined : row(date);
   });
+  const putItem = jest.fn(async (_c: unknown, item: Record<string, unknown>) => { written.set(item.date as string, item); });
   const updateItem = jest.fn(async (_c: unknown, _t: string, key: string) => {
     const date = key.slice(key.lastIndexOf('#') + 1);
     if (opts.failing?.includes(date)) throw new Error('ProvisionedThroughputExceededException');
     return row(date);
   });
-  const ddb = { getClient: jest.fn().mockResolvedValue({}), getItem, updateItem };
+  const ddb = { getClient: jest.fn().mockResolvedValue({}), getItem, updateItem, putItem };
   const audit = { emit: jest.fn().mockResolvedValue(undefined) };
-  return { svc: new CalendarDateService(ddb as never, {} as never, {} as never, {} as never, audit as never), getItem, updateItem, audit };
+  const listAcademicYears = jest.fn().mockResolvedValue({ items: opts.years ?? [{ yearId: 'y1', startDate: '2026-04-14', endDate: '2027-04-13' }] });
+  return { svc: new CalendarDateService(ddb as never, { listAcademicYears } as never, {} as never, {} as never, audit as never), getItem, updateItem, putItem, listAcademicYears, audit };
 }
 
 describe('bulkUpdateCalendarDatesSchema (#1638 B6)', () => {
@@ -74,9 +78,35 @@ describe('CalendarDateService.bulkUpdateCalendarDates — bell by date range (#1
     ]));
   });
 
-  it('counts a day with no calendar row as skipped', async () => {
-    const { svc } = build({ missing: ['2026-12-15'] });
-    expect(await svc.bulkUpdateCalendarDates(SCHOOL, { from: '2026-12-14', to: '2026-12-16', updates: { bellScheduleId: BELL } }, ctx)).toEqual({ updated: 2, skipped: 1 });
+  it('#1750: an ordinary day with no calendar row gets the school week\'s row, then the bell', async () => {
+    const { svc, putItem, updateItem, listAcademicYears } = build({ missing: ['2026-12-15', '2026-12-16'] });
+    expect(await svc.bulkUpdateCalendarDates(SCHOOL, { from: '2026-12-14', to: '2026-12-16', updates: { bellScheduleId: BELL } }, ctx)).toEqual({ updated: 3, skipped: 0 });
+    expect(putItem).toHaveBeenCalledTimes(2);
+    expect(listAcademicYears).toHaveBeenCalledTimes(1);
+    const [, seeded, condition] = putItem.mock.calls[0] as unknown as [unknown, Record<string, unknown>, string];
+    expect(condition).toBe('attribute_not_exists(entityKey)');
+    expect(seeded).toMatchObject({ date: '2026-12-15', academicYearId: 'y1', isInstructionalDay: true, isWeekend: false, isHoliday: false, updatedBy: 'SYSTEM' });
+    expect(updateItem).toHaveBeenCalledTimes(3);
+  });
+
+  it('#1750: a day outside every year is still skipped, and nothing is written for it', async () => {
+    const { svc, putItem } = build({ missing: ['2027-05-01'] });
+    expect(await svc.bulkUpdateCalendarDates(SCHOOL, { dates: ['2026-12-14', '2027-05-01'], updates: { bellScheduleId: BELL } }, ctx)).toEqual({ updated: 1, skipped: 1 });
+    expect(putItem).not.toHaveBeenCalled();
+  });
+
+  it('#1750: a single PATCH on an ordinary day writes the row too', async () => {
+    const { svc, putItem, updateItem } = build({ missing: ['2026-12-15'] });
+    await svc.updateCalendarDate(SCHOOL, '2026-12-15', { bellScheduleId: BELL }, ctx);
+    expect(putItem).toHaveBeenCalledTimes(1);
+    expect((updateItem.mock.calls[0] as unknown[])[4]).toMatchObject({ ':bellScheduleId': BELL });
+  });
+
+  it('#1750: a single PATCH outside every year is 404 DATE_OUTSIDE_SCHOOL_YEAR', async () => {
+    const { svc } = build({ missing: ['2027-05-01'] });
+    const err = await svc.updateCalendarDate(SCHOOL, '2027-05-01', { bellScheduleId: BELL }, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect(err.getResponse()).toMatchObject({ code: 'DATE_OUTSIDE_SCHOOL_YEAR' });
   });
 
   it('refuses an unknown or inactive bell before writing anything', async () => {

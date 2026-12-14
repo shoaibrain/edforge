@@ -280,9 +280,13 @@ export class CoursesService {
       expressionValues[':gradeLevel'] = filters.gradeLevel;
     }
 
-    if (filters?.isActive !== undefined) {
+    // #1751: a deleted course (isActive false) is left out unless asked for.
+    if (filters?.isActive === false) {
       filterParts.push('isActive = :isActive');
-      expressionValues[':isActive'] = filters.isActive;
+      expressionValues[':isActive'] = false;
+    } else {
+      filterParts.push('(attribute_not_exists(isActive) OR isActive = :isActive)');
+      expressionValues[':isActive'] = true;
     }
 
     if (filters?.archived === 'true') {
