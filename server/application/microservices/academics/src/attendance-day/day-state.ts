@@ -23,7 +23,6 @@ import {
 
 export const ATTENDING_STATUSES: ReadonlySet<string> = new Set(['present', 'late', 'tardy', 'remote', 'half_day', 'early_departure']);
 /** What a section that does not own the day may record once another section owns it. */
-export const NON_OWNER_STATUSES: ReadonlySet<string> = new Set(['late', 'tardy', 'excused']);
 
 export const isAttending = (status: string): boolean => ATTENDING_STATUSES.has(status);
 
@@ -62,9 +61,7 @@ export type SectionMutation =
   | { kind: 'set'; sectionId: string; status: string; reason?: string; environment?: string; at: string }
   | { kind: 'clear'; sectionId: string };
 
-export type ApplyOutcome =
-  | { ok: true; state: DayState; changed: boolean }
-  | { ok: false; code: 'ATTENDANCE_DAY_OWNED'; ownerSectionId: string; ownerStatus: string };
+export type ApplyOutcome = { ok: true; state: DayState; changed: boolean };
 
 export class AttendancePolicyUnavailableError extends Error {
   readonly code = 'ATTENDANCE_POLICY_UNAVAILABLE';
@@ -124,9 +121,11 @@ export function projectSchoolDay(
 }
 
 /**
- * Applies one section's create, update or clear. Refuses, without changing
- * anything, a non-owner section asserting presence or absence while another
- * section owns the day. A no-op leaves the version alone; a real change
+ * Applies one section's create, update or clear. Every section's own mark is
+ * recorded as given (a later class may mark the student absent: that is its
+ * event); under daily_presence the day stays with its first attending owner
+ * while that section still attends (#1659 decision, superseding the #1654
+ * refusal). A no-op leaves the version alone; a real change
  * advances the day version once and the section's own version once.
  */
 export function applySectionMutation(
@@ -141,12 +140,6 @@ export function applySectionMutation(
     if (!prev) return { ok: true, state, changed: false };
     delete sections[m.sectionId];
   } else {
-    if (state.policy === 'daily_presence' && !NON_OWNER_STATUSES.has(m.status)) {
-      const owner = state.ownerSectionId;
-      if (owner && owner !== m.sectionId) {
-        return { ok: false, code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: owner, ownerStatus: state.sections[owner].status };
-      }
-    }
     if (prev && prev.status === m.status && prev.reason === m.reason && prev.environment === m.environment) {
       return { ok: true, state, changed: false };
     }
