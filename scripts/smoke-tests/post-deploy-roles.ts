@@ -81,6 +81,7 @@ export const ROLE_MATRIX: readonly RoleProbe[] = [
   { path: '/finance/schools/{schoolId}/student-accounts/summary', expect: row(A, A, D, A, D, D, D, D, D) },
   { path: '/finance/schools/{schoolId}/invoices', expect: row(A, A, D, A, D, D, D, A, A) },
   { path: '/finance/schools/{schoolId}/student-accounts', expect: row(A, A, D, A, D, D, D, D, D) },
+  { path: '/finance/schools/{schoolId}/discount-rules', expect: row(A, A, D, A, D, D, D, D, D) },
   { path: '/finance/schools/{schoolId}/audit', expect: row(A, A, D, A, D, D, D, D, D) },
   { path: '/finance/schools/{schoolId}/payments', expect: row(A, A, D, A, D, D, D, D, D) },
 ];
