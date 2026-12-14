@@ -30,9 +30,6 @@ import {
   classroomFilterSchema,
   
   // Attendance schemas
-  createAttendanceSchema,
-  updateAttendanceSchema,
-  bulkAttendanceSchema,
   attendanceFilterSchema,
 
   // Grade schemas
@@ -300,9 +297,6 @@ export class ClassroomFilterDtoZ extends createZodDto(classroomFilterSchema) {}
 // Attendance DTOs
 // ============================================
 
-export class CreateAttendanceDtoZ extends createZodDto(createAttendanceSchema) {}
-export class UpdateAttendanceDtoZ extends createZodDto(updateAttendanceSchema) {}
-export class BulkAttendanceDtoZ extends createZodDto(bulkAttendanceSchema) {}
 export class AttendanceFilterDtoZ extends createZodDto(attendanceFilterSchema) {}
 
 // ============================================

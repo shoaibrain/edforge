@@ -157,6 +157,8 @@ export const bulkSectionAttendanceRecordSchema = z.object({
   excuseType: excuseTypeSchema.optional(),
   excuseReason: z.string().max(500).optional(),
   notes: z.string().max(200).optional(),
+  /** ATT-S1.03 (#1659): the row's version as loaded; 0 when the roll call showed no mark. Omitted: last write wins. */
+  expectedVersion: z.number().int().min(0).optional(),
 });
 
 export type BulkSectionAttendanceRecordDto = z.infer<typeof bulkSectionAttendanceRecordSchema>;
@@ -171,6 +173,8 @@ export const bulkSectionAttendanceSchema = z.object({
   schoolId: z.string().uuid(),
   academicYearId: z.string().uuid().optional(),
   records: z.array(bulkSectionAttendanceRecordSchema).min(1).max(500),
+  /** ATT-S1.03 (#1659): one per deliberate Save, reused on every retry of it, so a retry replays the first outcome. */
+  mutationId: z.string().uuid().optional(),
 });
 
 export type BulkSectionAttendanceDto = z.infer<typeof bulkSectionAttendanceSchema>;
@@ -191,6 +195,20 @@ export const bulkSectionAttendanceResponseSchema = z.object({
     studentId: z.string(),
     error: z.string(),
   })).default([]),
+  /**
+   * ATT-S1.03 (#1659): one outcome per row, when the day-state protocol saved
+   * the batch. `refused` and `conflict` rows were not saved; the rest were.
+   */
+  outcomes: z.array(z.object({
+    studentId: z.string(),
+    result: z.enum(['created', 'updated', 'cleared', 'unchanged', 'conflict', 'refused', 'failed']),
+    version: z.number().int().min(0).optional(),
+    code: z.string().optional(),
+    currentVersion: z.number().int().min(0).optional(),
+    ownerSectionId: z.string().optional(),
+    ownerStatus: z.string().optional(),
+    replayed: z.boolean().optional(),
+  })).optional(),
 });
 
 export type BulkSectionAttendanceResponseDto = z.infer<typeof bulkSectionAttendanceResponseSchema>;

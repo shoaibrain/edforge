@@ -269,6 +269,36 @@ describe('SectionsService', () => {
       expect(result.sectionNumber).toBe('001');
     });
 
+    describe('#1720 — concurrent edits', () => {
+      it('two edits against the same read: the second, with a stale expectedVersion, is refused', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection({ version: 2 }));
+        await expect(service.updateSection('section-001', 'school-001', { sectionName: 'B', expectedVersion: 1 }, mockContext))
+          .rejects.toMatchObject({ response: { code: 'SECTION_VERSION_CONFLICT', meta: { currentVersion: 2 } } });
+        expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+      });
+
+      it('the current version is accepted, and the response carries the new version', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection({ version: 2 }));
+        mockDynamoDBClient.updateItem.mockResolvedValue(makeMockSection({ sectionName: 'B', version: 3 }));
+        const r = await service.updateSection('section-001', 'school-001', { sectionName: 'B', expectedVersion: 2 }, mockContext);
+        expect(r.version).toBe(3);
+        expect(mockDynamoDBClient.updateItem.mock.calls[0][4]).toMatchObject({ ':currentVersion': 2 });
+      });
+
+      it('an edit that loses the write race between read and write is a 409, not a 500', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection({ version: 2 }));
+        mockDynamoDBClient.updateItem.mockRejectedValue(Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' }));
+        await expect(service.updateSection('section-001', 'school-001', { sectionName: 'B' }, mockContext))
+          .rejects.toMatchObject({ response: { code: 'SECTION_VERSION_CONFLICT' } });
+      });
+
+      it('an edit without expectedVersion still works (clients move to sending it)', async () => {
+        mockDynamoDBClient.getItem.mockResolvedValue(makeMockSection({ version: 2 }));
+        mockDynamoDBClient.updateItem.mockResolvedValue(makeMockSection({ sectionName: 'B', version: 3 }));
+        await expect(service.updateSection('section-001', 'school-001', { sectionName: 'B' }, mockContext)).resolves.toBeDefined();
+      });
+    });
+
     it('should throw NotFoundException if section does not exist', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 
