@@ -39,6 +39,7 @@ import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { feeRestrictsEnrollmentType, toFeeEnrollmentType } from '../fee-structures/fee-applicability';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
+import { daysBetween } from '../common/utils/school-days';
 import {
   computeStandard, matchesAgreementStanding, sortAgreementRows, summarizeAgreementRows,
   type AgreementListSort, type AgreementStanding, type ListRowFacts, type SummaryRow,
@@ -67,7 +68,7 @@ import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { billingAgreementEntityToDto } from '../common/mappers/billing-agreement.mapper';
 import { isInvoiceOverdue } from '../common/mappers/invoice.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import type { ActivateAgreementDtoZ, CancelAgreementDtoZ } from '../common/dto/zod-dtos';
+import type { ActivateAgreementDtoZ, CancelAgreementDtoZ, EndAgreementDtoZ } from '../common/dto/zod-dtos';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { agreementDateRefusal, agreementDateWarnings } from '@aibrains/shared-types';
 import type {
@@ -914,6 +915,156 @@ export class AgreementsService {
     );
 
     return billingAgreementEntityToDto(cancelled);
+  }
+
+  /**
+   * #1493 — end an agreement after settling it. Refused (409
+   * AGREEMENT_HAS_OPEN_BALANCE, with each invoice's open share) while an
+   * invoice the chain priced still owes: any invoice for an end now, an
+   * overdue one for a scheduled end. `mistake` only while the chain priced
+   * no invoice. Money paid past the end (collected less the agreement's worth
+   * up to `endsOn`, pro-rata by days of the term) needs a refund-or-keep
+   * choice (409 PAID_AHEAD_DECISION_REQUIRED), recorded with the end; the
+   * refund itself is made through the refund flow. An end after today keeps
+   * the agreement active and shortens its term to `endsOn`, so later bills
+   * go back to standard.
+   */
+  async end(
+    schoolId: string,
+    agreementId: string,
+    dto: EndAgreementDtoZ,
+    context: RequestContext,
+  ): Promise<{ agreement: BillingAgreement; endsOn: string; scheduled: boolean; paidAhead: { amount: number; action?: 'refund' | 'keep' } }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.loadAgreement(client, context.tenantId, schoolId, agreementId);
+    if (!existing) {
+      throw new NotFoundException({ code: FinanceErrors.AGREEMENT_NOT_FOUND, message: `Agreement ${agreementId} not found` });
+    }
+    this.assertVersionMatch(existing, dto.version);
+    const today = await this.schoolToday(context);
+    const endsOn = dto.mode === 'mistake' ? today : dto.mode === 'termEnd' ? existing.effectiveTo : dto.endsOn;
+    if (!endsOn || endsOn < existing.effectiveFrom || endsOn > existing.effectiveTo) {
+      throw new BadRequestException({
+        code: FinanceErrors.INVALID_DATE_RANGE,
+        message: `endsOn must be a date from ${existing.effectiveFrom} to ${existing.effectiveTo}`,
+      });
+    }
+    const scheduled = dto.mode !== 'mistake' && endsOn > today;
+    if (scheduled && existing.status !== 'active') assertAgreementTransition(existing.status, 'active');
+    if (!scheduled) assertAgreementTransition(existing.status, 'cancelled');
+
+    const chainId = agreementChainIdOf(existing);
+    const chainStudents = [...new Set([existing, ...(await this.loadChain(client, schoolId, chainId, context))].flatMap((a) => a.studentIds ?? []))];
+    const invoices: InvoiceEntity[] = [];
+    for (const studentId of chainStudents) {
+      invoices.push(...(await this.queryStudentInvoicesExhaustive(
+        client, studentId, 'schoolId = :schoolId AND agreementChainId = :chainId', { ':schoolId': schoolId, ':chainId': chainId }, undefined, context,
+      )).filter((inv) => inv.agreementChainId === chainId && (inv as { isActive?: boolean }).isActive !== false && inv.status !== 'cancelled'));
+    }
+    const billed = invoices.filter((inv) => billedByChain(inv, chainId));
+
+    if (dto.mode === 'mistake' && invoices.length > 0) {
+      throw new ConflictException({
+        code: FinanceErrors.AGREEMENT_MISTAKE_AFTER_BILLING,
+        message: 'This agreement has priced invoices, so it cannot be ended as a mistake. End it on a date instead.',
+        invoiceCount: invoices.length,
+      });
+    }
+
+    const open = billed
+      .map((inv) => ({ inv, figures: agreementInvoiceFigures(inv) }))
+      .filter(({ inv, figures }) => figures.outstanding > 0 && (!scheduled || isInvoiceOverdue(inv, today)))
+      .map(({ inv, figures }) => ({
+        invoiceId: inv.invoiceId,
+        invoiceNumber: inv.invoiceNumber,
+        studentId: inv.studentId,
+        dueDate: inv.dueDate,
+        amountDue: round2(inv.amountDue ?? 0),
+        agreementShare: figures.outstanding,
+      }));
+    if (open.length > 0) {
+      throw new ConflictException({
+        code: FinanceErrors.AGREEMENT_HAS_OPEN_BALANCE,
+        message: `${open.length} invoice(s) this agreement priced still owe money. Collect or write them off, then end the agreement.`,
+        openInvoices: open,
+        openAmount: round2(open.reduce((n, o) => n + o.agreementShare, 0)),
+      });
+    }
+
+    const collected = billed.reduce((n, inv) => n + agreementInvoiceFigures(inv).paid, 0);
+    const agreed = [...studentAmounts(existing.terms).values()].reduce((n, v) => n + v, 0);
+    const termDays = daysBetween(existing.effectiveFrom, existing.effectiveTo) + 1;
+    const elapsedDays = Math.min(termDays, Math.max(0, daysBetween(existing.effectiveFrom, endsOn) + 1));
+    const paidAheadAmount = round2(Math.max(0, collected - (agreed * elapsedDays) / termDays));
+    if (paidAheadAmount > 0 && !dto.paidAhead) {
+      throw new ConflictException({
+        code: FinanceErrors.PAID_AHEAD_DECISION_REQUIRED,
+        message: `${paidAheadAmount} was paid for the time after ${endsOn}. Choose to refund it or keep it.`,
+        paidAhead: { amount: paidAheadAmount },
+        endsOn,
+      });
+    }
+    const paidAhead = { amount: paidAheadAmount, ...(paidAheadAmount > 0 && dto.paidAhead ? { action: dto.paidAhead.action } : {}) };
+    const note = `${dto.reason} [ended ${dto.mode} on ${endsOn}${paidAheadAmount > 0 ? `; paid ahead ${paidAheadAmount}: ${dto.paidAhead!.action}` : ''}]`;
+
+    if (!scheduled) {
+      const agreement = await this.cancel(schoolId, agreementId, { version: dto.version, reason: note }, context);
+      return { agreement, endsOn, scheduled: false, paidAhead };
+    }
+
+    const now = new Date().toISOString();
+    const shortened: BillingAgreementEntity = {
+      ...existing,
+      effectiveTo: endsOn,
+      version: existing.version + 1,
+      updatedAt: now,
+      updatedBy: context.userId,
+    };
+    const tableName = this.dynamoDBClient.getTableName();
+    const items: any[] = [{
+      Put: {
+        TableName: tableName,
+        Item: shortened as any,
+        ConditionExpression: 'version = :expectedVersion AND #st = :active',
+        ExpressionAttributeNames: { '#st': 'status' },
+        ExpressionAttributeValues: { ':expectedVersion': existing.version, ':active': 'active' },
+      },
+    }];
+    const descriptors: TransactItemDescriptor[] = [{ kind: 'agreement' }];
+    for (const studentId of existing.studentIds) {
+      items.push(this.buildPointerPut(tableName, schoolId, studentId, shortened, context));
+      descriptors.push({ kind: 'pointer-put', studentId });
+      items.push({
+        Update: {
+          TableName: tableName,
+          Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.agreementActiveLock(schoolId, studentId) },
+          UpdateExpression: 'SET effectiveTo = :effectiveTo, #ttl = :ttl',
+          ConditionExpression: 'agreementId = :id',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: {
+            ':id': existing.agreementId,
+            ':effectiveTo': endsOn,
+            ':ttl': createAgreementActiveLockEntity(context.tenantId, schoolId, studentId, { agreementId, effectiveTo: endsOn }, context.userId).ttl,
+          },
+        },
+      });
+      descriptors.push({ kind: 'lock-update', studentId });
+    }
+    items.push({
+      Put: {
+        TableName: tableName,
+        Item: agreementAuditFor(context.tenantId, shortened, 'updated', this.actor(context), { reason: note, occurredAt: now }) as any,
+      },
+    });
+    descriptors.push({ kind: 'audit' });
+    await this.executeTransact(client, items, descriptors);
+    this.auditLogger.log(
+      AuditAction.AGREEMENT_CANCELLED,
+      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
+      { type: 'AGREEMENT', id: agreementId, name: existing.title },
+      { schoolId, scheduledEnd: endsOn, reason: dto.reason },
+    );
+    return { agreement: billingAgreementEntityToDto(shortened), endsOn, scheduled: true, paidAhead };
   }
 
   // ==========================================================================
