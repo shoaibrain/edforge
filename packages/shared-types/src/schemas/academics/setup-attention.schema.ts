@@ -35,6 +35,9 @@ export const ATTENTION_KINDS = [
   'teacher_clash',
   'no_days_off',
   'small_roster',
+  'tax_ids',
+  'grading_unconfirmed',
+  'exam_not_ready',
 ] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
@@ -79,6 +82,31 @@ export const attentionItemSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('no_days_off'), ...base, academicYearId: z.string() }),
   /** Classrooms of the same class group with fewer students than the group's largest classroom. */
   z.object({ kind: z.literal('small_roster'), ...base, sectionNumber: z.string(), groupSize: z.number().int() }),
+  /** The PAN or VAT number printed on receipts is missing (PAN) or a placeholder such as all zeros. */
+  z.object({
+    kind: z.literal('tax_ids'),
+    ...base,
+    pan: z.enum(['missing', 'placeholder', 'ok']),
+    vat: z.enum(['missing', 'placeholder', 'ok']),
+  }),
+  /** The grading scale and pass mark in use are the app's defaults, never saved by the school. */
+  z.object({
+    kind: z.literal('grading_unconfirmed'),
+    ...base,
+    policyId: z.string().nullable(),
+    policyName: z.string().nullable(),
+    passMark: z.number().nullable(),
+  }),
+  /** An exam starting within three weeks that has no papers, or is still a draft. */
+  z.object({
+    kind: z.literal('exam_not_ready'),
+    ...base,
+    examId: z.string(),
+    examName: z.string(),
+    startDate: dateSchema,
+    papers: z.number().int(),
+    status: z.string(),
+  }),
 ]);
 export type AttentionItemDto = z.infer<typeof attentionItemSchema>;
 

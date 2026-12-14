@@ -4,6 +4,7 @@ import {
   SectionAttentionService,
   datesToCheck,
   findAttention,
+  taxIdState,
   type AttentionInputs,
 } from './section-attention.service';
 import { SectionsController } from './sections.controller';
@@ -155,6 +156,33 @@ describe('findAttention', () => {
   });
 });
 
+describe('school-owned settings', () => {
+  it('calls a blank PAN, or a PAN or VAT of one repeated digit or no digits, a placeholder', () => {
+    expect(['', undefined, '0000000000000', '000-000-000', '111111111', 'N/A', '123456789'].map(taxIdState))
+      .toEqual(['missing', 'missing', 'placeholder', 'placeholder', 'placeholder', 'placeholder', 'ok']);
+    expect(findAttention(input({ taxIds: { panNumber: '0000000000000' } }))).toContainEqual({ kind: 'tax_ids', severity: 'blocker', pan: 'placeholder', vat: 'missing', sections: [] });
+    expect(findAttention(input({ taxIds: { panNumber: '301234567' } })).filter((i) => i.kind === 'tax_ids')).toEqual([]);
+    expect(findAttention(input({ taxIds: { panNumber: '301234567', vatNumber: '000' } }))).toContainEqual(expect.objectContaining({ kind: 'tax_ids', pan: 'ok', vat: 'placeholder' }));
+  });
+
+  it('asks the school to confirm a grading policy only while it is the untouched default', () => {
+    const g = (state: 'seed' | 'none' | 'saved') => ({ state, policyId: 'p', policyName: 'PABSON', passMark: 35 });
+    expect(findAttention(input({ grading: g('seed') }))).toContainEqual({ kind: 'grading_unconfirmed', severity: 'check', policyId: 'p', policyName: 'PABSON', passMark: 35, sections: [] });
+    expect(findAttention(input({ grading: g('none') })).map((i) => i.kind)).toContain('grading_unconfirmed');
+    expect(findAttention(input({ grading: g('saved') })).map((i) => i.kind)).not.toContain('grading_unconfirmed');
+  });
+
+  it('flags an exam starting within three weeks with no papers, or still a draft', () => {
+    const exam = (o: Partial<{ examId: string; startDate: string; endDate: string; status: string; papers: number }>) => ({
+      examId: 'e', examName: 'Exam', startDate: '2026-12-20', endDate: '2026-12-28', status: 'scheduled', papers: 6, ...o,
+    });
+    const kinds = (exams: ReturnType<typeof exam>[]) => findAttention(input({ today: '2026-12-14', exams })).filter((i) => i.kind === 'exam_not_ready');
+    expect(kinds([exam({ papers: 0 })])).toEqual([expect.objectContaining({ severity: 'blocker', papers: 0 })]);
+    expect(kinds([exam({ status: 'draft' })])).toEqual([expect.objectContaining({ severity: 'check', status: 'draft' })]);
+    expect(kinds([exam({}), exam({ papers: 0, startDate: '2027-01-10', endDate: '2027-01-15' }), exam({ papers: 0, status: 'closed' }), exam({ papers: 0, endDate: '2026-12-10', startDate: '2026-12-01' })])).toEqual([]);
+  });
+});
+
 describe('datesToCheck', () => {
   it('takes the next school day of each weekday within two weeks, skipping holidays', () => {
     const days = ['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21'].map((date) => {
@@ -172,12 +200,18 @@ describe('SectionAttentionService', () => {
     const dynamo = {
       getClient: jest.fn().mockResolvedValue({}),
       batchGetItems: jest.fn().mockResolvedValue([{ courseId: 'c', gradeLevels: ['4'] }]),
+      getItem: jest.fn().mockResolvedValue(null),
+      queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => ({
+        items: prefix.startsWith('exam#') ? [{ entityType: 'EXAM', examId: 'e1', examName: 'Second Term', startDate: '2026-12-20', endDate: '2026-12-28', status: 'scheduled', isActive: true }] : [],
+        hasMore: false,
+      })),
     };
     const identity = {
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       listClassPeriods: jest.fn().mockResolvedValue([]),
       getSchoolStaff: o.staff ? jest.fn().mockRejectedValue(o.staff) : jest.fn().mockResolvedValue({ items: [{ staffId: 't1', firstName: 'T', lastSurname: 'One', employmentStatus: 'resigned' }], hasMore: false }),
       getShiftDay: o.shift ? jest.fn().mockRejectedValue(o.shift) : jest.fn().mockResolvedValue(null),
+      getBranding: jest.fn().mockResolvedValue({ branding: { panNumber: '0000000000000' } }),
     };
     const scope = { resolveScope: jest.fn().mockResolvedValue({ type: o.scope ?? 'school' }) };
     const rules = { yearSections: jest.fn().mockResolvedValue(sections) };
@@ -195,7 +229,9 @@ describe('SectionAttentionService', () => {
     const out = await service.attention({ schoolId: SCHOOL, view: 'attention', date: '2026-12-14' }, ctx);
     expect(identity.getShiftDay).toHaveBeenCalledWith(SCHOOL, '2026-12-15', ctx);
     expect(out).toMatchObject({ schoolId: SCHOOL, academicYearId: YEAR, checkedDates: ['2026-12-15'], unchecked: [] });
-    expect(out.items.map((i) => i.kind)).toEqual(['inactive_teacher', 'no_meetings', 'no_days_off']);
+    expect(out.items.map((i) => i.kind)).toEqual(['inactive_teacher', 'no_meetings', 'exam_not_ready', 'tax_ids', 'no_days_off', 'grading_unconfirmed']);
+    expect(out.items.find((i) => i.kind === 'exam_not_ready')).toMatchObject({ severity: 'blocker', examName: 'Second Term', papers: 0 });
+    expect(out.items.find((i) => i.kind === 'grading_unconfirmed')).toMatchObject({ policyId: null, passMark: null });
     expect(out.items[1].sections[0].gradeLevels).toEqual(['4']);
   });
 
