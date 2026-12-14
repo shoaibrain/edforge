@@ -15,15 +15,12 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { addDaysUTC } from '../common/school-calendar';
-import { isEnrolled, readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
+import { readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
 import {
   GSIKeyBuilder,
   RequestContext,
 } from '../common/entities/base.entity';
 import { CourseSection } from '../common/entities/course.entity';
-import { SchoolAttendance } from '../common/entities/school-attendance.entity';
-import { drainSectionAttendanceForDate, granularStudentSets } from '../common/services/section-attendance-granular.util';
-import { attendanceRateWeight, PLATFORM_ATTENDANCE_COUNTING_POLICY } from '@aibrains/shared-types';
 import {
   DashboardOverviewDto,
   DashboardEnrollmentSummary,
@@ -272,117 +269,33 @@ export class DashboardService {
   }
 
   // --------------------------------------------------------------------------
-  // Today's Attendance Summary (mirrors AttendanceService.getDailyAttendanceSummary)
+  // Today's attendance: the attendance service's daily figure (#1796), never a recount
   // --------------------------------------------------------------------------
 
   private async queryAttendanceSummary(
-    client: any,
+    _client: unknown,
     context: RequestContext,
     schoolId: string,
     date: string,
     academicYearId: string,
   ): Promise<DashboardAttendanceSummary | null> {
+    if (!this.attendanceService) return null;
     try {
-      this.logger.debug(`queryAttendanceSummary: querying attendance for schoolId=${schoolId}, date=${date}`);
-      // Query attendance records for this school+date via GSI3
-      const result = await this.dynamoDBClient.queryGSI<SchoolAttendance>(
-        client,
-        'GSI3',
-        GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date),
-        'SCH_ATTEND#',
-        'begins_with',
-        undefined,
-        undefined,
-        undefined,
-        1000,
-      );
-
-      // Row-level security
-      const scope = await this.dataScopeService.resolveScope(
-        context.userId,
-        schoolId,
-        context,
-      );
-      const scopedAttendance = this.dataScopeService.filterByStudentScope(
-        scope,
-        result.items,
-      );
-
-      // Get enrollment count for totalStudents denominator
-      let totalStudents = scopedAttendance.length;
-      try {
-        const enrolled = academicYearId
-          ? (await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId)).filter((e) => isEnrolled(e.status))
-          : [];
-        const scopedEnrollments = this.dataScopeService.filterByStudentScope(scope, enrolled);
-        if (scopedEnrollments.length > 0) {
-          totalStudents = scopedEnrollments.length;
-        }
-      } catch {
-        // Fall back to attendance record count
-      }
-
-      const summary: DashboardAttendanceSummary = {
+      const day = await this.attendanceService.getDailyAttendanceSummary(schoolId, date, context, academicYearId || undefined, undefined, true);
+      return {
         date,
-        totalStudents,
-        totalRecorded: scopedAttendance.length,
-        present: 0,
-        absent: 0,
-        late: 0,
-        excused: 0,
-        halfDay: 0,
-        remote: 0,
-        attendanceRate: 0,
+        totalStudents: day.totalStudents,
+        totalRecorded: day.totalRecorded ?? 0,
+        present: day.present,
+        absent: day.absent,
+        late: day.late,
+        excused: day.excused,
+        halfDay: day.halfDay,
+        remote: day.remote ?? 0,
+        attendanceRate: day.attendanceRate,
+        ...(day.coveragePct !== undefined && { coveragePct: day.coveragePct }),
+        ...(day.unknownStatusRecords && { unknownStatusRecords: day.unknownStatusRecords }),
       };
-
-      // present/absent/excused are the exclusive daily partition; late/half_day/
-      // remote are distinct-student overlays (direct rows here, section rows
-      // unioned below) — see section-attendance-granular.util.
-      const lateStudents = new Set<string>();
-      const halfDayStudents = new Set<string>();
-      const remoteStudents = new Set<string>();
-      for (const record of scopedAttendance) {
-        const status = (record.status || '').toLowerCase();
-        if (status === 'present') summary.present++;
-        else if (status === 'absent') summary.absent++;
-        else if (status === 'late' || status === 'tardy') lateStudents.add(record.studentId);
-        else if (status === 'excused') summary.excused++;
-        else if (status === 'half_day' || status === 'half-day') halfDayStudents.add(record.studentId);
-        else if (status === 'remote') remoteStudents.add(record.studentId);
-        else summary.present++; // Default unknown to present
-      }
-
-      // Rate via the shared attendanceRateWeight (excused→0, half_day→0.5) over the
-      // SCH_ATTEND records, so the home dashboard matches the attendance-overview
-      // rate EXACTLY (it previously used a divergent present+late+remote+excused
-      // formula). Computed from the records, so the section overlays never feed it.
-      const attendingWeight = scopedAttendance.reduce(
-        (w, r) => w + attendanceRateWeight(r.status, PLATFORM_ATTENDANCE_COUNTING_POLICY),
-        0,
-      );
-      summary.attendanceRate =
-        totalStudents > 0
-          ? Math.round((attendingWeight / totalStudents) * 10000) / 100
-          : 0;
-
-      // S6 dashboard-truth: union the section layer's granular statuses into the
-      // display overlays (post-collapse the daily aggregate is present|excused|absent).
-      // Bounded read; degrades to direct-only on failure.
-      try {
-        const secRows = await drainSectionAttendanceForDate(this.dynamoDBClient, client, context.tenantId, schoolId, date, this.logger);
-        const sets = granularStudentSets(this.dataScopeService.filterByStudentScope(scope, secRows));
-        for (const id of sets.late) lateStudents.add(id);
-        for (const id of sets.halfDay) halfDayStudents.add(id);
-        for (const id of sets.remote) remoteStudents.add(id);
-      } catch (err) {
-        this.logger.warn(`queryAttendanceSummary: section-granular overlay read failed for ${schoolId} ${date}; using direct-only: ${(err as Error).message}`);
-      }
-      summary.late = lateStudents.size;
-      summary.halfDay = halfDayStudents.size;
-      summary.remote = remoteStudents.size;
-
-      this.logger.debug(`queryAttendanceSummary: totalStudents=${totalStudents}, totalRecorded=${scopedAttendance.length}, attendanceRate=${summary.attendanceRate}%`);
-      return summary;
     } catch (error) {
       this.logger.error(
         `Attendance summary failed for school=${schoolId} date=${date}`,

@@ -7,6 +7,7 @@ import { Logger } from '@nestjs/common';
 import { readYearEnrollments, summariseEnrollments } from './enrollment-counts';
 import { EnrollmentService } from './enrollment.service';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { AttendanceService } from '../attendance/attendance.service';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 
 const T = 'tenant-1';
@@ -128,7 +129,9 @@ describe('the dashboard overview and the enrollment summary agree (CORE-12.B01)'
       if (sk.startsWith('ENROLLMENT#')) return page(enrollments);
       return page([]);
     });
-    const overview = await new DashboardService(db as never, dataScope('school') as never).getOverview(SCHOOL, AY, '2026-11-21', { ...(ctx as object), userId: 'p-att' } as never);
+    // #1796: the dashboard reads the attendance service's daily figure.
+    const attendance = new AttendanceService(db as never, {} as never, {} as never, dataScope('school') as never);
+    const overview = await new DashboardService(db as never, dataScope('school') as never, undefined, attendance).getOverview(SCHOOL, AY, '2026-11-21', { ...(ctx as object), userId: 'p-att' } as never);
     expect(overview.attendance?.totalStudents).toBe(2);
   });
 

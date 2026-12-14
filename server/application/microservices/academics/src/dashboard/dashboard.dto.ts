@@ -27,7 +27,11 @@ export interface DashboardAttendanceSummary {
   excused: number;
   halfDay: number;
   remote: number;
-  attendanceRate: number;
+  /** Attended ÷ students marked (#1789); null when nobody is marked. */
+  attendanceRate: number | null;
+  /** Students marked ÷ enrolled; absent when enrolment could not be read. */
+  coveragePct?: number;
+  unknownStatusRecords?: number;
 }
 
 export interface DashboardOverviewDto {
