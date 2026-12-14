@@ -1534,7 +1534,7 @@ describe('SchoolsService', () => {
       await expect(
         service.updateConfiguration(
           'school-does-not-exist',
-          { timezone: 'Asia/Kathmandu' },
+          { periodDuration: 40 },
           mockContext,
         ),
       ).rejects.toThrow(NotFoundException);
@@ -1562,9 +1562,18 @@ describe('SchoolsService', () => {
 
     it('refuses any other field from a Principal with CONFIG_FIELD_ADMIN_ONLY', async () => {
       await expect(
-        service.updateConfiguration('school-1', { attendanceBacklogDays: 10, timezone: 'UTC' }, principalCtx),
+        service.updateConfiguration('school-1', { attendanceBacklogDays: 10, periodDuration: 40 }, principalCtx),
       ).rejects.toMatchObject({ response: { code: 'CONFIG_FIELD_ADMIN_ONLY' } });
       expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('ignores regional attributes stored on a legacy config row (#806)', async () => {
+      mockDynamoDBClient.getItem
+        .mockResolvedValueOnce({ role: 'Principal', isActive: true })
+        .mockResolvedValueOnce({ ...config, dateFormat: 'YYYY/MM/DD', timeFormat: '24h', locale: 'ne-NP' })
+        .mockResolvedValueOnce(mockSchool);
+      const out = await service.updateConfiguration('school-1', {}, principalCtx);
+      for (const field of ['timezone', 'locale', 'dateFormat', 'timeFormat']) expect(out).not.toHaveProperty(field);
     });
 
     it('refuses a Teacher, and a Principal of another school', async () => {

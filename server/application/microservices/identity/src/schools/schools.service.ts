@@ -38,6 +38,7 @@ import {
   createDepartmentEntity,
   createSchoolConfigEntity,
   getDefaultConfigForCountry,
+  getSchoolRegionForCountry,
 } from '../common/entities/department.entity';
 import { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import {
@@ -354,6 +355,7 @@ export class SchoolsService {
     const schoolId = uuid();
     const countryCode = (createDto.address as any)?.country || 'USA';
     const countryDefaults = getDefaultConfigForCountry(countryCode);
+    const region = getSchoolRegionForCountry(countryCode);
 
     // Sprint C Gap 1: PABSON tenants must populate `emisSchoolCode` at school
     // creation. The IEMIS school code anchors:
@@ -521,8 +523,8 @@ export class SchoolsService {
         principalName: createDto.principalName,
         principalEmail: createDto.principalEmail,
         status: 'setup',
-        timezone: createDto.timezone || countryDefaults.timezone,
-        locale: createDto.locale || countryDefaults.locale,
+        timezone: createDto.timezone || region.timezone,
+        locale: createDto.locale || region.locale,
         academicCalendarType: createDto.academicCalendarType || countryDefaults.academicCalendarType,
         calendarSystem:
           (createDto as any).calendarSystem ||
@@ -584,9 +586,7 @@ export class SchoolsService {
       schoolId,
       {
         ...countryDefaults,
-        timezone: createDto.timezone || countryDefaults.timezone,
         academicCalendarType: createDto.academicCalendarType || countryDefaults.academicCalendarType,
-        locale: createDto.locale || countryDefaults.locale,
         attendancePolicy: inheritedAttendancePolicy,
         createdAt: now,
         createdBy: context.userId,
@@ -1766,9 +1766,7 @@ export class SchoolsService {
     const names: Record<string, string> = {};
 
     // Use expression attribute names for all fields to avoid DynamoDB reserved keyword issues
-    // (e.g., 'timezone', 'locale' are reserved keywords)
     const simpleFields = [
-      'timezone', 'locale', 'dateFormat', 'timeFormat',
       'academicCalendarType', 'attendanceRequired', 'attendancePolicy', 'startTime', 'endTime',
       'periodDuration', 'notificationsEnabled', 'emailNotifications', 'smsNotifications',
       'attendanceBacklogDays',
@@ -1934,15 +1932,11 @@ export class SchoolsService {
   ): SchoolConfigResponseDto {
     return {
       schoolId: config.schoolId,
-      timezone: config.timezone,
-      locale: config.locale,
       // S0.4: surface the school's calendarSystem on the configuration
       // response. Lives on the School entity, not on SchoolConfiguration —
       // we read-through so frontend DateInput consumers can route to the
       // right picker from a single config GET.
       calendarSystem: school?.calendarSystem,
-      dateFormat: config.dateFormat,
-      timeFormat: config.timeFormat,
       // S0.2: academicCalendarType removed from configuration response —
       // AcademicYear.calendarType is authoritative. Legacy rows in DDB
       // may still carry the field; we simply stop surfacing it.
