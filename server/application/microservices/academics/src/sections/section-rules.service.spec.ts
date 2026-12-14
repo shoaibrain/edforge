@@ -58,6 +58,16 @@ describe('classroom clashes (ACAD-3.B09)', () => {
     ]);
   });
 
+  it('warns, never refuses, when the person is a co-teacher or support teacher in either classroom (FE#1050)', () => {
+    const draft = (classroomPosition: 'TeacherOfRecord' | 'SupportTeacher') => ({
+      academicYearId: YEAR, staff: [{ staffId: 'teacher-1', classroomPosition }], meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+    });
+    expect(clashIssues(draft('TeacherOfRecord'), [other], [0, 1]).map((i) => i.severity)).toEqual(['error']);
+    expect(clashIssues(draft('SupportTeacher'), [other], [0, 1]).map((i) => i.severity)).toEqual(['warning']);
+    const supportThere = { ...other, primaryTeacherId: 'teacher-2', staff: [{ staffId: 'teacher-2', classroomPosition: 'TeacherOfRecord' }, { staffId: 'teacher-1', classroomPosition: 'SupportTeacher' }] };
+    expect(clashIssues(draft('TeacherOfRecord'), [supportThere as never], [0, 1]).map((i) => i.severity)).toEqual(['warning']);
+  });
+
   it('a room given only as roomId clashes with a different teacher in the same period', () => {
     const roomOnly = section({ sectionId: 's3', sectionNumber: 'C', courseName: 'Art', primaryTeacherId: 'teacher-2', roomId: 'room-9', meetings: [{ dayOfWeek: 1, classPeriodId: P1 }] });
     const issues = clashIssues({

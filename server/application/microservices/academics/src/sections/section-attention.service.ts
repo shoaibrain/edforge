@@ -164,9 +164,11 @@ export function teacherClashItems(input: AttentionInputs): AttentionItemDto[] {
   }
   const nameOf = (staffId: string, ...sections: CourseSection[]) =>
     input.staff?.get(staffId)?.name ?? sections.find((s) => s.primaryTeacherId === staffId && s.primaryTeacherName)?.primaryTeacherName ?? null;
+  const leads = (staffId: string, s: CourseSection) => currentStaff(s).some((m) => m.staffId === staffId && m.classroomPosition === 'TeacherOfRecord');
   return [...found.values()].map((r) => ({
     kind: 'teacher_clash' as const,
-    severity: 'blocker' as const,
+    // A co-teacher or support teacher in either classroom may be the school's own arrangement: the admin checks it.
+    severity: leads(r.staffId, r.a) && leads(r.staffId, r.b) ? ('blocker' as const) : ('check' as const),
     staffId: r.staffId,
     staffName: nameOf(r.staffId, r.a, r.b),
     periodName: input.periodNames.get(r.classPeriodId) ?? null,

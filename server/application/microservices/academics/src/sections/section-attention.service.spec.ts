@@ -112,9 +112,15 @@ describe('findAttention', () => {
     const times = new Map([[M(1), { start: 345, end: 380 }], ['other-set-1', { start: 360, end: 400 }]]);
     const items = findAttention(input({ sections: [english, science], times, periodNames: new Map([[M(1), 'Morning 1']]) }));
     expect(items).toEqual([{
-      kind: 'teacher_clash', severity: 'blocker', staffId: 'sunil', staffName: 'Sunil J', periodName: 'Morning 1', weekdays: [0, 1],
+      kind: 'teacher_clash', severity: 'check', staffId: 'sunil', staffName: 'Sunil J', periodName: 'Morning 1', weekdays: [0, 1],
       sections: [expect.objectContaining({ sectionId: '7 Science' }), expect.objectContaining({ sectionId: '9 English' })],
     }]);
+  });
+
+  it('calls it a blocker only when the person is the teacher of record in both classes', () => {
+    const a = section('A', { meetings: [{ dayOfWeek: 1, classPeriodId: M(1) }] });
+    const b = section('B', { meetings: [{ dayOfWeek: 1, classPeriodId: M(1) }] });
+    expect(findAttention(input({ sections: [a, b] }))).toEqual([expect.objectContaining({ kind: 'teacher_clash', severity: 'blocker', staffId: 't1' })]);
   });
 
   it('does not call two terms of the same year, or a past staff member, a clash', () => {
