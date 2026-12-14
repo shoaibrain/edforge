@@ -97,6 +97,17 @@ export function throwUnlessSaved(o: ReplayableOutcome): void {
   throw new ConflictException({ code: o.code, message: messages[o.code] ?? 'The mark was not saved.', meta });
 }
 
+/** #1722: how long a save waits for its recorded context before saving without it. */
+export const RECORDED_CONTEXT_MS = 1500;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 @Injectable()
 export class SectionAttendanceService {
   private readonly logger = new Logger(SectionAttendanceService.name);
@@ -170,7 +181,7 @@ export class SectionAttendanceService {
       const names = await this.resolveStudentNames(client, context.tenantId, [dto.studentId]);
       const [outcome] = await this.writeDay(client, context, {
         schoolId: dto.schoolId, sectionId: dto.sectionId, date: dto.date, academicYearId,
-        recordedContext: await this.recordedContext(section, dto.schoolId, dto.date, context),
+        recordedContext: this.recordedContext(section, dto.schoolId, dto.date, context),
         rows: [{
           studentId: dto.studentId, op: 'set', status: dto.status, reason: dto.excuseReason, note: dto.notes,
           checkInTime: dto.checkInTime, studentName: names.get(dto.studentId), expectedVersion: 'any',
@@ -219,7 +230,7 @@ export class SectionAttendanceService {
         note: dto.notes,
         reason: dto.excuseReason,
         ...populateEdFiDescriptors(dto.status, dto.excuseReason),
-        recordedContext: await this.recordedContext(section, dto.schoolId, dto.date, context),
+        recordedContext: await this.recordedContext(section, dto.schoolId, dto.date, context)(),
         parentNotified: dto.parentNotified,
         parentNotifiedAt: dto.parentNotifiedAt,
         recordedBy: context.userId,
@@ -300,7 +311,7 @@ export class SectionAttendanceService {
       ? await this.resolveStudentNames(client, context.tenantId, idsNeedingLookup)
       : new Map<string, string>();
     const studentNameMap = new Map([...resolvedNames, ...dtoNameMap]);
-    const recordedContext = await this.recordedContext(section, bulkDto.schoolId, bulkDto.date, context);
+    const recordedContext = this.recordedContext(section, bulkDto.schoolId, bulkDto.date, context);
 
     const dayState = await this.dayStateOn(context);
     let outcomes: ReplayableOutcome[] | undefined;
@@ -420,7 +431,7 @@ export class SectionAttendanceService {
               note: record.notes,
               reason,
               ...populateEdFiDescriptors(record.status, reason),
-              recordedContext,
+              recordedContext: await recordedContext(),
               recordedBy: context.userId,
               createdAt: now,
               createdBy: context.userId,
@@ -1007,25 +1018,33 @@ export class SectionAttendanceService {
     return result;
   }
 
-  /** #1722: the day's teacher, periods and bell for new marks; best effort, never blocks a save. */
-  private async recordedContext(section: CourseSection | null, schoolId: string, date: string, context: RequestContext): Promise<RecordedContext | undefined> {
+  /**
+   * #1722: the day's teacher, periods and bell for new marks. Lazy (looked up
+   * only when a save creates a mark, once per request) and best effort: capped
+   * at RECORDED_CONTEXT_MS, after which the mark is saved without it.
+   */
+  private recordedContext(section: CourseSection | null, schoolId: string, date: string, context: RequestContext): () => Promise<RecordedContext | undefined> {
+    let pending: Promise<RecordedContext | undefined> | undefined;
+    return () => (pending ??= withTimeout(this.lookupRecordedContext(section, schoolId, date, context), RECORDED_CONTEXT_MS)
+      .catch((err) => {
+        this.logger.warn(`recordedContext: unavailable for ${date} (${(err as Error)?.message})`);
+        return undefined;
+      }));
+  }
+
+  private async lookupRecordedContext(section: CourseSection | null, schoolId: string, date: string, context: RequestContext): Promise<RecordedContext | undefined> {
     if (!section) return undefined;
-    try {
-      const [config, shiftDay] = await Promise.all([
-        this.identityClient.getSchoolConfiguration(schoolId, context).catch(() => null),
-        this.identityClient.getShiftDay(schoolId, date, context).catch(() => null),
-      ]);
-      const teacherId = staffOnDate(section, date).find((s) => s.classroomPosition === 'TeacherOfRecord')?.staffId;
-      let teacherName: string | undefined;
-      if (teacherId && teacherId !== section.primaryTeacherId) {
-        const staff = await this.identityClient.getStaff(teacherId, context).catch(() => null);
-        teacherName = [staff?.firstName, staff?.lastSurname].filter(Boolean).join(' ') || undefined;
-      }
-      return recordedContextFor(section, date, config?.schoolDays ?? null, shiftDay, () => teacherName);
-    } catch (err) {
-      this.logger.warn(`recordedContext: unavailable for ${date} (${(err as Error)?.message})`);
-      return undefined;
+    const [config, shiftDay] = await Promise.all([
+      this.identityClient.getSchoolConfiguration(schoolId, context).catch(() => null),
+      this.identityClient.getShiftDay(schoolId, date, context).catch(() => null),
+    ]);
+    const teacherId = staffOnDate(section, date).find((s) => s.classroomPosition === 'TeacherOfRecord')?.staffId;
+    let teacherName: string | undefined;
+    if (teacherId && teacherId !== section.primaryTeacherId) {
+      const staff = await this.identityClient.getStaff(teacherId, context).catch(() => null);
+      teacherName = [staff?.firstName, staff?.lastSurname].filter(Boolean).join(' ') || undefined;
     }
+    return recordedContextFor(section, date, config?.schoolDays ?? null, shiftDay, () => teacherName);
   }
 
   private async loadSection(
