@@ -73,7 +73,6 @@ export interface DayWriteRequest {
 export type RowOutcome =
   | { studentId: string; result: 'created' | 'updated' | 'cleared' | 'unchanged'; version: number; ownerSectionId?: string }
   | { studentId: string; result: 'conflict'; code: 'ATTENDANCE_VERSION_CONFLICT'; currentVersion: number }
-  | { studentId: string; result: 'refused'; code: 'ATTENDANCE_DAY_OWNED'; ownerSectionId: string; ownerStatus: string }
   | { studentId: string; result: 'refused'; code: 'SECTION_NOT_FOUND' | 'SECTION_DELETED' | 'SECTION_CLOSED' | 'ATTENDANCE_STUDENT_NOT_ON_ROSTER' }
   | { studentId: string; result: 'refused'; code: 'IDEMPOTENCY_CONFLICT' }
   | { studentId: string; result: 'failed'; code: string };
@@ -239,11 +238,7 @@ export class AttendanceDayWriter {
     const applied = applySectionMutation(before, row.op === 'clear'
       ? { kind: 'clear', sectionId: req.sectionId }
       : { kind: 'set', sectionId: req.sectionId, status: row.status!, reason: row.reason?.trim() || undefined, environment: edfi?.educationalEnvironment, at: now });
-    if (applied.ok === false) {
-      const owned = applied as Extract<typeof applied, { ok: false }>;
-      return refuse({ studentId: row.studentId, result: 'refused', code: owned.code, ownerSectionId: owned.ownerSectionId, ownerStatus: owned.ownerStatus });
-    }
-    const state = (applied as Extract<typeof applied, { ok: true }>).state;
+    const state = applied.state;
 
     const items: TransactItem[] = [];
     let outcome: RowOutcome;

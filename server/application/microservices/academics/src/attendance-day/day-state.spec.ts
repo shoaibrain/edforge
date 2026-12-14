@@ -18,13 +18,14 @@ function run(state: DayState, ...ms: SectionMutation[]): DayState {
 const daily = () => emptyDayState(KEY, 'daily_presence');
 
 describe('day state: one owner per student per day (ATT-S1.01, #1657)', () => {
-  it('the first attending section owns the day; a later present from another section is refused', () => {
+  it('the first attending section owns the day; later classes record any mark without taking it (#1659)', () => {
     const s = run(daily(), set('math', 'present', '08:00'));
     expect(s.ownerSectionId).toBe('math');
-    const out = applySectionMutation(s, set('sci', 'present', '09:00'));
-    expect(out).toEqual({ ok: false, code: 'ATTENDANCE_DAY_OWNED', ownerSectionId: 'math', ownerStatus: 'present' });
-    for (const status of ['remote', 'half_day', 'early_departure', 'absent']) {
-      expect(applySectionMutation(s, set('sci', status, '09:00')).ok).toBe(false);
+    for (const status of ['present', 'remote', 'half_day', 'early_departure', 'absent']) {
+      const out = applySectionMutation(s, set('sci', status, '09:00'));
+      expect(out.state.sections.sci.status).toBe(status);
+      expect(out.state.ownerSectionId).toBe('math');
+      expect(out.state.schoolDay?.status).toBe('present');
     }
   });
 
