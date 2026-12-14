@@ -68,6 +68,61 @@ describe('classroom clashes (ACAD-3.B09)', () => {
     expect(clash.meta).toMatchObject({ staffName: 'Sita Rai', periodName: 'Period 1', dayName: 'Monday' });
   });
 
+  it('names a co-teacher when known from the school sections and falls back to "A teacher" when unknown (#1772)', async () => {
+    const coSection = section({
+      sectionId: 's2', sectionNumber: 'B', courseName: 'Science',
+      primaryTeacherId: 'teacher-lead', primaryTeacherName: 'Ram Gurung',
+      staff: [
+        { staffId: 'teacher-lead', classroomPosition: 'TeacherOfRecord' },
+        { staffId: 'teacher-co', classroomPosition: 'AssistantTeacher' },
+      ],
+      meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+    });
+    const coOwnSection = section({
+      sectionId: 's3', sectionNumber: 'C', courseName: 'Math',
+      primaryTeacherId: 'teacher-co', primaryTeacherName: 'Maya Tamang',
+      meetings: [{ dayOfWeek: 2, classPeriodId: P2 }],
+    });
+    const knownSetup = setup([coSection, coOwnSection]);
+    knownSetup.db.getItem.mockResolvedValue({ courseId: 'c1', isActive: true });
+
+    const knownCo = await knownSetup.rules.check({
+      mode: 'create',
+      section: {
+        schoolId: 'school-1', courseId: 'c1', academicYearId: YEAR, sectionNumber: 'D',
+        staff: [
+          { staffId: 'teacher-other', classroomPosition: 'TeacherOfRecord' },
+          { staffId: 'teacher-co', classroomPosition: 'AssistantTeacher' },
+        ],
+        meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+      },
+    } as never, ctx);
+    expect(knownCo.warnings).toContainEqual(expect.objectContaining({
+      code: 'SECTION_TEACHER_CLASH',
+      message: 'Maya Tamang already teaches B Science on Monday, First.',
+      meta: expect.objectContaining({ staffId: 'teacher-co', staffName: 'Maya Tamang' }),
+    }));
+
+    const unknownSetup = setup([coSection]);
+    unknownSetup.db.getItem.mockResolvedValue({ courseId: 'c1', isActive: true });
+    const unknownCo = await unknownSetup.rules.check({
+      mode: 'create',
+      section: {
+        schoolId: 'school-1', courseId: 'c1', academicYearId: YEAR, sectionNumber: 'D',
+        staff: [
+          { staffId: 'teacher-other', classroomPosition: 'TeacherOfRecord' },
+          { staffId: 'teacher-co', classroomPosition: 'AssistantTeacher' },
+        ],
+        meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
+      },
+    } as never, ctx);
+    expect(unknownCo.warnings).toContainEqual(expect.objectContaining({
+      code: 'SECTION_TEACHER_CLASH',
+      message: 'A teacher already teaches B Science on Monday, First.',
+    }));
+    expect(unknownCo.warnings.find((w) => w.code === 'SECTION_TEACHER_CLASH')?.meta).not.toHaveProperty('staffName');
+  });
+
   it('warns, never refuses, when the person is a co-teacher or support teacher in either classroom (FE#1050)', () => {
     const draft = (classroomPosition: 'TeacherOfRecord' | 'SupportTeacher') => ({
       academicYearId: YEAR, staff: [{ staffId: 'teacher-1', classroomPosition }], meetings: [{ dayOfWeek: 1, classPeriodId: P1 }],
