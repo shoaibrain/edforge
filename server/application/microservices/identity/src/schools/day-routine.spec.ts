@@ -77,3 +77,35 @@ describe('DayRoutineService (#1692)', () => {
     expect((await svc.list('s1', {}, ctx)).items).toHaveLength(0);
   });
 });
+
+describe('BellScheduleController ?kind=routine dispatch (#1692)', () => {
+  const { BellScheduleController } = require('./bell-schedule.controller');
+  const tenant: any = { userId: 'u', tenantId: 't', email: 'e', globalRole: 'TenantAdmin' };
+  const req: any = { headers: { authorization: 'Bearer j' } };
+  const bells: any = { createBellSchedule: jest.fn().mockResolvedValue({ kind: 'bell' }), deleteBellSchedule: jest.fn() };
+  const routines: any = { create: jest.fn().mockResolvedValue({ kind: 'routine' }), list: jest.fn().mockResolvedValue({ items: [] }), get: jest.fn(), update: jest.fn(), remove: jest.fn() };
+  const controller = new BellScheduleController(bells, routines);
+  beforeEach(() => jest.clearAllMocks());
+
+  it('routes kind=routine to the routine service, and never to bells', async () => {
+    const body = { name: 'Boarding', scope: 'hostel', effectiveDate: '2026-12-01', blocks: [b('Wake', '04:00', '05:30')] };
+    expect(await controller.createBellSchedule('s1', body, 'routine', tenant, req)).toEqual({ kind: 'routine' });
+    expect(routines.create).toHaveBeenCalledWith('s1', expect.objectContaining({ name: 'Boarding', scope: 'hostel' }), expect.anything());
+    expect(bells.createBellSchedule).not.toHaveBeenCalled();
+    await controller.listBellSchedules('s1', {}, { kind: 'routine', date: '2026-12-14', gradeLevel: '5' }, tenant, req);
+    expect(routines.list).toHaveBeenCalledWith('s1', { date: '2026-12-14', gradeLevel: '5' }, expect.anything());
+    await controller.deleteBellSchedule('s1', 'r1', 'routine', tenant, req);
+    expect(routines.remove).toHaveBeenCalledWith('s1', 'r1', expect.anything());
+    expect(bells.deleteBellSchedule).not.toHaveBeenCalled();
+  });
+
+  it('refuses an invalid routine body with a validation error', async () => {
+    await expect(controller.createBellSchedule('s1', { name: '' }, 'routine', tenant, req)).rejects.toMatchObject({ status: 400 });
+    expect(routines.create).not.toHaveBeenCalled();
+  });
+
+  it('without kind, a bell body is validated against the bell schema as before', async () => {
+    await expect(controller.createBellSchedule('s1', {}, undefined, tenant, req)).rejects.toMatchObject({ status: 400 });
+    expect(bells.createBellSchedule).not.toHaveBeenCalled();
+  });
+});
