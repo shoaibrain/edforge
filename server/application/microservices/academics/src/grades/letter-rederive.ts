@@ -49,8 +49,11 @@ export function rederivedLetters(
   if (grade.isFinal) return undefined;
   if (!(grade.assignments ?? []).filter((a) => !a.isExcused).some(hasScoredAssignment)) return undefined;
   const bandOf = (percent: number) => letterBandFor(percent, { letterGrades: policy.letterGrades ?? [] }) ?? numericBands(policy.letterGrades).at(-1);
-  const band = bandOf(grade.numericGrade);
-  const next: Derived = { letterGrade: band?.letter, gpaPoints: band?.gpaPoints, isPassing: grade.numericGrade >= policy.minimumPassingGrade };
+  const numeric = grade.numericGrade;
+  if (typeof numeric !== 'number') return undefined;
+  const band = bandOf(numeric);
+  const mark = policy.minimumPassingGrade;
+  const next: Derived = { letterGrade: band?.letter, gpaPoints: band?.gpaPoints, isPassing: typeof mark === 'number' ? numeric >= mark : null };
   const categories = grade.categoryGrades ?? [];
   const relettered = categories.map((c) => (c.letterGrade === undefined ? c : { ...c, letterGrade: bandOf(c.percentage)?.letter }));
   const categoriesChanged = relettered.some((c, i) => c.letterGrade !== categories[i].letterGrade);

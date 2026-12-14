@@ -17,7 +17,7 @@ export interface GradeResponseDto {
   teacherId: string;
   academicYearId: string;
   termId: string;
-  numericGrade?: number;
+  numericGrade?: number | null;
   letterGrade?: string;
   gpaPoints?: number;
   credits?: number;
@@ -50,7 +50,7 @@ export interface GradeResponseDto {
   }[];
   isFinal: boolean;
   isPassFail?: boolean;
-  isPassing?: boolean;
+  isPassing?: boolean | null;
   teacherComment?: string;
   lastCalculatedAt?: string;
   publishedAt?: string;
