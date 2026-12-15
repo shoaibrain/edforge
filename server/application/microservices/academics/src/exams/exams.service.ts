@@ -157,6 +157,13 @@ export class ExamsService {
     return examEntityToDto(exam);
   }
 
+  private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    if (typeof this.identityClient?.checkPermission !== 'function') return false;
+    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    return !!decision?.allowed;
+  }
+
   async listExams(
     schoolId: string,
     context: RequestContext,
@@ -210,7 +217,15 @@ export class ExamsService {
     filterParts.push('isActive = :isActive');
     expressionValues[':isActive'] = effectiveIsActive;
 
-    const expressionNames: Record<string, string> | undefined = filters?.status
+    // #1923: a draft is private to the staff who set exams up. The hide is part of
+    // the query filter, so the read loop below still fills the page (#1914).
+    const seeDrafts = await this.canSeeDrafts(schoolId, context);
+    if (!seeDrafts) {
+      filterParts.push('#status <> :draftStatus');
+      expressionValues[':draftStatus'] = 'draft';
+    }
+
+    const expressionNames: Record<string, string> | undefined = filters?.status || !seeDrafts
       ? { '#status': 'status' }
       : undefined;
 
