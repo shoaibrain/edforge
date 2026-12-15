@@ -61,6 +61,9 @@ export interface Exam extends BaseEntity {
   // legacy behavior cleanly.
   gradeLevels?: string[];
 
+  // #1928 — per-exam grading policy; absent or null = the school default at generation time.
+  gradingPolicyId?: string | null;
+
   description?: string;
 
   // Read-side denormalization: sum of ExamCourse.maxMarks at last write.

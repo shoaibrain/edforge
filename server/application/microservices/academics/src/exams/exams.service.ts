@@ -89,6 +89,8 @@ export class ExamsService {
     // ('Grade 2' vs '2') and prevents cross-school code reuse.
     this.assertGradeLevelsInSchool(dto.gradeLevels, school.enabledGradeLevels, dto.schoolId);
 
+    if (dto.gradingPolicyId) await this.assertGradingPolicyUsable(client, dto.schoolId, dto.gradingPolicyId, context);
+
     // Validate examType ∈ archetypeDefaults[archetype].examPattern.
     // Archetype-blind in service code; the per-archetype narrowing is
     // data-driven from archetypeDefaults table.
@@ -116,6 +118,7 @@ export class ExamsService {
       endDate: dto.endDate,
       status: 'draft',
       gradeLevels: dto.gradeLevels,
+      ...(dto.gradingPolicyId && { gradingPolicyId: dto.gradingPolicyId }),
       description: dto.description,
       isActive: true,
       createdAt: now,
@@ -159,6 +162,21 @@ export class ExamsService {
       throw new NotFoundException(`Exam ${examId} not found`);
     }
     return examEntityToDto(exam);
+  }
+
+  /** #1928 — the policy must be an active policy of this school. */
+  private async assertGradingPolicyUsable(client: any, schoolId: string, policyId: string, context: RequestContext): Promise<void> {
+    const policy = await this.dynamoDBClient.getItem<{ isActive?: boolean }>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.gradingPolicy(schoolId, policyId),
+    );
+    if (!policy || policy.isActive === false) {
+      throw new BadRequestException({
+        errorCode: 'EXAM_GRADING_POLICY_INVALID',
+        message: `Grading policy ${policyId} is not an active policy of this school`,
+      });
+    }
   }
 
   private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
@@ -408,6 +426,18 @@ export class ExamsService {
       }
     }
 
+    // #1928 — the grading policy is editable only before marks are final.
+    if (dto.gradingPolicyId !== undefined && (dto.gradingPolicyId ?? null) !== (existing.gradingPolicyId ?? null)) {
+      if (existing.status !== 'draft' && existing.status !== 'scheduled') {
+        throw new ConflictException({
+          errorCode: 'EXAM_LOCKED',
+          message: `gradingPolicyId cannot be changed while exam.status=${existing.status} (mutable only in draft or scheduled)`,
+          currentStatus: existing.status,
+        });
+      }
+      if (dto.gradingPolicyId) await this.assertGradingPolicyUsable(client, schoolId, dto.gradingPolicyId, context);
+    }
+
     // startDate/endDate consistency: combine new+existing
     const startDate = dto.startDate ?? existing.startDate;
     const endDate = dto.endDate ?? existing.endDate;
@@ -440,7 +470,7 @@ export class ExamsService {
       ':currentVersion': existing.version,
     };
 
-    const fields: Array<keyof UpdateExamDto> = ['examName', 'examType', 'gradeLevels', 'startDate', 'endDate', 'description'];
+    const fields: Array<keyof UpdateExamDto> = ['examName', 'examType', 'gradeLevels', 'gradingPolicyId', 'startDate', 'endDate', 'description'];
     for (const f of fields) {
       const v = dto[f];
       if (v !== undefined) {

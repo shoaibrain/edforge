@@ -341,6 +341,83 @@ describe('ExamsService.listExams hides drafts from non-staff (#1923)', () => {
   });
 });
 
+describe('ExamsService grading policy on the exam (#1928)', () => {
+  const SCHOOL_ID = '11111111-1111-1111-1111-111111111111';
+  const POLICY = '44444444-4444-4444-4444-444444444444';
+  const baseDto = {
+    examName: 'Terminal', schoolId: SCHOOL_ID, academicYearId: '22222222-2222-2222-2222-222222222222',
+    termId: '33333333-3333-3333-3333-333333333333', examType: 'terminal' as const, gradeLevels: ['2'],
+    startDate: '2026-06-01', endDate: '2026-06-15',
+  };
+  const build = (policy: any, existing: any = { ...ACTIVE_EXAM, status: 'draft', version: 1 }) => {
+    const putItem = jest.fn(async () => undefined);
+    const updateItem = jest.fn<any>(async () => ({ ...existing }));
+    const dynamoDBClient = {
+      getClient: jest.fn(async () => ({})),
+      putItem,
+      updateItem,
+      getItem: jest.fn(async (_c: any, _t: string, key: string) => (key.startsWith('GRADEPOLICY#') ? policy : existing)),
+    } as any;
+    const service = new ExamsService(
+      dynamoDBClient,
+      { publishExamCreated: jest.fn(async () => undefined), publishExamUpdated: jest.fn(async () => undefined) } as any,
+      { getSchool: jest.fn(async () => ({ enabledGradeLevels: ['1', '2'] })), validateSchoolExists: jest.fn(async () => true) } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    return { service, putItem, updateItem };
+  };
+
+  it('create stores an active policy of the school on the exam', async () => {
+    const { service, putItem } = build({ policyId: POLICY, isActive: true });
+    const out = await service.createExam({ ...baseDto, gradingPolicyId: POLICY }, ctx);
+    expect((putItem.mock.calls[0] as any[])[1].gradingPolicyId).toBe(POLICY);
+    expect(out.gradingPolicyId).toBe(POLICY);
+  });
+
+  it('create refuses a policy that is missing (another school) or inactive', async () => {
+    for (const policy of [null, { policyId: POLICY, isActive: false }]) {
+      const { service, putItem } = build(policy);
+      await expect(service.createExam({ ...baseDto, gradingPolicyId: POLICY }, ctx))
+        .rejects.toMatchObject({ response: { errorCode: 'EXAM_GRADING_POLICY_INVALID' } });
+      expect(putItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it('create without a policy is unchanged (no gradingPolicyId stored)', async () => {
+    const { service, putItem } = build(null);
+    await service.createExam(baseDto, ctx);
+    expect((putItem.mock.calls[0] as any[])[1]).not.toHaveProperty('gradingPolicyId');
+  });
+
+  it('update sets it in draft and scheduled, refuses it once in progress or later', async () => {
+    for (const status of ['draft', 'scheduled']) {
+      const { service, updateItem } = build({ policyId: POLICY, isActive: true }, { ...ACTIVE_EXAM, status, version: 1 });
+      await service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx);
+      expect(JSON.stringify(updateItem.mock.calls[0])).toContain('gradingPolicyId = :gradingPolicyId');
+    }
+    for (const status of ['in_progress', 'closed', 'published']) {
+      const { service, updateItem } = build({ policyId: POLICY, isActive: true }, { ...ACTIVE_EXAM, status, version: 1 });
+      await expect(service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx))
+        .rejects.toMatchObject({ response: { errorCode: 'EXAM_LOCKED' } });
+      expect(updateItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it('update refuses a policy that is not an active policy of the school, and null clears it', async () => {
+    const bad = build(null);
+    await expect(bad.service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'EXAM_GRADING_POLICY_INVALID' } });
+    const clear = build(null, { ...ACTIVE_EXAM, status: 'draft', gradingPolicyId: POLICY, version: 1 });
+    await clear.service.updateExam('e1', 's1', { gradingPolicyId: null } as any, ctx);
+    expect(JSON.stringify(clear.updateItem.mock.calls[0])).toContain('gradingPolicyId = :gradingPolicyId');
+  });
+
+  it('an unchanged policy on a locked exam does not 409 (idempotent PATCH)', async () => {
+    const { service } = build({ policyId: POLICY, isActive: true }, { ...ACTIVE_EXAM, status: 'closed', gradingPolicyId: POLICY, version: 1 });
+    await expect(service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx)).resolves.toBeDefined();
+  });
+});
+
 describe('ExamsService.getExam draft guard (#1927)', () => {
   const build = (status: string, allowed: boolean) => {
     const checkPermission = jest.fn<any>(async () => ({ allowed }));
