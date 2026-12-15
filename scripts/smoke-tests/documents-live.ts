@@ -18,9 +18,8 @@
 import { Api, Recorder, apiBaseFromEnv, assertTestTenant, flagOf, ok, pollUntil, tenantOfToken, type FetchLike } from './lib/qa-harness';
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
-// The standard antivirus test string, split so this file is not itself flagged.
+// The standard antivirus test string, split so this file is not itself flagged. ClamAV matches it only when it is the whole file: wrapped in a PDF it is NOT detected (checked with ClamAV 1.5.5), so the virus file is the bare string, announced as a PDF.
 const EICAR = Buffer.from(['X5O!P%@AP[4\\PZX54(P^)7CC)7}$', 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'].join(''));
-const EICAR_PDF = Buffer.concat([Buffer.from('%PDF-1.4\n'), EICAR, Buffer.from('\n%%EOF\n')]);
 
 interface Doc { documentId: string; status: string; downloadUrl?: string }
 
@@ -55,7 +54,7 @@ async function main(argv: string[]): Promise<number> {
   const q = { schoolId: school };
   rec.section('documents');
   const clean = await upload(api, rec, base, q, 'qa-clean', PDF);
-  const virus = await upload(api, rec, base, q, 'qa-virus', EICAR_PDF);
+  const virus = await upload(api, rec, base, q, 'qa-virus', EICAR);
 
   const settled = await pollUntil(
     () => api.get<{ items: Doc[] }>(base, q),
