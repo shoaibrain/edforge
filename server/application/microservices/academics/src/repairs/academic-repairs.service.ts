@@ -8,6 +8,7 @@ import type {
   RepairExamScoreStudentsDto,
   RepairGradeMismatchDto,
   RepairSectionCountersDto,
+  RepairTakenMarkersDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -19,6 +20,9 @@ import type { Enrollment } from '../common/entities/enrollment.entity';
 import { examScoreStudentGsi2pk, type ExamScore } from '../common/entities/exam-score.entity';
 import { newestExamScore } from '../exams/exam-scores.service';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { refreshAttendanceTaken, takenStateFor } from '../section-attendance/attendance-taken';
+import type { SectionAttendanceTaken } from '../common/entities/section-attendance-taken.entity';
+import type { SectionAttendance } from '../common/entities/section-attendance.entity';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
 import { StudentsService } from '../students/students.service';
 import { StudentMergeService } from '../students/student-merge.service';
@@ -62,6 +66,8 @@ const refusal = (error: unknown): string => {
  *                        merged through the ACAD-5.B06 merge (its flag holds)
  *   exam-score-students  scores stored before ACAD-7.B09 with the placeholder
  *                        student, re-pointed at their enrollment's student
+ *   taken-markers        attendance taken markers rebuilt from the saved marks
+ *                        of roster students (#1666), for a window of 31 days
  *   exam-score-duplicates  live score rows sharing one (paper, enrollment),
  *                        written before the B10 upsert: the newest stays and
  *                        the others are soft-deleted
@@ -123,6 +129,58 @@ export class AcademicRepairsService {
     }
     if (apply) this.notPlanned(items, dto.sectionIds, (id) => ({ sectionId: id }), 'sectionId');
     return this.finish('section-counters', dto.schoolId, apply, items);
+  }
+
+  /**
+   * #1666: taken markers over a window of at most 31 days rebuilt from the
+   * saved marks of roster students, by the one rule the save path uses
+   * (`takenStateFor`). A dry run lists the classroom-days whose marker says
+   * something else, or that have marks and no marker, or a marker and no marks.
+   */
+  async takenMarkers(dto: RepairTakenMarkersDto, context: RequestContext): Promise<AcademicRepairResultDto> {
+    const days = (Date.parse(`${dto.to}T00:00:00Z`) - Date.parse(`${dto.from}T00:00:00Z`)) / 86_400_000;
+    if (!(days >= 0) || days > 30) {
+      throw new BadRequestException({ code: 'REPAIR_RANGE_INVALID', message: 'from must not be after to, and the window is at most 31 days' });
+    }
+    const apply = await this.begin(dto, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const items: Item[] = [];
+    for (let i = 0; i <= days; i++) {
+      const date = new Date(Date.parse(`${dto.from}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
+      const sectionIds = new Set<string>();
+      const markers = new Map<string, SectionAttendanceTaken>();
+      for (const m of await this.prefix<SectionAttendanceTaken>(client, context.tenantId, `SEC_ATTEND_TAKEN#${date}#`)) {
+        if (m.schoolId !== dto.schoolId) continue;
+        markers.set(m.sectionId, m);
+        sectionIds.add(m.sectionId);
+      }
+      for (const m of await this.prefix<SectionAttendance>(client, context.tenantId, `SEC_ATTEND#${date}#`)) {
+        if (m.schoolId === dto.schoolId) sectionIds.add(m.sectionId);
+      }
+      for (const sectionId of sectionIds) {
+        const { recorded } = await takenStateFor(this.dynamoDBClient, client, { tenantId: context.tenantId, schoolId: dto.schoolId, sectionId, date });
+        const from = markers.get(sectionId)?.studentsRecorded ?? null;
+        const to = recorded > 0 ? recorded : null;
+        if (from === to) continue;
+        const item: Item = { key: { sectionId, date }, from, to, status: 'planned' };
+        items.push(item);
+        if (!apply) continue;
+        try {
+          await refreshAttendanceTaken(this.dynamoDBClient, client, { tenantId: context.tenantId, userId: context.userId, schoolId: dto.schoolId, sectionId, date });
+          item.status = 'applied';
+        } catch (error) {
+          Object.assign(item, { status: 'skipped', reason: refusal(error) });
+        }
+      }
+    }
+    return this.finish('taken-markers', dto.schoolId, apply, items);
+  }
+
+  private prefix<T>(client: DynamoDBDocumentClient, tenantId: string, skPrefix: string): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.query<T>(client, tenantId, skPrefix, undefined, undefined, undefined, limit, startKey, true);
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
   }
 
   async gradeMismatch(dto: RepairGradeMismatchDto, context: RequestContext): Promise<AcademicRepairResultDto> {
