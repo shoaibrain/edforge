@@ -166,11 +166,16 @@ export class UsersController {
   @Get('summary')
   async getUsersSummary(
     @Query('view') view: string | undefined,
+    @Query('userIds') userIds: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<UserSummaryDto | { items: PresenceItem[] }> {
     const isAdmin = tenant.globalRole === 'TenantAdmin';
-    if (view === 'presence') return this.usersService.presence(this.buildContext(tenant, req), isAdmin);
+    if (view === 'presence') {
+      const ids = userIds === undefined ? undefined : [...new Set(userIds.split(',').map((x) => x.trim()).filter(Boolean))];
+      if (ids && ids.length > 200) throw new BadRequestException({ code: 'TOO_MANY_USER_IDS', message: 'userIds takes at most 200 ids' });
+      return this.usersService.presence(this.buildContext(tenant, req), isAdmin, ids);
+    }
     if (view !== undefined) throw new BadRequestException({ code: 'UNSUPPORTED_VIEW', message: 'Use ?view=presence' });
     if (!isAdmin) throw new ForbiddenException('Requires one of: TenantAdmin');
     return this.usersService.summary(this.buildContext(tenant, req));
