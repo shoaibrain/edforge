@@ -116,6 +116,41 @@ async function verdictSources(cfg: Config, deps: Deps, pr: number, token: string
 
 const respond = (statusCode: number, body: string): HttpResponse => ({ statusCode, body });
 
+const SHARED_TYPES_MANIFEST = 'packages/shared-types/package.json';
+
+/**
+ * A merged PR that changes the shared-types package.json starts a MODE=publish
+ * build of the merge commit, whatever the auto-deploy switch says: publishing
+ * deploys nothing, and the build publishes only a version the registry lacks.
+ * Failures are logged and never block the auto-deploy chain.
+ */
+async function startSharedTypesPublish(number: number, mergeSha: string, delivery: string, cfg: Config, deps: Deps): Promise<void> {
+  try {
+    const token = await deps.getParameter(cfg.tokenParam);
+    const files = await deps.githubGet<Array<{ filename?: string }>>(
+      `/repos/${cfg.repository}/pulls/${number}/files?per_page=100`,
+      token,
+    );
+    if (!(files ?? []).some((f) => f.filename === SHARED_TYPES_MANIFEST)) return;
+    const recent = await deps.getBuilds(await deps.recentBuildIds(20));
+    if (recent.some((b) => b.env.MODE === 'publish' && b.env.TRIGGER_DELIVERY_ID === delivery)) return;
+    const build = await deps.startBuild({
+      sourceVersion: mergeSha,
+      env: {
+        PROFILE: cfg.profile,
+        STACKS: AUTO_STACKS,
+        MODE: 'publish',
+        GIT_REF: mergeSha,
+        TRIGGER_PR: String(number),
+        TRIGGER_DELIVERY_ID: delivery,
+      },
+    });
+    deps.log(`publish: started build ${build.id} for PR ${number}`);
+  } catch (err) {
+    deps.log(`publish: PR ${number} not started (${(err as Error).name})`);
+  }
+}
+
 /** Step 1: a merged PR. The caller has already verified the signature and delivery id. */
 export async function handlePullRequest(body: string, delivery: string, cfg: Config, deps: Deps): Promise<HttpResponse> {
   let payload: PullRequestPayload;
@@ -138,6 +173,8 @@ export async function handlePullRequest(body: string, delivery: string, cfg: Con
   const mergeSha = (pr.merge_commit_sha ?? '').toLowerCase();
   const headSha = (pr.head?.sha ?? '').toLowerCase();
   if (typeof number !== 'number' || !SHA_RE.test(mergeSha) || !SHA_RE.test(headSha)) return respond(400, 'bad pull request');
+
+  await startSharedTypesPublish(number, mergeSha, delivery, cfg, deps);
 
   if ((await switchMode(cfg, deps)) !== 'on') return respond(204, '');
 
@@ -354,11 +391,12 @@ export async function chainAfterBuild(
   build: BuildInfo,
   buildId: string,
   status: string,
-  mode: 'diff' | 'deploy' | 'retest',
+  mode: 'diff' | 'deploy' | 'retest' | 'publish',
   cfg: Config,
   deps: Deps,
   token: string,
 ): Promise<string | undefined> {
+  if (mode === 'publish') return undefined;
   const sw = await switchMode(cfg, deps);
 
   if (mode === 'diff') {
