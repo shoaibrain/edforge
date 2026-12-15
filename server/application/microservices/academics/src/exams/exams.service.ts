@@ -497,6 +497,16 @@ export class ExamsService {
     }
 
     const closeOverride = dto.targetStatus === 'closed' ? await this.closeOverrideReason(existing, dto, context) : undefined;
+    if ((dto.targetStatus === 'closed' || dto.targetStatus === 'published') && !dto.acknowledgeMissingMarks && this.progressService) {
+      const marksLeft = await this.progressService.schoolMarksLeft(context, existing);
+      if (marksLeft) {
+        throw new ConflictException({
+          errorCode: 'EXAM_MARKS_MISSING',
+          message: `${marksLeft} mark(s) are not entered; enter them or mark the student absent, or acknowledge to continue`,
+          marksLeft,
+        });
+      }
+    }
     if (dto.targetStatus === 'published' && !dto.acknowledgeIncompleteRemarks) {
       const missingRemarksCount = await this.countCardsMissingRemarks(client, examId);
       if (missingRemarksCount > 0) {

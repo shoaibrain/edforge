@@ -103,6 +103,20 @@ function validateComponentScores(
 
 const EXAM_SCORE_ID_NAMESPACE = uuidv5('edforge:exam-score', uuidv5.URL);
 
+/** A mark for a student whose grade the exam does not cover is refused (an exam with no grade list covers every grade). */
+function assertEnrollmentsInExamGrades(exam: { gradeLevels?: string[] }, enrollments: Array<Pick<Enrollment, 'gradeLevel' | 'studentId'> | undefined>): void {
+  const grades = exam.gradeLevels ?? [];
+  if (grades.length === 0) return;
+  const outside = enrollments.filter((e): e is Pick<Enrollment, 'gradeLevel' | 'studentId'> => !!e && !!e.gradeLevel && !grades.includes(e.gradeLevel));
+  if (outside.length > 0) {
+    throw new BadRequestException({
+      errorCode: 'SCORE_STUDENT_NOT_IN_EXAM_GRADE',
+      message: `${outside.length} mark(s) are for students whose grade is not in this exam's grades [${grades.join(', ')}]`,
+      examGradeLevels: grades,
+    });
+  }
+}
+
 /** The id of the (examCourseId, enrollmentId) row written from B10 on. */
 export function examScoreIdFor(examId: string, examCourseId: string, enrollmentId: string): string {
   return uuidv5(`${examId}#${examCourseId}#${enrollmentId}`, EXAM_SCORE_ID_NAMESPACE);
@@ -183,6 +197,7 @@ export class ExamScoresService {
     );
     const enrollment = enrollments.get(dto.enrollmentId);
     const studentId = enrollment?.studentId ?? 'unknown';
+    assertEnrollmentsInExamGrades(exam, [enrollment]);
 
     const visible = await this.visibility(client, context, schoolId, examId);
     if (visible && !visible({ examCourseId: dto.examCourseId, studentId })) throw outOfScope();
@@ -473,6 +488,8 @@ export class ExamScoresService {
     const enrollments = await this.resolveEnrollments(
       client, context, schoolId, exam.academicYearId, dto.scores.map((sc) => sc.enrollmentId),
     );
+
+    assertEnrollmentsInExamGrades(exam, dto.scores.map((sc) => enrollments.get(sc.enrollmentId)));
 
     const visible = this.visibleFor(await this.dataScope.resolveScope(context.userId, schoolId, context), examCourses);
     if (visible) {
