@@ -47,8 +47,6 @@ export class TenantSeederLambda extends Construct {
       description: 'Seeds tenant metadata to identity service on SBT provisionSuccess events',
       environment: {
         IDENTITY_TABLE_BASIC: 'edforge-identity-basic',
-        IDENTITY_TABLE_PREMIUM: 'edforge-identity-premium',
-        IDENTITY_TABLE_ADVANCED: 'edforge-identity-advanced',
       },
       logRetention: logs.RetentionDays.ONE_WEEK,
     });
@@ -63,8 +61,6 @@ export class TenantSeederLambda extends Construct {
       ],
       resources: [
         `arn:aws:dynamodb:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:table/edforge-identity-basic`,
-        `arn:aws:dynamodb:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:table/edforge-identity-premium`,
-        `arn:aws:dynamodb:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:table/edforge-identity-advanced`,
       ],
     }));
 
@@ -152,36 +148,6 @@ const DEFAULT_FEATURES = {
     studentPortal: false,
     reporting: true,
     analytics: false,
-  },
-  PREMIUM: {
-    maxSchools: 5,
-    maxUsersPerSchool: 200,
-    maxStudentsPerSchool: 2000,
-    enrollment: true,
-    attendance: true,
-    grades: true,
-    curriculum: true,
-    scheduling: true,
-    finance: true,
-    parentPortal: true,
-    studentPortal: true,
-    reporting: true,
-    analytics: true,
-  },
-  ADVANCED: {
-    maxSchools: 100,
-    maxUsersPerSchool: 1000,
-    maxStudentsPerSchool: 10000,
-    enrollment: true,
-    attendance: true,
-    grades: true,
-    curriculum: true,
-    scheduling: true,
-    finance: true,
-    parentPortal: true,
-    studentPortal: true,
-    reporting: true,
-    analytics: true,
   },
 };
 
@@ -291,21 +257,16 @@ exports.handler = async (event) => {
     // Determine table based on tier
     const tierUpper = tier.toUpperCase();
 
-    // V1_DEFERRED: Only BASIC tier is supported in V1 MVP.
-    // Advanced/Premium table routing is preserved below but has a known bug:
-    // The IDENTITY_TABLE_ADVANCED env var points to 'edforge-identity-advanced'
-    // but CDK creates per-tenant tables like 'edforge-identity-{tenantName}'.
-    // To re-enable: Fix table name resolution to be dynamic per tenant, not hardcoded per tier.
+    // V1 ships BASIC only; any other tier is skipped rather than seeded.
     if (tierUpper !== 'BASIC') {
-      console.warn(\`V1_DEFERRED: Only BASIC tier supported. Received: \${tierUpper}. Skipping seed.\`);
-      console.warn('To enable Advanced/Premium, fix table name resolution in this Lambda and CDK.');
-      return { statusCode: 200, body: JSON.stringify({ message: 'V1: non-BASIC tier skipped', tier: tierUpper }) };
+      console.warn(\`Only BASIC tier is supported. Received: \${tierUpper}. Skipping seed.\`);
+      return { statusCode: 200, body: JSON.stringify({ message: 'non-BASIC tier skipped', tier: tierUpper }) };
     }
 
-    const tableName = process.env[\`IDENTITY_TABLE_\${tierUpper}\`] || 'edforge-identity-basic';
+    const tableName = process.env.IDENTITY_TABLE_BASIC || 'edforge-identity-basic';
     
     // Get features for this tier
-    const features = DEFAULT_FEATURES[tierUpper] || DEFAULT_FEATURES.BASIC;
+    const features = DEFAULT_FEATURES.BASIC;
     
     // Build the tenant metadata item
     const item = {
