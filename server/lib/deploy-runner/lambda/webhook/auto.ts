@@ -34,6 +34,10 @@ const VERDICT_RE = /\b(not[ -]safe(?:[ -]to[ -]merge)?|changes[ -]requested|safe
 const HISTORY = 50;
 /** More commits than this since the last GREEN deploy always wait for the owner. */
 const MAX_UNDEPLOYED_COMMITS = 50;
+/** A newer retest inside this window covers a deploy: bursts of merges share one retest. */
+const RETEST_COOLDOWN_MS = 60 * 60 * 1000;
+/** Files a merge can change without changing anything the runner deploys (docs, tests, repo metadata). */
+const NON_DEPLOY_RE = /(^|\/)(__tests__\/|[^/]+\.(spec|test)\.[jt]sx?$)|^docs\/|^\.github\/|\.md$|^(LICENSE|NOTICE)$/;
 const DIFF_CLASS_RE = /^([a-z0-9-]+):(noop|function-only|other)$/;
 
 export async function switchMode(cfg: Config, deps: Deps): Promise<SwitchMode> {
@@ -65,6 +69,12 @@ export function verdictFor(items: VerdictSource[], headSha: string): 'safe' | 'n
     }
   }
   return !latest ? 'none' : latest.safe ? 'safe' : 'not-safe';
+}
+
+/** True when every file a PR changed is documentation, tests or repo metadata. Unknown or paged lists are not. */
+export function changesNothingDeployable(files: Array<{ filename?: string }> | undefined): boolean {
+  if (!files || files.length === 0 || files.length >= 100) return false;
+  return files.every((f) => typeof f.filename === 'string' && NON_DEPLOY_RE.test(f.filename));
 }
 
 export function parseDiffClass(raw: string | undefined): Map<string, string> {
@@ -159,6 +169,16 @@ export async function handlePullRequest(body: string, delivery: string, cfg: Con
       return respond(200, 'no verdict');
     }
 
+    const files = await deps
+      .githubGet<Array<{ filename?: string }>>(`/repos/${cfg.repository}/pulls/${number}/files?per_page=100`, token)
+      .catch(() => undefined);
+    if (changesNothingDeployable(files)) {
+      await say(
+        `PR #${number} merged as \`${mergeSha.slice(0, 12)}\` and changes only docs, tests or repo metadata, so no diff build was started (nothing to deploy).`,
+      );
+      return respond(200, 'nothing to deploy');
+    }
+
     const build = await deps.startBuild({
       sourceVersion: mergeSha,
       env: {
@@ -245,9 +265,17 @@ export async function autoDeployBlocker(build: BuildInfo, status: string, cfg: C
   if (lastDeploy.status !== 'SUCCEEDED') {
     return `the last deploy build (#${lastDeploy.number ?? '?'}) was not GREEN, so auto-deploy waits until the owner ships a GREEN one`;
   }
+  const lastRetest = recent.find((b) => b.env.MODE === 'retest' && b.status !== 'IN_PROGRESS');
+  if (lastRetest && (lastRetest.startTimeMs ?? 0) > (lastDeploy.startTimeMs ?? 0) && !retestGreen(lastRetest)) {
+    return `the last retest (#${lastRetest.number ?? '?'}) was not GREEN, so auto-deploy waits until the owner ships a GREEN deploy`;
+  }
   const baseline = baselineDeploy(recent);
   if (!baseline) return `no GREEN deploy of each of ${AUTO_STACKS_LABEL} in the last ${HISTORY} runner builds to compare against`;
   return unreviewedSince(baseline, sha, cfg, deps, token);
+}
+
+function retestGreen(b: BuildInfo): boolean {
+  return b.status === 'SUCCEEDED' && parseRetestReceipt(b.exportedEnv?.RETEST_RECEIPT)?.verdict === 'GREEN';
 }
 
 const AUTO_STACKS_LABEL = '`shared-infra-stack` and `tenant-template-stack-basic`';
@@ -367,7 +395,17 @@ export async function chainAfterBuild(
     if (sw === 'off') return undefined;
     const sha = (build.resolvedSourceVersion ?? '').toLowerCase();
     if (!SHA_RE.test(sha)) return undefined;
-    if (await alreadyStarted(deps, (b) => b.env.MODE === 'retest' && b.env.RETEST_OF === buildId)) return undefined;
+    const lately = await deps.getBuilds(await deps.recentBuildIds(20));
+    if (lately.some((b) => b.env.MODE === 'retest' && b.env.RETEST_OF === buildId)) return undefined;
+    const covering = lately.find(
+      (b) =>
+        b.env.MODE === 'retest' &&
+        deps.now() - (b.startTimeMs ?? 0) < RETEST_COOLDOWN_MS &&
+        (b.status === 'IN_PROGRESS' || retestGreen(b)),
+    );
+    if (covering) {
+      return `Retest skipped: retest build #${covering.number ?? '?'} started within the last hour, and the next retest covers this deploy too.`;
+    }
     const retest = await deps.startBuild({
       sourceVersion: sha,
       env: {
