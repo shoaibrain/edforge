@@ -42,6 +42,13 @@ export class LifecycleTable extends MemoryRoleTable {
     if (cond === 'attribute_exists(entityType)' && !current?.entityType) {
       throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
     }
+    // Presence heartbeat — the row exists and lastSeenAt is unset or older than the cutoff.
+    if (cond?.startsWith('attribute_exists(entityType) AND (attribute_not_exists(lastSeenAt)')) {
+      const seen = current?.lastSeenAt as string | undefined;
+      if (!current?.entityType || (seen !== undefined && seen >= (values[':cutoff'] as string))) {
+        throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+      }
+    }
     // CORE-7.B01 — a staff↔user link: the row exists and the field is unset or already this value.
     const link = /^attribute_exists\(entityKey\) AND \(attribute_not_exists\((\w+)\) OR \1 = :\1\)$/.exec(cond ?? '');
     if (link && (!current || (current[link[1]] !== undefined && current[link[1]] !== values[`:${link[1]}`]))) {

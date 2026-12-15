@@ -35,6 +35,8 @@ GET /users/:id/assignments
 GET /users/:id/preferences
 GET /users/:id/display-name            # intentionally permissive intra-tenant name lookup (documented in controller)
 GET /users/me
+PUT /users/me                           # presence heartbeat: writes only the caller's own lastSeenAt
+GET /users/summary                     # view=presence: any user, scoped in UsersService.presence (leader: school; staff: colleagues; portal: none); the counts need TenantAdmin (checked inline)
 GET /users/me/permissions
 PATCH /users/:id                       # self-edit restricted to safe fields; all-field edit requires TenantAdmin
 PATCH /users/:id/preferences
@@ -178,3 +180,4 @@ GET /calendar-feeds/:token
 # CONFIG_FIELD_ADMIN_ONLY / CONFIG_EDIT_FORBIDDEN), because a guard can't
 # see which fields the body carries.
 PATCH /schools/:schoolId/configuration
+GET /academics/audit                   # AcademicAuditAccessGuard delegates to PermissionGuard (reports:view); only ?scope=mine skips it, and the reader then resolves the caller scope at the school and filters changedBy = caller

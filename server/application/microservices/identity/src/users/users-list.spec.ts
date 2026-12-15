@@ -126,11 +126,32 @@ describe('GET /users/summary (#1551)', () => {
     await expect(svc.summary(ctx)).resolves.toEqual({ total: 4, invited: 1, expired: 1, active: 0, disabled: 2 });
   });
 
-  it('role table: TenantAdmin only, as GET /users', async () => {
+  it('role table: GET /users is TenantAdmin only', async () => {
     const expected = Object.fromEntries(PERSONAS.map((p) => [p, p === 'TenantAdmin' ? 'allow' : 403]));
-    for (const handler of [UsersController.prototype.getUsersSummary, UsersController.prototype.listUsers]) {
-      const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
-      expect(await roleTable(h, { controller: UsersController, handler }, async () => undefined)).toEqual(expected);
-    }
+    const h = createAccessHarness({ service: 'identity', includeClassGuards: true });
+    expect(await roleTable(h, { controller: UsersController, handler: UsersController.prototype.listUsers }, async () => undefined)).toEqual(expected);
+  });
+
+  describe('the summary route checks its own roles (the presence view is open to any signed-in user)', () => {
+    const usersService = { summary: jest.fn().mockResolvedValue({ total: 1 }), presence: jest.fn().mockResolvedValue({ items: [] }) };
+    const controller = new (UsersController as any)(usersService, {}, {}) as UsersController;
+    const call = (globalRole: string, view?: string) =>
+      controller.getUsersSummary(view, { tenantId: 't', userId: 'u', globalRole } as never, { headers: {} } as never);
+
+    it('the counts are TenantAdmin only', async () => {
+      await expect(call('TenantUser')).rejects.toThrow('Requires one of: TenantAdmin');
+      await expect(call('TenantAdmin')).resolves.toEqual({ total: 1 });
+    });
+
+    it('?view=presence goes to the scoped read for everyone, flagging admins', async () => {
+      await call('TenantUser', 'presence');
+      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), false);
+      await call('TenantAdmin', 'presence');
+      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), true);
+    });
+
+    it('any other view is refused', async () => {
+      await expect(call('TenantAdmin', 'bogus')).rejects.toThrow('Use ?view=presence');
+    });
   });
 });
