@@ -154,19 +154,18 @@ export class StudentDocumentsService {
 
   /**
    * Moves a document along from what the bucket holds: nothing uploaded is a
-   * conflict; a size or declared-type mismatch is a conflict; no scan tag yet
-   * is `scanning`; an infected or rejected scan is `quarantined`; a clean one
-   * must also sniff as the announced type before it is `ready`.
+   * conflict; no scan tag yet is `scanning`; an infected or rejected scan is
+   * `quarantined`; a clean one must also match the announced size and type, and
+   * sniff as that type, before it is `ready`. The size and type checks wait for
+   * the clean tag because the role cannot read an unscanned object.
    */
   private async settle(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, context: RequestContext): Promise<StudentDocumentEntity> {
     const stored = await this.storage.inspect(context.jwtToken, doc.storageKey);
     if (!stored) throw new ConflictException({ code: 'DOCUMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { documentId: doc.documentId } });
-    if (stored.contentType !== doc.fileType || stored.contentLength !== doc.fileSize) {
-      throw new ConflictException({ code: 'DOCUMENT_UPLOAD_MISMATCH', message: 'The uploaded file is not the one announced', meta: { documentId: doc.documentId } });
-    }
     let status = statusFromScan(stored.scan);
-    if (status === 'ready' && sniffContentType(await this.storage.firstBytes(context.jwtToken, doc.storageKey)) !== doc.fileType) {
-      status = 'quarantined';
+    if (status === 'ready') {
+      const announced = stored.contentType === doc.fileType && stored.contentLength === doc.fileSize;
+      if (!announced || sniffContentType(await this.storage.firstBytes(context.jwtToken, doc.storageKey)) !== doc.fileType) status = 'quarantined';
     }
     return status === doc.status ? doc : this.set(client, doc, { status }, context);
   }
