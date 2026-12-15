@@ -781,6 +781,34 @@ describe('DashboardService — #1552 Phase 1 cashToday', () => {
   });
 });
 
+describe('DashboardService — #1894 dailyCollections', () => {
+  it('lists each day of the current month up to today with money in net of refunds', async () => {
+    const ddb = makeMockDdb();
+    const identity = { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu') };
+    const service = new DashboardService(ddb as never, identity as never);
+    const now = new Date().toISOString();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) =>
+      args[3] === 'PAYMENT'
+        ? {
+            items: [
+              { paymentId: 'p1', status: 'completed', gateway: 'cash', amount: 1500, paidAt: now, createdAt: now },
+              { paymentId: 'p2', status: 'partially_refunded', gateway: 'esewa', amount: 2000, refunds: [{ id: 'r', amount: 500, status: 'completed' }], paidAt: now, createdAt: now },
+              { paymentId: 'p3', status: 'voided', gateway: 'cash', amount: 700, paidAt: now, createdAt: now },
+            ],
+            hasMore: false,
+          }
+        : { items: [], hasMore: false },
+    );
+    const res = await service.getSummary(SCHOOL, CTX, {});
+    const today = res.cashToday.date;
+    const last = res.dailyCollections[res.dailyCollections.length - 1];
+    expect(last.date).toBe(today);
+    expect(last).toMatchObject({ collected: 3000, paymentCount: 2, byMethod: { cash: 1500, wallet: 1500 } });
+    expect(res.dailyCollections.slice(0, -1).every((d) => d.collected === 0)).toBe(true);
+    expect(new Set(res.dailyCollections.map((d) => d.date)).size).toBe(res.dailyCollections.length);
+  });
+});
+
 describe('DashboardService — monthlyCollections by school month', () => {
   const rows = {
     INVOICE: [
