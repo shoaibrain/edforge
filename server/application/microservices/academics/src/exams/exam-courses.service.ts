@@ -73,10 +73,12 @@ export class ExamCoursesService {
       const own = (courseGrades ?? []).filter((g) => examGrades.length === 0 || examGrades.includes(g));
       const paperGrades = own.length > 0 ? own : examGrades;
       const day = this.identityClient ? await this.identityClient.getShiftDay(exam.schoolId, sitting.sittingDate, context) : null;
+      const active = papers.filter((p) => p.isActive !== false);
+      const others = await this.withPaperGrades(context, exam.schoolId, examGrades, active, sitting);
       return paperScheduleWarnings({
         sitting,
         examGrades: paperGrades,
-        others: papers.filter((p) => p.isActive !== false),
+        others,
         selfId,
         day,
       });
@@ -84,6 +86,28 @@ export class ExamCoursesService {
       this.logger.warn(`schedule warnings unavailable: ${(err as Error).message}`);
       return [];
     }
+  }
+
+  /** #1925 — grades of each paper that sits on the same date (one course read per paper); a failed read leaves the grades unknown, which keeps the warning. */
+  private async withPaperGrades(
+    context: RequestContext,
+    schoolId: string,
+    examGrades: string[],
+    papers: Array<ExamCourse & { isActive?: boolean }>,
+    sitting: PaperSitting,
+  ): Promise<Array<ExamCourse & { gradeLevels?: string[] }>> {
+    const sameDay = papers.filter((p) => p.sittingDate === sitting.sittingDate);
+    if (sameDay.length === 0) return papers;
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const grades = new Map<string, string[]>();
+    await Promise.all(sameDay.map(async (p) => {
+      const course = await this.dynamoDBClient
+        .getItem<Course>(client, context.tenantId, EntityKeyBuilder.course(schoolId, p.courseId))
+        .catch(() => null);
+      const own = (course?.gradeLevels ?? []).filter((g) => examGrades.length === 0 || examGrades.includes(g));
+      if (own.length > 0) grades.set(p.examCourseId, own);
+    }));
+    return papers.map((p) => (grades.has(p.examCourseId) ? { ...p, gradeLevels: grades.get(p.examCourseId) } : p));
   }
 
   /** The archetype's pass line (PABSON 35%) scaled to the paper's full marks (#1741). */
