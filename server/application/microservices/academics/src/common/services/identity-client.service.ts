@@ -682,6 +682,29 @@ export class IdentityClientService {
     }
   }
 
+
+  async getPresence(
+    userIds: string[],
+    context: RequestContext,
+  ): Promise<Array<{ userId: string; band: 'today' | 'week' | 'older' | 'never'; lastSeenAt?: string; coarse?: boolean }>> {
+    if (!userIds.length) {
+      return [];
+    }
+    try {
+      const response = await this.httpClient.get<{
+        items: Array<{ userId: string; band: 'today' | 'week' | 'older' | 'never'; lastSeenAt?: string; coarse?: boolean }>;
+      }>(
+        `${this.identityServiceUrl}/users/summary`,
+        { params: { view: 'presence', userIds: userIds.join(',') } },
+        context,
+      );
+      return response.data.items;
+    } catch (error) {
+      this.handleError(error, 'getPresence', 'presence');
+      throw error;
+    }
+  }
+
   /**
    * Get all academic years for a school
    */

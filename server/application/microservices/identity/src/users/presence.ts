@@ -6,6 +6,8 @@ export interface PresenceItem {
   userId: string;
   lastSeenAt?: string;
   band: PresenceBand;
+  /** Only the band is given, never a time: a teacher's view of a parent or student. */
+  coarse?: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -27,20 +29,24 @@ export interface SchoolMember {
 }
 
 /**
- * Who a signed-in non-admin may see, per school they hold a role at: a
- * principal or vice principal sees everyone at that school; any other staff
- * role sees the school's staff (colleagues). Parents and students see no one.
- * A user who switched presence off stays visible to leaders only.
+ * Who a signed-in non-admin may see, per school they hold a role at, and how
+ * exactly: a principal or vice principal sees everyone at that school
+ * (exact); any other staff role sees the school's staff (exact, colleagues
+ * who hid themselves left out). A Teacher also sees the parents and students
+ * they ask for by id (`requested`), coarsely (a band, never a time). Parents
+ * and students see no one. `requested` narrows what anyone sees.
  */
-export function visibleUserIds(
+export function visibleUsers(
   callerId: string,
   callerRoles: ReadonlyMap<string, readonly string[]>,
   members: readonly SchoolMember[],
   hidden: ReadonlySet<string>,
-): Set<string> {
-  const out = new Set<string>();
+  requested?: ReadonlySet<string>,
+): Map<string, 'exact' | 'coarse'> {
+  const out = new Map<string, 'exact' | 'coarse'>();
   for (const m of members) {
     if (m.userId === callerId) continue;
+    if (requested && !requested.has(m.userId)) continue;
     const mine = callerRoles.get(m.schoolId);
     if (!mine) continue;
     const leader = mine.some((r) => LEADERS.includes(r));
@@ -49,7 +55,9 @@ export function visibleUserIds(
     const memberIsStaff = m.roles.some((r) => !PORTAL.includes(r));
     if (leader || memberIsStaff) {
       if (!leader && hidden.has(m.userId)) continue;
-      out.add(m.userId);
+      out.set(m.userId, 'exact');
+    } else if (requested && mine.includes('Teacher') && !out.has(m.userId)) {
+      out.set(m.userId, 'coarse');
     }
   }
   return out;

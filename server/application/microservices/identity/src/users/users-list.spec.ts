@@ -135,8 +135,8 @@ describe('GET /users/summary (#1551)', () => {
   describe('the summary route checks its own roles (the presence view is open to any signed-in user)', () => {
     const usersService = { summary: jest.fn().mockResolvedValue({ total: 1 }), presence: jest.fn().mockResolvedValue({ items: [] }) };
     const controller = new (UsersController as any)(usersService, {}, {}) as UsersController;
-    const call = (globalRole: string, view?: string) =>
-      controller.getUsersSummary(view, { tenantId: 't', userId: 'u', globalRole } as never, { headers: {} } as never);
+    const call = (globalRole: string, view?: string, userIds?: string) =>
+      controller.getUsersSummary(view, userIds, { tenantId: 't', userId: 'u', globalRole } as never, { headers: {} } as never);
 
     it('the counts are TenantAdmin only', async () => {
       await expect(call('TenantUser')).rejects.toThrow('Requires one of: TenantAdmin');
@@ -145,9 +145,16 @@ describe('GET /users/summary (#1551)', () => {
 
     it('?view=presence goes to the scoped read for everyone, flagging admins', async () => {
       await call('TenantUser', 'presence');
-      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), false);
+      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), false, undefined);
       await call('TenantAdmin', 'presence');
-      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), true);
+      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), true, undefined);
+    });
+
+    it('?userIds= is split, de-duplicated and passed on, and more than 200 are refused', async () => {
+      await call('TenantUser', 'presence', 'a, b,a,,c');
+      expect(usersService.presence).toHaveBeenLastCalledWith(expect.anything(), false, ['a', 'b', 'c']);
+      const many = Array.from({ length: 201 }, (_, i) => `u${i}`).join(',');
+      await expect(call('TenantUser', 'presence', many)).rejects.toMatchObject({ response: { code: 'TOO_MANY_USER_IDS' } });
     });
 
     it('any other view is refused', async () => {
