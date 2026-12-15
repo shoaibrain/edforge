@@ -266,6 +266,23 @@ describe('shared-types publish trigger', () => {
     expect(started).toHaveLength(0);
   });
 
+  it('tells the PR when the publish build cannot start', async () => {
+    const { deps, replies } = fakeDeps({ switchValue: '', prFiles: [{ filename: 'packages/shared-types/package.json' }] });
+    const busy = { ...deps, startBuild: async () => { throw Object.assign(new Error('x'), { name: 'AccountLimitExceededException' }); } };
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, busy);
+    expect(res.statusCode).toBe(204);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain('not** published');
+    expect(replies[0]).toContain('still running');
+  });
+
+  it('stays silent when an unrelated PR hits an error', async () => {
+    const { deps, replies } = fakeDeps({ switchValue: '', prFiles: [{ filename: 'server/package.json' }] });
+    const broken = { ...deps, getBuilds: async () => { throw new Error('boom'); } };
+    await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, broken);
+    expect(replies).toHaveLength(0);
+  });
+
   it('never chains anything after a publish build', async () => {
     const { deps, started } = fakeDeps();
     const build = { id: 'edforge-deploy-runner:pub-2', env: { MODE: 'publish' } } as BuildInfo;
