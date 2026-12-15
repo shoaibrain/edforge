@@ -22,6 +22,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { StudentsService, StudentProfileDto } from './students.service';
+import type { StudentPresenceDto } from './student-presence';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { AcademicsJobsDispatcherService } from './academics-jobs-dispatcher.service';
 import { IemisImportJob } from '../common/entities/iemis-import-job.entity';
@@ -829,17 +830,25 @@ export class StudentsController {
    * Get student by ID
    * GET /academics/students/:id?schoolId=xxx
    */
+
   @Get(':id')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'view' })
   async getStudent(
     @Param('id') studentId: string,
     @Query('schoolId') schoolId: string,
+    @Query('view') view: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<StudentResponseDto | HistoricalStudentDto> {
+  ): Promise<StudentResponseDto | HistoricalStudentDto | StudentPresenceDto> {
     this.logger.log(`GET /academics/students/${studentId} — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
+    if (view === 'presence') {
+      return this.studentsService.getStudentPresence(studentId, context, schoolId);
+    }
+    if (view !== undefined) {
+      throw new BadRequestException({ code: 'UNSUPPORTED_VIEW', message: 'Use ?view=presence' });
+    }
     return this.studentsService.getStudent(studentId, context, schoolId);
   }
 
