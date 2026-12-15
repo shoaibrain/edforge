@@ -28,6 +28,20 @@ function harness() {
 }
 
 describe('DiscountRulesService — only sibling rules are accepted (FIN-2.21)', () => {
+  it('#1878: creates a scholarship rule that names its students', async () => {
+    const { ddb, service } = harness();
+    await service.create('school-1', { ...base, condition: { type: 'scholarship', studentIds: ['22222222-2222-4222-8222-222222222222'] } } as any, ctx);
+    expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('#1878: a staff-child rule with no students is refused', async () => {
+    const { ddb, service } = harness();
+    await expect(service.create('school-1', { ...base, condition: { type: 'staff_child', studentIds: [] } } as any, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DISCOUNT_RULE_TYPE_NOT_SUPPORTED' }),
+    });
+    expect(ddb.putItemWithAudit).not.toHaveBeenCalled();
+  });
+
   it('creates a sibling rule', async () => {
     const { ddb, service } = harness();
     await service.create('school-1', { ...base, condition: { type: 'sibling', minSiblings: 2 } } as any, ctx);
@@ -38,7 +52,6 @@ describe('DiscountRulesService — only sibling rules are accepted (FIN-2.21)', 
 
   it.each([
     [{ type: 'scholarship', scholarshipId: 's-1' }],
-    [{ type: 'staff_child' }],
     [{ type: 'early_payment', daysBefore: 10 }],
     [{ type: 'manual' }],
   ])('refuses %j on create with 400 DISCOUNT_RULE_TYPE_NOT_SUPPORTED, storing nothing', async (condition) => {

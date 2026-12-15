@@ -10,15 +10,26 @@ import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { DiscountRule, CreateDiscountRuleDto, UpdateDiscountRuleDto } from '@aibrains/shared-types';
 
 /**
- * Invoice generation applies only `sibling` rules. Scholarship, staff-child,
- * early-payment and manual rules were stored and silently never applied, so a
- * school believed a discount was in force that billed nothing.
+ * Invoice generation applies `sibling` rules (by family size) and named-student
+ * `scholarship` and `staff_child` rules (#1878). Early-payment and manual rules
+ * were stored and silently never applied, so they are refused rather than left
+ * to look in force.
  */
-function assertConditionSupported(condition: { type: string } | undefined): void {
-  if (condition && condition.type !== 'sibling') {
+const APPLIED_CONDITIONS = new Set(['sibling', 'scholarship', 'staff_child']);
+
+function assertConditionSupported(condition: { type: string; studentIds?: string[] } | undefined): void {
+  if (!condition) return;
+  if (!APPLIED_CONDITIONS.has(condition.type)) {
     throw new BadRequestException({
       code: FinanceErrors.DISCOUNT_RULE_TYPE_NOT_SUPPORTED,
-      message: `A "${condition.type}" discount rule is not applied by invoice generation yet; only sibling rules are. Use a manual discount on the invoice instead.`,
+      message: `A "${condition.type}" discount rule is not applied by invoice generation yet; only sibling, scholarship and staff-child rules are. Use a manual discount on the invoice instead.`,
+      params: { conditionType: condition.type },
+    });
+  }
+  if (condition.type !== 'sibling' && !(condition.studentIds?.length)) {
+    throw new BadRequestException({
+      code: FinanceErrors.DISCOUNT_RULE_TYPE_NOT_SUPPORTED,
+      message: `A "${condition.type}" discount rule must name the students it applies to.`,
       params: { conditionType: condition.type },
     });
   }
