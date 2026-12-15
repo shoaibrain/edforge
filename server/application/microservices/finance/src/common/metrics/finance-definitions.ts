@@ -5,8 +5,10 @@
  * every screen. Amounts in, amounts out; callers keep their own money maths.
  *
  * - Billed: issued bills (issued, partially paid, paid, overdue) at their
- *   charge net of credit notes and charge adjustments. Drafts, cancelled and
- *   written-off bills are not billed.
+ *   charge net of credit notes and charge adjustments. A written-off bill is
+ *   billed only for what was paid on it: the forgiven rest is a concession,
+ *   like a credit, so billed = collected + owed always holds. Drafts and
+ *   cancelled bills are not billed.
  * - Collected on bills: what was paid against those bills (`amountPaid`).
  *   Money for previous dues (opening balances) is a separate figure, never
  *   folded into it. All money in (any purpose, net of refunds) is
@@ -17,7 +19,7 @@
  * - Collection rate: collected on bills ÷ billed, null when nothing is billed.
  */
 
-export const BILLED_STATUSES: ReadonlySet<string> = new Set(['issued', 'partially_paid', 'paid', 'overdue']);
+export const BILLED_STATUSES: ReadonlySet<string> = new Set(['issued', 'partially_paid', 'paid', 'overdue', 'written_off']);
 export const OPEN_STATUSES: ReadonlySet<string> = new Set(['issued', 'partially_paid', 'overdue']);
 
 interface BillLike {
@@ -31,10 +33,15 @@ interface BillLike {
 
 export const isBilled = (inv: Pick<BillLike, 'status'>): boolean => BILLED_STATUSES.has(inv.status);
 
-/** The charge net of credits, in paisa-free currency units; 0 for a bill that is not billed. */
+/** What a bill charged: its total net of credits; for a written-off bill only the part that was paid. */
+export function billedChargeOf(inv: BillLike): number {
+  const charge = inv.status === 'written_off' ? (inv.amountPaid ?? 0) : (inv.grandTotal ?? 0) - (inv.amountCredited ?? 0);
+  return Math.round(charge * 100) / 100;
+}
+
+/** The billed charge in currency units; 0 for a bill that is not billed. */
 export function billedAmountOf(inv: BillLike): number {
-  if (!isBilled(inv)) return 0;
-  return Math.round(((inv.grandTotal ?? 0) - (inv.amountCredited ?? 0)) * 100) / 100;
+  return isBilled(inv) ? billedChargeOf(inv) : 0;
 }
 
 export const isOpen = (inv: Pick<BillLike, 'status' | 'amountDue'>): boolean =>

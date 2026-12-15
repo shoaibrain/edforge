@@ -24,7 +24,7 @@ describe('isBilled', () => {
     ['paid', true],
     ['overdue', true],
     ['cancelled', false],
-    ['written_off', false],
+    ['written_off', true],
   ];
 
   it.each(cases)('%s -> %s', (status, expected) => {
@@ -41,7 +41,11 @@ describe('billedAmountOf', () => {
     expect(billedAmountOf({ status: 'issued', grandTotal: 1000 })).toBe(1000);
   });
 
-  it.each(['draft', 'cancelled', 'written_off'])(
+  it('bills a written-off bill only for what was paid on it', () => {
+    expect(billedAmountOf({ status: 'written_off', grandTotal: 4100, amountPaid: 2050, amountCredited: 0 })).toBe(2050);
+  });
+
+  it.each(['draft', 'cancelled'])(
     'returns 0 for non-billed status %s',
     (status) => {
       expect(
