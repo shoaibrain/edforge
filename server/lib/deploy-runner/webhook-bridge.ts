@@ -34,6 +34,7 @@ export class DeployWebhookBridge extends Construct {
   public readonly fn: lambdaNodejs.NodejsFunction;
   public readonly url: lambda.FunctionUrl;
   public readonly completionRule: events.Rule;
+  public readonly triggerUser: iam.User;
 
   constructor(scope: Construct, id: string, props: DeployWebhookBridgeProps) {
     super(scope, id);
@@ -130,6 +131,25 @@ export class DeployWebhookBridge extends Construct {
       },
     });
 
+    // Agents deploy on the owner's relayed approval by invoking this one function
+    // (handleAgentTrigger). The user has no console access and no access key here:
+    // the owner creates the key once in IAM and stores it as a project secret.
+    this.triggerUser = new iam.User(this, 'AgentTriggerUser', {
+      userName: `edforge-deploy-trigger-${props.profile}`,
+    });
+    new iam.ManagedPolicy(this, 'AgentTriggerPolicy', {
+      managedPolicyName: `edforge-deploy-trigger-${props.profile}`,
+      description: 'Invoke the deploy-runner webhook function (agent trigger) and nothing else',
+      users: [this.triggerUser],
+      statements: [
+        new iam.PolicyStatement({
+          sid: 'InvokeDeployTriggerOnly',
+          actions: ['lambda:InvokeFunction'],
+          resources: [this.fn.functionArn],
+        }),
+      ],
+    });
+
     this.url = this.fn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
 
     this.completionRule = new events.Rule(this, 'BuildCompletionRule', {
@@ -145,6 +165,12 @@ export class DeployWebhookBridge extends Construct {
       },
       targets: [new eventsTargets.LambdaFunction(this.fn, { retryAttempts: 2 })],
     });
+
+    new cdk.CfnOutput(scope, 'DeployTriggerUserName', {
+      value: this.triggerUser.userName,
+      description: 'IAM user for agent deploys: create one access key for it in IAM',
+    });
+    new cdk.CfnOutput(scope, 'DeployTriggerFunctionName', { value: this.fn.functionName });
 
     new cdk.CfnOutput(scope, 'DeployWebhookUrl', {
       value: this.url.url,

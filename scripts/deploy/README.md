@@ -188,6 +188,30 @@ Setup after the code is merged. These steps need an identity that can write SSM:
 Rotate the token before it expires. Turning `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK`
 off and redeploying removes the function and its URL.
 
+## Agent trigger (deploy on the owner's yes, no owner commands)
+
+GitHub neutralises `/deploy` comments that agents post, and agents hold no AWS
+login. With the webhook bridge on, the stack also creates the IAM user
+`edforge-deploy-trigger-<profile>`. Its only permission is `lambda:InvokeFunction`
+on the webhook function. The owner creates one access key for it in IAM (the
+stack makes none) and stores it as the project secrets
+`EDFORGE_DEPLOY_TRIGGER_KEY_ID` and `EDFORGE_DEPLOY_TRIGGER_SECRET`.
+
+```bash
+scripts/deploy/agent-trigger.sh --requester "<thread>" --approval "<owner's words>" \
+  --command "/deploy diff tenant-template-stack-basic main"
+scripts/deploy/agent-trigger.sh ... --command "/deploy run tenant-template-stack-basic <diff build id>"
+```
+
+The function ([core.ts](../../server/lib/deploy-runner/lambda/webhook/core.ts)
+`handleAgentTrigger`) runs the same diff, then run logic as a comment, with
+extra limits: ref `main` only, no `--allow-iam-changes` or `--allow-ddb-changes`
+(the owner posts those), a required approval quote (8-400 chars) and requester
+name. Both are posted to the control issue before the build starts, followed by
+the usual build and completion comments. An agent still needs the owner's "yes"
+to a named slice first; the quote is the trail, not a check. The runner stack
+itself still deploys from the owner's Mac.
+
 ## Auto-deploy on reviewed merge, and retest after GREEN
 
 With the webhook bridge on, the SSM String parameter

@@ -5,7 +5,7 @@ import {
   type CodeBuildStateChangeEvent,
   type CompletionResult,
 } from './completion';
-import { configFromEnv, handleRequest, type Deps, type HttpResponse } from './core';
+import { configFromEnv, handleAgentTrigger, handleRequest, isAgentTriggerEvent, type Deps, type HttpResponse } from './core';
 
 interface FunctionUrlEvent {
   body?: string;
@@ -17,7 +17,7 @@ interface FunctionUrlEvent {
 let deps: Deps | undefined;
 
 export const handler = async (
-  event: FunctionUrlEvent | CodeBuildStateChangeEvent,
+  event: FunctionUrlEvent | CodeBuildStateChangeEvent | { agentTrigger: unknown },
 ): Promise<HttpResponse | CompletionResult> => {
   const cfg = configFromEnv(process.env);
   deps ??= createAwsDeps(cfg.projectName, cfg.repository);
@@ -28,6 +28,15 @@ export const handler = async (
     } catch (err) {
       console.log(`completion error: ${(err as Error).name}`);
       throw err;
+    }
+  }
+
+  if (isAgentTriggerEvent(event)) {
+    try {
+      return await handleAgentTrigger(event, cfg, deps);
+    } catch (err) {
+      console.log(`agent trigger error: ${(err as Error).name}`);
+      return { statusCode: 500, body: 'error' };
     }
   }
 
