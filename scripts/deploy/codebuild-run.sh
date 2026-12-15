@@ -28,7 +28,8 @@
 # fails the build. A MODE=retest build deploys and diffs nothing: it runs that
 # smoke and the read-only role retest (post-deploy-roles.ts) on the commit
 # that just went GREEN. A MODE=publish build deploys nothing: it publishes
-# @aibrains/shared-types to npm when its version is not on the registry yet.
+# @aibrains/shared-types and @aibrains/pdf-renderer to npm when their versions
+# are not on the registry yet.
 
 set -euo pipefail
 
@@ -481,25 +482,34 @@ cmd_run() {
   smoke || fail "post-deploy smoke failed"
 }
 
-# MODE=publish: publishes packages/shared-types to npm when its version is not
-# on the registry yet (a merged PR that changed that package.json starts this
-# build; a re-run is a no-op). Reads the npm token from SSM, never prints it,
-# and fails unless the registry then serves the version. Appends
-# "publish shared-types <rc> <version>:published|present" to RESULTS.
+# MODE=publish: publishes @aibrains/shared-types, then @aibrains/pdf-renderer
+# (which depends on it), to npm when their version is not on the registry yet
+# (a merged PR that changed a package.json starts this build; a re-run is a
+# no-op). Reads the npm token from SSM, never prints it, and fails unless the
+# registry then serves each version. Appends
+# "publish <short-name> <rc> <version>:published|present|failed" to RESULTS.
 cmd_publish() {
-  local dir="$REPO_ROOT/packages/shared-types" name version param token npmrc rc=0
+  publish_package shared-types @aibrains/shared-types
+  publish_package pdf-renderer @aibrains/pdf-renderer
+}
+
+# publish_package <directory under packages/> <expected npm name>
+publish_package() {
+  local short="$1" expected="$2"
+  local dir="$REPO_ROOT/packages/$short" name version param token npmrc rc=0
   name="$(node -p "require('$dir/package.json').name")"
   version="$(node -p "require('$dir/package.json').version")"
-  [[ "$name" == "@aibrains/shared-types" ]] || fail "unexpected package name"
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version '$version' is not a plain x.y.z"
+  [[ "$name" == "$expected" ]] || fail "unexpected package name in packages/$short"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$name version '$version' is not a plain x.y.z"
   echo "==> publish: $name@$version"
   if npm view "$name@$version" version >/dev/null 2>&1; then
     echo "    $version is already on the registry; nothing to publish"
-    echo "publish shared-types 0 $version:present" >> "$RESULTS"
+    echo "publish $short 0 $version:present" >> "$RESULTS"
     return 0
   fi
   (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null) || fail "shared-types build failed"
-  (cd "$dir" && npm test --silent -- --ci) || fail "shared-types tests failed; nothing was published"
+  (cd "$REPO_ROOT" && npm --workspace="packages/$short" run build >/dev/null) || fail "$name build failed"
+  (cd "$dir" && npm test --silent -- --ci) || fail "$name tests failed; nothing was published"
   param="/edforge/$PROFILE/npm/publish-token"
   token="$(aws ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text 2>/dev/null)" \
     || fail "npm publish token is not readable at $param"
@@ -521,11 +531,11 @@ cmd_publish() {
     sleep 10
   done
   if [[ "$rc" -ne 0 || "$served" -ne 0 ]]; then
-    echo "publish shared-types 1 $version:failed" >> "$RESULTS"
+    echo "publish $short 1 $version:failed" >> "$RESULTS"
     fail "publish of $name@$version failed or the registry does not serve it"
   fi
   echo "    $name@$version is on the registry"
-  echo "publish shared-types 0 $version:published" >> "$RESULTS"
+  echo "publish $short 0 $version:published" >> "$RESULTS"
 }
 
 # Counts [+]/[-]/[~] resource lines in the newest raw diff log of a stack.
