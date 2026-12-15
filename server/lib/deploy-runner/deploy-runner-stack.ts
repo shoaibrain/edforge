@@ -104,6 +104,12 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: [`arn:${partition}:ssm:*:${account}:parameter/edforge/${props.profile}/smoke/*`],
             }),
             new iam.PolicyStatement({
+              // MODE=publish only (codebuild-run.sh cmd_publish): the npm token for @aibrains/shared-types.
+              sid: 'ReadNpmPublishToken',
+              actions: ['ssm:GetParameter'],
+              resources: [`arn:${partition}:ssm:*:${account}:parameter/edforge/${props.profile}/npm/publish-token`],
+            }),
+            new iam.PolicyStatement({
               sid: 'CloudFormationReadDuringDeploy',
               actions: [
                 'cloudformation:DescribeStacks',

@@ -239,6 +239,41 @@ describe('parseDiffClass', () => {
   });
 });
 
+describe('shared-types publish trigger', () => {
+  it('starts a publish build when the merged PR changes the shared-types manifest, even with the switch off', async () => {
+    const { deps, started, replies } = fakeDeps({
+      switchValue: '',
+      prFiles: [{ filename: 'packages/shared-types/package.json' }, { filename: 'server/package.json' }],
+    });
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(res.statusCode).toBe(204);
+    expect(started).toHaveLength(1);
+    expect(started[0].sourceVersion).toBe(MERGE_SHA);
+    expect(started[0].env).toMatchObject({ MODE: 'publish', PROFILE: 'prod', TRIGGER_PR: '7', TRIGGER_DELIVERY_ID: 'abcdef01-2345' });
+    expect(replies).toHaveLength(0);
+  });
+
+  it('starts nothing for a PR that leaves the manifest alone', async () => {
+    const { deps, started } = fakeDeps({ switchValue: '', prFiles: [{ filename: 'packages/shared-types/src/index.ts' }] });
+    await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(started).toHaveLength(0);
+  });
+
+  it('does not start a second publish for the same delivery', async () => {
+    const dup: BuildInfo = { id: 'edforge-deploy-runner:pub-1', env: { MODE: 'publish', TRIGGER_DELIVERY_ID: 'abcdef01-2345' } } as BuildInfo;
+    const { deps, started } = fakeDeps({ switchValue: '', builds: [dup], prFiles: [{ filename: 'packages/shared-types/package.json' }] });
+    await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(started).toHaveLength(0);
+  });
+
+  it('never chains anything after a publish build', async () => {
+    const { deps, started } = fakeDeps();
+    const build = { id: 'edforge-deploy-runner:pub-2', env: { MODE: 'publish' } } as BuildInfo;
+    expect(await chainAfterBuild(build, build.id, 'SUCCEEDED', 'publish', cfg, deps, 't')).toBeUndefined();
+    expect(started).toHaveLength(0);
+  });
+});
+
 describe('handlePullRequest', () => {
   it('returns 204 and does not build when switch is off', async () => {
     const { deps, started, replies } = fakeDeps({ switchValue: '' });

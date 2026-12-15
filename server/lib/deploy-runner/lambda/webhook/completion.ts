@@ -30,7 +30,7 @@ const SAFE_RAW_STACKS_RE = /^[a-z0-9,-]{1,128}$/;
 const DEPLOY_RECEIPT_RE = /^health=(ok|unhealthy|n\/a);smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
 const RETEST_RECEIPT_RE = /^smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);roles=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
 const PR_RE = /^[1-9]\d{0,6}$/;
-export type RunnerMode = 'diff' | 'deploy' | 'retest';
+export type RunnerMode = 'diff' | 'deploy' | 'retest' | 'publish';
 
 export interface CodeBuildStateChangeEvent {
   source?: string;
@@ -254,6 +254,15 @@ export function formatCompletionComment(
     }
   }
 
+  if (mode === 'publish') {
+    lines.push(
+      '',
+      status === 'SUCCEEDED'
+        ? '`@aibrains/shared-types` is on npm at the version in the merged commit.'
+        : '`@aibrains/shared-types` was **not** published, so the frontend must not pin that version. The owner decides the retry.',
+    );
+  }
+
   if (mode === 'diff' && status === 'SUCCEEDED') {
     const diffEntries = parseDiffSummary(build.exportedEnv?.DIFF_SUMMARY);
     if (diffEntries.length > 0) {
@@ -310,7 +319,7 @@ export async function handleBuildStateChange(
   }
 
   const mode = build.env.MODE;
-  if (mode !== 'diff' && mode !== 'deploy' && mode !== 'retest') {
+  if (mode !== 'diff' && mode !== 'deploy' && mode !== 'retest' && mode !== 'publish') {
     deps.log(`ignored completion event: build ${buildId} has non-runner mode`);
     return { commented: false, reason: 'invalid_mode', buildId };
   }

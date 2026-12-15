@@ -17,6 +17,7 @@ runner has been validated on non-prod and prod.
 | Post-deploy role retest | [post-deploy-roles.ts](../smoke-tests/post-deploy-roles.ts), MODE=retest builds |
 | Auto-deploy chain | [lambda/webhook/auto.ts](../../server/lib/deploy-runner/lambda/webhook/auto.ts), switch `/edforge/<profile>/runner/auto-deploy` |
 | Comment trigger (optional) | [webhook-bridge.ts](../../server/lib/deploy-runner/webhook-bridge.ts) + [lambda/webhook](../../server/lib/deploy-runner/lambda/webhook/core.ts) |
+| shared-types publish | `MODE=publish` in [codebuild-run.sh](codebuild-run.sh) (`cmd_publish`), started by [lambda/webhook/auto.ts](../../server/lib/deploy-runner/lambda/webhook/auto.ts) |
 | Build artifacts | Runner stack bucket: each build's bundles, sharp layer and `SHA256SUMS`, kept 30 days |
 
 ## One-time setup per account
@@ -256,3 +257,31 @@ Setup, in this order:
 - SSM values go to a mode-600 file that is sourced and deleted. Each loaded
   value, plus account ids, emails, UUIDs and JWTs, is masked before output
   reaches CloudWatch. Raw `deploy.sh` logs stay in the build container.
+
+## Publishing `@aibrains/shared-types`
+
+A merged PR (owner login, base `main`) that changes
+`packages/shared-types/package.json` starts a `MODE=publish` build of the merge
+commit. It runs whatever the auto-deploy switch says, deploys nothing and:
+
+1. reads the version from `packages/shared-types/package.json`; if the registry
+   already serves it, it ends green (a re-run is a no-op);
+2. builds and tests the package, then runs `npm publish --access public` with
+   the token below, output redacted;
+3. fails unless the registry then serves the version, and says so on the PR and
+   the control issue. A red publish means the frontend must not pin that version.
+
+One-time setup (the token never goes in chat, a PR or a log): create an npm
+granular access token limited to `@aibrains/shared-types` with read and write
+permission and "bypass 2FA" on, then from CloudShell in the target account:
+
+```bash
+read -rs NPM_TOKEN && aws ssm put-parameter --region <region> \
+  --name /edforge/<profile>/npm/publish-token --type SecureString \
+  --value "$NPM_TOKEN" --overwrite; unset NPM_TOKEN
+```
+
+The runner role gets `ssm:GetParameter` on that one parameter, so deploy the
+`edforge-deploy-runner` stack (IAM change, `--allow-iam-changes`) before the
+first publish. npm trusted publishing is not used: it supports only GitHub
+Actions and GitLab CI as the publishing host, not CodeBuild.
