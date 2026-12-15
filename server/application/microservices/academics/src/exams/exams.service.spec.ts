@@ -532,3 +532,31 @@ describe('ExamsService CF-04 — exam dates must fall inside their grading perio
   });
 });
 
+
+describe('ExamsService.transitionStatus missing marks guard (#1869)', () => {
+  const IN_PROGRESS = { ...ACTIVE_EXAM, status: 'in_progress' as const };
+  const build = (marksLeft: number | null, updateItem: any) => new ExamsService(
+    { getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => IN_PROGRESS), updateItem } as any,
+    { publishExamStatusTransitioned: jest.fn(async () => undefined) } as any,
+    { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu') } as any,
+    { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    undefined,
+    { schoolMarksLeft: jest.fn(async () => marksLeft) } as any,
+  );
+
+  it('refuses to close while marks are missing and writes nothing', async () => {
+    const updateItem = jest.fn();
+    await expect(build(247, updateItem).transitionStatus('e1', 's1', { targetStatus: 'closed' } as any, ctx)).rejects.toMatchObject({
+      response: { errorCode: 'EXAM_MARKS_MISSING', marksLeft: 247 },
+    });
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
+  it('closes when acknowledged, when nothing is missing, or when the caller sees only part of the school', async () => {
+    for (const [left, dto] of [[247, { acknowledgeMissingMarks: true }], [0, {}], [null, {}]] as const) {
+      const updateItem = jest.fn(async () => ({ ...IN_PROGRESS, status: 'closed' }));
+      await build(left, updateItem).transitionStatus('e1', 's1', { targetStatus: 'closed', ...dto } as any, ctx);
+      expect(updateItem).toHaveBeenCalled();
+    }
+  });
+});
