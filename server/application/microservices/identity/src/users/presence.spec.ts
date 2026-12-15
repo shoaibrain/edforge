@@ -65,6 +65,13 @@ describe('visibleUsers', () => {
     expect(visibleUsers('accountant', roles({ [S1]: ['Accountant'] }), members, new Set(), asked).size).toBe(0);
   });
 
+  it('a hidden parent or student is not shown to a teacher, but still is to the principal', () => {
+    const hidden = new Set(['parent', 'student', 'teacher-b']);
+    const asked = new Set(['parent', 'student', 'teacher-b']);
+    expect(visibleUsers('teacher-a', roles({ [S1]: ['Teacher'] }), members, hidden, asked).size).toBe(0);
+    expect(sorted(visibleUsers('principal', roles({ [S1]: ['Principal'] }), members, hidden, asked))).toEqual(['parent', 'student', 'teacher-b']);
+  });
+
   it('a principal asking by id sees just those people, exactly', () => {
     const p = visibleUsers('principal', roles({ [S1]: ['Principal'] }), members, new Set(), new Set(['parent', 'teacher-a', 'other-school-teacher']));
     expect([...p.entries()].sort()).toEqual([['parent', 'exact'], ['teacher-a', 'exact']]);
