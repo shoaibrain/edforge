@@ -3,7 +3,7 @@
  * Cognito; the first sign-in moves a pending account to active (once);
  * JIT self-heal does not make a Cognito-disabled user active.
  */
-import { accountStatusOf, INVITE_VALID_DAYS, recordSignIn } from './account-status';
+import { accountStatusOf, INVITE_VALID_DAYS, PRESENCE_MIN_INTERVAL_MS, recordPresence, recordSignIn } from './account-status';
 import { LifecycleTable } from '../staff/staff-lifecycle-table.fixture';
 
 const NOW = new Date('2026-11-17T10:00:00.000Z');
@@ -79,5 +79,44 @@ describe('recordSignIn (CORE-8.B01)', () => {
     const table = seed('active');
     jest.spyOn(table, 'updateItem').mockRejectedValueOnce(Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }));
     await expect(recordSignIn(table as never, {} as never, T, 'u1')).rejects.toThrow('throttled');
+  });
+});
+
+describe('recordPresence', () => {
+  const T = 't1';
+  const NOW_MS = NOW.getTime();
+  const seed = (extra: Record<string, unknown> = {}) => {
+    const table = new LifecycleTable();
+    table.rows.set(`${T}|USER#u1`, { tenantId: T, entityKey: 'USER#u1', entityType: 'USER', userId: 'u1', status: 'active', ...extra });
+    return table;
+  };
+
+  it('writes lastSeenAt the first time', async () => {
+    const table = seed();
+    const out = await recordPresence(table as never, {} as never, T, 'u1', NOW_MS);
+    expect(out).toEqual({ lastSeenAt: NOW.toISOString(), recorded: true });
+    expect(table.rows.get(`${T}|USER#u1`)?.lastSeenAt).toBe(NOW.toISOString());
+  });
+
+  it('does not write again inside the throttle window', async () => {
+    const recent = new Date(NOW_MS - PRESENCE_MIN_INTERVAL_MS / 2).toISOString();
+    const table = seed({ lastSeenAt: recent });
+    const out = await recordPresence(table as never, {} as never, T, 'u1', NOW_MS);
+    expect(out.recorded).toBe(false);
+    expect(table.rows.get(`${T}|USER#u1`)?.lastSeenAt).toBe(recent);
+  });
+
+  it('writes again once the window has passed', async () => {
+    const old = new Date(NOW_MS - PRESENCE_MIN_INTERVAL_MS - 1000).toISOString();
+    const table = seed({ lastSeenAt: old });
+    const out = await recordPresence(table as never, {} as never, T, 'u1', NOW_MS);
+    expect(out.recorded).toBe(true);
+  });
+
+  it('writes nothing for a missing user row', async () => {
+    const table = new LifecycleTable();
+    const out = await recordPresence(table as never, {} as never, T, 'ghost', NOW_MS);
+    expect(out.recorded).toBe(false);
+    expect(table.rows.size).toBe(0);
   });
 });

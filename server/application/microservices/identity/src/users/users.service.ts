@@ -32,7 +32,8 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
-import { accountStatusOf, type CognitoAccountState } from './account-status';
+import { accountStatusOf, recordPresence, setPresenceHidden, type CognitoAccountState } from './account-status';
+import { presenceBand, visibleUserIds, type PresenceItem, type SchoolMember } from './presence';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
@@ -1166,6 +1167,63 @@ export class UsersService {
       lastEvaluatedKey: page.lastEvaluatedKey,
       hasMore: page.hasMore,
       ...(page.partial ? { partial: true } : {}),
+    };
+  }
+
+  /** Presence heartbeat for the caller (see recordPresence). */
+  async recordPresence(userId: string, context: RequestContext): Promise<{ lastSeenAt: string; recorded: boolean }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    return recordPresence(this.dynamoDBClient, client, context.tenantId, userId);
+  }
+
+  /** The caller's own "show when I'm online" switch (hidden = true hides them from colleagues). */
+  async setPresenceHidden(userId: string, hidden: boolean, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await setPresenceHidden(this.dynamoDBClient, client, context.tenantId, userId, hidden);
+  }
+
+  /**
+   * `GET /users/summary?view=presence`: when each person the caller may see was last seen.
+   * TenantAdmin sees every user. Everyone else sees only what visibleUserIds allows
+   * (a leader: the whole school; other staff: colleagues; parents and students: no one).
+   */
+  async presence(context: RequestContext, isAdmin: boolean): Promise<{ items: PresenceItem[] }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const mineBySchool = new Map<string, string[]>();
+    if (!isAdmin) {
+      const mine = (await this.schoolRolesOf(client, context.tenantId, [context.userId])).get(context.userId) ?? [];
+      for (const m of mine) mineBySchool.set(m.schoolId, m.roles);
+      if (![...mineBySchool.values()].some((roles) => roles.some((r) => r !== 'Parent' && r !== 'Student'))) return { items: [] };
+    }
+    const members: SchoolMember[] = [];
+    if (!isAdmin) {
+      for (const schoolId of mineBySchool.keys()) {
+        let startKey: Record<string, unknown> | undefined;
+        do {
+          const page = await this.dynamoDBClient.queryGSI<RoleAssignment>(
+            client, 'GSI3', GSIKeyBuilder.schoolUsers(context.tenantId, schoolId), 'ROLE#', 'begins_with', 'isActive = :isActive', { ':isActive': true }, undefined, undefined, startKey,
+          );
+          for (const r of page.items) {
+            if (!r.expiresAt || Date.parse(r.expiresAt) > Date.now()) members.push({ userId: r.userId, schoolId, roles: effectiveSchoolRoles(r) });
+          }
+          startKey = decodeKey(page.lastEvaluatedKey);
+        } while (startKey);
+      }
+    }
+    const users: User[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<User>(client, context.tenantId, 'USER#', 'entityType = :type', { ':type': 'USER' }, undefined, undefined, startKey);
+      users.push(...page.items);
+      startKey = decodeKey(page.lastEvaluatedKey);
+    } while (startKey);
+    const hidden = new Set(users.filter((u) => u.presenceHidden).map((u) => u.userId));
+    const visible = isAdmin ? null : visibleUserIds(context.userId, mineBySchool, members, hidden);
+    const now = Date.now();
+    return {
+      items: users
+        .filter((u) => (visible ? visible.has(u.userId) : u.userId !== context.userId))
+        .map((u) => ({ userId: u.userId, ...(u.lastSeenAt && { lastSeenAt: u.lastSeenAt }), band: presenceBand(u.lastSeenAt, now) })),
     };
   }
 

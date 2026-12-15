@@ -33,8 +33,9 @@ function table(rows: Row[]) {
       const page = items.slice(0, limit);
       const more = items.length > limit;
       const matched = page.filter((r) =>
-        r.entityType === values[':type']
+        (values[':type'] === undefined ? r.isActive === true : r.entityType === values[':type'])
         && ['userId', 'staffId', 'studentId', 'schoolId'].every((f) => values[`:${f}`] === undefined || r.subject[f] === values[`:${f}`])
+        && (values[':me'] === undefined || r.actor.userId === values[':me'] || r.subject.userId === values[':me'])
         && (values[':from'] === undefined || r.occurredAt >= values[':from'])
         && (values[':to'] === undefined || r.occurredAt <= values[':to']));
       const last = page.at(-1);
@@ -114,5 +115,48 @@ describe('GET /audit/people (CORE-4.B13)', () => {
   it('a cursor from another tenant is refused', async () => {
     const foreign = Buffer.from(JSON.stringify({ tenantId: 'other-tenant', entityKey: ROWS[0].entityKey })).toString('base64');
     await expect(reader().list({ cursor: foreign }, ctx('admin-1', 'TenantAdmin'))).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('GET /audit/people?scope=mine', () => {
+  it('any signed-in user reads the rows they made or that are about them, and no others', async () => {
+    const mine = await reader().list({}, ctx('u1'), { mine: true });
+    expect(ids(mine)).toEqual(['a5', 'a3', 'a1']);
+    const none = await reader().list({}, ctx('nobody'), { mine: true });
+    expect(none.items).toEqual([]);
+  });
+
+  it('includes rows the caller made as the actor', async () => {
+    const out = await reader().list({}, ctx('admin-1'), { mine: true });
+    expect(out.items).toHaveLength(5);
+  });
+
+  it('a userId filter cannot widen it to someone else', async () => {
+    const out = await reader().list({ userId: 'u2' }, ctx('u1'), { mine: true });
+    expect(ids(out)).toEqual(['a5', 'a3', 'a1']);
+  });
+
+  it('without mine a non-admin still needs the principal role', async () => {
+    await expect(reader().list({ schoolId: S1 }, ctx('teacher-s1'))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  describe('portal roles', () => {
+    const detailed = { ...auditRow(6, { userId: 'portal-1', schoolId: S1 }, 'ROLE_GRANTED_GUARDIAN'), reason: 'internal note', before: { role: 'x' }, after: { role: 'Parent' } };
+    const mk = (extra: Row[]) => new PeopleAuditReader(table([...ROWS, detailed, ...ROLES, ...extra]) as never);
+
+    it('a parent or student reading their own trail gets no reason, before or after', async () => {
+      const out = await mk([roleRow('portal-1', S1, { role: 'Parent' })]).list({}, ctx('portal-1'), { mine: true });
+      expect(out.items).toHaveLength(1);
+      expect(out.items[0]).not.toHaveProperty('reason');
+      expect(out.items[0]).not.toHaveProperty('before');
+      expect(out.items[0]).not.toHaveProperty('after');
+      expect(out.items[0].action).toBe('ROLE_GRANTED_GUARDIAN');
+    });
+
+    it('a staff member keeps the full detail of their own trail', async () => {
+      const staffRow = { ...detailed, subject: { userId: 'teacher-s1', schoolId: S1 }, auditId: 'a7', entityKey: 'AUDIT#PEOPLE#2026-11-07T00:00:00.000Z#a7' };
+      const out = await new PeopleAuditReader(table([staffRow, ...ROLES]) as never).list({}, ctx('teacher-s1'), { mine: true });
+      expect(out.items[0]).toMatchObject({ reason: 'internal note', before: { role: 'x' } });
+    });
   });
 });
