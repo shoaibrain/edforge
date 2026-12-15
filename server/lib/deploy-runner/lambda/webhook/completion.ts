@@ -255,6 +255,8 @@ export function formatCompletionComment(
   }
 
   if (mode === 'publish') {
+    const reason = /^[A-Za-z0-9 :_.@/-]{1,120}$/.test(build.exportedEnv?.PUBLISH_FAILURE ?? '') ? build.exportedEnv?.PUBLISH_FAILURE : undefined;
+    if (status !== 'SUCCEEDED' && reason) lines.push('', `Reason: \`${reason}\``);
     lines.push(
       '',
       status === 'SUCCEEDED'
