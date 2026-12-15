@@ -1,4 +1,4 @@
-import { collectionRateOf, isBilled, isOpen, isOverdueOn } from '../common/metrics/finance-definitions';
+import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, isOverdueOn } from '../common/metrics/finance-definitions';
 /**
  * Dashboard Service
  *
@@ -461,7 +461,7 @@ export class DashboardService {
       // A charge adjustment or applied credit note lowers what is owed with no
       // cash (FIN-5.5): invoiced is the charge net of it, or the collection
       // rate of a credited invoice paid in full would stay below 100%.
-      const netCharge = subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+      const netCharge = billedChargeOf(inv);
 
       // Only count issued/active invoices for financial totals
       if (isActive) {
@@ -583,10 +583,10 @@ export class DashboardService {
     // Fill in monthly invoiced amounts
     let discountsGiven = 0;
     for (const inv of invoices) {
-      if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && invoicedOn(inv)) {
+      if (BILLED_STATUSES.has(inv.status) && invoicedOn(inv)) {
         const month = monthEntry(invoicedOn(inv).slice(0, 10));
         if (month) {
-          month.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+          month.invoiced += billedChargeOf(inv);
           month.paidOnBills! += inv.amountPaid;
         }
         discountsGiven += inv.discountTotal ?? 0;

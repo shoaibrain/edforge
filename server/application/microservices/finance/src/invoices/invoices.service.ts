@@ -4552,7 +4552,7 @@ export class InvoicesService {
     let updated: InvoiceEntity | null = null;
     const ending = !!dto.status && this.isDeadStatus(dto.status);
     const releaseItems = ending
-      ? [...this.agreementLockDeleteItems(existing), ...this.periodClaimDeleteItems(existing)]
+      ? [...this.agreementLockDeleteItems(existing), ...(dto.status === 'cancelled' ? this.periodClaimDeleteItems(existing) : [])]
       : [];
     // FIN-4.4 — cancelling or writing off a posted invoice carries its audit
     // row in the same transaction. A draft never posted, so its cancel is not
