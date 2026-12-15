@@ -24,6 +24,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentDocumentsController } from './student-documents.controller';
 import { StudentDocumentsService } from './student-documents.service';
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
+import { DocumentObjectStorage } from '@app/common-utils';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { HttpClientModule } from '@app/http-client';
@@ -69,7 +70,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     IdentityClientService,
     DataScopeService,
     StudentDocumentsService,
-    { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() },
+    { provide: DocumentObjectStorage, useFactory: () => new DocumentObjectStorage(AcademicFileStorageService.vendedClient) },
     PermissionGuard,
     StudentWriteSchoolGuard,
     IemisAuditLogger,
