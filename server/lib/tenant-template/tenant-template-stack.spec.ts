@@ -392,3 +392,37 @@ describe('TenantTemplateStack.applyIdentitySchoolPurgeGrant (R4B-8)', () => {
     expect(info.environment.FINANCE_TABLE_NAME).toBeUndefined();
   });
 });
+
+describe('TenantTemplateStack.grantDocumentsAccess (#1842)', () => {
+  const build = () => {
+    const stack = new Stack(new App(), 'DocsGrant');
+    const role = new iam.Role(stack, 'R', { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com') });
+    const info = { name: 'academics', environment: {} } as unknown as ContainerInfo;
+    TenantTemplateStack.grantDocumentsAccess(role, info, '111111111111', 'ap-south-1');
+    return { template: Template.fromStack(stack), info };
+  };
+
+  it('puts and reads tags inside the caller tenant documents prefix, with no tagging write, delete or list', () => {
+    const { template } = build();
+    const statements = JSON.stringify(template.toJSON());
+    expect(statements).toContain('s3:PutObject');
+    expect(statements).toContain('s3:GetObjectTagging');
+    expect(statements).toContain('tenants/${aws:PrincipalTag/tenant}/documents/*');
+    expect(statements).not.toContain('s3:PutObjectTagging');
+    expect(statements).not.toContain('s3:DeleteObject');
+    expect(statements).not.toContain('s3:ListBucket');
+  });
+
+  it('reads objects only when the scanner tagged them clean', () => {
+    const { template } = build();
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: { Statement: Match.arrayWith([
+        Match.objectLike({ Action: 's3:GetObject', Condition: { StringEquals: { 's3:ExistingObjectTag/scan': 'clean' } } }),
+      ]) },
+    });
+  });
+
+  it('sets the bucket env var from the deterministic name', () => {
+    expect(build().info.environment?.DOCUMENTS_BUCKET).toBe('edforge-documents-111111111111-ap-south-1');
+  });
+});
