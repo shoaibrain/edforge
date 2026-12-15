@@ -8,6 +8,7 @@ import {
   repairExamScoreStudentsSchema,
   repairGradeMismatchSchema,
   repairSectionCountersSchema,
+  repairTakenMarkersSchema,
   type AcademicRepairResultDto,
 } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -18,6 +19,7 @@ import {
   RepairExamScoreStudentsDtoZ,
   RepairGradeMismatchDtoZ,
   RepairSectionCountersDtoZ,
+  RepairTakenMarkersDtoZ,
 } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { AcademicRepairsService } from './academic-repairs.service';
@@ -40,6 +42,17 @@ export class AcademicRepairsController {
   sectionCounters(@Body() dto: RepairSectionCountersDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AcademicRepairResultDto> {
     this.logger.log(`POST /academics/repairs/section-counters — apply=${dto.apply === true}`);
     return this.repairs.sectionCounters(dto, contextOf(tenant, req));
+  }
+
+  /** POST /academics/repairs/taken-markers */
+  @Post('taken-markers')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard, TenantAdminOnlyGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(repairTakenMarkersSchema, 'repairs.takenMarkers')
+  takenMarkers(@Body() dto: RepairTakenMarkersDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AcademicRepairResultDto> {
+    this.logger.log(`POST /academics/repairs/taken-markers — apply=${dto.apply === true}`);
+    return this.repairs.takenMarkers(dto, contextOf(tenant, req));
   }
 
   /** POST /academics/repairs/grade-mismatch */
