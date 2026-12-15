@@ -11,6 +11,7 @@ import type { ExamScore } from '../common/entities/exam-score.entity';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import type { Course } from '../common/entities/course.entity';
 import type { ResultCard } from '../common/entities/result-card.entity';
+import { buildExamTimetable, type ExamTimetableDto } from './exam-timetable';
 
 export interface ExamProgress {
   scope: 'school' | 'mine';
@@ -37,6 +38,34 @@ export class ExamProgressService {
     private readonly ddb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
   ) {}
+
+  /** B12 (#1869) — the exam as a day-by-day timetable with advice on overlaps and heavy days. Read-only. */
+  async timetable(examId: string, schoolId: string, context: RequestContext): Promise<ExamTimetableDto> {
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const exam = await this.ddb.getItem<Exam>(client, context.tenantId, EntityKeyBuilder.exam(schoolId, examId));
+    if (!exam || exam.isActive === false) {
+      throw new NotFoundException({ errorCode: 'EXAM_NOT_FOUND', message: `Exam ${examId} not found in school ${schoolId}` });
+    }
+    const rows = (await this.every<ExamCourse & { isActive?: boolean }>(client, 'GSI2', `exam#${examId}`, 'course#')).filter((c) => c.isActive !== false);
+    const cache = new Map<string, Course | null>();
+    const examGrades = exam.gradeLevels ?? [];
+    const papers = [];
+    for (const ec of rows) {
+      const course = await this.course(client, context.tenantId, schoolId, ec.courseId, cache);
+      const courseGrades = course?.gradeLevels ?? [];
+      papers.push({
+        examCourseId: ec.examCourseId,
+        courseId: ec.courseId,
+        courseName: ec.courseName,
+        courseCode: ec.courseCode,
+        sittingDate: ec.sittingDate,
+        startTime: ec.startTime,
+        endTime: ec.endTime,
+        gradeLevels: examGrades.filter((g) => courseGrades.length === 0 || courseGrades.includes(g)),
+      });
+    }
+    return buildExamTimetable(exam, papers);
+  }
 
   async summary(examId: string, schoolId: string, context: RequestContext): Promise<ExamSummaryResponseDto> {
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
