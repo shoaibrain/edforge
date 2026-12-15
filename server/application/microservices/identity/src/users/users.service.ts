@@ -33,7 +33,7 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, recordPresence, setPresenceHidden, type CognitoAccountState } from './account-status';
-import { presenceBand, visibleUserIds, type PresenceItem, type SchoolMember } from './presence';
+import { presenceBand, visibleUsers, type PresenceItem, type SchoolMember } from './presence';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
@@ -1184,10 +1184,11 @@ export class UsersService {
 
   /**
    * `GET /users/summary?view=presence`: when each person the caller may see was last seen.
-   * TenantAdmin sees every user. Everyone else sees only what visibleUserIds allows
+   * TenantAdmin sees every user. Everyone else sees only what visibleUsers allows
    * (a leader: the whole school; other staff: colleagues; parents and students: no one).
    */
-  async presence(context: RequestContext, isAdmin: boolean): Promise<{ items: PresenceItem[] }> {
+  async presence(context: RequestContext, isAdmin: boolean, userIds?: readonly string[]): Promise<{ items: PresenceItem[] }> {
+    const requested = userIds ? new Set(userIds) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const mineBySchool = new Map<string, string[]>();
     if (!isAdmin) {
@@ -1218,12 +1219,20 @@ export class UsersService {
       startKey = decodeKey(page.lastEvaluatedKey);
     } while (startKey);
     const hidden = new Set(users.filter((u) => u.presenceHidden).map((u) => u.userId));
-    const visible = isAdmin ? null : visibleUserIds(context.userId, mineBySchool, members, hidden);
+    const visible = isAdmin ? null : visibleUsers(context.userId, mineBySchool, members, hidden, requested);
     const now = Date.now();
     return {
       items: users
-        .filter((u) => (visible ? visible.has(u.userId) : u.userId !== context.userId))
-        .map((u) => ({ userId: u.userId, ...(u.lastSeenAt && { lastSeenAt: u.lastSeenAt }), band: presenceBand(u.lastSeenAt, now) })),
+        .filter((u) => (visible ? visible.has(u.userId) : u.userId !== context.userId && (!requested || requested.has(u.userId))))
+        .map((u) => {
+          const coarse = visible?.get(u.userId) === 'coarse';
+          return {
+            userId: u.userId,
+            ...(!coarse && u.lastSeenAt && { lastSeenAt: u.lastSeenAt }),
+            band: presenceBand(u.lastSeenAt, now),
+            ...(coarse && { coarse: true }),
+          };
+        }),
     };
   }
 

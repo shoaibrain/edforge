@@ -76,6 +76,7 @@ import { DataScopeService, type DataScope } from '../common/services/data-scope.
 import { rosterMatchesSearch } from './student-search';
 import { seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
+import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
 import { classifyGenericRows, genericImportResult, genericJobCounts, returningMatch } from './generic-import';
@@ -659,6 +660,51 @@ export class StudentsService {
       return this.historicalView(student, schoolId!, pastEnrollments);
     }
     return portalReader ? studentResponseForPortal(student, context.userId) : this.toStudentResponse(student);
+  }
+
+  /**
+   * `GET /academics/students/:id?view=presence`: when the student's linked guardians and own portal
+   * account were last active, from the identity service, for a staff reader in scope of the student. Never
+   * returns a user id; a parent or the student gets nothing; an identity failure gives an empty answer.
+   */
+
+  async getStudentPresence(
+    studentId: string,
+    context: RequestContext,
+    schoolId?: string,
+  ): Promise<StudentPresenceDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) {
+      throw new NotFoundException('Student not found');
+    }
+    if (schoolId && student.primarySchoolId && student.primarySchoolId !== schoolId) {
+      throw new NotFoundException('Student not found');
+    }
+    const resolvedSchoolId = schoolId || student.primarySchoolId;
+    if (!resolvedSchoolId) {
+      throw new NotFoundException('Student not found');
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
+    if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      throw new NotFoundException('Student not found');
+    }
+    if (scope.type === 'student') {
+      return { guardians: [] };
+    }
+    const ids = presenceUserIds(student);
+    if (!ids.length) {
+      return { guardians: [] };
+    }
+    try {
+      const items = await this.identityClient.getPresence(ids, context);
+      return buildStudentPresence(student, items);
+    } catch (error) {
+      this.logger.warn(
+        `Presence lookup failed for student ${studentId}: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+      return { guardians: [] };
+    }
   }
 
   /**
