@@ -120,6 +120,13 @@ describe('notSchoolDayWarning', () => {
     });
   });
 
+  it('warns on a weekend, holiday or break even when an exam window marks it instructional', () => {
+    for (const classification of ['weekend', 'holiday', 'vacation']) {
+      expect(notSchoolDayWarning('2027-01-09', { ...baseDay, isInstructionalDay: true, classification })?.code).toBe('PAPER_NOT_SCHOOL_DAY');
+    }
+    expect(notSchoolDayWarning('2027-01-12', { ...baseDay, isInstructionalDay: true, classification: 'exam_day' })).toBeNull();
+  });
+
   it('returns null when the date is instructional or the day is unknown', () => {
     expect(
       notSchoolDayWarning('2025-05-12', {

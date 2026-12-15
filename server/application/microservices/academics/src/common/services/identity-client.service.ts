@@ -148,6 +148,8 @@ export interface ShiftBell {
 /** The date as identity's shift profile reads it; a field identity did not send is null. */
 export interface ShiftDay {
   isInstructionalDay: boolean | null;
+  /** Identity's classification of the date: weekend, holiday, vacation, exam_day, regular. An exam window can mark a weekend instructional, so the school week is read from here. */
+  classification?: string | null;
   bell: ShiftBell | null;
   /** #1638 B3/B5 — grades whose bell that day differs from `bell`. */
   gradeBells: Array<{ gradeLevels: string[]; bell: ShiftBell }>;
@@ -201,7 +203,7 @@ export function parseShiftDay(raw: unknown): ShiftDay {
     const gradeLevels = Array.isArray(e.gradeLevels) ? e.gradeLevels.map(str).filter((v): v is string => v !== null) : [];
     return bell && gradeLevels.length > 0 ? [{ gradeLevels, bell }] : [];
   });
-  return { isInstructionalDay: typeof r.isInstructionalDay === 'boolean' ? r.isInstructionalDay : null, bell: parseShiftBell(r.bell), gradeBells };
+  return { isInstructionalDay: typeof r.isInstructionalDay === 'boolean' ? r.isInstructionalDay : null, classification: typeof r.classification === 'string' ? r.classification : null, bell: parseShiftBell(r.bell), gradeBells };
 }
 
 export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
