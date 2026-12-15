@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
@@ -5,6 +6,7 @@ import { PaymentEntity, PaymentApplication } from '../common/entities/payment.en
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
+import { PaymentsService } from '../payments/payments.service';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { refundRequestEntityToDto } from '../common/mappers/refund-request.mapper';
 import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
@@ -16,7 +18,10 @@ export class RefundsService {
   private readonly logger = new Logger(RefundsService.name);
   private readonly auditLogger = new AuditLoggerService('finance-service');
 
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly paymentsService: PaymentsService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // Status transition validation
@@ -61,6 +66,20 @@ export class RefundsService {
       throw new BadRequestException(
         `Refund amount (${dto.amount}) exceeds payment amount (${payment.amount})`,
       );
+    }
+    // #1879: a request is capped by what the payment can still give back:
+    // its amount, less refunds already made, less requests still in flight.
+    const refundedAlready = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    const inFlight = await this.openAmountOnPayment(schoolId, dto.paymentId, context);
+    const refundable = subMoney(subMoney(payment.amount, refundedAlready), inFlight);
+    if (cmpMoney(dto.amount, refundable) > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.REFUND_REQUEST_EXCEEDS_REFUNDABLE,
+        message:
+          `Only ${Math.max(refundable, 0)} of this payment can still be refunded `
+          + `(${refundedAlready} already refunded, ${inFlight} in other open requests). Requested ${dto.amount}.`,
+        params: { requested: dto.amount, refundable: Math.max(refundable, 0), refundedAlready, inFlight },
+      });
     }
     // Refused here, not when the request is later approved: the operator
     // should learn at once that this payment is corrected by voiding it.
@@ -366,6 +385,21 @@ export class RefundsService {
     return this.applyTransition(client, context, schoolId, existing, 'processing');
   }
 
+  /** What open requests (not yet completed, rejected or failed) on this payment have claimed. */
+  private async openAmountOnPayment(schoolId: string, paymentId: string, context: RequestContext): Promise<number> {
+    const open = new Set(['pending_approval', 'approved', 'processing']);
+    let claimed = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await this.list(schoolId, context, { limit: 200, cursor });
+      for (const r of page.items) {
+        if (r.paymentId === paymentId && open.has(r.status)) claimed = addMoney(claimed, r.amount);
+      }
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+    } while (cursor);
+    return claimed;
+  }
+
   /** What other completed requests on this payment have already claimed of its refunds. */
   private async completedAmountOnPayment(
     schoolId: string,
@@ -385,15 +419,18 @@ export class RefundsService {
     return claimed;
   }
 
+  /** One stable idempotency key per request, so completing twice refunds once. */
+  private refundKeyFor(refundId: string): string {
+    const h = createHash('sha256').update(`refund-request:${refundId}`).digest('hex');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  }
+
   /**
-   * Closes a request whose money has actually been returned.
-   *
-   * Completing never moves money: the refund is made on the payment itself
-   * (`PaymentsService.refund`), which reverses the payment, its invoice and
-   * the ledger in one transaction. This records that it happened, and
-   * refuses when the payment's completed refunds do not cover the request.
-   * (It used to mark the request done and write a credit note while the
-   * payment stayed as it was.)
+   * Closes a request by returning the money. The refund is made on the payment
+   * itself (`PaymentsService.refund`), which reverses the payment, its invoice
+   * and the ledger in one transaction; if the operator already made that
+   * refund by hand, completing only records it. Refuses when the payment's
+   * completed refunds still do not cover the request.
    */
   async complete(
     schoolId: string,
@@ -416,15 +453,32 @@ export class RefundsService {
       });
     }
 
-    const refundedOnPayment = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
     const alreadyClosed = await this.completedAmountOnPayment(schoolId, existing.paymentId, refundId, context);
-    const refunded = subMoney(refundedOnPayment, alreadyClosed);
+    let refundedOnPayment = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+    let refunded = subMoney(refundedOnPayment, alreadyClosed);
+    if (cmpMoney(refunded, existing.amount) < 0) {
+      // #1879: completing makes the refund itself, so the operator does not have
+      // to know to refund the payment first. Same call, same one transaction
+      // (payment, invoice, ledger); a retry posts once because the key is fixed.
+      const shortfall = subMoney(existing.amount, refunded);
+      const after = await this.paymentsService.refund(
+        schoolId,
+        existing.paymentId,
+        {
+          amount: shortfall,
+          reason: `Refund request ${refundId}: ${existing.reason}`.slice(0, 500),
+          idempotencyKey: this.refundKeyFor(refundId),
+        },
+        context,
+      );
+      refundedOnPayment = sumMoney(after.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
+      refunded = subMoney(refundedOnPayment, alreadyClosed);
+    }
     if (cmpMoney(refunded, existing.amount) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.REFUND_REQUEST_PAYMENT_NOT_REFUNDED,
         message:
-          `This request is for ${existing.amount}, and ${refunded} has been refunded on the payment. `
-          + 'Refund the payment first, then complete the request.',
+          `This request is for ${existing.amount}, and ${refunded} has been refunded on the payment.`,
         params: { requested: existing.amount, refunded },
       });
     }
