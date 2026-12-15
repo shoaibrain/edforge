@@ -104,6 +104,16 @@ export const billingAccountResponseSchema = z.object({
   // `oldestDaysLate` repeat `overdueAmount` and `daysLate` under the names the Student accounts screen reads.
   overdue: z.number().nonnegative().optional(),
   oldestDaysLate: z.number().int().nonnegative().optional(),
+  // #1875 — on the filtered / re-sorted list: who to follow up first and why (sort `followUp` ranks by `score`).
+  followUp: z.object({
+    priority: z.enum(['high', 'medium', 'low', 'none']),
+    score: z.number().int().nonnegative(),
+    reasons: z.array(z.object({
+      code: z.enum(['DAYS_LATE', 'NEVER_PAID', 'NO_RECENT_PAYMENT', 'PREVIOUS_DUES', 'HIGH_BALANCE', 'ON_AGREEMENT']),
+      points: z.number().int(),
+      value: z.number().optional(),
+    })),
+  }).optional(),
   /** Earliest `dueDate` among the open invoices not yet past due. */
   nextDueDate: z.string().optional(),
   studentNumber: z.string().optional(),
@@ -225,7 +235,7 @@ export const studentAccountFilterSchema = z.object({
 
 export type StudentAccountFilterDto = z.infer<typeof studentAccountFilterSchema>;
 
-export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate', 'owed', 'name', 'lastPayment']);
+export const studentAccountsSortEnum = z.enum(['overdueAmount', 'daysLate', 'owed', 'name', 'lastPayment', 'followUp']);
 export type StudentAccountsSort = z.infer<typeof studentAccountsSortEnum>;
 
 /**
@@ -242,7 +252,7 @@ export const studentAccountsListQuerySchema = z.object({
   enrollment: z.string().optional(),
   sort: studentAccountsSortEnum.optional().describe(
     'overdueAmount | daysLate: rank the accounts with overdue invoices, highest first (tie: the other key, then studentId). '
-      + 'owed | name | lastPayment, or any filter: every account matching all filters, sorted, paged with `cursor`. '
+      + 'owed | name | lastPayment | followUp (the follow-up score, see `followUp` on each row), or any filter: every account matching all filters, sorted, paged with `cursor`. '
       + 'The overdueAmount / daysLate ranking is one page only: `limit` defaults to 20 (max 100), `hasMore` is false and no cursor is returned. '
       + 'Accounts with nothing past due are left out; `enrollment` applies, `studentId`, `search`, `cursor` and `hasOutstandingBalance` do not. `partial: true` (and no items) when the open invoices cannot be read in full.',
   ),
