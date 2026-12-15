@@ -258,13 +258,13 @@ Setup, in this order:
   value, plus account ids, emails, UUIDs and JWTs, is masked before output
   reaches CloudWatch. Raw `deploy.sh` logs stay in the build container.
 
-## Publishing `@aibrains/shared-types`
+## Publishing `@aibrains/shared-types` and `@aibrains/pdf-renderer`
 
 A merged PR (owner login, base `main`) that changes
-`packages/shared-types/package.json` starts a `MODE=publish` build of the merge
+`packages/shared-types/package.json` or `packages/pdf-renderer/package.json` starts a `MODE=publish` build of the merge
 commit. It runs whatever the auto-deploy switch says, deploys nothing and:
 
-1. reads the version from `packages/shared-types/package.json`; if the registry
+1. for each package, shared-types first (pdf-renderer depends on it), reads the version from its `package.json`; if the registry
    already serves it, it ends green (a re-run is a no-op);
 2. builds and tests the package, then runs `npm publish --access public` with
    the token below, output redacted;
@@ -272,7 +272,7 @@ commit. It runs whatever the auto-deploy switch says, deploys nothing and:
    the control issue. A red publish means the frontend must not pin that version.
 
 One-time setup (the token never goes in chat, a PR or a log): create an npm
-granular access token limited to `@aibrains/shared-types` with read and write
+granular access token limited to `@aibrains/shared-types` and `@aibrains/pdf-renderer` with read and write
 permission and "bypass 2FA" on, then from CloudShell in the target account:
 
 ```bash

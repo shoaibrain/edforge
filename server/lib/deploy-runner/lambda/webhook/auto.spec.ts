@@ -253,6 +253,13 @@ describe('shared-types publish trigger', () => {
     expect(replies).toHaveLength(0);
   });
 
+  it('also starts a publish build when only the pdf-renderer manifest changes', async () => {
+    const { deps, started } = fakeDeps({ switchValue: '', prFiles: [{ filename: 'packages/pdf-renderer/package.json' }] });
+    await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(started).toHaveLength(1);
+    expect(started[0].env.MODE).toBe('publish');
+  });
+
   it('starts nothing for a PR that leaves the manifest alone', async () => {
     const { deps, started } = fakeDeps({ switchValue: '', prFiles: [{ filename: 'packages/shared-types/src/index.ts' }] });
     await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
