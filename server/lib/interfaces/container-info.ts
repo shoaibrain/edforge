@@ -16,6 +16,7 @@ export interface ContainerInfo {
     REQUEST_TAG_KEYS_MAPPING_ATTRIBUTES?: string
     IDP_DETAILS?: string
     PDF_ASSETS_BUCKET?: string  // Sprint C.0.7 — identity (branding) and, since ACAD-8.B08, academics (tenants/<id>/academics/*); deterministic edforge-pdf-assets-{account}-{region}
+    DOCUMENTS_BUCKET?: string  // #1842 — identity and academics; deterministic edforge-documents-{account}-{region}
     REPORTS_STAGING_BUCKET?: string  // Sprint E.1 — identity-only; deterministic edforge-reports-staging-{account}-{region}
     PDF_TIMING_ENABLED?: string  // Sprint 0.1 — finance-only; "true" enables per-call stage timings on the pdf_generated audit log. Default "false".
     PDF_OUTPUT_BUCKET?: string  // Sprint F.1 — finance-only; deterministic edforge-pdfs-{account}-{region} (7d tag-based lifecycle on lifecycle=pdf-jobs).
