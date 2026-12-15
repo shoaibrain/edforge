@@ -12,8 +12,8 @@ import { uuidSchema } from '../common';
 export const discountConditionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('sibling'), minSiblings: z.number().int().min(2).default(2) }),
   z.object({ type: z.literal('early_payment'), daysBefore: z.number().int().min(1) }),
-  z.object({ type: z.literal('scholarship'), scholarshipId: z.string().min(1) }),
-  z.object({ type: z.literal('staff_child') }),
+  z.object({ type: z.literal('scholarship'), scholarshipId: z.string().min(1).optional(), studentIds: z.array(uuidSchema).min(1).max(500) }),
+  z.object({ type: z.literal('staff_child'), studentIds: z.array(uuidSchema).min(1).max(500) }),
   z.object({ type: z.literal('manual') }),
 ]);
 

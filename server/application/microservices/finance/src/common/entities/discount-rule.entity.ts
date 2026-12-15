@@ -16,6 +16,7 @@ export interface DiscountConditionData {
   minSiblings?: number;
   daysBefore?: number;
   scholarshipId?: string;
+  studentIds?: string[];
 }
 
 export interface DiscountRuleEntity extends BaseEntity {

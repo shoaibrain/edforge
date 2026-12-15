@@ -426,6 +426,38 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
     expect(tuition.discountRuleId).toBeUndefined();
   });
 
+  it('#1878: a scholarship rule naming the student applies, with no family lookup', async () => {
+    siblingRules = [siblingRule({ name: 'Merit scholarship', type: 'percentage', value: 100, condition: { type: 'scholarship', studentIds: [STUDENT_ID] } })];
+
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+    const tuition = lineByFs(putEntity(), 'fs-1');
+    expect(tuition.discount).toBe(1000);
+    expect(tuition.discountReason).toBe('scholarship_discount:Merit scholarship');
+    expect(tuition.total).toBe(0);
+    expect(siblingCountResolver.getActiveSiblingCount).not.toHaveBeenCalled();
+  });
+
+  it('#1878: a scholarship rule naming other students does not apply', async () => {
+    siblingRules = [siblingRule({ value: 100, condition: { type: 'scholarship', studentIds: ['someone-else'] } })];
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(lineByFs(putEntity(), 'fs-1').discount).toBe(0);
+  });
+
+  it('#1878: scholarship and sibling both match: the higher priority wins, never both stacked', async () => {
+    siblingRules = [
+      siblingRule({ discountRuleId: 'sib', value: 10, priority: 1 }),
+      siblingRule({ discountRuleId: 'sch', name: 'Staff child', value: 50, priority: 5, condition: { type: 'staff_child', studentIds: [STUDENT_ID] } }),
+    ];
+    siblingCountResolver.getActiveSiblingCount.mockResolvedValue(3);
+
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+    const tuition = lineByFs(putEntity(), 'fs-1');
+    expect(tuition.discount).toBe(500);
+    expect(tuition.discountRuleId).toBe('sch');
+  });
+
   it('non-sibling active rules are ignored by the evaluator', async () => {
     siblingRules = []; // sibling filter runs inside the fetch; simulate at query level:
     dynamoDBClient.queryGSI.mockImplementation(async (...args: unknown[]) =>
