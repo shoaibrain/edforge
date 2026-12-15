@@ -32,7 +32,7 @@ function build() {
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === request.entityKey ? request : null)),
     updateItemWithAudit: jest.fn(async (..._args: any[]) => ({ ...request, status: 'approved' })),
   };
-  return { service: new RefundsService(dynamoDBClient as any), dynamoDBClient };
+  return { service: new RefundsService(dynamoDBClient as any, { refund: jest.fn() } as any), dynamoDBClient };
 }
 
 beforeEach(() => {
