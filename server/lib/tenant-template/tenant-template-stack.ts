@@ -841,6 +841,7 @@ export class TenantTemplateStack extends cdk.Stack {
       );
       info.environment = info.environment || {};
       info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
+      TenantTemplateStack.grantDocumentsAccess(abacRole, info, stack.account, stack.region);
 
       // Sprint E.1 — IEMIS report CSV download. The report-aggregator Lambda
       // writes the generated CSV to the reports-staging bucket under keys
@@ -883,6 +884,7 @@ export class TenantTemplateStack extends cdk.Stack {
         }),
       );
       info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
+      TenantTemplateStack.grantDocumentsAccess(abacRole, info, this.account, this.region);
     }
 
     // Sprint F.1 — Finance bulk-PDF export grant. Extracted to a static
@@ -910,6 +912,29 @@ export class TenantTemplateStack extends cdk.Stack {
    * Cost-redesign C1.6 — the AdditionalPolicy JSON from service-info with the
    * tenant pool id substituted. Shared by the ECS task role and the Lambda role.
    */
+  /**
+   * Document storage (#1842): identity (staff and school papers) and
+   * academics (student papers) read and write the documents bucket with
+   * tenant-vended credentials. Put is limited to the caller's tenant prefix and
+   * carries no tagging permission, so an upload cannot name its own scan tag;
+   * Get is allowed only on objects the scanner tagged scan=clean; the tags
+   * themselves are readable so a document's scan state can be reported. No
+   * Delete and no List, as for the other buckets.
+   */
+  static grantDocumentsAccess(abacRole: iam.Role, info: ContainerInfo, account: string, region: string): void {
+    const bucket = `edforge-documents-${account}-${region}`;
+    const prefix = `arn:aws:s3:::${bucket}/tenants/\${aws:PrincipalTag/tenant}/documents/*`;
+    abacRole.addToPolicy(new iam.PolicyStatement({ effect: iam.Effect.ALLOW, actions: ['s3:PutObject', 's3:GetObjectTagging'], resources: [prefix] }));
+    abacRole.addToPolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['s3:GetObject'],
+      resources: [prefix],
+      conditions: { StringEquals: { 's3:ExistingObjectTag/scan': 'clean' } },
+    }));
+    info.environment = info.environment || {};
+    info.environment.DOCUMENTS_BUCKET = bucket;
+  }
+
   /**
    * D6 — the tenant-stack alarms notify the operator topic only when
    * CDK_PARAM_OPERATOR_TOPIC_ARN is set: unset is a synth warning (they deploy
