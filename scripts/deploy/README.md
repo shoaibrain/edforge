@@ -188,6 +188,27 @@ Setup after the code is merged. These steps need an identity that can write SSM:
 Rotate the token before it expires. Turning `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK`
 off and redeploying removes the function and its URL.
 
+## Agent trigger (diff only)
+
+GitHub neutralises `/deploy` comments that agents post, and agents hold no AWS
+login. With the webhook bridge on, the stack also creates the IAM user
+`edforge-deploy-trigger-<profile>`. Its only permission is `lambda:InvokeFunction`
+on the webhook function. The owner creates one access key for it in IAM (the
+stack makes none) and stores it as the project secrets
+`EDFORGE_DEPLOY_TRIGGER_KEY_ID` and `EDFORGE_DEPLOY_TRIGGER_SECRET`.
+
+```bash
+scripts/deploy/agent-trigger.sh --requester "<thread>" \
+  --command "/deploy diff tenant-template-stack-basic main"
+```
+
+`handleAgentTrigger` ([core.ts](../../server/lib/deploy-runner/lambda/webhook/core.ts))
+starts a read-only diff only: ref `main`, allowlisted stacks, no
+`--allow-iam-changes` or `--allow-ddb-changes`, and it refuses `run`. It posts
+a trail comment on the control issue. An agent reads the diff, then hands the
+owner the `/deploy run` line; the owner posts it. The runner stack itself still
+deploys from the owner's Mac.
+
 ## Auto-deploy on reviewed merge, and retest after GREEN
 
 With the webhook bridge on, the SSM String parameter

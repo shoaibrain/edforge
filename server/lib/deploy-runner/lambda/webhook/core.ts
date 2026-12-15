@@ -14,10 +14,15 @@
  * `/deploy run` starts a deploy pinned to the diff build's resolved commit, with
  * its stacks and ALLOW_* flags; the runner's own diff-first gate checks it again.
  *
+ * An agent trigger (handleAgentTrigger) is a direct, IAM-authenticated invoke of
+ * this function from the dedicated trigger user. It can only start a read-only
+ * `diff` of `main` for allowlisted stacks: never `run`, never the IAM or DynamoDB
+ * allow flags. The owner reads the diff and posts the `/deploy run` line.
+ *
  * A `pull_request` event (merged into main) goes to the auto-deploy chain in
  * auto.ts, after the same signature and delivery checks.
  */
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { handlePullRequest } from './auto';
 
 export interface Config {
@@ -234,13 +239,26 @@ export async function handleRequest(req: HttpRequest, cfg: Config, deps: Deps): 
   }
   if (!command) return respond(204, '');
 
+  return executeCommand(command, { delivery, commentId: String(comment.id ?? ''), reply }, cfg, deps);
+}
+
+interface ExecContext {
+  delivery: string;
+  /** '' when the command did not come from a GitHub comment. */
+  commentId: string;
+  reply: (text: string) => Promise<void>;
+}
+
+/** The shared diff/run logic; the caller has already authenticated the sender. */
+async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, deps: Deps): Promise<HttpResponse> {
+  const { delivery, commentId, reply } = ctx;
   const recent = await deps.getBuilds(await deps.recentBuildIds(20));
   if (recent.some((b) => b.env.TRIGGER_DELIVERY_ID === delivery)) {
     deps.log(`ignored: delivery ${delivery} already started a build`);
     return respond(200, 'duplicate');
   }
 
-  const trigger = { TRIGGER_DELIVERY_ID: delivery, TRIGGER_COMMENT_ID: String(comment.id ?? '') };
+  const trigger = { TRIGGER_DELIVERY_ID: delivery, TRIGGER_COMMENT_ID: commentId };
 
   if (command.kind === 'diff') {
     const build = await deps.startBuild({
@@ -311,6 +329,61 @@ export async function handleRequest(req: HttpRequest, cfg: Config, deps: Deps): 
       `commit \`${sha.slice(0, 12)}\` · stacks \`${diffBuild.env.STACKS ?? command.stacks}\``,
   );
   return respond(202, 'started');
+}
+
+export const AGENT_TRIGGER_KEY = 'agentTrigger';
+
+export interface AgentTriggerEvent {
+  agentTrigger: { command?: string; requester?: string };
+}
+
+export function isAgentTriggerEvent(event: unknown): event is AgentTriggerEvent {
+  return typeof event === 'object' && event !== null && AGENT_TRIGGER_KEY in event;
+}
+
+const clean = (v: string): string => v.replace(/[`\r\n]+/g, ' ').trim();
+
+/**
+ * Agent path: IAM (lambda:InvokeFunction on this function, held only by the
+ * trigger user) replaces the GitHub signature. A diff deploys nothing, so no
+ * approval is needed; deploying stays a comment from the owner.
+ */
+export async function handleAgentTrigger(event: AgentTriggerEvent, cfg: Config, deps: Deps): Promise<HttpResponse> {
+  const { command: raw = '', requester = '' } = event.agentTrigger ?? {};
+  const post = async (text: string): Promise<void> => {
+    try {
+      await deps.postComment(cfg.controlIssue, text, await deps.getParameter(cfg.tokenParam));
+    } catch (err) {
+      deps.log(`reply failed: ${(err as Error).name}`);
+    }
+  };
+
+  const who = clean(requester);
+  if (!/^[A-Za-z0-9 ._:-]{1,80}$/.test(who)) return respond(400, 'requester must be 1-80 chars of A-Za-z0-9 ._:-');
+
+  let command: Command | null;
+  try {
+    command = parseCommand(raw);
+  } catch (err) {
+    if (err instanceof CommandError) return respond(400, err.message);
+    throw err;
+  }
+  if (!command) return respond(400, 'not a /deploy command');
+  if (command.kind !== 'diff') {
+    await post(`Not started. Agent trigger by ${who} asked for \`run\`; agents may only start a diff. The owner posts the run line.`);
+    return respond(403, 'diff only');
+  }
+  if (command.allowIam || command.allowDdb) {
+    await post(`Not started. Agent trigger by ${who} asked for an IAM or DynamoDB allow flag; the owner must post that diff command.`);
+    return respond(403, 'allow flags are owner-only');
+  }
+  if (command.ref !== 'main') {
+    await post(`Not started. Agent trigger by ${who} asked for ref \`${command.ref}\`; only \`main\` is allowed.`);
+    return respond(403, 'only main');
+  }
+
+  await post(`Agent trigger by ${who} · \`diff\` · stacks \`${command.stacks}\``);
+  return executeCommand(command, { delivery: `agent-${randomUUID()}`, commentId: '', reply: post }, cfg, deps);
 }
 
 export function configFromEnv(env: Record<string, string | undefined>): Config {
