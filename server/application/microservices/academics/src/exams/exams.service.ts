@@ -154,6 +154,10 @@ export class ExamsService {
     if (!exam) {
       throw new NotFoundException(`Exam ${examId} not found`);
     }
+    // #1927: a draft is private to the staff who set exams up, so it reads as missing.
+    if (exam.status === 'draft' && !(await this.canSeeDrafts(schoolId, context))) {
+      throw new NotFoundException(`Exam ${examId} not found`);
+    }
     return examEntityToDto(exam);
   }
 

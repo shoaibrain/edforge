@@ -341,6 +341,37 @@ describe('ExamsService.listExams hides drafts from non-staff (#1923)', () => {
   });
 });
 
+describe('ExamsService.getExam draft guard (#1927)', () => {
+  const build = (status: string, allowed: boolean) => {
+    const checkPermission = jest.fn<any>(async () => ({ allowed }));
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => ({ ...ACTIVE_EXAM, status })) } as any,
+      {} as any,
+      { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), checkPermission } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    return { service, checkPermission };
+  };
+
+  it('404s a draft for a caller without exams:create', async () => {
+    const { service } = build('draft', false);
+    await expect(service.getExam('e1', 's1', { ...ctx, role: 'Teacher' } as any)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('returns a draft to exam staff and to TenantAdmin without a permission lookup', async () => {
+    expect((await build('draft', true).service.getExam('e1', 's1', { ...ctx, role: 'Principal' } as any)).examId).toBe('e1');
+    const admin = build('draft', false);
+    await expect(admin.service.getExam('e1', 's1', { ...ctx, role: 'TenantAdmin' } as any)).resolves.toBeDefined();
+    expect(admin.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('returns a scheduled exam to anyone without a permission lookup', async () => {
+    const t = build('scheduled', false);
+    await expect(t.service.getExam('e1', 's1', { ...ctx, role: 'Teacher' } as any)).resolves.toBeDefined();
+    expect(t.checkPermission).not.toHaveBeenCalled();
+  });
+});
+
 describe('ExamsService.updateExam GSI1SK recompute on rename (S4)', () => {
   it('recomputes gsi1sk from the new examName so list-by-name is not stale', async () => {
     const updateItem = jest.fn(async () => ACTIVE_EXAM);
