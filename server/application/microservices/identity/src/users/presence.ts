@@ -34,7 +34,8 @@ export interface SchoolMember {
  * (exact); any other staff role sees the school's staff (exact, colleagues
  * who hid themselves left out). A Teacher also sees the parents and students
  * they ask for by id (`requested`), coarsely (a band, never a time). Parents
- * and students see no one. `requested` narrows what anyone sees.
+ * and students see no one. A user who hid themselves stays visible to
+ * leaders only, parents and students included. `requested` narrows what anyone sees.
  */
 export function visibleUsers(
   callerId: string,
@@ -56,7 +57,7 @@ export function visibleUsers(
     if (leader || memberIsStaff) {
       if (!leader && hidden.has(m.userId)) continue;
       out.set(m.userId, 'exact');
-    } else if (requested && mine.includes('Teacher') && !out.has(m.userId)) {
+    } else if (requested && mine.includes('Teacher') && !hidden.has(m.userId) && !out.has(m.userId)) {
       out.set(m.userId, 'coarse');
     }
   }
