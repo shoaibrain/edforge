@@ -263,6 +263,192 @@ describe('ExamsService.listExams active-only default (A2)', () => {
   });
 });
 
+describe('ExamsService.listExams small pages (#1914)', () => {
+  const key = (n: number) => Buffer.from(JSON.stringify({ k: n })).toString('base64');
+  const exam = (id: string) => ({ ...ACTIVE_EXAM, examId: id });
+
+  it('keeps reading past rows the filter drops until the page is full', async () => {
+    const queryGSI = jest
+      .fn<any>()
+      .mockResolvedValueOnce({ items: [], lastEvaluatedKey: key(1), hasMore: true })
+      .mockResolvedValueOnce({ items: [], lastEvaluatedKey: key(2), hasMore: true })
+      .mockResolvedValueOnce({ items: [exam('e3')], lastEvaluatedKey: key(3), hasMore: true });
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), queryGSI });
+    const r = await service.listExams('s1', ctx, 1);
+    expect(r.items.map((e: any) => e.examId)).toEqual(['e3']);
+    expect(r.hasMore).toBe(true);
+    expect(r.lastEvaluatedKey).toBe(key(3));
+    expect(queryGSI.mock.calls.filter((c: any[]) => c[3] === 'exam#')).toHaveLength(3);
+    expect((queryGSI.mock.calls[1] as any[])[10]).toEqual({ k: 1 });
+  });
+
+  it('asks only for what is still missing and stops at the end of the partition', async () => {
+    const queryGSI = jest
+      .fn<any>()
+      .mockResolvedValueOnce({ items: [exam('a')], lastEvaluatedKey: key(1), hasMore: true })
+      .mockResolvedValueOnce({ items: [exam('b')], lastEvaluatedKey: undefined, hasMore: false });
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), queryGSI });
+    const r = await service.listExams('s1', ctx, 5);
+    expect(r.items).toHaveLength(2);
+    expect(r.hasMore).toBe(false);
+    expect((queryGSI.mock.calls[1] as any[])[8]).toBe(4);
+  });
+});
+
+describe('ExamsService.listExams hides drafts from non-staff (#1923)', () => {
+  const run = async (role: string, allowed: boolean) => {
+    const queryGSI = jest.fn<any>(async () => ({ items: [], lastEvaluatedKey: undefined, hasMore: false }));
+    const checkPermission = jest.fn<any>(async () => ({ allowed }));
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), queryGSI } as any,
+      {} as any,
+      { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), checkPermission } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    await service.listExams('s1', { ...ctx, role } as any, 50);
+    const c = queryGSI.mock.calls[0] as any[];
+    return { checkPermission, filter: c[5] as string, values: c[6], names: c[7] };
+  };
+
+  it('adds the draft exclusion to the query filter for a caller without exams:create', async () => {
+    const r = await run('Teacher', false);
+    expect(r.filter).toContain('#status <> :draftStatus');
+    expect(r.values[':draftStatus']).toBe('draft');
+    expect(r.names).toEqual({ '#status': 'status' });
+    expect(r.checkPermission).toHaveBeenCalledWith('user-uuid', 'exams', 'create', 's1', expect.anything());
+  });
+
+  it('leaves drafts in for exam staff and TenantAdmin', async () => {
+    const staff = await run('Principal', true);
+    expect(staff.filter).not.toContain(':draftStatus');
+    const admin = await run('TenantAdmin', false);
+    expect(admin.filter).not.toContain(':draftStatus');
+    expect(admin.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('keeps filling a small page past drafts the query drops (#1914)', async () => {
+    const key = (n: number) => Buffer.from(JSON.stringify({ k: n })).toString('base64');
+    const queryGSI = jest.fn<any>()
+      .mockResolvedValueOnce({ items: [], lastEvaluatedKey: key(1), hasMore: true })
+      .mockResolvedValueOnce({ items: [{ ...ACTIVE_EXAM, examId: 'live' }], lastEvaluatedKey: key(2), hasMore: true });
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), queryGSI } as any, {} as any,
+      { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), checkPermission: jest.fn(async () => ({ allowed: false })) } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    const r = await service.listExams('s1', ctx, 1);
+    expect(r.items.map((e: any) => e.examId)).toEqual(['live']);
+  });
+});
+
+describe('ExamsService grading policy on the exam (#1928)', () => {
+  const SCHOOL_ID = '11111111-1111-1111-1111-111111111111';
+  const POLICY = '44444444-4444-4444-4444-444444444444';
+  const baseDto = {
+    examName: 'Terminal', schoolId: SCHOOL_ID, academicYearId: '22222222-2222-2222-2222-222222222222',
+    termId: '33333333-3333-3333-3333-333333333333', examType: 'terminal' as const, gradeLevels: ['2'],
+    startDate: '2026-06-01', endDate: '2026-06-15',
+  };
+  const build = (policy: any, existing: any = { ...ACTIVE_EXAM, status: 'draft', version: 1 }) => {
+    const putItem = jest.fn(async () => undefined);
+    const updateItem = jest.fn<any>(async () => ({ ...existing }));
+    const dynamoDBClient = {
+      getClient: jest.fn(async () => ({})),
+      putItem,
+      updateItem,
+      getItem: jest.fn(async (_c: any, _t: string, key: string) => (key.startsWith('GRADEPOLICY#') ? policy : existing)),
+    } as any;
+    const service = new ExamsService(
+      dynamoDBClient,
+      { publishExamCreated: jest.fn(async () => undefined), publishExamUpdated: jest.fn(async () => undefined) } as any,
+      { getSchool: jest.fn(async () => ({ enabledGradeLevels: ['1', '2'] })), validateSchoolExists: jest.fn(async () => true) } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    return { service, putItem, updateItem };
+  };
+
+  it('create stores an active policy of the school on the exam', async () => {
+    const { service, putItem } = build({ policyId: POLICY, isActive: true });
+    const out = await service.createExam({ ...baseDto, gradingPolicyId: POLICY }, ctx);
+    expect((putItem.mock.calls[0] as any[])[1].gradingPolicyId).toBe(POLICY);
+    expect(out.gradingPolicyId).toBe(POLICY);
+  });
+
+  it('create refuses a policy that is missing (another school) or inactive', async () => {
+    for (const policy of [null, { policyId: POLICY, isActive: false }]) {
+      const { service, putItem } = build(policy);
+      await expect(service.createExam({ ...baseDto, gradingPolicyId: POLICY }, ctx))
+        .rejects.toMatchObject({ response: { errorCode: 'EXAM_GRADING_POLICY_INVALID' } });
+      expect(putItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it('create without a policy is unchanged (no gradingPolicyId stored)', async () => {
+    const { service, putItem } = build(null);
+    await service.createExam(baseDto, ctx);
+    expect((putItem.mock.calls[0] as any[])[1]).not.toHaveProperty('gradingPolicyId');
+  });
+
+  it('update sets it in draft and scheduled, refuses it once in progress or later', async () => {
+    for (const status of ['draft', 'scheduled']) {
+      const { service, updateItem } = build({ policyId: POLICY, isActive: true }, { ...ACTIVE_EXAM, status, version: 1 });
+      await service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx);
+      expect(JSON.stringify(updateItem.mock.calls[0])).toContain('gradingPolicyId = :gradingPolicyId');
+    }
+    for (const status of ['in_progress', 'closed', 'published']) {
+      const { service, updateItem } = build({ policyId: POLICY, isActive: true }, { ...ACTIVE_EXAM, status, version: 1 });
+      await expect(service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx))
+        .rejects.toMatchObject({ response: { errorCode: 'EXAM_LOCKED' } });
+      expect(updateItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it('update refuses a policy that is not an active policy of the school, and null clears it', async () => {
+    const bad = build(null);
+    await expect(bad.service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'EXAM_GRADING_POLICY_INVALID' } });
+    const clear = build(null, { ...ACTIVE_EXAM, status: 'draft', gradingPolicyId: POLICY, version: 1 });
+    await clear.service.updateExam('e1', 's1', { gradingPolicyId: null } as any, ctx);
+    expect(JSON.stringify(clear.updateItem.mock.calls[0])).toContain('gradingPolicyId = :gradingPolicyId');
+  });
+
+  it('an unchanged policy on a locked exam does not 409 (idempotent PATCH)', async () => {
+    const { service } = build({ policyId: POLICY, isActive: true }, { ...ACTIVE_EXAM, status: 'closed', gradingPolicyId: POLICY, version: 1 });
+    await expect(service.updateExam('e1', 's1', { gradingPolicyId: POLICY } as any, ctx)).resolves.toBeDefined();
+  });
+});
+
+describe('ExamsService.getExam draft guard (#1927)', () => {
+  const build = (status: string, allowed: boolean) => {
+    const checkPermission = jest.fn<any>(async () => ({ allowed }));
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), getItem: jest.fn(async () => ({ ...ACTIVE_EXAM, status })) } as any,
+      {} as any,
+      { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), checkPermission } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    return { service, checkPermission };
+  };
+
+  it('404s a draft for a caller without exams:create', async () => {
+    const { service } = build('draft', false);
+    await expect(service.getExam('e1', 's1', { ...ctx, role: 'Teacher' } as any)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('returns a draft to exam staff and to TenantAdmin without a permission lookup', async () => {
+    expect((await build('draft', true).service.getExam('e1', 's1', { ...ctx, role: 'Principal' } as any)).examId).toBe('e1');
+    const admin = build('draft', false);
+    await expect(admin.service.getExam('e1', 's1', { ...ctx, role: 'TenantAdmin' } as any)).resolves.toBeDefined();
+    expect(admin.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('returns a scheduled exam to anyone without a permission lookup', async () => {
+    const t = build('scheduled', false);
+    await expect(t.service.getExam('e1', 's1', { ...ctx, role: 'Teacher' } as any)).resolves.toBeDefined();
+    expect(t.checkPermission).not.toHaveBeenCalled();
+  });
+});
+
 describe('ExamsService.updateExam GSI1SK recompute on rename (S4)', () => {
   it('recomputes gsi1sk from the new examName so list-by-name is not stale', async () => {
     const updateItem = jest.fn(async () => ACTIVE_EXAM);

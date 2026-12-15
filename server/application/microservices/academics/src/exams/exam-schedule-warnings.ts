@@ -17,6 +17,8 @@ export interface PaperSitting {
 export interface OtherPaper extends PaperSitting {
   examCourseId: string;
   courseName?: string;
+  /** Grades the paper's course covers within the exam; unknown (undefined or empty) counts as everyone. */
+  gradeLevels?: string[];
 }
 
 export interface ShiftBellPeriodLike {
@@ -47,6 +49,7 @@ export function overlapWarnings(
   sitting: PaperSitting,
   others: OtherPaper[],
   selfId?: string,
+  sittingGrades: string[] = [],
 ): ExamScheduleWarning[] {
   const warnings: ExamScheduleWarning[] = [];
   const date = sitting.sittingDate;
@@ -63,6 +66,12 @@ export function overlapWarnings(
     }
 
     if (!isSet(other.sittingDate) || other.sittingDate !== date) {
+      continue;
+    }
+
+    // #1925: papers for different grades share no students, so same-time is normal.
+    const otherGrades = other.gradeLevels ?? [];
+    if (sittingGrades.length > 0 && otherGrades.length > 0 && !otherGrades.some((g) => sittingGrades.includes(g))) {
       continue;
     }
 
@@ -172,7 +181,7 @@ export function paperScheduleWarnings(args: {
 }): ExamScheduleWarning[] {
   const warnings: ExamScheduleWarning[] = [];
 
-  warnings.push(...overlapWarnings(args.sitting, args.others, args.selfId));
+  warnings.push(...overlapWarnings(args.sitting, args.others, args.selfId, args.examGrades));
 
   const notSchoolDay = notSchoolDayWarning(args.sitting.sittingDate, args.day);
   if (notSchoolDay) {

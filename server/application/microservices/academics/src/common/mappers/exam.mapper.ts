@@ -20,6 +20,7 @@ export function examEntityToDto(entity: Exam): ExamResponseDto {
     endDate: entity.endDate,
     status: entity.status,
     gradeLevels: entity.gradeLevels,
+    ...(entity.gradingPolicyId && { gradingPolicyId: entity.gradingPolicyId }),
     description: entity.description,
     totalMaxMarks: entity.totalMaxMarks,
     resultGenerationStatus: entity.resultGenerationStatus,

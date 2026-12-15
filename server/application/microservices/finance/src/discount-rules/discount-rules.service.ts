@@ -3,6 +3,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { buildAuditPut, pickAuditFields } from '../common/entities/finance-ledger-audit.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { FinanceEventsService } from '../common/services/finance-events.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { DiscountRuleEntity, createDiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { discountRuleEntityToDto } from '../common/mappers/discount-rule.mapper';
@@ -43,7 +44,30 @@ export class DiscountRulesService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: FinanceEventsService,
+    private readonly identityClient: IdentityClientService,
   ) {}
+
+  /**
+   * Named-student rules (scholarship, staff child) may only name students of
+   * this school. Whether a child really is a staff member's is the school's
+   * decision, which the rule's author makes; the server cannot know it.
+   */
+  private async assertStudentsInSchool(
+    schoolId: string,
+    condition: { type: string; studentIds?: string[] } | undefined,
+    context: RequestContext,
+  ): Promise<void> {
+    if (!condition?.studentIds?.length) return;
+    const directory = await this.identityClient.getStudentDirectoryBySchool(schoolId, context);
+    const unknown = condition.studentIds.filter((id) => !directory.has(id));
+    if (unknown.length > 0) {
+      throw new BadRequestException({
+        code: FinanceErrors.DISCOUNT_RULE_STUDENT_NOT_IN_SCHOOL,
+        message: `${unknown.length} of the named students are not students of this school.`,
+        params: { count: unknown.length, studentIds: unknown.slice(0, 5) },
+      });
+    }
+  }
 
   async create(
     schoolId: string,
@@ -51,6 +75,7 @@ export class DiscountRulesService {
     context: RequestContext,
   ): Promise<DiscountRule> {
     assertConditionSupported(dto.condition);
+    await this.assertStudentsInSchool(schoolId, dto.condition, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const entity = createDiscountRuleEntity(context.tenantId, schoolId, dto, context.userId);
@@ -156,6 +181,7 @@ export class DiscountRulesService {
     context: RequestContext,
   ): Promise<DiscountRule> {
     if (dto.condition) assertConditionSupported(dto.condition);
+    await this.assertStudentsInSchool(schoolId, dto.condition, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.discountRule(schoolId, discountRuleId);
 

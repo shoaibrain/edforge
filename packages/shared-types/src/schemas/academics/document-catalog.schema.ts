@@ -111,3 +111,16 @@ export function canReadDocument(type: DocumentTypeId, roles: readonly DocumentAc
 /** Types a guardian may see for their own child (the school may narrow this per document). */
 export const guardianVisibleTypes = (): DocumentTypeId[] =>
   DOCUMENT_TYPE_IDS.filter((id) => (DOCUMENT_TYPE_CATALOG[id] as DocumentTypeRule).readByRelation.includes('own_child'));
+
+/**
+ * A stored document's display name: no path separators, control characters or
+ * bidirectional overrides (they spoof an extension or break a header), and not
+ * only dots. The storage key never uses the name; this keeps it honest on screen.
+ */
+export const documentFileNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  // eslint-disable-next-line no-control-regex
+  .refine((n) => !/[\u0000-\u001F\u007F/\\‪-‮⁦-⁩]/.test(n) && !/^\.+$/.test(n), { message: 'File name has characters that are not allowed' });

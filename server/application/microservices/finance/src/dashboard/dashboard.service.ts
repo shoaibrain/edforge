@@ -27,6 +27,7 @@ import { paidShareOfLines } from '../common/utils/invoice-amounts';
 import { addDays, daysBetween } from '../common/utils/school-days';
 import { resolvePaymentTargets, targetSummary } from '../payments/payment-targets';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
+import { dailyCollections, type DailyCollection } from './daily-collections';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -239,6 +240,8 @@ export interface DashboardSummary {
    */
   overdueAccounts: { over30: number; asOf: string; scope: OverdueAccountsScope };
   monthlyCollections: MonthlyCollection[];
+  /** #1894 — money in per school day (net of refunds, by payment date) for the month asked for, or the current month; today is the last day. */
+  dailyCollections: DailyCollection[];
   /** #1501 — the same school months with billed, paid on those bills, money in and money in by method. */
   months: DashboardMonth[];
   /** #1501 — discounts given on the invoices counted in `totalInvoiced`. */
@@ -663,6 +666,23 @@ export class DashboardService {
       if (!cashTodayLastAt || ts > cashTodayLastAt) cashTodayLastAt = ts;
     }
 
+    const period = filters.month && filters.from && filters.to
+      ? { startDate: filters.from, endDate: filters.to }
+      : calendarMonthOf(todayLocal, calendarSystem);
+    const daily = period
+      ? dailyCollections(
+          allPayments
+            .filter((p) => p.status === 'completed' || p.status === 'partially_refunded')
+            .flatMap((p) => {
+              const day = schoolDayOf(p.paidAt || p.createdAt, tz);
+              return day ? [{ day, amount: netOfRefunds(p), method: methodBucket(p.gateway) }] : [];
+            }),
+          period.startDate,
+          period.endDate,
+          todayLocal,
+        )
+      : [];
+
     const summary: DashboardSummary = {
       totalInvoiced: roundMoney(totalInvoiced),
       totalCollected: fromPaisa(collectedPaisa),
@@ -742,6 +762,7 @@ export class DashboardService {
           invoiced: roundMoney(m.invoiced),
         }))
         .sort((a, b) => a.month.localeCompare(b.month)),
+      dailyCollections: daily,
       months: [...monthlyMap.values()]
         .sort((a, b) => a.month.localeCompare(b.month))
         .map((m): DashboardMonth => ({
