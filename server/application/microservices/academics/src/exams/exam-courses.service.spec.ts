@@ -34,7 +34,7 @@ const baseDto = {
   passingMarks: 40,
 };
 
-function makeService(exam: Partial<Exam>, course: Partial<Course> | null) {
+function makeService(exam: Partial<Exam>, course: Partial<Course> | null, papers: Array<{ courseId: string; isActive?: boolean }> = []) {
   const dynamoDBClient = {
     getClient: jest.fn(async () => ({}) as any),
     getItem: jest.fn(async (_client: any, _tid: string, entityKey: string) => {
@@ -46,6 +46,7 @@ function makeService(exam: Partial<Exam>, course: Partial<Course> | null) {
       }
       return null;
     }),
+    queryGSI: jest.fn(async () => ({ items: papers, hasMore: false })),
     putItem: jest.fn(async () => undefined),
   } as any;
   const eventsService = {
@@ -232,5 +233,19 @@ describe('ExamCoursesService.addExamCourse — default pass line (#1741)', () =>
     const service = makeService({ gradeLevels: ['2'] }, course);
     await service.addExamCourse(EXAM_ID, { ...baseDto, passingMarks: 32 }, ctx);
     expect(((service as any).dynamoDBClient.putItem as jest.Mock).mock.calls[0][1]).toMatchObject({ passingMarks: 32 });
+  });
+});
+
+describe('ExamCoursesService.addExamCourse — duplicate paper (#1869)', () => {
+  const course = { courseId: COURSE_ID, courseName: 'Mathematics', courseCode: 'M', academicSubject: 'mathematics', gradeLevels: ['2'] } as Course;
+
+  it('refuses the same course twice', async () => {
+    const service = makeService({ gradeLevels: ['2'] }, course, [{ courseId: COURSE_ID }]);
+    await expect(service.addExamCourse(EXAM_ID, baseDto, ctx)).rejects.toMatchObject({ response: { errorCode: 'EXAM_COURSE_DUPLICATE' } });
+  });
+
+  it('allows it again after the earlier paper was removed', async () => {
+    const service = makeService({ gradeLevels: ['2'] }, course, [{ courseId: COURSE_ID, isActive: false }]);
+    await expect(service.addExamCourse(EXAM_ID, baseDto, ctx)).resolves.toBeDefined();
   });
 });

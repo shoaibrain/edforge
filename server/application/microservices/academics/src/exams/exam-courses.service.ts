@@ -160,6 +160,16 @@ export class ExamCoursesService {
 
     assertPaperSitting(exam, dto);
 
+    const sameCourse = await this.dynamoDBClient.queryGSI<ExamCourse & { isActive?: boolean }>(
+      client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', undefined, undefined, undefined, 200, true,
+    );
+    if (sameCourse.items.some((ec) => ec.courseId === dto.courseId && ec.isActive !== false)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_COURSE_DUPLICATE',
+        message: `Course ${dto.courseId} is already a paper of this exam`,
+      });
+    }
+
     await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.create' });
     const now = new Date().toISOString();
     const examCourseId = uuid();
