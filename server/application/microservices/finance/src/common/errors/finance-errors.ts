@@ -199,6 +199,7 @@ export const FinanceErrors = {
   // Principal or TenantAdmin; `params.action` names which one.
   APPROVER_REQUIRED: 'APPROVER_REQUIRED',
   // A refund request is completed only after its payment was refunded.
+  REFUND_REQUEST_EXCEEDS_REFUNDABLE: 'REFUND_REQUEST_EXCEEDS_REFUNDABLE',
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
   // FIN-7.1 — the user who asked for a refund cannot approve it.
   SELF_APPROVAL: 'SELF_APPROVAL',
