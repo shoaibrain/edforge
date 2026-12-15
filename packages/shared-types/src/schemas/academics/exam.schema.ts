@@ -89,6 +89,10 @@ export const createExamSchema = z.object({
   endDate: dateSchema,
 
   description: z.string().max(2000).optional(),
+
+  // #1928 — optional per-exam grading policy (an active policy of the school).
+  // Absent = the school's default policy at result generation.
+  gradingPolicyId: z.string().uuid().optional(),
 }).refine(
   (e) => new Date(e.startDate).getTime() <= new Date(e.endDate).getTime(),
   { message: 'startDate must be on or before endDate', path: ['endDate'] },
@@ -117,6 +121,8 @@ export const updateExamSchema = z.object({
   startDate: dateSchema.optional(),
   endDate: dateSchema.optional(),
   description: z.string().max(2000).optional(),
+  // #1928 — editable only while draft or scheduled (server-guarded); null goes back to the school default.
+  gradingPolicyId: z.string().uuid().nullable().optional(),
 });
 
 export type UpdateExamDto = z.infer<typeof updateExamSchema>;
@@ -179,6 +185,9 @@ export const examResponseSchema = z.object({
   // ELS.4 backfill populates legacy rows (`school.enabledGradeLevels`) so the
   // FE can safely treat `undefined` as "all grade levels" for legacy data.
   gradeLevels: z.array(z.string().min(1).max(8)).min(1).optional(),
+
+  // #1928 — set only when the exam uses a policy other than the school default.
+  gradingPolicyId: z.string().uuid().optional(),
 
   description: z.string().optional(),
   // Denormalized read-side convenience: sum of ExamCourse.maxMarks at the
