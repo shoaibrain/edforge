@@ -36,6 +36,9 @@ import {
   type AccountFacts, type AccountViewQuery, type AccountViewSort,
 } from './account-report';
 import { followUpOf, medianOwed } from './follow-up';
+import { readSchoolNotes } from '../collection-notes/collection-notes.service';
+import { collectionOf, type StudentCollection } from '../collection-notes/promise-state';
+import type { CollectionNoteEntity } from '../common/entities/collection-note.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { openInvoiceTotals, readOpenInvoices, type OpenInvoiceTotals } from './open-invoices';
 import type {
@@ -503,7 +506,13 @@ export class StudentAccountsService {
       list = list.filter((f) => `${f.account.studentFullName ?? f.account.studentName} ${f.account.studentNumber ?? ''}`.toLowerCase().includes(term));
     }
     const median = medianOwed(computed.facts.values());
-    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId))]));
+    const notes = await readSchoolNotes(this.dynamoDBClient, client, context.tenantId, schoolId).catch(() => undefined);
+    const byStudent = new Map<string, CollectionNoteEntity[]>();
+    for (const n of notes ?? []) byStudent.set(n.studentId, [...(byStudent.get(n.studentId) ?? []), n]);
+    const collections = new Map<string, StudentCollection>(
+      list.map((f) => [f.account.studentId, collectionOf(byStudent.get(f.account.studentId) ?? [], f.account.totalPaid ?? 0, computed.today)]),
+    );
+    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId))]));
     const sorted = sortAccountFacts(list, sort);
     if (byFollowUp) sorted.sort((a, b) => (followUps.get(b.account.studentId)?.score ?? 0) - (followUps.get(a.account.studentId)?.score ?? 0));
     const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
@@ -516,6 +525,8 @@ export class StudentAccountsService {
       openInvoiceCount: f.openInvoices,
       overdue: f.overdue,
       followUp: followUps.get(f.account.studentId),
+      ...(collections.get(f.account.studentId)?.lastNotice ? { lastNotice: collections.get(f.account.studentId)!.lastNotice } : {}),
+      ...(collections.get(f.account.studentId)?.promise ? { promise: collections.get(f.account.studentId)!.promise } : {}),
       ...(f.oldestDaysLate !== undefined ? { oldestDaysLate: f.oldestDaysLate, daysLate: f.oldestDaysLate } : {}),
       ...(f.nextDueDate ? { nextDueDate: f.nextDueDate } : {}),
       ...(f.familyId ? { familyId: f.familyId, familyName: f.familyName } : {}),

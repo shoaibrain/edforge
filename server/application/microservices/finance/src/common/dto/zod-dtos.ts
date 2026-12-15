@@ -24,6 +24,7 @@ import {
   createRefundWithModeSchema,
   saveGatewayConfigSchema,
   createRefundRequestSchema,
+  createCollectionNoteSchema,
   approveRefundSchema,
   rejectRefundSchema,
   createCreditNoteSchema,
@@ -62,6 +63,9 @@ export class InitiatePaymentDtoZ extends createZodDto(initiatePaymentSchema) {}
 export class RecordManualPaymentDtoZ extends createZodDto(recordManualPaymentSchema) {}
 export class VoidPaymentDtoZ extends createZodDto(voidPaymentSchema) {}
 export class CreateRefundDtoZ extends createZodDto(createRefundWithModeSchema) {}
+
+// Collection note DTOs (#1875)
+export class CreateCollectionNoteDtoZ extends createZodDto(createCollectionNoteSchema) {}
 
 // Refund Request DTOs
 export class CreateRefundRequestDtoZ extends createZodDto(createRefundRequestSchema) {}
