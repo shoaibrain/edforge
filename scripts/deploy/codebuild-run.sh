@@ -493,9 +493,15 @@ cmd_publish() {
   publish_package pdf-renderer @aibrains/pdf-renderer
 }
 
+# One short, secret-free reason for the completion comment (PUBLISH_FAILURE).
+publish_reason() {
+  printf '%s %s\n' "$short" "$*" | tr -cd 'A-Za-z0-9 :_.@/\n-' | cut -c1-120 > "$STATE_DIR/publish-failure"
+}
+
 # publish_package <directory under packages/> <expected npm name>
 publish_package() {
-  local short="$1" expected="$2"
+  short="$1"
+  local expected="$2"
   local dir="$REPO_ROOT/packages/$short" name version param token npmrc rc=0
   name="$(node -p "require('$dir/package.json').name")"
   version="$(node -p "require('$dir/package.json').version")"
@@ -507,23 +513,32 @@ publish_package() {
     echo "publish $short 0 $version:present" >> "$RESULTS"
     return 0
   fi
-  (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null) || fail "shared-types build failed"
-  (cd "$REPO_ROOT" && npm --workspace="packages/$short" run build >/dev/null) || fail "$name build failed"
-  (cd "$dir" && npm test --silent -- --ci) || fail "$name tests failed; nothing was published"
+  (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null) || { publish_reason "shared-types build"; fail "shared-types build failed"; }
+  (cd "$REPO_ROOT" && npm --workspace="packages/$short" run build >/dev/null) || { publish_reason "$short build"; fail "$name build failed"; }
+  (cd "$dir" && npm test --silent -- --ci) || { publish_reason "$short tests"; fail "$name tests failed; nothing was published"; }
   param="/edforge/$PROFILE/npm/publish-token"
-  token="$(aws ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text 2>/dev/null)" \
-    || fail "npm publish token is not readable at $param"
-  [[ -n "$token" && "$token" != "None" ]] || fail "npm publish token is empty"
+  local ssm_err
+  ssm_err="$(mktemp)"
+  token="$(aws ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text 2>"$ssm_err")" \
+    || { publish_reason "ssm $(grep -oE '\(([A-Za-z]+)\)' "$ssm_err" | head -n 1 | tr -d '()')"; rm -f "$ssm_err"; fail "npm publish token is not readable at $param"; }
+  rm -f "$ssm_err"
+  [[ -n "$token" && "$token" != "None" ]] || { publish_reason "token empty"; fail "npm publish token is empty"; }
   printf '%s\n' "$token" >> "$REDACT_VALUES"
   npmrc="$(mktemp)"
   chmod 600 "$npmrc"
   printf '//registry.npmjs.org/:_authToken=%s\n' "$token" > "$npmrc"
   set +e
-  (cd "$dir" && npm publish --access public --userconfig "$npmrc") 2>&1 \
+  local pubout
+  pubout="$(mktemp)"
+  (cd "$dir" && npm publish --access public --userconfig "$npmrc") 2>&1 | tee "$pubout" \
     | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
   rc=${PIPESTATUS[0]}
   set -e
   rm -f "$npmrc"
+  if [[ "$rc" -ne 0 ]]; then
+    publish_reason "npm publish $(grep -oE 'npm (error|ERR!) code [A-Z0-9_]+' "$pubout" | head -n 1 | awk '{print $NF}')"
+  fi
+  rm -f "$pubout"
   unset token
   local i served=1
   for i in 1 2 3 4 5 6; do
@@ -531,6 +546,7 @@ publish_package() {
     sleep 10
   done
   if [[ "$rc" -ne 0 || "$served" -ne 0 ]]; then
+    [[ "$rc" -ne 0 ]] || publish_reason "registry does not serve $version"
     echo "publish $short 1 $version:failed" >> "$RESULTS"
     fail "publish of $name@$version failed or the registry does not serve it"
   fi
@@ -703,6 +719,7 @@ case "${1:-}" in
   diff-class) cmd_diff_class ;;
   retest-receipt) cmd_retest_receipt ;;
   retest-failures) cmd_retest_failures ;;
+  publish-failure) [[ "${MODE:-}" == "publish" && -s "$STATE_DIR/publish-failure" ]] && cat "$STATE_DIR/publish-failure" || true ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
   *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|diff-class|retest-receipt|retest-failures|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac
