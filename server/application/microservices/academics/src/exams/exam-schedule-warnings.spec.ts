@@ -31,6 +31,14 @@ describe('overlapWarnings', () => {
     ]);
   });
 
+  it('does not warn when the papers cover different grades (#1925), but does when a grade is shared or unknown', () => {
+    const other = (gradeLevels?: string[]) => [{ examCourseId: 'x', courseName: 'English', sittingDate: '2025-05-12', startTime: '09:00', endTime: '10:30', gradeLevels }];
+    expect(overlapWarnings(sitting, other(['6', '7']), undefined, ['4', '5'])).toEqual([]);
+    expect(overlapWarnings(sitting, other(['5', '6']), undefined, ['4', '5'])).toHaveLength(1);
+    expect(overlapWarnings(sitting, other(undefined), undefined, ['4', '5'])).toHaveLength(1);
+    expect(overlapWarnings(sitting, other(['6']), undefined, [])).toHaveLength(1);
+  });
+
   it('does not warn when ranges only touch at an end', () => {
     const result = overlapWarnings(sitting, [
       {

@@ -286,4 +286,28 @@ describe('ExamCoursesService.addExamCourse — schedule warnings (#1869)', () =>
     const ok: any = await makeService(wide, grade2, [], shifts).addExamCourse(EXAM_ID, { ...late, startTime: '12:00', endTime: '13:00' }, ctx);
     expect(ok.warnings).toBeUndefined();
   });
+
+  it('does not flag same-time papers for different grade bands, but flags a shared grade (#1925)', async () => {
+    const wide = { gradeLevels: ['4', '5', '6', '7', '8'], startDate: '2027-01-01', endDate: '2027-01-31' } as Partial<Exam>;
+    const eng45 = { ...course, courseId: 'eng45', gradeLevels: ['4', '5'] } as Course;
+    const sameTime = { ...baseDto, sittingDate: '2027-01-09', startTime: '09:00', endTime: '09:45' };
+    const mk = (id: string) => ({ examCourseId: id, courseId: id, courseName: 'English', sittingDate: '2027-01-09', startTime: '09:00', endTime: '09:45' });
+    const service = makeService(wide, eng45, [mk('eng67'), mk('eng8')], day({}));
+    const dyn = (service as any).dynamoDBClient;
+    const real = dyn.getItem;
+    dyn.getItem = jest.fn(async (...a: any[]) => {
+      const key = JSON.stringify(a);
+      if (key.includes('eng67')) return { gradeLevels: ['6', '7'] };
+      if (key.includes('eng8')) return { gradeLevels: ['8'] };
+      return real(...a);
+    });
+    const none: any = await service.addExamCourse(EXAM_ID, sameTime, ctx);
+    expect(none.warnings).toBeUndefined();
+    const shared = makeService(wide, eng45, [mk('eng5')], day({}));
+    const d2 = (shared as any).dynamoDBClient;
+    const r2 = d2.getItem;
+    d2.getItem = jest.fn(async (...a: any[]) => (JSON.stringify(a).includes('eng5') ? { gradeLevels: ['5'] } : r2(...a)));
+    const flagged: any = await shared.addExamCourse(EXAM_ID, sameTime, ctx);
+    expect(flagged.warnings.map((w: any) => w.code)).toEqual(['PAPER_OVERLAP']);
+  });
 });
