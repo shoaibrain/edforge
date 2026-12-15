@@ -116,10 +116,10 @@ async function verdictSources(cfg: Config, deps: Deps, pr: number, token: string
 
 const respond = (statusCode: number, body: string): HttpResponse => ({ statusCode, body });
 
-const SHARED_TYPES_MANIFEST = 'packages/shared-types/package.json';
+const PUBLISHED_MANIFESTS = ['packages/shared-types/package.json', 'packages/pdf-renderer/package.json'];
 
 /**
- * A merged PR that changes the shared-types package.json starts a MODE=publish
+ * A merged PR that changes the shared-types or pdf-renderer package.json starts a MODE=publish
  * build of the merge commit, whatever the auto-deploy switch says: publishing
  * deploys nothing, and the build publishes only a version the registry lacks.
  * Failures are logged and never block the auto-deploy chain.
@@ -133,7 +133,7 @@ async function startSharedTypesPublish(number: number, mergeSha: string, deliver
       `/repos/${cfg.repository}/pulls/${number}/files?per_page=100`,
       token,
     );
-    if (!(files ?? []).some((f) => f.filename === SHARED_TYPES_MANIFEST)) return;
+    if (!(files ?? []).some((f) => PUBLISHED_MANIFESTS.includes(f.filename ?? ''))) return;
     wanted = true;
     const recent = await deps.getBuilds(await deps.recentBuildIds(20));
     if (recent.some((b) => b.env.MODE === 'publish' && b.env.TRIGGER_DELIVERY_ID === delivery)) return;
@@ -157,9 +157,9 @@ async function startSharedTypesPublish(number: number, mergeSha: string, deliver
     try {
       await deps.postComment(
         number,
-        `PR #${number} changes the shared-types version but its publish build did not start (${busy ? 'another runner build is still running' : `an unexpected ${name} error`}). ` +
-          '`@aibrains/shared-types` was **not** published, so the frontend must not pin that version. ' +
-          'Once the runner is idle, merge a no-op shared-types version bump to try again.',
+        `PR #${number} changes a published package version but its publish build did not start (${busy ? 'another runner build is still running' : `an unexpected ${name} error`}). ` +
+          '`@aibrains/shared-types` or `@aibrains/pdf-renderer` was **not** published, so nothing may pin that version. ' +
+          'Once the runner is idle, merge a no-op version bump of that package to try again.',
         token,
       );
     } catch (replyErr) {

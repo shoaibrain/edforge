@@ -258,8 +258,8 @@ export function formatCompletionComment(
     lines.push(
       '',
       status === 'SUCCEEDED'
-        ? '`@aibrains/shared-types` is on npm at the version in the merged commit.'
-        : '`@aibrains/shared-types` was **not** published, so the frontend must not pin that version. The owner decides the retry.',
+        ? '`@aibrains/shared-types` and `@aibrains/pdf-renderer` are on npm at the versions in the merged commit.'
+        : 'A package was **not** published (`@aibrains/shared-types` or `@aibrains/pdf-renderer`), so nothing may pin that version. The owner decides the retry.',
     );
   }
 
