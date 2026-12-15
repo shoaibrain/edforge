@@ -237,6 +237,10 @@ describe('search terms', () => {
   it('ignores terms under two characters and normalizes case and diacritics', () => {
     expect(searchTerm(' a ')).toBeUndefined();
     expect(searchTerm(undefined)).toBeUndefined();
+    expect(searchTerm('   ')).toBeUndefined();
+    expect(searchTerm('😀')).toBe('😀');
+    expect(matchesSearch(searchTerm('😀')!, 'Sita Thapa')).toBe(false);
+    expect(searchTerm('r')).toBeUndefined();
     expect(searchTerm('  ThApA ')).toBe('thapa');
     expect(matchesSearch('sita', 'Sītā Rai')).toBe(true);
     expect(matchesSearch(searchTerm('SĪTA')!, 'sita')).toBe(true);
