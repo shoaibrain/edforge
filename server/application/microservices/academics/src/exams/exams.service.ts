@@ -56,6 +56,8 @@ import {
 } from './exam-state-machine';
 
 const RESULT_CARD_COUNT_CONCURRENCY = 5;
+/** Reads one exam list page may take to find `limit` rows past the filter. */
+const MAX_LIST_READS = 25;
 
 @Injectable()
 export class ExamsService {
@@ -87,6 +89,8 @@ export class ExamsService {
     // ('Grade 2' vs '2') and prevents cross-school code reuse.
     this.assertGradeLevelsInSchool(dto.gradeLevels, school.enabledGradeLevels, dto.schoolId);
 
+    if (dto.gradingPolicyId) await this.assertGradingPolicyUsable(client, dto.schoolId, dto.gradingPolicyId, context);
+
     // Validate examType ∈ archetypeDefaults[archetype].examPattern.
     // Archetype-blind in service code; the per-archetype narrowing is
     // data-driven from archetypeDefaults table.
@@ -114,6 +118,7 @@ export class ExamsService {
       endDate: dto.endDate,
       status: 'draft',
       gradeLevels: dto.gradeLevels,
+      ...(dto.gradingPolicyId && { gradingPolicyId: dto.gradingPolicyId }),
       description: dto.description,
       isActive: true,
       createdAt: now,
@@ -152,7 +157,33 @@ export class ExamsService {
     if (!exam) {
       throw new NotFoundException(`Exam ${examId} not found`);
     }
+    // #1927: a draft is private to the staff who set exams up, so it reads as missing.
+    if (exam.status === 'draft' && !(await this.canSeeDrafts(schoolId, context))) {
+      throw new NotFoundException(`Exam ${examId} not found`);
+    }
     return examEntityToDto(exam);
+  }
+
+  /** #1928 — the policy must be an active policy of this school. */
+  private async assertGradingPolicyUsable(client: any, schoolId: string, policyId: string, context: RequestContext): Promise<void> {
+    const policy = await this.dynamoDBClient.getItem<{ isActive?: boolean }>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.gradingPolicy(schoolId, policyId),
+    );
+    if (!policy || policy.isActive === false) {
+      throw new BadRequestException({
+        errorCode: 'EXAM_GRADING_POLICY_INVALID',
+        message: `Grading policy ${policyId} is not an active policy of this school`,
+      });
+    }
+  }
+
+  private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    if (typeof this.identityClient?.checkPermission !== 'function') return false;
+    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    return !!decision?.allowed;
   }
 
   async listExams(
@@ -208,23 +239,44 @@ export class ExamsService {
     filterParts.push('isActive = :isActive');
     expressionValues[':isActive'] = effectiveIsActive;
 
-    const expressionNames: Record<string, string> | undefined = filters?.status
+    // #1923: a draft is private to the staff who set exams up. The hide is part of
+    // the query filter, so the read loop below still fills the page (#1914).
+    const seeDrafts = await this.canSeeDrafts(schoolId, context);
+    if (!seeDrafts) {
+      filterParts.push('#status <> :draftStatus');
+      expressionValues[':draftStatus'] = 'draft';
+    }
+
+    const expressionNames: Record<string, string> | undefined = filters?.status || !seeDrafts
       ? { '#status': 'status' }
       : undefined;
 
-    const result = await this.dynamoDBClient.queryGSI<Exam>(
-      client,
-      'GSI1',
-      `tenant#${context.tenantId}#school#${schoolId}`,
-      'exam#',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      expressionNames,
-      limit,
-      true,
-      exclusiveStartKey,
-    );
+    // #1914: DynamoDB applies `Limit` before the filter, so a small page can read
+    // only rows the filter drops. Keep reading until `limit` matches are in hand
+    // or the partition ends; each read asks for what is still missing, so the
+    // key returned always sits right after the last row handed back.
+    const result: { items: Exam[]; lastEvaluatedKey?: string; hasMore: boolean } = { items: [], hasMore: false };
+    let startKey = exclusiveStartKey;
+    for (let round = 0; round < MAX_LIST_READS; round++) {
+      const page = await this.dynamoDBClient.queryGSI<Exam>(
+        client,
+        'GSI1',
+        `tenant#${context.tenantId}#school#${schoolId}`,
+        'exam#',
+        'begins_with',
+        filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+        Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+        expressionNames,
+        limit - result.items.length,
+        true,
+        startKey,
+      );
+      result.items.push(...page.items);
+      result.lastEvaluatedKey = page.lastEvaluatedKey;
+      result.hasMore = page.hasMore;
+      if (!page.hasMore || result.items.length >= limit) break;
+      startKey = JSON.parse(Buffer.from(page.lastEvaluatedKey!, 'base64').toString());
+    }
 
     const [papers, cards, progress] = await Promise.all([
       this.papersByExam(client, context.tenantId, schoolId, result.items),
@@ -374,6 +426,18 @@ export class ExamsService {
       }
     }
 
+    // #1928 — the grading policy is editable only before marks are final.
+    if (dto.gradingPolicyId !== undefined && (dto.gradingPolicyId ?? null) !== (existing.gradingPolicyId ?? null)) {
+      if (existing.status !== 'draft' && existing.status !== 'scheduled') {
+        throw new ConflictException({
+          errorCode: 'EXAM_LOCKED',
+          message: `gradingPolicyId cannot be changed while exam.status=${existing.status} (mutable only in draft or scheduled)`,
+          currentStatus: existing.status,
+        });
+      }
+      if (dto.gradingPolicyId) await this.assertGradingPolicyUsable(client, schoolId, dto.gradingPolicyId, context);
+    }
+
     // startDate/endDate consistency: combine new+existing
     const startDate = dto.startDate ?? existing.startDate;
     const endDate = dto.endDate ?? existing.endDate;
@@ -406,7 +470,7 @@ export class ExamsService {
       ':currentVersion': existing.version,
     };
 
-    const fields: Array<keyof UpdateExamDto> = ['examName', 'examType', 'gradeLevels', 'startDate', 'endDate', 'description'];
+    const fields: Array<keyof UpdateExamDto> = ['examName', 'examType', 'gradeLevels', 'gradingPolicyId', 'startDate', 'endDate', 'description'];
     for (const f of fields) {
       const v = dto[f];
       if (v !== undefined) {

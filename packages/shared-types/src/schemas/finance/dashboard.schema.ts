@@ -80,6 +80,17 @@ export const monthlyCollectionSchema = z.object({
 
 export type MonthlyCollection = z.infer<typeof monthlyCollectionSchema>;
 
+// #1894 — money in per day (by payment date, net of refunds) for the month asked
+// for, or the current one, up to today. Zero days are in the series.
+export const dailyCollectionSchema = z.object({
+  date: z.string(),
+  collected: z.number(),
+  paymentCount: z.number().int(),
+  byMethod: z.object({ cash: z.number(), bank: z.number(), cheque: z.number(), wallet: z.number() }),
+});
+
+export type DailyCollection = z.infer<typeof dailyCollectionSchema>;
+
 // #1501 — the school months of the Overview strip. `billed`: invoices issued in
 // the month, net of discounts and credits; `paidOnBills`: paid so far on those
 // invoices; `moneyIn`: payments by payment date, net of refunds (never divide
@@ -190,6 +201,8 @@ export const dashboardSummarySchema = z.object({
     scope: overdueAccountsScopeSchema.optional(),
   }).optional(),
   monthlyCollections: z.array(monthlyCollectionSchema),
+  /** Optional: absent from a backend older than #1894. */
+  dailyCollections: z.array(dailyCollectionSchema).optional(),
   months: z.array(dashboardMonthSchema).optional(),
   discounts: z.number().optional(),
   recentPayments: z.array(z.object({
