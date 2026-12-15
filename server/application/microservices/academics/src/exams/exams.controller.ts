@@ -15,6 +15,7 @@
  * @see docs/pilot-greenlight/a3-sprint-plan.md §3 Phase 2
  */
 
+import type { ExamTimetableDto } from './exam-timetable';
 import {
   Controller,
   Get,
@@ -135,9 +136,12 @@ export class ExamsController {
     @Query('view') view: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<ExamResponseDto | ExamSummaryResponseDto> {
+  ): Promise<ExamResponseDto | ExamSummaryResponseDto | ExamTimetableDto> {
     if (!schoolId) {
       throw new BadRequestException('schoolId query parameter is required');
+    }
+    if (view === 'timetable') {
+      return this.progressService.timetable(examId, schoolId, this.buildContext(tenant, req));
     }
     if (view === 'summary') {
       return this.progressService.summary(examId, schoolId, this.buildContext(tenant, req));
