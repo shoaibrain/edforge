@@ -511,8 +511,11 @@ publish_package() {
   (cd "$REPO_ROOT" && npm --workspace="packages/$short" run build >/dev/null) || fail "$name build failed"
   (cd "$dir" && npm test --silent -- --ci) || fail "$name tests failed; nothing was published"
   param="/edforge/$PROFILE/npm/publish-token"
-  token="$(aws ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text 2>/dev/null)" \
-    || fail "npm publish token is not readable at $param"
+  local ssm_err
+  ssm_err="$(mktemp)"
+  token="$(aws ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text 2>"$ssm_err")" \
+    || { echo "    ssm: $(grep -oE '\(([A-Za-z]+)\)' "$ssm_err" | head -n 1)" >&2; rm -f "$ssm_err"; fail "npm publish token is not readable at $param"; }
+  rm -f "$ssm_err"
   [[ -n "$token" && "$token" != "None" ]] || fail "npm publish token is empty"
   printf '%s\n' "$token" >> "$REDACT_VALUES"
   npmrc="$(mktemp)"
