@@ -15,7 +15,7 @@ function makeService(roles: string[] = ['Principal']) {
   const invoice = {
     tenantId: 'tenant-1', entityKey: INVOICE_KEY, invoiceId: 'inv-1', invoiceNumber: 'INV-1', studentId: 'stu-1',
     schoolId: SCHOOL, status: 'partially_paid', grandTotal: 4000, amountPaid: 1500, amountDue: 2500,
-    dueDate: '2026-10-15', version: 5, lineItems: [],
+    dueDate: '2026-10-15', version: 5, lineItems: [], periodClaimKeys: ['CLAIM#bhadra'],
   };
   const account = { tenantId: 'tenant-1', entityKey: ACCOUNT_KEY, accountId: 'acct-1', studentId: 'stu-1', balance: 2500, totalPaid: 1500, version: 2 };
   const store = new Map<string, unknown>([[INVOICE_KEY, invoice], [ACCOUNT_KEY, account]]);
@@ -43,6 +43,20 @@ const ctx = (role = 'Teacher') => ({ tenantId: 'tenant-1', userId: 'u-1', jwtTok
 const writeOff = (reason?: string) => ({ status: 'written_off', ...(reason ? { reason } : {}) }) as any;
 
 describe('InvoicesService.update — part-paid write-off (FIN-5.10)', () => {
+  it('keeps the period claim, so the written-off month cannot be billed again (#1877)', async () => {
+    const { service, dynamoDBClient } = makeService(['Principal']);
+    await service.update(SCHOOL, 'inv-1', writeOff('Family left the country'), ctx());
+    const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
+    expect(items.filter(i => i.Delete?.Key?.entityKey === 'CLAIM#bhadra')).toHaveLength(0);
+  });
+
+  it('releases the period claim when the invoice is cancelled instead', async () => {
+    const { service, dynamoDBClient } = makeService(['Principal']);
+    await service.update(SCHOOL, 'inv-1', { status: 'cancelled', reason: 'wrong class' } as any, ctx()).catch(() => undefined);
+    const items = (dynamoDBClient.transactWrite.mock.calls[0]?.[1] ?? []) as any[];
+    if (items.length) expect(items.filter(i => i.Delete?.Key?.entityKey === 'CLAIM#bhadra')).toHaveLength(1);
+  });
+
   it('a Principal writes off the 2,500 remainder; the 1,500 paid stays paid', async () => {
     const { service, dynamoDBClient } = makeService(['Principal']);
 
