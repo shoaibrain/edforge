@@ -231,6 +231,10 @@ export const examCourseResponseSchema = z.object({
   updatedAt: isoDateSchema,
   createdBy: z.string().optional(),
   updatedBy: z.string().optional(),
+
+  // #1869 — advice on a paper's sitting, never a block: PAPER_OVERLAP, PAPER_NOT_SCHOOL_DAY, PAPER_OUTSIDE_SHIFT_HOURS.
+  // Present only on the response of a create or update that set a sitting date.
+  warnings: z.array(z.object({ code: z.string(), message: z.string() })).optional(),
 });
 
 export type ExamCourseResponseDto = z.infer<typeof examCourseResponseSchema>;
