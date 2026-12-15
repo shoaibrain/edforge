@@ -180,3 +180,4 @@ GET /calendar-feeds/:token
 # CONFIG_FIELD_ADMIN_ONLY / CONFIG_EDIT_FORBIDDEN), because a guard can't
 # see which fields the body carries.
 PATCH /schools/:schoolId/configuration
+GET /academics/audit                   # AcademicAuditAccessGuard delegates to PermissionGuard (reports:view); only ?scope=mine skips it, and the reader then resolves the caller scope at the school and filters changedBy = caller

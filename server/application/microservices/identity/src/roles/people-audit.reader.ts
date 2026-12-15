@@ -75,12 +75,31 @@ export class PeopleAuditReader {
       limit: query.limit ?? DEFAULT_LIMIT,
       startKey: decodeKey(query.cursor, { expected: { tenantId: context.tenantId }, keys: TABLE_KEY_NAMES }),
     });
+    const redact = opts.mine && context.globalRole !== 'TenantAdmin' && await this.isPortalOnly(client, context);
     return {
-      items: page.items.map(toEvent),
+      items: page.items.map((row) => (redact ? withoutDetail(toEvent(row)) : toEvent(row))),
       lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
       hasMore: page.hasMore,
     };
   }
+
+  /** True when every live role the caller holds is Parent or Student (or they hold none). */
+  private async isPortalOnly(client: unknown, context: RequestContext): Promise<boolean> {
+    const page = await this.dynamoDBClient.query<RoleAssignment>(
+      client as never, context.tenantId, `USER#${context.userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true },
+    );
+    const now = Date.now();
+    const roles = page.items
+      .filter((r) => !r.expiresAt || Date.parse(r.expiresAt) > now)
+      .flatMap((r) => effectiveSchoolRoles(r));
+    return roles.every((r) => r === 'Parent' || r === 'Student');
+  }
+}
+
+/** A parent or student reading their own trail sees what happened, not the reason or the before/after record. */
+function withoutDetail(event: PeopleAuditEventDto): PeopleAuditEventDto {
+  const { before: _before, after: _after, reason: _reason, ...rest } = event;
+  return rest;
 }
 
 export function toEvent(row: PeopleAuditEntry): PeopleAuditEventDto {
