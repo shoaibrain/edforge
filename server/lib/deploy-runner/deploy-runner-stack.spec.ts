@@ -36,6 +36,7 @@ describe('DeployRunnerStack', () => {
     template.hasResourceProperties('AWS::CodeBuild::Project', {
       Name: 'edforge-deploy-runner',
       ConcurrentBuildLimit: 1,
+      TimeoutInMinutes: 45,
       Environment: Match.objectLike({
         ComputeType: 'BUILD_GENERAL1_MEDIUM',
         PrivilegedMode: true,

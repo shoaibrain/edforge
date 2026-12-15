@@ -238,7 +238,7 @@ export class DeployRunnerStack extends cdk.Stack {
         },
       },
       concurrentBuildLimit: 1,
-      timeout: cdk.Duration.minutes(90),
+      timeout: cdk.Duration.minutes(45),
       queuedTimeout: cdk.Duration.minutes(30),
       logging: { cloudWatch: { logGroup } },
       artifacts: codebuild.Artifacts.s3({
