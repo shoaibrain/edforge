@@ -188,7 +188,7 @@ Setup after the code is merged. These steps need an identity that can write SSM:
 Rotate the token before it expires. Turning `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK`
 off and redeploying removes the function and its URL.
 
-## Agent trigger (deploy on the owner's yes, no owner commands)
+## Agent trigger (diff only)
 
 GitHub neutralises `/deploy` comments that agents post, and agents hold no AWS
 login. With the webhook bridge on, the stack also creates the IAM user
@@ -198,19 +198,16 @@ stack makes none) and stores it as the project secrets
 `EDFORGE_DEPLOY_TRIGGER_KEY_ID` and `EDFORGE_DEPLOY_TRIGGER_SECRET`.
 
 ```bash
-scripts/deploy/agent-trigger.sh --requester "<thread>" --approval "<owner's words>" \
+scripts/deploy/agent-trigger.sh --requester "<thread>" \
   --command "/deploy diff tenant-template-stack-basic main"
-scripts/deploy/agent-trigger.sh ... --command "/deploy run tenant-template-stack-basic <diff build id>"
 ```
 
-The function ([core.ts](../../server/lib/deploy-runner/lambda/webhook/core.ts)
-`handleAgentTrigger`) runs the same diff, then run logic as a comment, with
-extra limits: ref `main` only, no `--allow-iam-changes` or `--allow-ddb-changes`
-(the owner posts those), a required approval quote (8-400 chars) and requester
-name. Both are posted to the control issue before the build starts, followed by
-the usual build and completion comments. An agent still needs the owner's "yes"
-to a named slice first; the quote is the trail, not a check. The runner stack
-itself still deploys from the owner's Mac.
+`handleAgentTrigger` ([core.ts](../../server/lib/deploy-runner/lambda/webhook/core.ts))
+starts a read-only diff only: ref `main`, allowlisted stacks, no
+`--allow-iam-changes` or `--allow-ddb-changes`, and it refuses `run`. It posts
+a trail comment on the control issue. An agent reads the diff, then hands the
+owner the `/deploy run` line; the owner posts it. The runner stack itself still
+deploys from the owner's Mac.
 
 ## Auto-deploy on reviewed merge, and retest after GREEN
 
