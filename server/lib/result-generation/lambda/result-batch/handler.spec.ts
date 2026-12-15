@@ -221,6 +221,41 @@ describe('result-batch-lambda', () => {
     expect(ddbMock.commandCalls(QueryCommand).filter((c) => !String(c.args[0].input.ExpressionAttributeValues?.[':sk']?.S).startsWith('SECTION#'))).toHaveLength(3);
   });
 
+  describe('per-exam grading policy (#1928)', () => {
+    const examRow = (extra: object) => marshall({
+      examId: EXAM, schoolId: SCHOOL, academicYearId: AY, termId: TERM, examType: 'final', isActive: true, ...extra,
+    });
+    const writtenPolicyIds = () => ddbMock.commandCalls(TransactWriteItemsCommand)
+      .flatMap((c) => c.args[0].input.TransactItems ?? [])
+      .map((t) => t.Put?.Item?.gradingPolicyId?.S);
+
+    it('writes cards on the exam policy when it names an active one', async () => {
+      setupHappyPath('final');
+      ddbMock.on(GetItemCommand, { Key: marshall({ tenantId: TENANT, entityKey: `EXAM#${SCHOOL}#${EXAM}` }) })
+        .resolves({ Item: examRow({ gradingPolicyId: 'own' }) });
+      ddbMock.on(GetItemCommand, { Key: marshall({ tenantId: TENANT, entityKey: `GRADEPOLICY#${SCHOOL}#own` }), ConsistentRead: true })
+        .resolves({ Item: marshall({ policyId: 'own', isActive: true, isDefault: false, letterGrades: PABSON_LETTERS }) });
+      expect(await run(buildEvent())).toMatchObject({ cardsCreated: 2 });
+      expect(writtenPolicyIds()).toEqual(['own', 'own']);
+    });
+
+    it('falls back to the school default when the exam policy is gone or inactive', async () => {
+      setupHappyPath('final');
+      ddbMock.on(GetItemCommand, { Key: marshall({ tenantId: TENANT, entityKey: `EXAM#${SCHOOL}#${EXAM}` }) })
+        .resolves({ Item: examRow({ gradingPolicyId: 'own' }) });
+      ddbMock.on(GetItemCommand, { Key: marshall({ tenantId: TENANT, entityKey: `GRADEPOLICY#${SCHOOL}#own` }), ConsistentRead: true })
+        .resolves({ Item: marshall({ policyId: 'own', isActive: false, letterGrades: PABSON_LETTERS }) });
+      expect(await run(buildEvent())).toMatchObject({ cardsCreated: 2 });
+      expect(writtenPolicyIds()).toEqual(['policy-1', 'policy-1']);
+    });
+
+    it('an exam without a policy is unchanged (school default)', async () => {
+      setupHappyPath('final');
+      await run(buildEvent());
+      expect(writtenPolicyIds()).toEqual(['policy-1', 'policy-1']);
+    });
+  });
+
   // Convention-lock: Enrollment GSI1 keys are UPPERCASE (pre-S3.2 legacy),
   // unlike every other entity in this Lambda (exam-score etc. are lowercase).
   // A reviewer "normalizing" this to lowercase silently returns 0 enrollments
