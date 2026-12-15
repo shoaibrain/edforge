@@ -5,7 +5,9 @@ import {
   type Deps,
   type HttpRequest,
   CommandError,
+  handleAgentTrigger,
   handleRequest,
+  isAgentTriggerEvent,
   normalizeStacks,
   parseCommand,
   signatureValid,
@@ -347,5 +349,60 @@ describe('handleRequest /deploy run', () => {
     expect(res.statusCode).toBe(409);
     expect(started).toHaveLength(0);
     expect(replies[0]).toMatch(reason as RegExp);
+  });
+});
+
+describe('handleAgentTrigger', () => {
+  const ev = (agentTrigger: Record<string, string>) => ({ agentTrigger });
+  const good = { requester: 'deploy thread', command: '/deploy diff tenant-template-stack-basic main' };
+
+  it('recognises only the agent payload', () => {
+    expect(isAgentTriggerEvent(ev(good))).toBe(true);
+    expect(isAgentTriggerEvent({ body: '{}' })).toBe(false);
+  });
+
+  it('starts a diff and posts the trail', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const res = await handleAgentTrigger(ev(good), cfg, deps);
+    expect(res.statusCode).toBe(202);
+    expect(started).toHaveLength(1);
+    expect(started[0].env).toMatchObject({ MODE: 'diff', STACKS: 'tenant-template-stack-basic', GIT_REF: 'main', ALLOW_IAM_CHANGES: 'false', ALLOW_DDB_CHANGES: 'false' });
+    expect(started[0].env.TRIGGER_DELIVERY_ID).toMatch(/^agent-/);
+    expect(replies[0]).toContain('Agent trigger by deploy thread');
+    expect(replies[1]).toContain('Started **diff** build');
+  });
+
+  it('never starts a run, even for a valid succeeded diff build', async () => {
+    const { deps, started, replies } = fakeDeps([diffBuild({}, { STACKS: 'tenant-template-stack-basic' })]);
+    const res = await handleAgentTrigger(
+      ev({ ...good, command: '/deploy run tenant-template-stack-basic edforge-deploy-runner:diff-build' }),
+      cfg,
+      deps,
+    );
+    expect(res.statusCode).toBe(403);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toMatch(/^Not started/);
+  });
+
+  it('refuses IAM and DynamoDB allow flags and refs other than main', async () => {
+    for (const command of [
+      '/deploy diff identity main --allow-iam-changes',
+      '/deploy diff identity main --allow-ddb-changes',
+      '/deploy diff identity some-branch',
+    ]) {
+      const { deps, started, replies } = fakeDeps();
+      const res = await handleAgentTrigger(ev({ ...good, command }), cfg, deps);
+      expect(res.statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+      expect(replies[0]).toMatch(/^Not started/);
+    }
+  });
+
+  it('refuses a bad requester and non-allowlisted stacks', async () => {
+    const { deps, started } = fakeDeps();
+    expect((await handleAgentTrigger(ev({ ...good, requester: '' }), cfg, deps)).statusCode).toBe(400);
+    expect((await handleAgentTrigger(ev({ ...good, command: '/deploy diff controlplane-stack main' }), cfg, deps)).statusCode).toBe(400);
+    expect((await handleAgentTrigger(ev({ ...good, command: 'hello' }), cfg, deps)).statusCode).toBe(400);
+    expect(started).toHaveLength(0);
   });
 });

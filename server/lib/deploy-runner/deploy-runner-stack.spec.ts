@@ -309,6 +309,19 @@ describe('DeployRunnerStack webhook bridge', () => {
     });
   });
 
+  it('gives agents a user that can only invoke the webhook function', () => {
+    template.hasResourceProperties('AWS::IAM::User', { UserName: 'edforge-deploy-trigger-prod' });
+    template.resourceCountIs('AWS::IAM::AccessKey', 0);
+    const policies = template.findResources('AWS::IAM::ManagedPolicy');
+    const trigger = Object.values(policies).find(
+      (p) => p.Properties.ManagedPolicyName === 'edforge-deploy-trigger-prod',
+    );
+    const stmts = trigger?.Properties.PolicyDocument.Statement as Array<Record<string, unknown>>;
+    expect(stmts).toHaveLength(1);
+    expect(stmts[0].Action).toBe('lambda:InvokeFunction');
+    expect(JSON.stringify(stmts[0].Resource)).toContain('Function');
+  });
+
   it('adds no separate IAM policy resources', () => {
     template.resourceCountIs('AWS::IAM::Policy', 0);
   });
