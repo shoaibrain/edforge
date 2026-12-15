@@ -75,7 +75,7 @@ export const invoicePreviewLineSchema = z.object({
   /** Unit price; every line has quantity 1. */
   amount: z.number(),
   discount: z.number(),
-  discountSource: z.enum(['manual', 'sibling_rule']).optional(),
+  discountSource: z.enum(['manual', 'sibling_rule', 'concession_rule']).optional(),
   taxAmount: z.number(),
   total: z.number(),
   /**
