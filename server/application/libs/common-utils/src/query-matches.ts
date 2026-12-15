@@ -178,11 +178,14 @@ export function normalizeSearch(value: string | null | undefined): string {
 
 /**
  * The normalized search term, or undefined when it is shorter than two code
- * points ("रा", a consonant with its vowel sign, is two; "r" is one).
+ * points ("रा", a consonant with its vowel sign, is two; "r" is one). A term
+ * with no letter or digit at all (an emoji, "?") is kept even when it is one
+ * code point: it matches nothing, instead of being ignored and listing everyone.
  */
 export function searchTerm(raw: string | null | undefined): string | undefined {
   const term = normalizeSearch(raw);
-  return [...term].length >= 2 ? term : undefined;
+  if (!term) return undefined;
+  return [...term].length >= 2 || !/[\p{L}\p{N}]/u.test(term) ? term : undefined;
 }
 
 /** True when any of `fields` contains the normalized `term`. */

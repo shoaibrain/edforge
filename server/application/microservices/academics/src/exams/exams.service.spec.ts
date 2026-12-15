@@ -263,6 +263,38 @@ describe('ExamsService.listExams active-only default (A2)', () => {
   });
 });
 
+describe('ExamsService.listExams small pages (#1914)', () => {
+  const key = (n: number) => Buffer.from(JSON.stringify({ k: n })).toString('base64');
+  const exam = (id: string) => ({ ...ACTIVE_EXAM, examId: id });
+
+  it('keeps reading past rows the filter drops until the page is full', async () => {
+    const queryGSI = jest
+      .fn<any>()
+      .mockResolvedValueOnce({ items: [], lastEvaluatedKey: key(1), hasMore: true })
+      .mockResolvedValueOnce({ items: [], lastEvaluatedKey: key(2), hasMore: true })
+      .mockResolvedValueOnce({ items: [exam('e3')], lastEvaluatedKey: key(3), hasMore: true });
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), queryGSI });
+    const r = await service.listExams('s1', ctx, 1);
+    expect(r.items.map((e: any) => e.examId)).toEqual(['e3']);
+    expect(r.hasMore).toBe(true);
+    expect(r.lastEvaluatedKey).toBe(key(3));
+    expect(queryGSI.mock.calls.filter((c: any[]) => c[3] === 'exam#')).toHaveLength(3);
+    expect((queryGSI.mock.calls[1] as any[])[10]).toEqual({ k: 1 });
+  });
+
+  it('asks only for what is still missing and stops at the end of the partition', async () => {
+    const queryGSI = jest
+      .fn<any>()
+      .mockResolvedValueOnce({ items: [exam('a')], lastEvaluatedKey: key(1), hasMore: true })
+      .mockResolvedValueOnce({ items: [exam('b')], lastEvaluatedKey: undefined, hasMore: false });
+    const service = makeServiceWith({ getClient: jest.fn(async () => ({})), queryGSI });
+    const r = await service.listExams('s1', ctx, 5);
+    expect(r.items).toHaveLength(2);
+    expect(r.hasMore).toBe(false);
+    expect((queryGSI.mock.calls[1] as any[])[8]).toBe(4);
+  });
+});
+
 describe('ExamsService.updateExam GSI1SK recompute on rename (S4)', () => {
   it('recomputes gsi1sk from the new examName so list-by-name is not stale', async () => {
     const updateItem = jest.fn(async () => ACTIVE_EXAM);
