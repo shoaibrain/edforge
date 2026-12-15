@@ -56,6 +56,8 @@ import {
 } from './exam-state-machine';
 
 const RESULT_CARD_COUNT_CONCURRENCY = 5;
+/** Reads one exam list page may take to find `limit` rows past the filter. */
+const MAX_LIST_READS = 25;
 
 @Injectable()
 export class ExamsService {
@@ -212,19 +214,32 @@ export class ExamsService {
       ? { '#status': 'status' }
       : undefined;
 
-    const result = await this.dynamoDBClient.queryGSI<Exam>(
-      client,
-      'GSI1',
-      `tenant#${context.tenantId}#school#${schoolId}`,
-      'exam#',
-      'begins_with',
-      filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
-      Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
-      expressionNames,
-      limit,
-      true,
-      exclusiveStartKey,
-    );
+    // #1914: DynamoDB applies `Limit` before the filter, so a small page can read
+    // only rows the filter drops. Keep reading until `limit` matches are in hand
+    // or the partition ends; each read asks for what is still missing, so the
+    // key returned always sits right after the last row handed back.
+    const result: { items: Exam[]; lastEvaluatedKey?: string; hasMore: boolean } = { items: [], hasMore: false };
+    let startKey = exclusiveStartKey;
+    for (let round = 0; round < MAX_LIST_READS; round++) {
+      const page = await this.dynamoDBClient.queryGSI<Exam>(
+        client,
+        'GSI1',
+        `tenant#${context.tenantId}#school#${schoolId}`,
+        'exam#',
+        'begins_with',
+        filterParts.length > 0 ? filterParts.join(' AND ') : undefined,
+        Object.keys(expressionValues).length > 0 ? expressionValues : undefined,
+        expressionNames,
+        limit - result.items.length,
+        true,
+        startKey,
+      );
+      result.items.push(...page.items);
+      result.lastEvaluatedKey = page.lastEvaluatedKey;
+      result.hasMore = page.hasMore;
+      if (!page.hasMore || result.items.length >= limit) break;
+      startKey = JSON.parse(Buffer.from(page.lastEvaluatedKey!, 'base64').toString());
+    }
 
     const [papers, cards, progress] = await Promise.all([
       this.papersByExam(client, context.tenantId, schoolId, result.items),

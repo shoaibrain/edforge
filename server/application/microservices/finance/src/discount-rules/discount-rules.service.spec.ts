@@ -23,7 +23,7 @@ function harness() {
     getItem: jest.fn().mockResolvedValue({ discountRuleId: 'r-1', schoolId: 'school-1', ...base, condition: { type: 'sibling', minSiblings: 2 }, version: 1 }),
     updateItemWithAudit: jest.fn(async () => ({ discountRuleId: 'r-1', schoolId: 'school-1', ...base, condition: { type: 'sibling', minSiblings: 2 }, isActive: true, createdAt: 'x', updatedAt: 'y' })),
   };
-  const service = new DiscountRulesService(ddb as any, {} as any);
+  const service = new DiscountRulesService(ddb as any, {} as any, { getStudentDirectoryBySchool: jest.fn(async () => new Map([['11111111-1111-4111-8111-111111111111', {}], ['22222222-2222-4222-8222-222222222222', {}]])) } as any);
   return { ddb, service };
 }
 
@@ -32,6 +32,13 @@ describe('DiscountRulesService — only sibling rules are accepted (FIN-2.21)', 
     const { ddb, service } = harness();
     await service.create('school-1', { ...base, condition: { type: 'scholarship', studentIds: ['22222222-2222-4222-8222-222222222222'] } } as any, ctx);
     expect(ddb.putItemWithAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a named-student rule that names someone who is not a student of the school', async () => {
+    const { service } = harness();
+    await expect(
+      service.create('school-1', { ...base, condition: { type: 'staff_child', studentIds: ['33333333-3333-4333-8333-333333333333'] } } as any, ctx),
+    ).rejects.toMatchObject({ response: { code: 'DISCOUNT_RULE_STUDENT_NOT_IN_SCHOOL', params: { count: 1 } } });
   });
 
   it('#1878: a staff-child rule with no students is refused', async () => {
