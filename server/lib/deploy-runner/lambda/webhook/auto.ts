@@ -125,13 +125,16 @@ const SHARED_TYPES_MANIFEST = 'packages/shared-types/package.json';
  * Failures are logged and never block the auto-deploy chain.
  */
 async function startSharedTypesPublish(number: number, mergeSha: string, delivery: string, cfg: Config, deps: Deps): Promise<void> {
+  let token = '';
+  let wanted = false;
   try {
-    const token = await deps.getParameter(cfg.tokenParam);
+    token = await deps.getParameter(cfg.tokenParam);
     const files = await deps.githubGet<Array<{ filename?: string }>>(
       `/repos/${cfg.repository}/pulls/${number}/files?per_page=100`,
       token,
     );
     if (!(files ?? []).some((f) => f.filename === SHARED_TYPES_MANIFEST)) return;
+    wanted = true;
     const recent = await deps.getBuilds(await deps.recentBuildIds(20));
     if (recent.some((b) => b.env.MODE === 'publish' && b.env.TRIGGER_DELIVERY_ID === delivery)) return;
     const build = await deps.startBuild({
@@ -147,7 +150,21 @@ async function startSharedTypesPublish(number: number, mergeSha: string, deliver
     });
     deps.log(`publish: started build ${build.id} for PR ${number}`);
   } catch (err) {
-    deps.log(`publish: PR ${number} not started (${(err as Error).name})`);
+    const name = (err as Error).name;
+    deps.log(`publish: PR ${number} not started (${name})`);
+    if (!wanted || !token) return;
+    const busy = name === 'AccountLimitExceededException';
+    try {
+      await deps.postComment(
+        number,
+        `PR #${number} changes the shared-types version but its publish build did not start (${busy ? 'another runner build is still running' : `an unexpected ${name} error`}). ` +
+          '`@aibrains/shared-types` was **not** published, so the frontend must not pin that version. ' +
+          'Once the runner is idle, merge a no-op shared-types version bump to try again.',
+        token,
+      );
+    } catch (replyErr) {
+      deps.log(`publish: reply failed (${(replyErr as Error).name})`);
+    }
   }
 }
 
