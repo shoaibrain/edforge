@@ -1,4 +1,5 @@
-import { Body, Controller, HttpCode, Logger, Post, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, HttpCode, Logger, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { z } from 'zod';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
@@ -9,6 +10,7 @@ import {
   repairGradeMismatchSchema,
   repairSectionCountersSchema,
   repairTakenMarkersSchema,
+  type RepairTakenMarkersDto,
   type AcademicRepairResultDto,
 } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -18,8 +20,6 @@ import {
   RepairExamScoreDuplicatesDtoZ,
   RepairExamScoreStudentsDtoZ,
   RepairGradeMismatchDtoZ,
-  RepairSectionCountersDtoZ,
-  RepairTakenMarkersDtoZ,
 } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { AcademicRepairsService } from './academic-repairs.service';
@@ -33,26 +33,26 @@ export class AcademicRepairsController {
 
   constructor(private readonly repairs: AcademicRepairsService) {}
 
-  /** POST /academics/repairs/section-counters */
+  /**
+   * POST /academics/repairs/section-counters, and with `?action=taken-markers`
+   * the attendance taken-marker repair (#1666): the API has no resource nodes
+   * to spare, so the second repair rides this one.
+   */
   @Post('section-counters')
   @HttpCode(200)
   @UseGuards(PermissionGuard, TenantAdminOnlyGuard)
   @RequirePermission({ resource: 'students', action: 'edit' })
-  @StrictBody(repairSectionCountersSchema, 'repairs.sectionCounters')
-  sectionCounters(@Body() dto: RepairSectionCountersDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AcademicRepairResultDto> {
-    this.logger.log(`POST /academics/repairs/section-counters — apply=${dto.apply === true}`);
-    return this.repairs.sectionCounters(dto, contextOf(tenant, req));
-  }
-
-  /** POST /academics/repairs/taken-markers */
-  @Post('taken-markers')
-  @HttpCode(200)
-  @UseGuards(PermissionGuard, TenantAdminOnlyGuard)
-  @RequirePermission({ resource: 'students', action: 'edit' })
-  @StrictBody(repairTakenMarkersSchema, 'repairs.takenMarkers')
-  takenMarkers(@Body() dto: RepairTakenMarkersDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<AcademicRepairResultDto> {
-    this.logger.log(`POST /academics/repairs/taken-markers — apply=${dto.apply === true}`);
-    return this.repairs.takenMarkers(dto, contextOf(tenant, req));
+  @StrictBody(z.union([repairSectionCountersSchema, repairTakenMarkersSchema]), 'repairs.sectionCounters')
+  sectionCounters(
+    @Query('action') action: string | undefined,
+    @Body() body: unknown,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AcademicRepairResultDto> {
+    this.logger.log(`POST /academics/repairs/section-counters — action=${action ?? 'section-counters'}`);
+    if (action === 'taken-markers') return this.repairs.takenMarkers(parseRepairBody(repairTakenMarkersSchema.strict(), body) as RepairTakenMarkersDto, contextOf(tenant, req));
+    if (action !== undefined) throw new BadRequestException({ code: 'INVALID_ACTION', message: 'action must be taken-markers, or omitted' });
+    return this.repairs.sectionCounters(parseRepairBody(repairSectionCountersSchema, body), contextOf(tenant, req));
   }
 
   /** POST /academics/repairs/grade-mismatch */
@@ -98,6 +98,12 @@ export class AcademicRepairsController {
     this.logger.log(`POST /academics/repairs/exam-score-duplicates — apply=${dto.apply === true}`);
     return this.repairs.examScoreDuplicates(dto, contextOf(tenant, req));
   }
+}
+
+function parseRepairBody<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'Invalid repair request', errors: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
+  return parsed.data;
 }
 
 function contextOf(tenant: TenantContext, req: Request): RequestContext {

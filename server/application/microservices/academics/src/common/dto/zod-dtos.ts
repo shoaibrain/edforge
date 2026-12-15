@@ -106,7 +106,6 @@ import {
   messageInboxQuerySchema,
   academicAuditQuerySchema,
   repairSectionCountersSchema,
-  repairTakenMarkersSchema,
   repairGradeMismatchSchema,
   repairDuplicatesSchema,
   repairExamScoreDuplicatesSchema,
@@ -338,7 +337,6 @@ export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {
 export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
 export class AcademicAuditQueryDtoZ extends createZodDto(academicAuditQuerySchema) {}
 export class RepairSectionCountersDtoZ extends createZodDto(repairSectionCountersSchema) {}
-export class RepairTakenMarkersDtoZ extends createZodDto(repairTakenMarkersSchema) {}
 export class RepairGradeMismatchDtoZ extends createZodDto(repairGradeMismatchSchema) {}
 export class RepairDuplicatesDtoZ extends createZodDto(repairDuplicatesSchema) {}
 export class RepairExamScoreStudentsDtoZ extends createZodDto(repairExamScoreStudentsSchema) {}
