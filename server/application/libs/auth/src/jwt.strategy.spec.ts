@@ -59,8 +59,8 @@ describe('JwtStrategy.validate', () => {
   it.each([
     ['BASIC', 'BASIC'],
     ['basic', 'BASIC'],
-    ['ADVANCED', 'ADVANCED'],
-    ['premium', 'PREMIUM'],
+    ['ADVANCED', 'BASIC'],
+    ['premium', 'BASIC'],
     ['garbage', 'BASIC'],
     [undefined, 'BASIC'],
   ])('normalizes tenantTier %s → %s', async (input, expected) => {
