@@ -65,13 +65,17 @@ export class ExamCoursesService {
     sitting: PaperSitting,
     papers: Array<ExamCourse & { isActive?: boolean }>,
     selfId?: string,
+    courseGrades?: string[],
   ): Promise<ExamScheduleWarning[]> {
     if (!sitting.sittingDate) return [];
     try {
+      const examGrades = exam.gradeLevels ?? [];
+      const own = (courseGrades ?? []).filter((g) => examGrades.length === 0 || examGrades.includes(g));
+      const paperGrades = own.length > 0 ? own : examGrades;
       const day = this.identityClient ? await this.identityClient.getShiftDay(exam.schoolId, sitting.sittingDate, context) : null;
       return paperScheduleWarnings({
         sitting,
-        examGrades: exam.gradeLevels ?? [],
+        examGrades: paperGrades,
         others: papers.filter((p) => p.isActive !== false),
         selfId,
         day,
@@ -234,7 +238,7 @@ export class ExamCoursesService {
       dto.courseId,
     ).catch(err => this.logger.error('Failed to publish ExamCourseAdded event', err));
 
-    const warnings = await this.scheduleWarnings(context, exam, dto, sameCourse.items);
+    const warnings = await this.scheduleWarnings(context, exam, dto, sameCourse.items, undefined, course.gradeLevels);
     return { ...examCourseEntityToDto(entity), ...(warnings.length > 0 && { warnings }) };
   }
 
@@ -407,7 +411,12 @@ export class ExamCoursesService {
       const papers = await this.dynamoDBClient.queryGSI<ExamCourse & { isActive?: boolean }>(
         client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', undefined, undefined, undefined, 200, true,
       ).then((r) => r.items).catch(() => []);
-      warnings = await this.scheduleWarnings(context, exam, sittingAfter, papers, existing.examCourseId);
+      const course = await this.dynamoDBClient.getItem<Course>(
+        client,
+        context.tenantId,
+        EntityKeyBuilder.course(existing.schoolId, existing.courseId),
+      ).catch(() => null);
+      warnings = await this.scheduleWarnings(context, exam, sittingAfter, papers, existing.examCourseId, course?.gradeLevels);
     }
     return { ...examCourseEntityToDto(updated), ...(warnings.length > 0 && { warnings }) };
   }
