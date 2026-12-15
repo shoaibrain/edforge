@@ -14,7 +14,7 @@
 #   scripts/deploy/codebuild-run.sh retest-failures # failed check lines for RETEST_FAILURES
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
-# Inputs (build env): PROFILE, STACKS, MODE (diff|deploy|retest), GIT_REF, DIFF_BUILD_ID,
+# Inputs (build env): PROFILE, STACKS, MODE (diff|deploy|retest|publish), GIT_REF, DIFF_BUILD_ID,
 # ALLOW_IAM_CHANGES, ALLOW_DDB_CHANGES, plus RUNNER_PROFILE / RUNNER_PROJECT_NAME
 # baked into the project by server/lib/deploy-runner/deploy-runner-stack.ts.
 #
@@ -27,7 +27,8 @@
 # (scripts/smoke-tests/post-deploy-readonly.ts); a failed or unconfigured smoke
 # fails the build. A MODE=retest build deploys and diffs nothing: it runs that
 # smoke and the read-only role retest (post-deploy-roles.ts) on the commit
-# that just went GREEN.
+# that just went GREEN. A MODE=publish build deploys nothing: it publishes
+# @aibrains/shared-types to npm when its version is not on the registry yet.
 
 set -euo pipefail
 
@@ -102,8 +103,8 @@ check_common_inputs() {
   [[ -n "${PROFILE:-}" ]] || fail "PROFILE is required"
   [[ "$PROFILE" == "$RUNNER_PROFILE" ]] || fail "PROFILE '$PROFILE' does not match this runner's profile '$RUNNER_PROFILE'"
   case "${MODE:-}" in
-    diff|deploy|retest) ;;
-    *) fail "MODE must be 'diff', 'deploy' or 'retest' (got '${MODE:-}')" ;;
+    diff|deploy|retest|publish) ;;
+    *) fail "MODE must be 'diff', 'deploy', 'retest' or 'publish' (got '${MODE:-}')" ;;
   esac
 }
 
@@ -156,7 +157,7 @@ print("\t".join([
 BINFMT_IMAGE="tonistiigi/binfmt:qemu-v9.2.2-52@sha256:1b804311fe87047a4c96d38b4b3ef6f62fca8cd125265917a9e3dc3c996c39e6"
 
 cmd_emulation() {
-  [[ "${MODE:-}" == "retest" ]] && { echo "==> MODE=retest: no Docker bundling"; return 0; }
+  [[ "${MODE:-}" == "retest" || "${MODE:-}" == "publish" ]] && { echo "==> MODE=${MODE}: no Docker bundling"; return 0; }
   echo "==> Registering arm64 emulation for Docker bundling"
   docker run --privileged --rm "$BINFMT_IMAGE" --install arm64 >/dev/null
   # Registration lands in the Docker host's kernel; the build container cannot
@@ -171,6 +172,10 @@ cmd_emulation() {
 # bundles stale types). Then refuses if any workspace package imported by the
 # CDK app or the services still has no built entry point.
 cmd_packages() {
+  if [[ "${MODE:-}" == "publish" ]]; then
+    echo "==> MODE=publish: shared-types is built by the publish step"
+    return 0
+  fi
   if [[ "${MODE:-}" == "retest" ]]; then
     # The smoke's contract checks import @aibrains/shared-types, whose
     # workspace entry point is dist/ (absent after npm ci --ignore-scripts).
@@ -433,6 +438,10 @@ cmd_run() {
     cmd_retest
     return 0
   fi
+  if [[ "$MODE" == "publish" ]]; then
+    cmd_publish
+    return 0
+  fi
 
   load_cdk_params
   export EDFORGE_AWS_AUTH=oidc
@@ -472,6 +481,53 @@ cmd_run() {
   smoke || fail "post-deploy smoke failed"
 }
 
+# MODE=publish: publishes packages/shared-types to npm when its version is not
+# on the registry yet (a merged PR that changed that package.json starts this
+# build; a re-run is a no-op). Reads the npm token from SSM, never prints it,
+# and fails unless the registry then serves the version. Appends
+# "publish shared-types <rc> <version>:published|present" to RESULTS.
+cmd_publish() {
+  local dir="$REPO_ROOT/packages/shared-types" name version param token npmrc rc=0
+  name="$(node -p "require('$dir/package.json').name")"
+  version="$(node -p "require('$dir/package.json').version")"
+  [[ "$name" == "@aibrains/shared-types" ]] || fail "unexpected package name"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version '$version' is not a plain x.y.z"
+  echo "==> publish: $name@$version"
+  if npm view "$name@$version" version >/dev/null 2>&1; then
+    echo "    $version is already on the registry; nothing to publish"
+    echo "publish shared-types 0 $version:present" >> "$RESULTS"
+    return 0
+  fi
+  (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null) || fail "shared-types build failed"
+  (cd "$dir" && npm test --silent -- --ci) || fail "shared-types tests failed; nothing was published"
+  param="/edforge/$PROFILE/npm/publish-token"
+  token="$(aws ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text 2>/dev/null)" \
+    || fail "npm publish token is not readable at $param"
+  [[ -n "$token" && "$token" != "None" ]] || fail "npm publish token is empty"
+  printf '%s\n' "$token" >> "$REDACT_VALUES"
+  npmrc="$(mktemp)"
+  chmod 600 "$npmrc"
+  printf '//registry.npmjs.org/:_authToken=%s\n' "$token" > "$npmrc"
+  set +e
+  (cd "$dir" && npm publish --access public --userconfig "$npmrc") 2>&1 \
+    | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
+  rc=${PIPESTATUS[0]}
+  set -e
+  rm -f "$npmrc"
+  unset token
+  local i served=1
+  for i in 1 2 3 4 5 6; do
+    if npm view "$name@$version" version >/dev/null 2>&1; then served=0; break; fi
+    sleep 10
+  done
+  if [[ "$rc" -ne 0 || "$served" -ne 0 ]]; then
+    echo "publish shared-types 1 $version:failed" >> "$RESULTS"
+    fail "publish of $name@$version failed or the registry does not serve it"
+  fi
+  echo "    $name@$version is on the registry"
+  echo "publish shared-types 0 $version:published" >> "$RESULTS"
+}
+
 # Counts [+]/[-]/[~] resource lines in the newest raw diff log of a stack.
 diff_counts() {
   local stack="$1" log
@@ -500,6 +556,7 @@ cmd_summary() {
         health) echo "    health   $stack $([[ "$rc" -eq 0 ]] && echo ok || echo UNHEALTHY)" ;;
         roles) echo "    roles    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL) $extra" ;;
         smoke) echo "    smoke    $stack $([[ "$rc" -eq 0 ]] && echo pass || echo FAIL) $extra" ;;
+        publish) echo "    publish  $stack $([[ "$rc" -eq 0 ]] && echo ok || echo FAIL) $extra" ;;
         *) echo "    deploy   $stack exit=$rc" ;;
       esac
     done < "$RESULTS"
