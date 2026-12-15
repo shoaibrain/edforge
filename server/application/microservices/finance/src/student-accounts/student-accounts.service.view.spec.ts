@@ -76,6 +76,16 @@ describe('student accounts report views', () => {
     expect(page2.hasMore).toBe(false);
   });
 
+  it('ranks by follow-up score and puts the reasons on each row', async () => {
+    const { service } = build([inv('a', longAgo, 1000), inv('b', longAgo, 500)]);
+    expect(usesAccountView({ sort: 'followUp' })).toBe(true);
+    const r = await service.list(S, ctx, { sort: 'followUp' });
+    const [first, second] = r.items;
+    expect(first.followUp?.score).toBeGreaterThanOrEqual(second.followUp?.score ?? 0);
+    expect(first.followUp?.reasons.map((x) => x.code)).toContain('DAYS_LATE');
+    expect(r.items.find((a) => a.studentId === 'c')?.followUp).toEqual({ priority: 'none', score: 0, reasons: [] });
+  });
+
   it('filters by family, grade and never paid', async () => {
     const { service } = build();
     expect((await service.list(S, ctx, { familyId: 'fam-1' })).items.map((a) => a.studentId)).toEqual(['a', 'b']);

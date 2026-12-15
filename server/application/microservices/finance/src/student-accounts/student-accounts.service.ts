@@ -35,6 +35,7 @@ import {
   ACCOUNT_VIEW_FILTERS, buildAccountFacts, matchesAccountView, sortAccountFacts, summarizeFacts,
   type AccountFacts, type AccountViewQuery, type AccountViewSort,
 } from './account-report';
+import { followUpOf, medianOwed } from './follow-up';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
 import { openInvoiceTotals, readOpenInvoices, type OpenInvoiceTotals } from './open-invoices';
 import type {
@@ -78,7 +79,7 @@ export interface StudentAccountListOptions {
   neverPaid?: boolean;
 }
 
-const VIEW_SORTS = new Set<string>(['owed', 'name', 'lastPayment']);
+const VIEW_SORTS = new Set<string>(['owed', 'name', 'lastPayment', 'followUp']);
 const VIEW_PAGE_SIZE = 50;
 const VIEW_MAX_PAGE_SIZE = 200;
 
@@ -484,7 +485,8 @@ export class StudentAccountsService {
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     options: StudentAccountListOptions & { enrolled?: (studentId: string) => boolean },
   ): Promise<StudentAccountListResult> {
-    const sort: AccountViewSort = options.sort === 'overdueAmount' ? 'owed' : (options.sort as AccountViewSort | undefined) ?? 'name';
+    const byFollowUp = options.sort === 'followUp';
+    const sort: AccountViewSort = byFollowUp ? 'owed' : options.sort === 'overdueAmount' ? 'owed' : (options.sort as AccountViewSort | undefined) ?? 'name';
     const read = await this.readAllAccounts(schoolId, context, client, options.enrolled);
     const computed = await this.accountFacts(read.items.map(billingAccountEntityToDto), schoolId, context, client, true)
       .catch((err) => {
@@ -500,7 +502,10 @@ export class StudentAccountsService {
     if (term) {
       list = list.filter((f) => `${f.account.studentFullName ?? f.account.studentName} ${f.account.studentNumber ?? ''}`.toLowerCase().includes(term));
     }
+    const median = medianOwed(computed.facts.values());
+    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId))]));
     const sorted = sortAccountFacts(list, sort);
+    if (byFollowUp) sorted.sort((a, b) => (followUps.get(b.account.studentId)?.score ?? 0) - (followUps.get(a.account.studentId)?.score ?? 0));
     const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
     const offset = Math.max(0, parseInt(Buffer.from(options.cursor ?? '', 'base64url').toString(), 10) || 0);
     const page = sorted.slice(offset, offset + limit);
@@ -510,6 +515,7 @@ export class StudentAccountsService {
       overdueAmount: f.overdue,
       openInvoiceCount: f.openInvoices,
       overdue: f.overdue,
+      followUp: followUps.get(f.account.studentId),
       ...(f.oldestDaysLate !== undefined ? { oldestDaysLate: f.oldestDaysLate, daysLate: f.oldestDaysLate } : {}),
       ...(f.nextDueDate ? { nextDueDate: f.nextDueDate } : {}),
       ...(f.familyId ? { familyId: f.familyId, familyName: f.familyName } : {}),
