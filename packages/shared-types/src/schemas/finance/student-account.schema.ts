@@ -109,10 +109,18 @@ export const billingAccountResponseSchema = z.object({
     priority: z.enum(['high', 'medium', 'low', 'none']),
     score: z.number().int().nonnegative(),
     reasons: z.array(z.object({
-      code: z.enum(['DAYS_LATE', 'NEVER_PAID', 'NO_RECENT_PAYMENT', 'PREVIOUS_DUES', 'HIGH_BALANCE', 'ON_AGREEMENT']),
+      code: z.enum(['DAYS_LATE', 'NEVER_PAID', 'NO_RECENT_PAYMENT', 'PREVIOUS_DUES', 'HIGH_BALANCE', 'ON_AGREEMENT', 'PROMISE_BROKEN', 'PROMISE_PENDING', 'REMINDED_RECENTLY']),
       points: z.number().int(),
       value: z.number().optional(),
     })),
+  }).optional(),
+  // #1875 — the last reminder recorded for the family and the promise to pay now in force (collection notes).
+  lastNotice: z.object({ sentAt: z.string(), channel: z.string() }).optional(),
+  promise: z.object({
+    id: z.string(),
+    amount: z.number(),
+    promisedDate: z.string(),
+    state: z.enum(['pending', 'kept', 'broken', 'cancelled', 'superseded']),
   }).optional(),
   /** Earliest `dueDate` among the open invoices not yet past due. */
   nextDueDate: z.string().optional(),

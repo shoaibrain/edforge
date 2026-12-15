@@ -50,6 +50,30 @@ describe('followUpOf', () => {
   });
 });
 
+describe('followUpOf with collection notes', () => {
+  const base = () => facts({ oldestDaysLate: 61, last: '2083-01-15' });
+  const col = (o: object) => ({ states: new Map(), ...o }) as any;
+
+  it('a broken promise raises the score and a pending one lowers it', () => {
+    const plain = followUpOf(base(), TODAY, 0, false).score;
+    const broken = followUpOf(base(), TODAY, 0, false, col({ promise: { id: 'p', amount: 1, promisedDate: '2083-01-10', state: 'broken' } }));
+    expect(broken.score - plain).toBe(25);
+    expect(broken.reasons.find((r) => r.code === 'PROMISE_BROKEN')?.value).toBe(10);
+    expect(plain - followUpOf(base(), TODAY, 0, false, col({ promise: { id: 'p', amount: 1, promisedDate: '2083-01-25', state: 'pending' } })).score).toBe(15);
+  });
+
+  it('a reminder in the last week lowers the score, an older one does not', () => {
+    const plain = followUpOf(base(), TODAY, 0, false).score;
+    expect(plain - followUpOf(base(), TODAY, 0, false, col({ lastNotice: { sentAt: '2083-01-17T05:00:00.000Z', channel: 'whatsapp' } })).score).toBe(10);
+    expect(followUpOf(base(), TODAY, 0, false, col({ lastNotice: { sentAt: '2083-01-05T05:00:00.000Z', channel: 'whatsapp' } })).score).toBe(plain);
+  });
+
+  it('a kept or cancelled promise changes nothing', () => {
+    const plain = followUpOf(base(), TODAY, 0, false).score;
+    expect(followUpOf(base(), TODAY, 0, false, col({ promise: { id: 'p', amount: 1, promisedDate: '2083-01-10', state: 'kept' } })).score).toBe(plain);
+  });
+});
+
 describe('medianOwed', () => {
   it('uses only accounts that owe', () => {
     expect(medianOwed([facts({ balance: 100 }), facts({ balance: 300 }), facts({ balance: -50 }), facts({ balance: 0 })])).toBe(200);

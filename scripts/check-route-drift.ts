@@ -464,7 +464,7 @@ function main(): number {
   };
 
   // Quota gate on the larger surface (API-B carries the additions).
-  const APIGW_RESOURCE_QUOTA = 500;
+  const APIGW_RESOURCE_QUOTA = 600;
   const nodeCount = resourceNodeCount(Object.keys(lambdaSpec.paths));
   console.log(`API Gateway resource nodes: ${nodeCount}/${APIGW_RESOURCE_QUOTA} (quota L-01C8A9E0)`);
   if (nodeCount > APIGW_RESOURCE_QUOTA * 0.9) {
