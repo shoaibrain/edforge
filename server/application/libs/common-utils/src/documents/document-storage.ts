@@ -76,23 +76,27 @@ export class DocumentObjectStorage {
   }
 
   /**
-   * The object's type, size and scan state, or null when nothing was uploaded.
-   * The role has no s3:ListBucket, so S3 answers a missing key with 403, not
-   * 404; callers pass only keys they built under the caller's own tenant.
+   * The object's scan state, plus its type and size once it is clean; null when
+   * nothing was uploaded. The role may read tags of any object but may read the
+   * object itself (HEAD included) only once it is tagged clean, so an unscanned
+   * object answers on its tags alone. The role has no s3:ListBucket, so S3
+   * answers a missing key with 403, not 404; callers pass only keys they built
+   * under the caller's own tenant.
    */
   async inspect(jwtToken: string, key: string): Promise<DocumentObjectState | null> {
     const client = await this.clientFactory(jwtToken);
     const bucket = DocumentObjectStorage.bucket();
-    let head;
+    let tags;
     try {
-      head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+      tags = await client.send(new GetObjectTaggingCommand({ Bucket: bucket, Key: key }));
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
     }
-    const tags = await client.send(new GetObjectTaggingCommand({ Bucket: bucket, Key: key }));
     const value = tags.TagSet?.find((t) => t.Key === SCAN_TAG)?.Value;
     const scan: DocumentScanState = value === 'clean' || value === 'infected' || value === 'rejected' ? value : 'pending';
+    if (scan !== 'clean') return { scan };
+    const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     return { contentType: head.ContentType, contentLength: head.ContentLength, scan };
   }
 

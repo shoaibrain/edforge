@@ -85,7 +85,7 @@ describe('StudentDocumentsService', () => {
     expect(storage.uploadUrl).toHaveBeenCalledWith('j', entity.storageKey, 'application/pdf', 1000);
   });
 
-  it('complete: not uploaded and a mismatch are conflicts; no scan tag yet is scanning; infected is quarantined; clean needs the real type to match', async () => {
+  it('complete: nothing uploaded is a conflict; no scan tag yet is scanning; infected is quarantined; clean needs the announced size and type and the real type to match', async () => {
     flags({ acadStudentDocuments: 'on' });
     const status = async (patch: Record<string, unknown>, bytes?: Uint8Array) => {
       const b = build(stored);
@@ -101,9 +101,8 @@ describe('StudentDocumentsService', () => {
     const missing = build(stored);
     missing.storage.inspect.mockResolvedValue(null);
     expect(await code(missing.svc.complete(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_NOT_UPLOADED');
-    const wrong = build(stored);
-    wrong.storage.inspect.mockResolvedValue({ contentType: 'image/png', contentLength: 1000, scan: 'clean' });
-    expect(await code(wrong.svc.complete(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_UPLOAD_MISMATCH');
+    expect(await status({ contentType: 'image/png' })).toBe('quarantined');
+    expect(await status({ contentLength: 999 })).toBe('quarantined');
   });
 
   it('the list shows only ready documents with a two-minute signed read and one audit row each; scanning shows no link; another school\'s id is not found', async () => {
@@ -115,7 +114,7 @@ describe('StudentDocumentsService', () => {
     expect(ready.audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({ action: 'student_document.viewed', target: { type: 'student_document', id: 'd1' } })]);
     expect(JSON.stringify(list)).not.toContain('storageKey');
     const scanning = build({ ...stored, status: 'scanning' });
-    scanning.storage.inspect.mockResolvedValue({ contentType: 'application/pdf', contentLength: 1000, scan: 'pending' });
+    scanning.storage.inspect.mockResolvedValue({ scan: 'pending' });
     const waiting = await scanning.svc.list(SCHOOL, STUDENT, ctx);
     expect(waiting.items.map((d) => [d.status, d.downloadUrl])).toEqual([['scanning', undefined]]);
     expect(scanning.audit.commit).not.toHaveBeenCalled();
