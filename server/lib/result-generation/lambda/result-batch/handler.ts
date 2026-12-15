@@ -428,6 +428,7 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
       examType: string;
       isActive: boolean;
       gradeLevels?: string[];
+      gradingPolicyId?: string | null;
     }>(tenantId, examEntityKey);
     // Split the absent-vs-inactive guard so the log distinguishes a missing
     // row (table/key/credential mismatch) from a soft-deleted exam. The two
@@ -629,7 +630,14 @@ export const handler: Handler<EventBridgeExamStatusTransitioned, ResultBatchLamb
 
     // The selector is written atomically with the flags. Older schools still
     // have their active default indexed by name until their first switch.
-    const defaultPolicy = await readDefaultPolicy(tenantId, schoolId);
+    // #1928 — the exam's own policy when it names an active one, else the default.
+    let examPolicy: SavedGradingPolicy | undefined;
+    if (exam.gradingPolicyId) {
+      const own = await getItem<SavedGradingPolicy>(tenantId, `GRADEPOLICY#${schoolId}#${exam.gradingPolicyId}`, true);
+      if (own && own.isActive !== false) examPolicy = own;
+      else log('warn', 'result-batch-lambda: exam grading policy missing or inactive, using the school default', { ...logCtx, gradingPolicyId: exam.gradingPolicyId });
+    }
+    const defaultPolicy = examPolicy ?? (await readDefaultPolicy(tenantId, schoolId));
     if (!defaultPolicy) {
       log('error', 'result-batch-lambda: no default GradingPolicy for school', logCtx);
       throw new Error(`No default GradingPolicy for school ${schoolId}`);
