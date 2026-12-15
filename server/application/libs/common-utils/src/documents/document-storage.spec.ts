@@ -41,12 +41,18 @@ describe('DocumentObjectStorage.inspect', () => {
     expect(await s.inspect('j', 'k')).toBeNull();
   });
 
-  it('reads type, size and the scan tag; an object with no tag is pending', async () => {
-    const mk = (tags: Array<{ Key: string; Value: string }>) => new DocumentObjectStorage(async () => clientWith((c) =>
-      c.constructor.name === 'HeadObjectCommand' ? { ContentType: 'application/pdf', ContentLength: 10 } : { TagSet: tags }) as never);
+  it('reads type and size once the object is clean; any other state answers on the tag alone and never reads the object', async () => {
+    const seen: string[] = [];
+    const mk = (tags: Array<{ Key: string; Value: string }>) => new DocumentObjectStorage(async () => clientWith((c) => {
+      seen.push(c.constructor.name);
+      return c.constructor.name === 'HeadObjectCommand' ? { ContentType: 'application/pdf', ContentLength: 10 } : { TagSet: tags };
+    }) as never);
     expect(await mk([{ Key: 'scan', Value: 'clean' }]).inspect('j', 'k')).toEqual({ contentType: 'application/pdf', contentLength: 10, scan: 'clean' });
-    expect((await mk([]).inspect('j', 'k'))?.scan).toBe('pending');
-    expect((await mk([{ Key: 'scan', Value: 'weird' }]).inspect('j', 'k'))?.scan).toBe('pending');
+    seen.length = 0;
+    expect(await mk([]).inspect('j', 'k')).toEqual({ scan: 'pending' });
+    expect(await mk([{ Key: 'scan', Value: 'weird' }]).inspect('j', 'k')).toEqual({ scan: 'pending' });
+    expect(await mk([{ Key: 'scan', Value: 'infected' }]).inspect('j', 'k')).toEqual({ scan: 'infected' });
+    expect(seen).not.toContain('HeadObjectCommand');
   });
 
   it('fails when the bucket is not configured', async () => {
