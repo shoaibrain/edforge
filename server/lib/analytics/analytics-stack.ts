@@ -33,6 +33,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as path from 'path';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import { DocumentsStorage } from '../documents/documents-storage';
 import { ScheduledLambda } from '../cdk-patterns/scheduled-lambda';
 import { isProdAccount } from '../utilities/account-guards';
 import { AnalyticsNag } from '../cdknag/analytics-nag';
@@ -113,6 +114,8 @@ export class AnalyticsStack extends cdk.Stack {
   // ("Cross-stack export change pre-flight" rule).
   public readonly pdfsBucket: s3.Bucket;
   public readonly pdfAssetsBucket: s3.Bucket;
+  /** Document storage (#1842): schools' scanned papers, behind a ClamAV scan gate. */
+  public readonly documentsStorage: DocumentsStorage;
 
   constructor(scope: Construct, id: string, props: AnalyticsStackProps) {
     super(scope, id, props);
@@ -406,6 +409,25 @@ export class AnalyticsStack extends cdk.Stack {
     // fan out.
     // ==========================================================
 
+    const pdfAssetsAllowedOrigins = props.corsAllowedOrigins
+      .split(',')
+      .map((o) => o.trim())
+      .filter((o) => o.length > 0);
+    if (pdfAssetsAllowedOrigins.length === 0) {
+      throw new Error(
+        `AnalyticsStack: corsAllowedOrigins normalized to an empty list. ` +
+          `Raw value: '${props.corsAllowedOrigins}'. ` +
+          `Provide at least one origin via CDK_PARAM_CORS_ALLOWED_ORIGINS ` +
+          `(comma-separated), e.g. 'https://<your-tenant-frontend>'. ` +
+          `Deploying with an empty CORS list would silently break the ` +
+          `pdfAssetsBucket browser-direct presigned-PUT flow at runtime.`,
+      );
+    }
+
+    // Document storage (#1842) is built here so its failures join the one control-plane
+    // alarm below (the stack keeps a fixed alarm count, cost-redesign C0.4).
+    this.documentsStorage = new DocumentsStorage(this, 'DocumentsStorage', { corsAllowedOrigins: pdfAssetsAllowedOrigins });
+
     // Alarm: control-plane functions errors (CRITICAL).
     // Tenant-seeder writes the identity METADATA + SETTINGS#WORKSPACE rows
     // when SBT emits sbt_aws_provisionSuccess. A failure here means the
@@ -425,10 +447,11 @@ export class AnalyticsStack extends cdk.Stack {
     if (props.tenantDeprovisionerLambda) {
       controlPlaneTerms.deprov = props.tenantDeprovisionerLambda.metricErrors({ period: cdk.Duration.minutes(5), statistic: 'Sum' });
     }
+    controlPlaneTerms.documents = this.documentsStorage.failureMetric;
     const controlPlaneErrorsAlarm = new cloudwatch.Alarm(this, 'TenantSeederErrorAlarm', {
       alarmName: 'edforge-control-plane-functions-errors',
       alarmDescription:
-        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored. A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
+        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
       metric: new cloudwatch.MathExpression({
         expression: Object.keys(controlPlaneTerms).map((k) => `FILL(${k}, 0)`).join(' + '),
         usingMetrics: controlPlaneTerms,
@@ -1057,21 +1080,6 @@ export class AnalyticsStack extends cdk.Stack {
         },
       ],
     });
-
-    const pdfAssetsAllowedOrigins = props.corsAllowedOrigins
-      .split(',')
-      .map((o) => o.trim())
-      .filter((o) => o.length > 0);
-    if (pdfAssetsAllowedOrigins.length === 0) {
-      throw new Error(
-        `AnalyticsStack: corsAllowedOrigins normalized to an empty list. ` +
-          `Raw value: '${props.corsAllowedOrigins}'. ` +
-          `Provide at least one origin via CDK_PARAM_CORS_ALLOWED_ORIGINS ` +
-          `(comma-separated), e.g. 'https://<your-tenant-frontend>'. ` +
-          `Deploying with an empty CORS list would silently break the ` +
-          `pdfAssetsBucket browser-direct presigned-PUT flow at runtime.`,
-      );
-    }
 
     this.pdfAssetsBucket = new s3.Bucket(this, 'PdfAssetsBucket', {
       bucketName: pdfAssetsBucketName,
