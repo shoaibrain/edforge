@@ -47,6 +47,8 @@ export interface DocumentTypeRule {
 }
 
 const ADMIN: readonly DocumentActorRole[] = ['TenantAdmin', 'Principal', 'VicePrincipal'];
+/** HR and contract papers: the vice principal does not hold these by default. */
+const OWNERS: readonly DocumentActorRole[] = ['TenantAdmin', 'Principal'];
 
 const rule = (r: Partial<DocumentTypeRule> & Pick<DocumentTypeRule, 'ownerType' | 'upload' | 'read'>): DocumentTypeRule => ({
   readByRelation: [],
@@ -59,7 +61,7 @@ const rule = (r: Partial<DocumentTypeRule> & Pick<DocumentTypeRule, 'ownerType' 
 });
 
 export const DOCUMENT_TYPE_CATALOG = {
-  photo: rule({ ownerType: 'student', upload: ADMIN, read: [...ADMIN, 'Teacher', 'Staff'], readByRelation: ['class_teacher', 'own_child', 'self'], imageOnly: true }),
+  photo: rule({ ownerType: 'student', upload: ADMIN, read: ADMIN, readByRelation: ['class_teacher', 'own_child', 'self'], imageOnly: true }),
   birth_certificate: rule({ ownerType: 'student', upload: ADMIN, read: ADMIN, readByRelation: ['own_child'], hasNumber: true }),
   transfer_certificate: rule({ ownerType: 'student', upload: ADMIN, read: ADMIN, readByRelation: ['own_child'], hasNumber: true }),
   guardian_id: rule({ ownerType: 'student', upload: ADMIN, read: ADMIN, readByRelation: [], sensitive: true, hasNumber: true }),
@@ -69,14 +71,14 @@ export const DOCUMENT_TYPE_CATALOG = {
   issued_document: rule({ ownerType: 'student', upload: [], read: ADMIN, readByRelation: ['own_child', 'self'], hasNumber: true, systemIssued: true }),
   student_other: rule({ ownerType: 'student', upload: ADMIN, read: ADMIN }),
   staff_photo: rule({ ownerType: 'staff', upload: ADMIN, read: [...ADMIN, 'Teacher', 'Staff'], readByRelation: ['self'], imageOnly: true }),
-  appointment_letter: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true }),
+  appointment_letter: rule({ ownerType: 'staff', upload: OWNERS, read: OWNERS, readByRelation: ['self'], sensitive: true }),
   staff_id_copy: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true, hasNumber: true, expires: true }),
   qualification: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true }),
   licence: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true, hasNumber: true, expires: true }),
-  staff_other: rule({ ownerType: 'staff', upload: ADMIN, read: ADMIN, readByRelation: ['self'], sensitive: true }),
+  staff_other: rule({ ownerType: 'staff', upload: OWNERS, read: OWNERS, readByRelation: ['self'], sensitive: true }),
   school_registration: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, hasNumber: true, expires: true }),
   tax_registration: rule({ ownerType: 'school', upload: ADMIN, read: [...ADMIN, 'Accountant'], hasNumber: true }),
-  agreement: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN, expires: true, sensitive: true }),
+  agreement: rule({ ownerType: 'school', upload: OWNERS, read: OWNERS, expires: true, sensitive: true }),
   school_other: rule({ ownerType: 'school', upload: ADMIN, read: ADMIN }),
 } as const satisfies Record<string, DocumentTypeRule>;
 

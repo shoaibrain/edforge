@@ -49,6 +49,22 @@ describe('document type catalog (#1841)', () => {
     }
   });
 
+  it('role-wide photo access is for school leadership; teachers rely on the class relation and office staff get none', () => {
+    expect(canReadDocument('photo', ['Teacher'])).toBe(false);
+    expect(canReadDocument('photo', ['Staff'])).toBe(false);
+    expect(canReadDocument('photo', ['VicePrincipal'])).toBe(true);
+  });
+
+  it('the vice principal does not read appointment letters, other staff files or agreements; the tenant admin cannot read medical or counselor notes', () => {
+    for (const id of ['appointment_letter', 'staff_other', 'agreement'] as const) {
+      expect(canReadDocument(id, ['VicePrincipal'])).toBe(false);
+      expect(canUploadDocument(id, ['VicePrincipal'])).toBe(false);
+      expect(canReadDocument(id, ['Principal'])).toBe(true);
+    }
+    expect(canReadDocument('medical', ['TenantAdmin'])).toBe(false);
+    expect(canReadDocument('counselor_note', ['TenantAdmin'])).toBe(false);
+  });
+
   it('a guardian ID copy is never visible to a guardian', () => {
     expect(canReadDocument('guardian_id', ['Parent'], 'own_child')).toBe(false);
     expect(guardianVisibleTypes()).not.toContain('guardian_id');
