@@ -32,7 +32,7 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { IdentityAnalyticsEventsService } from '../common/services/identity-analytics-events.service';
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
-import { accountStatusOf, type CognitoAccountState } from './account-status';
+import { accountStatusOf, recordPresence, type CognitoAccountState } from './account-status';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
@@ -1167,6 +1167,12 @@ export class UsersService {
       hasMore: page.hasMore,
       ...(page.partial ? { partial: true } : {}),
     };
+  }
+
+  /** Presence heartbeat for the caller (see recordPresence). */
+  async recordPresence(userId: string, context: RequestContext): Promise<{ lastSeenAt: string; recorded: boolean }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    return recordPresence(this.dynamoDBClient, client, context.tenantId, userId);
   }
 
   /**

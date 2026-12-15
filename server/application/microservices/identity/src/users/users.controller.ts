@@ -10,6 +10,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -227,6 +228,22 @@ export class UsersController {
       createdAt: dynamoUser?.createdAt || new Date().toISOString(),
       updatedAt: dynamoUser?.updatedAt || new Date().toISOString(),
     };
+  }
+
+  /**
+   * Presence heartbeat: PUT /users/me?view=presence. Before `:id`.
+   * Throttled server-side to one write per 90 s per user.
+   */
+  @Put('me')
+  async presence(
+    @Query('view') view: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ lastSeenAt: string }> {
+    if (view !== 'presence') throw new BadRequestException({ code: 'UNSUPPORTED_VIEW', message: 'Use ?view=presence' });
+    const context = this.buildContext(tenant, req);
+    const out = await this.usersService.recordPresence(context.userId, context);
+    return { lastSeenAt: out.lastSeenAt };
   }
 
   /**

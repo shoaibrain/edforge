@@ -83,3 +83,33 @@ export async function recordSignIn(
     throw err;
   }
 }
+
+export const PRESENCE_MIN_INTERVAL_MS = 90_000;
+
+/**
+ * A presence heartbeat: `lastSeenAt` moves only when the stored value is
+ * older than PRESENCE_MIN_INTERVAL_MS, so a busy tab costs one conditional
+ * write per interval. A missing USER row writes nothing (no stub rows).
+ */
+export async function recordPresence(
+  ddb: Pick<DynamoDBClientService, 'updateItem'>,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  userId: string,
+  nowMs: number = Date.now(),
+): Promise<{ lastSeenAt: string; recorded: boolean }> {
+  const now = new Date(nowMs).toISOString();
+  const cutoff = new Date(nowMs - PRESENCE_MIN_INTERVAL_MS).toISOString();
+  try {
+    await ddb.updateItem<User>(
+      client, tenantId, EntityKeyBuilder.user(userId),
+      'SET lastSeenAt = :now',
+      { ':now': now, ':cutoff': cutoff },
+      'attribute_exists(entityType) AND (attribute_not_exists(lastSeenAt) OR lastSeenAt < :cutoff)',
+    );
+    return { lastSeenAt: now, recorded: true };
+  } catch (err: unknown) {
+    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return { lastSeenAt: now, recorded: false };
+    throw err;
+  }
+}

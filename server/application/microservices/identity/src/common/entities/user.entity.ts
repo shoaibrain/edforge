@@ -63,6 +63,8 @@ export interface User extends BaseEntity {
   
   // Security
   lastLoginAt?: string;
+  /** Presence heartbeat (PUT /users/me?view=presence); drives "Online now" / "Last seen". */
+  lastSeenAt?: string;
   lastLoginIp?: string;
   /** CORE-8.B01 — when the first sign-in moved the account from pending to active. */
   activatedAt?: string;
