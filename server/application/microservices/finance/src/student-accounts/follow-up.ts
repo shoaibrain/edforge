@@ -1,5 +1,6 @@
 import { daysBetween } from '../common/utils/school-days';
 import type { AccountFacts } from './account-report';
+import type { StudentCollection } from '../collection-notes/promise-state';
 
 /** #1875 — who the accountant calls first, and why. Plain points, no model; every point has a reason code the screen words. */
 export type FollowUpReasonCode =
@@ -8,7 +9,10 @@ export type FollowUpReasonCode =
   | 'NO_RECENT_PAYMENT'
   | 'PREVIOUS_DUES'
   | 'HIGH_BALANCE'
-  | 'ON_AGREEMENT';
+  | 'ON_AGREEMENT'
+  | 'PROMISE_BROKEN'
+  | 'PROMISE_PENDING'
+  | 'REMINDED_RECENTLY';
 
 export interface FollowUpReason {
   code: FollowUpReasonCode;
@@ -29,6 +33,7 @@ export const FOLLOW_UP_GRACE_DAYS = 7;
 export const FOLLOW_UP_HIGH = 60;
 export const FOLLOW_UP_MEDIUM = 30;
 const NO_PAYMENT_DAYS = 60;
+export const REMINDER_QUIET_DAYS = 7;
 
 const lateness = (days: number): number => (days > 90 ? 50 : days > 60 ? 40 : days > 30 ? 30 : days > FOLLOW_UP_GRACE_DAYS ? 15 : 5);
 
@@ -42,10 +47,11 @@ export function medianOwed(facts: Iterable<AccountFacts>): number {
 
 /**
  * Nothing is flagged unless the account owes money that is past due. An active
- * payment agreement lowers the score (the family has a promise to keep) but
- * does not hide the account: it is the first thing to check when it lapses.
+ * payment agreement or a pending promise lowers the score (the family has a
+ * promise to keep) but does not hide the account; a broken promise raises it,
+ * and a reminder sent in the last week lowers it so nobody is chased twice.
  */
-export function followUpOf(f: AccountFacts, today: string, median: number, onAgreement: boolean): FollowUp {
+export function followUpOf(f: AccountFacts, today: string, median: number, onAgreement: boolean, collection?: StudentCollection): FollowUp {
   if (!(f.balance > 0) || !(f.overdue > 0)) return { priority: 'none', score: 0, reasons: [] };
   const reasons: FollowUpReason[] = [];
   const late = f.oldestDaysLate ?? 0;
@@ -58,6 +64,13 @@ export function followUpOf(f: AccountFacts, today: string, median: number, onAgr
   if (f.previousDues > 0) reasons.push({ code: 'PREVIOUS_DUES', points: 10, value: f.previousDues });
   if (median > 0 && f.balance >= 2 * median) reasons.push({ code: 'HIGH_BALANCE', points: 10, value: f.balance });
   if (onAgreement) reasons.push({ code: 'ON_AGREEMENT', points: -25 });
+  const promise = collection?.promise;
+  if (promise?.state === 'broken') reasons.push({ code: 'PROMISE_BROKEN', points: 25, value: Math.max(1, daysBetween(promise.promisedDate, today)) });
+  else if (promise?.state === 'pending') reasons.push({ code: 'PROMISE_PENDING', points: -15 });
+  if (collection?.lastNotice) {
+    const since = daysBetween(collection.lastNotice.sentAt.slice(0, 10), today);
+    if (since >= 0 && since < REMINDER_QUIET_DAYS) reasons.push({ code: 'REMINDED_RECENTLY', points: -10, value: since });
+  }
   const score = Math.max(0, reasons.reduce((s, r) => s + r.points, 0));
   const priority: FollowUpPriority = score >= FOLLOW_UP_HIGH ? 'high' : score >= FOLLOW_UP_MEDIUM ? 'medium' : score > 0 ? 'low' : 'none';
   return { priority, score, reasons };
