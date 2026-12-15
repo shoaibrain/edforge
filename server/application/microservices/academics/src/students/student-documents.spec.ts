@@ -11,6 +11,7 @@ import { transferCertificateClaimKey, transferCertificateConflict, transferCerti
 
 const STUDENT = 'cccccccc-0000-4000-8000-000000000001';
 const ctx = { tenantId: 't', userId: 'office-1', jwtToken: 'j', role: 'User' } as any;
+const PDF_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]);
 const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code);
 const flags = (f: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: f }); };
 afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
@@ -45,7 +46,7 @@ describe('transfer certificate writes', () => {
 
 describe('StudentDocumentsService', () => {
   const body = { documentType: 'birth_certificate' as const, fileName: 'bc.pdf', fileType: 'application/pdf' as const, fileSize: 1000, issuerDocumentIdentificationCode: '12-34-5678' };
-  function build(row?: any, inScope = true) {
+  function build(row?: any, inScope = true, role = 'Principal', scopeType = 'school') {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       putItem: jest.fn().mockResolvedValue(undefined),
@@ -53,13 +54,15 @@ describe('StudentDocumentsService', () => {
       updateItem: jest.fn(async (_c: unknown, _t: string, _k: string, _e: string, values: Record<string, unknown>) => ({ ...row, status: values[':status'] ?? row?.status })),
       query: jest.fn().mockResolvedValue({ items: row ? [row] : [], hasMore: false }),
     };
-    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: scopeType, schoolId: SCHOOL, role }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
     const storage: any = {
       uploadUrl: jest.fn().mockResolvedValue('https://upload.example.test/put'),
       downloadUrl: jest.fn().mockResolvedValue('https://upload.example.test/get'),
-      head: jest.fn().mockResolvedValue({ contentType: 'application/pdf', contentLength: 1000 }),
+      inspect: jest.fn().mockResolvedValue({ contentType: 'application/pdf', contentLength: 1000, scan: 'clean' }),
+      firstBytes: jest.fn().mockResolvedValue(PDF_BYTES),
     };
-    return { svc: new StudentDocumentsService(ddb, scope, storage), ddb, storage };
+    const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
+    return { svc: new StudentDocumentsService(ddb, scope, storage, audit), ddb, storage, audit };
   }
   const stored = { documentId: 'd1', studentId: STUDENT, schoolId: SCHOOL, documentType: 'birth_certificate', fileName: 'bc.pdf', fileType: 'application/pdf', fileSize: 1000, status: 'pending', storageKey: 'k', isActive: true, version: 1, entityKey: 'STUDENT_DOCUMENT#x', createdAt: '2026-11-20T00:00:00.000Z', createdBy: 'office-1' };
 
@@ -71,28 +74,80 @@ describe('StudentDocumentsService', () => {
     expect(await code(build(undefined, false).svc.list(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
   });
 
-  it('add stores the document pending under the tenant\'s academics prefix with a signed upload', async () => {
+  it('add stores the document pending under the tenant\'s documents prefix with a signed upload', async () => {
     flags({ acadStudentDocuments: 'on' });
     const { svc, ddb, storage } = build();
     const res = await svc.add(SCHOOL, STUDENT, body, ctx);
     expect(res).toMatchObject({ uploadUrl: 'https://upload.example.test/put', document: { status: 'pending', issuerDocumentIdentificationCode: '12-34-5678' } });
     const [, entity, condition] = ddb.putItem.mock.calls[0];
-    expect(entity.storageKey).toMatch(new RegExp(`^tenants/t/academics/students/${SCHOOL}/${STUDENT}/`));
+    expect(entity.storageKey).toMatch(new RegExp(`^tenants/t/documents/${SCHOOL}/student/${STUDENT}/[0-9a-f-]+/v1/original$`));
     expect(condition).toBe('attribute_not_exists(entityKey)');
     expect(storage.uploadUrl).toHaveBeenCalledWith('j', entity.storageKey, 'application/pdf', 1000);
   });
 
-  it('complete checks the stored object; the list shows ready documents with a signed download; another school\'s id is not found', async () => {
+  it('complete: not uploaded and a mismatch are conflicts; no scan tag yet is scanning; infected is quarantined; clean needs the real type to match', async () => {
     flags({ acadStudentDocuments: 'on' });
-    expect((await build(stored).svc.complete(SCHOOL, STUDENT, 'd1', ctx)).status).toBe('ready');
+    const status = async (patch: Record<string, unknown>, bytes?: Uint8Array) => {
+      const b = build(stored);
+      b.storage.inspect.mockResolvedValue({ contentType: 'application/pdf', contentLength: 1000, scan: 'clean', ...patch });
+      if (bytes) b.storage.firstBytes.mockResolvedValue(bytes);
+      return (await b.svc.complete(SCHOOL, STUDENT, 'd1', ctx)).status;
+    };
+    expect(await status({})).toBe('ready');
+    expect(await status({ scan: 'pending' })).toBe('scanning');
+    expect(await status({ scan: 'infected' })).toBe('quarantined');
+    expect(await status({ scan: 'rejected' })).toBe('quarantined');
+    expect(await status({}, new Uint8Array([0x4d, 0x5a, 0, 0]))).toBe('quarantined');
     const missing = build(stored);
-    missing.storage.head.mockResolvedValue(null);
+    missing.storage.inspect.mockResolvedValue(null);
     expect(await code(missing.svc.complete(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_NOT_UPLOADED');
+    const wrong = build(stored);
+    wrong.storage.inspect.mockResolvedValue({ contentType: 'image/png', contentLength: 1000, scan: 'clean' });
+    expect(await code(wrong.svc.complete(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_UPLOAD_MISMATCH');
+  });
+
+  it('the list shows only ready documents with a two-minute signed read and one audit row each; scanning shows no link; another school\'s id is not found', async () => {
+    flags({ acadStudentDocuments: 'on' });
     expect((await build(stored).svc.list(SCHOOL, STUDENT, ctx)).items).toEqual([]);
-    const list = await build({ ...stored, status: 'ready' }).svc.list(SCHOOL, STUDENT, ctx);
+    const ready = build({ ...stored, status: 'ready' });
+    const list = await ready.svc.list(SCHOOL, STUDENT, ctx);
     expect(list.items.map((d) => [d.documentId, d.downloadUrl])).toEqual([['d1', 'https://upload.example.test/get']]);
+    expect(ready.audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({ action: 'student_document.viewed', target: { type: 'student_document', id: 'd1' } })]);
     expect(JSON.stringify(list)).not.toContain('storageKey');
+    const scanning = build({ ...stored, status: 'scanning' });
+    scanning.storage.inspect.mockResolvedValue({ contentType: 'application/pdf', contentLength: 1000, scan: 'pending' });
+    const waiting = await scanning.svc.list(SCHOOL, STUDENT, ctx);
+    expect(waiting.items.map((d) => [d.status, d.downloadUrl])).toEqual([['scanning', undefined]]);
+    expect(scanning.audit.commit).not.toHaveBeenCalled();
     expect(await code(build({ ...stored, schoolId: 'other' }).svc.remove(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_NOT_FOUND');
+  });
+
+  it('no audit row, no link: a failed audit write refuses the list', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const b = build({ ...stored, status: 'ready' });
+    b.audit.commit.mockRejectedValue(new Error('ddb down'));
+    await expect(b.svc.list(SCHOOL, STUDENT, ctx)).rejects.toThrow('ddb down');
+    expect(b.storage.downloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('the type catalog gates by role and relation: a teacher sees only the photo, a parent not the guardian ID, a Vice Principal cannot upload a medical file', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const rows = [
+      { ...stored, documentId: 'a', documentType: 'photo', status: 'ready' },
+      { ...stored, documentId: 'b', documentType: 'birth_certificate', status: 'ready' },
+      { ...stored, documentId: 'c', documentType: 'guardian_id', status: 'ready' },
+    ];
+    const ids = async (role: string, type: string) => {
+      const b = build(undefined, true, role, type);
+      b.ddb.query.mockResolvedValue({ items: rows, hasMore: false });
+      return (await b.svc.list(SCHOOL, STUDENT, ctx)).items.map((d) => d.documentId).sort();
+    };
+    expect(await ids('Teacher', 'section')).toEqual(['a']);
+    expect(await ids('Parent', 'student')).toEqual(['a', 'b']);
+    expect(await ids('Principal', 'school')).toEqual(['a', 'b', 'c']);
+    expect(await ids('Accountant', 'school')).toEqual([]);
+    expect(await code(build(undefined, true, 'VicePrincipal').svc.add(SCHOOL, STUDENT, { ...body, documentType: 'medical' }, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+    expect(await code(build(undefined, true, 'Parent', 'student').svc.add(SCHOOL, STUDENT, body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
   });
 });
 
