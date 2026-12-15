@@ -271,4 +271,19 @@ describe('ExamCoursesService.addExamCourse — schedule warnings (#1869)', () =>
     expect(out.warnings).toBeUndefined();
     expect(out.examCourseId).toBeDefined();
   });
+
+  it('checks a paper against its own course grade shift, not the union of the exam grades (#1921)', async () => {
+    const shifts = day({ bell: null, gradeBells: [
+      { gradeLevels: ['4', '5', '6', '7', '8'], bell: { periods: [{ startTime: '05:45', endTime: '10:30' }] } },
+      { gradeLevels: ['1', '2', '3'], bell: { periods: [{ startTime: '11:45', endTime: '16:15' }] } },
+    ] });
+    const wide = { gradeLevels: ['1', '2', '3', '4', '5', '6', '7', '8'], startDate: '2027-01-01', endDate: '2027-01-31' } as Partial<Exam>;
+    const grade5 = { ...course, gradeLevels: ['5'] } as Course;
+    const late = { ...baseDto, sittingDate: '2027-01-09', startTime: '10:15', endTime: '10:45' };
+    const out: any = await makeService(wide, grade5, [], shifts).addExamCourse(EXAM_ID, late, ctx);
+    expect(out.warnings.map((w: any) => w.code)).toEqual(['PAPER_OUTSIDE_SHIFT_HOURS']);
+    const grade2 = { ...course, gradeLevels: ['2'] } as Course;
+    const ok: any = await makeService(wide, grade2, [], shifts).addExamCourse(EXAM_ID, { ...late, startTime: '12:00', endTime: '13:00' }, ctx);
+    expect(ok.warnings).toBeUndefined();
+  });
 });
