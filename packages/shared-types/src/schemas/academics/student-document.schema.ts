@@ -7,7 +7,7 @@
  */
 import { z } from 'zod';
 import { isoDateSchema } from '../common';
-import { DOCUMENT_MAX_BYTES } from './document-catalog.schema';
+import { DOCUMENT_MAX_BYTES, documentFileNameSchema } from './document-catalog.schema';
 
 export const STUDENT_DOCUMENT_TYPES = ['photo', 'birth_certificate', 'transfer_certificate', 'guardian_id', 'admission_form', 'medical', 'counselor_note', 'other'] as const;
 export const studentDocumentTypeSchema = z.enum(STUDENT_DOCUMENT_TYPES);
@@ -24,7 +24,7 @@ export type StudentDocumentQueryDto = z.infer<typeof studentDocumentQuerySchema>
 
 export const addStudentDocumentSchema = z.object({
   documentType: studentDocumentTypeSchema,
-  fileName: z.string().trim().min(1).max(255),
+  fileName: documentFileNameSchema,
   fileType: z.enum(STUDENT_DOCUMENT_CONTENT_TYPES),
   fileSize: z.number().int().positive().max(DOCUMENT_MAX_BYTES),
   issuerDocumentIdentificationCode: z.string().trim().min(1).max(60).optional(),
