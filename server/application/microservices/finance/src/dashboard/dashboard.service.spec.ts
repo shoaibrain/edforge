@@ -197,7 +197,7 @@ describe('DashboardService — FB-0.1(d) overdue exposure includes past-due part
     service = new DashboardService(ddb as never);
   });
 
-  it('overdue amount + count = stored overdue + past-due partials; partially_paid keeps its own count', async () => {
+  it('overdue amount and count cover the same invoices; each invoice sits in one bucket (#1502)', async () => {
     mockInvoicePage(ddb, [
       makeInvoiceItem({ status: 'overdue', dueDate: '2020-01-01', grandTotal: 500, amountDue: 500 }),
       makeInvoiceItem({ status: 'partially_paid', dueDate: '2020-01-01', grandTotal: 1000, amountPaid: 400, amountDue: 600 }),
@@ -212,10 +212,22 @@ describe('DashboardService — FB-0.1(d) overdue exposure includes past-due part
     // Future-due partial is outstanding but NOT overdue.
     expect(summary.outstanding).toBe(500 + 600 + 300);
 
-    // Counts: deliberate documented overlap for the past-due partial.
+    // Counts: exclusive buckets that add up to the 4 invoices.
     expect(summary.invoicesByStatus.overdue).toBe(2);
-    expect(summary.invoicesByStatus.partially_paid).toBe(2);
+    expect(summary.invoicesByStatus.partially_paid).toBe(1);
+    expect(Object.values(summary.invoicesByStatus).reduce((a, b) => a + b, 0)).toBe(4);
     expect(summary.pastDuePartiallyPaid).toEqual({ count: 1, amount: 600 });
+  });
+
+  it('an issued invoice past its due date counts as overdue before the nightly sweep flips it (#1502)', async () => {
+    mockInvoicePage(ddb, [
+      makeInvoiceItem({ status: 'issued', dueDate: '2020-01-01', grandTotal: 500, amountDue: 500 }),
+      makeInvoiceItem({ status: 'issued', dueDate: '2099-12-31', grandTotal: 500, amountDue: 500 }),
+    ]);
+    const summary = await service.getSummary(SCHOOL, CTX);
+    expect(summary.overdue).toBe(500);
+    expect(summary.invoicesByStatus.overdue).toBe(1);
+    expect(summary.invoicesByStatus.issued).toBe(1);
   });
 
   it('no past-due partials → pastDuePartiallyPaid zeroed and overdue = stored overdue only', async () => {
