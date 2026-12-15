@@ -65,6 +65,8 @@ export interface User extends BaseEntity {
   lastLoginAt?: string;
   /** Presence heartbeat (PUT /users/me?view=presence); drives "Online now" / "Last seen". */
   lastSeenAt?: string;
+  /** The user switched "show when I'm online" off: colleagues do not see them (leaders and admins still do). */
+  presenceHidden?: boolean;
   lastLoginIp?: string;
   /** CORE-8.B01 — when the first sign-in moved the account from pending to active. */
   activatedAt?: string;

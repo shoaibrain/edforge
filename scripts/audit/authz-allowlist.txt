@@ -36,6 +36,7 @@ GET /users/:id/preferences
 GET /users/:id/display-name            # intentionally permissive intra-tenant name lookup (documented in controller)
 GET /users/me
 PUT /users/me                           # presence heartbeat: writes only the caller's own lastSeenAt
+GET /users/summary                     # view=presence: any user, scoped in UsersService.presence (leader: school; staff: colleagues; portal: none); the counts need TenantAdmin (checked inline)
 GET /users/me/permissions
 PATCH /users/:id                       # self-edit restricted to safe fields; all-field edit requires TenantAdmin
 PATCH /users/:id/preferences

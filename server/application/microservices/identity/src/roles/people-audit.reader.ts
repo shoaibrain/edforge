@@ -13,15 +13,16 @@ const DEFAULT_LIMIT = 50;
  * TenantAdmin reads every row; a Principal reads the rows about their own
  * school only, and must name it (`schoolId`) and hold an active, unexpired
  * Principal role there. Filters: userId, staffId, studentId, schoolId, a
- * from/to range on occurredAt, and a cursor.
+ * from/to range on occurredAt, and a cursor. `mine` (?scope=mine) lets any
+ * signed-in user read the rows they made or that are about them, nothing else.
  */
 @Injectable()
 export class PeopleAuditReader {
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
 
-  async list(query: PeopleAuditQueryDto, context: RequestContext): Promise<PeopleAuditListResponseDto> {
+  async list(query: PeopleAuditQueryDto, context: RequestContext, opts: { mine?: boolean } = {}): Promise<PeopleAuditListResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    if (context.globalRole !== 'TenantAdmin') {
+    if (!opts.mine && context.globalRole !== 'TenantAdmin') {
       if (!query.schoolId) {
         throw new ForbiddenException({ code: 'PEOPLE_AUDIT_FORBIDDEN', message: 'Name your school (schoolId) to read its people audit' });
       }
@@ -38,7 +39,15 @@ export class PeopleAuditReader {
     const filters = ['entityType = :type'];
     const values: Record<string, unknown> = { ':type': 'PEOPLE_AUDIT' };
     const names: Record<string, string> = {};
-    for (const field of ['userId', 'staffId', 'studentId', 'schoolId'] as const) {
+    if (opts.mine) {
+      filters.push('(#actor.#actorUserId = :me OR #subject.#subjectUserId = :me)');
+      names['#actor'] = 'actor';
+      names['#actorUserId'] = 'userId';
+      names['#subject'] = 'subject';
+      names['#subjectUserId'] = 'userId';
+      values[':me'] = context.userId;
+    }
+    for (const field of (opts.mine ? ['schoolId'] : ['userId', 'staffId', 'studentId', 'schoolId']) as ('userId' | 'staffId' | 'studentId' | 'schoolId')[]) {
       if (!query[field]) continue;
       filters.push(`#subject.#${field} = :${field}`);
       names['#subject'] = 'subject';

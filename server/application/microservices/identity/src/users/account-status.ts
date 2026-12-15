@@ -113,3 +113,22 @@ export async function recordPresence(
     throw err;
   }
 }
+
+/** The caller's own switch: a hidden user is invisible to colleagues, still visible to leaders and admins. */
+export async function setPresenceHidden(
+  ddb: Pick<DynamoDBClientService, 'updateItem'>,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  userId: string,
+  hidden: boolean,
+): Promise<void> {
+  try {
+    await ddb.updateItem<User>(
+      client, tenantId, EntityKeyBuilder.user(userId),
+      'SET presenceHidden = :hidden', { ':hidden': hidden }, 'attribute_exists(entityType)',
+    );
+  } catch (err: unknown) {
+    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return;
+    throw err;
+  }
+}

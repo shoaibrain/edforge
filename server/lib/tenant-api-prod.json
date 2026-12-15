@@ -6129,12 +6129,6 @@
             "in": "header",
             "required": true,
             "type": "string"
-          },
-          {
-            "name": "view",
-            "in": "query",
-            "required": false,
-            "type": "string"
           }
         ],
         "responses": {},
@@ -6149,8 +6143,7 @@
           "httpMethod": "PUT",
           "uri": "{{integration_uri}}/users/me",
           "requestParameters": {
-            "integration.request.header.tenantPath": "context.authorizer.tenantPath",
-            "integration.request.querystring.view": "method.request.querystring.view"
+            "integration.request.header.tenantPath": "context.authorizer.tenantPath"
           },
           "connectionType": "VPC_LINK",
           "passthroughBehavior": "when_no_match"

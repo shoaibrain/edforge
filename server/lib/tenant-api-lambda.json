@@ -5092,14 +5092,6 @@
         }
       },
       "put": {
-        "parameters": [
-          {
-            "name": "view",
-            "in": "query",
-            "required": false,
-            "type": "string"
-          }
-        ],
         "responses": {},
         "security": [
           {
