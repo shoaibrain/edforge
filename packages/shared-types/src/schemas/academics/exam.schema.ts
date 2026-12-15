@@ -138,6 +138,8 @@ export const examStatusTransitionSchema = z.object({
   overrideReason: z.string().trim().min(10).max(500).optional(),
   // Publishing while result cards lack a remark or conduct needs this.
   acknowledgeIncompleteRemarks: z.boolean().optional(),
+  // Closing or publishing while marks are still not entered needs this.
+  acknowledgeMissingMarks: z.boolean().optional(),
 });
 
 export type ExamStatusTransitionDto = z.infer<typeof examStatusTransitionSchema>;
