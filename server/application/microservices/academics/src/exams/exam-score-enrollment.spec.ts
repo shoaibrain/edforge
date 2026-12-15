@@ -67,3 +67,35 @@ describe('exam score enrollment resolution', () => {
     expect(ddb.transactWrite.mock.calls[0][1][0].Put.Item.studentId).toBe('stu-1');
   });
 });
+
+describe('marks for students outside the exam grades (#1869)', () => {
+  const grade1 = { ...enrollment, gradeLevel: '1' };
+  const build = (examGrades: string[]) => {
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.startsWith('EXAM_COURSE#') ? course : { ...exam, gradeLevels: examGrades })),
+      queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, sk: string) => ({ items: sk === 'ENROLLMENT#ay#' ? [grade1] : sk === 'course#' ? [course] : [] })),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      getTableName: () => 'tbl',
+      transactWrite: jest.fn().mockResolvedValue(undefined),
+    };
+    const events = new Proxy({}, { get: () => () => Promise.resolve() }) as any;
+    const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 's' }) };
+    return { svc: new ExamScoresService(ddb as any, events, dataScope as any), ddb };
+  };
+
+  it('refuses a grade 1 student on a grade 4-8 exam, single and bulk, writing nothing', async () => {
+    const { svc, ddb } = build(['4', '5', '6', '7', '8']);
+    await expect(svc.recordScore('x', 's', { examCourseId: 'c', enrollmentId: 'e1', rawScore: 10 }, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'SCORE_STUDENT_NOT_IN_EXAM_GRADE' } });
+    await expect(svc.recordBulk('x', 's', { correlationId: 'k', scores: [{ examCourseId: 'c', enrollmentId: 'e1', rawScore: 1 }] } as any, ctx))
+      .rejects.toMatchObject({ response: { errorCode: 'SCORE_STUDENT_NOT_IN_EXAM_GRADE' } });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('accepts a student whose grade the exam covers', async () => {
+    const { svc } = build(['1', '2']);
+    await expect(svc.recordScore('x', 's', { examCourseId: 'c', enrollmentId: 'e1', rawScore: 10 }, ctx)).resolves.toBeDefined();
+  });
+});

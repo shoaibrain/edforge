@@ -10,7 +10,7 @@ import {
   type InvoiceTotalsResponse,
 } from '@aibrains/shared-types';
 import { fromPaisa, toPaisa } from '../common/utils/money';
-import { isBilled } from '../common/metrics/finance-definitions';
+import { billedChargeOf, isBilled } from '../common/metrics/finance-definitions';
 import { billingPeriodKeyOf } from '../common/utils/billing-period';
 
 export type CalendarSystem = InvoiceTotalsResponse['calendarSystem'];
@@ -40,7 +40,7 @@ const tally = (): Tally => ({ count: 0, billed: 0, collected: 0, owed: 0 });
 function add(t: Tally, inv: Invoice, open: boolean, byOwnStatus = false): void {
   t.count++;
   if (byOwnStatus || isBilled(inv)) {
-    t.billed += toPaisa(inv.grandTotal ?? 0) - toPaisa(inv.amountCredited ?? 0);
+    t.billed += toPaisa(billedChargeOf(inv));
     t.collected += toPaisa(inv.amountPaid ?? 0);
   }
   if (open) t.owed += toPaisa(inv.amountDue ?? 0);

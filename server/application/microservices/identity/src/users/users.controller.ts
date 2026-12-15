@@ -10,6 +10,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -25,6 +26,7 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { UsersService } from './users.service';
+import type { PresenceItem } from './presence';
 import { AuthService } from '../auth/auth.service';
 import { RolesService } from '../roles/roles.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -162,12 +164,15 @@ export class UsersController {
 
   /** #1551 — the `GET /users` population counted by account status. Before `:id`. */
   @Get('summary')
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
   async getUsersSummary(
+    @Query('view') view: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<UserSummaryDto> {
+  ): Promise<UserSummaryDto | { items: PresenceItem[] }> {
+    const isAdmin = tenant.globalRole === 'TenantAdmin';
+    if (view === 'presence') return this.usersService.presence(this.buildContext(tenant, req), isAdmin);
+    if (view !== undefined) throw new BadRequestException({ code: 'UNSUPPORTED_VIEW', message: 'Use ?view=presence' });
+    if (!isAdmin) throw new ForbiddenException('Requires one of: TenantAdmin');
     return this.usersService.summary(this.buildContext(tenant, req));
   }
 
@@ -227,6 +232,27 @@ export class UsersController {
       createdAt: dynamoUser?.createdAt || new Date().toISOString(),
       updatedAt: dynamoUser?.updatedAt || new Date().toISOString(),
     };
+  }
+
+  /**
+   * Presence heartbeat: PUT /users/me?view=presence. Before `:id`.
+   * Throttled server-side to one write per 90 s per user.
+   */
+  @Put('me')
+  async presence(
+    @Query('view') view: string | undefined,
+    @Query('hidden') hidden: string | undefined,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<{ lastSeenAt: string }> {
+    if (view !== 'presence') throw new BadRequestException({ code: 'UNSUPPORTED_VIEW', message: 'Use ?view=presence' });
+    const context = this.buildContext(tenant, req);
+    if (hidden !== undefined) {
+      if (hidden !== 'true' && hidden !== 'false') throw new BadRequestException({ code: 'INVALID_HIDDEN', message: 'hidden must be true or false' });
+      await this.usersService.setPresenceHidden(context.userId, hidden === 'true', context);
+    }
+    const out = await this.usersService.recordPresence(context.userId, context);
+    return { lastSeenAt: out.lastSeenAt };
   }
 
   /**

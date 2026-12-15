@@ -1043,7 +1043,9 @@ function toPreviewLines(plan: InvoicePlan): InvoicePreviewLine[] {
     }
     const li = standardByFee.get(fs.feeStructureId);
     if (!li) continue;
-    const discountSource = li.discountRuleId ? 'sibling_rule' : li.discount > 0 ? 'manual' : undefined;
+    const discountSource = li.discountRuleId
+      ? (li.discountReason?.startsWith('sibling_discount') ? 'sibling_rule' : 'concession_rule')
+      : li.discount > 0 ? 'manual' : undefined;
     lines.push({
       feeStructureId: fs.feeStructureId,
       kind: 'fee',
@@ -1717,7 +1719,7 @@ export class InvoicesService {
         100,
         false,
       );
-      const siblingRules = result.items.filter((r) => r.condition?.type === 'sibling');
+      const siblingRules = result.items.filter((r) => ['sibling', 'scholarship', 'staff_child'].includes(r.condition?.type));
       memo?.rules.set(memoKey, siblingRules);
       return siblingRules;
     } catch (err: unknown) {
@@ -1823,13 +1825,14 @@ export class InvoicesService {
       }
       if (rules.length === 0) return;
 
-      const count = await this.siblingCountResolver.getActiveSiblingCount(
-        studentId,
-        schoolId,
-        context,
-        memo?.counts,
-      );
-      const matching = rules.filter((r) => count >= (r.condition.minSiblings ?? 2));
+      // Named-student rules (scholarship, staff child) match on the student; only
+      // sibling rules need the family lookup, so a school with none makes no call.
+      const named = rules.filter((r) => r.condition.type !== 'sibling' && (r.condition.studentIds ?? []).includes(studentId));
+      const siblingRules = rules.filter((r) => r.condition.type === 'sibling');
+      const count = siblingRules.length
+        ? await this.siblingCountResolver.getActiveSiblingCount(studentId, schoolId, context, memo?.counts)
+        : 0;
+      const matching = [...named, ...siblingRules.filter((r) => count >= (r.condition.minSiblings ?? 2))];
       if (matching.length === 0) return;
 
       matching.sort(
@@ -1871,7 +1874,7 @@ export class InvoicesService {
         const taxAmount = afterDiscount > 0 ? roundMoney((afterDiscount * li.taxRate) / 100) : 0;
 
         li.discount = discount;
-        li.discountReason = [`sibling_discount:${rule.name}`, li.discountReason].filter(Boolean).join('; ');
+        li.discountReason = [`${rule.condition.type === 'sibling' ? 'sibling_discount' : `${rule.condition.type}_discount`}:${rule.name}`, li.discountReason].filter(Boolean).join('; ');
         li.discountRuleId = rule.discountRuleId;
         li.taxAmount = taxAmount;
         li.total = addMoney(afterDiscount, taxAmount);
@@ -4552,7 +4555,7 @@ export class InvoicesService {
     let updated: InvoiceEntity | null = null;
     const ending = !!dto.status && this.isDeadStatus(dto.status);
     const releaseItems = ending
-      ? [...this.agreementLockDeleteItems(existing), ...this.periodClaimDeleteItems(existing)]
+      ? [...this.agreementLockDeleteItems(existing), ...(dto.status === 'cancelled' ? this.periodClaimDeleteItems(existing) : [])]
       : [];
     // FIN-4.4 — cancelling or writing off a posted invoice carries its audit
     // row in the same transaction. A draft never posted, so its cancel is not

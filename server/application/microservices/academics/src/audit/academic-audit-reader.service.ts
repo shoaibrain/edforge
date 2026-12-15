@@ -18,7 +18,8 @@ type StoredRow = AcademicAuditRow & { gsi1pk: string; gsi1sk: string };
  * (`AUDIT#ACAD#<changedAt>#<auditId>`). School leaders only: the caller's
  * scope at the school must be school-wide. A time range narrows the key
  * condition; entity, id and action filter what it reads, within the shared
- * list-read budget, with a cursor bound to the school.
+ * list-read budget, with a cursor bound to the school. With `mine`, any
+ * signed-in user with a role at the school reads only the rows they made.
  */
 @Injectable()
 export class AcademicAuditReaderService {
@@ -27,7 +28,7 @@ export class AcademicAuditReaderService {
     private readonly dataScopeService: DataScopeService,
   ) {}
 
-  async list(query: AcademicAuditQueryDto, context: RequestContext): Promise<AcademicAuditListResponseDto> {
+  async list(query: AcademicAuditQueryDto, context: RequestContext, opts: { mine?: boolean } = {}): Promise<AcademicAuditListResponseDto> {
     if (query.id && !query.entity) {
       throw new BadRequestException({ code: 'AUDIT_QUERY_INVALID', message: 'Name the entity type with an id', meta: { field: 'entity' } });
     }
@@ -35,7 +36,7 @@ export class AcademicAuditReaderService {
       throw new BadRequestException({ code: 'AUDIT_QUERY_INVALID', message: 'from is after to', meta: { field: 'from' } });
     }
     const scope = await this.dataScopeService.resolveScope(context.userId, query.schoolId, context);
-    if (scope.type !== 'school') {
+    if (!opts.mine && scope.type !== 'school') {
       throw new ForbiddenException({ code: 'ACADEMIC_AUDIT_SCHOOL_ONLY', message: 'The academic audit is read by school leaders', meta: { schoolId: query.schoolId } });
     }
 
@@ -69,6 +70,11 @@ export class AcademicAuditReaderService {
       filters.push('#action = :action');
       names['#action'] = 'action';
       values[':action'] = query.action;
+    }
+    if (opts.mine) {
+      filters.push('#changedBy = :me');
+      names['#changedBy'] = 'changedBy';
+      values[':me'] = context.userId;
     }
 
     const page = await queryMatches<StoredRow>({

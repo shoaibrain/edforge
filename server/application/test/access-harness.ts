@@ -29,6 +29,7 @@ import { IdentityClientService } from '../microservices/finance/src/common/servi
 import { PermissionGuard } from '../microservices/finance/src/common/guards/permission.guard';
 import { IdentityClientService as AcademicsIdentityClientService } from '../microservices/academics/src/common/services/identity-client.service';
 import { PermissionGuard as AcademicsPermissionGuard } from '../microservices/academics/src/common/guards/permission.guard';
+import { AcademicAuditAccessGuard } from '../microservices/academics/src/audit/academic-audit-access.guard';
 import { PermissionGuard as IdentityPermissionGuard } from '../microservices/identity/src/common/guards/permission.guard';
 import { GlobalRoleGuard } from '../microservices/identity/src/common/guards/global-role.guard';
 
@@ -199,7 +200,9 @@ export function createAccessHarness(opts: AccessHarnessOptions = {}): AccessHarn
     instances.set(PermissionGuard, new PermissionGuard(reflector, identityClient));
   } else if (service === 'academics') {
     identityClient = new AcademicsIdentityClientService(http as any);
-    instances.set(AcademicsPermissionGuard, new AcademicsPermissionGuard(reflector, identityClient));
+    const academicsPermissionGuard = new AcademicsPermissionGuard(reflector, identityClient);
+    instances.set(AcademicsPermissionGuard, academicsPermissionGuard);
+    instances.set(AcademicAuditAccessGuard, new AcademicAuditAccessGuard(academicsPermissionGuard));
   } else {
     identityClient = roles;
     instances.set(IdentityPermissionGuard, new IdentityPermissionGuard(reflector, roles, table as any));

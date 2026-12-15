@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import type { PeopleAuditListResponseDto } from '@aibrains/shared-types';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -15,9 +15,11 @@ export class PeopleAuditController {
   @Get()
   list(
     @Query() query: PeopleAuditQueryDtoZ,
+    @Query('scope') scope: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<PeopleAuditListResponseDto> {
+    if (scope !== undefined && scope !== 'mine') throw new BadRequestException({ code: 'UNSUPPORTED_SCOPE', message: 'scope must be mine' });
     return this.reader.list(query, {
       userId: tenant.userId,
       tenantId: tenant.tenantId,
@@ -25,6 +27,6 @@ export class PeopleAuditController {
       globalRole: tenant.globalRole,
       jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
       username: tenant.username,
-    });
+    }, { mine: scope === 'mine' });
   }
 }

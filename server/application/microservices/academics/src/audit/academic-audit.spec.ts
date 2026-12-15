@@ -9,6 +9,7 @@ import { academicAuditQuerySchema } from '@aibrains/shared-types';
 import { encodeKey } from '@app/common-utils';
 import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { AcademicAuditAccessGuard } from './academic-audit-access.guard';
 import { AcademicAuditController } from './academic-audit.controller';
 import { AcademicAuditReaderService } from './academic-audit-reader.service';
 
@@ -165,5 +166,34 @@ describe('AcademicAuditService put / update / transact behind acadAuditCoverage 
     expect(await code(audit.put({} as any, ctx, { entityKey: 'GRADE#k' }, 'attribute_not_exists(entityKey)', event))).toBe('ConditionalCheckFailedException');
     db.transactWrite.mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ValidationError' }] }));
     expect(await code(audit.put({} as any, ctx, { entityKey: 'GRADE#k' }, undefined, event))).toBe('TransactionCanceledException');
+  });
+});
+
+describe('GET /academics/audit?scope=mine', () => {
+  it('lets a section-scoped caller read only their own rows', async () => {
+    const { reader, send } = build([{ Items: [row(1, { changedBy: ctx.userId })] }], 'section');
+    const out = await reader.list({ schoolId: SCHOOL }, ctx, { mine: true });
+    expect(out.items).toHaveLength(1);
+    const input = send.mock.calls[0][0].params;
+    expect(input.FilterExpression).toContain('#changedBy = :me');
+    expect(input.ExpressionAttributeValues[':me']).toBe(ctx.userId);
+  });
+
+  it('still refuses a section-scoped caller without mine', async () => {
+    const { reader } = build([{ Items: [] }], 'section');
+    expect(await code(reader.list({ schoolId: SCHOOL }, ctx))).toBe('ACADEMIC_AUDIT_SCHOOL_ONLY');
+  });
+
+  it('guard lets scope=mine through without the permission check and delegates otherwise', async () => {
+    const fake: any = { canActivate: jest.fn().mockResolvedValue(false) };
+    const guard = new AcademicAuditAccessGuard(fake);
+    const execCtx = (query: Record<string, unknown>): any => ({ switchToHttp: () => ({ getRequest: () => ({ query }) }) });
+
+    expect(guard.canActivate(execCtx({ scope: 'mine' }))).toBe(true);
+    expect(fake.canActivate).not.toHaveBeenCalled();
+
+    const result = guard.canActivate(execCtx({}));
+    expect(fake.canActivate).toHaveBeenCalledTimes(1);
+    expect(await result).toBe(false);
   });
 });

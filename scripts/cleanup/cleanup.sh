@@ -257,8 +257,7 @@ for POOL_ID in $REMAINING_POOLS; do
   if [[ -n "$POOL_ID" && "$POOL_ID" != "None" ]]; then
     POOL_NAME=$(aws cognito-idp describe-user-pool --user-pool-id "$POOL_ID" --query 'UserPool.Name' --output text 2>/dev/null || echo "unknown")
     if [[ "$POOL_NAME" == *"SaaSControlPlane"* ]] || [[ "$POOL_NAME" == *"CognitoAuth"* ]] || \
-       [[ "$POOL_NAME" == *"UserPool"* ]] || [[ "$POOL_NAME" == *"basicUserPool"* ]] || \
-       [[ "$POOL_NAME" == *"advancedUserPool"* ]]; then
+       [[ "$POOL_NAME" == *"UserPool"* ]] || [[ "$POOL_NAME" == *"basicUserPool"* ]]; then
       DOMAIN=$(aws cognito-idp describe-user-pool --user-pool-id "$POOL_ID" --query 'UserPool.Domain' --output text 2>/dev/null || echo "None")
       if [[ "$DOMAIN" != "None" && "$DOMAIN" != "null" && -n "$DOMAIN" ]]; then
         echo "$(date) deleting pool domain: $DOMAIN"
