@@ -38,7 +38,12 @@ export type RepairExamScoreStudentsDto = z.infer<typeof repairExamScoreStudentsS
 export const repairExamScoreDuplicatesSchema = z.object({ ...applyFields, examId: z.string().uuid().optional() });
 export type RepairExamScoreDuplicatesDto = z.infer<typeof repairExamScoreDuplicatesSchema>;
 
-export const academicRepairKindSchema = z.enum(['section-counters', 'grade-mismatch', 'duplicates', 'exam-score-students', 'exam-score-duplicates']);
+// #1666 — a taken marker rebuilt from the saved marks of the classroom-days in a window of at most 31 days.
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const repairTakenMarkersSchema = z.object({ ...applyFields, from: isoDay, to: isoDay });
+export type RepairTakenMarkersDto = z.infer<typeof repairTakenMarkersSchema>;
+
+export const academicRepairKindSchema = z.enum(['section-counters', 'grade-mismatch', 'duplicates', 'exam-score-students', 'exam-score-duplicates', 'taken-markers']);
 
 export const academicRepairItemSchema = z.object({
   /** What the item names: a classroom, a membership, a pair of records or a score. */

@@ -19,13 +19,13 @@ export interface TakenCounts {
   studentsRecorded: number;
 }
 
-export async function refreshAttendanceTaken(
-  ddb: Pick<DynamoDBClientService, 'query' | 'queryGSI' | 'updateItem' | 'deleteItem'>,
+/** The classroom-day's as-of roster and how many of its students have a saved mark; what the taken marker must say. */
+export async function takenStateFor(
+  ddb: Pick<DynamoDBClientService, 'query' | 'queryGSI'>,
   client: DynamoDBDocumentClient,
-  ids: { tenantId: string; userId: string; schoolId: string; sectionId: string; date: string },
-  now: string = new Date().toISOString(),
-): Promise<TakenCounts | null> {
-  const { tenantId, userId, schoolId, sectionId, date } = ids;
+  ids: { tenantId: string; schoolId: string; sectionId: string; date: string },
+): Promise<{ roster: Set<string>; recorded: number }> {
+  const { tenantId, schoolId, sectionId, date } = ids;
   const marks = await queryEveryPage<SectionAttendance>(async (startKey, limit) => {
     const page = await ddb.query<SectionAttendance>(
       client, tenantId, `SEC_ATTEND#${date}#${sectionId}#`, undefined, undefined, undefined, limit, startKey, true,
@@ -33,7 +33,17 @@ export async function refreshAttendanceTaken(
     return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
   });
   const roster = await rosterOn(ddb, client, tenantId, schoolId, sectionId, date);
-  const recorded = new Set(marks.filter((m) => roster.has(m.studentId)).map((m) => m.studentId)).size;
+  return { roster, recorded: new Set(marks.filter((m) => roster.has(m.studentId)).map((m) => m.studentId)).size };
+}
+
+export async function refreshAttendanceTaken(
+  ddb: Pick<DynamoDBClientService, 'query' | 'queryGSI' | 'updateItem' | 'deleteItem'>,
+  client: DynamoDBDocumentClient,
+  ids: { tenantId: string; userId: string; schoolId: string; sectionId: string; date: string },
+  now: string = new Date().toISOString(),
+): Promise<TakenCounts | null> {
+  const { tenantId, userId, schoolId, sectionId, date } = ids;
+  const { roster, recorded } = await takenStateFor(ddb, client, { tenantId, schoolId, sectionId, date });
   const key = EntityKeyBuilder.sectionAttendanceTaken(date, sectionId);
 
   if (recorded === 0) {

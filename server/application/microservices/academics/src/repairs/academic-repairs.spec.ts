@@ -179,3 +179,51 @@ describe('exam-score-duplicates (#1581 B10)', () => {
     expect(await code(build({ tag: 'production' }).svc.examScoreDuplicates({ schoolId: SCHOOL, apply: true, confirm: true }, admin))).toBe('REPAIR_TENANT_NOT_INTERNAL');
   });
 });
+
+describe('taken-markers repair (#1666)', () => {
+  const day = '2026-11-19';
+  function withMarkers(opts: { marker?: number; marks: string[]; roster: string[]; tag?: string }) {
+    const b = build({ tag: opts.tag });
+    b.ddb.query = jest.fn(async (_c: unknown, _t: string, prefix: string) => {
+      if (prefix.startsWith('SEC_ATTEND_TAKEN#')) {
+        return { items: opts.marker === undefined ? [] : [{ schoolId: SCHOOL, sectionId: 'sec-a', date: day, studentsRecorded: opts.marker }] };
+      }
+      if (prefix.startsWith(`SEC_ATTEND#${day}#sec-a#`)) return { items: opts.marks.map((studentId) => ({ studentId })) };
+      if (prefix.startsWith('SEC_ATTEND#')) return { items: opts.marks.map((studentId) => ({ schoolId: SCHOOL, sectionId: 'sec-a', studentId })) };
+      return { items: [] };
+    });
+    b.ddb.queryGSI = jest.fn(async () => ({ items: opts.roster.map((studentId) => ({ studentId, isActive: true, enrolledAt: '2026-01-01T00:00:00Z' })) }));
+    b.ddb.updateItem = jest.fn().mockResolvedValue({});
+    b.ddb.deleteItem = jest.fn().mockResolvedValue({});
+    return b;
+  }
+  const dto = { schoolId: SCHOOL, from: day, to: day };
+
+  it('a dry run plans a marker that disagrees with the roster students marked, and writes nothing', async () => {
+    const b = withMarkers({ marker: 5, marks: ['s1', 's2', 's9'], roster: ['s1', 's2'] });
+    const out = await b.svc.takenMarkers(dto, admin);
+    expect(out).toMatchObject({ repair: 'taken-markers', dryRun: true, counts: { planned: 1, applied: 0, skipped: 0 } });
+    expect(out.items[0]).toMatchObject({ key: { sectionId: 'sec-a', date: day }, from: 5, to: 2, status: 'planned' });
+    expect(b.ddb.updateItem).not.toHaveBeenCalled();
+    expect(b.ddb.deleteItem).not.toHaveBeenCalled();
+  });
+
+  it('a matching marker plans nothing', async () => {
+    const out = await withMarkers({ marker: 2, marks: ['s1', 's2'], roster: ['s1', 's2'] }).svc.takenMarkers(dto, admin);
+    expect(out.items).toEqual([]);
+  });
+
+  it('an apply on an internal tenant rewrites the marker; a marker with no roster marks is deleted', async () => {
+    const fix = withMarkers({ marker: 1, marks: ['s1', 's2'], roster: ['s1', 's2'] });
+    expect(await fix.svc.takenMarkers({ ...dto, apply: true, confirm: true }, admin)).toMatchObject({ counts: { planned: 0, applied: 1 } });
+    expect(fix.ddb.updateItem).toHaveBeenCalledTimes(1);
+    const stale = withMarkers({ marker: 3, marks: ['s9'], roster: ['s1'] });
+    await stale.svc.takenMarkers({ ...dto, apply: true, confirm: true }, admin);
+    expect(stale.ddb.deleteItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('an apply is refused on a production tenant and a window over 31 days is refused', async () => {
+    expect(await code(withMarkers({ marker: 5, marks: ['s1'], roster: ['s1'], tag: 'production' }).svc.takenMarkers({ ...dto, apply: true, confirm: true }, admin))).toBe('REPAIR_TENANT_NOT_INTERNAL');
+    expect(await code(withMarkers({ marks: [], roster: [] }).svc.takenMarkers({ schoolId: SCHOOL, from: '2026-10-01', to: '2026-11-19' }, admin))).toBe('REPAIR_RANGE_INVALID');
+  });
+});
