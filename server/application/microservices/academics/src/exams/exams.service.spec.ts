@@ -295,6 +295,52 @@ describe('ExamsService.listExams small pages (#1914)', () => {
   });
 });
 
+describe('ExamsService.listExams hides drafts from non-staff (#1923)', () => {
+  const run = async (role: string, allowed: boolean) => {
+    const queryGSI = jest.fn<any>(async () => ({ items: [], lastEvaluatedKey: undefined, hasMore: false }));
+    const checkPermission = jest.fn<any>(async () => ({ allowed }));
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), queryGSI } as any,
+      {} as any,
+      { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), checkPermission } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    await service.listExams('s1', { ...ctx, role } as any, 50);
+    const c = queryGSI.mock.calls[0] as any[];
+    return { checkPermission, filter: c[5] as string, values: c[6], names: c[7] };
+  };
+
+  it('adds the draft exclusion to the query filter for a caller without exams:create', async () => {
+    const r = await run('Teacher', false);
+    expect(r.filter).toContain('#status <> :draftStatus');
+    expect(r.values[':draftStatus']).toBe('draft');
+    expect(r.names).toEqual({ '#status': 'status' });
+    expect(r.checkPermission).toHaveBeenCalledWith('user-uuid', 'exams', 'create', 's1', expect.anything());
+  });
+
+  it('leaves drafts in for exam staff and TenantAdmin', async () => {
+    const staff = await run('Principal', true);
+    expect(staff.filter).not.toContain(':draftStatus');
+    const admin = await run('TenantAdmin', false);
+    expect(admin.filter).not.toContain(':draftStatus');
+    expect(admin.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('keeps filling a small page past drafts the query drops (#1914)', async () => {
+    const key = (n: number) => Buffer.from(JSON.stringify({ k: n })).toString('base64');
+    const queryGSI = jest.fn<any>()
+      .mockResolvedValueOnce({ items: [], lastEvaluatedKey: key(1), hasMore: true })
+      .mockResolvedValueOnce({ items: [{ ...ACTIVE_EXAM, examId: 'live' }], lastEvaluatedKey: key(2), hasMore: true });
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), queryGSI } as any, {} as any,
+      { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), checkPermission: jest.fn(async () => ({ allowed: false })) } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    const r = await service.listExams('s1', ctx, 1);
+    expect(r.items.map((e: any) => e.examId)).toEqual(['live']);
+  });
+});
+
 describe('ExamsService.updateExam GSI1SK recompute on rename (S4)', () => {
   it('recomputes gsi1sk from the new examName so list-by-name is not stale', async () => {
     const updateItem = jest.fn(async () => ACTIVE_EXAM);
