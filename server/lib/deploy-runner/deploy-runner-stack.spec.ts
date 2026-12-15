@@ -89,7 +89,10 @@ describe('DeployRunnerStack', () => {
     expect(resource).not.toContain('parameter/edforge/prod/*');
 
     const ssmReads = statements.filter((s) => s.Effect === 'Allow' && JSON.stringify(s.Action).includes('ssm:'));
-    expect(ssmReads.map((s) => s.Sid).sort()).toEqual(['ReadProfileCdkParameters', 'ReadProfileSmokeParameters']);
+    expect(ssmReads.map((s) => s.Sid).sort()).toEqual(['ReadNpmPublishToken', 'ReadProfileCdkParameters', 'ReadProfileSmokeParameters']);
+    const npm = statements.find((s) => s.Sid === 'ReadNpmPublishToken');
+    expect(npm?.Action).toBe('ssm:GetParameter');
+    expect(JSON.stringify(npm?.Resource)).toContain('parameter/edforge/prod/npm/publish-token');
     const deny = statements.find((s) => s.Sid === 'ExplicitDenyDirectCustomerDataAccess');
     expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:GetItem', 'dynamodb:Query', 'cognito-idp:ListUsers', 'ssm:DeleteParameter']));
   });
