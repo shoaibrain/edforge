@@ -7,13 +7,17 @@
  */
 import { z } from 'zod';
 import { isoDateSchema } from '../common';
-import { ATTACHMENT_MAX_BYTES } from './classwork.schema';
+import { DOCUMENT_MAX_BYTES } from './document-catalog.schema';
 
-export const STUDENT_DOCUMENT_TYPES = ['photo', 'birth_certificate', 'transfer_certificate', 'other'] as const;
+export const STUDENT_DOCUMENT_TYPES = ['photo', 'birth_certificate', 'transfer_certificate', 'guardian_id', 'admission_form', 'medical', 'counselor_note', 'other'] as const;
 export const studentDocumentTypeSchema = z.enum(STUDENT_DOCUMENT_TYPES);
 export type StudentDocumentType = z.infer<typeof studentDocumentTypeSchema>;
 
-export const STUDENT_DOCUMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const;
+/** The catalog's id for a student document type; `other` is `student_other` there. */
+export const studentDocumentCatalogId = (t: StudentDocumentType): 'photo' | 'birth_certificate' | 'transfer_certificate' | 'guardian_id' | 'admission_form' | 'medical' | 'counselor_note' | 'student_other' =>
+  t === 'other' ? 'student_other' : t;
+
+export const STUDENT_DOCUMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
 
 export const studentDocumentQuerySchema = z.object({ schoolId: z.string().uuid() });
 export type StudentDocumentQueryDto = z.infer<typeof studentDocumentQuerySchema>;
@@ -22,7 +26,7 @@ export const addStudentDocumentSchema = z.object({
   documentType: studentDocumentTypeSchema,
   fileName: z.string().trim().min(1).max(255),
   fileType: z.enum(STUDENT_DOCUMENT_CONTENT_TYPES),
-  fileSize: z.number().int().positive().max(ATTACHMENT_MAX_BYTES),
+  fileSize: z.number().int().positive().max(DOCUMENT_MAX_BYTES),
   issuerDocumentIdentificationCode: z.string().trim().min(1).max(60).optional(),
   documentTitle: z.string().trim().min(1).max(255).optional(),
 }).refine((v) => v.documentType !== 'photo' || v.fileType.startsWith('image/'), { message: 'A photo is an image', path: ['fileType'] })
@@ -39,10 +43,11 @@ export const studentDocumentResponseSchema = z.object({
   fileSize: z.number().int(),
   issuerDocumentIdentificationCode: z.string().optional(),
   documentTitle: z.string().optional(),
-  status: z.enum(['pending', 'ready']),
+  /** pending: awaiting upload; scanning: uploaded, virus scan not finished; ready: clean; quarantined: scan refused it. */
+  status: z.enum(['pending', 'scanning', 'ready', 'quarantined']),
   uploadedAt: isoDateSchema,
   uploadedBy: z.string(),
-  /** Signed for ten minutes on the list. */
+  /** Signed for two minutes, only on a ready document. */
   downloadUrl: z.string().optional(),
 });
 export type StudentDocumentResponseDto = z.infer<typeof studentDocumentResponseSchema>;

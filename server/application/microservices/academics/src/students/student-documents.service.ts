@@ -1,7 +1,11 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, queryEveryPage, academicFlagOn } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlagOn, DocumentObjectStorage, UPLOAD_URL_SECONDS, documentKey, sniffContentType, statusFromScan } from '@app/common-utils';
+import {
+  canReadDocument, canUploadDocument, studentDocumentCatalogId,
+  type DocumentActorRole, type DocumentRelation,
+} from '@aibrains/shared-types';
 import type {
   AddStudentDocumentDto,
   AddStudentDocumentResponseDto,
@@ -11,7 +15,8 @@ import type {
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
-import { AcademicFileStorageService, UPLOAD_URL_SECONDS } from '../common/services/academic-file-storage.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import type { DataScope } from '../common/services/data-scope.service';
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 
 export interface StudentDocumentEntity extends BaseEntity {
@@ -25,8 +30,9 @@ export interface StudentDocumentEntity extends BaseEntity {
   fileSize: number;
   issuerDocumentIdentificationCode?: string;
   documentTitle?: string;
-  status: 'pending' | 'ready';
+  status: 'pending' | 'scanning' | 'ready' | 'quarantined';
   storageKey: string;
+  sha256?: string;
   isActive: boolean;
 }
 
@@ -48,11 +54,15 @@ function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
 }
 
 /**
- * ACAD-8.B09 (#1260.5) — a student's documents (photo, birth certificate,
- * transfer certificate, other) in the private PDF-assets bucket under
- * `tenants/<tenant>/academics/students/<school>/<student>/`. A document is
- * added `pending` with a presigned PUT, made `ready` once the stored object
- * matches what was announced, and listed with a ten-minute signed download.
+ * ACAD-8.B09 (#1260.5), moved onto the documents bucket by #1843 (epic #1840).
+ * A student's papers live in the private documents bucket under
+ * `tenants/<tenant>/documents/<school>/student/<student>/<document>/`. A
+ * document is added `pending` with a presigned PUT; `complete` checks the
+ * stored object against what was announced and its real type from the first
+ * bytes, but only once the virus scan tagged it clean (until then it is
+ * `scanning`; a refused scan is `quarantined` and never opened). The list
+ * issues two-minute signed reads, one audit row each, and only for the types
+ * the caller's role and relation may read (the document type catalog).
  * Reads and writes check the student is in the caller's scope at the school;
  * writes stay off until `acadStudentDocuments` is on. Removing a document
  * hides it (the bucket keeps the object; the role has no delete).
@@ -64,25 +74,42 @@ export class StudentDocumentsService {
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
-    private readonly storage: AcademicFileStorageService,
+    private readonly storage: DocumentObjectStorage,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<StudentDocumentListDto> {
-    await this.inScope(schoolId, studentId, context);
+    const scope = await this.inScope(schoolId, studentId, context);
+    const actor = actorOf(scope);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const rows = (await queryEveryPage<StudentDocumentEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDb.query<StudentDocumentEntity>(client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
-    })).filter((d) => d.isActive !== false && d.status === 'ready' && d.schoolId === schoolId);
-    const items = await Promise.all(rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(async (d) => ({
+    }))
+      .filter((d) => d.isActive !== false && d.status !== 'pending' && d.schoolId === schoolId)
+      .filter((d) => actor !== undefined && canReadDocument(studentDocumentCatalogId(d.documentType), [actor.role], actor.relation))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const settled: StudentDocumentEntity[] = [];
+    for (const d of rows) settled.push(d.status === 'scanning' ? await this.settle(client, d, context).catch(() => d) : d);
+    const ready = settled.filter((d) => d.status === 'ready');
+    // One audit row per signed read, written before any URL is issued: no row, no URL.
+    for (let i = 0; i < ready.length; i += 20) {
+      await this.audit.commit(client, context, [], ready.slice(i, i + 20).map((d) => ({
+        schoolId, action: 'student_document.viewed', target: { type: 'student_document', id: d.documentId }, after: { studentId, documentType: d.documentType },
+      })));
+    }
+    const items = await Promise.all(settled.map(async (d) => ({
       ...dto(d),
-      downloadUrl: await this.storage.downloadUrl(context.jwtToken, d.storageKey, d.fileName),
+      ...(d.status === 'ready' && { downloadUrl: await this.storage.downloadUrl(context.jwtToken, d.storageKey, d.fileName) }),
     })));
     return { items };
   }
 
   async add(schoolId: string, studentId: string, body: AddStudentDocumentDto, context: RequestContext): Promise<AddStudentDocumentResponseDto> {
-    const client = await this.writable(schoolId, studentId, context);
+    const { client, actor } = await this.writable(schoolId, studentId, context);
+    if (!canUploadDocument(studentDocumentCatalogId(body.documentType), [actor.role])) {
+      throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot add this kind of document', meta: { documentType: body.documentType } });
+    }
     const documentId = randomUUID();
     const now = new Date().toISOString();
     const entity: StudentDocumentEntity = {
@@ -97,47 +124,68 @@ export class StudentDocumentsService {
       ...(body.issuerDocumentIdentificationCode && { issuerDocumentIdentificationCode: body.issuerDocumentIdentificationCode }),
       ...(body.documentTitle && { documentTitle: body.documentTitle }),
       status: 'pending',
-      storageKey: AcademicFileStorageService.key(context.tenantId, 'students', schoolId, studentId, documentId),
+      storageKey: documentKey({ tenantId: context.tenantId, schoolId, ownerType: 'student', ownerId: studentId, documentId, version: 1 }),
       isActive: true,
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };
     const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
     await this.dynamoDb.putItem(client, entity, 'attribute_not_exists(entityKey)');
+    await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.added', target: { type: 'student_document', id: documentId }, after: { studentId, documentType: body.documentType } }]);
     this.logger.log(`student document added: studentId=${studentId} schoolId=${schoolId} type=${body.documentType}`);
     return { document: dto(entity), uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
   }
 
   async complete(schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentResponseDto> {
-    const client = await this.writable(schoolId, studentId, context);
+    const { client } = await this.writable(schoolId, studentId, context);
     const doc = await this.load(client, schoolId, studentId, documentId, context);
     if (doc.status === 'ready') return dto(doc);
-    const stored = await this.storage.head(context.jwtToken, doc.storageKey);
-    if (!stored) throw new ConflictException({ code: 'DOCUMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { documentId } });
-    if (stored.contentType !== doc.fileType || stored.contentLength !== doc.fileSize) {
-      throw new ConflictException({ code: 'DOCUMENT_UPLOAD_MISMATCH', message: 'The uploaded file is not the one announced', meta: { documentId } });
-    }
-    return dto(await this.set(client, doc, { status: 'ready' }, context));
+    return dto(await this.settle(client, doc, context));
   }
 
   async remove(schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<void> {
-    const client = await this.writable(schoolId, studentId, context);
+    const { client, actor } = await this.writable(schoolId, studentId, context);
     const doc = await this.load(client, schoolId, studentId, documentId, context);
+    if (!canUploadDocument(studentDocumentCatalogId(doc.documentType), [actor.role])) {
+      throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot remove this kind of document', meta: { documentType: doc.documentType } });
+    }
     await this.set(client, doc, { isActive: false }, context);
+    await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.removed', target: { type: 'student_document', id: documentId }, before: { studentId, documentType: doc.documentType } }]);
   }
 
-  private async inScope(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
+  /**
+   * Moves a document along from what the bucket holds: nothing uploaded is a
+   * conflict; a size or declared-type mismatch is a conflict; no scan tag yet
+   * is `scanning`; an infected or rejected scan is `quarantined`; a clean one
+   * must also sniff as the announced type before it is `ready`.
+   */
+  private async settle(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, context: RequestContext): Promise<StudentDocumentEntity> {
+    const stored = await this.storage.inspect(context.jwtToken, doc.storageKey);
+    if (!stored) throw new ConflictException({ code: 'DOCUMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { documentId: doc.documentId } });
+    if (stored.contentType !== doc.fileType || stored.contentLength !== doc.fileSize) {
+      throw new ConflictException({ code: 'DOCUMENT_UPLOAD_MISMATCH', message: 'The uploaded file is not the one announced', meta: { documentId: doc.documentId } });
+    }
+    let status = statusFromScan(stored.scan);
+    if (status === 'ready' && sniffContentType(await this.storage.firstBytes(context.jwtToken, doc.storageKey)) !== doc.fileType) {
+      status = 'quarantined';
+    }
+    return status === doc.status ? doc : this.set(client, doc, { status }, context);
+  }
+
+  private async inScope(schoolId: string, studentId: string, context: RequestContext): Promise<DataScope> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     if (!(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
       throw new ForbiddenException({ code: 'STUDENT_NOT_IN_SCOPE', message: 'This student is not in your scope at the school', meta: { studentId } });
     }
+    return scope;
   }
 
-  private async writable(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+  private async writable(schoolId: string, studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; actor: Actor }> {
     if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) {
       throw new ConflictException({ code: 'STUDENT_DOCUMENTS_DISABLED', message: 'Student documents are not turned on for this tenant', meta: { flag: 'acadStudentDocuments' } });
     }
-    await this.inScope(schoolId, studentId, context);
-    return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const actor = actorOf(await this.inScope(schoolId, studentId, context));
+    if (!actor) throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot manage student documents' });
+    return { client: await this.dynamoDb.getClient(context.tenantId, context.jwtToken), actor };
   }
 
   private async load(client: DynamoDBDocumentClient, schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentEntity> {
@@ -166,4 +214,16 @@ export class StudentDocumentsService {
       throw error;
     }
   }
+}
+
+interface Actor { role: DocumentActorRole; relation: DocumentRelation }
+
+const ACTOR_ROLES = new Set<string>(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Counselor', 'Nurse', 'Staff', 'Student', 'Parent']);
+
+/** The caller's school role and how they relate to the student, from the resolved scope; an unknown role gets nothing. */
+function actorOf(scope: DataScope): Actor | undefined {
+  const role = scope.role;
+  if (!role || !ACTOR_ROLES.has(role)) return undefined;
+  const relation: DocumentRelation = role === 'Parent' ? 'own_child' : role === 'Student' ? 'self' : role === 'Teacher' && scope.type === 'section' ? 'class_teacher' : 'none';
+  return { role: role as DocumentActorRole, relation };
 }
