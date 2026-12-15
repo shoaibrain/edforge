@@ -30,6 +30,7 @@ export interface ShiftBellLike {
 
 export interface ShiftDayLike {
   isInstructionalDay: boolean | null;
+  classification?: string | null;
   bell: ShiftBellLike | null;
   gradeBells: Array<{ gradeLevels: string[]; bell: ShiftBellLike }>;
 }
@@ -88,7 +89,9 @@ export function notSchoolDayWarning(
     return null;
   }
 
-  if (day.isInstructionalDay !== false) {
+  // An exam window marks its own days instructional, so a Saturday exam day reads true; the classification still says weekend.
+  const closed = day.classification === 'weekend' || day.classification === 'holiday' || day.classification === 'vacation';
+  if (day.isInstructionalDay !== false && !closed) {
     return null;
   }
 
