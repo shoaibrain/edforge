@@ -1,4 +1,4 @@
-import { collectionRateOf, isBilled, isOpen, isOverdueOn } from '../common/metrics/finance-definitions';
+import { BILLED_STATUSES, billedChargeOf, collectionRateOf, isBilled, isOpen, isOverdueOn } from '../common/metrics/finance-definitions';
 /**
  * Dashboard Service
  *
@@ -193,11 +193,13 @@ export interface DashboardSummary {
   /** #1794: paid against this view's bills (the collection rate's numerator); previous dues excluded. */
   collectedOnBills: number;
   /**
-   * Counts by STORED status, with one deliberate FB-0.1(d) overlap: the
-   * `overdue` key also counts past-due `partially_paid` rows (overdue
-   * exposure) while `partially_paid` keeps counting ALL partials. A
-   * past-due partial therefore appears under both keys; the overlap size
-   * is exposed as `pastDuePartiallyPaid.count`.
+   * Counts by EFFECTIVE status, each invoice in exactly one bucket, so the
+   * buckets add up to the invoice count (#1502). An open invoice (issued,
+   * partly paid or stored overdue) past its due date on the school's day is
+   * `overdue`, whatever its stored status, so the overdue count and the
+   * overdue amount cover the same invoices. `issued` and `partially_paid`
+   * are the not-yet-due ones. `pastDuePartiallyPaid` says how many of the
+   * overdue ones were partly paid.
    */
   invoicesByStatus: Record<string, number>;
   /** FB-0.1(d) — the overlap block: past-due partially_paid count + amountDue. */
@@ -376,6 +378,7 @@ export class DashboardService {
       paid: 0,
       overdue: 0,
       cancelled: 0,
+      written_off: 0,
     };
 
     let totalInvoiced = 0;
@@ -421,16 +424,16 @@ export class DashboardService {
     const dueSoonAccounts = new Set<string>();
 
     for (const inv of invoices) {
-      if (inv.status in invoicesByStatus) {
-        invoicesByStatus[inv.status]++;
+      // #1502: one bucket per invoice, by effective status. Late is derived
+      // from the due date, never from the stored status, which the nightly
+      // sweep may not have flipped yet (and never flips for partial payments).
+      const effectiveStatus = isOverdueOn(inv, todayLocal) ? 'overdue' : inv.status;
+      if (effectiveStatus in invoicesByStatus) {
+        invoicesByStatus[effectiveStatus]++;
       }
 
-      // FB-0.1(d) — past-due partials count as overdue exposure (the sweep
-      // no longer flips them to stored-overdue). Deliberate overlap with
-      // the partially_paid count; surfaced via pastDuePartiallyPaid.
       const isPastDuePartial = inv.status === 'partially_paid' && inv.dueDate < todayLocal;
       if (isPastDuePartial) {
-        invoicesByStatus.overdue++;
         pastDuePartialCount++;
         pastDuePartialAmount += inv.amountDue;
       }
@@ -461,7 +464,7 @@ export class DashboardService {
       // A charge adjustment or applied credit note lowers what is owed with no
       // cash (FIN-5.5): invoiced is the charge net of it, or the collection
       // rate of a credited invoice paid in full would stay below 100%.
-      const netCharge = subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+      const netCharge = billedChargeOf(inv);
 
       // Only count issued/active invoices for financial totals
       if (isActive) {
@@ -583,10 +586,10 @@ export class DashboardService {
     // Fill in monthly invoiced amounts
     let discountsGiven = 0;
     for (const inv of invoices) {
-      if (['issued', 'partially_paid', 'paid', 'overdue'].includes(inv.status) && invoicedOn(inv)) {
+      if (BILLED_STATUSES.has(inv.status) && invoicedOn(inv)) {
         const month = monthEntry(invoicedOn(inv).slice(0, 10));
         if (month) {
-          month.invoiced += subMoney(inv.grandTotal, inv.amountCredited ?? 0);
+          month.invoiced += billedChargeOf(inv);
           month.paidOnBills! += inv.amountPaid;
         }
         discountsGiven += inv.discountTotal ?? 0;

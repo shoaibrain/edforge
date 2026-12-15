@@ -12,6 +12,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   NotFoundException,
   BadRequestException,
   ConflictException,
@@ -42,6 +43,8 @@ import {
 } from '@aibrains/shared-types';
 import { examCourseEntityToDto } from '../common/mappers/exam-course.mapper';
 import { assertPaperSitting } from './paper-sitting';
+import { paperScheduleWarnings, type ExamScheduleWarning, type PaperSitting } from './exam-schedule-warnings';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { acceptsExamCourseMutations, isExamTombstoned } from './exam-state-machine';
 
 @Injectable()
@@ -52,7 +55,32 @@ export class ExamCoursesService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
     private readonly alignment: StandardAlignmentService,
+    @Optional() private readonly identityClient?: IdentityClientService,
   ) {}
+
+  /** #1869 — advice, never a block: the school owns its calendar. A failed lookup returns no warnings. */
+  private async scheduleWarnings(
+    context: RequestContext,
+    exam: Pick<Exam, 'schoolId' | 'gradeLevels'>,
+    sitting: PaperSitting,
+    papers: Array<ExamCourse & { isActive?: boolean }>,
+    selfId?: string,
+  ): Promise<ExamScheduleWarning[]> {
+    if (!sitting.sittingDate) return [];
+    try {
+      const day = this.identityClient ? await this.identityClient.getShiftDay(exam.schoolId, sitting.sittingDate, context) : null;
+      return paperScheduleWarnings({
+        sitting,
+        examGrades: exam.gradeLevels ?? [],
+        others: papers.filter((p) => p.isActive !== false),
+        selfId,
+        day,
+      });
+    } catch (err) {
+      this.logger.warn(`schedule warnings unavailable: ${(err as Error).message}`);
+      return [];
+    }
+  }
 
   /** The archetype's pass line (PABSON 35%) scaled to the paper's full marks (#1741). */
   private async defaultPassingMarksFor(tenantId: string, maxMarks: number): Promise<number> {
@@ -160,6 +188,16 @@ export class ExamCoursesService {
 
     assertPaperSitting(exam, dto);
 
+    const sameCourse = await this.dynamoDBClient.queryGSI<ExamCourse & { isActive?: boolean }>(
+      client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', undefined, undefined, undefined, 200, true,
+    );
+    if (sameCourse.items.some((ec) => ec.courseId === dto.courseId && ec.isActive !== false)) {
+      throw new ConflictException({
+        errorCode: 'EXAM_COURSE_DUPLICATE',
+        message: `Course ${dto.courseId} is already a paper of this exam`,
+      });
+    }
+
     await this.alignment.check(client, dto.schoolId, dto.learningStandardIds, context, { field: 'learningStandardIds', route: 'exam-courses.create' });
     const now = new Date().toISOString();
     const examCourseId = uuid();
@@ -196,7 +234,8 @@ export class ExamCoursesService {
       dto.courseId,
     ).catch(err => this.logger.error('Failed to publish ExamCourseAdded event', err));
 
-    return examCourseEntityToDto(entity);
+    const warnings = await this.scheduleWarnings(context, exam, dto, sameCourse.items);
+    return { ...examCourseEntityToDto(entity), ...(warnings.length > 0 && { warnings }) };
   }
 
   // ============================================================================
@@ -330,10 +369,12 @@ export class ExamCoursesService {
       }
     }
     const removeParts: string[] = [];
+    let sittingAfter: PaperSitting | undefined;
     const sittingFields = ['sittingDate', 'startTime', 'endTime'] as const;
     if (sittingFields.some((f) => dto[f] !== undefined)) {
       const pick = (f: typeof sittingFields[number]) => (dto[f] === undefined ? existing[f] : dto[f]) ?? null;
-      assertPaperSitting(exam, { sittingDate: pick('sittingDate'), startTime: pick('startTime'), endTime: pick('endTime') });
+      sittingAfter = { sittingDate: pick('sittingDate'), startTime: pick('startTime'), endTime: pick('endTime') };
+      assertPaperSitting(exam, sittingAfter);
       for (const f of sittingFields) {
         const v = dto[f];
         if (v === null) removeParts.push(f);
@@ -361,7 +402,14 @@ export class ExamCoursesService {
       Object.keys(dto),
     ).catch(err => this.logger.error('Failed to publish ExamCourseUpdated event', err));
 
-    return examCourseEntityToDto(updated);
+    let warnings: ExamScheduleWarning[] = [];
+    if (sittingAfter?.sittingDate) {
+      const papers = await this.dynamoDBClient.queryGSI<ExamCourse & { isActive?: boolean }>(
+        client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', undefined, undefined, undefined, 200, true,
+      ).then((r) => r.items).catch(() => []);
+      warnings = await this.scheduleWarnings(context, exam, sittingAfter, papers, existing.examCourseId);
+    }
+    return { ...examCourseEntityToDto(updated), ...(warnings.length > 0 && { warnings }) };
   }
 
   // ============================================================================

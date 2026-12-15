@@ -8,7 +8,7 @@
  * - sub → userId (unique Cognito user identifier)
  * - cognito:username → username (Cognito username, may include tenant suffix)
  * - custom:tenantId → tenantId (EdForge tenant identifier)
- * - custom:tenantTier → tenantTier (subscription tier: BASIC, ADVANCED, PREMIUM)
+ * - custom:tenantTier → tenantTier (subscription tier: BASIC only)
  * - custom:tenantName → tenantName (human-readable tenant name)
  * - custom:userRole → globalRole (TenantAdmin or TenantUser)
  * - email → email (user's email address)
@@ -19,7 +19,7 @@
 /**
  * Supported tenant subscription tiers
  */
-export type TenantTier = 'BASIC' | 'ADVANCED' | 'PREMIUM';
+export type TenantTier = 'BASIC';
 
 /**
  * Global user roles (tenant-wide, not school-specific)
@@ -132,7 +132,7 @@ export function isTenantContext(value: unknown): value is TenantContext {
     typeof ctx.username === 'string' &&
     typeof ctx.tenantId === 'string' &&
     typeof ctx.tenantTier === 'string' &&
-    ['BASIC', 'ADVANCED', 'PREMIUM'].includes(ctx.tenantTier) &&
+    ctx.tenantTier === 'BASIC' &&
     typeof ctx.tenantName === 'string' &&
     typeof ctx.email === 'string' &&
     typeof ctx.globalRole === 'string' &&

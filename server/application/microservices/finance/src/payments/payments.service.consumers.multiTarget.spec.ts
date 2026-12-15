@@ -376,7 +376,10 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
       putItemWithAudit: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
-    const refunds = new RefundsService(dynamoDBClient);
+    const refunds = new RefundsService(
+      Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
+    );
     jest.spyOn((refunds as any).auditLogger, 'log').mockImplementation(() => {});
 
     const dto = await refunds.create(
@@ -400,7 +403,10 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
       putItemWithAudit: jest.fn(),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
-    const refunds = new RefundsService(dynamoDBClient);
+    const refunds = new RefundsService(
+      Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
+    );
     await expect(
       refunds.create(SCHOOL_ID, { paymentId: PAYMENT_ID, invoiceId: INVOICE_B, amount: 100, reason: 'x' } as any, ctx),
     ).rejects.toThrow(NotFoundException);
@@ -420,7 +426,10 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
       putItemWithAudit: jest.fn(),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
-    const refunds = new RefundsService(dynamoDBClient);
+    const refunds = new RefundsService(
+      Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
+    );
 
     let thrown: any;
     try {
@@ -448,7 +457,10 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
       putItemWithAudit: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
-    const refunds = new RefundsService(dynamoDBClient);
+    const refunds = new RefundsService(
+      Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
+    );
     jest.spyOn((refunds as any).auditLogger, 'log').mockImplementation(() => {});
 
     const dto = await refunds.create(
@@ -468,7 +480,10 @@ describe('RefundsService.create — multi-target payment fallback (FB-4.5)', () 
       putItemWithAudit: jest.fn().mockResolvedValue(undefined),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
-    const refunds = new RefundsService(dynamoDBClient);
+    const refunds = new RefundsService(
+      Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
+    );
     jest.spyOn((refunds as any).auditLogger, 'log').mockImplementation(() => {});
 
     const dto = await refunds.create(
@@ -753,7 +768,10 @@ describe('a payment that settled a previous balance and has no invoice of its ow
       putItemWithAudit: jest.fn(),
       getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     };
-    const refunds = new RefundsService(dynamoDBClient);
+    const refunds = new RefundsService(
+      Object.assign(dynamoDBClient, { queryGSI: dynamoDBClient.queryGSI ?? jest.fn().mockResolvedValue({ items: [], hasMore: false }) }),
+      {} as any,
+    );
 
     await expect(
       refunds.create(SCHOOL_ID, { paymentId: PAYMENT_ID, invoiceId: INVOICE_A, amount: 100, reason: 'x' } as any, ctx),

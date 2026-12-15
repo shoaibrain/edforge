@@ -12,7 +12,7 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 const SCHOOL = 'school-1';
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'jwt', email: 'e', role: 'Accountant' } as any;
 
-function build(opts: { requestStatus?: string; payment?: Record<string, unknown> | null; closed?: Array<Record<string, unknown>> } = {}) {
+function build(opts: { requestStatus?: string; payment?: Record<string, unknown> | null; closed?: Array<Record<string, unknown>>; afterRefund?: Record<string, unknown> } = {}) {
   const request = {
     tenantId: 't',
     entityKey: EntityKeyBuilder.refundRequest(SCHOOL, 'refund-1'),
@@ -38,7 +38,8 @@ function build(opts: { requestStatus?: string; payment?: Record<string, unknown>
     putItemWithAudit: jest.fn(),
     transactWrite: jest.fn(),
   };
-  return { service: new RefundsService(dynamoDBClient as any), dynamoDBClient };
+  const payments = { refund: jest.fn(async () => opts.afterRefund ?? { refunds: [] }) };
+  return { service: new RefundsService(dynamoDBClient as any, payments as any), dynamoDBClient, payments };
 }
 
 const refund = (amount: number, status = 'completed') => ({ id: `r-${amount}`, amount, status });
@@ -50,6 +51,25 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('RefundsService.complete', () => {
+  it('makes the refund itself when the payment has not been refunded yet, then completes (#1879)', async () => {
+    const { service, dynamoDBClient, payments } = build({ afterRefund: { refunds: [refund(1000)] } });
+
+    await service.complete(SCHOOL, 'refund-1', ctx);
+
+    expect(payments.refund).toHaveBeenCalledWith(
+      SCHOOL, 'pay-1',
+      expect.objectContaining({ amount: 1000, idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/) }),
+      ctx,
+    );
+    expect(dynamoDBClient.updateItemWithAudit).toHaveBeenCalled();
+  });
+
+  it('does not refund again when the operator already refunded the payment', async () => {
+    const { service, payments } = build({ payment: { refunds: [refund(1000)] } });
+    await service.complete(SCHOOL, 'refund-1', ctx);
+    expect(payments.refund).not.toHaveBeenCalled();
+  });
+
   it('is refused while nothing has been refunded on the payment', async () => {
     const { service, dynamoDBClient } = build();
 
@@ -63,7 +83,7 @@ describe('RefundsService.complete', () => {
   });
 
   it('is refused when the payment was refunded for less than the request', async () => {
-    const { service, dynamoDBClient } = build({ payment: { refunds: [refund(600), refund(900, 'failed')] } });
+    const { service, dynamoDBClient } = build({ payment: { refunds: [refund(600), refund(900, 'failed')] }, afterRefund: { refunds: [refund(600)] } });
 
     await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toMatchObject({
       response: { params: { requested: 1000, refunded: 600 } },
@@ -74,6 +94,7 @@ describe('RefundsService.complete', () => {
   it('is refused when another completed request already claimed the payment\'s refund', async () => {
     const { service, dynamoDBClient } = build({
       payment: { refunds: [refund(1000)] },
+      afterRefund: { refunds: [refund(1000)] },
       closed: [{ refundId: 'refund-0', paymentId: 'pay-1', amount: 1000, status: 'completed' }],
     });
 

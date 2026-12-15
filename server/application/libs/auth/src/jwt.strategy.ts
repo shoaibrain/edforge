@@ -159,11 +159,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * Normalize tenant tier to valid enum value
    */
   private normalizeTenantTier(tier: string | undefined): TenantTier {
-    const normalized = tier?.toUpperCase();
-    if (normalized === 'BASIC' || normalized === 'ADVANCED' || normalized === 'PREMIUM') {
-      return normalized;
+    if (tier?.toUpperCase() !== 'BASIC') {
+      this.logger.warn(`Unknown tenant tier "${tier}", defaulting to BASIC`);
     }
-    this.logger.warn(`Unknown tenant tier "${tier}", defaulting to BASIC`);
     return 'BASIC';
   }
 

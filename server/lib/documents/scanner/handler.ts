@@ -1,0 +1,103 @@
+import { spawn } from 'node:child_process';
+import { mkdir, rm, writeFile, readFile, stat, readdir } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import type { Readable } from 'node:stream';
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, PutObjectTaggingCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  DEFINITIONS_PREFIX, DEFINITION_FILES, MAX_SCAN_BYTES, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
+} from './scan-core';
+
+const s3 = new S3Client({});
+const DB_DIR = '/tmp/clamdb';
+let loadedEtags: Record<string, string> = {};
+
+interface S3Event { Records?: Array<{ s3: { bucket: { name: string }; object: { key: string; size?: number } } }> }
+
+function run(cmd: string, args: string[]): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args);
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (out += d));
+    p.on('error', reject);
+    p.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+async function download(bucket: string, key: string, to: string): Promise<string | undefined> {
+  const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  await pipeline(res.Body as Readable, createWriteStream(to));
+  return res.ETag;
+}
+
+/** Pull the three definition files from S3, reusing a warm container's copy while the ETags still match. */
+async function ensureDefinitions(bucket: string): Promise<void> {
+  await mkdir(DB_DIR, { recursive: true });
+  for (const f of DEFINITION_FILES) {
+    const key = DEFINITIONS_PREFIX + f;
+    const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    if (loadedEtags[f] && loadedEtags[f] === head.ETag) continue;
+    loadedEtags[f] = (await download(bucket, key, `${DB_DIR}/${f}`)) ?? '';
+  }
+}
+
+export async function scanOne(bucket: string, key: string): Promise<ScanVerdict> {
+  const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+  if ((head.ContentLength ?? 0) > MAX_SCAN_BYTES) return 'rejected';
+  await ensureDefinitions(bucket);
+  const work = `/tmp/scan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  await mkdir(work, { recursive: true });
+  try {
+    const file = `${work}/object`;
+    await download(bucket, key, file);
+    const { code, out } = await run('clamscan', ['--database', DB_DIR, '--no-summary', '--max-filesize=30M', '--max-scansize=60M', file]);
+    const verdict = verdictFromExit(code);
+    if (verdict === 'error') console.error(JSON.stringify({ msg: 'clamscan failed', code, out: out.slice(0, 500) }));
+    return verdict;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+/** S3 ObjectCreated: tag the object so the service can tell clean from anything else. Errors throw so Lambda retries and then dead-letters. */
+export async function handler(event: S3Event): Promise<void> {
+  for (const rec of event.Records ?? []) {
+    const bucket = rec.s3.bucket.name;
+    const key = decodeS3Key(rec.s3.object.key);
+    if (!isScannable(key)) continue;
+    const verdict = await scanOne(bucket, key);
+    if (verdict === 'error') throw new Error(`scan failed for an object in ${bucket}`);
+    await s3.send(new PutObjectTaggingCommand({ Bucket: bucket, Key: key, Tagging: { TagSet: [tagFor(verdict)] } }));
+    console.log(JSON.stringify({ msg: 'scanned', verdict, key: key.replace(/^tenants\/[^/]+\//, 'tenants/*/') }));
+  }
+}
+
+/** Scheduled: freshclam into /tmp, then store any changed definition file back to S3. */
+export async function updateDefinitions(): Promise<void> {
+  const bucket = process.env.DOCUMENTS_BUCKET;
+  if (!bucket) throw new Error('DOCUMENTS_BUCKET is not set');
+  await rm(DB_DIR, { recursive: true, force: true });
+  await mkdir(DB_DIR, { recursive: true });
+  loadedEtags = {};
+  for (const f of DEFINITION_FILES) {
+    try {
+      await download(bucket, DEFINITIONS_PREFIX + f, `${DB_DIR}/${f}`);
+    } catch {
+      // first run: freshclam fetches everything
+    }
+  }
+  const conf = `DatabaseDirectory ${DB_DIR}\nDatabaseMirror database.clamav.net\nMaxAttempts 3\nScriptedUpdates yes\n`;
+  await writeFile('/tmp/freshclam.conf', conf);
+  const { code, out } = await run('freshclam', ['--config-file=/tmp/freshclam.conf', '--stdout']);
+  if (code !== 0) throw new Error(`freshclam exited ${code}: ${out.slice(-300)}`);
+  const present = new Set(await readdir(DB_DIR));
+  for (const f of DEFINITION_FILES) {
+    const name = present.has(f) ? f : f.replace('.cvd', '.cld');
+    if (!present.has(name)) throw new Error(`definition ${f} missing after freshclam`);
+    const info = await stat(`${DB_DIR}/${name}`);
+    if (info.size < 1024) throw new Error(`definition ${name} is empty`);
+    await s3.send(new PutObjectCommand({ Bucket: bucket, Key: DEFINITIONS_PREFIX + f, Body: await readFile(`${DB_DIR}/${name}`) }));
+  }
+  console.log(JSON.stringify({ msg: 'definitions updated' }));
+}

@@ -1,5 +1,5 @@
 import { type BuildInfo, type Config, type Deps } from './core';
-import { catchUp, chainAfterBuild, handlePullRequest, parseDiffClass, verdictFor } from './auto';
+import { catchUp, chainAfterBuild, changesNothingDeployable, handlePullRequest, parseDiffClass, verdictFor } from './auto';
 
 const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'c0ffee' + '0'.repeat(34);
@@ -39,6 +39,7 @@ interface FakeDepsOptions {
   comments?: Array<{ body?: string; created_at?: string; updated_at?: string; author_association?: string }>;
   mainSha?: string;
   noPriorGreen?: boolean;
+  prFiles?: Array<{ filename?: string }>;
   commits?: string[];
   pullsFor?: Record<string, Array<{ number?: number; merged_at?: string | null; base?: { ref?: string }; head?: { sha?: string } }>>;
 }
@@ -71,6 +72,7 @@ function fakeDeps(opts: FakeDepsOptions = {}) {
     },
     getSwitch: async () => switchValue,
     githubGet: async <T>(path: string): Promise<T> => {
+      if (path.includes('/pulls/7/files')) return (opts.prFiles ?? [{ filename: 'server/application/microservices/finance/src/x.ts' }]) as unknown as T;
       if (path.includes('/pulls/7/reviews')) return reviews as unknown as T;
       if (path.includes('/issues/7/comments')) return comments as unknown as T;
       if (path.includes('/git/ref/heads/main')) return { object: { sha: mainSha } } as unknown as T;
@@ -684,5 +686,47 @@ describe('catchUp after a GREEN retest', () => {
     const { deps, started } = fakeDeps({ mainSha: MAIN_AHEAD, commits: [MAIN_AHEAD], pullsFor: pullsOk, builds: [tenantOnly], noPriorGreen: true });
     expect(await catchUp(cfg, deps, 'tok')).toBeUndefined();
     expect(started).toHaveLength(0);
+  });
+});
+
+describe('changesNothingDeployable', () => {
+  it('is true for docs, tests and repo metadata only', () => {
+    expect(changesNothingDeployable([{ filename: 'docs/deploys/INDEX.md' }, { filename: 'server/application/a/b.spec.ts' }, { filename: '.github/x.yml' }])).toBe(true);
+  });
+  it('is false when any file can ship', () => {
+    expect(changesNothingDeployable([{ filename: 'docs/a.md' }, { filename: 'server/lib/x.ts' }])).toBe(false);
+  });
+  it('is false for empty, unknown or paged lists', () => {
+    expect(changesNothingDeployable([])).toBe(false);
+    expect(changesNothingDeployable(undefined)).toBe(false);
+    expect(changesNothingDeployable(Array.from({ length: 100 }, () => ({ filename: 'a.md' })))).toBe(false);
+  });
+});
+
+describe('runner cost guards', () => {
+  it('starts no diff build for a docs-only merge and says so', async () => {
+    const { deps, started, replies } = fakeDeps({ prFiles: [{ filename: 'docs/deploys/INDEX.md' }] });
+    const res = await handlePullRequest(JSON.stringify(prPayload()), 'abcdef01-2345', cfg, deps);
+    expect(res.body).toBe('nothing to deploy');
+    expect(started.length).toBe(0);
+    expect(replies[0]).toContain('no diff build');
+  });
+
+  it('skips a retest when another retest started within the hour', async () => {
+    const build = baseDeployBuild();
+    const other = { id: 'edforge-deploy-runner:r0', number: 12, status: 'IN_PROGRESS', startTimeMs: Date.parse('2026-11-28T04:30:00Z'), env: { MODE: 'retest', RETEST_OF: 'x' } } as BuildInfo;
+    const { deps, started } = fakeDeps({ builds: [build, other], mainSha: MERGE_SHA, switchValue: 'on' });
+    const note = await chainAfterBuild(build, build.id, 'SUCCEEDED', 'deploy', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('Retest skipped');
+  });
+
+  it('does not auto-deploy after a RED retest newer than the last deploy', async () => {
+    const red = { id: 'edforge-deploy-runner:rr', number: 20, status: 'FAILED', startTimeMs: 5000, env: { MODE: 'retest' } } as BuildInfo;
+    const diff = baseDiffBuild();
+    const { deps, started } = fakeDeps({ builds: [diff, red], mainSha: MERGE_SHA });
+    const note = await chainAfterBuild(diff, diff.id, 'SUCCEEDED', 'diff', cfg, deps, 'gh-token');
+    expect(started.length).toBe(0);
+    expect(note).toContain('was not GREEN');
   });
 });

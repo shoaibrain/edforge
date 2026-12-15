@@ -34,7 +34,7 @@ const baseDto = {
   passingMarks: 40,
 };
 
-function makeService(exam: Partial<Exam>, course: Partial<Course> | null) {
+function makeService(exam: Partial<Exam>, course: Partial<Course> | null, papers: Array<{ courseId: string; isActive?: boolean; [k: string]: unknown }> = [], identity?: any) {
   const dynamoDBClient = {
     getClient: jest.fn(async () => ({}) as any),
     getItem: jest.fn(async (_client: any, _tid: string, entityKey: string) => {
@@ -46,12 +46,13 @@ function makeService(exam: Partial<Exam>, course: Partial<Course> | null) {
       }
       return null;
     }),
+    queryGSI: jest.fn(async () => ({ items: papers, hasMore: false })),
     putItem: jest.fn(async () => undefined),
   } as any;
   const eventsService = {
     publishExamCourseAdded: jest.fn(async () => undefined),
   } as any;
-  return new ExamCoursesService(dynamoDBClient, eventsService, { check: async () => undefined } as never);
+  return new ExamCoursesService(dynamoDBClient, eventsService, { check: async () => undefined } as never, identity);
 }
 
 describe('ExamCoursesService.addExamCourse — ELS.2 grade-level overlap', () => {
@@ -232,5 +233,42 @@ describe('ExamCoursesService.addExamCourse — default pass line (#1741)', () =>
     const service = makeService({ gradeLevels: ['2'] }, course);
     await service.addExamCourse(EXAM_ID, { ...baseDto, passingMarks: 32 }, ctx);
     expect(((service as any).dynamoDBClient.putItem as jest.Mock).mock.calls[0][1]).toMatchObject({ passingMarks: 32 });
+  });
+});
+
+describe('ExamCoursesService.addExamCourse — duplicate paper (#1869)', () => {
+  const course = { courseId: COURSE_ID, courseName: 'Mathematics', courseCode: 'M', academicSubject: 'mathematics', gradeLevels: ['2'] } as Course;
+
+  it('refuses the same course twice', async () => {
+    const service = makeService({ gradeLevels: ['2'] }, course, [{ courseId: COURSE_ID }]);
+    await expect(service.addExamCourse(EXAM_ID, baseDto, ctx)).rejects.toMatchObject({ response: { errorCode: 'EXAM_COURSE_DUPLICATE' } });
+  });
+
+  it('allows it again after the earlier paper was removed', async () => {
+    const service = makeService({ gradeLevels: ['2'] }, course, [{ courseId: COURSE_ID, isActive: false }]);
+    await expect(service.addExamCourse(EXAM_ID, baseDto, ctx)).resolves.toBeDefined();
+  });
+});
+
+describe('ExamCoursesService.addExamCourse — schedule warnings (#1869)', () => {
+  const course = { courseId: COURSE_ID, courseName: 'Mathematics', courseCode: 'M', academicSubject: 'mathematics', gradeLevels: ['2'] } as Course;
+  const exam = { gradeLevels: ['2'], startDate: '2027-01-01', endDate: '2027-01-31' } as Partial<Exam>;
+  const day = (extra: object) => ({ getShiftDay: jest.fn(async () => ({ isInstructionalDay: true, bell: { periods: [{ startTime: '08:00', endTime: '15:00' }] }, gradeBells: [], ...extra })) });
+  const sitting = { ...baseDto, sittingDate: '2027-01-09', startTime: '09:00', endTime: '11:00' };
+
+  it('returns warnings, never an error, for a holiday, an overlap and hours outside the shift', async () => {
+    const other = { courseId: 'other-course', courseName: 'Science', sittingDate: '2027-01-09', startTime: '10:00', endTime: '12:00' };
+    const service = makeService(exam, course, [other], day({ isInstructionalDay: false, bell: { periods: [{ startTime: '10:30', endTime: '15:00' }] } }));
+    const out: any = await service.addExamCourse(EXAM_ID, sitting, ctx);
+    expect(out.warnings.map((w: any) => w.code)).toEqual(['PAPER_OVERLAP', 'PAPER_NOT_SCHOOL_DAY', 'PAPER_OUTSIDE_SHIFT_HOURS']);
+  });
+
+  it('has no warnings key on a clean sitting, and survives a failed calendar lookup', async () => {
+    const clean: any = await makeService(exam, course, [], day({})).addExamCourse(EXAM_ID, sitting, ctx);
+    expect(clean.warnings).toBeUndefined();
+    const failing = { getShiftDay: jest.fn(async () => { throw new Error('identity down'); }) };
+    const out: any = await makeService(exam, course, [], failing).addExamCourse(EXAM_ID, sitting, ctx);
+    expect(out.warnings).toBeUndefined();
+    expect(out.examCourseId).toBeDefined();
   });
 });

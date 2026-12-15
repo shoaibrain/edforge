@@ -61,6 +61,13 @@ export class ExamProgressService {
     };
   }
 
+  /** Marks still missing for the whole school (not the caller's own classes); null when the caller sees only part of it. */
+  async schoolMarksLeft(context: RequestContext, exam: Exam): Promise<number | null> {
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const progress = await this.progress(client, context, exam, new Map());
+    return progress.scope === 'school' ? progress.marksLeft : null;
+  }
+
   /** Progress for several exams of one school, a few at a time; an exam that fails is left out. */
   async progressByExam(
     client: DynamoDBDocumentClient,

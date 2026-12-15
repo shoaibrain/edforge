@@ -95,6 +95,7 @@ describe('A3 — ?schoolId= contract on exam-courses and exam-scores', () => {
           return null;
         }),
         putItem: jest.fn().mockResolvedValue(undefined),
+        queryGSI: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
         updateItem: jest.fn().mockResolvedValue({ ...existingCourse, maxMarks: 80, version: 2 }),
         deleteItem: jest.fn().mockResolvedValue(undefined),
       };
