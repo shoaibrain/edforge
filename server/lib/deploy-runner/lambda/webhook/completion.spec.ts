@@ -290,6 +290,16 @@ describe('handleBuildStateChange', () => {
     expect(parseRetestFailures(undefined)).toEqual([]);
   });
 
+  it('shows the publish failure reason when it is a short safe string, and drops anything else', async () => {
+    for (const [raw, shown] of [['shared-types npm publish EOTP', true], ['shared-types token=abc<script>', false]] as const) {
+      const build = runnerBuild({ status: 'FAILED', exportedEnv: { PUBLISH_FAILURE: raw } }, { MODE: 'publish' });
+      const { deps, comments } = fakeDeps([build]);
+      await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, deps);
+      expect(comments[0].body.includes('Reason: `shared-types npm publish EOTP`')).toBe(shown);
+      expect(comments[0].body).not.toContain('<script>');
+    }
+  });
+
   it('starts a retest after a GREEN deploy, notes it, and copies the result to the merged PR', async () => {
     const build = runnerBuild(
       { exportedEnv: { DEPLOY_RECEIPT: 'health=ok;smoke=7/7;verdict=GREEN' } },
