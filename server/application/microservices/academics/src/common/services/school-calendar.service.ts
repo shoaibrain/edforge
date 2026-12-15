@@ -201,7 +201,10 @@ export class SchoolCalendarService {
         'entityType = :entityType AND isActive = :active AND startDate <= :to AND endDate >= :from',
         { ':entityType': 'EXAM', ':active': true, ':from': startDate, ':to': endDate },
       );
+      // #1921: a draft is private to the staff who set exams up.
+      const seeDrafts = await this.allowed('exams', 'create', schoolId, context);
       return rows
+        .filter((e) => seeDrafts || e.status !== 'draft')
         .map((e) => ({
           examId: String(e.examId),
           examName: String(e.examName),
