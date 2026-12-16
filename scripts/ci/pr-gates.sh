@@ -38,8 +38,9 @@ compute_flags() {
   F_AUTH_PY=$(match '^server/lib/shared-infra/layers')
   F_ENV_SCRIPTS=$(match '^scripts/(env|operations/aws-monitor-check)')
   F_SCRIPTS=$(match '^(scripts/|package(-lock)?\.json)')
+  F_GSI=$(match '^(server/(application|lib)/|scripts/|package(-lock)?\.json)')
   F_NODE_ANY=0
-  for v in "$F_CDK" "$F_ROUTES" "$F_AUTHZ" "$F_ABAC" "$F_FINANCE" "$F_PDF" "$F_ESLINT" "$F_SERVICES" "$F_SCRIPTS"; do
+  for v in "$F_CDK" "$F_ROUTES" "$F_AUTHZ" "$F_ABAC" "$F_FINANCE" "$F_PDF" "$F_ESLINT" "$F_SERVICES" "$F_SCRIPTS" "$F_GSI"; do
     [[ "$v" == 1 ]] && F_NODE_ANY=1
   done
   return 0
@@ -59,6 +60,9 @@ if [[ "$MODE" == "self-test" ]]; then
   check "lockfile runs services" "package-lock.json" F_SERVICES 1
   check "docs only skips services" "docs/a.md" F_SERVICES 0
   check "unknown base runs all" "ALL" F_PDF 1
+  check "lambda change runs gsi tenant prefix" "server/lib/analytics/lambda/a.ts" F_GSI 1
+  check "script change runs gsi tenant prefix" "scripts/tenant/a.ts" F_GSI 1
+  check "docs only skips gsi tenant prefix" "docs/a.md" F_GSI 0
   exit "$fail"
 fi
 
@@ -81,7 +85,7 @@ fi
 
 compute_flags "$FILES"
 echo "== changed-path flags =="
-for f in CDK ROUTES AUTHZ ABAC FINANCE PDF ESLINT SERVICES SCRIPTS AUTH_PY ENV_SCRIPTS NODE_ANY; do
+for f in CDK ROUTES AUTHZ ABAC FINANCE PDF ESLINT SERVICES SCRIPTS GSI AUTH_PY ENV_SCRIPTS NODE_ANY; do
   v="F_$f"; echo "$f=${!v}"
 done
 [[ "$MODE" == "plan" ]] && exit 0
@@ -160,6 +164,11 @@ if [[ "$F_SERVICES" == 1 ]]; then
   bash scripts/ci/check-import-cycles.sh
   echo "== Lambda boot specs (a DI failure fails here, not in single-service specs) =="
   (cd server/application && npx jest --ci microservices/identity/src/lambda.spec.ts microservices/academics/src/lambda.spec.ts microservices/finance/src/lambda.spec.ts)
+fi
+
+if [[ "$F_GSI" == 1 ]]; then
+  echo "== GSI keys carry the tenant id (#1971) =="
+  (cd server/application && npx jest --ci test/gsi-tenant-prefix.spec.ts test/gsi-reads-tenant-bound.spec.ts)
 fi
 
 if [[ "$F_ROUTES" == 1 ]]; then
