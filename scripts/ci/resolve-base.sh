@@ -11,7 +11,15 @@ out="${CI_BASE_FILE:-/workspace/.ci-base-sha}"
 
 echo "shallow repository: $(git rev-parse --is-shallow-repository 2>&1)"
 git remote -v | sed 's#//[^@/]*@#//***@#'
-git fetch origin "$branch" 2>&1 || git fetch --unshallow origin "$branch" 2>&1
+# A trigger checkout is a shallow single-branch clone, so its fetch refspec covers only the
+# PR branch: a plain `git fetch origin main` fills FETCH_HEAD and never creates origin/main.
+# Name the destination ref, and unshallow so the merge-base can be found.
+refspec="+refs/heads/$branch:refs/remotes/origin/$branch"
+if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+  # Unshallow the PR branch itself (the clone's own refspec), else its parent link stays cut.
+  git fetch --no-tags --unshallow origin 2>&1
+fi
+git fetch --no-tags origin "$refspec" 2>&1
 base="$(git merge-base "origin/$branch" HEAD 2>&1)"
 echo "merge-base output: ${base:-none}"
 if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
