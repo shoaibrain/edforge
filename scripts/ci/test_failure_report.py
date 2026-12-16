@@ -112,6 +112,32 @@ class Report(unittest.TestCase):
             self.assertEqual(self.run_main({"PR_NUMBER": "5", "REPO": "o/r"}), 1)
             gh.assert_not_called()
 
+    def test_finds_the_pr_from_the_branch_when_no_number(self):
+        self.write("b", 1, "boom")
+        calls = []
+        def fake(method, path, token, payload=None):
+            calls.append((method, path))
+            return [{"number": 42}] if "/pulls?" in path else []
+        env = {"PR_NUMBER": "", "HEAD_BRANCH": "claude/x", "REPO": "o/r", "GH_TOKEN": "t", "GH_LOGIN": "bot"}
+        with mock.patch.object(fr, "github", side_effect=fake):
+            self.assertEqual(self.run_main(env), 1)
+        self.assertIn(("GET", "/repos/o/r/pulls?state=open&head=o:claude%2Fx"), calls)
+        self.assertIn(("POST", "/repos/o/r/issues/42/comments"), calls)
+
+    def test_find_pr_rejects_a_hostile_branch(self):
+        with mock.patch.object(fr, "github") as gh:
+            self.assertEqual(fr.find_pr("o/r", "../x", "t"), "")
+            gh.assert_not_called()
+
+    def test_write_token_only_mints_read_permissions(self):
+        with mock.patch.dict(os.environ, {"REPO": "o/r"}, clear=True), mock.patch.object(fr, "app_token") as at:
+            self.assertEqual(fr.write_token(os.path.join(self.dir, "t"), "o/r", "contents:write"), 2)
+            at.assert_not_called()
+
+    def test_secret_without_gcloud_or_project_reads_nothing(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(fr.shutil, "which", return_value=None):
+            self.assertEqual(fr.secret("edforge-ci-app-id"), "")
+
     def test_rejects_a_hostile_repo_or_pr(self):
         self.write("b", 1, "boom")
         with mock.patch.object(fr, "github") as gh:

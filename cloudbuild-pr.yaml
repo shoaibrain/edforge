@@ -12,22 +12,24 @@
 # first 8-vCPU run sat queued for 20+ minutes behind other high-CPU builds.
 # The secret scan fails closed: if the PR base cannot be resolved it fails.
 # Cloud Build reads every unescaped $NAME in a step as a substitution, so shell
-# variables are written $$NAME. Substitutions used: _BASE_BRANCH and _PR_NUMBER (declared
-# below), COMMIT_SHA and BUILD_ID (built in).
+# variables are written $$NAME. Substitutions used: _BASE_BRANCH (declared
+# below); _PR_NUMBER, _HEAD_BRANCH, PROJECT_ID, COMMIT_SHA and BUILD_ID (built in). _PR_NUMBER
+# must not get a default here: a declared default replaced the trigger's value (build e6869f57).
 # Failure logs for agents: each gate runs through scripts/ci/gate-capture.sh and the last
 # step (scripts/ci/failure_report.py) posts the redacted tail of any failing gate as one
 # PR comment. One-time owner setup for the comment is in scripts/ci/README.md.
 
 substitutions:
   _BASE_BRANCH: main
-  _PR_NUMBER: ''
 
 steps:
-  - name: 'gcr.io/cloud-builders/git'
+  - name: 'python:3.12'
     id: 'resolve-base'
     entrypoint: 'bash'
     env:
       - 'GATE_TIMEOUT=300'
+      - 'REPO=shoaibrain/edforge'
+      - 'PROJECT_ID=$PROJECT_ID'
     args:
       - '-c'
       - |
@@ -91,7 +93,7 @@ steps:
   # each failing gate as one PR comment so agents can read it. It posts as the CI GitHub App
   # (secrets edforge-ci-app-id and edforge-ci-app-key, one-hour tokens limited to PR comments);
   # without them the comment is skipped and the build still fails.
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+  - name: 'python:3.12'
     id: 'report'
     waitFor: ['resolve-base', 'pr-gates', 'authorizer-python', 'secret-scan']
     entrypoint: 'bash'
@@ -99,6 +101,8 @@ steps:
       - 'REPO=shoaibrain/edforge'
       - 'EXPECTED_GATES=resolve-base,pr-gates,authorizer-python,secret-scan'
       - 'PR_NUMBER=$_PR_NUMBER'
+      - 'HEAD_BRANCH=$_HEAD_BRANCH'
+      - 'PROJECT_ID=$PROJECT_ID'
       - 'COMMIT_SHA=$COMMIT_SHA'
       - 'BUILD_ID=$BUILD_ID'
     args:
@@ -108,4 +112,5 @@ steps:
 
 options:
   logging: CLOUD_LOGGING_ONLY
+  substitutionOption: 'ALLOW_LOOSE'
 timeout: '3000s'
