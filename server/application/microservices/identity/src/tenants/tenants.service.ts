@@ -103,6 +103,10 @@ export class TenantsService {
     updateDto: UpdateTenantDto,
     context: RequestContext
   ): Promise<TenantResponseDto> {
+    if (updateDto.status !== undefined) {
+      throw new ForbiddenException('Tenant status is operator-controlled and cannot be changed through this endpoint');
+    }
+
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const tenant = await this.dynamoDBClient.getItem<Tenant>(
       client,
@@ -137,12 +141,6 @@ export class TenantsService {
     if (updateDto.address) {
       updates.push('address = :address');
       values[':address'] = updateDto.address;
-    }
-
-    if (updateDto.status) {
-      updates.push('#status = :status');
-      values[':status'] = updateDto.status;
-      names['#status'] = 'status';
     }
 
     if (updateDto.branding) {
