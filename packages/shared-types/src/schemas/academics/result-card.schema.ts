@@ -112,6 +112,9 @@ export const resultCardCourseScoreSchema = z.object({
   pass: z.boolean().optional(),
   components: z.array(resultCardComponentScoreSchema).min(1).optional(),
   highestInClass: z.number().min(0).max(1000).nullable().optional(),
+  // Mean obtained mark of the graded cohort for this subject, one decimal.
+  // Cards published before it was computed carry none.
+  classAverage: z.number().min(0).max(1000).nullable().optional(),
 
   // P1b — Absent / Not-Graded: a distinct non-failing state for a roster row
   // with no entered score. `notGraded:true` ⇒ render "AB"/"—", NOT 0%→E
