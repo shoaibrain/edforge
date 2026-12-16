@@ -2,14 +2,15 @@
  * Lambda entry for the sign-up provisioner (see signup-provisioner.ts for the
  * guarantees). Real dependencies only; the decisions live in the core.
  *
- * The machine client secret is read from Secrets Manager at cold start and is
- * never logged or copied elsewhere. The token asks for the one tenant-write
+ * The machine client secret is read from the Cognito app client itself on first
+ * use and is never logged or copied elsewhere, so a rotated secret is picked up
+ * with no stored copy to go stale. The token asks for the one tenant-write
  * scope, so a leaked token cannot reach the user routes.
  */
 import type { EventBridgeEvent } from 'aws-lambda';
 import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
-import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
+import { CognitoIdentityProviderClient, DescribeUserPoolClientCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { SNSClient, PublishCommand } from '@aws-sdk/client-sns';
 import { PermanentFailure } from './sbt-lifecycle';
 import {
@@ -28,23 +29,24 @@ const CONTROL_PLANE_API_URL = process.env.CONTROL_PLANE_API_URL ?? '';
 const TOKEN_ENDPOINT = process.env.TOKEN_ENDPOINT ?? '';
 const MACHINE_CLIENT_ID = process.env.MACHINE_CLIENT_ID ?? '';
 const MACHINE_CLIENT_SCOPE = process.env.MACHINE_CLIENT_SCOPE ?? '';
-const SECRET_ARN = process.env.SBT_MACHINE_CLIENT_SECRET_ARN ?? '';
+const MACHINE_USER_POOL_ID = process.env.MACHINE_USER_POOL_ID ?? '';
 const ALERT_TOPIC_ARN = process.env.PROVISIONING_ALERT_TOPIC_ARN ?? '';
 
 const ddb = new DynamoDBClient({});
 const eventBridge = new EventBridgeClient({});
-const secrets = new SecretsManagerClient({});
+const cognito = new CognitoIdentityProviderClient({});
 const sns = new SNSClient({});
 
 let clientSecret: Promise<string> | undefined;
 let token: { value: string; expiresAt: number } | undefined;
 
 function machineClientSecret(): Promise<string> {
-  clientSecret ??= secrets
-    .send(new GetSecretValueCommand({ SecretId: SECRET_ARN }))
+  clientSecret ??= cognito
+    .send(new DescribeUserPoolClientCommand({ UserPoolId: MACHINE_USER_POOL_ID, ClientId: MACHINE_CLIENT_ID }))
     .then((r) => {
-      if (!r.SecretString) throw new Error('machine client secret is empty');
-      return r.SecretString;
+      const secret = r.UserPoolClient?.ClientSecret;
+      if (!secret) throw new Error('machine client has no secret');
+      return secret;
     })
     .catch((e) => {
       clientSecret = undefined;
@@ -61,7 +63,11 @@ async function accessToken(): Promise<string> {
     headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', scope: MACHINE_CLIENT_SCOPE }).toString(),
   });
-  if (!res.ok) throw new Error(`token endpoint answered ${res.status}`);
+  if (!res.ok) {
+    // A rotated client secret answers 401: read it again on the next attempt.
+    if (res.status === 401) clientSecret = undefined;
+    throw new Error(`token endpoint answered ${res.status}`);
+  }
   const body = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!body.access_token) throw new Error('token endpoint returned no access_token');
   token = { value: body.access_token, expiresAt: Date.now() + (body.expires_in ?? 300) * 1000 };
