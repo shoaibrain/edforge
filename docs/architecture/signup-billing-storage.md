@@ -84,7 +84,7 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
 | `tenantId` | derived from the sign-up id by the provisioner; stored here by the result consumer when the tenant is provisioned |
 | `ipHash` | HMAC of the source address, key from a secret; never the raw address |
-| `createdAt`, `verifiedAt`, `approvedAt`, `decidedBy` | |
+| `createdAt`, `verifiedAt`, `approvedAt`, `rejectedAt`, `rejectedReason` | who decided is on the `AUDIT#` rows |
 
 `gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`, rewritten to `{approvedAt}#{requestId}` when the request becomes `approved`, so the re-emit sweep ages a request from its approval. This one index serves the owner's approval list and the expiry sweep.
 
@@ -155,3 +155,23 @@ Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 
 2. **Identifier for non-PABSON schools.** The owner set the IEMIS code as the unique, verifiable identifier for PABSON (the only archetype shipped). For a `GENERIC` school with no IEMIS code there is no equivalent; until one is chosen, `GENERIC` sign-ups go to owner approval with no automatic uniqueness lock. Whether the code is also verified against CEHRD's list at sign-up is not decided.
 3. **Decided (owner delegated, 2026-12-16): what "active student" means.** See the definition in section 3.2. Price per student and the free-tier size stay with #1952.
 4. **Who may change `METADATA.status`** after this change (section 5).
+
+## 9. Switching sign-up on (slice 4b)
+
+Nothing public exists until `CDK_PARAM_SIGNUP_ENABLED=true`. With it on, `controlplane-stack` also needs `CDK_PARAM_SIGNUP_ORIGIN` (the one origin allowed to call the API), `CDK_PARAM_SIGNUP_VERIFY_URL` (the page that reads `?id=&token=` from the e-mail and POSTs them to `/signup/verify`), `CDK_PARAM_SIGNUP_FROM` (a verified SES sender) and `CDK_PARAM_TURNSTILE_SECRET_ARN`; synth stops if one is missing.
+
+Owner steps before the first real sign-up (none can be done by an agent):
+1. Create the Turnstile site and put its secret key in Secrets Manager; give the ARN to the deploy.
+2. Verify the SES sender and, if the account is still in the SES sandbox, request production access.
+3. Seed `PLATFORM#CAPS` / `TRIALS` with `trialCap` (and `schoolCap`); until then every verification answers AT_CAPACITY.
+4. Deploy `controlplane-stack`, then `analytics-stack`.
+
+Reviewing GENERIC schools (no public route by design; the script invokes `edforge-signup-worker` and needs `lambda:InvokeFunction` on it):
+
+- `npx tsx scripts/signup/review.ts list` lists verified sign-ups waiting for approval (GSI1, `SIGNUP#pending_approval`).
+- `npx tsx scripts/signup/review.ts approve <signupId> --actor <name>` sets `approved`, takes a trial slot and emits `SignupApproved`.
+- `npx tsx scripts/signup/review.ts reject <signupId> --actor <name> --reason "<why>"` sets `rejected` with `rejectedReason`, drops `contactEmail`, and starts the 30-day `ttl` on the request and on its own e-mail lock, so the address can sign up again later.
+
+Each decision writes `SIGNUP#{id}` / `AUDIT#{at}#{approve|reject}` with `actor` (a short name, never an e-mail address), `action`, `at` and `reason`, in the same transaction as the status change. Audit rows carry no `ttl`.
+
+Routes: `POST /signup` (202, then the mail), `POST /signup/verify` (200 with the status). Answers: 400 invalid input or CAPTCHA, 409 school already registered, 410 expired link, 429 rate limit, 503 at capacity. A repeated e-mail answers 202 like a new one. Throttle: 5 requests per second, burst 10, plus the per-IP and per-e-mail counters in section 3.

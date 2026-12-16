@@ -11,7 +11,12 @@ export const GENERIC_IMPORT_SYNC_MAX_ROWS = 200;
 export const GENERIC_IMPORT_MAX_ROWS = 1000;
 
 export const genericStudentImportSchema = z.object({
-  /** Rows as the template names them: firstName, lastName, birthDate (YYYY-MM-DD), gender, gradeLevel, guardianName, guardianPhone, guardianEmail. */
+  /**
+   * Rows as the template names them: firstName, lastName, birthDate (YYYY-MM-DD), gender, gradeLevel,
+   * guardianName, guardianPhone, guardianEmail, guardianRelationship; a second guardian as guardian2Name,
+   * guardian2Phone, guardian2Email, guardian2Relationship; and section, the classroom name (for example `A`)
+   * the student joins in every open classroom of their grade in `enrollInAcademicYearId`.
+   */
   students: z.array(z.record(z.unknown())).max(GENERIC_IMPORT_MAX_ROWS),
   schoolId: z.string(),
   /** Classify every row and write nothing (up to 1000 rows). With `enrollInAcademicYearId`, returning students are classified for that year. */
@@ -45,6 +50,14 @@ export const IMPORT_ROW_REASON_CODES = [
   /** ACAD-6.B07 — the row matches more than one record, one of them a leaver: choose explicitly. */
   'ambiguous_match',
   'reenroll_failed',
+  /** The row names a section, but no academic year was chosen to place the student in. */
+  'section_needs_year',
+  /** No open classroom of the row's grade has that section name in the chosen year. */
+  'section_not_found',
+  /** The student was written, but joining one or more of the section's classrooms was refused. */
+  'section_enroll_failed',
+  /** The guardian relationship is not one the school can record. */
+  'relationship_unknown',
 ] as const;
 export type ImportRowReasonCode = (typeof IMPORT_ROW_REASON_CODES)[number];
 
@@ -75,6 +88,8 @@ export const genericImportResultSchema = z.object({
   duplicates: z.array(z.object({ row: z.number().int(), matches: z.array(z.object({ studentId: z.string(), name: z.string(), confidence: z.string() })) })),
   rows: z.array(importRowResultSchema),
   counts: z.object({ new: z.number().int(), update: z.number().int(), fix: z.number().int(), skip: z.number().int() }),
+  /** Students placed in their section's classrooms (at least one classroom joined). */
+  placed: z.number().int().optional(),
 });
 export type GenericImportResultDto = z.infer<typeof genericImportResultSchema>;
 
@@ -92,7 +107,7 @@ export type GenericImportJobAckDto = z.infer<typeof genericImportJobAckSchema>;
 // ============================================================================
 
 /** The import fields a file column can be matched to (the import page's `IMPORT_FIELDS`). */
-export const IMPORT_MAPPING_FIELDS = ['firstName', 'lastName', 'fullName', 'dateOfBirth', 'gender', 'gradeLevel', 'reportingId', 'guardianName', 'guardianPhone', 'guardianEmail'] as const;
+export const IMPORT_MAPPING_FIELDS = ['firstName', 'lastName', 'fullName', 'dateOfBirth', 'gender', 'gradeLevel', 'section', 'reportingId', 'guardianName', 'guardianPhone', 'guardianEmail', 'guardianRelationship', 'guardian2Name', 'guardian2Phone', 'guardian2Email', 'guardian2Relationship'] as const;
 export type ImportMappingField = (typeof IMPORT_MAPPING_FIELDS)[number];
 
 /** A source: `template`, `register`, `other`, or the school's own name for another system, as a slug. */
