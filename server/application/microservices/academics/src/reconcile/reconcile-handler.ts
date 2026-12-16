@@ -2,7 +2,9 @@ import { CloudWatchClient, GetMetricDataCommand, type MetricDataQuery } from '@a
 import { CognitoIdentityProviderClient, ListGroupsCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import type { Context } from 'aws-lambda';
+import { countActiveStudents } from '../enrollment/active-students';
 import { loadTenantRows, RECONCILE_CHECKS, reconcileTenant, type ReconcileCheck, type ReconcileCounts } from './academic-reconcile';
 
 /**
@@ -44,7 +46,18 @@ export interface AcademicReconcileDeps {
   /** Milliseconds left before the function times out. */
   remainingMs?: () => number;
   log?: (line: string) => void;
+  /**
+   * #1958 — present only when ACTIVE_STUDENT_COUNT_ENABLED=true (off by
+   * default). Publishes one tenant's active-student count, with the date it was
+   * counted, for the platform's usage meter. A failure is counted as a failed
+   * tenant, so it folds into the existing nightly alarm.
+   */
+  emitActiveStudents?: (tenantId: string, activeStudents: number, asOf: string) => Promise<void>;
 }
+
+/** The event the platform's usage meter consumes (rule on source and detail-type; see lib/bootstrap-template/usage-meter.ts). */
+export const ACTIVE_STUDENTS_EVENT_SOURCE = 'edforge.academics-reconcile';
+export const ACTIVE_STUDENTS_DETAIL_TYPE = 'ActiveStudentsCounted';
 
 export interface AcademicReconcileRun {
   tenants: number;
@@ -117,8 +130,13 @@ export async function runAcademicReconcile(deps: AcademicReconcileDeps): Promise
       break;
     }
     try {
-      const counts = reconcileTenant(await loadTenantRows(deps.doc, deps.env.TABLE_NAME, tenantId, undefined, today), today);
+      const rows = await loadTenantRows(deps.doc, deps.env.TABLE_NAME, tenantId, undefined, today);
+      const counts = reconcileTenant(rows, today);
       for (const code of RECONCILE_CHECKS) totals[code] += counts[code];
+      if (deps.emitActiveStudents) {
+        const testStudents = new Set(rows.students.filter((st) => st.isTestRecord).map((st) => st.studentId));
+        await deps.emitActiveStudents(tenantId, countActiveStudents(rows.enrollments, testStudents), today);
+      }
     } catch (err) {
       failedTenants++;
       log(JSON.stringify({ msg: 'academic reconcile tenant failed', error: (err as { name?: string })?.name ?? 'Error' }));
@@ -130,6 +148,21 @@ export async function runAcademicReconcile(deps: AcademicReconcileDeps): Promise
   const increased = RECONCILE_CHECKS.filter((c) => before[c] !== undefined && totals[c] > before[c]!);
   deps.writeLine(emf(INCREASED_METRIC, increased.length, {}, deps.now().getTime()));
   return { tenants: tenants.length, failedTenants, totals, increased };
+}
+
+function activeStudentsEmitter(busName: string, region: string | undefined): NonNullable<AcademicReconcileDeps['emitActiveStudents']> {
+  const events = new EventBridgeClient({ region });
+  return async (tenantId, activeStudents, asOf) => {
+    const out = await events.send(new PutEventsCommand({
+      Entries: [{
+        EventBusName: busName,
+        Source: ACTIVE_STUDENTS_EVENT_SOURCE,
+        DetailType: ACTIVE_STUDENTS_DETAIL_TYPE,
+        Detail: JSON.stringify({ tenantId, activeStudents, asOf }),
+      }],
+    }));
+    if (out.FailedEntryCount) throw new Error('active-student event was not accepted');
+  };
 }
 
 export const reconcileHandler = async (_event?: unknown, context?: Pick<Context, 'getRemainingTimeInMillis'>): Promise<AcademicReconcileRun> => {
@@ -146,6 +179,7 @@ export const reconcileHandler = async (_event?: unknown, context?: Pick<Context,
     now: () => new Date(),
     writeLine: (line) => process.stdout.write(`${line}\n`),
     ...(context && { remainingMs: () => context.getRemainingTimeInMillis() }),
+    ...(process.env.ACTIVE_STUDENT_COUNT_ENABLED === 'true' && process.env.EVENT_BUS_NAME && { emitActiveStudents: activeStudentsEmitter(process.env.EVENT_BUS_NAME, region) }),
     log: (line) => console.log(line),
   });
   console.log(JSON.stringify({ msg: 'academic reconcile done', tenants: run.tenants, failedTenants: run.failedTenants, increased: run.increased }));

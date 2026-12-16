@@ -345,6 +345,8 @@ export class TenantTemplateStack extends cdk.Stack {
               userPool: identityProvider.tenantUserPool,
               academicsTableArn: storage.table.tableArn,
               academicsTableName: storage.table.tableName,
+              eventBusName: props.eventBusName,
+              activeStudentCount: process.env.CDK_PARAM_ACTIVE_STUDENT_COUNT === "true",
             });
             if (process.env.CDK_PARAM_ACAD_RECONCILE_ALARM === "true") {
               new AcademicReconcileAlarm(this, "AcademicReconcileAlarm", { tier: props.tier, fn: academicReconcile.service.fn, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
