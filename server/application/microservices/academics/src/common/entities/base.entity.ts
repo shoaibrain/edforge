@@ -119,7 +119,11 @@ export type EntityType =
   // #1625 — Ed-Fi Contact, its dedupe lookups and StudentContactAssociation
   | 'CONTACT'
   | 'CONTACT_LOOKUP'
-  | 'STUDENT_CONTACT';
+  | 'STUDENT_CONTACT'
+  // #1948 — a school's tag, one person's hold of it, and a saved group
+  | 'PEOPLE_TAG'
+  | 'PEOPLE_TAG_ASSIGN'
+  | 'PEOPLE_GROUP';
 
 /**
  * Entity key builder for consistent key generation
@@ -411,6 +415,24 @@ export const EntityKeyBuilder = {
   studentContactPrefix: (studentId: string): string => `STUDENT_CONTACT#${studentId}#`,
 
   /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
+  /** #1948 — a school's tag definition. */
+  peopleTag: (schoolId: string, tagId: string): string => {
+    warnIfMissing('peopleTag', { schoolId, tagId });
+    return `TAG#${schoolId}#${tagId}`;
+  },
+
+  /** #1948 — one person's hold of a tag; `begins_with` on the person prefix lists their tags. */
+  peopleTagAssignment: (schoolId: string, personType: string, personId: string, tagId: string): string => {
+    warnIfMissing('peopleTagAssignment', { schoolId, personType, personId, tagId });
+    return `TAG_ASSIGN#${schoolId}#${personType}#${personId}#${tagId}`;
+  },
+
+  /** #1948 — a saved group (static list or rule). */
+  peopleGroup: (schoolId: string, groupId: string): string => {
+    warnIfMissing('peopleGroup', { schoolId, groupId });
+    return `GROUP#${schoolId}#${groupId}`;
+  },
+
   siblingDismissal: (schoolId: string, pairKey: string): string => {
     warnIfMissing('siblingDismissal', { schoolId, pairKey });
     return `SIBLING_DISMISSAL#${schoolId}#${pairKey}`;

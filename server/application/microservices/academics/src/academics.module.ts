@@ -34,6 +34,7 @@ import { PromotionModule } from './promotion/promotion.module';
 import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
+import { PeopleTagsModule } from './people-tags/people-tags.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
@@ -67,6 +68,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ExternalExamsModule,
     BoardExamsModule,
     FamiliesModule,
+    PeopleTagsModule,
     StandardsModule,
     MessagingModule,
     AcademicAuditModule,

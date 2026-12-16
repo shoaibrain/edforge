@@ -85,6 +85,7 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { PeopleTagsModule } from '../people-tags/people-tags.module';
 import { FamiliesService } from '../families/families.service';
 import { FamilySearchService } from '../families/family-search';
 import { SiblingDismissalsService } from '../families/sibling-dismissals';
@@ -157,6 +158,9 @@ const consumerModules = [
   // consumer-less by the epic's adversarial review, Appendix B #9; audit is
   // structured logs) — excluded from the AcademicsEventsService check below.
   { module: FamiliesModule, name: 'FamiliesModule' },
+  // #1948 — tags and saved groups; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: PeopleTagsModule, name: 'PeopleTagsModule' },
   // ACAD-S8 — curriculum standards; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StandardsModule, name: 'StandardsModule' },
@@ -281,6 +285,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'DashboardModule' &&
         m.name !== 'BoardExamsModule' &&
         m.name !== 'FamiliesModule' &&
+        m.name !== 'PeopleTagsModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'AcademicAuditModule' &&

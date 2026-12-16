@@ -507,3 +507,11 @@ export class UpdateClassworkItemDtoZ extends createZodDto(sharedTypes.updateClas
 export class ReorderClassworkItemsDtoZ extends createZodDto(sharedTypes.reorderClassworkItemsSchema) {}
 export class CreateClassworkTopicDtoZ extends createZodDto(sharedTypes.createClassworkTopicSchema) {}
 export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateClassworkTopicSchema) {}
+
+// #1948 — tags and saved groups
+export class CreatePeopleTagDtoZ extends createZodDto(sharedTypes.createPeopleTagSchema) {}
+export class UpdatePeopleTagDtoZ extends createZodDto(sharedTypes.updatePeopleTagSchema) {}
+export class UpdatePeopleTagMembersDtoZ extends createZodDto(sharedTypes.updatePeopleTagMembersSchema) {}
+export class CreatePeopleGroupDtoZ extends createZodDto(sharedTypes.createPeopleGroupSchema) {}
+export class UpdatePeopleGroupDtoZ extends createZodDto(sharedTypes.updatePeopleGroupSchema) {}
+export class PreviewPeopleGroupDtoZ extends createZodDto(sharedTypes.previewPeopleGroupSchema) {}
