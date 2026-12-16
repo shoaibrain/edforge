@@ -135,7 +135,7 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
             controlPlaneApiUrl: 'https://cp.example.com/prod',
             tokenEndpoint: 'https://auth.example.com/oauth2/token',
             machineClientId: 'machine-client',
-            machineClientSecret: cdk.SecretValue.unsafePlainText('not-a-real-secret'),
+            machineUserPoolId: 'us-east-2_TestPool1',
             machineClientScope: 'tenants/write',
           }
         : undefined,
@@ -163,14 +163,18 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     expect(platformStatements[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } });
   });
 
-  it('passes the secret by ARN, never the secret value, in the environment', () => {
+  it('stores no copy of the machine client secret and reads it from its own user pool only', () => {
     const t = synthWithSignup(true);
+    t.resourceCountIs('AWS::SecretsManager::Secret', 0);
     const fn = (Object.values(t.findResources('AWS::Lambda::Function')) as Array<{ Properties: Record<string, any> }>).find(
       (f) => f.Properties.FunctionName === 'edforge-signup-provisioner',
     )!;
-    expect(JSON.stringify(fn.Properties.Environment.Variables)).not.toContain('not-a-real-secret');
-    expect(fn.Properties.Environment.Variables.SBT_MACHINE_CLIENT_SECRET_ARN).toBeDefined();
+    expect(fn.Properties.Environment.Variables.MACHINE_USER_POOL_ID).toBe('us-east-2_TestPool1');
     expect(fn.Properties.Environment.Variables.MACHINE_CLIENT_SCOPE).toBe('tenants/write');
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
+    const describe = policies.flatMap((p) => p.Properties.PolicyDocument.Statement).filter((s) => s.Action === 'cognito-idp:DescribeUserPoolClient');
+    expect(describe).toHaveLength(1);
+    expect(JSON.stringify(describe[0].Resource)).toContain('userpool/us-east-2_TestPool1');
   });
 
   it('parks events that outlive their retries in a DLQ (no alarm of its own), and lets the role put only its refusal event', () => {

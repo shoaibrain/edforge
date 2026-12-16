@@ -166,7 +166,7 @@ export class ControlPlaneStack extends cdk.Stack {
             controlPlaneApiUrl: this.regApiGatewayUrl,
             tokenEndpoint: this.auth.tokenEndpoint,
             machineClientId: this.auth.machineClientId,
-            machineClientSecret: this.auth.machineClientSecret,
+            machineUserPoolId: this.auth.userPool.userPoolId,
             machineClientScope: this.auth.createTenantScope,
           }
         : undefined,

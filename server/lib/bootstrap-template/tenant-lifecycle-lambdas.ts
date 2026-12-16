@@ -15,7 +15,6 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
-import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as path from 'path';
 import { Construct } from 'constructs';
 import type * as sbt from '@cdklabs/sbt-aws';
@@ -35,7 +34,8 @@ export interface SignupProvisionerProps {
   readonly controlPlaneApiUrl: string;
   readonly tokenEndpoint: string;
   readonly machineClientId: string;
-  readonly machineClientSecret: cdk.SecretValue;
+  /** The control-plane user pool that holds the machine client; its secret is read from there at run time. */
+  readonly machineUserPoolId: string;
   /** The one scope the token asks for: SBT's tenant-write scope. */
   readonly machineClientScope: string;
 }
@@ -177,17 +177,11 @@ export class TenantLifecycleLambdas extends Construct {
   /**
    * Public sign-up hand-off. Its role holds: GetItem on the platform table
    * limited to SIGNUP# keys, PutEvents on the SBT bus, Publish on the
-   * provisioning-alerts topic, and read of one secret. Nothing else; it never
+   * provisioning-alerts topic, and DescribeUserPoolClient on the control-plane pool
+   * (to read the machine client secret, with no stored copy). Nothing else; it never
    * writes the platform table.
    */
   private createSignupProvisioner(signup: SignupProvisionerProps, bus: events.IEventBus, alertTopicArn: string): lambda.Function {
-    // A copy of SBT's client secret: if SBT's client secret is rotated this copy goes stale,
-    // the token call answers 401, and the event lands in the DLQ below until it is refreshed.
-    const secret = new secretsmanager.Secret(this, 'SbtMachineClientSecret', {
-      description: 'SBT control-plane machine client secret, read only by the sign-up provisioner',
-      secretStringValue: signup.machineClientSecret,
-    });
-
     const fn = new lambdaNodejs.NodejsFunction(this, 'SignupProvisioner', {
       functionName: SIGNUP_PROVISIONER_FUNCTION_NAME,
       runtime: lambda.Runtime.NODEJS_22_X,
@@ -204,7 +198,7 @@ export class TenantLifecycleLambdas extends Construct {
         TOKEN_ENDPOINT: signup.tokenEndpoint,
         MACHINE_CLIENT_ID: signup.machineClientId,
         MACHINE_CLIENT_SCOPE: signup.machineClientScope,
-        SBT_MACHINE_CLIENT_SECRET_ARN: secret.secretArn,
+        MACHINE_USER_POOL_ID: signup.machineUserPoolId,
         PROVISIONING_ALERT_TOPIC_ARN: alertTopicArn,
       },
     });
@@ -240,7 +234,12 @@ export class TenantLifecycleLambdas extends Construct {
       }),
     );
     fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:Publish'], resources: [alertTopicArn] }));
-    secret.grantRead(fn);
+    fn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cognito-idp:DescribeUserPoolClient'],
+        resources: [cdk.Stack.of(this).formatArn({ service: 'cognito-idp', resource: 'userpool', resourceName: signup.machineUserPoolId })],
+      }),
+    );
     return fn;
   }
 }
