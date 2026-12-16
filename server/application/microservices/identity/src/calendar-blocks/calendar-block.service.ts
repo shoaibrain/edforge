@@ -100,10 +100,10 @@ const MAX_BLOCK_DAYS = 45;
  * late start (on the school's own days), or a make-up day (any day). A short
  * day's own bell is set per day with PATCH /calendar-dates/{date}.
  */
-const HELD_ON_SCHOOL_DAYS = new Set(['school_program', 'monthly_test', 'early_release', 'late_start']);
+const HELD_ON_SCHOOL_DAYS = new Set(['exam_window', 'school_program', 'monthly_test', 'early_release', 'late_start']);
 
 export function blockKeepsSchoolDay(childEventType: string, weekend: boolean): boolean {
-  if (childEventType === 'exam_window' || childEventType === 'make_up_day') return true;
+  if (childEventType === 'make_up_day') return true;
   return HELD_ON_SCHOOL_DAYS.has(childEventType) && !weekend;
 }
 

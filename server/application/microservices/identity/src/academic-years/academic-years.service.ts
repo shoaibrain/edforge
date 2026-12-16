@@ -2998,13 +2998,15 @@ export class AcademicYearsService {
             }
             const now = new Date().toISOString();
             const dayOfWeek = getDayOfWeek(date);
+            const weekend = isWeekendDate(date, resolvedSchoolDays);
             const newRow = createCalendarDateEntity(context.tenantId, schoolId, {
               date,
               academicYearId,
               calendarEvents: [examEvent],
-              isInstructionalDay: true,
+              // A weekend inside the exam dates stays closed; a make-up day opens it.
+              isInstructionalDay: !weekend,
               isHoliday: false,
-              isWeekend: isWeekendDate(date, resolvedSchoolDays),
+              isWeekend: weekend,
               dayOfWeek,
               gradingPeriodId: termId,
               gradingPeriodName: termName,
