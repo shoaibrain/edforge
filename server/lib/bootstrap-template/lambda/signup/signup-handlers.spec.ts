@@ -1,0 +1,77 @@
+import { buildApiHandler } from './signup-api';
+import { buildVerifyHandler } from './signup-verify';
+import { buildWorkerHandler } from './signup-worker';
+import { SignupDeps } from './signup-core';
+
+const cfg = { successDetailType: 'sbt_aws_provisionSuccess', failureDetailType: 'sbt_aws_provisionFailure', refusedDetailType: 'SignupProvisionRefused' };
+const NOW = new Date('2026-12-17T08:00:00.000Z');
+
+function deps(responses: Record<string, (c: any) => any> = {}) {
+  const sent: any[] = [];
+  const mail: any[] = [];
+  const d: SignupDeps = {
+    ddb: { send: async (c: any) => { sent.push(c); const f = responses[c.constructor.name]; return f ? f(c) : {}; } },
+    table: 't', now: () => NOW, newId: () => 'sid-1', newToken: () => 'tok-1',
+    verifyCaptcha: async (t) => t === 'ok', isDisposableDomain: () => false,
+    sendVerification: async (...a) => { mail.push(a); }, emitApproved: async () => undefined,
+  };
+  return { d, sent, mail };
+}
+const body = (o: object) => ({ body: JSON.stringify(o), requestContext: { http: { sourceIp: '203.0.113.7' } } });
+const good = { schoolName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON', emisSchoolCode: 'ab-123', captchaToken: 'ok' };
+
+describe('public sign-up handler', () => {
+  it('accepts a valid request with 202 and sends the verification mail', async () => {
+    const { d, mail } = deps();
+    const res = await buildApiHandler(d)(body(good));
+    expect(res.statusCode).toBe(202);
+    expect(mail).toHaveLength(1);
+  });
+
+  it('maps expected failures to their status and never leaks internals', async () => {
+    expect((await buildApiHandler(deps().d)(body({ ...good, captchaToken: 'bad' }))).statusCode).toBe(400);
+    expect((await buildApiHandler(deps().d)({ body: '{not json' })).statusCode).toBe(400);
+    expect((await buildApiHandler(deps().d)({ body: 'x'.repeat(5000) })).statusCode).toBe(400);
+    const limited = deps({ UpdateCommand: () => { throw Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' }); } });
+    expect((await buildApiHandler(limited.d)(body(good))).statusCode).toBe(429);
+    const boom = deps({ UpdateCommand: () => { throw new Error('secret table name edforge-platform-basic'); } });
+    const res = await buildApiHandler(boom.d)(body(good));
+    expect(res.statusCode).toBe(500);
+    expect(res.body).not.toMatch(/edforge-platform|secret/);
+  });
+});
+
+describe('verify handler', () => {
+  it('answers 400 for a link it does not know and 200 with the status otherwise', async () => {
+    expect((await buildVerifyHandler(deps({ GetCommand: () => ({}) }).d)({ body: JSON.stringify({ signupId: 's', token: 't' }) })).statusCode).toBe(400);
+    const done = deps({ GetCommand: () => ({ Item: { status: 'approved' } }) });
+    const res = await buildVerifyHandler(done.d)({ body: JSON.stringify({ signupId: 's', token: 't' }) });
+    expect(res).toMatchObject({ statusCode: 200, body: JSON.stringify({ status: 'approved' }) });
+  });
+});
+
+describe('worker handler', () => {
+  const approved = { GetCommand: () => ({ Item: { status: 'approved', contactEmail: 'a@b.np' } }) };
+
+  it('applies provisionSuccess, provisionFailure and refusals that carry a signupId', async () => {
+    for (const type of [cfg.successDetailType, cfg.failureDetailType, cfg.refusedDetailType]) {
+      const { d, sent } = deps(approved);
+      const out = await buildWorkerHandler(d, cfg)({ 'detail-type': type, detail: { signupId: 's1', tenantId: 'tenant-uuid-0001', reason: 'x' } });
+      expect(out).toEqual({ applied: type });
+      expect(sent.some((c) => c.constructor.name === 'TransactWriteCommand')).toBe(true);
+    }
+  });
+
+  it('ignores answers for tenants that did not come from a sign-up, and unknown types', async () => {
+    const { d, sent } = deps();
+    expect(await buildWorkerHandler(d, cfg)({ 'detail-type': cfg.successDetailType, detail: { tenantId: 'x' } })).toEqual({ ignored: true });
+    expect(await buildWorkerHandler(d, cfg)({ 'detail-type': 'other', detail: { signupId: 's' } })).toEqual({ ignored: true });
+    expect(sent).toEqual([]);
+  });
+
+  it('re-emits on the schedule, and approves only through a direct invoke', async () => {
+    const { d } = deps({ QueryCommand: () => ({ Items: [] }) });
+    expect(await buildWorkerHandler(d, cfg)({ 'detail-type': 'Scheduled Event' })).toEqual({ reemitted: 0 });
+    await expect(buildWorkerHandler(d, cfg)({ action: 'delete' } as any)).rejects.toThrow('unknown action');
+  });
+});

@@ -453,6 +453,11 @@ export class AnalyticsStack extends cdk.Stack {
       namespace: 'AWS/SQS', metricName: 'NumberOfMessagesSent', dimensionsMap: { QueueName: 'edforge-usage-meter-dlq' },
       statistic: 'Sum', period: cdk.Duration.minutes(5),
     });
+    // #1958: errors in the sign-up worker leave a finished sign-up unrecorded (fixed name, controlplane-stack; absent until sign-up is switched on).
+    controlPlaneTerms.signupWorker = new cloudwatch.Metric({
+      namespace: 'AWS/Lambda', metricName: 'Errors', dimensionsMap: { FunctionName: 'edforge-signup-worker' },
+      statistic: 'Sum', period: cdk.Duration.minutes(5),
+    });
     controlPlaneTerms.documents = this.documentsStorage.failureMetric;
     // A verified sign-up that outlived its retries parks in this DLQ (fixed name, controlplane-stack). New dead letters per period, so one parked message does not hold the alarm.
     controlPlaneTerms.signupDlq = new cloudwatch.Metric({
@@ -465,7 +470,7 @@ export class AnalyticsStack extends cdk.Stack {
     const controlPlaneErrorsAlarm = new cloudwatch.Alarm(this, 'TenantSeederErrorAlarm', {
       alarmName: 'edforge-control-plane-functions-errors',
       alarmDescription:
-        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, a usage-meter event was dead-lettered to edforge-usage-meter-dlq (an active-student count was lost; replay it from the queue), a verified public sign-up was dead-lettered to edforge-signup-provisioner-dlq (provisioning failed after its retries; fix the cause, then redrive the queue), or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
+        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, a usage-meter event was dead-lettered to edforge-usage-meter-dlq (an active-student count was lost; replay it from the queue), a verified public sign-up was dead-lettered to edforge-signup-provisioner-dlq (provisioning failed after its retries; fix the cause, then redrive the queue), the sign-up worker errored (a finished sign-up may be unrecorded; check edforge-signup-worker logs), or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
       metric: new cloudwatch.MathExpression({
         expression: Object.keys(controlPlaneTerms).map((k) => `FILL(${k}, 0)`).join(' + '),
         usingMetrics: controlPlaneTerms,
