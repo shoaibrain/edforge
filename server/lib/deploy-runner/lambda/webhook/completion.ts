@@ -30,7 +30,7 @@ const SAFE_RAW_STACKS_RE = /^[a-z0-9,-]{1,128}$/;
 const DEPLOY_RECEIPT_RE = /^health=(ok|unhealthy|n\/a);smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
 const RETEST_RECEIPT_RE = /^smoke=(\d{1,4}\/\d{1,4}|missing|n\/a);roles=(\d{1,4}\/\d{1,4}|missing|n\/a);verdict=(GREEN|RED)$/;
 const PR_RE = /^[1-9]\d{0,6}$/;
-export type RunnerMode = 'diff' | 'deploy' | 'retest' | 'publish';
+export type RunnerMode = 'diff' | 'deploy' | 'retest' | 'publish' | 'inspect';
 
 export interface CodeBuildStateChangeEvent {
   source?: string;
@@ -161,6 +161,18 @@ export function parseRetestReceipt(raw: string | undefined): RetestReceipt | nul
   return { smoke: match[1], roles: match[2], verdict: match[3] as RetestReceipt['verdict'] };
 }
 
+const INSPECT_LINE_RE = /^[A-Za-z0-9 /_.=:,()-]{1,110}$/;
+const MAX_INSPECT_LINES = 40;
+
+/** Parses the exported `INSPECT_RESULT` ("line|line|..."): counts and names only. */
+export function parseInspectResult(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split('|')
+    .map((line) => line.trim())
+    .filter((line) => INSPECT_LINE_RE.test(line))
+    .slice(0, MAX_INSPECT_LINES);
+}
+
 const RETEST_FAILURE_RE = /^[A-Za-z0-9 /_{}.<=>()'-]{1,110}$/;
 const MAX_RETEST_FAILURES = 30;
 
@@ -254,6 +266,13 @@ export function formatCompletionComment(
     }
   }
 
+  if (mode === 'inspect') {
+    const check = /^(dlq|tables|alarms)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
+    const result = parseInspectResult(build.exportedEnv?.INSPECT_RESULT);
+    lines.push('', `Check: \`${check}\` (read-only, no item data)`);
+    lines.push(...(status === 'SUCCEEDED' && result.length > 0 ? ['```', ...result, '```'] : ['No result: the inspect build did not finish.']));
+  }
+
   if (mode === 'publish') {
     const reason = /^[A-Za-z0-9 :_.@/-]{1,120}$/.test(build.exportedEnv?.PUBLISH_FAILURE ?? '') ? build.exportedEnv?.PUBLISH_FAILURE : undefined;
     if (status !== 'SUCCEEDED' && reason) lines.push('', `Reason: \`${reason}\``);
@@ -321,7 +340,7 @@ export async function handleBuildStateChange(
   }
 
   const mode = build.env.MODE;
-  if (mode !== 'diff' && mode !== 'deploy' && mode !== 'retest' && mode !== 'publish') {
+  if (mode !== 'diff' && mode !== 'deploy' && mode !== 'retest' && mode !== 'publish' && mode !== 'inspect') {
     deps.log(`ignored completion event: build ${buildId} has non-runner mode`);
     return { commented: false, reason: 'invalid_mode', buildId };
   }

@@ -37,6 +37,7 @@ function fakeDeps(builds: BuildInfo[] = [], opts: { switchValue?: string; mainSh
   const logs: string[] = [];
   const deps: Deps = {
     getParameter: async (name) => (name === cfg.tokenParam ? 'gh-token' : 'webhook-secret'),
+    putRecord: async () => undefined,
     getSwitch: async () => opts.switchValue ?? '',
     githubGet: async <T,>(path: string) => {
       if (path.endsWith('/git/ref/heads/main')) return { object: { sha: opts.mainSha ?? SHA } } as T;
@@ -237,6 +238,25 @@ describe('handleBuildStateChange', () => {
     const { deps, comments } = fakeDeps([build]);
     await handleBuildStateChange(stateEvent(), cfg, deps);
     expect(comments[0].body).toContain('Health: `ok` · Smoke: `7/7` · Verdict: **GREEN**');
+  });
+
+  it('posts an inspect result as counts only, drops unsafe lines, and never chains', async () => {
+    const build = runnerBuild(
+      {
+        exportedEnv: {
+          INSPECT_RESULT: `queue edforge-finance-webhook-dlq visible=3 inflight=0|table edforge-finance-basic gsi=GSI4 status=ACTIVE items=0|leak ${SAMPLE_ACCOUNT} <script>|`,
+        },
+      },
+      { MODE: 'inspect', INSPECT_CHECK: 'dlq' },
+    );
+    const { deps, comments, started } = fakeDeps([build], { switchValue: 'on' });
+    await handleBuildStateChange(stateEvent(), cfg, deps);
+    expect(started).toHaveLength(0);
+    expect(comments[0].body).toContain('**inspect** build #14');
+    expect(comments[0].body).toContain('queue edforge-finance-webhook-dlq visible=3 inflight=0');
+    expect(comments[0].body).toContain('gsi=GSI4 status=ACTIVE items=0');
+    expect(comments[0].body).not.toContain('<script>');
+    expect(comments[0].body).not.toContain(SAMPLE_ACCOUNT);
   });
 
   it('reports a retest receipt with smoke and role counts', async () => {

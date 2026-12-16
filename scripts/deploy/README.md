@@ -188,7 +188,7 @@ Setup after the code is merged. These steps need an identity that can write SSM:
 Rotate the token before it expires. Turning `CDK_PARAM_DEPLOY_RUNNER_WEBHOOK`
 off and redeploying removes the function and its URL.
 
-## Agent trigger (diff only)
+## Agent trigger (diff, inspect, and an approved run)
 
 GitHub neutralises `/deploy` comments that agents post, and agents hold no AWS
 login. With the webhook bridge on, the stack also creates the IAM user
@@ -203,11 +203,68 @@ scripts/deploy/agent-trigger.sh --requester "<thread>" \
 ```
 
 `handleAgentTrigger` ([core.ts](../../server/lib/deploy-runner/lambda/webhook/core.ts))
-starts a read-only diff only: ref `main`, allowlisted stacks, no
-`--allow-iam-changes` or `--allow-ddb-changes`, and it refuses `run`. It posts
-a trail comment on the control issue. An agent reads the diff, then hands the
-owner the `/deploy run` line; the owner posts it. The runner stack itself still
-deploys from the owner's Mac.
+starts, with a trail comment on the control issue each time:
+
+- a read-only **diff**: ref `main`, allowlisted stacks, no `--allow-iam-changes`
+  or `--allow-ddb-changes`;
+- a read-only **inspect** (below);
+- a **run**, only inside the owner's approval (below).
+
+It never approves for itself. The runner stack itself still deploys from the
+owner's Mac.
+
+### Owner approval for an agent run (DR-059)
+
+The owner posts one line on the control issue (a signed comment, as for any
+`/deploy` command):
+
+```text
+/deploy approve <diff build id> [minutes]     # default 60, at most 240
+```
+
+The signed GitHub webhook records the approval when the comment is **created**:
+only the owner's login, owner association, repository, control issue and a fresh
+comment (under 5 minutes old) pass, as for any `/deploy` command, and the function
+writes one record per diff build id (`/edforge/<profile>/runner/approvals/<id>`,
+expiry plus a used flag). Edits are ignored (only `created` events are handled),
+and the agent path never re-reads comments, so an edited old comment counts for
+nothing. Only the webhook function's role can write that prefix; every other
+parameter write stays denied to it, and agents hold no SSM access.
+
+The agent trigger may then start `/deploy run <stacks> <diff build id>` for that
+one diff build until the approval expires. The bridge applies the same blocker as
+auto-deploy (`autoDeployBlocker` in
+[auto.ts](../../server/lib/deploy-runner/lambda/webhook/auto.ts)): the diff
+succeeded, every gate passed, every stack is `noop` or `function-only`, no
+`--allow-*` flag, `main` has not moved, no deploy is running, the last deploy and
+retest were GREEN, and every commit since the last deploy belongs to a reviewed
+PR. An approval covers one run: the record is marked used when the run starts, and
+a diff build that already has a deploy build among the last 50 runner builds is
+refused. Anything else (IAM, tables, other stacks) stays the owner's own
+`/deploy run`. The started build carries `AGENT_RUN=true` and
+`APPROVAL_EXPIRES_AT`.
+
+Owner check, not for agents to probe: GitHub comments written by agent sessions go
+out under the owner's account, so confirm that the outbound `/deploy` comment filter
+also blocks `/deploy approve`, on both create and edit. The record is created by a
+created event, so an approval comment that slips through the filter on create would
+count.
+
+### Read-only inspection (`MODE=inspect`)
+
+```bash
+scripts/deploy/agent-trigger.sh --requester "<thread>" --command "/deploy inspect dlq"
+```
+
+Checks: `dlq` (visible and in-flight messages of each dead-letter queue),
+`tables` (status and item count of each `edforge-*` table and index; DynamoDB
+refreshes counts about every six hours), `alarms` (alarms in ALARM).
+[inspect.sh](inspect.sh) runs inside the runner with its existing role plus
+`dynamodb:DescribeTable` on `edforge-*` tables; the explicit deny on item reads
+stays. Nothing is built, diffed or deployed, and no new key exists. The result is
+posted on the control issue as names and counts only (route-safe characters,
+at most 40 lines). Adding the `DescribeTable` statement is an IAM change to the
+runner stack: the owner deploys it once from the Mac with `--allow-iam-changes`.
 
 ## Auto-deploy on reviewed merge, and retest after GREEN
 

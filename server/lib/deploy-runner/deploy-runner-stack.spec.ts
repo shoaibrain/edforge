@@ -102,7 +102,10 @@ describe('DeployRunnerStack', () => {
     const health = statements.find((s) => s.Sid === 'ReadOnlyHealthCheck');
     const exportsRead = statements.find((s) => s.Sid === 'ExportImportersForPreflight');
     expect(exportsRead?.Action).toEqual(['cloudformation:ListImports', 'cloudformation:ListExports']);
-    const actions = [...(health?.Action as string[]), ...(exportsRead?.Action as string[])];
+    const tables = statements.find((s) => s.Sid === 'ReadTableMetadataForInspect');
+    expect(tables?.Action).toBe('dynamodb:DescribeTable');
+    expect(JSON.stringify(tables?.Resource)).toContain('table/edforge-*');
+    const actions = [...(health?.Action as string[]), ...(exportsRead?.Action as string[]), tables?.Action as string];
     for (const action of actions) {
       expect(action).toMatch(/:(List|Describe|Get)[A-Za-z]*$/);
     }
@@ -280,7 +283,7 @@ describe('DeployRunnerStack webhook bridge', () => {
   it('can only start and read builds of the runner and read its three parameters', () => {
     const statements = bridgeRole();
     const allows = statements.filter((s) => s.Effect === 'Allow');
-    expect(allows.map((s) => s.Sid)).toEqual(['StartAndReadRunnerBuilds', 'ReadWebhookSecrets', 'WriteOwnLogs']);
+    expect(allows.map((s) => s.Sid)).toEqual(['StartAndReadRunnerBuilds', 'ReadWebhookSecrets', 'ReadWriteOwnerApprovals', 'WriteOwnLogs']);
     const build = allows.find((s) => s.Sid === 'StartAndReadRunnerBuilds');
     expect(build?.Action).toEqual(['codebuild:StartBuild', 'codebuild:BatchGetBuilds', 'codebuild:ListBuildsForProject']);
     expect(JSON.stringify(build?.Resource)).toContain('project/edforge-deploy-runner');
@@ -291,8 +294,16 @@ describe('DeployRunnerStack webhook bridge', () => {
     expect(ssmResources).toContain('parameter/edforge/prod/runner/github-token');
     expect(ssmResources).toContain('parameter/edforge/prod/runner/auto-deploy');
     expect(ssmResources).not.toContain('*');
-    const deny = statements.find((s) => s.Effect === 'Deny');
-    expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:*', 'cognito-idp:*', 'codebuild:UpdateProject']));
+    const deny = statements.find((s) => s.Sid === 'ExplicitDenyDirectCustomerDataAccess');
+    expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:*', 'cognito-idp:*', 'codebuild:UpdateProject', 'ssm:DeleteParameter']));
+    // DR-059: the only parameters this function may write are the owner-approval records.
+    const approvals = allows.find((s) => s.Sid === 'ReadWriteOwnerApprovals');
+    expect(approvals?.Action).toEqual(['ssm:GetParameter', 'ssm:PutParameter']);
+    expect(JSON.stringify(approvals?.Resource)).toContain('parameter/edforge/prod/runner/approvals/*');
+    const putDeny = statements.find((s) => s.Sid === 'ExplicitDenyParameterWritesOutsideApprovals');
+    expect(putDeny?.Effect).toBe('Deny');
+    expect(putDeny?.Action).toBe('ssm:PutParameter');
+    expect(JSON.stringify(putDeny?.NotResource)).toContain('parameter/edforge/prod/runner/approvals/*');
   });
 
   it('is trusted only by Lambda in its own account', () => {

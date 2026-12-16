@@ -32,10 +32,14 @@ const cfg: Config = {
 function fakeDeps(builds: BuildInfo[] = []) {
   const started: Array<{ sourceVersion: string; env: Record<string, string> }> = [];
   const replies: string[] = [];
+  const records = new Map<string, string>();
   let replyFails = false;
   const deps: Deps = {
     getParameter: async (name) => (name === cfg.secretParam ? SECRET : 'gh-token'),
-    getSwitch: async () => '',
+    putRecord: async (name, value) => {
+      records.set(name, value);
+    },
+    getSwitch: async (name) => records.get(name) ?? '',
     githubGet: async () => {
       throw new Error('unexpected githubGet');
     },
@@ -52,7 +56,7 @@ function fakeDeps(builds: BuildInfo[] = []) {
     now: () => NOW,
     log: () => undefined,
   };
-  return { deps, started, replies, failReplies: () => (replyFails = true) };
+  return { deps, started, replies, records, failReplies: () => (replyFails = true) };
 }
 
 function commentPayload(overrides: Record<string, unknown> = {}, comment: Record<string, unknown> = {}) {
@@ -352,6 +356,38 @@ describe('handleRequest /deploy run', () => {
   });
 });
 
+describe('approve and inspect commands', () => {
+  it('parses approve with the default and an explicit window, and refuses more than 240 minutes', () => {
+    expect(parseCommand('/deploy approve edforge-deploy-runner:abc-1')).toEqual({ kind: 'approve', diffBuildId: 'edforge-deploy-runner:abc-1', minutes: 60 });
+    expect(parseCommand('/deploy approve edforge-deploy-runner:abc-1 90')).toMatchObject({ minutes: 90 });
+    expect(() => parseCommand('/deploy approve edforge-deploy-runner:abc-1 999')).toThrow(CommandError);
+    expect(() => parseCommand('/deploy approve edforge-deploy-runner:abc-1 0')).toThrow(CommandError);
+  });
+
+  it('parses only the allowlisted inspect checks', () => {
+    expect(parseCommand('/deploy inspect tables')).toEqual({ kind: 'inspect', check: 'tables' });
+    expect(() => parseCommand('/deploy inspect items')).toThrow(CommandError);
+  });
+
+  it('acknowledges an owner approval without starting a build', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const body = '/deploy approve edforge-deploy-runner:abc-1 45';
+    const res = await handleRequest(signed(commentPayload({}, { body })), cfg, deps);
+    expect(res.statusCode).toBe(200);
+    expect(started).toHaveLength(0);
+    expect(replies[0]).toContain('45 minutes');
+  });
+
+  it('ignores an approval from anyone but the owner', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const payload = commentPayload({ sender: { login: 'intruder' } }, { user: { login: 'intruder' }, body: '/deploy approve edforge-deploy-runner:abc-1' });
+    const res = await handleRequest(signed(payload), cfg, deps);
+    expect(res.statusCode).toBe(403);
+    expect(started).toHaveLength(0);
+    expect(replies).toHaveLength(0);
+  });
+});
+
 describe('handleAgentTrigger', () => {
   const ev = (agentTrigger: Record<string, string>) => ({ agentTrigger });
   const good = { requester: 'deploy thread', command: '/deploy diff tenant-template-stack-basic main' };
@@ -372,16 +408,170 @@ describe('handleAgentTrigger', () => {
     expect(replies[1]).toContain('Started **diff** build');
   });
 
-  it('never starts a run, even for a valid succeeded diff build', async () => {
-    const { deps, started, replies } = fakeDeps([diffBuild({}, { STACKS: 'tenant-template-stack-basic' })]);
-    const res = await handleAgentTrigger(
-      ev({ ...good, command: '/deploy run tenant-template-stack-basic edforge-deploy-runner:diff-build' }),
-      cfg,
-      deps,
-    );
-    expect(res.statusCode).toBe(403);
-    expect(started).toHaveLength(0);
-    expect(replies[0]).toMatch(/^Not started/);
+  describe('run inside an owner approval (DR-059)', () => {
+    const MERGE = 'a'.repeat(40);
+    const HEAD = 'c0ffee' + '0'.repeat(34);
+    const PREV = 'd'.repeat(40);
+    const DIFF_ID = 'edforge-deploy-runner:diff-build-1';
+    const runCmd = { ...good, command: `/deploy run all-basic-ordered ${DIFF_ID}` };
+    const prior = {
+      id: 'edforge-deploy-runner:green-0',
+      number: 1,
+      projectName: cfg.projectName,
+      status: 'SUCCEEDED',
+      resolvedSourceVersion: PREV,
+      startTimeMs: 0,
+      env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'all-basic-ordered' },
+    } as BuildInfo;
+    const approveName = `/edforge/prod/runner/approvals/${DIFF_ID.replace(':', '_')}`;
+    const record = (over: Record<string, unknown> = {}) => JSON.stringify({ exp: NOW + 25 * 60_000, used: false, ...over });
+    const goodDiff = (over: Partial<BuildInfo> = {}, exported: Record<string, string> = {}): BuildInfo => ({
+      id: DIFF_ID,
+      number: 11,
+      projectName: cfg.projectName,
+      status: 'SUCCEEDED',
+      resolvedSourceVersion: MERGE,
+      startTimeMs: 1000,
+      env: { MODE: 'diff', PROFILE: 'prod', STACKS: 'all-basic-ordered', ALLOW_IAM_CHANGES: 'false', ALLOW_DDB_CHANGES: 'false' },
+      exportedEnv: {
+        DIFF_SUMMARY: 'shared-infra-stack:+0~0-0:pass;tenant-template-stack-basic:+0~10-0:pass',
+        DIFF_CLASS: 'shared-infra-stack:noop;tenant-template-stack-basic:function-only',
+        ...exported,
+      },
+      ...over,
+    });
+    function setup(opts: { rec?: string | null; builds?: BuildInfo[]; mainSha?: string; reviews?: unknown[] } = {}) {
+      const f = fakeDeps(opts.builds ?? [goodDiff(), prior]);
+      if (opts.rec !== null) f.records.set(approveName, opts.rec ?? record());
+      f.deps.githubGet = (async (path: string) => {
+        if (path.includes('/git/ref/heads/main')) return { object: { sha: opts.mainSha ?? MERGE } };
+        if (path.includes(`/compare/${PREV}...`)) return { status: 'ahead', total_commits: 1, commits: [{ sha: MERGE }] };
+        if (/\/commits\/[0-9a-f]{40}\/pulls$/.test(path)) {
+          return [{ number: 7, merged_at: '2026-11-28T04:30:00Z', base: { ref: 'main' }, head: { sha: HEAD } }];
+        }
+        if (path.includes('/pulls/7/reviews')) {
+          return opts.reviews ?? [{ body: `SAFE-TO-MERGE at head ${HEAD.slice(0, 7)}`, submitted_at: '2026-11-28T04:00:00Z', author_association: 'OWNER' }];
+        }
+        if (path.includes('/issues/7/comments')) return [];
+        throw new Error(`unexpected githubGet path: ${path}`);
+      }) as Deps['githubGet'];
+      return f;
+    }
+
+    it('starts the deploy for an approved, gate-clean, function-only diff and marks it as an agent run', async () => {
+      const { deps, started, replies, records } = setup();
+      const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
+      expect(res.statusCode).toBe(202);
+      expect(JSON.parse(records.get(approveName) as string)).toMatchObject({ used: true });
+      expect(started).toHaveLength(1);
+      expect(started[0].sourceVersion).toBe(MERGE);
+      expect(started[0].env).toMatchObject({
+        MODE: 'deploy',
+        DIFF_BUILD_ID: DIFF_ID,
+        ALLOW_IAM_CHANGES: 'false',
+        ALLOW_DDB_CHANGES: 'false',
+        AGENT_RUN: 'true',
+      });
+      expect(started[0].env.APPROVAL_EXPIRES_AT).toBe(new Date(NOW + 25 * 60_000).toISOString());
+      expect(replies.join('\n')).toContain('inside the owner');
+    });
+
+    it.each([
+      ['no approval', { rec: null }],
+      ['an expired approval', { rec: record({ exp: NOW - 1 }) }],
+      ['an already used approval', { rec: record({ used: true }) }],
+      ['a malformed record', { rec: 'not json' }],
+    ])('refuses with %s', async (_name, opts) => {
+      const { deps, started, replies } = setup(opts as Parameters<typeof setup>[0]);
+      const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
+      expect(res.statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+      expect(replies[0]).toMatch(/^Not started/);
+    });
+
+    it('refuses an approval recorded for another diff build', async () => {
+      const { deps, started } = setup({ rec: null });
+      const other = approveName.replace('diff-build-1', 'other-build');
+      await deps.putRecord(other, record());
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+    });
+
+    it('covers one run only: the second run on the same approval is refused', async () => {
+      const { deps, started } = setup();
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(202);
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(403);
+      expect(started).toHaveLength(1);
+    });
+
+    it('records an approval only from a signed, fresh, created owner comment, never from an edit or a comment re-read', async () => {
+      const body = `/deploy approve ${DIFF_ID} 30`;
+      const ok = fakeDeps();
+      await handleRequest(signed(commentPayload({}, { body })), cfg, ok.deps);
+      expect(JSON.parse(ok.records.get(approveName) as string)).toEqual({ exp: NOW + 30 * 60_000, used: false });
+
+      const edited = fakeDeps();
+      expect((await handleRequest(signed(commentPayload({ action: 'edited' }, { body })), cfg, edited.deps)).statusCode).toBe(204);
+      const stale = fakeDeps();
+      const old = commentPayload({}, { body, created_at: new Date(NOW - 3_600_000).toISOString() });
+      expect((await handleRequest(signed(old), cfg, stale.deps)).statusCode).toBe(409);
+      const forged = fakeDeps();
+      expect((await handleRequest(signed(commentPayload({}, { body }), { secret: 'wrong' }), cfg, forged.deps)).statusCode).toBe(401);
+      const stranger = fakeDeps();
+      const other = commentPayload({ sender: { login: 'intruder' } }, { body, user: { login: 'intruder' } });
+      expect((await handleRequest(signed(other), cfg, stranger.deps)).statusCode).toBe(403);
+      for (const f of [edited, stale, forged, stranger]) expect(f.records.size).toBe(0);
+    });
+
+    it.each([
+      ['an IAM change', goodDiff({}, { DIFF_CLASS: 'shared-infra-stack:other;tenant-template-stack-basic:function-only' }), /changes more than function code/],
+      ['a failed gate', goodDiff({}, { DIFF_SUMMARY: 'shared-infra-stack:+0~0-0:pass;tenant-template-stack-basic:+0~10-0:FAIL' }), /gates did not pass/],
+      ['an allow flag', goodDiff({ env: { MODE: 'diff', PROFILE: 'prod', STACKS: 'all-basic-ordered', ALLOW_IAM_CHANGES: 'true', ALLOW_DDB_CHANGES: 'false' } }), /allows IAM or DynamoDB/],
+      ['a failed diff build', goodDiff({ status: 'FAILED' }), /did not succeed/],
+    ])('refuses a diff with %s even with an approval', async (_name, diff, reason) => {
+      const { deps, started, replies } = setup({ builds: [diff as BuildInfo, prior] });
+      const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
+      expect(res.statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+      expect(replies[0]).toMatch(reason as RegExp);
+    });
+
+    it('refuses when main moved on, when the last deploy was RED, and when a commit has no safe verdict', async () => {
+      for (const [opts, reason] of [
+        [{ mainSha: 'b'.repeat(40) }, /main has moved/],
+        [{ builds: [goodDiff(), { ...prior, status: 'FAILED' } as BuildInfo] }, /not GREEN/],
+        [{ reviews: [] }, /./],
+      ] as const) {
+        const { deps, started, replies } = setup(opts as Parameters<typeof setup>[0]);
+        const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
+        expect(res.statusCode).toBe(403);
+        expect(started).toHaveLength(0);
+        expect(replies[0]).toMatch(reason);
+      }
+    });
+
+    it('also refuses a diff build that already has a deploy build', async () => {
+      const used = { ...prior, id: 'edforge-deploy-runner:used', startTimeMs: 2000, env: { ...prior.env, DIFF_BUILD_ID: DIFF_ID } } as BuildInfo;
+      const { deps, started, replies } = setup({ builds: [goodDiff(), prior, used] });
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+      expect(replies[0]).toMatch(/already deployed/);
+    });
+
+    it('never lets the agent approve for itself', async () => {
+      const { deps, started } = setup();
+      const res = await handleAgentTrigger(ev({ ...good, command: `/deploy approve ${DIFF_ID}` }), cfg, deps);
+      expect(res.statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+    });
+  });
+
+  it('starts a read-only inspect for the agent', async () => {
+    const { deps, started, replies } = fakeDeps();
+    const res = await handleAgentTrigger(ev({ ...good, command: '/deploy inspect dlq' }), cfg, deps);
+    expect(res.statusCode).toBe(202);
+    expect(started[0].env).toMatchObject({ MODE: 'inspect', INSPECT_CHECK: 'dlq', ALLOW_IAM_CHANGES: 'false', ALLOW_DDB_CHANGES: 'false' });
+    expect(replies.join('\n')).toContain('Started **inspect** build');
   });
 
   it('refuses IAM and DynamoDB allow flags and refs other than main', async () => {

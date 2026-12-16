@@ -12,9 +12,10 @@
 #   scripts/deploy/codebuild-run.sh diff-class  # stack:noop|function-only|other;... for DIFF_CLASS
 #   scripts/deploy/codebuild-run.sh retest-receipt # smoke/roles/verdict string for RETEST_RECEIPT
 #   scripts/deploy/codebuild-run.sh retest-failures # failed check lines for RETEST_FAILURES
+#   scripts/deploy/codebuild-run.sh inspect-result # sanitized counts for INSPECT_RESULT (MODE=inspect)
 #   scripts/deploy/codebuild-run.sh normalize-stacks <STACKS>   # print the ordered stack list
 #
-# Inputs (build env): PROFILE, STACKS, MODE (diff|deploy|retest|publish), GIT_REF, DIFF_BUILD_ID,
+# Inputs (build env): PROFILE, STACKS, MODE (diff|deploy|retest|publish|inspect), INSPECT_CHECK, GIT_REF, DIFF_BUILD_ID,
 # ALLOW_IAM_CHANGES, ALLOW_DDB_CHANGES, plus RUNNER_PROFILE / RUNNER_PROJECT_NAME
 # baked into the project by server/lib/deploy-runner/deploy-runner-stack.ts.
 #
@@ -29,7 +30,9 @@
 # smoke and the read-only role retest (post-deploy-roles.ts) on the commit
 # that just went GREEN. A MODE=publish build deploys nothing: it publishes
 # @aibrains/shared-types and @aibrains/pdf-renderer to npm when their versions
-# are not on the registry yet.
+# are not on the registry yet. A MODE=inspect build deploys nothing and reads no
+# item data: it prints queue depth, table and index item counts, or alarms in ALARM
+# (scripts/deploy/inspect.sh), for agents that hold no AWS login.
 
 set -euo pipefail
 
@@ -104,8 +107,8 @@ check_common_inputs() {
   [[ -n "${PROFILE:-}" ]] || fail "PROFILE is required"
   [[ "$PROFILE" == "$RUNNER_PROFILE" ]] || fail "PROFILE '$PROFILE' does not match this runner's profile '$RUNNER_PROFILE'"
   case "${MODE:-}" in
-    diff|deploy|retest|publish) ;;
-    *) fail "MODE must be 'diff', 'deploy', 'retest' or 'publish' (got '${MODE:-}')" ;;
+    diff|deploy|retest|publish|inspect) ;;
+    *) fail "MODE must be 'diff', 'deploy', 'retest', 'publish' or 'inspect' (got '${MODE:-}')" ;;
   esac
 }
 
@@ -158,7 +161,7 @@ print("\t".join([
 BINFMT_IMAGE="tonistiigi/binfmt:qemu-v9.2.2-52@sha256:1b804311fe87047a4c96d38b4b3ef6f62fca8cd125265917a9e3dc3c996c39e6"
 
 cmd_emulation() {
-  [[ "${MODE:-}" == "retest" || "${MODE:-}" == "publish" ]] && { echo "==> MODE=${MODE}: no Docker bundling"; return 0; }
+  [[ "${MODE:-}" == "retest" || "${MODE:-}" == "publish" || "${MODE:-}" == "inspect" ]] && { echo "==> MODE=${MODE}: no Docker bundling"; return 0; }
   echo "==> Registering arm64 emulation for Docker bundling"
   docker run --privileged --rm "$BINFMT_IMAGE" --install arm64 >/dev/null
   # Registration lands in the Docker host's kernel; the build container cannot
@@ -173,6 +176,10 @@ cmd_emulation() {
 # bundles stale types). Then refuses if any workspace package imported by the
 # CDK app or the services still has no built entry point.
 cmd_packages() {
+  if [[ "${MODE:-}" == "inspect" ]]; then
+    echo "==> MODE=inspect: nothing to build"
+    return 0
+  fi
   if [[ "${MODE:-}" == "publish" ]]; then
     echo "==> MODE=publish: shared-types is built by the publish step"
     return 0
@@ -429,6 +436,26 @@ run_step() {
   return "$rc"
 }
 
+# MODE=inspect: read-only counts for agents (scripts/deploy/inspect.sh). The check name
+# is an allowlist; the output keeps only lines of safe characters.
+cmd_inspect() {
+  case "${INSPECT_CHECK:-}" in
+    dlq|tables|alarms) ;;
+    *) fail "INSPECT_CHECK must be dlq, tables or alarms (got '${INSPECT_CHECK:-}')" ;;
+  esac
+  echo ""
+  echo "==> inspect: ${INSPECT_CHECK} (read-only, metadata and counts only)"
+  bash "$REPO_ROOT/scripts/deploy/inspect.sh" "$INSPECT_CHECK" > "$STATE_DIR/inspect-result" || fail "inspect ${INSPECT_CHECK} failed"
+  cat "$STATE_DIR/inspect-result"
+}
+
+# Emits the inspect result for CodeBuild's exported INSPECT_RESULT variable:
+# up to 40 lines joined by "|", each of route-safe characters only.
+cmd_inspect_result() {
+  [[ "${MODE:-}" == "inspect" && -s "$STATE_DIR/inspect-result" ]] || return 0
+  grep -E '^[A-Za-z0-9 /_.=:,()-]{1,110}$' "$STATE_DIR/inspect-result" | head -n 40 | paste -sd '|' - | cut -c1-3500
+}
+
 cmd_run() {
   check_common_inputs
   [[ -f "$STATE_DIR/stacks" ]] || fail "preflight did not run"
@@ -441,6 +468,10 @@ cmd_run() {
   fi
   if [[ "$MODE" == "publish" ]]; then
     cmd_publish
+    return 0
+  fi
+  if [[ "$MODE" == "inspect" ]]; then
+    cmd_inspect
     return 0
   fi
 
@@ -719,6 +750,7 @@ case "${1:-}" in
   retest-receipt) cmd_retest_receipt ;;
   retest-failures) cmd_retest_failures ;;
   publish-failure) [[ "${MODE:-}" == "publish" && -s "$STATE_DIR/publish-failure" ]] && cat "$STATE_DIR/publish-failure" || true ;;
+  inspect-result) cmd_inspect_result ;;
   normalize-stacks) normalize_stacks "${2:-}" ;;
-  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|diff-class|retest-receipt|retest-failures|normalize-stacks <STACKS>" >&2; exit 2 ;;
+  *) echo "Usage: $0 preflight|emulation|packages|run|summary|diff-summary|receipt|diff-class|retest-receipt|retest-failures|inspect-result|normalize-stacks <STACKS>" >&2; exit 2 ;;
 esac

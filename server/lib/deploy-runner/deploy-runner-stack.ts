@@ -137,6 +137,13 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: ['*'],
             }),
             new iam.PolicyStatement({
+              // MODE=inspect (scripts/deploy/inspect.sh): per-table and per-index item counts, metadata only.
+              // The explicit deny below keeps every item read (Scan, Query, GetItem) blocked.
+              sid: 'ReadTableMetadataForInspect',
+              actions: ['dynamodb:DescribeTable'],
+              resources: [`arn:${partition}:dynamodb:*:${account}:table/edforge-*`],
+            }),
+            new iam.PolicyStatement({
               sid: 'ReadOwnBuildsForDiffFirstGate',
               actions: ['codebuild:BatchGetBuilds'],
               resources: [projectArn],
