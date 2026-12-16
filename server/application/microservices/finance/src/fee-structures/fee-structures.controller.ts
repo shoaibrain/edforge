@@ -13,10 +13,10 @@ import { TenantCredentials, RequirePermission, type TenantContext } from '@app/a
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import { CopyFeeYearDtoZ, CreateFeeStructureDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
+import { CopyFeeYearDtoZ, CreateFeeStructureDtoZ, FeeStructureImportDtoZ, UpdateFeeStructureDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { ZodValidationPipe } from 'nestjs-zod';
-import type { FeeStructure, FeeStructureUsageResponse } from '@aibrains/shared-types';
+import type { FeeStructure, FeeStructureImportResultDto, FeeStructureUsageResponse } from '@aibrains/shared-types';
 
 function validateBody<T>(body: unknown, metatype: new () => T): T {
   return new ZodValidationPipe().transform(body, { type: 'body', metatype }) as T;
@@ -36,11 +36,15 @@ export class FeeStructuresController {
     @Body() body: unknown,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<FeeStructure | Awaited<ReturnType<FeeStructuresService['copyYear']>>> {
+  ): Promise<FeeStructure | FeeStructureImportResultDto | Awaited<ReturnType<FeeStructuresService['copyYear']>>> {
     const context = buildRequestContext(tenant, req, schoolId);
     if (action === 'copy-year') {
       const dto = validateBody<CopyFeeYearDtoZ>(body, CopyFeeYearDtoZ);
       return this.feeStructuresService.copyYear(schoolId, dto, context);
+    }
+    if (action === 'import') {
+      const dto = validateBody<FeeStructureImportDtoZ>(body, FeeStructureImportDtoZ);
+      return this.feeStructuresService.importFees(schoolId, dto, context);
     }
     if (action) {
       throw new BadRequestException({ code: FinanceErrors.INVALID_ACTION, message: `Unknown action ${action}` });
