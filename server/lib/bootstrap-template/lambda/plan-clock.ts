@@ -213,7 +213,11 @@ async function drainOutbox(deps: PlanClockDeps, fresh: Record<string, any>[], su
     summary.eventsSent += batch.length;
     for (const r of batch) {
       try {
-        await deps.ddb.send(new DeleteCommand({ TableName: deps.table, Key: { pk: r.pk, sk: r.sk } }));
+        // IAM cannot scope a delete by sort key, so the condition keeps it to outbox rows.
+        await deps.ddb.send(new DeleteCommand({
+          TableName: deps.table, Key: { pk: r.pk, sk: r.sk },
+          ConditionExpression: 'begins_with(sk, :o)', ExpressionAttributeValues: { ':o': 'OUTBOX#' },
+        }));
       } catch (e) {
         summary.failures.push(`outbox-delete ${r.pk}: ${e instanceof Error ? e.message : String(e)} (the event will be sent again)`);
       }
