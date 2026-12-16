@@ -5,12 +5,17 @@
 # "Nest can't resolve dependencies ... index [N]" at boot (identity, 2026-12-16).
 # Allowlisted cycles are the ones already bridged with forwardRef().
 set -euo pipefail
-cd "$(dirname "$0")/../../server/application"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# madge 8.0.0 and typescript 5.9.3 live in scripts/ci/tools with their own
+# lockfile, so they cannot move the monorepo's pinned versions.
+(cd "$ROOT/scripts/ci/tools" && npm ci --ignore-scripts --no-audit --no-fund --silent)
+MADGE="$ROOT/scripts/ci/tools/node_modules/.bin/madge"
+cd "$ROOT/server/application"
 
-ALLOW="../../scripts/ci/import-cycles-allowlist.txt"
+ALLOW="$ROOT/scripts/ci/import-cycles-allowlist.txt"
 fail=0
 for svc in identity academics finance; do
-  out="$(npx --yes madge@8.0.0 --circular --json --extensions ts --ts-config tsconfig.json \
+  out="$("$MADGE" --circular --json --extensions ts --ts-config tsconfig.json \
     --exclude '\.spec\.ts$|/test/' "microservices/$svc/src/main.ts" || true)"
   cycles="$(printf '%s' "$out" | node -e '
     const c = JSON.parse(require("fs").readFileSync(0, "utf8"));

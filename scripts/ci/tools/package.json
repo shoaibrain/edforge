@@ -1,0 +1,9 @@
+{
+  "name": "edforge-ci-tools",
+  "private": true,
+  "description": "CI-only tools, kept out of the root workspace so they cannot move the monorepo's pinned versions",
+  "devDependencies": {
+    "madge": "8.0.0",
+    "typescript": "5.9.3"
+  }
+}
