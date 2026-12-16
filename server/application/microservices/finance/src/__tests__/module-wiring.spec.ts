@@ -59,6 +59,7 @@ import { DiscountRulesModule } from '../discount-rules/discount-rules.module';
 import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { RefundsModule } from '../refunds/refunds.module';
 import { CollectionNotesModule } from '../collection-notes/collection-notes.module';
+import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
 import { FinanceAuditModule } from '../audit/audit.module';
 import { LedgerAuditService } from '../audit/ledger-audit.service';
 import { BulkOperationsModule } from '../bulk-ops/bulk-ops.module';
@@ -135,6 +136,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       // Sprint D.4 — BulkOperationsModule's FinanceJobsService writes
       // FinanceJob rows; DynamoDBClientService is its first ctor dep.
@@ -175,6 +177,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       // Phase E hotfix incident #2 — FinanceAuditModule declares
       // PermissionGuard but pre-fix omitted IdentityClientService,
       // crashing the container on Nest bootstrap.
@@ -243,6 +246,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
     ];
 
@@ -529,6 +533,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
     ];
 
@@ -665,6 +670,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
     ];
