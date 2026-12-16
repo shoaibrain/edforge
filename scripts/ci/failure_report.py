@@ -6,7 +6,8 @@ failing gate it takes the redacted tail of the log and, when a GitHub token and 
 request number are available, posts (or updates) one comment on the pull request, so
 agents that hold no Google Cloud login can read why a build failed.
 
-Env: CI_CAPTURE_DIR (default /workspace/ci), EXPECTED_GATES (comma-separated gate ids; one with no
+Env: HEAD_BRANCH (used to find the pull request when PR_NUMBER is empty), PROJECT_ID (reads the
+secrets through the metadata server when the image has no gcloud), CI_CAPTURE_DIR (default /workspace/ci), EXPECTED_GATES (comma-separated gate ids; one with no
 result file counts as failed, because its step crashed or never ran), PR_NUMBER, REPO (owner/name), COMMIT_SHA, BUILD_ID,
 GH_TOKEN and GH_LOGIN (tests and local use) else the CI GitHub App: its id and private key are
 read with gcloud from the secrets edforge-ci-app-id and edforge-ci-app-key, and a one-hour token
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 TAIL_LINES = 60
@@ -137,7 +139,34 @@ def app_jwt(app_id: str, key_pem: str) -> str:
     return f"{head}.{claims}.{_b64url(sig)}".replace("\n", "")
 
 
+def _metadata_secret(name: str, project: str) -> str:
+    """Reads a secret through the build's metadata server, for images that have no gcloud."""
+    req = urllib.request.Request(
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+        headers={"Metadata-Flavor": "Google"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as res:
+        access = json.loads(res.read())["access_token"]
+    req = urllib.request.Request(
+        f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/{name}/versions/latest:access",
+        headers={"Authorization": f"Bearer {access}"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as res:
+        return base64.b64decode(json.loads(res.read())["payload"]["data"]).decode().strip()
+
+
 def secret(name: str) -> str:
+    project = os.environ.get("PROJECT_ID", "")
+    if not shutil.which("gcloud"):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{4,29}", project):
+            print(f"failure report: secret {name} not read: no gcloud and no PROJECT_ID")
+            return ""
+        try:
+            return _metadata_secret(name, project)
+        except Exception as err:
+            detail = getattr(err, "code", "") or redact(str(err))[:200]
+            print(f"failure report: secret {name} not read ({type(err).__name__}: {detail})")
+            return ""
     out = subprocess.run(
         ["gcloud", "secrets", "versions", "access", "latest", f"--secret={name}"],
         capture_output=True, text=True, timeout=30,
@@ -147,12 +176,11 @@ def secret(name: str) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
-def app_token(repo: str):
-    """Installation token and bot login of the CI GitHub App, or None. The token can only
-    write pull request comments on this one repository and expires in an hour."""
-    missing = [t for t in ("gcloud", "openssl") if not shutil.which(t)]
-    if missing:
-        print(f"failure report: tools missing in this image: {', '.join(missing)}")
+def app_token(repo: str, permissions=None):
+    """Installation token and bot login of the CI GitHub App, or None. The token is limited to
+    this one repository and to `permissions` (default: pull request comments), for an hour."""
+    if not shutil.which("openssl"):
+        print("failure report: tools missing in this image: openssl")
         return None
     app_id, key = secret("edforge-ci-app-id"), secret("edforge-ci-app-key")
     if not app_id or not key:
@@ -162,11 +190,41 @@ def app_token(repo: str):
     install = github("GET", f"/repos/{repo}/installation", jwt) or {}
     minted = github(
         "POST", f"/app/installations/{install['id']}/access_tokens", jwt,
-        {"repositories": [repo.split("/", 1)[1]], "permissions": {"pull_requests": "write"}},
+        {"repositories": [repo.split("/", 1)[1]], "permissions": permissions or {"pull_requests": "write"}},
     ) or {}
     if not slug or not minted.get("token"):
         return None
     return minted["token"], f"{slug}[bot]"
+
+
+def find_pr(repo: str, branch: str, token: str) -> str:
+    """The open pull request whose head is `branch`, when the trigger passed no number."""
+    if not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch) or ".." in branch:
+        return ""
+    owner = repo.split("/", 1)[0]
+    pulls = github("GET", f"/repos/{repo}/pulls?state=open&head={owner}:{urllib.parse.quote(branch, safe='')}", token) or []
+    return str(pulls[0]["number"]) if len(pulls) == 1 else ""
+
+
+def write_token(path: str, repo: str, permission: str) -> int:
+    """--write-token PATH PERMISSION: writes a read-only installation token for other steps (0600)."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"[a-z_]+:read", permission):
+        print("app token: needs REPO=owner/name and a :read permission")
+        return 2
+    try:
+        creds = app_token(repo, dict([permission.split(":")]))
+    except Exception as err:
+        detail = getattr(err, "code", "") or redact(str(err))[:200]
+        print(f"app token: not minted ({type(err).__name__}: {detail})")
+        return 1
+    if not creds:
+        print("app token: not minted (see the lines above)")
+        return 1
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(creds[0])
+    print(f"app token: minted with {permission}")
+    return 0
 
 
 def main() -> int:
@@ -185,12 +243,16 @@ def main() -> int:
 
     body = build_comment(failed, os.environ.get("COMMIT_SHA", ""), os.environ.get("BUILD_ID", ""))
     pr, repo = os.environ.get("PR_NUMBER", ""), os.environ.get("REPO", "")
-    if re.fullmatch(r"\d{1,7}", pr) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+    branch = os.environ.get("HEAD_BRANCH", "")
+    if (re.fullmatch(r"\d{1,7}", pr) or (not pr and branch)) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         try:
             creds = (os.environ["GH_TOKEN"], os.environ.get("GH_LOGIN", "")) if os.environ.get("GH_TOKEN") else app_token(repo)
-            if creds:
+            if creds and not pr:
+                pr = find_pr(repo, branch, creds[0])
+                print(f"failure report: pull request for this branch: {pr or 'none found'}")
+            if creds and pr:
                 print(f"failure report: {post(repo, pr, creds[0], body, creds[1])}")
-            else:
+            elif not creds:
                 print("failure report: CI GitHub App not configured, comment not posted")
         except Exception as err:  # a reporting problem never hides the real failure
             detail = getattr(err, "code", "") or redact(str(err))[:200]
@@ -201,4 +263,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--write-token":
+        sys.exit(write_token(sys.argv[2], os.environ.get("REPO", ""), sys.argv[3]))
     sys.exit(main())
