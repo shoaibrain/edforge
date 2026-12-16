@@ -82,6 +82,8 @@ export interface PlanClockSummary {
   periodsClosedFree: number;
   /** Ended billing years left due because the price is not configured. */
   periodsPendingPrice: number;
+  /** Drafts with more than a week of missing snapshots: the owner must accept the coverage to issue them. */
+  draftsIncomplete: number;
   failures: string[];
 }
 
@@ -239,7 +241,7 @@ async function drainOutbox(deps: PlanClockDeps, fresh: Record<string, any>[], su
 export async function runPlanClock(deps: PlanClockDeps, config: PlanClockConfig): Promise<PlanClockSummary> {
   const day = nepalDay(deps.now());
   const tomorrow = addDays(day, 1);
-  const summary: PlanClockSummary = { day, trialsEnded: 0, trialsWarned: 0, madeReadonly: 0, skipped: 0, eventsSent: 0, eventsPending: 0, trialsPendingCap: 0, invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, failures: [] };
+  const summary: PlanClockSummary = { day, trialsEnded: 0, trialsWarned: 0, madeReadonly: 0, skipped: 0, eventsSent: 0, eventsPending: 0, trialsPendingCap: 0, invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, draftsIncomplete: 0, failures: [] };
   const fresh: Record<string, any>[] = [];
   const attempt = async (tenantId: string, what: string, fn: () => Promise<void>) => {
     try {
@@ -318,13 +320,14 @@ export async function runPlanClock(deps: PlanClockDeps, config: PlanClockConfig)
 
   // Paid schools whose billing year ended: one draft invoice each, for the owner to review (#1860).
   await attempt('all', 'billing', async () => {
-    const billing = { invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, skipped: 0, failures: [] as string[] };
+    const billing = { invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, draftsIncomplete: 0, skipped: 0, failures: [] as string[] };
     try {
       await draftDueInvoices(deps, config.billing ?? { freeStudents: 0 }, billing);
     } finally {
       summary.invoicesDrafted += billing.invoicesDrafted;
       summary.periodsClosedFree += billing.periodsClosedFree;
       summary.periodsPendingPrice += billing.periodsPendingPrice;
+      summary.draftsIncomplete += billing.draftsIncomplete;
       summary.skipped += billing.skipped;
       summary.failures.push(...billing.failures);
     }

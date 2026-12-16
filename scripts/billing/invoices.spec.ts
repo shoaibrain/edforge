@@ -7,6 +7,8 @@ describe('parseArgs', () => {
     expect(parseArgs(['upgrade', 't1', '--actor', 'shoaib'])).toEqual({ action: 'upgrade', tenantId: 't1', actor: 'shoaib' });
     expect(parseArgs(['issue', 't1', 'INVOICE#2026-12-17', '--actor', 'shoaib', '--due-days', '15']))
       .toEqual({ action: 'issue', tenantId: 't1', invoiceKey: 'INVOICE#2026-12-17', actor: 'shoaib', dueDays: 15 });
+    expect(parseArgs(['issue', 't1', 'INVOICE#x', '--actor', 'shoaib', '--accept-incomplete-coverage', 'yes']))
+      .toEqual({ action: 'issue', tenantId: 't1', invoiceKey: 'INVOICE#x', actor: 'shoaib', acceptIncompleteCoverage: true });
     expect(parseArgs(['mark-paid', 't1', 'INVOICE#2026-12-17', '--actor', 'shoaib', '--method', 'bank', '--paid-on', '2027-01-05', '--reference', 'txn 9']))
       .toEqual({ action: 'mark-paid', tenantId: 't1', invoiceKey: 'INVOICE#2026-12-17', actor: 'shoaib', method: 'bank', paidOn: '2027-01-05', reference: 'txn 9' });
     expect(parseArgs(['void', 't1', 'INVOICE#2026-12-17', '--actor', 'shoaib', '--reason', 'duplicate']))
@@ -20,6 +22,7 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['mark-paid', 't1', 'INVOICE#x', '--actor', 'shoaib', '--method', 'card', '--paid-on', '2027-01-05'])).toThrow('usage');
     expect(() => parseArgs(['void', 't1', 'INVOICE#x', '--actor', 'shoaib'])).toThrow('usage');
     expect(() => parseArgs(['list', 'paid'])).toThrow('usage');
+    expect(() => parseArgs(['issue', 't1', 'INVOICE#x', '--actor', 'shoaib', '--accept-incomplete-coverage', 'maybe'])).toThrow('usage');
     expect(() => parseArgs(['delete', 't1'])).toThrow('usage');
   });
 });

@@ -17,7 +17,10 @@
  * The price per student is configuration (owner decision #1952). Without it no
  * invoice is drafted: the ended year stays due, one info line is logged, and
  * the run does not fail, so the errors alarm stays quiet. The first run after
- * the price is set drafts it.
+ * the price is set drafts it; a year whose daily snapshots are incomplete
+ * (more than a week missing, for example because the price was set so late
+ * that the oldest snapshots passed their 400-day expiry) is drafted with
+ * `coverageComplete: false` and cannot be issued unless the owner accepts it.
  */
 import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { addDays, nepalDay } from './plan-rows';
@@ -30,6 +33,15 @@ export const PAYMENT_METHODS = ['cash', 'bank', 'cheque', 'other'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'void';
 export const DEFAULT_DUE_DAYS = 30;
+/**
+ * Missing daily snapshots a year may have and still count as fully covered:
+ * a week of missed nightly counts. More than that (a broken count job, or a
+ * year drafted so late that its first snapshots passed their 400-day expiry)
+ * makes the draft `coverageComplete: false`, and it cannot be issued without
+ * the owner accepting it explicitly, so a partial-year peak is never billed
+ * by accident.
+ */
+export const MAX_MISSING_SNAPSHOT_DAYS = 7;
 
 export interface BillingConfig {
   /** Whole rupees per billable student per year; undefined when not configured. */
@@ -52,6 +64,8 @@ export interface BillingSummary {
   periodsClosedFree: number;
   /** Ended billing years left due because the price is not configured. */
   periodsPendingPrice: number;
+  /** Drafts whose year has more than a week of missing snapshots (owner must accept the coverage to issue). */
+  draftsIncomplete: number;
   skipped: number;
   failures: string[];
 }
@@ -88,6 +102,9 @@ export interface InvoiceAmount {
   peakActiveStudents: number;
   peakOn: string;
   snapshotDays: number;
+  /** Days in the billing year; with `snapshotDays` it shows how much of the year the peak was taken over. */
+  periodDays: number;
+  coverageComplete: boolean;
   freeStudents: number;
   billableStudents: number;
   pricePerStudentNpr: number;
@@ -100,7 +117,9 @@ export interface InvoiceAmount {
  * Null when the year has no snapshot at all (the count job never ran: a fault,
  * not a zero).
  */
-export function invoiceAmount(snapshots: { day: string; activeStudents: number }[], price: number, freeStudents: number): InvoiceAmount | null {
+export function invoiceAmount(
+  snapshots: { day: string; activeStudents: number }[], price: number, freeStudents: number, period: { from: string; to: string },
+): InvoiceAmount | null {
   if (!Number.isInteger(price) || price <= 0) throw new Error('price must be a positive whole number of rupees');
   if (!Number.isInteger(freeStudents) || freeStudents < 0) throw new Error('free students must be a whole number');
   const valid = snapshots.filter((s) => Number.isInteger(s.activeStudents) && s.activeStudents >= 0);
@@ -108,10 +127,14 @@ export function invoiceAmount(snapshots: { day: string; activeStudents: number }
   // Earliest day wins a tie, so the invoice names the first day the peak was reached.
   const peak = valid.reduce((best, s) => (s.activeStudents > best.activeStudents || (s.activeStudents === best.activeStudents && s.day < best.day) ? s : best));
   const billableStudents = Math.max(0, peak.activeStudents - freeStudents);
+  const periodDays = daysBetween(period.from, period.to);
+  const snapshotDays = new Set(valid.map((s) => s.day)).size;
   return {
     peakActiveStudents: peak.activeStudents,
     peakOn: peak.day,
-    snapshotDays: valid.length,
+    snapshotDays,
+    periodDays,
+    coverageComplete: periodDays - snapshotDays <= MAX_MISSING_SNAPSHOT_DAYS,
     freeStudents,
     billableStudents,
     pricePerStudentNpr: price,
@@ -119,7 +142,17 @@ export function invoiceAmount(snapshots: { day: string; activeStudents: number }
   };
 }
 
-/** The daily snapshots of `[from, to)`: the `USAGE#{day}` rows in the tenant's partition. */
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+/**
+ * The daily snapshots of `[from, to)`: the `USAGE#{day}` rows in the tenant's
+ * partition. The usage meter keys a row by the UTC day of the count's `asOf`
+ * while billing years run on Nepal days, so a row can sit one day off at the
+ * year's two edges; a peak is one day's count, so that shifts which year an
+ * edge day falls in, never the count.
+ */
 async function snapshotsBetween(deps: BillingDeps, tenantId: string, from: string, to: string): Promise<{ day: string; activeStudents: number }[]> {
   const out: { day: string; activeStudents: number }[] = [];
   let startKey: Record<string, unknown> | undefined;
@@ -146,7 +179,9 @@ function isConflict(e: unknown): boolean {
 async function closeYear(deps: BillingDeps, row: Record<string, any>, config: BillingConfig & { pricePerStudentNpr: number }, summary: BillingSummary): Promise<void> {
   const tenantId = row.pk as string;
   const { periodStartsOn, periodEndsOn } = row as { periodStartsOn: string; periodEndsOn: string };
-  const amount = invoiceAmount(await snapshotsBetween(deps, tenantId, periodStartsOn, periodEndsOn), config.pricePerStudentNpr, config.freeStudents);
+  const amount = invoiceAmount(
+    await snapshotsBetween(deps, tenantId, periodStartsOn, periodEndsOn), config.pricePerStudentNpr, config.freeStudents, { from: periodStartsOn, to: periodEndsOn },
+  );
   if (!amount) {
     summary.failures.push(`invoice ${tenantId}: no active-student snapshot between ${periodStartsOn} and ${periodEndsOn}; the year stays due`);
     return;
@@ -197,6 +232,10 @@ async function closeYear(deps: BillingDeps, row: Record<string, any>, config: Bi
   }
   if (amount.amountNpr > 0) summary.invoicesDrafted++;
   else summary.periodsClosedFree++;
+  if (amount.amountNpr > 0 && !amount.coverageComplete) {
+    summary.draftsIncomplete++;
+    deps.log(`plan_billing.info ${tenantId} draft ${invoiceSk} covers ${amount.snapshotDays} of ${amount.periodDays} days; it cannot be issued until the owner accepts the coverage`);
+  }
   deps.log(JSON.stringify({ action: 'plan_billing.year_closed', tenantId, periodStartsOn, periodEndsOn, peakActiveStudents: amount.peakActiveStudents, amountNpr: amount.amountNpr }));
 }
 
@@ -335,6 +374,7 @@ export function invoiceNumber(fiscalYear: string, n: number): string {
  */
 export async function issueInvoice(
   deps: BillingDeps, tenantId: string, invoiceSk: string, actor: string, fiscalYear: string, dueDays = DEFAULT_DUE_DAYS,
+  opts: { acceptIncompleteCoverage?: boolean } = {},
 ): Promise<{ invoiceNumber: string; issuedOn: string; dueOn: string }> {
   assertActor(actor);
   if (!/^\d{4}-\d{2}$/.test(fiscalYear)) throw new Error('fiscal year must look like 2083-84');
@@ -342,6 +382,12 @@ export async function issueInvoice(
   for (let attempt = 0; attempt < 3; attempt++) {
     const inv = await getInvoice(deps, tenantId, invoiceSk);
     if (inv.status !== 'draft') throw new Error(`${invoiceSk} is ${inv.status}; only a draft can be issued`);
+    if (inv.coverageComplete !== true && !opts.acceptIncompleteCoverage) {
+      throw new Error(
+        `${invoiceSk}: the peak was taken over ${inv.snapshotDays} of ${inv.periodDays ?? '?'} days, so it may be lower than the year's real peak. ` +
+        'Void it, or issue it with --accept-incomplete-coverage if you have checked the count',
+      );
+    }
     const seqKey = { pk: INVOICE_SEQUENCE_PK, sk: `INVOICE#${fiscalYear}` };
     const seq = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: seqKey }))).Item as { next?: number } | undefined;
     const n = seq?.next ?? 1;
@@ -363,7 +409,10 @@ export async function issueInvoice(
             status: 'issued', invoiceNumber: number, fiscalYear, issuedOn, dueOn,
             gsi1pk: 'PLAN_INVOICE#issued', gsi1sk: `${dueOn}#${tenantId}#${invoiceSk}`,
           }, false),
-          auditItem(deps, tenantId, 'PLAN_INVOICE_ISSUED', actor, { invoiceSk, invoiceNumber: number, amountNpr: inv.amountNpr, dueOn }),
+          auditItem(deps, tenantId, 'PLAN_INVOICE_ISSUED', actor, {
+            invoiceSk, invoiceNumber: number, amountNpr: inv.amountNpr, dueOn,
+            ...(inv.coverageComplete !== true && { acceptedIncompleteCoverage: true, snapshotDays: inv.snapshotDays, periodDays: inv.periodDays ?? null }),
+          }),
         ] as never,
       }));
       return { invoiceNumber: number, issuedOn, dueOn };
