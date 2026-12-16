@@ -15,6 +15,8 @@ const KNOWN_STATES: readonly string[] = ['trial', 'active', 'overdue', 'readonly
 export interface TenantPlan {
   lifecycleState?: PlanLifecycleState;
   offboarding?: boolean;
+  /** The offboarding read failed: the gate allows, logs and does not cache. */
+  offboardingReadFailed?: boolean;
 }
 
 /** #1981 — offboarding states in which the school is read-only (offboarding-rules.ts in server/lib). */
@@ -122,11 +124,15 @@ export class PlanGate {
         if (raw && !KNOWN_STATES.includes(raw)) this.logger.warn(`unknown plan state '${raw}' (allowing)`);
         state = raw && KNOWN_STATES.includes(raw) ? raw : null;
         offboarding = plan?.offboarding === true;
+        if (plan?.offboardingReadFailed) {
+          this.logger.warn(`offboarding check failed for tenant ${claims.tenantId} (allowing, not cached)`);
+        } else {
+          this.cache.set(claims.tenantId, { state, offboarding, exp: now + ttl });
+        }
       } catch (err: unknown) {
-        this.logger.warn(`plan check failed (allowing): ${err instanceof Error ? err.message : String(err)}`);
+        this.logger.warn(`plan check failed (allowing, not cached): ${err instanceof Error ? err.message : String(err)}`);
         state = null;
       }
-      this.cache.set(claims.tenantId, { state, offboarding, exp: now + ttl });
     }
     if (!state && !offboarding) return;
     const refusal = planRefusal(state, method, path, offboarding);
@@ -155,11 +161,12 @@ export class PlatformPlanReader implements PlanStore {
     const TableName = this.env.PLATFORM_TABLE_NAME || 'edforge-platform-basic';
     const [plan, offboarding] = await Promise.all([
       client.send(new GetCommand({ TableName, Key: { pk: tenantId, sk: 'PLAN' }, ProjectionExpression: 'lifecycleState' })),
-      // A failed offboarding read must not cost the plan check: it counts as no offboarding.
+      // A failed offboarding read must not cost the plan check: it counts as no offboarding, and the gate neither caches nor hides it.
       client.send(new GetCommand({ TableName, Key: { pk: tenantId, sk: 'OFFBOARDING' }, ProjectionExpression: '#s', ExpressionAttributeNames: { '#s': 'state' } }))
-        .catch(() => ({ Item: undefined })),
+        .then((r) => ({ Item: r.Item, failed: false }), () => ({ Item: undefined, failed: true })),
     ]);
     const offboardingActive = ACTIVE_OFFBOARDING_STATES.includes(String(offboarding.Item?.state ?? ''));
+    if (offboarding.failed) return { lifecycleState: plan.Item?.lifecycleState as PlanLifecycleState | undefined, offboarding: false, offboardingReadFailed: true };
     if (!plan.Item && !offboardingActive) return null;
     return { lifecycleState: plan.Item?.lifecycleState as PlanLifecycleState | undefined, offboarding: offboardingActive };
   }

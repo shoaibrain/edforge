@@ -18,7 +18,7 @@ go-ahead.** Starting offboarding on a production school needs
 | 2. Start | `offboarding.ts start --tenant <id> [--retention-days 30] [--by <name>] [--reason <text>] [--confirm-production --confirm-name "<school name>"] --execute` | The school is read-only at once (every write refused with `PLAN_READ_ONLY`, fee payments included; reads and sign-in stay open). After 70 seconds (the services cache the plan check for 60) the export runs and the retention window starts. |
 | 3. Hand over | `offboarding.ts link --tenant <id> [--hours 72]` | Nothing. Prints a download link and the archive's SHA-256 for the school. |
 | 4. Wait | | The window (default 30 days, 1–365) runs from the latest export. `export --execute` makes a fresh archive and restarts the window. |
-| 5. Delete | `offboarding.ts delete --tenant <id>` | Nothing by itself: checks the window and prints the `offboard.ts` command. Delete the registration in AdminWeb first, then run that command. |
+| 5. Delete | `offboarding.ts export --tenant <id> --execute` a day or so before the deletion date, then, once the new window passes, `offboarding.ts delete --tenant <id>` | Nothing by itself: checks the window and prints the `offboard.ts` command. Delete the registration in AdminWeb first, then run that command. |
 | 6. Receipt | `offboarding.ts receipt --tenant <id>` | Nothing. Prints the deletion receipt (also emailed to the operator topic when deletion finishes); send it to the school. |
 
 `cancel --execute` at steps 2–4 makes the school writable again and removes
@@ -62,6 +62,16 @@ exits 2; an error prints the function's message and is also published to the
 control-plane error alarm is at the metric-math limit of ten metrics). A failed
 export leaves the record in `requested` (still read-only, nothing deleted); fix
 the cause and run `export --execute`.
+
+The whole export runs in one invocation with a 15-minute limit (the start adds
+70 seconds of wait first). A very large school can hit that limit: the school
+stays read-only in `requested` until someone runs `export --execute` again or
+`cancel --execute`. The script waits up to 16 minutes for an answer.
+
+If a service cannot read the offboarding record, it allows the write and logs
+`offboarding check failed` rather than blocking the school; it does not cache
+that result. Such a write would miss the archive, which is why step 5 makes a
+fresh export just before deletion.
 
 ## Deploy
 

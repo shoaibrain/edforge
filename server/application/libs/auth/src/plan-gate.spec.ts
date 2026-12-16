@@ -160,7 +160,7 @@ describe('PlatformPlanReader', () => {
       return { Item: { lifecycleState: 'readonly' } };
     });
     const reader = new PlatformPlanReader(async () => ({ send }) as never);
-    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: 'readonly', offboarding: false });
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: 'readonly', offboarding: false, offboardingReadFailed: true });
   });
 });
 
@@ -185,6 +185,24 @@ describe('#1981 offboarding read-only', () => {
     await expect(gate.check(bearer('t1'), 'POST', '/students')).rejects.toBeInstanceOf(ForbiddenException);
     await expect(gate.check(bearer('t1'), 'GET', '/students')).resolves.toBeUndefined();
     expect(s.calls).toBe(1);
+  });
+
+  it('a failed offboarding read is allowed, logged and not cached', async () => {
+    const s = { calls: 0, async getPlan() { this.calls += 1; return { offboarding: false, offboardingReadFailed: true }; } };
+    const gate = new PlanGate(s, { name: 't', now: () => 1000 });
+    const warn = jest.spyOn((gate as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
+    await expect(gate.check(bearer('t1'), 'POST', '/students')).resolves.toBeUndefined();
+    await expect(gate.check(bearer('t1'), 'POST', '/students')).resolves.toBeUndefined();
+    expect(s.calls).toBe(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('offboarding check failed'));
+  });
+
+  it('a failed plan read is not cached', async () => {
+    const s = { calls: 0, async getPlan(): Promise<null> { this.calls += 1; throw new Error('throttled'); } };
+    const gate = new PlanGate(s, { name: 't', now: () => 1000 });
+    await gate.check(bearer('t1'), 'GET', '/students');
+    await gate.check(bearer('t1'), 'GET', '/students');
+    expect(s.calls).toBe(2);
   });
 
   it('only the offboarding tenant is read-only', async () => {
