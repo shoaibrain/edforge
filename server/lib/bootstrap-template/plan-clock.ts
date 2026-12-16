@@ -15,6 +15,8 @@ export const PLAN_CLOCK_SCHEDULE = 'cron(15 0 * * ? *)';
 export const PLAN_CLOCK_TIMEZONE = 'Asia/Kathmandu';
 /** Must equal PLAN_CLOCK_EVENT_SOURCE in lambda/plan-clock.ts. */
 const PLAN_CLOCK_SOURCE = 'edforge.plan-clock';
+/** Same shape the sign-up construct scopes its plan write with: tenant ids are UUIDs. */
+const TENANT_UUID_PATTERN = '????????-????-????-????-????????????';
 
 export interface PlanClockProps {
   readonly eventBusName: string;
@@ -67,6 +69,8 @@ export class PlanClock extends Construct {
       sid: 'WritePlanRows',
       actions: ['dynamodb:UpdateItem', 'dynamodb:PutItem'],
       resources: [props.table.tableArn],
+      // Plan and audit rows are keyed by the tenant UUID; SIGNUP#, LOCK#, RATE# and PLATFORM# rows stay out of reach.
+      conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } },
     }));
     this.fn.addToRolePolicy(new iam.PolicyStatement({
       sid: 'PublishPlanEvents',

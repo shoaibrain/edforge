@@ -50,6 +50,7 @@ describe('PlanClock', () => {
     expect(write).toHaveLength(1);
     expect(write[0].Action).toEqual(['dynamodb:UpdateItem', 'dynamodb:PutItem']);
     expect(JSON.stringify(write[0].Resource)).not.toContain('index');
+    expect(write[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
 
     const publish = statement(t, 'PublishPlanEvents');
     expect(publish).toHaveLength(1);
