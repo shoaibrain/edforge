@@ -814,7 +814,7 @@ export class TenantTemplateStack extends cdk.Stack {
       abacRole.addToPolicy(
         new iam.PolicyStatement({
           effect: iam.Effect.ALLOW,
-          actions: ["ssm:GetParameter", "ssm:PutParameter"],
+          actions: ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"],
           resources: [
             `arn:aws:ssm:${stack.region}:${stack.account}:parameter${GATEWAY_SECRETS_PARAM_PREFIX}/\${aws:PrincipalTag/tenant}/*`,
           ],

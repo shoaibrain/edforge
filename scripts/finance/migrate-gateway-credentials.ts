@@ -1,92 +1,169 @@
 /**
  * Move plaintext payment gateway credentials out of the finance table (#1943).
  *
- * Finds GATEWAY_CONFIG rows that still carry a `credentials` map, writes each
- * map to its SSM SecureString (`/edforge/payment-gateways/<tenant>/<school>/<gateway>`),
- * then sets `credentialKeys` + `credentialsRef` and REMOVEs `credentials` on
- * the row. It prints ids and field names only, never a value.
+ * Two phases, so neither the old code nor the new code is ever left without
+ * keys:
+ *
+ *   copy   (before the deploy) — for each GATEWAY_CONFIG row with a plaintext
+ *          `credentials` map and no `credentialsRef`: write the map to a new
+ *          SSM SecureString and set `credentialKeys` + `credentialsRef`. The
+ *          plaintext stays, so the old code keeps working.
+ *   remove (after the deploy)  — for each row that still has `credentials`:
+ *          if SSM does not hold the same values (the old code saved after
+ *          the copy), write them to a new parameter first; then point the row
+ *          at it and REMOVE the plaintext.
+ *
+ * Every row update is conditioned on the row's `version`, so a save made
+ * between the scan and the update is never overwritten (the row is skipped
+ * and reported; run again). Prints ids and field names only, never a value.
  *
  * Usage (operator credentials for the target account):
- *   TABLE_NAME=edforge-finance-basic npx tsx scripts/finance/migrate-gateway-credentials.ts          # dry run (default)
- *   TABLE_NAME=edforge-finance-basic npx tsx scripts/finance/migrate-gateway-credentials.ts --apply  # write
+ *   TABLE_NAME=edforge-finance-basic npx tsx scripts/finance/migrate-gateway-credentials.ts copy            # dry run
+ *   TABLE_NAME=edforge-finance-basic npx tsx scripts/finance/migrate-gateway-credentials.ts copy --apply
+ *   TABLE_NAME=edforge-finance-basic npx tsx scripts/finance/migrate-gateway-credentials.ts remove          # dry run
+ *   TABLE_NAME=edforge-finance-basic npx tsx scripts/finance/migrate-gateway-credentials.ts remove --apply
  *   Optional: TENANT_ID=... to limit to one tenant.
- *
- * Safe to re-run: a migrated row has no `credentials` and is skipped. The SSM
- * write happens before the row update, so an interrupted run leaves the
- * plaintext in place and the next run repeats it.
  */
 
+import { randomBytes } from 'crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
+import { GetParameterCommand, PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 
 // Same rule and prefix as finance gateway-secrets.service.ts (a script cannot
 // load that Nest module's path aliases under tsx).
 const PREFIX = '/edforge/payment-gateways';
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/;
-export function gatewaySecretName(tenantId: string, schoolId: string, gateway: string): string {
+export function newSecretName(tenantId: string, schoolId: string, gateway: string): string {
   for (const v of [tenantId, schoolId, gateway]) if (!SAFE_SEGMENT.test(v ?? '')) throw new Error('unsafe id');
-  return `${PREFIX}/${tenantId}/${schoolId}/${gateway}`;
+  return `${PREFIX}/${tenantId}/${schoolId}/${gateway}/v${randomBytes(8).toString('hex')}`;
 }
+
+export type Phase = 'copy' | 'remove';
 
 export interface LegacyRow {
   tenantId: string;
   entityKey: string;
   schoolId: string;
   gateway: string;
+  version: number;
   credentials?: Record<string, unknown>;
+  credentialsRef?: string;
+}
+
+export interface RowUpdate {
+  keys: string[];
+  ref: string;
+  removePlaintext: boolean;
+  expectedVersion: number;
 }
 
 export interface MigrationDeps {
   scan: (startKey?: Record<string, unknown>) => Promise<{ items: LegacyRow[]; lastKey?: Record<string, unknown> }>;
   putSecret: (name: string, value: string) => Promise<void>;
-  updateRow: (row: LegacyRow, keys: string[], ref: string) => Promise<void>;
+  getSecret: (name: string) => Promise<string | undefined>;
+  /** Resolves false when the row changed since the scan (condition failed). */
+  updateRow: (row: LegacyRow, update: RowUpdate) => Promise<boolean>;
   log: (line: string) => void;
+}
+
+export interface MigrationResult {
+  found: number;
+  migrated: number;
+  skipped: number;
+  conflicts: number;
+}
+
+function sameValues(a: Record<string, string>, raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  try {
+    const b = JSON.parse(raw) as Record<string, unknown>;
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+  } catch {
+    return false;
+  }
 }
 
 export async function migrateGatewayCredentials(
   deps: MigrationDeps,
-  opts: { apply: boolean; tenantId?: string },
-): Promise<{ found: number; migrated: number; skipped: number }> {
-  let found = 0;
-  let migrated = 0;
-  let skipped = 0;
+  opts: { phase: Phase; apply: boolean; tenantId?: string },
+): Promise<MigrationResult> {
+  const res: MigrationResult = { found: 0, migrated: 0, skipped: 0, conflicts: 0 };
+  const verb = opts.apply ? '' : 'WOULD ';
   let startKey: Record<string, unknown> | undefined;
   do {
     const page = await deps.scan(startKey);
     startKey = page.lastKey;
     for (const row of page.items) {
       if (!row.credentials || (opts.tenantId && row.tenantId !== opts.tenantId)) continue;
-      found++;
+      if (opts.phase === 'copy' && row.credentialsRef) continue;
+      res.found++;
+      const where = `tenant=${row.tenantId} school=${row.schoolId} gateway=${row.gateway}`;
+
       const creds: Record<string, string> = {};
-      for (const [k, v] of Object.entries(row.credentials)) if (typeof v === 'string') creds[k] = v;
+      const dropped: string[] = [];
+      for (const [k, v] of Object.entries(row.credentials)) {
+        if (typeof v === 'string') creds[k] = v;
+        else dropped.push(k);
+      }
       const keys = Object.keys(creds).sort();
-      let ref: string;
-      try {
-        ref = gatewaySecretName(row.tenantId, row.schoolId, row.gateway);
-      } catch {
-        skipped++;
-        deps.log(`SKIP  tenant=${row.tenantId} key=${row.entityKey}: id not usable in an SSM name`);
+      if (dropped.length) deps.log(`NOTE  ${where}: non-text fields not moved=[${dropped.sort().join(',')}]`);
+      if (keys.length === 0) {
+        res.skipped++;
+        deps.log(`SKIP  ${where}: no text credential values to move`);
         continue;
       }
-      deps.log(`${opts.apply ? 'MOVE' : 'WOULD MOVE'}  tenant=${row.tenantId} school=${row.schoolId} gateway=${row.gateway} fields=[${keys.join(',')}]`);
+      if (![row.tenantId, row.schoolId, row.gateway].every((v) => SAFE_SEGMENT.test(v ?? ''))) {
+        res.skipped++;
+        deps.log(`SKIP  ${where}: id not usable in an SSM name`);
+        continue;
+      }
+
+      let ref = row.credentialsRef;
+      const needsWrite = opts.phase === 'copy' || !ref || !sameValues(creds, await deps.getSecret(ref));
+      const action =
+        opts.phase === 'copy'
+          ? 'COPY to SSM'
+          : needsWrite
+            ? 'COPY newer plaintext to SSM, then REMOVE plaintext'
+            : 'REMOVE plaintext';
+      deps.log(`${verb}${action}  ${where} fields=[${keys.join(',')}]`);
       if (!opts.apply) continue;
-      await deps.putSecret(ref, JSON.stringify(creds));
-      await deps.updateRow(row, keys, ref);
-      migrated++;
+
+      if (needsWrite) {
+        ref = newSecretName(row.tenantId, row.schoolId, row.gateway);
+        await deps.putSecret(ref, JSON.stringify(creds));
+      }
+      const ok = await deps.updateRow(row, {
+        keys,
+        ref: ref!,
+        removePlaintext: opts.phase === 'remove',
+        expectedVersion: row.version,
+      });
+      if (ok) {
+        res.migrated++;
+      } else {
+        res.conflicts++;
+        deps.log(`CONFLICT  ${where}: row changed since the scan; run again`);
+      }
     }
   } while (startKey);
-  deps.log(`${opts.apply ? 'Applied' : 'Dry run'}: ${found} row(s) with plaintext credentials, ${migrated} migrated, ${skipped} skipped.`);
-  return { found, migrated, skipped };
+  deps.log(
+    `${opts.apply ? 'Applied' : 'Dry run'} (${opts.phase}): ${res.found} row(s), ${res.migrated} migrated, ${res.skipped} skipped, ${res.conflicts} conflict(s).`,
+  );
+  return res;
 }
 
 async function main(): Promise<void> {
+  const phase = process.argv[2] as Phase;
+  if (phase !== 'copy' && phase !== 'remove') throw new Error('First argument must be copy or remove');
   const tableName = process.env.TABLE_NAME;
   if (!tableName) throw new Error('Set TABLE_NAME (e.g. edforge-finance-basic)');
   const region = process.env.AWS_REGION || 'ap-south-1';
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region }));
   const ssm = new SSMClient({ region });
-  const now = () => new Date().toISOString();
 
   await migrateGatewayCredentials(
     {
@@ -102,22 +179,46 @@ async function main(): Promise<void> {
         return { items: (res.Items ?? []) as LegacyRow[], lastKey: res.LastEvaluatedKey };
       },
       putSecret: async (name, value) => {
-        await ssm.send(new PutParameterCommand({ Name: name, Value: value, Type: 'SecureString', Overwrite: true, Tier: 'Standard' }));
+        await ssm.send(new PutParameterCommand({ Name: name, Value: value, Type: 'SecureString', Overwrite: false, Tier: 'Standard' }));
       },
-      updateRow: async (row, keys, ref) => {
-        await ddb.send(
-          new UpdateCommand({
-            TableName: tableName,
-            Key: { tenantId: row.tenantId, entityKey: row.entityKey },
-            UpdateExpression: 'SET credentialKeys = :keys, credentialsRef = :ref, updatedAt = :now REMOVE credentials',
-            ConditionExpression: 'attribute_exists(credentials)',
-            ExpressionAttributeValues: { ':keys': keys, ':ref': ref, ':now': now() },
-          }),
-        );
+      getSecret: async (name) => {
+        try {
+          const r = await ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
+          return r.Parameter?.Value;
+        } catch (err) {
+          if ((err as { name?: string })?.name === 'ParameterNotFound') return undefined;
+          throw err;
+        }
+      },
+      updateRow: async (row, u) => {
+        try {
+          await ddb.send(
+            new UpdateCommand({
+              TableName: tableName,
+              Key: { tenantId: row.tenantId, entityKey: row.entityKey },
+              UpdateExpression:
+                'SET credentialKeys = :keys, credentialsRef = :ref, updatedAt = :now, #v = #v + :one' +
+                (u.removePlaintext ? ' REMOVE credentials' : ''),
+              ConditionExpression: '#v = :expected AND attribute_exists(credentials)',
+              ExpressionAttributeNames: { '#v': 'version' },
+              ExpressionAttributeValues: {
+                ':keys': u.keys,
+                ':ref': u.ref,
+                ':now': new Date().toISOString(),
+                ':one': 1,
+                ':expected': u.expectedVersion,
+              },
+            }),
+          );
+          return true;
+        } catch (err) {
+          if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') return false;
+          throw err;
+        }
       },
       log: (line) => console.log(line),
     },
-    { apply: process.argv.includes('--apply'), tenantId: process.env.TENANT_ID },
+    { phase, apply: process.argv.includes('--apply'), tenantId: process.env.TENANT_ID },
   );
 }
 
