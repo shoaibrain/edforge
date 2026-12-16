@@ -9,14 +9,14 @@ describe('blockKeepsSchoolDay (validation F-09)', () => {
   });
 
   it('keeps a school day for events, monthly tests and short days held on school days', () => {
-    for (const t of ['school_program', 'monthly_test', 'early_release', 'late_start']) {
+    for (const t of ['exam_window', 'school_program', 'monthly_test', 'early_release', 'late_start']) {
       expect([t, blockKeepsSchoolDay(t, false)]).toEqual([t, true]);
       expect([t, blockKeepsSchoolDay(t, true)]).toEqual([t, false]);
     }
   });
 
-  it('exam windows and make-up days are school days even on the weekly day off', () => {
-    expect(blockKeepsSchoolDay('exam_window', true)).toBe(true);
+  it('a make-up day opens the weekly day off; an exam window does not', () => {
     expect(blockKeepsSchoolDay('make_up_day', true)).toBe(true);
+    expect(blockKeepsSchoolDay('exam_window', true)).toBe(false);
   });
 });

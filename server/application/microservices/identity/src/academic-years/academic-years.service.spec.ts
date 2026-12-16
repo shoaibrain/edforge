@@ -1496,6 +1496,8 @@ describe('AcademicYearsService', () => {
       const sun = datePuts.find((d: any) => d.date === '2026-07-05');
       expect(sat.isWeekend).toBe(true);
       expect(sun.isWeekend).toBe(false);
+      expect(sat.isInstructionalDay).toBe(false);
+      expect(sun.isInstructionalDay).toBe(true);
     });
 
     it('CF-03: sending examStartDate: null and examEndDate: null clears exam attributes via DDB REMOVE and strips exam_window events', async () => {
