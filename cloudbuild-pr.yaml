@@ -1,0 +1,59 @@
+# Google Cloud Build - backend PR gates (DR-035). Replaces the GitHub Actions
+# jobs in .github/workflows/pr-gates.yml and secret-scan.yml, which cannot run
+# while the account's Actions billing is blocked.
+#
+# One trigger (Shoaib creates it): GitHub app, event "Pull request", base branch
+# ^main$, config file cloudbuild-pr.yaml, comment control off. Its status check
+# is what branch protection should require. Heavy/nightly suites stay in
+# cloudbuild.yaml.
+#
+# Cost control: path-filtered gates (scripts/ci/pr-gates.sh), a docs-only PR
+# runs only the shell guards, one npm ci per build, default machine type.
+# Built-in PR substitutions used: $_BASE_BRANCH, $COMMIT_SHA.
+
+substitutions:
+  _BASE_BRANCH: main
+
+steps:
+  - name: 'gcr.io/cloud-builders/git'
+    id: 'resolve-base'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set +e
+        git fetch --quiet origin "${_BASE_BRANCH}" 2>&1 || git fetch --quiet --unshallow origin 2>&1
+        BASE="$(git merge-base "origin/${_BASE_BRANCH}" HEAD 2>/dev/null)"
+        echo "$BASE" > /workspace/.ci-base-sha
+        echo "base sha: ${BASE:-unresolved (gates will run in full)}"
+        exit 0
+
+  - name: 'node:22'
+    id: 'pr-gates'
+    waitFor: ['resolve-base']
+    entrypoint: 'bash'
+    env:
+      - 'CI=true'
+    args:
+      - '-euo'
+      - 'pipefail'
+      - '-c'
+      - |
+        export CI_BASE_SHA="$(cat /workspace/.ci-base-sha)"
+        bash scripts/ci/pr-gates.sh --self-test
+        bash scripts/ci/pr-gates.sh
+
+  - name: 'zricethezav/gitleaks:v8.21.2'
+    id: 'secret-scan'
+    waitFor: ['resolve-base']
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        BASE="$(cat /workspace/.ci-base-sha)"
+        if [ -n "$BASE" ]; then RANGE="$BASE..HEAD"; else echo "WARN: base unresolved, scanning HEAD commit only"; RANGE="-1"; fi
+        gitleaks detect --source . --config .gitleaks.toml --log-opts="$RANGE" --redact --verbose
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: '1500s'
