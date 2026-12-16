@@ -12,6 +12,7 @@ import { StaticSiteDistro } from '../shared-infra/static-site-distro';
 import { EventDlqStack } from '../shared-infra/event-dlq-stack';
 import { TenantSeederLambda } from './tenant-seeder-lambda';
 import { TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { PlatformTable } from './platform-table';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { applyLogRetentionToFunctions } from '../utilities/log-retention';
 
@@ -31,6 +32,7 @@ export class ControlPlaneStack extends cdk.Stack {
   public readonly eventBusName: string;
   public readonly eventDlq: EventDlqStack;
   public readonly auth: sbt.CognitoAuth;
+  public readonly platformTable: PlatformTable;
   public readonly adminSiteUrl: string;
   public readonly staticSite: StaticSite;
   /**
@@ -140,6 +142,8 @@ export class ControlPlaneStack extends cdk.Stack {
     this.tenantSeeder = new TenantSeederLambda(this, 'TenantSeeder', {
       eventBusName: this.eventBusName,
     });
+
+    this.platformTable = new PlatformTable(this, 'PlatformTable');
 
     // V1 is BASIC-only: one tenant stack and one table per service, named as
     // the seeder and the analytics stack name them.
