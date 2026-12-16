@@ -1,4 +1,4 @@
-import { RE_ENROLLABLE_STUDENT_STATUSES, type CreateStudentDto, type GenericImportResultDto, type ImportRowResultDto, type ImportRowReasonCode } from '@aibrains/shared-types';
+import { RE_ENROLLABLE_STUDENT_STATUSES, guardianRelationshipSchema, type CreateStudentDto, type GuardianRelationship, type GenericImportResultDto, type ImportRowResultDto, type ImportRowReasonCode } from '@aibrains/shared-types';
 import { normalizeSearch } from '@app/common-utils';
 import type { Student } from '../common/entities/student.entity';
 import { normalizeGender } from '../common/utils/import-normalize';
@@ -13,6 +13,34 @@ export interface ClassifiedRow extends ImportRowResultDto {
   matches: Array<{ student: Student; match: StudentMatch }>;
   /** ACAD-6.B07 — for an `update` row: the grade the returning student re-enrolls into. */
   reEnrollGrade?: string;
+  /** The open classrooms of the row's grade and section in the chosen year. */
+  sectionIds?: string[];
+}
+
+/** An open classroom of the import's year, as section placement matches it. */
+export interface ImportClassroom {
+  sectionId: string;
+  gradeLevel?: string;
+  sectionName?: string;
+}
+
+/** Classrooms by `grade|section`, both compared without case, accents or extra spaces. */
+export function classroomIndex(classrooms: ImportClassroom[]): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const c of classrooms) {
+    if (!c.gradeLevel || !c.sectionName) continue;
+    const key = placementKey(c.gradeLevel, c.sectionName);
+    index.set(key, [...(index.get(key) ?? []), c.sectionId]);
+  }
+  return index;
+}
+
+const placementKey = (grade: string, section: string) => `${normalizeSearch(grade)}|${normalizeSearch(section)}`;
+
+/** A relationship as a sheet writes it (`Father`, `Local guardian`), or undefined when it is none the school records. */
+export function importRelationship(value: string): GuardianRelationship | undefined {
+  const parsed = guardianRelationshipSchema.safeParse(value.trim().toLowerCase().replace(/[\s-]+/g, '_'));
+  return parsed.success ? parsed.data : undefined;
 }
 
 const LEFT = new Set<string>(RE_ENROLLABLE_STUDENT_STATUSES);
@@ -51,7 +79,7 @@ export function classifyGenericRows(
   rows: Array<Record<string, unknown>>,
   schoolId: string,
   roster: Student[],
-  options: { holdRepeatedRows?: boolean; returning?: { yearChosen: boolean } } = {},
+  options: { holdRepeatedRows?: boolean; returning?: { yearChosen: boolean }; classrooms?: Map<string, string[]> } = {},
 ): ClassifiedRow[] {
   const candidates = roster.filter((s) => !s.mergedIntoStudentId);
   const seen = new Map<string, number>();
@@ -79,11 +107,24 @@ export function classifyGenericRows(
     if (repeated && options.holdRepeatedRows) return { row, outcome: 'fix', reasons: [repeated], matches: [] };
     if (earlier === undefined) seen.set(key, row);
 
-    const guardianName = text(raw.guardianName);
-    const guardianPhone = text(raw.guardianPhone);
-    const guardianEmail = text(raw.guardianEmail);
+    const guardianRows = [
+      { name: text(raw.guardianName), phone: text(raw.guardianPhone), email: text(raw.guardianEmail), relationship: text(raw.guardianRelationship), field: 'guardianRelationship' },
+      { name: text(raw.guardian2Name), phone: text(raw.guardian2Phone), email: text(raw.guardian2Email), relationship: text(raw.guardian2Relationship), field: 'guardian2Relationship' },
+    ].filter((g) => g.name);
+    const unknownRelationship = guardianRows.find((g) => g.relationship && !importRelationship(g.relationship));
+    if (unknownRelationship) {
+      return fix('relationship_unknown', unknownRelationship.field, `Unknown relationship: "${unknownRelationship.relationship}". Accepted: ${guardianRelationshipSchema.options.join(', ')}.`);
+    }
+    const section = text(raw.section || raw.sectionName);
+    const sectionIds = section && options.classrooms ? options.classrooms.get(placementKey(gradeLevel, section)) : undefined;
+    // A row the roster already holds is skipped whatever its section says.
+    const sectionFix = !section ? undefined
+      : !options.classrooms ? fix('section_needs_year', 'section', 'Choose the academic year to place students in their section')
+        : !sectionIds?.length ? fix('section_not_found', 'section', `No open classroom of grade ${gradeLevel} is named section "${section}" in the chosen year`)
+          : undefined;
+    const guardianPhones = guardianRows.map((g) => g.phone).filter(Boolean);
     const matches = candidates
-      .map((student) => ({ student, match: matchStudent({ firstName, lastName, dateOfBirth, guardianPhones: guardianPhone ? [guardianPhone] : undefined }, student) }))
+      .map((student) => ({ student, match: matchStudent({ firstName, lastName, dateOfBirth, guardianPhones: guardianPhones.length ? guardianPhones : undefined }, student) }))
       .filter((m): m is { student: Student; match: StudentMatch } => !!m.match && m.match.confidence !== 'low')
       .sort((a, b) => byConfidence(a.match, b.match));
     const high = matches.filter((m) => m.match.confidence === 'high');
@@ -92,8 +133,9 @@ export function classifyGenericRows(
       return { row, outcome: 'fix', matches, reasons: [reason('ambiguous_match', 'The row matches more than one record, one of them a student who left; re-enroll or admit them one by one', { studentIds: high.map((m) => m.student.studentId) })] };
     }
     if (back) {
+      if (sectionFix && options.returning!.yearChosen) return { ...sectionFix, matches, studentId: back.studentId };
       return options.returning!.yearChosen
-        ? { row, outcome: 'update', matches, studentId: back.studentId, reEnrollGrade: gradeLevel, reasons: [reason('returning_student', 'A student who left; the existing record is re-enrolled', { studentIds: [back.studentId] })] }
+        ? { row, outcome: 'update', matches, studentId: back.studentId, reEnrollGrade: gradeLevel, sectionIds, reasons: [reason('returning_student', 'A student who left; the existing record is re-enrolled', { studentIds: [back.studentId] })] }
         : { row, outcome: 'fix', matches, studentId: back.studentId, reasons: [reason('returning_needs_year', 'A student who left: choose the academic year to re-enroll them into', { studentIds: [back.studentId] })] };
     }
     if (high.length) {
@@ -102,6 +144,7 @@ export function classifyGenericRows(
         reasons: [reason('already_here', high[0].match.reason, { studentIds: high.map((m) => m.student.studentId) })],
       };
     }
+    if (sectionFix) return { ...sectionFix, matches };
     const dto: CreateStudentDto = {
       firstName,
       lastName,
@@ -109,19 +152,19 @@ export function classifyGenericRows(
       gender: gender as CreateStudentDto['gender'],
       schoolId,
       currentGradeLevel: gradeLevel,
-      guardians: guardianName ? [{
-        firstName: guardianName.split(' ')[0] || guardianName,
-        lastName: guardianName.split(' ').slice(1).join(' ') || lastName,
-        relationship: 'guardian' as const,
-        phone: guardianPhone || undefined,
-        email: guardianEmail || undefined,
-        isPrimary: true,
+      guardians: guardianRows.length ? guardianRows.map((g, i) => ({
+        firstName: g.name.split(' ')[0] || g.name,
+        lastName: g.name.split(' ').slice(1).join(' ') || lastName,
+        relationship: (g.relationship && importRelationship(g.relationship)) || 'guardian',
+        phone: g.phone || undefined,
+        email: g.email || undefined,
+        isPrimary: i === 0,
         hasPortalAccess: false,
         canPickup: true,
-      }] : undefined,
+      })) : undefined,
     } as CreateStudentDto;
     return {
-      row, outcome: 'new', matches, dto,
+      row, outcome: 'new', matches, dto, sectionIds,
       reasons: [
         ...(repeated ? [repeated] : []),
         ...(matches.length ? [reason('possible_duplicate', matches[0].match.reason, { studentIds: matches.map((m) => m.student.studentId) })] : []),
@@ -136,7 +179,7 @@ export function rowResult(r: ClassifiedRow): ImportRowResultDto {
 }
 
 /** The import's response: today's counters and lists, plus every row's outcome and the counts by outcome. */
-export function genericImportResult(rows: ClassifiedRow[], dryRun: boolean, enrolled: number): GenericImportResultDto {
+export function genericImportResult(rows: ClassifiedRow[], dryRun: boolean, enrolled: number, placed?: number): GenericImportResultDto {
   const counts = { new: 0, update: 0, fix: 0, skip: 0 };
   for (const r of rows) counts[r.outcome]++;
   return {
@@ -157,10 +200,11 @@ export function genericImportResult(rows: ClassifiedRow[], dryRun: boolean, enro
       })),
     rows: rows.map(rowResult),
     counts,
+    ...(placed !== undefined && { placed }),
   };
 }
 
-const WARN_CODES = new Set<ImportRowReasonCode>(['possible_duplicate', 'enrollment_failed', 'repeated_in_file']);
+const WARN_CODES = new Set<ImportRowReasonCode>(['possible_duplicate', 'enrollment_failed', 'repeated_in_file', 'section_enroll_failed']);
 
 /** A finished generic import as the job row records it (the IEMIS job shape, plus every row's outcome). */
 export function genericJobCounts(result: GenericImportResultDto) {
