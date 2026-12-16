@@ -74,4 +74,13 @@ describe('worker handler', () => {
     expect(await buildWorkerHandler(d, cfg)({ 'detail-type': 'Scheduled Event' })).toEqual({ reemitted: 0 });
     await expect(buildWorkerHandler(d, cfg)({ action: 'delete' } as any)).rejects.toThrow('unknown action');
   });
+
+  it('lists, approves and rejects through a direct invoke', async () => {
+    const waiting = { pk: 'SIGNUP#s1', status: 'pending_approval', verifiedAt: 'x', contactEmail: 'a@b.np', archetype: 'GENERIC' };
+    const { d } = deps({ QueryCommand: () => ({ Items: [waiting] }), GetCommand: () => ({ Item: waiting }) });
+    const h = buildWorkerHandler(d, cfg);
+    expect(await h({ action: 'list' })).toMatchObject({ pending: [{ signupId: 's1' }] });
+    expect(await h({ action: 'approve', signupId: 's1', actor: 'owner' })).toEqual({ approved: 's1' });
+    expect(await h({ action: 'reject', signupId: 's1', actor: 'owner', reason: 'duplicate' })).toEqual({ rejected: 's1' });
+  });
 });
