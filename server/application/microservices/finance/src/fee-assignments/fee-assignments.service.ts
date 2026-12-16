@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { localIsoDate } from '@app/common-utils';
+import { STUDENT_FEE_ASSIGNMENT_GROUP_MAX } from '@aibrains/shared-types';
 import type {
   BulkStudentFeeAssignmentDto,
   BulkStudentFeeAssignmentResult,
@@ -118,6 +119,7 @@ export class FeeAssignmentsService {
     const fee = await this.loadFee(client, schoolId, feeStructureId, context);
     const chainId = feeAssignmentChainId(fee);
     const outcomes = new Map<string, Outcome>();
+    let studentIds: string[];
 
     if (dto.action === 'assign') {
       if (!isOptInFee(fee)) {
@@ -127,8 +129,9 @@ export class FeeAssignmentsService {
           feeStructureId,
         });
       }
-      const inSchool = await this.studentsInSchool(schoolId, dto.studentIds, context);
-      await withConcurrencyLimit(dto.studentIds, WRITE_CONCURRENCY, async (studentId) => {
+      studentIds = await this.targetStudents(schoolId, dto, dto.effectiveFrom, context);
+      const inSchool = dto.groupId ? new Set(studentIds) : await this.studentsInSchool(schoolId, studentIds, context);
+      await withConcurrencyLimit(studentIds, WRITE_CONCURRENCY, async (studentId) => {
         outcomes.set(
           studentId,
           inSchool.has(studentId)
@@ -138,13 +141,14 @@ export class FeeAssignmentsService {
       });
     } else {
       const endDate = dto.effectiveTo ?? await this.schoolToday(context);
-      await withConcurrencyLimit(dto.studentIds, WRITE_CONCURRENCY, async (studentId) => {
+      studentIds = await this.targetStudents(schoolId, dto, undefined, context);
+      await withConcurrencyLimit(studentIds, WRITE_CONCURRENCY, async (studentId) => {
         outcomes.set(studentId, await this.endOne(client, schoolId, chainId, studentId, endDate, context));
       });
     }
 
     const result: BulkStudentFeeAssignmentResult = { action: dto.action, changed: [], unchanged: [], failed: [] };
-    for (const studentId of dto.studentIds) {
+    for (const studentId of studentIds) {
       const outcome = outcomes.get(studentId)!;
       if (outcome === 'changed') result.changed.push(studentId);
       else if (outcome === 'unchanged') result.unchanged.push(studentId);
@@ -155,11 +159,33 @@ export class FeeAssignmentsService {
       schoolId,
       feeStructureId: chainId,
       op: dto.action,
+      ...(dto.groupId && { groupId: dto.groupId }),
       changed: result.changed.length,
       unchanged: result.unchanged.length,
       failed: result.failed.length,
     });
     return result;
+  }
+
+  /**
+   * #1948 — the students a bulk call names: its `studentIds`, or the saved
+   * group's students read from academics on `asOf` (the school's today when
+   * absent). An empty group changes nothing.
+   */
+  private async targetStudents(schoolId: string, dto: BulkStudentFeeAssignmentDto, asOf: string | undefined, context: RequestContext): Promise<string[]> {
+    if (!dto.groupId) return dto.studentIds ?? [];
+    const group = await this.identityClient.getGroupStudentIds(dto.groupId, schoolId, asOf, context);
+    if (group.kind === 'not_found') {
+      throw new NotFoundException({ code: FinanceErrors.FEE_GROUP_NOT_FOUND, message: `Group ${dto.groupId} not found`, groupId: dto.groupId });
+    }
+    if (group.studentIds.length > STUDENT_FEE_ASSIGNMENT_GROUP_MAX) {
+      throw new BadRequestException({
+        code: FinanceErrors.FEE_GROUP_TOO_LARGE,
+        message: `The group has ${group.studentIds.length} students; one call covers at most ${STUDENT_FEE_ASSIGNMENT_GROUP_MAX}`,
+        groupId: dto.groupId,
+      });
+    }
+    return [...new Set(group.studentIds)];
   }
 
   /** DELETE: ends one student's assignment today. Ending an ended assignment changes nothing. */
