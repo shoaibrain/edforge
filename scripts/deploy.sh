@@ -172,6 +172,10 @@ if lambda_bundles_required "$STACK"; then
       bash "$REPO_ROOT/scripts/ci/check-lambda-bundle.sh" "$svc" 2>&1 | grep -vE "DeprecationWarning|trace-deprecation" | tee -a "$LOG_FILE"
     done
   else
+    # The bundles compile against packages/shared-types/dist, which a pull does
+    # not rebuild; a stale dist fails tsc on any newly exported schema.
+    echo "    building @aibrains/shared-types" | tee -a "$LOG_FILE"
+    (cd "$REPO_ROOT" && npm run build:shared-types >/dev/null) 2>&1 | tee -a "$LOG_FILE"
     for svc in identity academics finance; do
       bash "$REPO_ROOT/scripts/build-lambda.sh" "$svc" 2>&1 | grep -E "^==>|error TS|FATAL" | tee -a "$LOG_FILE"
       bash "$REPO_ROOT/scripts/ci/check-lambda-bundle.sh" "$svc" 2>&1 | grep -vE "DeprecationWarning|trace-deprecation" | tee -a "$LOG_FILE"
@@ -199,9 +203,9 @@ if [[ "$USE_OIDC" != "true" ]]; then
 fi
 
 if [[ "$DIFF_ONLY" == "true" ]]; then
-  env "${CDK_ENV[@]}" npx cdk diff "$STACK" "${CDK_EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+  env "${CDK_ENV[@]}" npx cdk diff "$STACK" ${CDK_EXTRA_ARGS[@]+"${CDK_EXTRA_ARGS[@]}"} 2>&1 | tee -a "$LOG_FILE"
 else
-  env "${CDK_ENV[@]}" npx cdk deploy "$STACK" --require-approval never "${CDK_EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+  env "${CDK_ENV[@]}" npx cdk deploy "$STACK" --require-approval never ${CDK_EXTRA_ARGS[@]+"${CDK_EXTRA_ARGS[@]}"} 2>&1 | tee -a "$LOG_FILE"
 fi
 
 EXIT_CODE=${PIPESTATUS[0]}

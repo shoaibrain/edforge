@@ -1,0 +1,91 @@
+/**
+ * Public sign-up entry (POST /signup). Internet-facing: it can only create
+ * the request, its e-mail lock, its verify token and rate counters. The
+ * transaction that takes the school lock and a trial slot is the verify
+ * function's, which this one holds no right to.
+ *
+ * The AWS SDK clients load on first use: the Lambda runtime provides them,
+ * and a spec of the handler needs none.
+ */
+import { createSignup, type SignupDeps, type SignupInput } from './signup-core';
+import { failure, json, parseBody, type HttpResult } from './signup-http';
+import { baseDeps } from './signup-runtime';
+
+/** Throwaway-address providers; the list is intentionally short and shipped with the function. */
+const DISPOSABLE = new Set(['mailinator.com', 'guerrillamail.com', '10minutemail.com', 'tempmail.com', 'yopmail.com', 'trashmail.com', 'sharklasers.com']);
+
+type ApiEvent = { body?: string | null; isBase64Encoded?: boolean; requestContext?: { http?: { sourceIp?: string } } };
+
+export function buildApiHandler(deps: SignupDeps) {
+  return async (event: ApiEvent): Promise<HttpResult> => {
+    try {
+      const b = parseBody(event);
+      const input: SignupInput = {
+        schoolName: String(b.schoolName ?? ''),
+        email: String(b.email ?? ''),
+        country: String(b.country ?? ''),
+        archetype: b.archetype as SignupInput['archetype'],
+        emisSchoolCode: b.emisSchoolCode === undefined ? undefined : String(b.emisSchoolCode),
+        captchaToken: String(b.captchaToken ?? ''),
+        ip: event.requestContext?.http?.sourceIp ?? 'unknown',
+        acceptTerms: b.acceptTerms === true,
+        termsVersion: b.termsVersion === undefined ? undefined : String(b.termsVersion),
+      };
+      await createSignup(input, deps);
+      return json(202, { accepted: true });
+    } catch (e) {
+      return failure(e);
+    }
+  };
+}
+
+let captchaSecret: Promise<string> | undefined;
+
+function loadCaptchaSecret(): Promise<string> {
+  const pending = (async () => {
+    const sm = await import('@aws-sdk/client-secrets-manager');
+    const r = await new sm.SecretsManagerClient({}).send(new sm.GetSecretValueCommand({ SecretId: process.env.TURNSTILE_SECRET_ARN }));
+    if (!r.SecretString) throw new Error('CAPTCHA secret is empty');
+    return r.SecretString;
+  })();
+  captchaSecret = pending;
+  pending.catch(() => {
+    captchaSecret = undefined;
+  });
+  return pending;
+}
+
+async function verifyCaptcha(token: string, ip: string): Promise<boolean> {
+  if (!token) return false;
+  const secret = await (captchaSecret ?? loadCaptchaSecret());
+  const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ secret, response: token, remoteip: ip }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`CAPTCHA service answered ${res.status}`);
+  return ((await res.json()) as { success?: boolean }).success === true;
+}
+
+async function sendVerification(email: string, signupId: string, token: string): Promise<void> {
+  const link = `${process.env.VERIFY_URL_BASE}?id=${encodeURIComponent(signupId)}&token=${encodeURIComponent(token)}`;
+  const ses = await import('@aws-sdk/client-sesv2');
+  await new ses.SESv2Client({}).send(new ses.SendEmailCommand({
+    FromEmailAddress: process.env.SES_FROM,
+    Destination: { ToAddresses: [email] },
+    Content: { Simple: {
+      Subject: { Data: 'Confirm your EdForge sign-up' },
+      Body: { Text: { Data: `Confirm your e-mail to continue setting up your school on EdForge:\n\n${link}\n\nThe link works for 24 hours. If you did not sign up, ignore this message.` } },
+    } },
+  }));
+}
+
+export const handler = (event: ApiEvent) =>
+  buildApiHandler({
+    ...baseDeps(),
+    verifyCaptcha,
+    isDisposableDomain: (d) => DISPOSABLE.has(d),
+    sendVerification,
+    emitApproved: async () => { throw new Error('the public sign-up function never emits'); },
+  })(event);

@@ -73,20 +73,24 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 
 **Deferred.** #1860 says the owner approves the design before any build, and the owner has not decided the platform invoice home. This shape is a sketch to keep the keys from colliding; do not build it.
 
+### 3.3a Terms consent (tenant-readable)
+
+`pk = {tenantId}`, `sk = CONSENT#terms#{termsVersion}`. Written once by the sign-up result consumer in the `provisioned` transaction (`attribute_not_exists(pk)`), copied from the request row, which expires 30 days after it ends. Fields: `termsVersion`, `acceptedAt` (server time of the sign-up request, never a client time), `ipPrefix` (the request IP's /24 for IPv4 or /48 for IPv6, never the address), `signupId`, `source = signup`. No e-mail. The request row carries the same three values as `termsVersion`, `termsAcceptedAt` and `termsIpPrefix`; a sign-up without `acceptTerms` and an allowlisted `termsVersion` (`ACCEPTED_TERMS_VERSIONS` in `signup-core.ts`) is refused. Nothing reaches tenant `METADATA`.
+
 ### 3.4 Sign-up request (platform only)
 
-`pk = SIGNUP#{requestId}`, `sk = REQUEST`, `ttl` = 30 days after a terminal state.
+`pk = SIGNUP#{requestId}`, `sk = REQUEST`. `ttl` is set to 30 days at creation so an abandoned, unverified request expires; it is removed when the e-mail is verified (an owner-pending GENERIC request must not vanish) and set again, to 30 days, when the request reaches `provisioned` or `failed`. The e-mail lock follows the same rule.
 
 | Field | Meaning |
 |---|---|
-| `status` | `pending_verify`, `pending_approval`, `approved`, `rejected`, `expired`, `provisioned`, `failed` |
+| `status` | `pending_verify` (e-mail not yet confirmed), `pending_approval` (GENERIC school, e-mail confirmed, owner has not approved), `approved` (cleared to provision: PABSON with its IEMIS lock on e-mail confirmation, GENERIC on owner approval; `approvedAt` is set and `SignupApproved` is emitted at this transition only), `provisioned`, `failed` (provisioner refused or failed; the school lock stays), plus `rejected` and `expired` for owner rejection and the expiry sweep. `verifiedAt` is set when the e-mail is confirmed. `schoolName`, `contactEmail`, `country`, `archetype` and `emisSchoolCode` are read by the provisioner from this row. `tenantId` is derived from the sign-up id by the provisioner and stored on the row by the result consumer from `sbt_aws_provisionSuccess`, which also writes the `{tenantId}/PLAN` trial row. |
 | `schoolName`, `country`, `archetype` | as the provisioner needs them (`normalizeArchetype`) |
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
-| `tenantId`, `registrationId` | set at approval |
+| `tenantId` | derived from the sign-up id by the provisioner; stored here by the result consumer when the tenant is provisioned |
 | `ipHash` | HMAC of the source address, key from a secret; never the raw address |
-| `createdAt`, `verifiedAt`, `decidedAt`, `decidedBy` | |
+| `createdAt`, `verifiedAt`, `approvedAt`, `rejectedAt`, `rejectedReason` | who decided is on the `AUDIT#` rows |
 
-`gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`. This one index serves the owner's approval list and the expiry sweep.
+`gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`, rewritten to `{approvedAt}#{requestId}` when the request becomes `approved`, so the re-emit sweep ages a request from its approval. This one index serves the owner's approval list and the expiry sweep.
 
 Child rows in the same partition: `pk = SIGNUP#{requestId}`, `sk = VERIFY#{tokenHash}`, `ttl` 24 hours. Only the hash of the e-mail verification token is stored.
 
@@ -107,9 +111,9 @@ Not stored: the disposable-e-mail list (a static list shipped with the function)
 
 ## 4. Flows
 
-**Rule (owner, 2026-12-16): no onboarding and no provisioning of any resource until the e-mail is verified.** A request in `pending_verify` creates only the `SIGNUP#` request row, its verification token, the e-mail lock and the rate counters. No tenant id is assigned, no `PLAN` row is written, no trial counter moves, and nothing is put on the SBT bus or sent to the control-plane API until the verified state is reached. The provisioner is reachable only from the approval function, and the approval function refuses a request whose status is not `pending_approval` or later with a recorded `verifiedAt`. A spec on the approval function asserts this.
+**Rule (owner, 2026-12-16): no onboarding and no provisioning of any resource until the e-mail is verified.** A request in `pending_verify` creates only the `SIGNUP#` request row, its verification token, the e-mail lock and the rate counters. No tenant id is assigned, no `PLAN` row is written, no trial counter moves, and nothing is put on the SBT bus or sent to the control-plane API until the verified state is reached. The provisioner is reached only by the `SignupApproved` event, and re-reads the row and refuses one whose status is not `approved` with recorded `verifiedAt` and `approvedAt`. A spec on the approval function asserts this.
 
-**Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. A verified e-mail moves it to `pending_approval` (owner tap, optional per #1958) or straight to `approved`. Approval, run by the non-public approval function, in one transaction, assigns the tenant id, increments the trial counter, writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days), and sets the status.
+**Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. Confirming the e-mail, in one transaction, sets `approved` (PABSON, taking the IEMIS lock) or `pending_approval` (GENERIC, no automatic lock), increments the trial counter and records `verifiedAt`; `SignupApproved` goes on the bus once it commits (a sweep re-emits a row stuck in `approved`). A GENERIC school moves to `approved` when the owner approves. The provisioner (not the sign-up functions) assigns the tenant id; the result consumer then sets `provisioned` and writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days).
 
 **Hand-off to provisioning.** Today provisioning starts from `POST /tenants` on the control-plane API, which is behind the system-admin pool; the provisioner reacts to `sbt_aws_onboardingRequest`. A public sign-up has no admin token. **Open question 1** below. Either way the existing provisioner and seeder run unchanged, and the seeder stops being the source of plan state.
 
@@ -155,3 +159,38 @@ Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 
 2. **Identifier for non-PABSON schools.** The owner set the IEMIS code as the unique, verifiable identifier for PABSON (the only archetype shipped). For a `GENERIC` school with no IEMIS code there is no equivalent; until one is chosen, `GENERIC` sign-ups go to owner approval with no automatic uniqueness lock. Whether the code is also verified against CEHRD's list at sign-up is not decided.
 3. **Decided (owner delegated, 2026-12-16): what "active student" means.** See the definition in section 3.2. Price per student and the free-tier size stay with #1952.
 4. **Who may change `METADATA.status`** after this change (section 5).
+
+## 9. Switching sign-up on (slice 4b)
+
+Nothing public exists until `CDK_PARAM_SIGNUP_ENABLED=true`. With it on, `controlplane-stack` also needs `CDK_PARAM_SIGNUP_ORIGIN` (the one origin allowed to call the API), `CDK_PARAM_SIGNUP_VERIFY_URL` (the page that reads `?id=&token=` from the e-mail and POSTs them to `/signup/verify`), `CDK_PARAM_SIGNUP_FROM` (a verified SES sender) and `CDK_PARAM_TURNSTILE_SECRET_ARN`; synth stops if one is missing.
+
+Owner steps before the first real sign-up (none can be done by an agent):
+1. Create the Turnstile site and put its secret key in Secrets Manager; give the ARN to the deploy.
+2. Verify the SES sender and, if the account is still in the SES sandbox, request production access.
+3. Seed `PLATFORM#CAPS` / `TRIALS` with `trialCap` (and `schoolCap`); until then every verification answers AT_CAPACITY.
+4. Deploy `controlplane-stack`, then `analytics-stack`.
+
+Reviewing GENERIC schools (no public route by design; the script invokes `edforge-signup-worker` and needs `lambda:InvokeFunction` on it):
+
+- `npx tsx scripts/signup/review.ts list` lists verified sign-ups waiting for approval (GSI1, `SIGNUP#pending_approval`).
+- `npx tsx scripts/signup/review.ts approve <signupId> --actor <name>` sets `approved`, takes a trial slot and emits `SignupApproved`.
+- `npx tsx scripts/signup/review.ts reject <signupId> --actor <name> --reason "<why>"` sets `rejected` with `rejectedReason`, drops `contactEmail`, and starts the 30-day `ttl` on the request and on its own e-mail lock, so the address can sign up again later.
+
+Each decision writes `SIGNUP#{id}` / `AUDIT#{at}#{approve|reject}` with `actor` (a short name, never an e-mail address), `action`, `at` and `reason`, in the same transaction as the status change. Audit rows carry no `ttl`.
+
+Routes: `POST /signup` (202, then the mail), `POST /signup/verify` (200 with the status). Answers: 400 invalid input or CAPTCHA, 409 school already registered, 410 expired link, 429 rate limit, 503 at capacity. A repeated e-mail answers 202 like a new one. Throttle: 5 requests per second, burst 10, plus the per-IP and per-e-mail counters in section 3.
+
+## 10. Trial clock and student quota (slice 3c, built)
+
+**Plan row at provisioning.** The sign-up result consumer writes `{tenantId}/PLAN` with `planCode = FREE_TRIAL`, `lifecycleState = trial`, `trialStartsOn` (the Nepal day of provisioning), `trialEndsOn` (start + 60 days, the first day not in trial), `version = 1`, and the sweep keys `gsi1pk = LIFECYCLE#trial`, `gsi1sk = {trialEndsOn}#{tenantId}`. No `activeStudentCap` during the trial: it is a full trial. Shape: `lambda/plan-rows.ts`.
+
+**Plan clock** (`edforge-plan-clock`, controlplane-stack, EventBridge Scheduler at 00:15 Asia/Kathmandu). Reads only GSI1:
+- `LIFECYCLE#trial` with `gsi1sk < {tomorrow}`: the trial has ended. The row becomes `planCode = FREE`, `lifecycleState = active`, `activeStudentCap = {free-tier cap}`, `trialEndedOn`; the sweep keys are removed. Nothing is locked (quota-based freemium): the only effect is the student quota below. How paying changes the row belongs to the invoice slice (later).
+- `LIFECYCLE#trial` with `gsi1sk` in the next 7 days and no `trialWarnedOn`: one `TrialEndingSoon` event, and `trialWarnedOn` is set so it goes out once.
+- `LIFECYCLE#overdue` with `gsi1sk = {readonlyFrom}#{tenantId}` due: `readonly`. Nothing writes `overdue` until plan invoices exist, so this is idle.
+
+Every transition is a conditional `UpdateItem` on the expected state and `version` (or on `version` being absent, for a row written before versions), with an `AUDIT#` row in the same transaction; a row changed in between is skipped, not overwritten. After the writes it puts `PlanLifecycleChanged` / `TrialEndingSoon` (source `edforge.plan-clock`) on the SBT bus. A run with any failure finishes the other tenants first and then fails, which is a term of `edforge-control-plane-functions-errors` (no new alarm).
+
+**Configuration, not code.** The free-tier cap is `CDK_PARAM_FREE_TIER_STUDENT_CAP` (owner decision #1952). Unset, no trial ends: the trial keeps running and the run logs one info line (not a failure, so no alarm) while the size is still an open owner decision. `CDK_PARAM_TRIAL_WARNING_DAYS` overrides the 7-day warning. The price is not used here.
+
+**Student cap on single enrollments.** The import check (#1939) refuses a bulk import that does not fit; the same gate (`StudentCapGate`, `libs/auth/src/student-cap.ts`) now also runs in `buildEnrollment`, the step every new enrollment, admission and re-enrollment passes, when the student is not active yet (a transfer moves an already counted student and is not checked). It reads `{tenantId}/PLAN` (`activeStudentCap`) and the newest `{tenantId}/USAGE#{day}` row with the tenant's own session and refuses with 403 `PLAN_STUDENT_CAP` when `snapshot + 1 > cap`. No cap, no snapshot yet, no bearer or a failed read allows. Per the decision the count is the latest daily snapshot, so students added since the last snapshot are not counted until the next one.

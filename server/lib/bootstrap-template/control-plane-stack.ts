@@ -12,8 +12,10 @@ import { StaticSiteDistro } from '../shared-infra/static-site-distro';
 import { EventDlqStack } from '../shared-infra/event-dlq-stack';
 import { TenantSeederLambda } from './tenant-seeder-lambda';
 import { TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { SignupService } from './signup-service';
 import { UsageMeter } from './usage-meter';
 import { PlatformTable } from './platform-table';
+import { PlanClock } from './plan-clock';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { applyLogRetentionToFunctions } from '../utilities/log-retention';
 
@@ -34,6 +36,9 @@ export class ControlPlaneStack extends cdk.Stack {
   public readonly eventDlq: EventDlqStack;
   public readonly auth: sbt.CognitoAuth;
   public readonly platformTable: PlatformTable;
+  public readonly usageMeter: UsageMeter;
+  public readonly signup?: SignupService;
+  public readonly planClock: PlanClock;
   public readonly adminSiteUrl: string;
   public readonly staticSite: StaticSite;
   /**
@@ -145,7 +150,29 @@ export class ControlPlaneStack extends cdk.Stack {
     });
 
     this.platformTable = new PlatformTable(this, 'PlatformTable');
-    new UsageMeter(this, 'UsageMeter', { eventBusName: this.eventBusName, table: this.platformTable.table });
+    this.usageMeter = new UsageMeter(this, 'UsageMeter', { eventBusName: this.eventBusName, table: this.platformTable.table });
+    this.planClock = new PlanClock(this, 'PlanClock', {
+      eventBusName: this.eventBusName,
+      table: this.platformTable.table,
+      freeTierActiveStudentCap: process.env.CDK_PARAM_FREE_TIER_STUDENT_CAP,
+      trialWarningDays: process.env.CDK_PARAM_TRIAL_WARNING_DAYS,
+    });
+
+    if (process.env.CDK_PARAM_SIGNUP_ENABLED === 'true') {
+      const need = (name: string) => {
+        const v = process.env[name];
+        if (!v) throw new Error(`${name} is required when CDK_PARAM_SIGNUP_ENABLED=true`);
+        return v;
+      };
+      this.signup = new SignupService(this, 'Signup', {
+        eventManager: this.eventManager,
+        table: this.platformTable.table,
+        allowedOrigin: need('CDK_PARAM_SIGNUP_ORIGIN'),
+        verifyUrlBase: need('CDK_PARAM_SIGNUP_VERIFY_URL'),
+        sesFromAddress: need('CDK_PARAM_SIGNUP_FROM'),
+        turnstileSecretArn: need('CDK_PARAM_TURNSTILE_SECRET_ARN'),
+      });
+    }
 
     // V1 is BASIC-only: one tenant stack and one table per service, named as
     // the seeder and the analytics stack name them.
@@ -165,7 +192,7 @@ export class ControlPlaneStack extends cdk.Stack {
             controlPlaneApiUrl: this.regApiGatewayUrl,
             tokenEndpoint: this.auth.tokenEndpoint,
             machineClientId: this.auth.machineClientId,
-            machineClientSecret: this.auth.machineClientSecret,
+            machineUserPoolId: this.auth.userPool.userPoolId,
             machineClientScope: this.auth.createTenantScope,
           }
         : undefined,
