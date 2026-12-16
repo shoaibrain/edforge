@@ -11,7 +11,7 @@ function setup(responses: Record<string, (cmd: any) => any> = {}) {
     ddb: { send: async (cmd: any) => { sent.push(cmd); const f = responses[cmd.constructor.name]; return f ? f(cmd) : {}; } },
     table: 'edforge-platform-basic', now: () => NOW, newId: () => 'sid-1', newToken: () => 'tok-1',
     verifyCaptcha: async (t) => t === 't', isDisposableDomain: (d) => d === 'mailinator.com',
-    sendVerification: async (...a) => { verifications.push(a); }, emitVerified: async (d) => { emitted.push(d); },
+    sendVerification: async (...a) => { verifications.push(a); }, emitApproved: async (d) => { emitted.push(d); },
   };
   const transactions = () => sent.filter((c) => c.constructor.name === 'TransactWriteCommand').flatMap((c) => c.input.TransactItems);
   return { deps, sent, verifications, emitted, transactions };
@@ -61,12 +61,13 @@ describe('createSignup: before the e-mail is verified', () => {
 });
 
 describe('verifyEmail', () => {
-  it('PABSON: takes the IEMIS lock and a trial slot, then emits SignupVerified', async () => {
+  it('PABSON: takes the IEMIS lock and a trial slot, then emits SignupApproved', async () => {
     const s = setup(verifyResponses(pendingReq()));
-    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'email_verified' });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'approved' });
     const items = s.transactions();
     expect(items.find((i: any) => i.Put)?.Put.Item.pk).toBe('LOCK#emis#12345');
     expect(items.some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(true);
+    expect(items.find((i: any) => i.Update?.Key.sk === 'REQUEST').Update.UpdateExpression).toContain('approvedAt = :at');
     expect(s.emitted).toEqual([{ signupId: 'sid-1', tenantName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON' }]);
   });
 
@@ -74,6 +75,7 @@ describe('verifyEmail', () => {
     const s = setup(verifyResponses(pendingReq({ archetype: 'GENERIC', emisSchoolCode: undefined })));
     await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval' });
     expect(s.transactions().some((i: any) => i.Put)).toBe(false);
+    expect(s.transactions().find((i: any) => i.Update?.Key.sk === 'REQUEST').Update.UpdateExpression).not.toContain('approvedAt');
     expect(s.emitted).toEqual([]);
   });
 
@@ -82,8 +84,8 @@ describe('verifyEmail', () => {
     let n = 0;
     await expect(verifyEmail('sid-1', 'tok-1', setup({ GetCommand: () => (n++ === 0 ? { Item: pendingReq() } : {}) }).deps)).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
     await expect(verifyEmail('sid-1', 'tok-1', setup(verifyResponses(pendingReq(), '2026-12-16T00:00:00.000Z')).deps)).rejects.toMatchObject({ code: 'EXPIRED' });
-    const again = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'email_verified' }) }) });
-    await expect(verifyEmail('sid-1', 'tok-1', again.deps)).resolves.toEqual({ status: 'email_verified' });
+    const again = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved' }) }) });
+    await expect(verifyEmail('sid-1', 'tok-1', again.deps)).resolves.toEqual({ status: 'approved' });
     expect(again.transactions()).toEqual([]);
   });
 
@@ -98,7 +100,7 @@ describe('verifyEmail', () => {
 
 describe('approveSignup, reemitStuck, applyProvisionResult', () => {
   it('approves only a verified, waiting sign-up and then emits', async () => {
-    const s = setup({ UpdateCommand: () => ({ Attributes: pendingReq({ archetype: 'GENERIC', status: 'email_verified' }) }) });
+    const s = setup({ UpdateCommand: () => ({ Attributes: pendingReq({ archetype: 'GENERIC', status: 'approved' }) }) });
     await approveSignup('sid-1', s.deps);
     expect(s.sent[0].input.ConditionExpression).toBe('#s = :pa AND attribute_exists(verifiedAt)');
     expect(s.emitted).toHaveLength(1);
@@ -106,8 +108,8 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     await expect(approveSignup('sid-1', setup({ UpdateCommand: () => { throw lost; } }).deps)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('re-emits sign-ups stuck in email_verified', async () => {
-    const s = setup({ QueryCommand: () => ({ Items: [pendingReq({ pk: 'SIGNUP#sid-9', status: 'email_verified' })] }) });
+  it('re-emits sign-ups stuck in approved', async () => {
+    const s = setup({ QueryCommand: () => ({ Items: [pendingReq({ pk: 'SIGNUP#sid-9', status: 'approved' })] }) });
     await expect(reemitStuck(s.deps)).resolves.toBe(1);
     expect(s.emitted[0].signupId).toBe('sid-9');
   });
@@ -126,11 +128,11 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, replay.deps)).resolves.toBeUndefined();
   });
 
-  it('a provisioner refusal fails the sign-up with its reason, only from email_verified, and keeps the lock', async () => {
+  it('a provisioner refusal fails the sign-up with its reason, only from approved, and keeps the lock', async () => {
     const s = setup();
     await applyProvisionRefusal({ signupId: 'sid-1', reason: 'not verified' }, s.deps);
     const input = s.sent[0].input;
-    expect(input.ConditionExpression).toBe('#s = :ev');
+    expect(input.ConditionExpression).toBe('#s = :ap');
     expect(input.ExpressionAttributeValues).toMatchObject({ ':failed': 'failed', ':r': 'not verified' });
     expect(s.transactions()).toEqual([]);
     const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
