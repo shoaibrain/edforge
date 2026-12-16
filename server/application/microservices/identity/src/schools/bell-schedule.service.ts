@@ -50,9 +50,10 @@ import {
 import { Tenant } from '../common/entities/tenant.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
 import { AuditedWriteService } from '../common/services/audited-write.service';
+import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { localIsoDate } from '@app/common-utils';
 import { bellScheduleInEffect, uncoveredGrades, withResolvedClassPeriods, type CoverageBell } from './bell-resolution';
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
 const shiftDay = (iso: string, by: number) => {
   const d = new Date(`${iso}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + by);
@@ -126,6 +127,11 @@ export class BellScheduleService {
     private readonly auditedWrite: AuditedWriteService,
   ) {}
 
+  /** #1967 — the school's today in the tenant's timezone; the UTC date is a day behind Nepal until 05:45. */
+  private async today(context: RequestContext): Promise<string> {
+    return localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
+  }
+
   /**
    * Create a new bell schedule
    */
@@ -162,7 +168,7 @@ export class BellScheduleService {
       effectiveDate: createDto.effectiveDate,
       endDate: createDto.endDate,
     }, undefined, superseded);
-    assertNotBackdatedSwap(superseded, createDto.effectiveDate, createDto.confirmBackdatedSwap);
+    await assertNotBackdatedSwap(superseded, createDto.effectiveDate, createDto.confirmBackdatedSwap, () => this.today(context));
     assertConfirmedMerge(superseded, gradeLevels, createDto.effectiveDate, createDto.confirmSupersede || createDto.confirmBackdatedSwap);
     const predecessorEnd = dayBefore(createDto.effectiveDate);
     const blocks = await this.resolveClassPeriodRefs(client, schoolId, createDto.classPeriods, context);
@@ -433,7 +439,7 @@ export class BellScheduleService {
         endDate: updateDto.endDate === null ? undefined : updateDto.endDate ?? entity.endDate,
       }, bellScheduleId, startsAnew && (updateDto.dayType ?? entity.dayType ?? 'regular') === 'regular' ? superseded : undefined);
     }
-    assertNotBackdatedSwap(superseded, effectiveDate, updateDto.confirmBackdatedSwap);
+    await assertNotBackdatedSwap(superseded, effectiveDate, updateDto.confirmBackdatedSwap, () => this.today(context));
     assertConfirmedMerge(superseded, gradeLevels ?? entity.gradeLevels ?? [], effectiveDate, updateDto.confirmSupersede || updateDto.confirmBackdatedSwap);
     const predecessorEnd = dayBefore(effectiveDate);
 
@@ -450,7 +456,7 @@ export class BellScheduleService {
       };
       const changes = new Map<string, BellSchedule | null>(superseded.map((o) => [o.bellScheduleId, { ...o, endDate: predecessorEnd }]));
       changes.set(bellScheduleId, after);
-      const today = todayIso();
+      const today = await this.today(context);
       await this.assertKeepsCoverage(client, schoolId, context, changes, today);
     }
 
@@ -610,7 +616,7 @@ export class BellScheduleService {
       throw new NotFoundException('Bell schedule not found');
     }
 
-    const today = todayIso();
+    const today = await this.today(context);
     const reopened = await this.endsToRestore(client, context, entity);
     const changes = new Map<string, BellSchedule | null>(reopened.map((r) => [r.bell.bellScheduleId, { ...r.bell, endDate: r.previousEndDate ?? undefined }]));
     changes.set(bellScheduleId, null);
@@ -790,7 +796,7 @@ export class BellScheduleService {
     hours: { startTime: string; endTime: string },
     context: RequestContext,
   ): Promise<Array<{ bellScheduleId: string; bellScheduleName: string }>> {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = await this.today(context);
     const bells = await queryEveryPage<BellSchedule>(
       this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
       'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
@@ -919,7 +925,7 @@ export class BellScheduleService {
     selfId?: string,
   ): Promise<void> {
     const wanted = name.trim().toLowerCase();
-    const today = todayIso();
+    const today = await this.today(context);
     const bells = await queryEveryPage<BellSchedule>(
       this.dynamoDBClient, client, context.tenantId, BellScheduleKeyBuilder.bellSchedulesPrefix(schoolId),
       'entityType = :entityType', { ':entityType': 'BELLSCHEDULE' },
@@ -1154,8 +1160,8 @@ function isWriteRace(err: unknown): boolean {
  * predecessors in the past and rewrite the day profiles of days that already
  * ran. It needs the caller's explicit confirmation.
  */
-function assertNotBackdatedSwap(superseded: BellSchedule[], effectiveDate: string, confirmed?: boolean): void {
-  if (superseded.length === 0 || confirmed || effectiveDate >= todayIso()) return;
+async function assertNotBackdatedSwap(superseded: BellSchedule[], effectiveDate: string, confirmed: boolean | undefined, today: () => Promise<string>): Promise<void> {
+  if (superseded.length === 0 || confirmed || effectiveDate >= await today()) return;
   throw new ConflictException({
     code: 'BELL_BACKDATED_SWAP',
     message: `This bell starts on ${effectiveDate}, before today, so it would end ${superseded.map((o) => o.bellScheduleName).join(', ')} in the past. Confirm the backdated change to go ahead.`,

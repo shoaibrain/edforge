@@ -39,9 +39,10 @@
  * @see docs/pilot-greenlight/d2-sprint-plan.md §4 D.2.6
  */
 
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
-import { flag, recordCoreMetric, versionGuard, type AcademicAuditEvent } from '@app/common-utils';
+import { flag, localIsoDate, recordCoreMetric, versionGuard, type AcademicAuditEvent } from '@app/common-utils';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import { accessExpiryItem } from '../students/portal-access-lifecycle';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -110,7 +111,13 @@ export class PromotionCommitService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: AcademicsEventsService,
     private readonly audit: AcademicAuditService,
+    @Optional() private readonly identityClient?: IdentityClientService,
   ) {}
+
+  /** #1967 — the school's today in the tenant's timezone; the UTC date is a day behind Nepal until 05:45. */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone(context)).catch(() => null) ?? null);
+  }
 
   /**
    * Commit operator-reviewed decisions. Returns aggregate counts +
@@ -273,7 +280,7 @@ export class PromotionCommitService {
   ): Promise<void> {
     const ending = chunk.filter((d) => d.decision === 'graduated' || d.decision === 'withdrawn');
     if (ending.length === 0 || (await flag('academics', 'guardianAccessLifecycle')) !== 'on') return;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = await this.schoolToday(context);
     for (const d of ending) {
       const studentId = preread.get(d.enrollmentId)?.studentId;
       if (!studentId) continue;
@@ -296,7 +303,7 @@ export class PromotionCommitService {
     fromAyId: string,
     context: RequestContext,
   ): Promise<void> {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = await this.schoolToday(context);
     const deps = { dynamoDBClient: this.dynamoDBClient, audit: () => this.audit, logger: this.logger };
     for (const d of committed) {
       const studentId = preread.get(d.enrollmentId)?.studentId;
