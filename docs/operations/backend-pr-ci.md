@@ -9,3 +9,5 @@ GitHub Actions cannot run for this account (billing), so backend PR checks run o
 - Cloud Build reads every unescaped `$NAME` in a config as a substitution. Write shell variables as `$$NAME`; `scripts/ci/check-cloudbuild-substitutions.sh` enforces this.
 - Heavy and nightly suites stay in `cloudbuild.yaml`.
 - A final `report` step fails the build when any gate failed and posts the redacted tail of the failing gate as a PR comment through the CI GitHub App. Setup and details: `scripts/ci/README.md`.
+
+- Canary: a failing run posts a `ci-gate-failures` comment on the PR; see `scripts/ci/README.md`.
