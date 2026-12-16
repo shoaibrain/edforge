@@ -31,6 +31,7 @@ import { DiscountRulesModule } from './discount-rules/discount-rules.module';
 import { CreditNotesModule } from './credit-notes/credit-notes.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { CollectionNotesModule } from './collection-notes/collection-notes.module';
+import { InstalmentPlansModule } from './instalment-plans/instalment-plans.module';
 import { FinanceAuditModule } from './audit/audit.module';
 import { BulkOperationsModule } from './bulk-ops/bulk-ops.module';
 import { IdempotentInterceptor } from './common/interceptors/idempotent.interceptor';
@@ -57,6 +58,7 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     CreditNotesModule,
     RefundsModule,
     CollectionNotesModule,
+    InstalmentPlansModule,
     FinanceAuditModule,
     BulkOperationsModule,
   ],

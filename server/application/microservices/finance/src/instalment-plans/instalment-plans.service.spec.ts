@@ -1,0 +1,96 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { InstalmentPlansService } from './instalment-plans.service';
+import { createInstalmentPlanSchema } from './instalment-plan.schema';
+import { plansOf } from './plan-view';
+
+const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'Accountant' } as any;
+const S = 'school-1';
+const STU = '11111111-1111-4111-8111-111111111111';
+const inDays = (n: number) => new Date(Date.now() + 5.75 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
+const parts = [{ dueDate: inDays(5), amount: 3000 }, { dueDate: inDays(35), amount: 3000 }];
+
+function build(account: unknown = { balance: 6000, totalPaid: 700 }, stored: any[] = [], byKey: any = undefined) {
+  const ddb: any = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.startsWith('INSTALMENT#') ? byKey : account)),
+    putItem: jest.fn(),
+    queryGSI: jest.fn(async () => ({ items: stored, hasMore: false })),
+  };
+  const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+  return { service: new InstalmentPlansService(ddb, identity), ddb };
+}
+
+const row = (o: any) => ({ rowId: 'p1', kind: 'plan', schoolId: S, studentId: STU, createdAt: '2027-01-01T00:00:00.000Z', createdBy: 'u', totalPaidAtPlan: 0, balanceAtPlan: 6000, instalments: parts, ...o });
+
+describe('createInstalmentPlanSchema', () => {
+  it('needs 2 to 12 dated instalments for a student', () => {
+    expect(createInstalmentPlanSchema.safeParse({ studentId: STU, instalments: parts }).success).toBe(true);
+    expect(createInstalmentPlanSchema.safeParse({ studentId: STU, instalments: [parts[0]] }).success).toBe(false);
+    expect(createInstalmentPlanSchema.safeParse({ studentId: STU, instalments: [{ dueDate: 'soon', amount: 1 }, parts[1]] }).success).toBe(false);
+    expect(createInstalmentPlanSchema.safeParse({ studentId: 'x', instalments: parts }).success).toBe(false);
+  });
+});
+
+describe('InstalmentPlansService.create', () => {
+  it('stores an immutable plan row with the payments and balance at the time', async () => {
+    const { service, ddb } = build();
+    const r = await service.create(S, { studentId: STU, instalments: parts }, ctx);
+    expect(ddb.putItem).toHaveBeenCalledWith({}, expect.objectContaining({
+      kind: 'plan', totalPaidAtPlan: 700, balanceAtPlan: 6000, createdBy: 'u',
+      gsi1sk: expect.stringMatching(new RegExp(`^INSTALMENT#${STU}#`)),
+    }), 'attribute_not_exists(entityKey)');
+    expect(r).toMatchObject({ state: 'active', remaining: 6000 });
+  });
+
+  it('refuses a plan larger than the balance, with a reason code', async () => {
+    const { service, ddb } = build({ balance: 5000, totalPaid: 0 });
+    await expect(service.create(S, { studentId: STU, instalments: parts }, ctx)).rejects.toMatchObject({ response: { code: 'INSTALMENT_PLAN_TOTAL_EXCEEDS_BALANCE' } });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses a family that owes nothing, and a student with no account', async () => {
+    await expect(build({ balance: 0, totalPaid: 0 }).service.create(S, { studentId: STU, instalments: parts }, ctx)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(build(null).service.create(S, { studentId: STU, instalments: parts }, ctx)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('InstalmentPlansService.cancel', () => {
+  it('writes a cancel row once and is idempotent after', async () => {
+    const first = build({ balance: 6000, totalPaid: 0 }, [row({})], row({}));
+    await expect(first.service.cancel(S, 'p1', ctx)).resolves.toMatchObject({ id: 'p1', state: 'cancelled' });
+    expect(first.ddb.putItem.mock.calls[0][1]).toMatchObject({ kind: 'plan_cancelled', planId: 'p1' });
+    const again = build({ balance: 6000, totalPaid: 0 }, [row({}), row({ rowId: 'c1', kind: 'plan_cancelled', planId: 'p1', instalments: undefined, createdAt: '2027-01-02T00:00:00.000Z' })], row({}));
+    await expect(again.service.cancel(S, 'p1', ctx)).resolves.toMatchObject({ state: 'cancelled' });
+    expect(again.ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses a plan that is not in this school or does not exist', async () => {
+    await expect(build({ balance: 1, totalPaid: 0 }, [], undefined).service.cancel(S, 'p1', ctx)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(build({ balance: 1, totalPaid: 0 }, [], row({ schoolId: 'other' })).service.cancel(S, 'p1', ctx)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(build({ balance: 1, totalPaid: 0 }, [], row({ kind: 'plan_cancelled' })).service.cancel(S, 'p1', ctx)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('plansOf', () => {
+  const today = inDays(0);
+  it('only the newest uncancelled plan is live; older ones are superseded', () => {
+    const rows: any[] = [row({ rowId: 'a', createdAt: '2027-01-01T00:00:00.000Z' }), row({ rowId: 'b', createdAt: '2027-01-03T00:00:00.000Z' })];
+    expect(plansOf(rows, 0, today).map((p) => [p.id, p.state])).toEqual([['b', 'active'], ['a', 'superseded']]);
+  });
+  it('cancelling the newest makes no plan live: the older one stays superseded', () => {
+    const rows: any[] = [
+      row({ rowId: 'a', createdAt: '2027-01-01T00:00:00.000Z' }),
+      row({ rowId: 'b', createdAt: '2027-01-03T00:00:00.000Z' }),
+      row({ rowId: 'c', kind: 'plan_cancelled', planId: 'b', instalments: undefined, createdAt: '2027-01-04T00:00:00.000Z' }),
+    ];
+    const v = plansOf(rows, 0, today);
+    expect(v.find((p) => p.id === 'b')).toMatchObject({ state: 'cancelled', cancelledAt: '2027-01-04T00:00:00.000Z' });
+    expect(v.find((p) => p.id === 'a')!.state).toBe('active');
+  });
+  it('derives the live plan state from payments since the plan', () => {
+    const late = [row({ instalments: [{ dueDate: '2000-01-02', amount: 100 }, { dueDate: '2099-02-02', amount: 100 }] })] as any[];
+    expect(plansOf(late, 0, today)[0].state).toBe('broken');
+    expect(plansOf(late, 100, today)[0].state).toBe('active');
+    expect(plansOf(late, 200, today)[0].state).toBe('completed');
+  });
+});
