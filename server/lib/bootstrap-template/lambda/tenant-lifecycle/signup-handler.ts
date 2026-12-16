@@ -55,6 +55,15 @@ function machineClientSecret(): Promise<string> {
   return clientSecret;
 }
 
+/**
+ * True when the token endpoint refused the client secret, so a rotated secret is read
+ * again on the next attempt. Cognito answers a wrong secret with 400 `invalid_client`;
+ * 401 is the OAuth spec's answer for the same failure.
+ */
+export function rejectsClientSecret(status: number, body: string): boolean {
+  return status === 401 || (status === 400 && body.includes('invalid_client'));
+}
+
 async function accessToken(): Promise<string> {
   if (token && token.expiresAt > Date.now() + 60_000) return token.value;
   const basic = Buffer.from(`${MACHINE_CLIENT_ID}:${await machineClientSecret()}`).toString('base64');
@@ -64,8 +73,7 @@ async function accessToken(): Promise<string> {
     body: new URLSearchParams({ grant_type: 'client_credentials', scope: MACHINE_CLIENT_SCOPE }).toString(),
   });
   if (!res.ok) {
-    // A rotated client secret answers 401: read it again on the next attempt.
-    if (res.status === 401) clientSecret = undefined;
+    if (rejectsClientSecret(res.status, await res.text().catch(() => ''))) clientSecret = undefined;
     throw new Error(`token endpoint answered ${res.status}`);
   }
   const body = (await res.json()) as { access_token?: string; expires_in?: number };
