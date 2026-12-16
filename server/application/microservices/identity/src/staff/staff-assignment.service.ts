@@ -30,7 +30,8 @@ import {
   StaffKeyBuilder,
 } from '../common/entities/staff.entity';
 import { queryEveryPage } from '../common/services/query-pages';
-import { recordCoreMetric } from '@app/common-utils';
+import { localIsoDate, recordCoreMetric } from '@app/common-utils';
+import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
 import { School } from '../common/entities/school.entity';
 import { Department } from '../common/entities/department.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
@@ -549,10 +550,11 @@ export class StaffAssignmentService {
   async endAssignment(
     staffId: string,
     assignmentId: string,
-    endDate: string,
+    requestedEndDate: string | undefined,
     context: RequestContext
   ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const endDate = requestedEndDate || localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
     const sk = EntityKeyBuilder.staffAssignment(staffId, assignmentId);
 
     const existing = await this.dynamoDBClient.getItem<StaffAssignment>(

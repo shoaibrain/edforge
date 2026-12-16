@@ -104,9 +104,9 @@ export const StaffTrainingKeyBuilder = {
   trainingsPrefix: (staffId: string): string =>
     `STAFF#${staffId}#TRAIN#`,
 
-  /** gsi1pk: TRAINTYPE#{trainingType} */
-  typeLookup: (trainingType: TrainingType): string =>
-    `TRAINTYPE#${trainingType}`,
+  /** gsi1pk: TENANT#{tenantId}#TRAINTYPE#{trainingType} */
+  typeLookup: (tenantId: string, trainingType: TrainingType): string =>
+    `TENANT#${tenantId}#TRAINTYPE#${trainingType}`,
 
   /** gsi1sk: STARTDATE#{startDate} — fixed-width-friendly with ISO date. */
   startDateSort: (startDate: string): string =>
@@ -133,7 +133,7 @@ export function createStaffTrainingEntity(
     trainingId,
     staffId,
     ...data,
-    gsi1pk: StaffTrainingKeyBuilder.typeLookup(data.trainingType),
+    gsi1pk: StaffTrainingKeyBuilder.typeLookup(tenantId, data.trainingType),
     gsi1sk: StaffTrainingKeyBuilder.startDateSort(data.startDate),
   };
 }

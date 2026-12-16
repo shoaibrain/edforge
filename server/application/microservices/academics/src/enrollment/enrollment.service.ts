@@ -910,8 +910,8 @@ export class EnrollmentService {
       studentId,
       'ENROLLMENT#',
       'begins_with',
-      undefined,
-      undefined,
+      'tenantId = :tenantId',
+      { ':tenantId': context.tenantId },
       undefined,
       100,
       false  // Sort descending
@@ -1441,8 +1441,8 @@ export class EnrollmentService {
       studentId,
       `ENROLLMENT#${academicYearId}`,
       'begins_with',
-      undefined,
-      undefined,
+      'tenantId = :tenantId',
+      { ':tenantId': tenantId },
       undefined,
       100,
     );

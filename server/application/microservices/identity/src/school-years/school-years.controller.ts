@@ -31,31 +31,29 @@ export class SchoolYearsController {
 
   /**
    * List all school years for tenant
-   * GET /school-years?tenantId=
+   * GET /school-years
    * 
    * Returns all academic years across all schools for the tenant.
    * Used by frontend Shell context for initial data loading.
    */
   @Get()
   async listSchoolYears(
-    @Query('tenantId') tenantId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<SchoolYearListResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.schoolYearsService.listSchoolYears(context, tenantId || tenant.tenantId);
+    return this.schoolYearsService.listSchoolYears(context, tenant.tenantId);
   }
 
   /**
    * Get current school year
-   * GET /school-years/current?tenantId=&defaultSchoolId=
+   * GET /school-years/current?defaultSchoolId=
    * 
    * Returns the current academic year for the tenant.
    * If defaultSchoolId is provided, returns that school's current year.
    */
   @Get('current')
   async getCurrentSchoolYear(
-    @Query('tenantId') tenantId: string,
     @Query('defaultSchoolId') defaultSchoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
@@ -63,7 +61,7 @@ export class SchoolYearsController {
     const context = this.buildContext(tenant, req);
     const currentYear = await this.schoolYearsService.getCurrentSchoolYear(
       context,
-      tenantId || tenant.tenantId,
+      tenant.tenantId,
       defaultSchoolId
     );
     return { data: currentYear };
@@ -71,20 +69,19 @@ export class SchoolYearsController {
 
   /**
    * Get all current school years across schools
-   * GET /school-years/current-all?tenantId=
+   * GET /school-years/current-all
    * 
    * Returns current academic years for all schools in the tenant.
    */
   @Get('current-all')
   async getAllCurrentSchoolYears(
-    @Query('tenantId') tenantId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<CurrentSchoolYearsResponseDto> {
     const context = this.buildContext(tenant, req);
     const currentYears = await this.schoolYearsService.getAllCurrentSchoolYears(
       context,
-      tenantId || tenant.tenantId
+      tenant.tenantId
     );
     return { data: currentYears };
   }
