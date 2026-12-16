@@ -74,8 +74,10 @@ const isConditionFailure = (error: unknown): boolean => {
 };
 
 /**
- * #1976 — guardian consent records. The school (controller) records, per
- * guardian of a student and per consent type, whether the guardian granted or
+ * #1976 — guardian consent records. Each school is its own controller, so
+ * the school is part of every key: a student who moves school starts with no
+ * consent at the new school. The school records, per guardian of a student
+ * and per consent type, whether the guardian granted or
  * withdrew consent and which notice version they saw. Staff with
  * students:edit record it; anyone with students:view in scope reads it, except
  * that a parent sees only their own guardian rows and a student sees none.
@@ -131,11 +133,8 @@ export class GuardianConsentService {
       throw new NotFoundException({ code: 'GUARDIAN_NOT_FOUND', message: 'This student has no such guardian', meta: { guardianId } });
     }
 
-    const key = EntityKeyBuilder.guardianConsent(studentId, guardianId, body.consentType);
+    const key = EntityKeyBuilder.guardianConsent(studentId, schoolId, guardianId, body.consentType);
     const current = await this.dynamoDb.getItem<GuardianConsentEntity>(client, context.tenantId, key, true);
-    if (current && current.schoolId !== schoolId) {
-      throw new ConflictException({ code: 'CONSENT_RECORDED_AT_OTHER_SCHOOL', message: 'This consent was recorded at another school', meta: { consentType: body.consentType } });
-    }
     if (body.status === 'withdrawn' && current?.status !== 'granted') {
       throw new ConflictException({ code: 'CONSENT_NOT_GRANTED', message: 'There is no granted consent to withdraw', meta: { consentType: body.consentType } });
     }
@@ -158,7 +157,7 @@ export class GuardianConsentService {
     };
     const event: GuardianConsentEventEntity = {
       tenantId: context.tenantId,
-      entityKey: EntityKeyBuilder.guardianConsentEvent(studentId, guardianId, body.consentType, now, eventId),
+      entityKey: EntityKeyBuilder.guardianConsentEvent(studentId, schoolId, guardianId, body.consentType, now, eventId),
       entityType: 'GUARDIAN_CONSENT_EVENT',
       ...fields,
       eventId,

@@ -27,7 +27,7 @@ function build(current?: Partial<GuardianConsentEntity>, role = 'Principal', inS
 }
 
 const stored = (over: Partial<GuardianConsentEntity> = {}): GuardianConsentEntity => ({
-  tenantId: 't', entityKey: EntityKeyBuilder.guardianConsent(STUDENT, 'g1', 'cross_border_hosting'), entityType: 'GUARDIAN_CONSENT',
+  tenantId: 't', entityKey: EntityKeyBuilder.guardianConsent(STUDENT, SCHOOL, 'g1', 'cross_border_hosting'), entityType: 'GUARDIAN_CONSENT',
   studentId: STUDENT, guardianId: 'g1', schoolId: SCHOOL, consentType: 'cross_border_hosting', status: 'granted', noticeVersion: '2026-12-v1',
   method: 'paper_form', recordedAt: '2026-12-01T00:00:00.000Z', recordedBy: 'office-1', lastEventId: 'e0',
   createdAt: '2026-12-01T00:00:00.000Z', createdBy: 'office-1', updatedAt: '2026-12-01T00:00:00.000Z', updatedBy: 'office-1', version: 1, ...over,
@@ -51,10 +51,10 @@ describe('GuardianConsentService.record', () => {
     expect(out.consent).toMatchObject({ guardianId: 'g1', status: 'granted', noticeVersion: '2026-12-v1', recordedBy: 'office-1', schoolId: SCHOOL });
     const [, , items, events] = b.audit.commit.mock.calls[0];
     expect(items).toHaveLength(2);
-    expect(items[0].Put.Item.entityKey).toMatch(new RegExp(`^GUARDIAN_CONSENT_EVENT#${STUDENT}#g1#cross_border_hosting#`));
+    expect(items[0].Put.Item.entityKey).toMatch(new RegExp(`^GUARDIAN_CONSENT_EVENT#${STUDENT}#${SCHOOL}#g1#cross_border_hosting#`));
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[0].Put.Item.previousStatus).toBeUndefined();
-    expect(items[1].Put.Item.entityKey).toBe(EntityKeyBuilder.guardianConsent(STUDENT, 'g1', 'cross_border_hosting'));
+    expect(items[1].Put.Item.entityKey).toBe(EntityKeyBuilder.guardianConsent(STUDENT, SCHOOL, 'g1', 'cross_border_hosting'));
     expect(items[1].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[1].Put.Item.lastEventId).toBe(items[0].Put.Item.eventId);
     expect(events[0]).toMatchObject({ schoolId: SCHOOL, action: 'guardian_consent.granted' });
@@ -87,15 +87,27 @@ describe('GuardianConsentService.record', () => {
     expect(b.audit.commit.mock.calls[0][2][0].Put.Item.previousStatus).toBe('withdrawn');
   });
 
-  it('refuses an unknown guardian, a student out of scope, a parent or student caller, another school\'s row and a lost race', async () => {
+  it('refuses an unknown guardian, a student out of scope, a parent or student caller and a lost race', async () => {
     expect(await code(build().svc.record(SCHOOL, STUDENT, 'nobody', grant, ctx))).toBe('GUARDIAN_NOT_FOUND');
     expect(await code(build(undefined, 'Principal', false).svc.record(SCHOOL, STUDENT, 'g1', grant, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
     expect(await code(build(undefined, 'Parent').svc.record(SCHOOL, STUDENT, 'g1', grant, ctx))).toBe('CONSENT_RECORD_NOT_ALLOWED');
     expect(await code(build(undefined, 'Student').svc.record(SCHOOL, STUDENT, 'g1', grant, ctx))).toBe('CONSENT_RECORD_NOT_ALLOWED');
-    expect(await code(build(stored({ schoolId: 'other' })).svc.record(SCHOOL, STUDENT, 'g1', { ...grant, status: 'granted' }, ctx))).toBe('CONSENT_RECORDED_AT_OTHER_SCHOOL');
     const race = build();
     race.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
     expect(await code(race.svc.record(SCHOOL, STUDENT, 'g1', grant, ctx))).toBe('CONSENT_CHANGED');
+  });
+});
+
+describe('a student who moves school', () => {
+  it('the new school records its own consent: the key carries the school, so the old school\'s row is never read', async () => {
+    const OTHER = 'bbbbbbbb-0000-4000-8000-000000000009';
+    const b = build();
+    b.ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) =>
+      key === EntityKeyBuilder.student(STUDENT) ? student : key === EntityKeyBuilder.guardianConsent(STUDENT, SCHOOL, 'g1', 'cross_border_hosting') ? stored() : null);
+    expect(await b.svc.record(OTHER, STUDENT, 'g1', grant, ctx)).toMatchObject({ changed: true, consent: { schoolId: OTHER } });
+    const [, , items] = b.audit.commit.mock.calls[0];
+    expect(items[1].Put.Item.entityKey).toBe(EntityKeyBuilder.guardianConsent(STUDENT, OTHER, 'g1', 'cross_border_hosting'));
+    expect(items[1].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
   });
 });
 
