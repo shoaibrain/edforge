@@ -97,6 +97,17 @@ describe('payment gateway credentials (#1943)', () => {
     expect(writes[0].values[':keys']).toEqual(['secretKey']);
   });
 
+  it('a legacy literal mask is not a key, and newer plaintext beats a stale copy', async () => {
+    const { svc } = setup(row({ credentials: { secretKey: MASKED_CREDENTIAL } as any }));
+    await expect(svc.save(S, 'khalti' as any, dto({ secretKey: MASKED_CREDENTIAL }), context)).rejects.toThrow(BadRequestException);
+
+    const stale = ref('khalti');
+    const b = setup(row({ credentials: { secretKey: 'newer' } as any, credentialKeys: ['secretKey'], credentialsRef: stale }));
+    b.ssm.store.set(stale, JSON.stringify({ secretKey: 'older' }));
+    await b.svc.save(S, 'khalti' as any, dto({ secretKey: MASKED_CREDENTIAL }), context);
+    expect(JSON.parse(b.ssm.store.get(b.writes[0].values[':ref'])!)).toEqual({ secretKey: 'newer' });
+  });
+
   it('refuses a masked value it cannot resolve, and enabling with no credentials', async () => {
     const { svc, ssm } = setup(row({ credentialKeys: ['secretKey'] }));
     await expect(svc.save(S, 'khalti' as any, dto({ secretKey: MASKED_CREDENTIAL }), context)).rejects.toThrow(BadRequestException);

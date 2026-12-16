@@ -203,9 +203,13 @@ export class PaymentGatewaysService {
     const keepsStored = (v: string) => v === MASKED_CREDENTIAL || v === '';
     let stored: Record<string, string> = {};
     if (Object.values(incoming).some(keepsStored)) {
-      stored = existing?.credentialsRef
-        ? await this.gatewaySecrets.get(context, schoolId, gateway, existing.credentialsRef)
-        : legacyStrings(existing?.credentials);
+      // A row still holding plaintext (before the migration's remove phase) may
+      // have been saved by the old code after the copy, so its plaintext wins.
+      stored = existing?.credentials
+        ? legacyStrings(existing.credentials)
+        : existing?.credentialsRef
+          ? await this.gatewaySecrets.get(context, schoolId, gateway, existing.credentialsRef)
+          : {};
     }
 
     const credentials: Record<string, string> = {};
@@ -296,7 +300,8 @@ export class PaymentGatewaysService {
 
 function legacyStrings(map: Record<string, unknown> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(map ?? {})) if (typeof v === 'string') out[k] = v;
+  // The old save stored whatever was sent, so a literal mask is not a key.
+  for (const [k, v] of Object.entries(map ?? {})) if (typeof v === 'string' && v !== MASKED_CREDENTIAL && v !== '') out[k] = v;
   return out;
 }
 
