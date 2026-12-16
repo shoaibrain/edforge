@@ -190,7 +190,7 @@ export class TenantLifecycleLambdas extends Construct {
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
       logRetention: logs.RetentionDays.ONE_MONTH,
-      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
+      description: 'Registers a tenant through POST /tenant-registrations for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
       environment: {
         PLATFORM_TABLE_NAME: signup.platformTableName,
         EVENT_BUS_NAME: bus.eventBusName,
