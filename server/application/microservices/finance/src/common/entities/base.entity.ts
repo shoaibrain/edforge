@@ -38,6 +38,7 @@ export type FinanceEntityType =
   | 'DISCOUNT_RULE'
   | 'CREDIT_NOTE'
   | 'COLLECTION_NOTE'
+  | 'INSTALMENT_PLAN'
   | 'REFUND_REQUEST'
   | 'DRAWER_CLOSE'
   // Sprint 0 foundations:
