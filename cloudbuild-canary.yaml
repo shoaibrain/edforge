@@ -1,0 +1,4 @@
+# CI canary: deliberately invalid, proves the failure report posts a bot comment. Do not merge.
+steps:
+  - name: x
+    args: ['-c', 'echo $CANARY_UNDECLARED']
