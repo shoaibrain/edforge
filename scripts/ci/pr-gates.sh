@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Backend PR gates for Google Cloud Build (cloudbuild-pr.yaml).
+# Mirrors the node jobs of .github/workflows/pr-gates.yml (path filters and
+# gate commands) and adds the per-service nest build (the service typecheck; bare
+# `tsc --noEmit` in server/application fails on main today) and full service Jest.
+#
+# Usage:
+#   bash scripts/ci/pr-gates.sh              # base from $CI_BASE_SHA, else full run
+#   bash scripts/ci/pr-gates.sh --plan       # print which gates would run, run none
+#   bash scripts/ci/pr-gates.sh --self-test  # check the path filters, run no gate
+#   PR_GATES_PY_ONLY=1 bash scripts/ci/pr-gates.sh  # authorizer python gate only (python image)
+#
+# Fail-safe: when the changed-file list cannot be computed, every gate runs.
+set -euo pipefail
+
+MODE="run"
+case "${1:-}" in
+  --plan) MODE="plan" ;;
+  --self-test) MODE="self-test" ;;
+  "") ;;
+  *) echo "unknown argument: $1" >&2; exit 2 ;;
+esac
+
+# Sets F_* flags from a newline-separated file list, or ALL to enable everything.
+compute_flags() {
+  local files="$1"
+  match() {
+    if [[ "$files" == "ALL" ]] || printf '%s\n' "$files" | grep -qE "$1"; then echo 1; else echo 0; fi
+  }
+  F_CDK=$(match '^(server/(bin|lib|tsconfig|package\.json)|package(-lock)?\.json)')
+  F_ROUTES=$(match '^(server/(lib/(tenant-api|route-map|shared-infra|utilities|tenant-template)|application/microservices/.+\.controller\.ts)|scripts/(openapi|check-route-drift)|package(-lock)?\.json)')
+  F_AUTHZ=$(match '^(server/application/microservices/.+\.(controller|guard)\.ts|scripts/audit/|package(-lock)?\.json)')
+  F_ABAC=$(match '^(server/application/(microservices|libs)/|packages/shared-types/|package(-lock)?\.json)')
+  F_FINANCE=$(match '^(server/application/microservices/finance/|server/lib/finance-reconciliation/|packages/shared-types/|scripts/operations/finance-|package(-lock)?\.json)')
+  F_PDF=$(match '^(packages/(pdf-renderer|shared-types)/|package(-lock)?\.json)')
+  F_ESLINT=$(match '^(server/|packages/|eslint\.config\.mjs|package(-lock)?\.json|scripts/ci/pr-gates\.sh|cloudbuild-pr\.yaml)')
+  F_SERVICES=$(match '^(server/application/|packages/|package(-lock)?\.json)')
+  F_AUTH_PY=$(match '^server/lib/shared-infra/layers')
+  F_ENV_SCRIPTS=$(match '^scripts/(env|operations/aws-monitor-check)')
+  F_SCRIPTS=$(match '^(scripts/|package(-lock)?\.json)')
+  F_NODE_ANY=0
+  for v in "$F_CDK" "$F_ROUTES" "$F_AUTHZ" "$F_ABAC" "$F_FINANCE" "$F_PDF" "$F_ESLINT" "$F_SERVICES" "$F_SCRIPTS"; do
+    [[ "$v" == 1 ]] && F_NODE_ANY=1
+  done
+  return 0
+}
+
+if [[ "$MODE" == "self-test" ]]; then
+  fail=0
+  check() { # name, files, flag, expected
+    compute_flags "$2"
+    local got="${!3}"
+    if [[ "$got" != "$4" ]]; then echo "FAIL: $1 ($3=$got, want $4)" >&2; fail=1; else echo "ok: $1"; fi
+  }
+  check "docs only skips node gates" "docs/README.md" F_NODE_ANY 0
+  check "controller change runs routes" "server/application/microservices/academics/src/x.controller.ts" F_ROUTES 1
+  check "finance service runs finance" "server/application/microservices/finance/src/a.ts" F_FINANCE 1
+  check "cdk lib runs cdk" "server/lib/tenant-template/x.ts" F_CDK 1
+  check "lockfile runs services" "package-lock.json" F_SERVICES 1
+  check "docs only skips services" "docs/a.md" F_SERVICES 0
+  check "unknown base runs all" "ALL" F_PDF 1
+  exit "$fail"
+fi
+
+FILES="ALL"
+if [[ -n "${CI_BASE_SHA:-}" ]] && git cat-file -e "${CI_BASE_SHA}^{commit}" 2>/dev/null; then
+  if FILES="$(git diff --name-only "${CI_BASE_SHA}...HEAD" 2>/dev/null)"; then
+    :
+  else
+    echo "WARN: git diff against base failed; running every gate" >&2
+    FILES="ALL"
+  fi
+else
+  echo "WARN: base commit unavailable; running every gate" >&2
+fi
+[[ -z "$FILES" ]] && FILES="NONE"
+if [[ "$FILES" != "ALL" ]] && printf '%s\n' "$FILES" | grep -qE '^(cloudbuild-pr\.yaml|scripts/ci/pr-gates\.sh)$'; then
+  echo "CI config changed; running every gate" >&2
+  FILES="ALL"
+fi
+
+compute_flags "$FILES"
+echo "== changed-path flags =="
+for f in CDK ROUTES AUTHZ ABAC FINANCE PDF ESLINT SERVICES SCRIPTS AUTH_PY ENV_SCRIPTS NODE_ANY; do
+  v="F_$f"; echo "$f=${!v}"
+done
+[[ "$MODE" == "plan" ]] && exit 0
+
+if [[ "${PR_GATES_PY_ONLY:-0}" == 1 ]]; then
+  if [[ "$F_AUTH_PY" == 1 ]]; then
+    echo "== authorizer python =="
+    python3 -m venv /tmp/authorizer-venv
+    /tmp/authorizer-venv/bin/pip install --quiet -r server/lib/shared-infra/layers-tests/requirements.txt
+    PYTHONDONTWRITEBYTECODE=1 /tmp/authorizer-venv/bin/python -B -m pytest -q -p no:cacheprovider server/lib/shared-infra/layers-tests
+  else
+    echo "authorizer paths unchanged; python gate skipped."
+  fi
+  exit 0
+fi
+
+echo "== fast guards (always) =="
+bash scripts/lint/check-deploy-evidence-hygiene.sh --self-test
+bash scripts/lint/check-deploy-evidence-hygiene.sh
+bash scripts/lint/check-no-country-branch.sh --self-test
+bash scripts/lint/check-no-country-branch.sh
+bash scripts/lint/check-no-utc-today.sh --self-test
+bash scripts/lint/check-no-utc-today.sh
+python3 - <<'PY'
+import json, pathlib, sys
+bad = []
+for p in pathlib.Path('.').rglob('package.json'):
+    if 'node_modules' in p.parts:
+        continue
+    data = json.loads(p.read_text())
+    for sec in ('dependencies', 'devDependencies'):
+        z = (data.get(sec) or {}).get('zod')
+        if z and z != '~3.24.4':
+            bad.append(f"{p}: {sec}.zod = {z!r} (must be '~3.24.4')")
+    if p.as_posix() == 'client/AdminWeb/package.json':
+        for sec in ('dependencies', 'devDependencies'):
+            for dep in (data.get(sec) or {}):
+                if dep.startswith('@edforge/'):
+                    bad.append(f"{p}: forbidden workspace dep {dep}")
+if bad:
+    print('\n'.join(bad), file=sys.stderr)
+    sys.exit(1)
+print('zod pin and AdminWeb isolation guards OK')
+PY
+if [[ "$F_ENV_SCRIPTS" == 1 ]]; then
+  bash scripts/env/pull-dev-env.sh --self-test
+  if command -v aws >/dev/null 2>&1; then
+    bash scripts/operations/aws-monitor-check.sh --self-test
+  else
+    echo "WARN: aws CLI not in this image; aws-monitor-check self-test skipped (run it locally)" >&2
+  fi
+fi
+
+if [[ "$F_NODE_ANY" != 1 ]]; then
+  echo "No node-relevant paths changed; node gates skipped."
+  exit 0
+fi
+
+echo "== install and build workspace packages (once) =="
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build:shared-types
+npm --workspace=packages/pdf-renderer run build
+
+[[ "$F_CDK" == 1 ]] && { echo "== cdk typecheck =="; npm run typecheck:cdk; }
+if [[ "$F_SERVICES" == 1 ]]; then
+  echo "== service build (typecheck) =="
+  for svc in identity academics finance; do
+    (cd server/application && npx nest build "$svc")
+  done
+fi
+
+if [[ "$F_ROUTES" == 1 ]]; then
+  echo "== openapi, route drift, cdk construct specs =="
+  npm run openapi:check
+  npm run lint:routes
+  npm run test:scripts -- scripts/openapi scripts/check-route-drift
+  (cd server && npx jest lib/shared-infra lib/route-map.spec.ts lib/utilities lib/tenant-template --ci)
+fi
+
+if [[ "$F_AUTHZ" == 1 ]]; then
+  echo "== authorization coverage =="
+  TS_NODE_PROJECT=server/tsconfig.json npx ts-node scripts/audit/authz-coverage.ts --self-test
+  npm run lint:authz
+fi
+
+[[ "$F_ESLINT" == 1 ]] && { echo "== eslint =="; npm run lint; }
+
+if [[ "$F_PDF" == 1 ]]; then
+  echo "== pdf-renderer =="
+  (cd packages/pdf-renderer && npx tsc --noEmit -p tsconfig.json && npx tsc --noEmit -p tsconfig.test.json && npx jest --config jest.config.cjs --ci)
+fi
+
+if [[ "$F_SERVICES" == 1 ]]; then
+  echo "== service Jest (full; includes ABAC and finance specs) =="
+  (cd server/application && NODE_OPTIONS=--max-old-space-size=6144 npx jest --ci --maxWorkers=4)
+else
+  [[ "$F_ABAC" == 1 ]] && npm run test:abac -- --ci
+  if [[ "$F_FINANCE" == 1 ]]; then
+    (cd server && npx jest lib/finance-reconciliation --ci)
+    npm run test:scripts -- scripts/operations/finance-
+  fi
+fi
+
+if [[ "$F_SCRIPTS" == 1 ]]; then
+  echo "== scripts Jest =="
+  npm run test:scripts -- --ci
+fi
+
+echo "All backend PR gates passed."

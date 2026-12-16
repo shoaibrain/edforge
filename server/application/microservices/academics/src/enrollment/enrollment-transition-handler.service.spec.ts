@@ -124,8 +124,8 @@ describe('handleResultPublished — terminal events', () => {
       enrollmentPriorGsi10pk(AY1_ENROLLMENT),
       'ENROLLMENT#',
       'begins_with',
-      '#status = :provisional',
-      { ':provisional': 'provisional' },
+      '#status = :provisional AND tenantId = :tenantId',
+      { ':provisional': 'provisional', ':tenantId': TENANT },
       { '#status': 'status' },
       100,
     );

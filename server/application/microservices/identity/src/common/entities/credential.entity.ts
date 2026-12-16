@@ -143,10 +143,10 @@ export const CredentialKeyBuilder = {
     `STAFF#${staffId}#CRED#`,
   
   /**
-   * gsi1pk (Type lookup): CREDTYPE#{type}
+   * gsi1pk (Type lookup): TENANT#{tenantId}#CREDTYPE#{type}
    */
-  typeLookup: (credentialType: CredentialType): string =>
-    `CREDTYPE#${credentialType}`,
+  typeLookup: (tenantId: string, credentialType: CredentialType): string =>
+    `TENANT#${tenantId}#CREDTYPE#${credentialType}`,
 
   /**
    * gsi1sk (Expiry): EXPIRY#{date}
@@ -173,7 +173,7 @@ export function createCredentialEntity(
     staffId,
     ...data,
     // GSI Keys
-    gsi1pk: CredentialKeyBuilder.typeLookup(data.credentialTypeDescriptor),
+    gsi1pk: CredentialKeyBuilder.typeLookup(tenantId, data.credentialTypeDescriptor),
     gsi1sk: CredentialKeyBuilder.expirySort(data.expirationDate || ''),
   };
 }

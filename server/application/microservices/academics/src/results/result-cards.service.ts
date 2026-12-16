@@ -134,6 +134,8 @@ export class ResultCardsService {
     const filterValues = this.buildFilterValues(filter);
     const filterNames = this.buildFilterNames(filter);
     const exclusiveStartKey = this.decodeCursor(cursor);
+    const tenantIdFilter = filterExpression ? `(${filterExpression}) AND tenantId = :tenantId` : 'tenantId = :tenantId';
+    const tenantIdValues = { ...filterValues, ':tenantId': context.tenantId };
 
     // Route to the most efficient index
     let result: PaginatedResult<ResultCard>;
@@ -144,8 +146,8 @@ export class ResultCardsService {
         `exam#${filter.examId}`,
         'result-card#',
         'begins_with',
-        filterExpression,
-        filterValues,
+        tenantIdFilter,
+        tenantIdValues,
         filterNames,
         limit,
         true,
@@ -158,8 +160,8 @@ export class ResultCardsService {
         `enrollment#${filter.enrollmentId}`,
         'result-card#',
         'begins_with',
-        filterExpression,
-        filterValues,
+        tenantIdFilter,
+        tenantIdValues,
         filterNames,
         limit,
         true,
@@ -390,7 +392,7 @@ export class ResultCardsService {
     const cards = await queryEveryPage<ResultCard>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<ResultCard>(
         client, 'GSI3', `exam#${dto.examId}`, 'result-card#', 'begins_with',
-        undefined, undefined, undefined, limit, true, startKey,
+        'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, limit, true, startKey,
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
