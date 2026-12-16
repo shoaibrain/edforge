@@ -3,7 +3,7 @@
  *
  *   npx tsx scripts/billing/invoices.ts list [draft|issued]
  *   npx tsx scripts/billing/invoices.ts upgrade <tenantId> --actor <name>
- *   npx tsx scripts/billing/invoices.ts issue <tenantId> <invoiceKey> --actor <name> [--due-days 30]
+ *   npx tsx scripts/billing/invoices.ts issue <tenantId> <invoiceKey> --actor <name> [--due-days 30] [--accept-incomplete-coverage yes]
  *   npx tsx scripts/billing/invoices.ts mark-paid <tenantId> <invoiceKey> --actor <name> --method cash|bank|cheque|other --paid-on YYYY-MM-DD [--reference "<text>"]
  *   npx tsx scripts/billing/invoices.ts void <tenantId> <invoiceKey> --actor <name> --reason "<why>"
  *
@@ -11,7 +11,9 @@
  * billing year. The nightly plan clock drafts the invoice when the year ends,
  * from the peak daily active-student count; nothing reaches the school until
  * it is issued here. `<invoiceKey>` is the row's sort key as `list` prints it
- * (`INVOICE#2026-12-17`). Every action writes an audit row; `--actor` is a
+ * (`INVOICE#2026-12-17`). A draft whose year is missing more than a week of
+ * daily counts (`coverageComplete: false` in `list`) is refused by `issue`
+ * unless `--accept-incomplete-coverage yes` says the count was checked. Every action writes an audit row; `--actor` is a
  * short name, never an e-mail address. Needs read and write on the platform
  * table (an operator profile).
  */
@@ -30,14 +32,14 @@ export const PLATFORM_TABLE = 'edforge-platform-basic';
 export type BillingCommand =
   | { action: 'list'; status: 'draft' | 'issued' }
   | { action: 'upgrade'; tenantId: string; actor: string }
-  | { action: 'issue'; tenantId: string; invoiceKey: string; actor: string; dueDays?: number }
+  | { action: 'issue'; tenantId: string; invoiceKey: string; actor: string; dueDays?: number; acceptIncompleteCoverage?: boolean }
   | { action: 'mark-paid'; tenantId: string; invoiceKey: string; actor: string; method: PaymentMethod; paidOn: string; reference?: string }
   | { action: 'void'; tenantId: string; invoiceKey: string; actor: string; reason: string };
 
 const USAGE = [
   'usage: invoices.ts list [draft|issued]',
   '     | upgrade <tenantId> --actor <name>',
-  '     | issue <tenantId> <invoiceKey> --actor <name> [--due-days N]',
+  '     | issue <tenantId> <invoiceKey> --actor <name> [--due-days N] [--accept-incomplete-coverage yes]',
   '     | mark-paid <tenantId> <invoiceKey> --actor <name> --method cash|bank|cheque|other --paid-on YYYY-MM-DD [--reference "<text>"]',
   '     | void <tenantId> <invoiceKey> --actor <name> --reason "<why>"',
 ].join('\n');
@@ -66,7 +68,9 @@ export function parseArgs(argv: string[]): BillingCommand {
   if (action === 'issue') {
     const due = flags['due-days'];
     if (due !== undefined && !/^\d+$/.test(due)) throw new Error(USAGE);
-    return { action, tenantId, invoiceKey, actor: need('actor'), ...(due ? { dueDays: Number(due) } : {}) };
+    const accept = flags['accept-incomplete-coverage'];
+    if (accept !== undefined && accept !== 'yes') throw new Error(USAGE);
+    return { action, tenantId, invoiceKey, actor: need('actor'), ...(due ? { dueDays: Number(due) } : {}), ...(accept === 'yes' ? { acceptIncompleteCoverage: true } : {}) };
   }
   if (action === 'mark-paid') {
     const method = need('method');
@@ -90,13 +94,14 @@ export async function run(deps: BillingDeps, cmd: BillingCommand): Promise<unkno
     case 'list':
       return (await listInvoices(deps, cmd.status)).map((i) => ({
         tenantId: i.pk, invoiceKey: i.sk, status: i.status, invoiceNumber: i.invoiceNumber, periodStartsOn: i.periodStartsOn, periodEndsOn: i.periodEndsOn,
-        peakActiveStudents: i.peakActiveStudents, peakOn: i.peakOn, snapshotDays: i.snapshotDays, billableStudents: i.billableStudents,
+        peakActiveStudents: i.peakActiveStudents, peakOn: i.peakOn, snapshotDays: i.snapshotDays, periodDays: i.periodDays,
+        coverageComplete: i.coverageComplete === true, billableStudents: i.billableStudents,
         pricePerStudentNpr: i.pricePerStudentNpr, amountNpr: i.amountNpr, dueOn: i.dueOn,
       }));
     case 'upgrade':
       return upgradeToPaid(deps, cmd.tenantId, cmd.actor);
     case 'issue':
-      return issueInvoice(deps, cmd.tenantId, cmd.invoiceKey, cmd.actor, currentFiscalYear(deps.now()), cmd.dueDays);
+      return issueInvoice(deps, cmd.tenantId, cmd.invoiceKey, cmd.actor, currentFiscalYear(deps.now()), cmd.dueDays, { acceptIncompleteCoverage: cmd.acceptIncompleteCoverage });
     case 'mark-paid':
       await markPaid(deps, cmd.tenantId, cmd.invoiceKey, cmd.actor, { method: cmd.method, paidOn: cmd.paidOn, reference: cmd.reference });
       return { paid: cmd.invoiceKey };

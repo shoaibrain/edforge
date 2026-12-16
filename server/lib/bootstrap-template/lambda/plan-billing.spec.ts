@@ -81,7 +81,15 @@ let idSeq = 0;
 function deps(table: ReturnType<typeof fakeTable>, logs: string[] = [], now = NOW): BillingDeps {
   return { ddb: table.ddb, table: 'edforge-platform-basic', now: () => now, newId: () => `id-${++idSeq}`, log: (m) => logs.push(m) };
 }
-const emptySummary = (): BillingSummary => ({ invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, skipped: 0, failures: [] });
+const emptySummary = (): BillingSummary => ({ invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, draftsIncomplete: 0, skipped: 0, failures: [] });
+
+/** One snapshot of `n` students on every day of the year from `start`, plus `extra` overrides. */
+function everyDay(start: string, n: number, extra: Record<string, number> = {}): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (let d = start; d < addYear(start); d = addDays(d, 1)) out[d] = n;
+  return { ...out, ...extra };
+}
+const P = { from: '2026-01-01', to: '2027-01-01' };
 
 /** A paid school whose billing year started `startsOn`, with one USAGE row per given day. */
 function paidSchool(startsOn: string, counts: Record<string, number>): Row[] {
@@ -121,27 +129,27 @@ describe('invoiceAmount', () => {
     // Term one 120 students, 20 leave, 30 new join in term three: never more than 130 on one day.
     const a = invoiceAmount([
       { day: '2026-01-10', activeStudents: 120 }, { day: '2026-05-01', activeStudents: 100 }, { day: '2026-09-01', activeStudents: 130 },
-    ], 150, 0)!;
-    expect(a).toEqual({ peakActiveStudents: 130, peakOn: '2026-09-01', snapshotDays: 3, freeStudents: 0, billableStudents: 130, pricePerStudentNpr: 150, amountNpr: 19500 });
+    ], 150, 0, P)!;
+    expect(a).toEqual({ peakActiveStudents: 130, peakOn: '2026-09-01', snapshotDays: 3, periodDays: 365, coverageComplete: false, freeStudents: 0, billableStudents: 130, pricePerStudentNpr: 150, amountNpr: 19500 });
   });
 
   it('a readmitted student is one student on any day, so the peak does not count them twice', () => {
     // Withdrawn (count drops 1), readmitted (count back): the day counts are what the nightly job saw.
-    const a = invoiceAmount([{ day: '2026-02-01', activeStudents: 80 }, { day: '2026-03-01', activeStudents: 79 }, { day: '2026-04-01', activeStudents: 80 }], 150, 0)!;
+    const a = invoiceAmount([{ day: '2026-02-01', activeStudents: 80 }, { day: '2026-03-01', activeStudents: 79 }, { day: '2026-04-01', activeStudents: 80 }], 150, 0, P)!;
     expect(a.peakActiveStudents).toBe(80);
     expect(a.peakOn).toBe('2026-02-01');
   });
 
   it('takes the free students off and never goes below zero; whole rupees only', () => {
-    expect(invoiceAmount([{ day: '2026-02-01', activeStudents: 70 }], 150, 50)).toMatchObject({ billableStudents: 20, amountNpr: 3000 });
-    expect(invoiceAmount([{ day: '2026-02-01', activeStudents: 40 }], 150, 50)).toMatchObject({ billableStudents: 0, amountNpr: 0 });
-    expect(Number.isInteger(invoiceAmount([{ day: '2026-02-01', activeStudents: 333 }], 149, 0)!.amountNpr)).toBe(true);
-    expect(() => invoiceAmount([], 150.5, 0)).toThrow('whole number');
+    expect(invoiceAmount([{ day: '2026-02-01', activeStudents: 70 }], 150, 50, P)).toMatchObject({ billableStudents: 20, amountNpr: 3000 });
+    expect(invoiceAmount([{ day: '2026-02-01', activeStudents: 40 }], 150, 50, P)).toMatchObject({ billableStudents: 0, amountNpr: 0 });
+    expect(Number.isInteger(invoiceAmount([{ day: '2026-02-01', activeStudents: 333 }], 149, 0, P)!.amountNpr)).toBe(true);
+    expect(() => invoiceAmount([], 150.5, 0, P)).toThrow('whole number');
   });
 
   it('no snapshot at all is unknown, not zero; malformed counts are ignored', () => {
-    expect(invoiceAmount([], 150, 0)).toBeNull();
-    expect(invoiceAmount([{ day: '2026-01-01', activeStudents: -1 }, { day: '2026-01-02', activeStudents: 2.5 }], 150, 0)).toBeNull();
+    expect(invoiceAmount([], 150, 0, P)).toBeNull();
+    expect(invoiceAmount([{ day: '2026-01-01', activeStudents: -1 }, { day: '2026-01-02', activeStudents: 2.5 }], 150, 0, P)).toBeNull();
   });
 });
 
@@ -150,7 +158,7 @@ describe('draftDueInvoices', () => {
 
   it('drafts the invoice when the billing year ends and starts the next year, with an audit row', async () => {
     const start = addDays(TODAY, -365);
-    const table = fakeTable(paidSchool(start, { [addDays(start, 10)]: 90, [addDays(start, 200)]: 140, [addDays(start, 300)]: 135, [TODAY]: 999 }));
+    const table = fakeTable(paidSchool(start, everyDay(start, 90, { [addDays(start, 200)]: 140, [addDays(start, 300)]: 135, [TODAY]: 999 })));
     const s = emptySummary();
     await draftDueInvoices(deps(table), config, s);
 
@@ -158,7 +166,7 @@ describe('draftDueInvoices', () => {
     const inv = table.row(T, `INVOICE#${start}`)!;
     expect(inv).toMatchObject({
       kind: 'PLAN_INVOICE', status: 'draft', currency: 'NPR', periodStartsOn: start, periodEndsOn: TODAY,
-      peakActiveStudents: 140, peakOn: addDays(start, 200), snapshotDays: 3, billableStudents: 140, pricePerStudentNpr: 150, amountNpr: 21000,
+      peakActiveStudents: 140, peakOn: addDays(start, 200), snapshotDays: 365, periodDays: 365, coverageComplete: true, billableStudents: 140, pricePerStudentNpr: 150, amountNpr: 21000,
       draftedOn: TODAY, gsi1pk: 'PLAN_INVOICE#draft', gsi1sk: `${TODAY}#${T}`, version: 1,
     });
     // The snapshot of the day the year ends belongs to the next year.
@@ -234,6 +242,35 @@ describe('draftDueInvoices', () => {
   });
 });
 
+describe('snapshot coverage', () => {
+  it('a week of missing days is still complete; more is not', () => {
+    const start = '2026-01-01';
+    const days = Object.entries(everyDay(start, 10)).map(([day, activeStudents]) => ({ day, activeStudents }));
+    const p = { from: start, to: addYear(start) };
+    expect(invoiceAmount(days.slice(7), 150, 0, p)).toMatchObject({ snapshotDays: 358, periodDays: 365, coverageComplete: true });
+    expect(invoiceAmount(days.slice(8), 150, 0, p)).toMatchObject({ snapshotDays: 357, coverageComplete: false });
+  });
+
+  it('a year drafted after its oldest snapshots expired is flagged, logged, and cannot be issued without accepting it', async () => {
+    const start = addDays(TODAY, -400);
+    // The price was set late: the first 35 days of the year have passed their 400-day expiry.
+    const table = fakeTable(paidSchool(start, Object.fromEntries(Object.entries(everyDay(start, 80, { [addDays(start, 100)]: 95 })).filter(([d]) => d >= addDays(start, 35)))));
+    table.row(T, 'BILLING')!.gsi1sk = `${addYear(start)}#${T}`;
+    const logs: string[] = [];
+    const s = emptySummary();
+    await draftDueInvoices(deps(table, logs), { pricePerStudentNpr: 150, freeStudents: 0 }, s);
+    expect(s).toMatchObject({ invoicesDrafted: 1, draftsIncomplete: 1, failures: [] });
+    const sk = `INVOICE#${start}`;
+    expect(table.row(T, sk)).toMatchObject({ coverageComplete: false, snapshotDays: 330, periodDays: 365 });
+    expect(logs.some((l) => l.includes('covers 330 of 365 days'))).toBe(true);
+
+    await expect(issueInvoice(deps(table), T, sk, 'shoaib', '2083-84')).rejects.toThrow('accept-incomplete-coverage');
+    await issueInvoice(deps(table), T, sk, 'shoaib', '2083-84', 30, { acceptIncompleteCoverage: true });
+    expect(table.row(T, sk)!.status).toBe('issued');
+    expect(table.all().find((r) => r.kind === 'PLAN_INVOICE_ISSUED')).toMatchObject({ acceptedIncompleteCoverage: true, snapshotDays: 330 });
+  });
+});
+
 describe('runPlanClock with billing', () => {
   it('drafts invoices in the nightly run and reports them; a missing price does not fail the run', async () => {
     const start = addDays(TODAY, -365);
@@ -275,7 +312,7 @@ describe('owner actions', () => {
 
   async function drafted() {
     const start = addDays(TODAY, -365);
-    const table = fakeTable(paidSchool(start, { [addDays(start, 5)]: 60 }));
+    const table = fakeTable(paidSchool(start, everyDay(start, 60)));
     await draftDueInvoices(deps(table), { pricePerStudentNpr: 150, freeStudents: 0 }, emptySummary());
     return { table, sk: `INVOICE#${start}` };
   }
