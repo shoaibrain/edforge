@@ -17,6 +17,8 @@ export interface ActiveStudentsDetail {
   asOf: string;
 }
 
+/** The design keeps daily snapshots for 400 days: enough for the billing year's peak plus a dispute window. */
+export const USAGE_ROW_TTL_DAYS = 400;
 const TENANT_ID = /^[A-Za-z0-9-]{8,64}$/;
 
 export function usageRow(detail: ActiveStudentsDetail): Record<string, unknown> {
@@ -36,6 +38,7 @@ export function usageRow(detail: ActiveStudentsDetail): Record<string, unknown> 
     sk: `USAGE#${day}`,
     activeStudents: detail.activeStudents,
     asOf: asOf.toISOString(),
+    ttl: Math.floor(asOf.getTime() / 1000) + USAGE_ROW_TTL_DAYS * 86400,
   };
 }
 

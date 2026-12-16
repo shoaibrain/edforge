@@ -86,6 +86,7 @@ export class PlanGate {
 
   async check(bearer: string, method: string, path: string): Promise<void> {
     if (!bearer) return;
+    // The claims are decoded, not verified: that is safe only because the API Gateway authorizer has already verified the JWT.
     const claims = revocationClaims(bearer);
     if (!claims) return;
     const now = (this.opts.now ?? Date.now)();
