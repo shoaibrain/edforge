@@ -362,7 +362,7 @@ async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' 
   ];
   if (extra.plan) items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: extra.plan } });
   // The REQUEST row expires; the school's acceptance of the terms is kept with its tenant.
-  if (extra.consentTenantId && req.termsVersion) items.push({ Put: { TableName: deps.table, Item: termsConsentRow(extra.consentTenantId, signupId, req) } });
+  if (extra.consentTenantId && req.termsVersion) items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: termsConsentRow(extra.consentTenantId, signupId, req) } });
   try {
     await deps.ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (e) {
