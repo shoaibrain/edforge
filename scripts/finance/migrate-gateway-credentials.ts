@@ -105,11 +105,12 @@ export async function migrateGatewayCredentials(
       const creds: Record<string, string> = {};
       const dropped: string[] = [];
       for (const [k, v] of Object.entries(row.credentials)) {
-        if (typeof v === 'string') creds[k] = v;
+        // The old save stored whatever was sent, so a literal mask or blank is not a key.
+        if (typeof v === 'string' && v !== '****' && v !== '') creds[k] = v;
         else dropped.push(k);
       }
       const keys = Object.keys(creds).sort();
-      if (dropped.length) deps.log(`NOTE  ${where}: non-text fields not moved=[${dropped.sort().join(',')}]`);
+      if (dropped.length) deps.log(`NOTE  ${where}: non-text, masked or blank fields not moved=[${dropped.sort().join(',')}]`);
       if (keys.length === 0) {
         res.skipped++;
         deps.log(`SKIP  ${where}: no text credential values to move`);

@@ -47,12 +47,12 @@ describe('migrate-gateway-credentials', () => {
     const { d, putSecret, lines } = deps([
       legacy({ credentialsRef: '/x' }),
       legacy({ tenantId: 't2' }),
-      legacy({ entityKey: 'GATEWAY_CONFIG#s2#esewa', schoolId: 's2', credentials: { cert: 42 } }),
+      legacy({ entityKey: 'GATEWAY_CONFIG#s2#esewa', schoolId: 's2', credentials: { cert: 42, secretKey: '****' } }),
     ]);
     const res = await migrateGatewayCredentials(d, { phase: 'copy', apply: true, tenantId: 't1' });
     expect(res).toMatchObject({ found: 1, migrated: 0, skipped: 1 });
     expect(putSecret).not.toHaveBeenCalled();
-    expect(lines.join('\n')).toContain('non-text fields not moved=[cert]');
+    expect(lines.join('\n')).toContain('non-text, masked or blank fields not moved=[cert,secretKey]');
   });
 
   it('remove drops the plaintext when SSM holds the same values', async () => {

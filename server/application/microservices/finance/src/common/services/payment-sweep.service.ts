@@ -29,12 +29,6 @@ import { GatewayConfigEntity } from '../entities/gateway-config.entity';
 import { GatewaySecretsService } from '../../payment-gateways/gateway-secrets.service';
 import { resolveGatewayConfig } from '../../payment-gateways/payment-gateways.service';
 
-export class CredentialsUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super(`Gateway credentials unavailable: ${(cause as Error)?.message ?? String(cause)}`);
-    this.name = 'CredentialsUnavailableError';
-  }
-}
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
 import type { GatewayVerifyResult } from '../../payment-gateways/adapters/gateway-adapter.interface';
 import { isLambdaRuntime } from '@app/common-utils';
@@ -50,6 +44,13 @@ const GATEWAY_VERIFY_TIMEOUT_MS = 10_000;
 
 /** Maximum items to process per run — safety guard against runaway scans */
 const MAX_ITEMS = 50_000;
+
+export class CredentialsUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(`Gateway credentials unavailable: ${(cause as Error)?.message ?? String(cause)}`);
+    this.name = 'CredentialsUnavailableError';
+  }
+}
 
 @Injectable()
 export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
