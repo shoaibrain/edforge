@@ -125,12 +125,14 @@ export const bsDateSchema = z.string().regex(
 );
 
 /**
- * Time string in HH:MM format (24-hour)
+ * Time string in HH:MM format (24-hour). A one-digit hour is accepted and
+ * stored padded (#1966): times are ordered and compared as strings, where
+ * `9:00` sorts after `10:00`.
  */
 export const timeSchema = z.string().regex(
   /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/,
   'Time must be in HH:MM format (24-hour)'
-);
+).transform((t) => (t.length === 4 ? `0${t}` : t));
 
 // ============================================
 // Address Schema (Reusable)
