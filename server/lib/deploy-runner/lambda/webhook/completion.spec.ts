@@ -478,6 +478,7 @@ describe('failed build log tail', () => {
       expect(out).not.toContain(leaked);
     }
     expect(out).toContain('www.edforge.app');
+    expect(sanitizeComment('`/deploy run x edforge-deploy-runner:316df368-b8f1-4c0c-8f19-7ba0cead255e`')).toContain('edforge-deploy-runner:316df368-b8f1-4c0c-8f19-7ba0cead255e');
     expect(formatLogTail([text]).join('\n')).not.toContain('execute-api');
   });
 
