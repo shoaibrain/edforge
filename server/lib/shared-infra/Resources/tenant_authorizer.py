@@ -5,21 +5,15 @@ import re
 import json
 import os
 import urllib.request
-import boto3
 import time
 import logger
 from jose import jwk, jwt
 from jose.utils import base64url_decode
-import auth_manager
 import utils
 import idp_object_factory
 
 
 region = os.environ['AWS_REGION']
-sts_client = boto3.client("sts", region_name=region)
-
-authorizer_access_role = os.environ['AUTHORIZER_ACCESS_ROLE']
-
 idp_details=json.loads(os.environ['IDP_DETAILS'])
 idp_authorizer_service = idp_object_factory.get_idp_authorizer_object(idp_details['name'])
 
@@ -69,27 +63,9 @@ def lambda_handler(event, context):
 
     # Path denial removed (Sprint 1, Ticket 1.2): Authorization is now handled
     # at the NestJS application layer via GlobalRoleGuard and PermissionGuard.
-    # The API Gateway authorizer only handles tenant isolation and STS credentials.
+    # The API Gateway authorizer verifies the token and passes its claims.
 
     authResponse = policy.build()
-
-    #   Generate STS credentials
-
-    #   Important Note:
-    #   We are generating STS token inside Authorizer to take advantage of the caching behavior of authorizer
-    #   Another option is to generate the STS token inside the lambda function itself, as mentioned in this blog post: https://aws.amazon.com/blogs/apn/isolating-saas-tenants-with-dynamically-generated-iam-policies/
-    #   Finally, you can also consider creating one Authorizer per microservice in cases where you want the IAM policy specific to that service
-    iam_policy = auth_manager.getPolicyForUser(
-        user_role, utils.Service_Identifier.BUSINESS_SERVICES.value, tenant_id, region, aws_account_id)
-
-    role_arn = authorizer_access_role
-
-    assumed_role = sts_client.assume_role(
-        RoleArn=role_arn,
-        RoleSessionName="tenant-aware-session",
-        Policy=iam_policy,
-    )
-    credentials = assumed_role["Credentials"]
 
     tenantPath = tenant_id
     if (tenant_tier.upper() == utils.TenantTier.BASIC.value.upper()):
@@ -108,12 +84,8 @@ def lambda_handler(event, context):
     if request_origin in allowed_origins:
         cors_origin = request_origin
 
-    # pass sts credentials to lambda
     context = {
         # $context.authorizer.key -> value
-        'accesskey': credentials['AccessKeyId'],
-        'secretkey': credentials['SecretAccessKey'],
-        'sessiontoken': credentials["SessionToken"],
         'userName': user_name,
         'tenantPath': tenantPath,
         'idpDetials': str(idp_details),
