@@ -414,7 +414,6 @@ export const EntityKeyBuilder = {
 
   studentContactPrefix: (studentId: string): string => `STUDENT_CONTACT#${studentId}#`,
 
-  /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
   /** #1948 — a school's tag definition. */
   peopleTag: (schoolId: string, tagId: string): string => {
     warnIfMissing('peopleTag', { schoolId, tagId });
@@ -433,6 +432,7 @@ export const EntityKeyBuilder = {
     return `GROUP#${schoolId}#${groupId}`;
   },
 
+  /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
   siblingDismissal: (schoolId: string, pairKey: string): string => {
     warnIfMissing('siblingDismissal', { schoolId, pairKey });
     return `SIBLING_DISMISSAL#${schoolId}#${pairKey}`;

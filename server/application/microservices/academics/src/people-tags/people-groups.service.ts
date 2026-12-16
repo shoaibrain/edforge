@@ -35,14 +35,14 @@ export interface PeopleGroupEntity extends BaseEntity {
 
 type GroupShape = Pick<PeopleGroupEntity, 'kind' | 'memberIds' | 'rule'>;
 
-function groupToDto(e: PeopleGroupEntity): PeopleGroupResponseDto {
+function groupToDto(e: PeopleGroupEntity, viewer: PeopleViewer): PeopleGroupResponseDto {
   return {
     groupId: e.groupId,
     schoolId: e.schoolId,
     name: e.name,
     ...(e.description && { description: e.description }),
     kind: e.kind,
-    ...(e.kind === 'static' && { memberIds: e.memberIds ?? [] }),
+    ...(e.kind === 'static' && { memberIds: (e.memberIds ?? []).filter((id) => viewerSees(viewer, id)) }),
     ...(e.kind === 'rule' && e.rule && { rule: e.rule }),
     createdAt: e.createdAt,
     createdBy: e.createdBy,
@@ -105,14 +105,14 @@ export class PeopleGroupsService {
     const items = (await this.allGroups(client, schoolId, context.tenantId))
       .filter((g) => g.isActive && !ruleTagIds(g.rule).some((id) => hidden.has(id)))
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map(groupToDto);
+      .map((g) => groupToDto(g, viewer));
     return { items, total: items.length };
   }
 
   async getGroup(schoolId: string, groupId: string, context: RequestContext): Promise<PeopleGroupResponseDto> {
     const viewer = await this.viewers.viewer(schoolId, context, 'read');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    return groupToDto(await this.visibleGroup(client, schoolId, groupId, context, viewer));
+    return groupToDto(await this.visibleGroup(client, schoolId, groupId, context, viewer), viewer);
   }
 
   async createGroup(schoolId: string, dto: CreatePeopleGroupDto, context: RequestContext): Promise<PeopleGroupResponseDto> {
@@ -149,7 +149,7 @@ export class PeopleGroupsService {
       { Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
     ], [{ schoolId, action: 'people_group.create', target: { type: 'PEOPLE_GROUP', id: groupId }, after: { name: entity.name, kind: entity.kind, ...(shape.rule && { rule: shape.rule }), ...(shape.memberIds && { memberCount: shape.memberIds.length }) } }]);
     this.logger.log(`group created: schoolId=${schoolId} groupId=${groupId} kind=${entity.kind} by=${context.userId}`);
-    return groupToDto(entity);
+    return groupToDto(entity, viewer);
   }
 
   async updateGroup(schoolId: string, groupId: string, dto: UpdatePeopleGroupDto, context: RequestContext): Promise<PeopleGroupResponseDto> {
@@ -191,13 +191,13 @@ export class PeopleGroupsService {
     if (dto.rule) {
       sets.push('#rule = :rule'); values[':rule'] = dto.rule; before.rule = group.rule; after.rule = dto.rule;
     }
-    if (Object.keys(after).length === 0) return groupToDto(group);
+    if (Object.keys(after).length === 0) return groupToDto(group, viewer);
 
     await this.commitUpdate(client, context, group, `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`, values, {
       schoolId, action: 'people_group.update', target: { type: 'PEOPLE_GROUP', id: groupId }, before, after,
     });
     const written = await this.dynamoDBClient.getItem<PeopleGroupEntity>(client, context.tenantId, group.entityKey, true);
-    return groupToDto(written ?? group);
+    return groupToDto(written ?? group, viewer);
   }
 
   /** Soft delete (`isActive = false`); the row and its audit trail stay. */
