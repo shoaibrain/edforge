@@ -1,0 +1,131 @@
+import { ForbiddenException } from '@nestjs/common';
+import { PlanGate, PlatformPlanReader, planRefusal, type PlanStore, type PlanLifecycleState } from './plan-gate';
+
+function bearer(tenantId: string): string {
+  const seg = Buffer.from(JSON.stringify({ sub: 'u1', 'custom:tenantId': tenantId })).toString('base64');
+  return `h.${seg}.s`;
+}
+
+const store = (state: PlanLifecycleState | null | Error): PlanStore & { calls: number } => ({
+  calls: 0,
+  async getPlan() {
+    this.calls += 1;
+    if (state instanceof Error) throw state;
+    return state ? { lifecycleState: state } : null;
+  },
+});
+
+describe('planRefusal', () => {
+  it.each(['trial', 'active', 'overdue'] as const)('%s allows every request', (s) => {
+    expect(planRefusal(s, 'POST', '/academics/sections')).toBeNull();
+    expect(planRefusal(s, 'DELETE', '/schools/s1')).toBeNull();
+  });
+
+  it('readonly allows reads', () => {
+    expect(planRefusal('readonly', 'GET', '/academics/sections?schoolId=s1')).toBeNull();
+  });
+
+  it.each([
+    ['POST', '/finance/schools/s1/payments'],
+    ['POST', '/finance/schools/s1/payments/manual'],
+    ['POST', '/finance/schools/s1/payments/p1/void'],
+    ['POST', '/finance/schools/s1/payments/p1/refund'],
+    ['POST', '/schools/s1/payments/manual'],
+    ['POST', '/finance/schools/s1/refunds'],
+    ['POST', '/finance/schools/s1/refunds/r1/approve'],
+    ['POST', '/finance/schools/s1/collection-notes'],
+    ['POST', '/auth/logout'],
+    ['DELETE', '/sessions/abc'],
+  ])('readonly keeps %s %s open', (m, p) => {
+    expect(planRefusal('readonly', m, p)).toBeNull();
+  });
+
+  it.each([
+    ['POST', '/academics/sections'],
+    ['PATCH', '/academics/sections/sec1'],
+    ['POST', '/schools/s1/academic-sessions'],
+    ['POST', '/finance/schools/s1/invoices'],
+    ['POST', '/finance/schools/s1/payments/initiate'],
+    ['POST', '/finance/schools/s1/credit-notes'],
+    ['PATCH', '/tenants/t1'],
+  ])('readonly refuses %s %s with PLAN_READ_ONLY', (m, p) => {
+    expect(planRefusal('readonly', m, p)).toMatchObject({ code: 'PLAN_READ_ONLY' });
+  });
+
+  it('suspended refuses everything but sign-in upkeep, reads included', () => {
+    expect(planRefusal('suspended', 'GET', '/academics/sections')).toMatchObject({ code: 'PLAN_SUSPENDED' });
+    expect(planRefusal('suspended', 'POST', '/finance/schools/s1/payments')).toMatchObject({ code: 'PLAN_SUSPENDED' });
+    expect(planRefusal('suspended', 'POST', '/auth/logout')).toBeNull();
+    expect(planRefusal('suspended', 'GET', '/auth/me')).toBeNull();
+  });
+
+  it('does not let a prefix trick through the allowlist', () => {
+    expect(planRefusal('readonly', 'POST', '/finance/schools/s1/payments/p1/void/extra')).not.toBeNull();
+    expect(planRefusal('readonly', 'POST', '/evil/finance/schools/s1/payments')).not.toBeNull();
+  });
+});
+
+describe('PlanGate', () => {
+  const t = bearer('tenant-1');
+
+  it('refuses a write for a read-only tenant with the PLAN_READ_ONLY code', async () => {
+    const gate = new PlanGate(store('readonly'), { name: 'test' });
+    await expect(gate.check(t, 'POST', '/academics/sections')).rejects.toThrow(ForbiddenException);
+    await expect(gate.check(t, 'POST', '/academics/sections')).rejects.toMatchObject({ response: { code: 'PLAN_READ_ONLY' } });
+    await expect(gate.check(t, 'POST', '/finance/schools/s1/payments/manual')).resolves.toBeUndefined();
+  });
+
+  it('passes a tenant with no plan row (every tenant that predates sign-up)', async () => {
+    const gate = new PlanGate(store(null), { name: 'test' });
+    await expect(gate.check(t, 'POST', '/academics/sections')).resolves.toBeUndefined();
+  });
+
+  it('fails open when the read fails', async () => {
+    const gate = new PlanGate(store(new Error('AccessDenied')), { name: 'test' });
+    await expect(gate.check(t, 'POST', '/academics/sections')).resolves.toBeUndefined();
+  });
+
+  it('passes with no bearer or an undecodable one', async () => {
+    const s = store('suspended');
+    const gate = new PlanGate(s, { name: 'test' });
+    await expect(gate.check('', 'GET', '/x')).resolves.toBeUndefined();
+    await expect(gate.check('garbage', 'GET', '/x')).resolves.toBeUndefined();
+    expect(s.calls).toBe(0);
+  });
+
+  it('reads once per tenant inside the window and again after it', async () => {
+    let now = 1_000;
+    const s = store('trial');
+    const gate = new PlanGate(s, { name: 'test', ttlMs: 60_000, now: () => now });
+    await gate.check(t, 'GET', '/x');
+    await gate.check(t, 'GET', '/x');
+    expect(s.calls).toBe(1);
+    now += 61_000;
+    await gate.check(t, 'GET', '/x');
+    expect(s.calls).toBe(2);
+  });
+
+  it('keys the cache by tenant', async () => {
+    const s = store('trial');
+    const gate = new PlanGate(s, { name: 'test' });
+    await gate.check(bearer('a'), 'GET', '/x');
+    await gate.check(bearer('b'), 'GET', '/x');
+    expect(s.calls).toBe(2);
+  });
+});
+
+describe('PlatformPlanReader', () => {
+  it('gets {tenantId}/PLAN from the platform table through the caller session', async () => {
+    const send = jest.fn().mockResolvedValue({ Item: { lifecycleState: 'readonly' } });
+    const clientFor = jest.fn().mockResolvedValue({ send });
+    const reader = new PlatformPlanReader(clientFor, { PLATFORM_TABLE_NAME: 'edforge-platform-basic' });
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: 'readonly' });
+    expect(clientFor).toHaveBeenCalledWith('t1', 'jwt');
+    expect(send.mock.calls[0][0].params).toMatchObject({ TableName: 'edforge-platform-basic', Key: { pk: 't1', sk: 'PLAN' } });
+  });
+
+  it('returns null when there is no row', async () => {
+    const reader = new PlatformPlanReader(async () => ({ send: async () => ({}) }) as never);
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toBeNull();
+  });
+});

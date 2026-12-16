@@ -9,6 +9,7 @@ import { Module } from '@nestjs/common';
 import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { RevokedSessionGuard } from './common/guards/revoked-session.guard';
+import { PlanGuard } from './common/guards/plan.guard';
 import { ConfigModule } from '@nestjs/config';
 import { HttpClientModule } from '@app/http-client';
 import { HealthModule } from '@app/health';
@@ -79,6 +80,8 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     { provide: APP_INTERCEPTOR, useClass: FeatureUsageInterceptor },
     // CORE-9.B02 — a revoked identity session is refused here too.
     { provide: APP_GUARD, useClass: RevokedSessionGuard },
+    // #1958 — 403 PLAN_READ_ONLY / PLAN_SUSPENDED by the tenant's plan row.
+    { provide: APP_GUARD, useClass: PlanGuard },
     // Sprint 0.2 — IdempotentInterceptor is registered as a global
     // APP_INTERCEPTOR so the @Idempotent() decorator on opt-in routes
     // actually fires in production. The interceptor itself is opt-in
