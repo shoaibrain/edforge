@@ -2,6 +2,7 @@ import { addMoney, cmpMoney, subMoney } from '../common/utils/money';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -38,6 +39,9 @@ import {
 import { followUpOf, medianOwed } from './follow-up';
 import { reminderOf } from './reminder';
 import { readSchoolPlanRows } from '../instalment-plans/instalment-plans.service';
+import { checkBalanceRows, openingBalanceImportResult, sameMoney } from './opening-balance-import';
+import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
+import type { OpeningBalanceImportDto, OpeningBalanceImportResultDto } from '@aibrains/shared-types';
 import { plansOf } from '../instalment-plans/plan-view';
 import type { InstalmentPlanView } from '@aibrains/shared-types';
 import type { InstalmentPlanEntity } from '../common/entities/instalment-plan.entity';
@@ -1436,6 +1440,66 @@ export class StudentAccountsService {
    * that run without a user's token (overdue detection) date by the
    * school's day too. Best-effort: a failed snapshot never blocks a write.
    */
+  /**
+   * #1939 — previous dues for many students from one file. Each row is
+   * checked on its own, then against its account: no account yet (the student
+   * confirmed at this school by academics) is `new` and gets one, the same
+   * amount is skipped as unchanged, otherwise `new` or `update`. Unless a dry
+   * run, each row is written through `setOpeningBalance` with all its rules,
+   * one at a time; a refusal becomes a `fix` with its code. A rerun converges.
+   */
+  async importOpeningBalances(schoolId: string, dto: OpeningBalanceImportDto, context: RequestContext): Promise<OpeningBalanceImportResultDto> {
+    const today = localIsoDate(await this.tenantTimezone(context));
+    const rows = checkBalanceRows(dto.rows, dto.asOf, today);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    let written = 0;
+    for (const r of rows.filter((x) => x.outcome === 'new')) {
+      let account = await this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, EntityKeyBuilder.billingAccount(schoolId, r.studentId!));
+      if (account) {
+        r.accountId = account.accountId;
+        if (account.openingBalance != null) {
+          r.previousAmount = account.openingBalance;
+          if (sameMoney(account.openingBalance, r.amount!)) {
+            r.outcome = 'skip';
+            r.reasons.push({ code: 'unchanged', field: 'amount', message: 'The account already has this previous balance' });
+            continue;
+          }
+          r.outcome = 'update';
+        }
+      } else {
+        const info = await this.identityClient.getStudentInfo(r.studentId!, { ...context, schoolId }, { strict: true });
+        try {
+          assertStudentConfirmedInSchool(info, r.studentId!, schoolId);
+        } catch (err) {
+          r.outcome = 'fix';
+          r.reasons.push({ code: 'student_not_in_school', field: 'studentId', message: (err as Error).message });
+          continue;
+        }
+        if (dto.dryRun) continue;
+        account = await this.getOrCreate(schoolId, r.studentId!, `${info.firstName} ${info.lastName}`.trim(), context);
+        r.accountId = account.accountId;
+      }
+      if (dto.dryRun) continue;
+      try {
+        await this.setOpeningBalance(schoolId, account.accountId, r.amount!, r.asOf!, r.note, context);
+        written++;
+      } catch (err) {
+        if (!(err instanceof HttpException)) throw err;
+        const body = err.getResponse() as { code?: string; message?: string | string[] };
+        r.outcome = 'fix';
+        r.reasons.push({
+          code: 'set_refused',
+          field: 'amount',
+          ...(typeof body === 'object' && body?.code && { errorCode: body.code }),
+          message: (typeof body === 'object' && (Array.isArray(body.message) ? body.message.join('; ') : body.message)) || err.message,
+        });
+      }
+    }
+    const result = openingBalanceImportResult(rows, !!dto.dryRun, written);
+    this.logger.log(`importOpeningBalances${dto.dryRun ? ' (dry run)' : ''}: schoolId=${schoolId} new=${result.counts.new} update=${result.counts.update} fix=${result.counts.fix} skip=${result.counts.skip} written=${written}`);
+    return result;
+  }
+
   async tenantTimezone(context: RequestContext): Promise<string | null> {
     const timeZone = await this.identityClient.getTenantTimezone(context);
     if (timeZone && this.snapshottedTimezone.get(context.tenantId) !== timeZone) {

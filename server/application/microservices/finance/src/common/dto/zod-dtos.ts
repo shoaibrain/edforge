@@ -32,6 +32,7 @@ import {
   createDiscountRuleSchema,
   updateDiscountRuleSchema,
   setOpeningBalanceSchema,
+  openingBalanceImportSchema,
   ledgerAuditQuerySchema,
   bulkStudentFeeAssignmentSchema,
 } from '@aibrains/shared-types';
@@ -85,6 +86,7 @@ export class SaveGatewayConfigDtoZ extends createZodDto(saveGatewayConfigSchema)
 
 // Pilot Onboarding Hardening Sprint PD.1.5 — opening-balance PUT body
 export class SetOpeningBalanceDtoZ extends createZodDto(setOpeningBalanceSchema) {}
+export class OpeningBalanceImportDtoZ extends createZodDto(openingBalanceImportSchema) {}
 
 // ============================================================================
 // Billing Agreement DTOs — EPIC-FB Sprint FB-2.6 / FB-3.5
