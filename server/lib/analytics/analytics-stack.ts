@@ -71,6 +71,8 @@ export interface AnalyticsStackProps extends cdk.StackProps {
   /** Cost-redesign C7.3 — the lifecycle functions join the control-plane errors alarm as further terms. */
   readonly tenantProvisionerLambda?: lambda.IFunction;
   readonly tenantDeprovisionerLambda?: lambda.IFunction;
+  /** Usage-meter events that failed after their retries (#1958): a lost count means a wrong plan cap or invoice. */
+  readonly usageMeterDlq?: sqs.IQueue;
 
   /**
    * Comma-separated list of CORS allowed origins, sourced from
@@ -447,11 +449,14 @@ export class AnalyticsStack extends cdk.Stack {
     if (props.tenantDeprovisionerLambda) {
       controlPlaneTerms.deprov = props.tenantDeprovisionerLambda.metricErrors({ period: cdk.Duration.minutes(5), statistic: 'Sum' });
     }
+    if (props.usageMeterDlq) {
+      controlPlaneTerms.usage = props.usageMeterDlq.metricApproximateNumberOfMessagesVisible({ period: cdk.Duration.minutes(5), statistic: 'Maximum' });
+    }
     controlPlaneTerms.documents = this.documentsStorage.failureMetric;
     const controlPlaneErrorsAlarm = new cloudwatch.Alarm(this, 'TenantSeederErrorAlarm', {
       alarmName: 'edforge-control-plane-functions-errors',
       alarmDescription:
-        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
+        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, a usage-meter event is waiting in edforge-usage-meter-dlq (an active-student count was lost; replay it from the queue), or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
       metric: new cloudwatch.MathExpression({
         expression: Object.keys(controlPlaneTerms).map((k) => `FILL(${k}, 0)`).join(' + '),
         usingMetrics: controlPlaneTerms,
