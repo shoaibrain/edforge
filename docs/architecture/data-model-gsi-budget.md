@@ -61,6 +61,8 @@ Recommendation:
 
 ## 5. Sign-up, billing and metering (#1958, #1859, #1860, #1977)
 
+**Superseded by `signup-billing-storage.md`.** Entitlements, the usage meter and sign-up rows now live in a new platform table, so the GSI15 lifecycle-sweep pointer below is not used and no service-table index is claimed for them. The text below is kept for the reasoning only.
+
 Usage and plan invoices go in the **identity table**, partition key `tenantId`.
 
 **Entitlements must not be writable with tenant credentials.** Tenant ABAC cannot stop a tenant-role Lambda from writing any row of its own partition, so `planCode`, `lifecycleState`, `trialEndsOn` and `activeStudentCap` must not sit on the tenant `METADATA` row behind a service-level "refuse" that every identity endpoint has to get right forever. Either keep them in the control-plane tenant registry (the tenant role cannot reach it; preferred), or add an IAM `Deny` on those attribute names for the tenant role (`dynamodb:Attributes` condition). Decide this together with question 1 in section 7. The table below shows the identity-table shape and applies only if the second option is chosen.
