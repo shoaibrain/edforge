@@ -68,12 +68,17 @@ export function validatePlan(instalments: readonly InstalmentInput[], balance: n
   return undefined;
 }
 
-/** An even split of `total` into `count` parts in whole paisa; the last part takes the rounding. Dates every `everyDays` from `firstDate`. */
+/**
+ * An even split of `total` into `count` parts in whole rupees, because families pay cash;
+ * the last part takes the remainder, paisa included. Dates every `everyDays` from `firstDate`.
+ * Empty when the total is under one rupee a part.
+ */
 export function evenSplit(total: number, count: number, firstDate: string, everyDays: number): InstalmentInput[] {
   if (!Number.isInteger(count) || count < MIN_INSTALMENTS || count > MAX_INSTALMENTS) return [];
-  if (!Number.isFinite(total) || !(total > 0) || toPaisa(total) < count) return [];
+  if (!Number.isFinite(total) || !(total > 0)) return [];
   const paisa = toPaisa(total);
-  const base = Math.floor(paisa / count);
+  const base = Math.floor(paisa / 100 / count) * 100;
+  if (base === 0) return [];
   return Array.from({ length: count }, (_, k) => ({
     dueDate: addDays(firstDate, k * everyDays),
     amount: fromPaisa(k === count - 1 ? paisa - base * (count - 1) : base),
