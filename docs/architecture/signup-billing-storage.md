@@ -73,6 +73,10 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 
 **Deferred.** #1860 says the owner approves the design before any build, and the owner has not decided the platform invoice home. This shape is a sketch to keep the keys from colliding; do not build it.
 
+### 3.3a Terms consent (tenant-readable)
+
+`pk = {tenantId}`, `sk = CONSENT#terms#{termsVersion}`. Written once by the sign-up result consumer in the `provisioned` transaction (`attribute_not_exists(pk)`), copied from the request row, which expires 30 days after it ends. Fields: `termsVersion`, `acceptedAt` (server time of the sign-up request, never a client time), `ipPrefix` (the request IP's /24 for IPv4 or /48 for IPv6, never the address), `signupId`, `source = signup`. No e-mail. The request row carries the same three values as `termsVersion`, `termsAcceptedAt` and `termsIpPrefix`; a sign-up without `acceptTerms` and an allowlisted `termsVersion` (`ACCEPTED_TERMS_VERSIONS` in `signup-core.ts`) is refused. Nothing reaches tenant `METADATA`.
+
 ### 3.4 Sign-up request (platform only)
 
 `pk = SIGNUP#{requestId}`, `sk = REQUEST`. `ttl` is set to 30 days at creation so an abandoned, unverified request expires; it is removed when the e-mail is verified (an owner-pending GENERIC request must not vanish) and set again, to 30 days, when the request reaches `provisioned` or `failed`. The e-mail lock follows the same rule.

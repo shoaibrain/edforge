@@ -28,6 +28,8 @@ export function buildApiHandler(deps: SignupDeps) {
         emisSchoolCode: b.emisSchoolCode === undefined ? undefined : String(b.emisSchoolCode),
         captchaToken: String(b.captchaToken ?? ''),
         ip: event.requestContext?.http?.sourceIp ?? 'unknown',
+        acceptTerms: b.acceptTerms === true,
+        termsVersion: b.termsVersion === undefined ? undefined : String(b.termsVersion),
       };
       await createSignup(input, deps);
       return json(202, { accepted: true });
