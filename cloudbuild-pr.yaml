@@ -29,12 +29,8 @@ steps:
     args:
       - '-c'
       - |
-        set +e
-        git fetch --quiet origin "${_BASE_BRANCH}" 2>&1 || git fetch --quiet --unshallow origin 2>&1
-        BASE="$(git merge-base "origin/${_BASE_BRANCH}" HEAD 2>/dev/null)"
-        echo "$$BASE" > /workspace/.ci-base-sha
-        echo "base sha: $${BASE:-unresolved (gates will run in full)}"
-        exit 0
+        # A captured gate: an unresolved base is posted on the PR with git's own error.
+        bash scripts/ci/gate-capture.sh resolve-base -- bash scripts/ci/resolve-base.sh "${_BASE_BRANCH}"
 
   - name: 'node:22'
     id: 'pr-gates'
