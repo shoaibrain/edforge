@@ -403,6 +403,31 @@ export class SectionsService {
   }
 
   /**
+   * The open classrooms of a school year, for placing imported students by
+   * grade and section name. Not scoped to the caller: the import's own
+   * enrollment applies the caller's scope to each classroom it joins.
+   */
+  async openClassroomsInYear(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+  ): Promise<Array<Pick<CourseSection, 'sectionId' | 'gradeLevel' | 'sectionName'>>> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const sections = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND isActive = :live AND academicYearId = :year',
+        { ':live': true, ':year': academicYearId },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    return sections
+      .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed')
+      .map((s) => ({ sectionId: s.sectionId, gradeLevel: s.gradeLevel, sectionName: s.sectionName }));
+  }
+
+  /**
    * #1628 R4B-1: the open classrooms the caller teaches on `date`, by the shared
    * `teachingRoleOnDate` rule, within the caller's scope. A caller with no staff
    * record (an admin who teaches nothing) gets none. Not paged: one teacher's

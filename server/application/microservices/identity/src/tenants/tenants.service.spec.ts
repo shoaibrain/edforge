@@ -87,6 +87,18 @@ describe('TenantsService', () => {
       expect(await flag(undefined)).toBe(false);
     });
 
+    it('lazy-creates from the tenant row it already read, without reading it again', async () => {
+      mockDynamoDBClientService.getItem
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'Nepal School', country: 'NPL', tenantTag: 'internal-dev' });
+      mockDynamoDBClientService.putItem.mockResolvedValue(undefined);
+      const out = await service.getMyWorkspaceSettings('tenant-123', mockContext);
+      expect(mockDynamoDBClientService.getItem).toHaveBeenCalledTimes(2);
+      expect(out.branding.organizationName).toBe('Nepal School');
+      expect(out.regional.defaultCurrency).toBe('NPR');
+      expect(out.isInternalTenant).toBe(true);
+    });
+
     it('is false, with a warning, when the tenant row cannot be read', async () => {
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockRejectedValueOnce(new Error('throttled'));
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext);

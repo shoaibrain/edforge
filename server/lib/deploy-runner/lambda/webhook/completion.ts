@@ -192,7 +192,7 @@ export function sanitizeComment(text: string): string {
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
     .replace(/\b\d{12}\b/g, '[redacted-account]')
     .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.?[A-Za-z0-9_-]*/g, '[redacted-jwt]')
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
+    .replace(/(?<!edforge-deploy-runner:)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
     .replace(/\b[a-z0-9.-]+\.(?:amazonaws\.com|amazoncognito\.com|cloudfront\.net)\b/gi, '[redacted-host]')
     .replace(/\b(?!www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.edforge\.app\b/gi, '[redacted-host]')
     .replace(/\b[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]{6,}\b/g, '[redacted-pool-id]');
@@ -272,7 +272,7 @@ export function formatCompletionComment(
   }
 
   if (mode === 'inspect') {
-    const check = /^(dlq|tables|alarms|errors)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
+    const check = /^(dlq|tables|alarms|errors|dlq-history)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
     const result = parseInspectResult(build.exportedEnv?.INSPECT_RESULT);
     lines.push('', `Check: \`${check}\` (read-only, no item data)`);
     lines.push(...(status === 'SUCCEEDED' && result.length > 0 ? ['```', ...result, '```'] : ['No result: the inspect build did not finish.']));
@@ -317,6 +317,7 @@ const SAFE_LOG_LINE_RE = /^[A-Za-z0-9 /_.=:,()\-[\]#>]+$/;
 export function formatLogTail(rawLines: string[]): string[] {
   const kept: string[] = [];
   for (const raw of rawLines) {
+    // eslint-disable-next-line no-control-regex -- strips ANSI colour codes from build log lines
     const line = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+$/, '').slice(0, LOG_LINE_MAX);
     if (!line.trim() || !SAFE_LOG_LINE_RE.test(line)) continue;
     if (/[A-Za-z0-9+/_=-]{32,}/.test(line)) continue;
