@@ -22,6 +22,8 @@ import {
 import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
 import type { CreateClassPeriodDto, UpdateClassPeriodDto, ClassPeriodResponseDto } from '@aibrains/shared-types';
 import { AuditedWriteService } from '../common/services/audited-write.service';
+import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { localIsoDate } from '@app/common-utils';
 import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
 
 /** Audit rows for period writes name the fields touched, never their values. */
@@ -262,7 +264,7 @@ export class ClassPeriodService {
       context.tenantId,
       schoolId,
       periodId,
-      new Date().toISOString().slice(0, 10),
+      localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)),
     );
     if (sectionCount === null || sectionCount > 0) {
       throw new ConflictException({
