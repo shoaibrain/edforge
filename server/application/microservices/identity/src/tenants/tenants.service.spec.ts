@@ -226,6 +226,26 @@ describe('TenantsService', () => {
     });
   });
 
+  describe('updateTenant — status is not tenant-editable', () => {
+    it('refuses a status change before reading or writing anything', async () => {
+      mockDynamoDBClientService.getItem.mockClear();
+      mockDynamoDBClientService.updateItem.mockClear();
+      await expect(
+        service.updateTenant('tenant-123', { status: 'suspended' } as never, mockContext),
+      ).rejects.toThrow(/operator-controlled/);
+      expect(mockDynamoDBClientService.getItem).not.toHaveBeenCalled();
+      expect(mockDynamoDBClientService.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('still lets a tenant admin update the name', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'Old' });
+      mockDynamoDBClientService.updateItem.mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'New' });
+      await service.updateTenant('tenant-123', { name: 'New' } as never, mockContext);
+      expect(mockDynamoDBClientService.updateItem).toHaveBeenCalledTimes(1);
+      expect(mockDynamoDBClientService.updateItem.mock.calls[0][3]).not.toContain('#status');
+    });
+  });
+
   describe('completeOnboarding', () => {
     it('should set onboardingCompletedAt and return timestamp', async () => {
       mockDynamoDBClientService.updateItem.mockResolvedValueOnce({});
