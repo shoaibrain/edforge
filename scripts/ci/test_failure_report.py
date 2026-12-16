@@ -132,6 +132,13 @@ class Capture(unittest.TestCase):
             self.assertEqual(open(os.path.join(d, "badgate.rc")).read().strip(), "7")
             self.assertIn("oops", open(os.path.join(d, "badgate.log")).read())
 
+    def test_capture_cuts_off_a_hung_gate(self):
+        d = tempfile.mkdtemp()
+        env = dict(os.environ, CI_CAPTURE_DIR=d, GATE_TIMEOUT="1")
+        r = subprocess.run(["bash", os.path.join(os.path.dirname(__file__), "gate-capture.sh"), "slow", "--", "sleep", "30"], env=env, timeout=20)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(open(os.path.join(d, "slow.rc")).read().strip(), "124")
+
     def test_capture_rejects_a_bad_gate_id(self):
         r = subprocess.run(["bash", os.path.join(HERE, "gate-capture.sh"), "../x", "--", "true"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
