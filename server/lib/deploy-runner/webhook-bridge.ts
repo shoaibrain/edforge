@@ -81,6 +81,19 @@ export class DeployWebhookBridge extends Construct {
               resources: [paramArn(approvalsPrefix) + '*'],
             }),
             new iam.PolicyStatement({
+              // Last lines of a failed runner build, redacted and posted on the control issue (lambda/webhook/completion.ts).
+              sid: 'ReadRunnerBuildLogs',
+              actions: ['logs:GetLogEvents'],
+              resources: [
+                stack.formatArn({
+                  service: 'logs',
+                  resource: 'log-group',
+                  resourceName: `/aws/codebuild/${props.projectName}:log-stream:*`,
+                  arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+                }),
+              ],
+            }),
+            new iam.PolicyStatement({
               sid: 'WriteOwnLogs',
               actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
               resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],

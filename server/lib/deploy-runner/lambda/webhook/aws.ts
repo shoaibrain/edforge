@@ -18,6 +18,7 @@ type RawBuild = {
   environment?: { environmentVariables?: EnvVar[] };
   exportedEnvironmentVariables?: EnvVar[];
   phases?: RawPhase[];
+  logs?: { groupName?: string; streamName?: string };
 };
 
 const toEpochMs = (v: Date | string | number | undefined): number | undefined => {
@@ -42,6 +43,8 @@ const toBuildInfo = (b: RawBuild): BuildInfo => ({
   exportedEnv: b.exportedEnvironmentVariables
     ? Object.fromEntries(b.exportedEnvironmentVariables.map((v) => [v.name ?? '', v.value ?? '']))
     : undefined,
+  logRef:
+    b.logs?.groupName && b.logs?.streamName ? { group: b.logs.groupName, stream: b.logs.streamName } : undefined,
   phases: b.phases?.map((p) => ({
     phaseType: p.phaseType,
     phaseStatus: p.phaseStatus,
@@ -55,6 +58,7 @@ export function createAwsDeps(projectName: string, repository: string, cacheMs =
   /* eslint-disable @typescript-eslint/no-explicit-any */
   let codebuild: any;
   let ssm: any;
+  let cwl: any;
   const cb = async () => {
     if (!codebuild) {
       const mod: any = await import('@aws-sdk/client-codebuild');
@@ -68,6 +72,13 @@ export function createAwsDeps(projectName: string, repository: string, cacheMs =
       ssm = { mod, client: new mod.SSMClient({}) };
     }
     return ssm;
+  };
+  const logsClient = async () => {
+    if (!cwl) {
+      const mod: any = await import('@aws-sdk/client-cloudwatch-logs');
+      cwl = { mod, client: new mod.CloudWatchLogsClient({}) };
+    }
+    return cwl;
   };
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -139,6 +150,20 @@ export function createAwsDeps(projectName: string, repository: string, cacheMs =
       const { mod, client } = await cb();
       const res = await client.send(new mod.ListBuildsForProjectCommand({ projectName, sortOrder: 'DESCENDING' }));
       return ((res.ids ?? []) as string[]).slice(0, limit);
+    },
+
+    async getLogTail(build: BuildInfo, maxLines: number): Promise<string[]> {
+      if (!build.logRef || build.logRef.group !== `/aws/codebuild/${projectName}`) return [];
+      const { mod, client } = await logsClient();
+      const res = await client.send(
+        new mod.GetLogEventsCommand({
+          logGroupName: build.logRef.group,
+          logStreamName: build.logRef.stream,
+          limit: maxLines,
+          startFromHead: false,
+        }),
+      );
+      return ((res.events ?? []) as Array<{ message?: string }>).map((e) => e.message ?? '');
     },
 
     async postComment(issue: number, body: string, token: string): Promise<void> {

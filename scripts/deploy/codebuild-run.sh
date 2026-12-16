@@ -440,8 +440,8 @@ run_step() {
 # is an allowlist; the output keeps only lines of safe characters.
 cmd_inspect() {
   case "${INSPECT_CHECK:-}" in
-    dlq|tables|alarms) ;;
-    *) fail "INSPECT_CHECK must be dlq, tables or alarms (got '${INSPECT_CHECK:-}')" ;;
+    dlq|tables|alarms|errors) ;;
+    *) fail "INSPECT_CHECK must be dlq, tables, alarms or errors (got '${INSPECT_CHECK:-}')" ;;
   esac
   echo ""
   echo "==> inspect: ${INSPECT_CHECK} (read-only, metadata and counts only)"
