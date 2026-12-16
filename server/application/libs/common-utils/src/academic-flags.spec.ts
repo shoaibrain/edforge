@@ -80,6 +80,7 @@ describe('academic flags: on and enforce both mean the full behaviour', () => {
       for (const { text } of files) {
         for (const m of text.matchAll(/academicFlag(?:On)?\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
         for (const m of text.matchAll(/requireMessaging\(\s*'(acad[A-Za-z]+)'/g)) read.add(m[1]);
+        if (/\bsharedContactsEnabled\(/.test(text)) read.add('acadSharedContacts');
       }
       expect([...read].filter((k) => !(k in ACADEMIC_FLAGS))).toEqual([]);
       expect(KEYS.filter((k) => !read.has(k))).toEqual([]);
