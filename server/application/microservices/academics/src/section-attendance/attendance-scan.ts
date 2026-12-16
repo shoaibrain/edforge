@@ -14,9 +14,12 @@ import { meetsOn } from '../common/school-calendar';
 import { sectionOperational } from '../common/section-operational';
 import { associationCoversDate } from '../sections/roster-as-of';
 
-/** The student's classroom memberships in the school that cover the date. */
-export function membershipsOn(memberships: readonly SectionEnrollment[], schoolId: string, date: string): SectionEnrollment[] {
-  return memberships.filter((m) => m.schoolId === schoolId && associationCoversDate(m as never, date));
+/**
+ * The student's classroom memberships in the tenant's school that cover the date. GSI2 keys on the bare
+ * student id, which no IAM index condition covers, so a row of another tenant is dropped here as well.
+ */
+export function membershipsOn(memberships: readonly SectionEnrollment[], tenantId: string, schoolId: string, date: string): SectionEnrollment[] {
+  return memberships.filter((m) => m.tenantId === tenantId && m.schoolId === schoolId && associationCoversDate(m as never, date));
 }
 
 /** The register classrooms among the student's classrooms that owe a mark on the date. */

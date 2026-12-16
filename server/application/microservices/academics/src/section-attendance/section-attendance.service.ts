@@ -1068,7 +1068,7 @@ export class SectionAttendanceService {
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
-    const sections = await Promise.all(membershipsOn(memberships, schoolId, date)
+    const sections = await Promise.all(membershipsOn(memberships, context.tenantId, schoolId, date)
       .map((m) => this.loadSection(client, context.tenantId, schoolId, m.sectionId)));
     return sections.filter((s): s is CourseSection => !!s);
   }
