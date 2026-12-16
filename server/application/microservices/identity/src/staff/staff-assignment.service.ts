@@ -31,7 +31,7 @@ import {
 } from '../common/entities/staff.entity';
 import { queryEveryPage } from '../common/services/query-pages';
 import { localIsoDate, recordCoreMetric } from '@app/common-utils';
-import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { School } from '../common/entities/school.entity';
 import { Department } from '../common/entities/department.entity';
 import { RoleSyncService } from '../roles/role-sync.service';

@@ -5,12 +5,13 @@ import { InstalmentPlansController } from './instalment-plans.controller';
 import { InstalmentPlansService } from './instalment-plans.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [InstalmentPlansController],
-  providers: [InstalmentPlansService, DynamoDBClientService, IdentityClientService, PermissionGuard, FinanceStaffGuard],
+  providers: [InstalmentPlansService, DynamoDBClientService, IdentityClientService, FinanceAuditService, PermissionGuard, FinanceStaffGuard],
 })
 export class InstalmentPlansModule {}

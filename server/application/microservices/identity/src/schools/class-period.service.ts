@@ -22,7 +22,7 @@ import {
 import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
 import type { CreateClassPeriodDto, UpdateClassPeriodDto, ClassPeriodResponseDto } from '@aibrains/shared-types';
 import { AuditedWriteService } from '../common/services/audited-write.service';
-import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { localIsoDate } from '@app/common-utils';
 import { AcademicsSectionUsageReaderService } from '../common/services/academics-section-usage-reader.service';
 
