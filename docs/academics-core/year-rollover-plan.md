@@ -1,0 +1,47 @@
+# Year rollover: start the next academic year end to end (#1944)
+
+Status: **plan for owner sign-off (DR-010). No code is written.** Read from `origin/main` on 2026-12-16. "NV" means not verified.
+
+## 1. Goal and deadline
+A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one guided flow, with a dry run first. A school not set up by about Baisakh 21 waits a year, so this gates revenue. The school's own labels and assignments are never changed, only proposed.
+
+## 2. What already exists (verified in source)
+| Piece | Where | State |
+|---|---|---|
+| Year, terms, school week, bell schedules | `POST /schools/:schoolId/academic-years/:yearId/rollover` (`rolloverAcademicYear`, identity `academic-years.service.ts`) | Has `dryRun`; idempotent through deterministic ids and conditional puts; maps BS month and day with month-end clamping; response lists what was created or already existed. |
+| Failure partway through year start | `year-start-retry.spec.ts`, issue #1723 (closed) | A retry converges. NV that a failure injected midway is covered for every write below. |
+| Public holidays for the new year | Frontend `StartYear.tsx` seeds them after the rollover, per holiday | Written by separate calls from the browser, so a failure is reported as a count (`holidaysFailed`), not resumed server-side. |
+| "Start 2084" screen | Frontend `pages/academics-setup/year/StartYear.tsx`, `nextYear.ts` | Shows the server dry run, then makes the year. |
+| Promotion | `POST /academics/schools/:schoolId/academic-years/:fromAyId/promote-from` (evaluate, read-only) and `.../promote-from/:targetAyId/commit` | Chunked commit, write-once at the table layer, returns per-enrollment failures for retry. |
+| Opening balance | `BillingAccount.openingBalance` and the previous-dues runbook | Built for onboarding a school mid-year; NV that it is the right carry-forward for a year change. |
+
+## 3. Gaps (read the code, not yet run)
+1. **Calendar days.** Generating the new year's calendar rows is a separate endpoint (`POST academic-years/:yearId/generate-calendar` in the identity calendar controller). NV that the Start screen calls it.
+2. **Classrooms (sections) and class teachers.** Sections are created one at a time (`POST /academics/sections`). I found no carry-over to the new year. NV whether sections are year-bound.
+3. **Fee structures and agreements.** `FeeStructure` carries `academicYearId`, and I found no copy-to-next-year path. NV for agreements and per-student fee assignments.
+4. **Opening dues at year change.** Unpaid dues across the change need a defined carry-forward and a no-double-billing rule. NV.
+5. **One report.** The dry run covers year, terms, week and bells only. Promotion, sections and fees have separate dry runs, so no single "everything this will do" report exists.
+6. **Undo.** Only retry exists. The issue asks for a rollback or undo window. NV that any exists.
+7. **Rehearsal evidence.** The issue asks for two rehearsals on the large generated test tenant (BS 2083 to 2084) and a read-only dry run on the pilot. None is on record.
+
+## 4. Proposal (each step one PR, backend before frontend per DR-028)
+- **ROLL-0, audit run (no code, read-only).** Run the existing rollover dry run, the promotion evaluate and the fee reads against the internal test tenant and write a sanitized gap report here. Replaces every "NV" above.
+- **ROLL-1, one orchestrated plan.** A read-only `plan` that returns, in one response, the year, terms, calendar days, holidays, sections proposed, promotion counts per grade, fee structures to copy and opening dues to carry. It writes nothing and reuses the existing dry runs.
+- **ROLL-2, resumable commit.** A rollover "run" record with per-step status so a failure partway is reported as written and not written, and a retry fills only what is missing. Steps in order: year and terms, calendar days and holidays, sections, fee structures, promotion, dues. A step never edits something the school already set.
+- **ROLL-3, fees.** Copy fee structures to the new year with the same ids lineage as terms, carry dues once under a stored marker, and refuse to bill twice.
+- **ROLL-4, undo window.** Reverse only what the run created and nothing the school has since edited, for a short window after the run. Refuse once the new year has invoices or marks.
+- **ROLL-5, frontend.** The Start screen shows the one report, then the run progress, then what was and was not written.
+- **ROLL-6, rehearsal.** Two runs on the generated test tenant with a failure injected midway, then a read-only dry run on the pilot. The pilot commit is the owner's yes.
+
+## 5. Constraints that bind this
+- Pilot data is read-only for agents; the pilot commit is the owner's approval (Red Line 2).
+- New tables or indexes are Tier 2 and go through lane L2 (one data-model and GSI budget). ROLL-2 should store its run record on an existing key pattern, not a new index.
+- Route and spec files have one editor (L2). ROLL-1 and ROLL-2 add routes, so they go through L2.
+- Any shared-types change goes in the slice's single bump PR.
+- Nepali labels and the converter: use only the existing BS converter in shared-types (covers BS 2000 to 2090).
+
+## 6. Decisions needed from the owner
+1. Is a short undo window (ROLL-4) required for V1, or is resumable retry enough?
+2. Should the run carry unpaid dues automatically, or only propose them for the accountant to confirm?
+3. Should sections and class teachers be copied as proposals the principal accepts, or not carried at all?
+4. Which school is the rehearsal tenant, and may ROLL-0 read it?
