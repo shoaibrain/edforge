@@ -21,4 +21,12 @@ describe('AuthConfig.authority', () => {
     process.env.COGNITO_ISSUER_BASE_URL = 'https://floci:4566/';
     expect(new AuthConfig().authority).toBe('https://floci:4566/ap-south-1_POOL');
   });
+
+  it.each(['https://evil.example.com', 'https://floci.example.com', 'https://localhost.evil.com', 'not a url'])(
+    'ignores a base URL whose host is not a local emulator (%s)',
+    (value) => {
+      process.env.COGNITO_ISSUER_BASE_URL = value;
+      expect(new AuthConfig().authority).toBe('https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_POOL');
+    },
+  );
 });
