@@ -17,7 +17,7 @@ A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one gu
 | Opening balance | `BillingAccount.openingBalance` and the previous-dues runbook | Built for onboarding a school mid-year; NV that it is the right carry-forward for a year change. |
 
 ## 3. Gaps (read the code, not yet run)
-1. **Calendar days.** Generating the new year's calendar rows is a separate endpoint (`POST academic-years/:yearId/generate-calendar` in the identity calendar controller). NV that the Start screen calls it.
+1. **Calendar days.** Generating the new year's calendar rows is a separate endpoint (`POST academic-years/:yearId/generate-calendar` in `schools/calendar-date.controller.ts`). NV that the Start screen calls it.
 2. **Classrooms (sections) and class teachers.** Sections are created one at a time (`POST /academics/sections`). I found no carry-over to the new year. NV whether sections are year-bound.
 3. **Fee structures are copied; agreements and assignments are not.** The fee copy exists (above), so what is missing is calling it as one step of the rollover and a review step that turns the drafts on. I found no copy for billing agreements or per-student fee assignments (NV).
 4. **Opening dues at year change.** Unpaid dues across the change need a defined carry-forward and a no-double-billing rule. NV.
@@ -27,10 +27,10 @@ A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one gu
 
 ## 4. Proposal (each step one PR, backend before frontend per DR-028)
 - **ROLL-0, audit run (no code, read-only).** Run the existing rollover dry run, the promotion evaluate and the fee reads against the internal test tenant and write a sanitized gap report here. Replaces every "NV" above.
-- **ROLL-1, one orchestrated plan.** A read-only `plan` that returns, in one response, the year, terms, calendar days, holidays, sections proposed, promotion counts per grade, fee structures to copy and opening dues to carry. It writes nothing and reuses the existing dry runs.
-- **ROLL-2, resumable commit.** A rollover "run" record with per-step status so a failure partway is reported as written and not written, and a retry fills only what is missing. Steps in order: year and terms, calendar days and holidays, sections, fee structures, promotion, dues. A step never edits something the school already set.
+- **ROLL-1, one orchestrated plan.** A read-only `plan` that returns the year, terms, calendar days, holidays, sections proposed, promotion counts per grade, fee structures to copy and opening dues to carry. It writes nothing and reuses the existing dry runs. The response carries counts only; per-student lists (promotion, sections, dues) are paged, and every read is bounded by a ceiling, as the finance list does.
+- **ROLL-2, resumable commit.** First, the per-tenant snapshot (#2003) is taken before the first write. The export is not a consistent point in time while the school is writing, so the run starts only after the school is told to pause entry, or from a point-in-time recovery export. The run record also fixes, per step, whether it can be undone (see ROLL-4). A rollover "run" record with per-step status so a failure partway is reported as written and not written, and a retry fills only what is missing. Steps in order: year and terms, calendar days and holidays, sections, fee structures, promotion, dues. A step never edits something the school already set.
 - **ROLL-3, fees.** Call the existing `copy-year` as a run step and list the drafts for review; add agreements and student fee assignments only after ROLL-0 shows they are needed. Carry dues once under a stored marker, as a proposal, and refuse to bill twice.
-- **ROLL-4, undo window.** Reverse only what the run created and nothing the school has since edited, for a short window after the run. Refuse once the new year has invoices or marks.
+- **ROLL-4, undo window.** Reverse only what the run created and nothing the school has since edited, for a short window after the run. Promotion commit is write-once at the table layer, so undo stops before the promotion step: the run record marks promotion and dues as not undoable, and the undo covers year, terms, calendar days, sections and draft fees only. Refuse once the new year has invoices, payments, marks, attendance, enrollment edits, or a fee structure the school switched on.
 - **ROLL-5, frontend.** The Start screen shows the one report, then the run progress, then what was and was not written.
 - **ROLL-6, rehearsal.** Two runs on the generated test tenant with a failure injected midway, then a read-only dry run on the pilot. The pilot commit is the owner's yes.
 
@@ -47,3 +47,5 @@ Taken on 2026-12-16 on the owner's direction to keep moving; any of these can be
 2. **Dues: propose, never auto-carry.** The run lists unpaid dues per student for the accountant to confirm; it writes none by itself. Pilot money needs the owner's approval (Red Line 2), so this is also the compliant default.
 3. **Sections and class teachers: proposals the principal accepts.** Nothing the school set is copied silently.
 4. **Rehearsal tenant: the internal test tenant**, read-only first. The pilot is a read-only dry run and its commit is the owner's yes.
+
+_Backend review notes folded in (2026-12-16): undo stops before write-once promotion, wider refusal list, snapshot before commit, paged plan with read ceilings, and the dues confirm is pilot money (Red Line 2), so on the pilot it needs the owner's yes just as the commit does. Name the calendar endpoint's file as `schools/calendar-date.controller.ts`._
