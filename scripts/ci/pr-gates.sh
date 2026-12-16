@@ -34,7 +34,7 @@ compute_flags() {
   F_FINANCE=$(match '^(server/application/microservices/finance/|server/lib/finance-reconciliation/|packages/shared-types/|scripts/operations/finance-|package(-lock)?\.json)')
   F_PDF=$(match '^(packages/(pdf-renderer|shared-types)/|package(-lock)?\.json)')
   F_ESLINT=$(match '^(server/|packages/|eslint\.config\.mjs|package(-lock)?\.json|scripts/ci/pr-gates\.sh|cloudbuild-pr\.yaml)')
-  F_SERVICES=$(match '^(server/application/|packages/|package(-lock)?\.json)')
+  F_SERVICES=$(match '^(server/application/|packages/|scripts/ci/import-cycles|package(-lock)?\.json)')
   F_AUTH_PY=$(match '^server/lib/shared-infra/layers')
   F_ENV_SCRIPTS=$(match '^scripts/(env|operations/aws-monitor-check)')
   F_SCRIPTS=$(match '^(scripts/|package(-lock)?\.json)')
@@ -151,6 +151,10 @@ if [[ "$F_SERVICES" == 1 ]]; then
   for svc in identity academics finance; do
     (cd server/application && npx nest build "$svc")
   done
+  echo "== import cycles per service entry point =="
+  bash scripts/ci/check-import-cycles.sh
+  echo "== Lambda boot specs (a DI failure fails here, not in single-service specs) =="
+  (cd server/application && npx jest --ci microservices/identity/src/lambda.spec.ts microservices/academics/src/lambda.spec.ts microservices/finance/src/lambda.spec.ts)
 fi
 
 if [[ "$F_ROUTES" == 1 ]]; then
