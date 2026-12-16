@@ -98,6 +98,8 @@ Not stored: the disposable-e-mail list (a static list shipped with the function)
 
 ## 4. Flows
 
+**Rule (owner, 2026-12-16): no onboarding and no provisioning of any resource until the e-mail is verified.** A request in `pending_verify` creates only the `SIGNUP#` request row, its verification token, the e-mail lock and the rate counters. No tenant id is assigned, no `PLAN` row is written, no trial counter moves, and nothing is put on the SBT bus or sent to the control-plane API until the verified state is reached. The provisioner is reachable only from the approval function, and the approval function refuses a request whose status is not `pending_approval` or later with a recorded `verifiedAt`. A spec on the approval function asserts this.
+
 **Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. A verified e-mail moves it to `pending_approval` (owner tap, optional per #1958) or straight to `approved`. Approval, run by the non-public approval function, in one transaction, assigns the tenant id, increments the trial counter, writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days), and sets the status.
 
 **Hand-off to provisioning.** Today provisioning starts from `POST /tenants` on the control-plane API, which is behind the system-admin pool; the provisioner reacts to `sbt_aws_onboardingRequest`. A public sign-up has no admin token. **Open question 1** below. Either way the existing provisioner and seeder run unchanged, and the seeder stops being the source of plan state.
@@ -140,7 +142,7 @@ Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 
 
 ## 8. Open questions
 
-1. **Public sign-up hand-off (L1).** The independent backend review agrees with the first option; the owner has not decided. How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
+1. **Public sign-up hand-off (L1).** The independent backend review agrees with the first option; the owner has not decided. Whichever option is chosen, it is reached only after e-mail verification (section 4 rule). How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
 2. **Registration number.** What identifier does a school have that can be locked for one-tenant-per-school (NV)?
 3. **What "active student" means** for the cap and the invoice, and whether a withdrawn-then-readmitted student counts twice in a year (#1952).
 4. **Who may change `METADATA.status`** after this change (section 5).
