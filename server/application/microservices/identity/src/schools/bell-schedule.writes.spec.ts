@@ -24,7 +24,7 @@ const stored = (id: string, extra: Record<string, unknown> = {}) => ({
   instructionalPeriodCount: 2, createdAt: 'x', updatedAt: 'x', ...extra,
 });
 
-function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; classPeriods?: unknown[]; futureDate?: unknown; config?: unknown; school?: unknown } = {}) {
+function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; classPeriods?: unknown[]; futureDate?: unknown; config?: unknown; school?: unknown; settings?: unknown } = {}) {
   const pages = opts.pages ?? [[]];
   const query = jest.fn(async (...args: unknown[]) => {
     const prefix = args[2] as string;
@@ -38,7 +38,8 @@ function build(opts: { row?: Record<string, unknown>; pages?: unknown[][]; class
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: () => 'tbl',
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) =>
-      key.endsWith('#CONFIG') ? (opts.config === undefined ? HOURS : opts.config) : key === `SCHOOL#${SCHOOL}` ? opts.school : opts.row),
+      key.endsWith('#CONFIG') ? (opts.config === undefined ? HOURS : opts.config) : key === `SCHOOL#${SCHOOL}` ? opts.school
+        : key === 'SETTINGS#WORKSPACE' && opts.settings ? opts.settings : opts.row),
     putItem: jest.fn().mockResolvedValue(undefined),
     deleteItem: jest.fn().mockResolvedValue(undefined),
     updateItem: jest.fn(async (..._args: unknown[]) => ({ ...opts.row })),
@@ -299,6 +300,25 @@ describe('BellScheduleService — shifts and grade bells (#1638 B3/B5)', () => {
 
 describe('BellScheduleService.bellsOutsideSchoolHours (#1694)', () => {
   const narrowed = { startTime: '10:30', endTime: '16:00' };
+
+  describe("today is the school's day, not the UTC date (#1967)", () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('treats a bell that ended on the UTC date as ended once Kathmandu is on the next day', async () => {
+      // 20:00 UTC on 16 Dec is 01:45 on 17 Dec in Kathmandu.
+      jest.useFakeTimers({ now: new Date('2026-12-16T20:00:00Z'), advanceTimers: true });
+      const settings = { regional: { defaultTimezone: 'Asia/Kathmandu' } };
+      const { svc } = build({ settings, pages: [[stored('ended', { endDate: '2026-12-16' })]] });
+      expect(await svc.bellsOutsideSchoolHours({} as never, SCHOOL, narrowed, ctx)).toEqual([]);
+    });
+
+    it('keeps the bell live on its last day in the school timezone', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-16T12:00:00Z'), advanceTimers: true });
+      const settings = { regional: { defaultTimezone: 'Asia/Kathmandu' } };
+      const { svc } = build({ settings, pages: [[stored('ended', { endDate: '2026-12-16' })]] });
+      expect(await svc.bellsOutsideSchoolHours({} as never, SCHOOL, narrowed, ctx)).toEqual([{ bellScheduleId: 'ended', bellScheduleName: 'ended' }]);
+    });
+  });
 
   it('names the live school-wide bells whose class blocks fall outside, across pages', async () => {
     const { svc } = build({ pages: [[stored('regular')], [stored('late', { classPeriods: [p(1, '11:00', '11:45')] })]] });

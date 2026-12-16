@@ -18,7 +18,8 @@ import { DEFAULT_ATTENDANCE_BACKLOG_DAYS } from '@aibrains/shared-types';
 import { inEffectOn, uncoveredGrades } from './bell-resolution';
 import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
-import { flaggedRefusal, academicFlag } from '@app/common-utils';
+import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
+import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -1472,7 +1473,7 @@ export class SchoolsService {
           this.dynamoDBClient.getItem<SchoolConfiguration>(client, context.tenantId, EntityKeyBuilder.schoolConfig(schoolId)),
         ]);
         // #1726 — a school set up ahead of its year is judged on the year's first day.
-        const today = new Date().toISOString().slice(0, 10);
+        const today = localIsoDate(await tenantTimeZone(this.dynamoDBClient, context));
         const on = currentYear?.startDate && currentYear.startDate > today ? currentYear.startDate : today;
         const gaps = uncoveredGrades(bells, school?.enabledGradeLevels ?? [], config?.schoolDays ?? [1, 2, 3, 4, 5], (b) => inEffectOn(on)(b) && (b.classPeriods?.length ?? 0) > 1);
         return bells.length > 0 && gaps.length === 0 ? 1 : 0;
