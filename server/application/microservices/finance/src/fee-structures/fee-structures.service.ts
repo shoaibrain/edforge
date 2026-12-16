@@ -24,8 +24,9 @@ import { localIsoDate } from '@app/common-utils';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import { ORDERED_GRADES } from '@aibrains/shared-types';
 import type {
-  FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto, FeeStructureUsageResponse,
+  FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto, FeeStructureUsageResponse, FeeStructureImportDto, FeeStructureImportResultDto,
 } from '@aibrains/shared-types';
+import { checkFeeRows, feeStructureImportResult } from './fee-structure-import';
 
 /**
  * Resolve the array of grade codes a fee structure can be assigned to for
@@ -187,7 +188,17 @@ export class FeeStructuresService {
     await this.assertNoActiveCopy(schoolId, { ...dto, schoolId }, null, context);
 
     const entity = createFeeStructureEntity(context.tenantId, schoolId, dto, context.userId);
+    await this.writeNew(client, schoolId, entity, context);
+    return feeStructureEntityToDto(entity);
+  }
 
+  /** Writes a new fee with its audit row, then announces it. */
+  private async writeNew(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    entity: FeeStructureEntity,
+    context: RequestContext,
+  ): Promise<void> {
     await this.dynamoDBClient.putItemWithAudit(
       client,
       entity,
@@ -214,8 +225,53 @@ export class FeeStructuresService {
       { type: 'FEE_STRUCTURE', id: entity.feeStructureId, name: entity.name },
       { schoolId, feeType: entity.feeType, amount: entity.amount, currency: entity.currency },
     );
+  }
 
-    return feeStructureEntityToDto(entity);
+  /**
+   * #1939 / C8.1 — the school's fee list from one sheet, for one academic
+   * year. Rows are checked as a whole first; a dry run stops there. Fees the
+   * year already has are skipped, so a rerun of the same file writes nothing,
+   * and a fee whose terms differ is left for the operator to change on the
+   * fee itself. Each fee is written as `create` writes it, starting on the
+   * year's first day.
+   */
+  async importFees(schoolId: string, dto: FeeStructureImportDto, context: RequestContext): Promise<FeeStructureImportResultDto> {
+    const [years, school, ws] = await Promise.all([
+      this.identityClient.getAcademicYears(schoolId, context),
+      this.identityClient.getSchoolDetails(schoolId, context),
+      this.identityClient.getWorkspaceSettings(context),
+    ]);
+    if (!years || !school) {
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The school or its academic years could not be looked up; try again',
+      });
+    }
+    const year = years.find((y) => y.yearId === dto.academicYearId);
+    if (!year) {
+      throw new BadRequestException({ code: FinanceErrors.ACADEMIC_YEAR_NOT_FOUND, message: `Academic year ${dto.academicYearId} not found for this school` });
+    }
+    const effectiveFrom = year.startDate ?? localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null) ?? null);
+    const existing = await this.listActiveForYear(schoolId, year.name, context);
+    const rows = checkFeeRows(dto.rows, resolveValidGradeCodes(school), existing);
+    if (dto.dryRun) return feeStructureImportResult(rows, year.name, true, 0);
+
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    let written = 0;
+    for (const r of rows) {
+      if (r.outcome !== 'new' || !r.fee) continue;
+      const entity = createFeeStructureEntity(context.tenantId, schoolId, {
+        ...r.fee,
+        academicYear: year.name,
+        academicYearId: year.yearId,
+        currency: ws?.regional?.defaultCurrency || 'NPR',
+        effectiveFrom,
+      }, context.userId);
+      await this.writeNew(client, schoolId, entity, context);
+      r.feeStructureId = entity.feeStructureId;
+      written++;
+    }
+    return feeStructureImportResult(rows, year.name, false, written);
   }
 
   async list(
