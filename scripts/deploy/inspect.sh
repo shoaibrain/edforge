@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Read-only inspection for the deploy runner's MODE=inspect build (DR-059).
-#   scripts/deploy/inspect.sh dlq|tables|alarms|errors
+#   scripts/deploy/inspect.sh dlq|tables|alarms|errors|dlq-history
 # Prints counts and resource names only, one fact per line, never item data:
 #   dlq     visible and in-flight messages of every queue whose name looks like a dead-letter queue
 #   tables  status and item count of each edforge-* table and of each of its indexes
 #   alarms  every CloudWatch alarm currently in ALARM
+#   dlq-history  messages sent to each dead-letter queue per day, last 14 days (metrics only, no message is received)
 #   errors  Lambda invocations, errors and throttles, and API Gateway 4XX/5XX counts, last 60 minutes
 # The runner role holds sqs:ListQueues/GetQueueAttributes, cloudwatch:DescribeAlarms,
 # dynamodb:ListTables/DescribeTable (edforge-* only), cloudwatch:ListMetrics/GetMetricStatistics
@@ -70,6 +71,38 @@ for n in names:
         print(f"alarm {n}")
 '
     ;;
+  dlq-history)
+    python3 -I - <<'PY'
+import datetime, json, re, subprocess
+
+def aws(*args):
+    out = subprocess.run(["aws", *args, "--output", "json"], check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+queues = set()
+for m in aws("cloudwatch", "list-metrics", "--namespace", "AWS/SQS", "--metric-name", "NumberOfMessagesSent").get("Metrics", []):
+    for d in m.get("Dimensions", []):
+        if d.get("Name") == "QueueName" and re.fullmatch(r"edforge-[A-Za-z0-9_.-]{1,80}", d.get("Value", "")) and "dlq" in d["Value"]:
+            queues.add(d["Value"])
+
+end = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + datetime.timedelta(days=1)
+start = end - datetime.timedelta(days=14)
+lines = []
+for q in sorted(queues):
+    data = aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/SQS", "--metric-name", "NumberOfMessagesSent",
+               "--dimensions", f"Name=QueueName,Value={q}", "--start-time", start.isoformat(), "--end-time", end.isoformat(),
+               "--period", "86400", "--statistics", "Sum")
+    for p in sorted(data.get("Datapoints", []), key=lambda p: str(p["Timestamp"]), reverse=True):
+        total = int(p.get("Sum", 0))
+        if total > 0:
+            day = str(p["Timestamp"])[:10]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                lines.append(f"sent {q} {day} messages={total}")
+for line in lines[:30]:
+    print(line)
+print(f"dead-letter queues checked={len(queues)} days with messages={len(lines)} window=14d")
+PY
+    ;;
   errors)
     python3 -I - <<'PY'
 import datetime, json, re, subprocess
@@ -107,7 +140,7 @@ print(f"lambda functions checked={min(len(functions), 30)}")
 PY
     ;;
   *)
-    echo "usage: inspect.sh dlq|tables|alarms|errors" >&2
+    echo "usage: inspect.sh dlq|tables|alarms|errors|dlq-history" >&2
     exit 2
     ;;
 esac

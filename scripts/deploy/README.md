@@ -258,7 +258,7 @@ scripts/deploy/agent-trigger.sh --requester "<thread>" --command "/deploy inspec
 
 Checks: `dlq` (visible and in-flight messages of each dead-letter queue),
 `tables` (status and item count of each `edforge-*` table and index; DynamoDB
-refreshes counts about every six hours), `alarms` (alarms in ALARM), `errors` (Lambda invocations, errors and throttles per
+refreshes counts about every six hours), `alarms` (alarms in ALARM), `dlq-history` (messages sent to each dead-letter queue per day for 14 days, metrics only, nothing is received), `errors` (Lambda invocations, errors and throttles per
 `edforge-*` function and API Gateway 4XX/5XX counts over the last 60 minutes,
 from CloudWatch metrics only: no log lines, so no request or student data).
 [inspect.sh](inspect.sh) runs inside the runner with its existing role plus
