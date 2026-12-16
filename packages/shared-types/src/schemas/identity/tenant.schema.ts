@@ -288,7 +288,8 @@ export const workspaceSettingsResponseSchema = z.object({
   onboardingCompletedAt: z.string().optional(),
   /**
    * Set by `GET /tenants/my/settings` only: true when the tenant's immutable
-   * `tenantTag` marks it internal (`internal-dev*`). Lets the UI preview
+   * `tenantTag` starts with `internal-` (today `internal-dev` and
+   * `internal-dev-rehearsal`). Lets the UI preview
    * undeployed features on internal tenants without shipping a tenant-id list.
    */
   isInternalTenant: z.boolean().optional(),
