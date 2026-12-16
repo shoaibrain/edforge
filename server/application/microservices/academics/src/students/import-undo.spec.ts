@@ -19,7 +19,7 @@ const job = (over: object = {}) => ({
 const student = (id: string, over: object = {}) => ({ studentId: id, primarySchoolId: SCHOOL, createdBy: 'op-1', createdAt: '2026-12-16T10:01:00.000Z', status: 'active', ...over });
 
 /** `records` maps a GSI2 partition key to the rows under it. */
-function harness(opts: { job?: object; students?: Record<string, object | undefined>; records?: Record<string, object[]>; invoices?: unknown[]; accounts?: unknown[]; financeDown?: boolean; deleteFails?: string } = {}) {
+function harness(opts: { job?: object; students?: Record<string, object | undefined>; records?: Record<string, object[]>; invoices?: unknown[]; invoicePage?: object; accounts?: unknown[]; financeDown?: boolean; deleteFails?: string } = {}) {
   const records = opts.records ?? {};
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -37,7 +37,7 @@ function harness(opts: { job?: object; students?: Record<string, object | undefi
   const http = {
     get: jest.fn(async (url: string) => {
       if (opts.financeDown) throw new Error('503');
-      return url.includes('/invoices?') ? { data: { items: opts.invoices ?? [] } } : { data: { items: opts.accounts ?? [] } };
+      return url.includes('/invoices?') ? { data: { items: opts.invoices ?? [], ...opts.invoicePage } } : { data: { items: opts.accounts ?? [] } };
     }),
   };
   const svc = new ImportUndoService(ddb as any, jobs as any, students as any, http as any);
@@ -95,6 +95,11 @@ describe('ImportUndoService.undo', () => {
   it('keeps every student when finance cannot be asked or a check runs out of budget', async () => {
     const down = await harness({ financeDown: true }).svc.undo('job-1', { schoolId: SCHOOL }, ctx);
     expect(down.rows.every((r) => r.outcome === 'keep' && r.reasons[0].code === 'money_unchecked')).toBe(true);
+    for (const invoicePage of [{ hasMore: true }, { partial: true }]) {
+      const cut = await harness({ invoicePage }).svc.undo('job-1', { schoolId: SCHOOL }, ctx);
+      expect(cut.rows.every((r) => r.outcome === 'keep' && r.reasons[0].code === 'money_unchecked')).toBe(true);
+      expect(cut.removed).toBe(0);
+    }
     const h = harness();
     h.ddb.queryGSIFilled.mockResolvedValueOnce({ items: [], hasMore: false, partial: true } as never);
     const res = await h.svc.undo('job-1', { schoolId: SCHOOL, dryRun: true }, ctx);
@@ -111,7 +116,7 @@ describe('ImportUndoService.undo', () => {
   });
 
   it('works through the job in pages and reports a truncated job row', async () => {
-    const many = Array.from({ length: 30 }, (_, i) => ({ row: i + 1, outcome: 'new', reasons: [], studentId: `s${i + 1}` }));
+    const many = Array.from({ length: 30 }, (_, i) => ({ row: i + 1, outcome: 'new', reasons: [], studentId: `s${i + 1}` })).reverse();
     const h = harness({ job: { rowOutcomes: many, rowOutcomesTruncated: true } });
     const first = await h.svc.undo('job-1', { schoolId: SCHOOL, dryRun: true }, ctx);
     expect(first.rows).toHaveLength(25);

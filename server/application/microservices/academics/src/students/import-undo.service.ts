@@ -48,7 +48,7 @@ export class ImportUndoService {
     if (job.status !== 'succeeded' && job.status !== 'failed') {
       throw new BadRequestException({ code: 'IMPORT_UNDO_JOB_RUNNING', message: 'The import is still running; undo it once it has finished' });
     }
-    const created = (job.rowOutcomes ?? []).filter((r) => r.outcome === 'new' && r.studentId);
+    const created = (job.rowOutcomes ?? []).filter((r) => r.outcome === 'new' && r.studentId).sort((a, b) => a.row - b.row);
     const fromRow = dto.fromRow ?? 1;
     const remaining = created.filter((r) => r.row >= fromRow);
     const page = remaining.slice(0, IMPORT_UNDO_PAGE_ROWS);
@@ -149,11 +149,13 @@ export class ImportUndoService {
     const q = `studentId=${encodeURIComponent(studentId)}`;
     try {
       const [invoices, accounts] = await Promise.all([
-        this.http.get<{ items?: unknown[] }>(`${base}/invoices?${q}&limit=1`, {}, ctx),
+        this.http.get<{ items?: unknown[]; hasMore?: boolean; partial?: boolean }>(`${base}/invoices?${q}&limit=1`, {}, ctx),
         this.http.get<{ items?: Array<{ balance?: number; totalPaid?: number; openingBalance?: number | null }> }>(`${base}/student-accounts?${q}`, {}, ctx),
       ]);
       if (!Array.isArray(invoices.data?.items) || !Array.isArray(accounts.data?.items)) return 'unknown';
       if (invoices.data.items.length > 0) return 'some';
+      // The filtered read can stop before reaching the student's invoice: an empty page with more to read is not "none".
+      if (invoices.data.hasMore || invoices.data.partial) return 'unknown';
       const touched = accounts.data.items.some((a) => (a.balance ?? 0) !== 0 || (a.totalPaid ?? 0) !== 0 || a.openingBalance != null);
       return touched ? 'some' : 'none';
     } catch (err) {
