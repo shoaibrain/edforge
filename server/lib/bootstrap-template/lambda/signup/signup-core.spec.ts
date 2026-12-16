@@ -1,4 +1,4 @@
-import { applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
+import { applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, listPendingApproval, rejectSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
 
 const NOW = new Date('2026-12-17T08:00:00.000Z');
 const input = { schoolName: 'Saraswati School', email: 'Head@School.edu.np ', country: 'NPL', archetype: 'PABSON' as const, emisSchoolCode: '12345', captchaToken: 't', ip: '203.0.113.9' };
@@ -93,7 +93,7 @@ describe('verifyEmail', () => {
     expect(reqUpdate.UpdateExpression).toContain('gsi1sk = :sk');
     expect(reqUpdate.ExpressionAttributeValues[':sk']).toBe('2026-12-17T08:00:00.000Z#sid-1');
     expect(reqUpdate.UpdateExpression).toContain('REMOVE #ttl');
-    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl')).toBe(true);
+    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl' && i.Update.ConditionExpression === 'signupId = :id' && i.Update.ExpressionAttributeValues[':id'] === 'sid-1')).toBe(true);
     expect(s.emitted).toEqual([{ signupId: 'sid-1', tenantName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON' }]);
   });
 
@@ -146,19 +146,32 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
   it('approves a verified GENERIC school, takes its trial slot then, and emits', async () => {
     const waiting = pendingReq({ archetype: 'GENERIC', status: 'pending_approval', verifiedAt: '2026-12-16T00:00:00.000Z' });
     const s = setup({ GetCommand: () => ({ Item: waiting }) });
-    await approveSignup('sid-1', s.deps);
+    await approveSignup('sid-1', s.deps, 'owner');
     const items = s.transactions();
     expect(items[0].Update.ExpressionAttributeValues[':sk']).toBe('2026-12-17T08:00:00.000Z#sid-1');
     expect(items.some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(true);
     expect(s.emitted).toHaveLength(1);
+    const audit = items.find((i: any) => i.Update?.Key.sk?.startsWith('AUDIT#')).Update;
+    expect(audit.Key).toEqual({ pk: 'SIGNUP#sid-1', sk: 'AUDIT#2026-12-17T08:00:00.000Z#approve' });
+    expect(audit.ConditionExpression).toBe('attribute_not_exists(pk)');
+    expect(audit.ExpressionAttributeValues).toMatchObject({ ':a': 'owner', ':act': 'approve' });
+  });
+
+  it('needs an actor that is not an e-mail address before it approves', async () => {
+    const waiting = pendingReq({ archetype: 'GENERIC', status: 'pending_approval', verifiedAt: 'x' });
+    for (const actor of [undefined, '', 'head@school.edu.np']) {
+      const s = setup({ GetCommand: () => ({ Item: waiting }) });
+      await expect(approveSignup('sid-1', s.deps, actor)).rejects.toMatchObject({ code: 'INVALID' });
+      expect(s.sent).toEqual([]);
+    }
   });
 
   it('refuses to approve a sign-up that is not verified and waiting, or when no trial slot is free', async () => {
-    await expect(approveSignup('sid-1', setup({ GetCommand: () => ({ Item: pendingReq() }) }).deps)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    await expect(approveSignup('sid-1', setup({ GetCommand: () => ({}) }).deps)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(approveSignup('sid-1', setup({ GetCommand: () => ({ Item: pendingReq() }) }).deps, 'owner')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(approveSignup('sid-1', setup({ GetCommand: () => ({}) }).deps, 'owner')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     const waiting = pendingReq({ archetype: 'GENERIC', status: 'pending_approval', verifiedAt: 'x' });
     const full = setup({ GetCommand: () => ({ Item: waiting }), TransactWriteCommand: () => { throw canceled([undefined, 'ConditionalCheckFailed']); } });
-    await expect(approveSignup('sid-1', full.deps)).rejects.toMatchObject({ code: 'AT_CAPACITY' });
+    await expect(approveSignup('sid-1', full.deps, 'owner')).rejects.toMatchObject({ code: 'AT_CAPACITY' });
     expect(full.emitted).toEqual([]);
   });
 
@@ -172,13 +185,19 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
 
   it('a successful provision writes the trial PLAN row under the tenant id and drops the contact e-mail', async () => {
     const ok = setup(approvedRow());
-    await applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, ok.deps);
+    await applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, ok.deps);
     const items = ok.transactions();
     const plan = items.find((i: any) => i.Put).Put;
     expect(plan.ConditionExpression).toBe('attribute_not_exists(pk)');
-    expect(plan.Item).toMatchObject({ pk: 'tenant-uuid-0001', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
+    expect(plan.Item).toMatchObject({ pk: '11111111-2222-4333-8444-555555555555', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
     expect(items[0].Update.UpdateExpression).toContain('REMOVE contactEmail');
     expect(items[1].Update.Key.pk).toMatch(/^LOCK#email#/);
+  });
+
+  it('rejects a tenant id that is not UUID-shaped before writing anything', async () => {
+    const bad = setup(approvedRow());
+    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'not-a-uuid', success: true }, bad.deps)).rejects.toMatchObject({ code: 'INVALID' });
+    expect(bad.transactions()).toEqual([]);
   });
 
   it('a failure writes no PLAN, keeps the contact e-mail and the school lock, and starts the 30-day clock', async () => {
@@ -194,11 +213,11 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
 
   it('logs and ignores an answer for a row that is not approved, or a cancelled update', async () => {
     const late = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'failed' }) }) });
-    await applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, late.deps);
+    await applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, late.deps);
     expect(late.transactions()).toEqual([]);
     expect(late.logs[0]).toMatch(/was failed, ignored/);
     const replay = setup({ ...approvedRow(), TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined]); } });
-    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, replay.deps)).resolves.toBeUndefined();
+    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, replay.deps)).resolves.toBeUndefined();
     expect(replay.logs[0]).toMatch(/cancelled/);
   });
 
@@ -212,5 +231,39 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     const gone = setup({ GetCommand: () => ({}) });
     await applyProvisionRefusal({ signupId: 'sid-1', reason: 'x' }, gone.deps);
     expect(gone.transactions()).toEqual([]);
+  });
+});
+
+describe('owner review: listPendingApproval and rejectSignup', () => {
+  const waiting = () => pendingReq({ archetype: 'GENERIC', emisSchoolCode: undefined, status: 'pending_approval', verifiedAt: '2026-12-16T00:00:00.000Z' });
+
+  it('lists verified sign-ups waiting for approval from GSI1', async () => {
+    const s = setup({ QueryCommand: () => ({ Items: [waiting()] }) });
+    await expect(listPendingApproval(s.deps)).resolves.toEqual([{
+      signupId: 'sid-1', schoolName: 'Saraswati School', contactEmail: 'head@school.edu.np', country: 'NPL', archetype: 'GENERIC', createdAt: undefined, verifiedAt: '2026-12-16T00:00:00.000Z',
+    }]);
+    expect(s.sent[0].input).toMatchObject({ IndexName: 'GSI1', ExpressionAttributeValues: { ':g': 'SIGNUP#pending_approval' } });
+  });
+
+  it('rejects: marks the request rejected, drops the e-mail, starts the 30-day clock on it and its own lock, and audits', async () => {
+    const s = setup({ GetCommand: () => ({ Item: waiting() }) });
+    await rejectSignup('sid-1', s.deps, 'owner', '  not a school  ');
+    const [req, lock, audit] = s.transactions();
+    expect(req.Update.ConditionExpression).toBe('#s = :pa');
+    expect(req.Update.UpdateExpression).toContain('REMOVE contactEmail');
+    expect(req.Update.ExpressionAttributeValues).toMatchObject({ ':rj': 'rejected', ':r': 'not a school' });
+    expect(lock.Update.Key.pk).toMatch(/^LOCK#email#/);
+    expect(lock.Update.ConditionExpression).toBe('signupId = :id');
+    expect(audit.Update.Key.sk).toBe('AUDIT#2026-12-17T08:00:00.000Z#reject');
+    expect(audit.Update.ExpressionAttributeValues).toMatchObject({ ':a': 'owner', ':r': 'not a school' });
+    expect(s.emitted).toEqual([]);
+  });
+
+  it('refuses without a reason, with a bad actor, or when nothing is waiting', async () => {
+    await expect(rejectSignup('sid-1', setup({ GetCommand: () => ({ Item: waiting() }) }).deps, 'owner', ' ')).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(rejectSignup('sid-1', setup({ GetCommand: () => ({ Item: waiting() }) }).deps, 'a@b.np', 'x')).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(rejectSignup('sid-1', setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved' }) }) }).deps, 'owner', 'x')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const raced = setup({ GetCommand: () => ({ Item: waiting() }), TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed']); } });
+    await expect(rejectSignup('sid-1', raced.deps, 'owner', 'x')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
