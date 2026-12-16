@@ -46,6 +46,7 @@ import { SharedContactsService } from './shared-contacts';
 import { SharedContactsController } from './shared-contacts.controller';
 import { ImportMappingsService } from './import-mappings';
 import { ImportMappingsController } from './import-mappings.controller';
+import { ImportUndoService } from './import-undo.service';
 
 @Module({
   imports: [
@@ -65,6 +66,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     { provide: IemisImportStagingService, useFactory: () => new IemisImportStagingService() },
     { provide: AcademicsJobsDispatcherService, useFactory: (st: IemisImportStagingService) => new AcademicsJobsDispatcherService(st), inject: [IemisImportStagingService] },
     StudentTimelineService,
+    ImportUndoService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,

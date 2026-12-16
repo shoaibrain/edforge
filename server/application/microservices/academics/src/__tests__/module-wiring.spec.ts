@@ -109,6 +109,9 @@ import { SharedContactsService } from '../students/shared-contacts';
 import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
+import { ImportUndoService } from '../students/import-undo.service';
+import { IemisImportJobsService } from '../students/iemis-import-jobs.service';
+import { HttpClientModule, HttpClientService } from '@app/http-client';
 import { ImportMappingsController } from '../students/import-mappings.controller';
 import { StudentMergeService } from '../students/student-merge.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
@@ -560,6 +563,16 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StudentsModule)).toContain(ImportMappingsService);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(ImportMappingsController);
       expect(Reflect.getMetadata('design:paramtypes', ImportMappingsService)).toEqual([DynamoDBClientService]);
+    });
+  });
+
+  describe('ImportUndoService wiring (#1939)', () => {
+    it('StudentsModule provides ImportUndoService and every provider it needs', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(providers).toContain(ImportUndoService);
+      expect(Reflect.getMetadata('design:paramtypes', ImportUndoService)).toEqual([DynamoDBClientService, IemisImportJobsService, StudentsService, HttpClientService]);
+      expect(providers).toEqual(expect.arrayContaining([DynamoDBClientService, IemisImportJobsService, StudentsService]));
+      expect(Reflect.getMetadata('imports', StudentsModule)).toContain(HttpClientModule);
     });
   });
 
