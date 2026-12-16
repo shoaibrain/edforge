@@ -63,4 +63,5 @@ check "no token"                   401 "$(status "$BASE/schools")"
 CP_ID=$(aws cognito-idp initiate-auth --client-id "$CP_CLIENT" --auth-flow USER_PASSWORD_AUTH \
   --auth-parameters "USERNAME=admin,PASSWORD=$PW" --query AuthenticationResult.IdToken --output text)
 check "token from another pool"    401 "$(status -H "Authorization: Bearer $CP_ID" "$BASE/schools")"
+floci_fidelity_note
 exit $fail

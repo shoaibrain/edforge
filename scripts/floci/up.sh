@@ -59,3 +59,4 @@ npx cdk deploy "${STACKS[@]}" --exclusively --app "$OUT" --require-approval neve
 echo "==> post-deploy wiring"
 bash "$HERE/wire.sh"
 echo "==> ready. Next: bash scripts/floci/smoke-cross-tenant.sh"
+floci_fidelity_note
