@@ -129,7 +129,7 @@ describe('PlatformPlanReader', () => {
     const send = jest.fn().mockResolvedValue({ Item: { lifecycleState: 'readonly' } });
     const clientFor = jest.fn().mockResolvedValue({ send });
     const reader = new PlatformPlanReader(clientFor, { PLATFORM_TABLE_NAME: 'edforge-platform-basic' });
-    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: 'readonly' });
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: 'readonly', offboarding: false });
     expect(clientFor).toHaveBeenCalledWith('t1', 'jwt');
     expect(send.mock.calls[0][0].params).toMatchObject({ TableName: 'edforge-platform-basic', Key: { pk: 't1', sk: 'PLAN' } });
   });
@@ -137,5 +137,60 @@ describe('PlatformPlanReader', () => {
   it('returns null when there is no row', async () => {
     const reader = new PlatformPlanReader(async () => ({ send: async () => ({}) }) as never);
     await expect(reader.getPlan('t1', 'jwt')).resolves.toBeNull();
+  });
+
+  it('#1981 reads {tenantId}/OFFBOARDING and reports an active offboarding even with no plan row', async () => {
+    const send = jest.fn(async (cmd: { params: { Key: { sk: string } } }) =>
+      cmd.params.Key.sk === 'OFFBOARDING' ? { Item: { state: 'exported' } } : {});
+    const reader = new PlatformPlanReader(async () => ({ send }) as never);
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: undefined, offboarding: true });
+    expect(send.mock.calls.map((c) => c[0].params.Key)).toEqual([{ pk: 't1', sk: 'PLAN' }, { pk: 't1', sk: 'OFFBOARDING' }]);
+  });
+
+  it.each(['cancelled', 'deleted'])('#1981 a %s offboarding is not active', async (state) => {
+    const send = jest.fn(async (cmd: { params: { Key: { sk: string } } }) =>
+      cmd.params.Key.sk === 'OFFBOARDING' ? { Item: { state } } : {});
+    const reader = new PlatformPlanReader(async () => ({ send }) as never);
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toBeNull();
+  });
+
+  it('#1981 a failed offboarding read keeps the plan state', async () => {
+    const send = jest.fn(async (cmd: { params: { Key: { sk: string } } }) => {
+      if (cmd.params.Key.sk === 'OFFBOARDING') throw new Error('throttled');
+      return { Item: { lifecycleState: 'readonly' } };
+    });
+    const reader = new PlatformPlanReader(async () => ({ send }) as never);
+    await expect(reader.getPlan('t1', 'jwt')).resolves.toEqual({ lifecycleState: 'readonly', offboarding: false });
+  });
+});
+
+describe('#1981 offboarding read-only', () => {
+  it('refuses every write, fee payments included, and allows reads and sign-in upkeep', () => {
+    for (const state of [null, 'trial', 'active', 'readonly'] as const) {
+      expect(planRefusal(state, 'POST', '/finance/schools/s1/payments', true)).toMatchObject({ code: 'PLAN_READ_ONLY', message: expect.stringContaining('being closed') });
+      expect(planRefusal(state, 'PATCH', '/students/st1', true)).toMatchObject({ code: 'PLAN_READ_ONLY' });
+      expect(planRefusal(state, 'GET', '/students', true)).toBeNull();
+      expect(planRefusal(state, 'POST', '/auth/logout', true)).toBeNull();
+      expect(planRefusal(state, 'POST', '/academics/internal/enrollment-completed', true)).toBeNull();
+    }
+  });
+
+  it('suspended still wins over offboarding', () => {
+    expect(planRefusal('suspended', 'GET', '/students', true)).toMatchObject({ code: 'PLAN_SUSPENDED' });
+  });
+
+  it('the gate refuses a write for an offboarding tenant with no plan row, and caches it', async () => {
+    const s = { calls: 0, async getPlan() { this.calls += 1; return { offboarding: true }; } };
+    const gate = new PlanGate(s, { name: 't', now: () => 1000 });
+    await expect(gate.check(bearer('t1'), 'POST', '/students')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(gate.check(bearer('t1'), 'GET', '/students')).resolves.toBeUndefined();
+    expect(s.calls).toBe(1);
+  });
+
+  it('only the offboarding tenant is read-only', async () => {
+    const s = { async getPlan(tenantId: string) { return tenantId === 't1' ? { offboarding: true } : null; } };
+    const gate = new PlanGate(s, { name: 't', now: () => 1000 });
+    await expect(gate.check(bearer('t1'), 'POST', '/students')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(gate.check(bearer('t2'), 'POST', '/students')).resolves.toBeUndefined();
   });
 });

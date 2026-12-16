@@ -18,6 +18,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as path from 'path';
 import { Construct } from 'constructs';
 import type * as sbt from '@cdklabs/sbt-aws';
+import { documentsBucketName } from '../documents/documents-storage';
 
 /** SNS topic the CodeBuild alarm used and the functions now publish refusals and failures to (core-appplane owns it). */
 export const PROVISIONING_ALERT_TOPIC_NAME = 'edforge-provisioning-alerts';
@@ -26,6 +27,7 @@ export const TENANT_ALERT_TOPIC_PREFIX = 'edforge-alerts-tenant-';
 export const TENANT_PROVISIONER_FUNCTION_NAME = 'edforge-tenant-provisioner';
 export const TENANT_DEPROVISIONER_FUNCTION_NAME = 'edforge-tenant-deprovisioner';
 export const SIGNUP_PROVISIONER_FUNCTION_NAME = 'edforge-signup-provisioner';
+export const TENANT_OFFBOARDING_FUNCTION_NAME = 'edforge-tenant-offboarding';
 
 /** What the sign-up provisioner needs to call the control plane as SBT's machine client. */
 export interface SignupProvisionerProps {
@@ -47,6 +49,8 @@ export interface TenantLifecycleLambdasProps {
   /** API-B base URL, carried in `tenantConfig.apiGatewayUrl` as the script carried API-A's. */
   readonly tenantApiUrl: string;
   readonly tableNames: { readonly identity: string; readonly academics: string; readonly finance: string };
+  /** #1981 — the platform table that holds each tenant's offboarding record. */
+  readonly platformTable: { readonly name: string; readonly arn: string };
   /** Public sign-up hand-off; omitted until the sign-up approval function exists. */
   readonly signup?: SignupProvisionerProps;
 }
@@ -54,6 +58,7 @@ export interface TenantLifecycleLambdasProps {
 export class TenantLifecycleLambdas extends Construct {
   public readonly provisioner: lambda.Function;
   public readonly deprovisioner: lambda.Function;
+  public readonly offboarding: lambda.Function;
   public readonly signupProvisioner?: lambda.Function;
 
   constructor(scope: Construct, id: string, props: TenantLifecycleLambdasProps) {
@@ -93,9 +98,14 @@ export class TenantLifecycleLambdas extends Construct {
     });
 
     // CORE-13.B06 — analytics tables and PDF buckets have fixed, deterministic
-    // names (analytics-stack), so no cross-stack export is needed.
+    // names (analytics-stack), so no cross-stack export is needed. #1981 adds
+    // the documents bucket (same convention): deletion now covers uploads too.
     const analyticsTables = ['edforge-analytics', 'edforge-user-session-events'];
-    const tenantObjectBuckets = [`edforge-pdfs-${stack.account}-${stack.region}`, `edforge-pdf-assets-${stack.account}-${stack.region}`];
+    const pdfsBucket = `edforge-pdfs-${stack.account}-${stack.region}`;
+    const pdfAssetsBucket = `edforge-pdf-assets-${stack.account}-${stack.region}`;
+    const documentsBucket = documentsBucketName(stack.account, stack.region);
+    const tenantObjectBuckets = [pdfsBucket, pdfAssetsBucket, documentsBucket];
+    const bucketArn = (b: string, key?: string) => `arn:${stack.partition}:s3:::${b}${key === undefined ? '' : `/${key}`}`;
     this.deprovisioner = new lambdaNodejs.NodejsFunction(this, 'Deprovisioner', {
       functionName: TENANT_DEPROVISIONER_FUNCTION_NAME,
       runtime: lambda.Runtime.NODEJS_22_X,
@@ -115,6 +125,7 @@ export class TenantLifecycleLambdas extends Construct {
         ANALYTICS_TABLE_NAME: analyticsTables[0],
         USER_SESSION_EVENTS_TABLE_NAME: analyticsTables[1],
         TENANT_OBJECT_BUCKETS: tenantObjectBuckets.join(','),
+        PLATFORM_TABLE_NAME: props.platformTable.name,
       },
     });
 
@@ -170,8 +181,71 @@ export class TenantLifecycleLambdas extends Construct {
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
+    // #1981 — read the offboarding gate, write the deletion receipt.
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'], resources: [props.platformTable.arn] }));
+
+    this.offboarding = this.createOffboarding(props, { pdfsBucket, pdfAssetsBucket, documentsBucket }, provisioningAlertTopicArn, tableArn, bucketArn);
 
     if (props.signup) this.signupProvisioner = this.createSignupProvisioner(props.signup, bus, provisioningAlertTopicArn);
+  }
+
+  /**
+   * #1981 — school offboarding and data export, invoked by the operator
+   * script only (no event rule, no API route, no resource policy). Its role
+   * reads the three service tables and the tenant's identity METADATA row,
+   * reads and writes offboarding records on the platform table, reads clean
+   * documents and branding under `tenants/`, and writes archives only under
+   * `tenants/*\/offboarding-export/` and `tenants/*\/data-export/` in the pdfs
+   * bucket. No alarm of its own: the alarm metric-math limit is reached on
+   * edforge-control-plane-functions-errors, the operator sees a failure in
+   * the script's answer, and the function also publishes it to the
+   * provisioning-alerts topic.
+   */
+  private createOffboarding(
+    props: TenantLifecycleLambdasProps,
+    buckets: { pdfsBucket: string; pdfAssetsBucket: string; documentsBucket: string },
+    alertTopicArn: string,
+    tableArn: (name: string) => string,
+    bucketArn: (b: string, key?: string) => string,
+  ): lambda.Function {
+    const fn = new lambdaNodejs.NodejsFunction(this, 'Offboarding', {
+      functionName: TENANT_OFFBOARDING_FUNCTION_NAME,
+      runtime: lambda.Runtime.NODEJS_22_X,
+      entry: path.join(__dirname, 'lambda/tenant-lifecycle/offboarding.ts'),
+      handler: 'handler',
+      timeout: cdk.Duration.minutes(15),
+      memorySize: 1024,
+      logRetention: logs.RetentionDays.ONE_MONTH,
+      description: '#1981 — school offboarding (read-only soft state, retention window) and full data export, invoked by scripts/tenant/offboarding.ts.',
+      environment: {
+        IDENTITY_TABLE_NAME: props.tableNames.identity,
+        ACADEMICS_TABLE_NAME: props.tableNames.academics,
+        FINANCE_TABLE_NAME: props.tableNames.finance,
+        PLATFORM_TABLE_NAME: props.platformTable.name,
+        EXPORT_BUCKET: buckets.pdfsBucket,
+        DOCUMENTS_BUCKET: buckets.documentsBucket,
+        BRANDING_BUCKET: buckets.pdfAssetsBucket,
+        PROVISIONING_ALERT_TOPIC_ARN: alertTopicArn,
+      },
+    });
+    const serviceTables = [props.tableNames.identity, props.tableNames.academics, props.tableNames.finance].map(tableArn);
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:Query', 'dynamodb:GetItem'], resources: serviceTables }));
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem', 'dynamodb:PutItem'], resources: [props.platformTable.arn] }));
+    fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:ListBucket'],
+      resources: [buckets.documentsBucket, buckets.pdfAssetsBucket, buckets.pdfsBucket].map((b) => bucketArn(b)),
+      conditions: { StringLike: { 's3:prefix': ['tenants/*'] } },
+    }));
+    fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject', 's3:GetObjectTagging'],
+      resources: [bucketArn(buckets.documentsBucket, 'tenants/*/documents/*'), bucketArn(buckets.pdfAssetsBucket, 'tenants/*')],
+    }));
+    fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['s3:PutObject', 's3:PutObjectTagging', 's3:AbortMultipartUpload', 's3:DeleteObject'],
+      resources: [bucketArn(buckets.pdfsBucket, 'tenants/*/offboarding-export/*'), bucketArn(buckets.pdfsBucket, 'tenants/*/data-export/*')],
+    }));
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:Publish'], resources: [alertTopicArn] }));
+    return fn;
   }
 
   /**
