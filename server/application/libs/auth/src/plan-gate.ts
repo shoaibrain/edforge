@@ -31,8 +31,13 @@ export const READONLY_WRITE_ALLOWLIST: readonly RegExp[] = [
   /^(\/finance)?\/schools\/[^/]+\/collection-notes$/,
 ];
 
-/** Sign-in upkeep stays open in every state, or a school could not even see why it is blocked. */
+/**
+ * Sign-in upkeep stays open in every state, or a school could not even see why it is blocked.
+ * `/internal/` routes are service-to-service events (enrollment-completed, enrollments-closed)
+ * that carry the tenant's token; refusing them would drop billing and year-close events into the DLQ.
+ */
 export const SESSION_ALLOWLIST: readonly RegExp[] = [
+  /^(\/(identity|academics|finance))?\/internal\/.+$/,
   /^\/auth\/(logout|refresh|me)$/,
   /^\/sessions(\/.*)?$/,
   /^\/users\/[^/]+\/security\/sessions(\/.*)?$/,
