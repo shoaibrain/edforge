@@ -9,7 +9,9 @@
  * - a trial ending within the warning window gets one `TrialEndingSoon` event;
  * - an `overdue` plan whose `readonlyFrom` has come becomes `readonly`. Nothing
  *   writes `overdue` until plan invoices exist (#1860), so this branch is idle
- *   until then.
+ *   until then;
+ * - a paid school whose billing year has ended gets a draft invoice from its
+ *   peak daily active-student count (plan-billing.ts, #1860).
  *
  * Rows are found through the platform table's GSI1 sweep keys
  * (`LIFECYCLE#{state}` / `{dueDay}#{tenantId}`), never by a scan. Every
@@ -30,6 +32,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DeleteCommand, DynamoDBDocumentClient, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { addDays, nepalDay, type PlanLifecycleState } from './plan-rows';
+import { billingConfigFromEnv, draftDueInvoices, type BillingConfig } from './plan-billing';
 
 export const PLAN_CLOCK_EVENT_SOURCE = 'edforge.plan-clock';
 export const PLAN_LIFECYCLE_CHANGED = 'PlanLifecycleChanged';
@@ -43,6 +46,8 @@ export interface PlanClockConfig {
   freeTierCap?: number;
   /** How many days before `trialEndsOn` the one warning event goes out. */
   trialWarningDays: number;
+  /** Price and free students of the paid plan (#1860); no price, no invoice. */
+  billing?: BillingConfig;
 }
 
 export interface PlanEvent {
@@ -71,6 +76,12 @@ export interface PlanClockSummary {
   eventsPending: number;
   /** Ended trials left running because the free-tier cap is not configured. */
   trialsPendingCap: number;
+  /** Draft invoices put for paid schools whose billing year ended. */
+  invoicesDrafted: number;
+  /** Ended billing years with nothing to charge (peak at or under the free students). */
+  periodsClosedFree: number;
+  /** Ended billing years left due because the price is not configured. */
+  periodsPendingPrice: number;
   failures: string[];
 }
 
@@ -80,7 +91,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv): PlanClockConfig {
   const cap = /^\d+$/.test(capText) ? Number(capText) : undefined;
   const warnText = (env.TRIAL_WARNING_DAYS ?? '').trim();
   const warn = /^\d+$/.test(warnText) ? Number(warnText) : DEFAULT_TRIAL_WARNING_DAYS;
-  return { freeTierCap: cap, trialWarningDays: warn };
+  return { freeTierCap: cap, trialWarningDays: warn, billing: billingConfigFromEnv(env) };
 }
 
 async function queryAll(deps: PlanClockDeps, gsi1pk: string, range: { from?: string; before: string }): Promise<Record<string, any>[]> {
@@ -228,7 +239,7 @@ async function drainOutbox(deps: PlanClockDeps, fresh: Record<string, any>[], su
 export async function runPlanClock(deps: PlanClockDeps, config: PlanClockConfig): Promise<PlanClockSummary> {
   const day = nepalDay(deps.now());
   const tomorrow = addDays(day, 1);
-  const summary: PlanClockSummary = { day, trialsEnded: 0, trialsWarned: 0, madeReadonly: 0, skipped: 0, eventsSent: 0, eventsPending: 0, trialsPendingCap: 0, failures: [] };
+  const summary: PlanClockSummary = { day, trialsEnded: 0, trialsWarned: 0, madeReadonly: 0, skipped: 0, eventsSent: 0, eventsPending: 0, trialsPendingCap: 0, invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, failures: [] };
   const fresh: Record<string, any>[] = [];
   const attempt = async (tenantId: string, what: string, fn: () => Promise<void>) => {
     try {
@@ -304,6 +315,20 @@ export async function runPlanClock(deps: PlanClockDeps, config: PlanClockConfig)
       fresh.push(outbox);
     });
   }
+
+  // Paid schools whose billing year ended: one draft invoice each, for the owner to review (#1860).
+  await attempt('all', 'billing', async () => {
+    const billing = { invoicesDrafted: 0, periodsClosedFree: 0, periodsPendingPrice: 0, skipped: 0, failures: [] as string[] };
+    try {
+      await draftDueInvoices(deps, config.billing ?? { freeStudents: 0 }, billing);
+    } finally {
+      summary.invoicesDrafted += billing.invoicesDrafted;
+      summary.periodsClosedFree += billing.periodsClosedFree;
+      summary.periodsPendingPrice += billing.periodsPendingPrice;
+      summary.skipped += billing.skipped;
+      summary.failures.push(...billing.failures);
+    }
+  });
 
   await drainOutbox(deps, fresh, summary);
   deps.log(JSON.stringify({ action: 'plan_clock.run', ...summary, failures: summary.failures.length }));
