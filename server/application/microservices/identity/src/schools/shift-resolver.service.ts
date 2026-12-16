@@ -123,6 +123,74 @@ export function classifyShiftFromCalendarDate(
   };
 }
 
+type SchoolYearSpan = { yearId: string; startDate: string; endDate: string };
+
+const inYear = (y: SchoolYearSpan, date: string) => date >= y.startDate.slice(0, 10) && date <= y.endDate.slice(0, 10);
+
+const nextDay = (date: string): string => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+/** A date with no CalendarDate row, as the school week classifies it; undefined outside every academic year. */
+export function weekDayRow(schoolId: string, date: string, years: readonly SchoolYearSpan[], week: Parameters<typeof isWeekend>[1]): CalendarDateResponseDto | undefined {
+  const year = years.find((y) => inYear(y, date));
+  if (!year) return undefined;
+  const weekend = isWeekend(date, week);
+  return {
+    date,
+    schoolId,
+    academicYearId: year.yearId,
+    dayOfWeek: getDayOfWeek(date),
+    isWeekend: weekend,
+    isHoliday: false,
+    isInstructionalDay: !weekend,
+    calendarEvents: [],
+  } as unknown as CalendarDateResponseDto;
+}
+
+const hasClasses = (cd: CalendarDateResponseDto, classification: ShiftClassification) =>
+  !(classification === 'weekend' || classification === 'holiday' || classification === 'vacation') && (cd.isInstructionalDay || !!cd.bellScheduleId);
+
+/**
+ * R4B-11 — the date's own bell (CalendarDate.bellScheduleId), else the
+ * school's default in effect that day, else the ClassPeriods' own times; for
+ * a grade (#1638 B3/B5), the grade's bell comes before the default (see
+ * `chooseBell`). Without a grade, `gradeBells` lists the grades whose bell
+ * differs from the school-wide one. Blocks a schedule excludes for the
+ * weekday are dropped. Null on a day with no classes.
+ */
+export function bellsForDay(
+  cd: CalendarDateResponseDto,
+  classification: ShiftClassification,
+  classPeriods: ClassPeriodEntity[],
+  schedules: BellSchedule[],
+  gradeLevel?: string,
+): { bell: ShiftBellDto | null; gradeBells: Array<{ gradeLevels: string[]; bell: ShiftBellDto }> } {
+  if (!hasClasses(cd, classification)) return { bell: null, gradeBells: [] };
+  const weekday = (cd.dayOfWeek || getDayOfWeek(cd.date)) as DayOfWeek;
+  const bellOf = (choice: BellChoice) =>
+    choice ? bellFromSchedule(choice.schedule, choice.source, weekday, classPeriods) : bellFromClassPeriods(classPeriods);
+
+  const main = chooseBell(schedules, cd, weekday, gradeLevel);
+  if (gradeLevel) return { bell: bellOf(main), gradeBells: [] };
+
+  const byBell = new Map<string, { gradeLevels: string[]; choice: NonNullable<BellChoice> }>();
+  const grades = new Set(schedules.filter((s) => bellScheduleInEffect(s, cd.date)).flatMap((s) => s.gradeLevels ?? []));
+  for (const grade of grades) {
+    const choice = chooseBell(schedules, cd, weekday, grade);
+    if (!choice || choice.schedule.bellScheduleId === main?.schedule.bellScheduleId) continue;
+    const entry = byBell.get(choice.schedule.bellScheduleId) ?? { gradeLevels: [], choice };
+    entry.gradeLevels.push(grade);
+    byBell.set(choice.schedule.bellScheduleId, entry);
+  }
+  return {
+    bell: bellOf(main),
+    gradeBells: [...byBell.values()].map((e) => ({ gradeLevels: e.gradeLevels, bell: bellOf(e.choice) })),
+  };
+}
+
 @Injectable()
 export class ShiftResolverService {
   constructor(
@@ -156,14 +224,7 @@ export class ShiftResolverService {
     return { ...profile, bell, ...(gradeLevel ? { gradeLevel } : { gradeBells }) };
   }
 
-  /**
-   * R4B-11 — the date's own bell (CalendarDate.bellScheduleId), else the
-   * school's default in effect that day, else the ClassPeriods' own times;
-   * for a grade (#1638 B3/B5), the grade's bell comes before the default (see
-   * `chooseBell`). Without a grade, `gradeBells` lists the grades whose bell
-   * differs from the school-wide one. Blocks a schedule excludes for the
-   * weekday are dropped. Null on a day with no classes.
-   */
+  /** The date's bells (`bellsForDay`), reading the class periods and bells only on a day with classes. */
   private async resolveBell(
     schoolId: string,
     cd: CalendarDateResponseDto,
@@ -171,42 +232,49 @@ export class ShiftResolverService {
     context: RequestContext,
     gradeLevel?: string,
   ): Promise<{ bell: ShiftBellDto | null; gradeBells: Array<{ gradeLevels: string[]; bell: ShiftBellDto }> }> {
-    const none = { bell: null, gradeBells: [] };
-    if (classification === 'weekend' || classification === 'holiday' || classification === 'vacation') return none;
-    if (!cd.isInstructionalDay && !cd.bellScheduleId) return none;
-
+    if (!hasClasses(cd, classification)) return { bell: null, gradeBells: [] };
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const weekday = (cd.dayOfWeek || getDayOfWeek(cd.date)) as DayOfWeek;
     const [classPeriods, schedules] = await Promise.all([
       this.classPeriods(client, schoolId, context),
       this.bellSchedules(client, schoolId, context),
     ]);
-    const bellOf = (choice: BellChoice) =>
-      choice ? bellFromSchedule(choice.schedule, choice.source, weekday, classPeriods) : bellFromClassPeriods(classPeriods);
+    return bellsForDay(cd, classification, classPeriods, schedules, gradeLevel);
+  }
 
-    const main = chooseBell(schedules, cd, weekday, gradeLevel);
-    if (gradeLevel) return { bell: bellOf(main), gradeBells: [] };
-
-    const byBell = new Map<string, { gradeLevels: string[]; choice: NonNullable<BellChoice> }>();
-    const grades = new Set(schedules.filter((s) => bellScheduleInEffect(s, cd.date)).flatMap((s) => s.gradeLevels ?? []));
-    for (const grade of grades) {
-      const choice = chooseBell(schedules, cd, weekday, grade);
-      if (!choice || choice.schedule.bellScheduleId === main?.schedule.bellScheduleId) continue;
-      const entry = byBell.get(choice.schedule.bellScheduleId) ?? { gradeLevels: [], choice };
-      entry.gradeLevels.push(grade);
-      byBell.set(choice.schedule.bellScheduleId, entry);
+  /**
+   * FE#1254 — the profile of each date in [from, to] that falls inside one of
+   * the school's academic years, as `resolve` gives it, from one read of each
+   * source: the range's calendar rows, the years, the school week, the class
+   * periods and the bells. The caller bounds the range.
+   */
+  async resolveRange(schoolId: string, from: string, to: string, context: RequestContext): Promise<{ from: string; to: string; items: ShiftProfileWithBell[] }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [rows, years, week, classPeriods, schedules] = await Promise.all([
+      this.calendarDateService.listCalendarDates(schoolId, { from, to, limit: 400 }, context),
+      this.academicYears(schoolId, context),
+      resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId),
+      this.classPeriods(client, schoolId, context),
+      this.bellSchedules(client, schoolId, context),
+    ]);
+    const byDate = new Map(rows.items.map((r) => [r.date, r]));
+    const items: ShiftProfileWithBell[] = [];
+    for (let date = from; date <= to; date = nextDay(date)) {
+      const cd = byDate.get(date) ?? weekDayRow(schoolId, date, years, week);
+      if (!cd) continue;
+      const profile = classifyShiftFromCalendarDate(cd);
+      items.push({ ...profile, ...bellsForDay(cd, profile.classification, classPeriods, schedules) });
     }
-    return {
-      bell: bellOf(main),
-      gradeBells: [...byBell.values()].map((e) => ({ gradeLevels: e.gradeLevels, bell: bellOf(e.choice) })),
-    };
+    return { from, to, items };
+  }
+
+  private async academicYears(schoolId: string, context: RequestContext): Promise<SchoolYearSpan[]> {
+    return this.academicYearsService ? (await this.academicYearsService.listAcademicYears(schoolId, context, 100)).items : [];
   }
 
   /** The date as the school week classifies it, for a date with no CalendarDate row inside one of the school's years. */
   private async weekDay(schoolId: string, date: string, context: RequestContext): Promise<CalendarDateResponseDto> {
-    const years = this.academicYearsService ? (await this.academicYearsService.listAcademicYears(schoolId, context, 100)).items : [];
-    const year = years.find((y) => date >= y.startDate.slice(0, 10) && date <= y.endDate.slice(0, 10));
-    if (!year) {
+    const years = await this.academicYears(schoolId, context);
+    if (!years.some((y) => inYear(y, date))) {
       throw new NotFoundException({
         code: 'DATE_OUTSIDE_SCHOOL_YEAR',
         message: `${date} is not in any academic year of this school.`,
@@ -215,17 +283,7 @@ export class ShiftResolverService {
     }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const week = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
-    const weekend = isWeekend(date, week);
-    return {
-      date,
-      schoolId,
-      academicYearId: year.yearId,
-      dayOfWeek: getDayOfWeek(date),
-      isWeekend: weekend,
-      isHoliday: false,
-      isInstructionalDay: !weekend,
-      calendarEvents: [],
-    } as unknown as CalendarDateResponseDto;
+    return weekDayRow(schoolId, date, years, week) as CalendarDateResponseDto;
   }
 
   private async classPeriods(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<ClassPeriodEntity[]> {
