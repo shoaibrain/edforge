@@ -3,9 +3,11 @@
 # Usage: bash approve-staged.sh   (run on the Mac, logged in to npm)
 set -euo pipefail
 PKGS=("@aibrains/shared-types" "@aibrains/pdf-renderer")
+# `npm stage` needs npm 11.21 or newer; an older local npm does not have it.
+NPM11=(npx -y npm@11.21.3)
 rows=""
 for p in "${PKGS[@]}"; do
-  json="$(npm stage list "$p" --json)"
+  json="$("${NPM11[@]}" stage list "$p" --json)"
   rows+="$(printf '%s' "$json" | node -e '
     const s = require("fs").readFileSync(0, "utf8").trim();
     const items = s ? JSON.parse(s) : [];
@@ -20,6 +22,6 @@ echo "Staged versions:"; echo "$rows"; echo
 read -r -p "Authenticator code (blank = let npm ask each time): " otp
 while read -r -u 3 name ver status id; do
   echo "==> approving $name@$ver ($id)"
-  if [ -n "$otp" ]; then npm stage approve "$id" --otp "$otp"; else npm stage approve "$id"; fi
+  if [ -n "$otp" ]; then "${NPM11[@]}" stage approve "$id" --otp "$otp"; else "${NPM11[@]}" stage approve "$id"; fi
 done 3<<< "$rows"
 echo; for p in "${PKGS[@]}"; do echo "$p on npm:"; npm view "$p" versions --json | tail -4; done

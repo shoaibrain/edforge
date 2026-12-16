@@ -353,7 +353,7 @@ commit. It runs whatever the auto-deploy switch says, deploys nothing and:
    short reason. A staged version is not public until the owner approves it on
    the Mac. One command does all of it: `bash scripts/deploy/approve-staged.sh`
    lists every staged version of both packages, oldest first, asks for the 2FA
-   code once and approves each. Until then the frontend must not pin that
+   code once and approves each. It runs `npx -y npm@11.21.3`, so the Mac's own npm can be older (npm 10 has no `stage`). Until then the frontend must not pin that
    version (`pnpm lint:shared-types-pin` enforces it).
 
 One version bump per release slice: put the shared-types and pdf-renderer
