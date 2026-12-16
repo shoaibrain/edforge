@@ -19,7 +19,7 @@ import { inEffectOn, uncoveredGrades } from './bell-resolution';
 import type { BellSchedule } from '../common/entities/bell-schedule.entity';
 import { RoleAssignment, effectiveSchoolRoles } from '../common/entities/role-assignment.entity';
 import { flaggedRefusal, academicFlag, localIsoDate } from '@app/common-utils';
-import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
