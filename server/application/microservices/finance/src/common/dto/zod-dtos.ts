@@ -39,7 +39,7 @@ import {
 // Fee Structure DTOs
 export class CreateFeeStructureDtoZ extends createZodDto(createFeeStructureSchema) {}
 export class CloseDrawerDtoZ extends createZodDto(closeDrawerSchema) {}
-export class CopyFeeYearDtoZ extends createZodDto(copyFeeYearSchema) {}
+export class CopyFeeYearDtoZ extends createZodDto(copyFeeYearSchema.and(z.object({ dryRun: z.boolean().optional() }))) {}
 export class UpdateFeeStructureDtoZ extends createZodDto(updateFeeStructureSchema) {}
 export class BulkStudentFeeAssignmentDtoZ extends createZodDto(bulkStudentFeeAssignmentSchema) {}
 
