@@ -286,6 +286,12 @@ export const workspaceSettingsResponseSchema = z.object({
   lockHolders: z.array(workspaceLockHolderSchema).default([]),
   workspaceConfirmedAt: z.string().optional(),
   onboardingCompletedAt: z.string().optional(),
+  /**
+   * Set by `GET /tenants/my/settings` only: true when the tenant's immutable
+   * `tenantTag` marks it internal (`internal-dev*`). Lets the UI preview
+   * undeployed features on internal tenants without shipping a tenant-id list.
+   */
+  isInternalTenant: z.boolean().optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
