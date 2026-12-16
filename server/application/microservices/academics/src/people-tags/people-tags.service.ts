@@ -261,6 +261,21 @@ export class PeopleTagsService {
     return { items, total: items.length };
   }
 
+  /** Students holding any of `tagIds` on `asOf` (the school's today by default) that the caller may see; for list filters. */
+  async tagStudentIds(schoolId: string, tagIds: string[], context: RequestContext, asOf?: string): Promise<Set<string>> {
+    const viewer = await this.viewers.viewer(schoolId, context, 'read');
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const day = asOf ?? (await this.schoolToday(context));
+    const ids = new Set<string>();
+    for (const tagId of tagIds) {
+      await this.visibleTag(client, schoolId, tagId, context, viewer);
+      for (const a of await this.tagHolders(client, schoolId, context.tenantId, tagId)) {
+        if (a.personType === 'student' && assignmentHolds(a, day) && viewerSees(viewer, a.personId)) ids.add(a.personId);
+      }
+    }
+    return ids;
+  }
+
   async updateTagMembers(schoolId: string, tagId: string, dto: UpdatePeopleTagMembersDto, context: RequestContext): Promise<PeopleTagMembersResultDto> {
     const viewer = await this.viewers.viewer(schoolId, context, 'manage');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
