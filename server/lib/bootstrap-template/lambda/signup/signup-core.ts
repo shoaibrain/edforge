@@ -5,14 +5,14 @@
  *
  * Rule (owner, 2026-12-16): nothing is provisioned until the e-mail is
  * verified. `createSignup` writes only SIGNUP#, LOCK#email and RATE# rows. The
- * school lock, the trial counter and the SignupVerified event come only from
- * `verifyEmail`, and the tenant id is assigned later by the provisioner.
+ * school lock, the trial counter and the SignupApproved event come only from
+ * `verifyEmail` (PABSON) or `approveSignup` (GENERIC), and the tenant id is assigned later by the provisioner.
  */
 import { createHash } from 'crypto';
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 export const SIGNUP_EVENT_SOURCE = 'edforge.signup';
-export const SIGNUP_VERIFIED_DETAIL_TYPE = 'SignupVerified';
+export const SIGNUP_APPROVED_DETAIL_TYPE = 'SignupApproved';
 export const TRIAL_DAYS = 60;
 export const IP_LIMIT_PER_HOUR = 5;
 export const EMAIL_LIMIT_PER_DAY = 3;
@@ -20,7 +20,7 @@ const VERIFY_TTL_HOURS = 24;
 const HOUR = 3600;
 
 export type Archetype = 'PABSON' | 'GENERIC';
-export type SignupStatus = 'pending_verify' | 'pending_approval' | 'email_verified' | 'provisioned' | 'failed';
+export type SignupStatus = 'pending_verify' | 'pending_approval' | 'approved' | 'provisioned' | 'failed';
 
 export interface SignupInput {
   schoolName: string;
@@ -32,7 +32,7 @@ export interface SignupInput {
   ip: string;
 }
 
-export interface SignupVerifiedDetail {
+export interface SignupApprovedDetail {
   signupId: string;
   tenantName: string;
   email: string;
@@ -49,7 +49,7 @@ export interface SignupDeps {
   verifyCaptcha(token: string, ip: string): Promise<boolean>;
   isDisposableDomain(domain: string): boolean;
   sendVerification(email: string, signupId: string, token: string): Promise<void>;
-  emitVerified(detail: SignupVerifiedDetail): Promise<void>;
+  emitApproved(detail: SignupApprovedDetail): Promise<void>;
 }
 
 export class SignupError extends Error {
@@ -151,9 +151,9 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   const now = deps.now();
   if (new Date(row.expiresAt) < now) throw new SignupError('EXPIRED', 'This link has expired, sign up again');
 
-  const next: SignupStatus = req.archetype === 'PABSON' ? 'email_verified' : 'pending_approval';
+  const next: SignupStatus = req.archetype === 'PABSON' ? 'approved' : 'pending_approval';
   const items: any[] = [
-    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending', UpdateExpression: 'SET #s = :next, gsi1pk = :g, verifiedAt = :at',
+    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending', UpdateExpression: 'SET #s = :next, gsi1pk = :g, verifiedAt = :at' + (next === 'approved' ? ', approvedAt = :at' : ''),
       ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pending': 'pending_verify', ':next': next, ':g': `SIGNUP#${next}`, ':at': now.toISOString() } } },
     { Delete: { TableName: deps.table, Key: verifyKey } },
     { Update: { TableName: deps.table, Key: { pk: 'PLATFORM#CAPS', sk: 'TRIALS' }, ConditionExpression: 'attribute_exists(trialCap) AND (attribute_not_exists(trials) OR trials < trialCap)',
@@ -173,12 +173,12 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
     if (failed === items.length - 1) throw new SignupError('AT_CAPACITY', 'We are at capacity right now, you are on the list');
     throw e;
   }
-  if (next === 'email_verified') await emit(req, signupId, deps);
+  if (next === 'approved') await emit(req, signupId, deps);
   return { status: next };
 }
 
 async function emit(req: Record<string, any>, signupId: string, deps: SignupDeps) {
-  await deps.emitVerified({ signupId, tenantName: req.schoolName, email: req.contactEmail, country: req.country, archetype: req.archetype });
+  await deps.emitApproved({ signupId, tenantName: req.schoolName, email: req.contactEmail, country: req.country, archetype: req.archetype });
 }
 
 /** Owner approval of a verified GENERIC school (no automatic lock: no verifiable identifier yet). */
@@ -188,8 +188,8 @@ export async function approveSignup(signupId: string, deps: SignupDeps): Promise
   try {
     req = (await deps.ddb.send(new UpdateCommand({
       TableName: deps.table, Key: key, ConditionExpression: '#s = :pa AND attribute_exists(verifiedAt)',
-      UpdateExpression: 'SET #s = :ev, gsi1pk = :g', ReturnValues: 'ALL_NEW',
-      ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pa': 'pending_approval', ':ev': 'email_verified', ':g': 'SIGNUP#email_verified' },
+      UpdateExpression: 'SET #s = :ap, gsi1pk = :g, approvedAt = :at', ReturnValues: 'ALL_NEW',
+      ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pa': 'pending_approval', ':ap': 'approved', ':g': 'SIGNUP#approved', ':at': deps.now().toISOString() },
     }))).Attributes;
   } catch (e) {
     if ((e as { name?: string }).name === 'ConditionalCheckFailedException') throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
@@ -198,12 +198,12 @@ export async function approveSignup(signupId: string, deps: SignupDeps): Promise
   await emit(req!, signupId, deps);
 }
 
-/** Re-emits verified sign-ups the provisioner has not taken within `olderThanMinutes` (a failed PutEvents leaves the row in email_verified). */
+/** Re-emits verified sign-ups the provisioner has not taken within `olderThanMinutes` (a failed PutEvents leaves the row in approved). */
 export async function reemitStuck(deps: SignupDeps, olderThanMinutes = 10): Promise<number> {
   const cutoff = new Date(deps.now().getTime() - olderThanMinutes * 60000).toISOString();
   const res = await deps.ddb.send(new QueryCommand({
     TableName: deps.table, IndexName: 'GSI1', KeyConditionExpression: 'gsi1pk = :g AND gsi1sk < :c',
-    ExpressionAttributeValues: { ':g': 'SIGNUP#email_verified', ':c': `${cutoff}~` }, Limit: 25,
+    ExpressionAttributeValues: { ':g': 'SIGNUP#approved', ':c': `${cutoff}~` }, Limit: 25,
   }));
   let n = 0;
   for (const item of res.Items ?? []) {
@@ -225,9 +225,9 @@ export async function applyProvisionResult(result: ProvisionResult, deps: Signup
   const now = deps.now();
   const status: SignupStatus = result.success ? 'provisioned' : 'failed';
   const items: any[] = [
-    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :ev', UpdateExpression: 'SET #s = :next, gsi1pk = :g' + (result.success ? ', tenantId = :t' : ''),
+    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :ap', UpdateExpression: 'SET #s = :next, gsi1pk = :g' + (result.success ? ', tenantId = :t' : ''),
       ExpressionAttributeNames: { '#s': 'status' },
-      ExpressionAttributeValues: { ':ev': 'email_verified', ':next': status, ':g': `SIGNUP#${status}`, ...(result.success ? { ':t': result.tenantId } : {}) } } },
+      ExpressionAttributeValues: { ':ap': 'approved', ':next': status, ':g': `SIGNUP#${status}`, ...(result.success ? { ':t': result.tenantId } : {}) } } },
   ];
   if (result.success) {
     if (!result.tenantId) throw new SignupError('INVALID', 'A successful provision needs its tenant id');
@@ -250,10 +250,10 @@ export const SIGNUP_PROVISION_REFUSED_DETAIL_TYPE = 'SignupProvisionRefused';
 export async function applyProvisionRefusal(refusal: { signupId: string; reason: string }, deps: SignupDeps): Promise<void> {
   try {
     await deps.ddb.send(new UpdateCommand({
-      TableName: deps.table, Key: { pk: `SIGNUP#${refusal.signupId}`, sk: 'REQUEST' }, ConditionExpression: '#s = :ev',
+      TableName: deps.table, Key: { pk: `SIGNUP#${refusal.signupId}`, sk: 'REQUEST' }, ConditionExpression: '#s = :ap',
       UpdateExpression: 'SET #s = :failed, gsi1pk = :g, refusedReason = :r',
       ExpressionAttributeNames: { '#s': 'status' },
-      ExpressionAttributeValues: { ':ev': 'email_verified', ':failed': 'failed', ':g': 'SIGNUP#failed', ':r': String(refusal.reason).slice(0, 200) },
+      ExpressionAttributeValues: { ':ap': 'approved', ':failed': 'failed', ':g': 'SIGNUP#failed', ':r': String(refusal.reason).slice(0, 200) },
     }));
   } catch (e) {
     if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
