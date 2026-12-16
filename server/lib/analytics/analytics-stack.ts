@@ -71,8 +71,6 @@ export interface AnalyticsStackProps extends cdk.StackProps {
   /** Cost-redesign C7.3 — the lifecycle functions join the control-plane errors alarm as further terms. */
   readonly tenantProvisionerLambda?: lambda.IFunction;
   readonly tenantDeprovisionerLambda?: lambda.IFunction;
-  /** Usage-meter events that failed after their retries (#1958): a lost count means a wrong plan cap or invoice. */
-  readonly usageMeterDlq?: sqs.IQueue;
 
   /**
    * Comma-separated list of CORS allowed origins, sourced from
@@ -449,9 +447,12 @@ export class AnalyticsStack extends cdk.Stack {
     if (props.tenantDeprovisionerLambda) {
       controlPlaneTerms.deprov = props.tenantDeprovisionerLambda.metricErrors({ period: cdk.Duration.minutes(5), statistic: 'Sum' });
     }
-    if (props.usageMeterDlq) {
-      controlPlaneTerms.usage = props.usageMeterDlq.metricNumberOfMessagesSent({ period: cdk.Duration.minutes(5), statistic: 'Sum' });
-    }
+    // #1958: a dead-lettered usage-meter event is a lost active-student count (a wrong plan cap or invoice).
+    // The queue name is fixed in lib/bootstrap-template/usage-meter.ts, so no cross-stack export is needed.
+    controlPlaneTerms.usage = new cloudwatch.Metric({
+      namespace: 'AWS/SQS', metricName: 'NumberOfMessagesSent', dimensionsMap: { QueueName: 'edforge-usage-meter-dlq' },
+      statistic: 'Sum', period: cdk.Duration.minutes(5),
+    });
     controlPlaneTerms.documents = this.documentsStorage.failureMetric;
     const controlPlaneErrorsAlarm = new cloudwatch.Alarm(this, 'TenantSeederErrorAlarm', {
       alarmName: 'edforge-control-plane-functions-errors',

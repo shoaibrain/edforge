@@ -50,6 +50,7 @@ export interface SignupDeps {
   isDisposableDomain(domain: string): boolean;
   sendVerification(email: string, signupId: string, token: string): Promise<void>;
   emitApproved(detail: SignupApprovedDetail): Promise<void>;
+  log?(message: string): void;
 }
 
 export class SignupError extends Error {
@@ -62,9 +63,9 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const epoch = (d: Date) => Math.floor(d.getTime() / 1000);
 export const normalizeEmail = (e: string) => e.trim().toLowerCase();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const EMIS = /^[A-Za-z0-9-]{3,20}$/;
+const EMIS = /^[A-Z0-9-]{3,20}$/;
 
-function validate(input: SignupInput, deps: SignupDeps): string {
+function validate(input: SignupInput, deps: SignupDeps): { email: string; emis?: string } {
   const email = normalizeEmail(input.email ?? '');
   if (!EMAIL.test(email) || email.length > 254) throw new SignupError('INVALID', 'A valid e-mail is required');
   if (deps.isDisposableDomain(email.split('@')[1])) throw new SignupError('INVALID', 'Use your school e-mail address');
@@ -72,10 +73,12 @@ function validate(input: SignupInput, deps: SignupDeps): string {
   if (name.length < 2 || name.length > 120) throw new SignupError('INVALID', 'School name is required');
   if (!/^[A-Z]{3}$/.test(input.country ?? '')) throw new SignupError('INVALID', 'Country must be an ISO 3166 alpha-3 code');
   if (input.archetype !== 'PABSON' && input.archetype !== 'GENERIC') throw new SignupError('INVALID', 'Unknown school type');
-  if (input.archetype === 'PABSON' && !EMIS.test(input.emisSchoolCode ?? '')) {
+  // The lock key is the school's identity: one canonical form, or ab-123 and AB-123 would be two schools.
+  const emis = input.archetype === 'PABSON' ? (input.emisSchoolCode ?? '').trim().toUpperCase() : undefined;
+  if (input.archetype === 'PABSON' && !EMIS.test(emis ?? '')) {
     throw new SignupError('INVALID', 'The school IEMIS code is required');
   }
-  return email;
+  return { email, emis };
 }
 
 async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): Promise<void> {
@@ -96,7 +99,7 @@ async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): P
 
 /** Always answers the same way for a repeated e-mail, so the form cannot be used to find registered addresses. */
 export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<{ accepted: true }> {
-  const email = validate(input, deps);
+  const { email, emis } = validate(input, deps);
   if (!(await deps.verifyCaptcha(input.captchaToken, input.ip))) throw new SignupError('CAPTCHA', 'Could not verify you are human');
 
   const now = deps.now();
@@ -117,7 +120,7 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
         { Put: { TableName: deps.table, Item: {
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
           schoolName: input.schoolName.trim(), contactEmail: email, country: input.country, archetype: input.archetype,
-          emisSchoolCode: input.archetype === 'PABSON' ? input.emisSchoolCode : undefined, createdAt,
+          ...(emis ? { emisSchoolCode: emis } : {}), createdAt,
           ttl: epoch(now) + 30 * 24 * HOUR,
         } } },
         { Put: { TableName: deps.table, Item: { pk: `SIGNUP#${signupId}`, sk: `VERIFY#${sha256(token)}`, expiresAt, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
@@ -151,54 +154,76 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   const now = deps.now();
   if (new Date(row.expiresAt) < now) throw new SignupError('EXPIRED', 'This link has expired, sign up again');
 
-  const next: SignupStatus = req.archetype === 'PABSON' ? 'approved' : 'pending_approval';
+  const pabson = req.archetype === 'PABSON';
+  const next: SignupStatus = pabson ? 'approved' : 'pending_approval';
+  const at = now.toISOString();
   const items: any[] = [
-    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending', UpdateExpression: 'SET #s = :next, gsi1pk = :g, verifiedAt = :at' + (next === 'approved' ? ', approvedAt = :at' : ''),
-      ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pending': 'pending_verify', ':next': next, ':g': `SIGNUP#${next}`, ':at': now.toISOString() } } },
+    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pending',
+      UpdateExpression: 'SET #s = :next, gsi1pk = :g, verifiedAt = :at' + (pabson ? ', approvedAt = :at, gsi1sk = :sk' : '') + ' REMOVE #ttl',
+      ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
+      ExpressionAttributeValues: { ':pending': 'pending_verify', ':next': next, ':g': `SIGNUP#${next}`, ':at': at, ...(pabson ? { ':sk': `${at}#${signupId}` } : {}) } } },
     { Delete: { TableName: deps.table, Key: verifyKey } },
-    { Update: { TableName: deps.table, Key: { pk: 'PLATFORM#CAPS', sk: 'TRIALS' }, ConditionExpression: 'attribute_exists(trialCap) AND (attribute_not_exists(trials) OR trials < trialCap)',
-      UpdateExpression: 'ADD trials :one', ExpressionAttributeValues: { ':one': 1 } } },
   ];
-  if (req.archetype === 'PABSON') {
-    items.splice(2, 0, { Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#emis#${req.emisSchoolCode}`, sk: 'LOCK', signupId } } });
+  if (pabson) {
+    items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#emis#${req.emisSchoolCode}`, sk: 'LOCK', signupId } } });
   }
+  items.push({ Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'attribute_exists(pk)',
+    UpdateExpression: 'REMOVE #ttl', ExpressionAttributeNames: { '#ttl': 'ttl' } } });
+  if (pabson) items.push(trialSlot(deps));
   try {
     await deps.ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (e) {
     const reasons = cancelReasons(e);
     if (!reasons) throw e;
     const failed = reasons.findIndex((r) => r?.Code === 'ConditionalCheckFailed');
-    if (failed === 0) return { status: 'pending_approval' };
-    if (req.archetype === 'PABSON' && failed === 2) throw new SignupError('SCHOOL_TAKEN', 'A school with this IEMIS code is already registered');
-    if (failed === items.length - 1) throw new SignupError('AT_CAPACITY', 'We are at capacity right now, you are on the list');
+    if (failed === 0) {
+      const current = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+      return { status: current?.status ?? 'pending_approval' };
+    }
+    if (pabson && failed === 2) throw new SignupError('SCHOOL_TAKEN', 'A school with this IEMIS code is already registered');
+    if (pabson && failed === items.length - 1) throw new SignupError('AT_CAPACITY', 'We are at capacity right now, you are on the list');
     throw e;
   }
-  if (next === 'approved') await emit(req, signupId, deps);
+  if (pabson) await emit(req, signupId, deps);
   return { status: next };
+}
+
+/** One live-trial slot, taken when a school is cleared to provision (PABSON at verification, GENERIC at owner approval). */
+function trialSlot(deps: SignupDeps) {
+  return { Update: { TableName: deps.table, Key: { pk: 'PLATFORM#CAPS', sk: 'TRIALS' }, ConditionExpression: 'attribute_exists(trialCap) AND (attribute_not_exists(trials) OR trials < trialCap)',
+    UpdateExpression: 'ADD trials :one', ExpressionAttributeValues: { ':one': 1 } } };
 }
 
 async function emit(req: Record<string, any>, signupId: string, deps: SignupDeps) {
   await deps.emitApproved({ signupId, tenantName: req.schoolName, email: req.contactEmail, country: req.country, archetype: req.archetype });
 }
 
-/** Owner approval of a verified GENERIC school (no automatic lock: no verifiable identifier yet). */
+/** Owner approval of a verified GENERIC school (no automatic lock: no verifiable identifier yet). The trial slot is taken here, so a rejected school never holds one. */
 export async function approveSignup(signupId: string, deps: SignupDeps): Promise<void> {
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
-  let req;
+  const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+  if (!req || req.status !== 'pending_approval' || !req.verifiedAt) throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
+  const at = deps.now().toISOString();
   try {
-    req = (await deps.ddb.send(new UpdateCommand({
-      TableName: deps.table, Key: key, ConditionExpression: '#s = :pa AND attribute_exists(verifiedAt)',
-      UpdateExpression: 'SET #s = :ap, gsi1pk = :g, approvedAt = :at', ReturnValues: 'ALL_NEW',
-      ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pa': 'pending_approval', ':ap': 'approved', ':g': 'SIGNUP#approved', ':at': deps.now().toISOString() },
-    }))).Attributes;
+    await deps.ddb.send(new TransactWriteCommand({ TransactItems: [
+      { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pa AND attribute_exists(verifiedAt)',
+        UpdateExpression: 'SET #s = :ap, gsi1pk = :g, gsi1sk = :sk, approvedAt = :at',
+        ExpressionAttributeNames: { '#s': 'status' },
+        ExpressionAttributeValues: { ':pa': 'pending_approval', ':ap': 'approved', ':g': 'SIGNUP#approved', ':sk': `${at}#${signupId}`, ':at': at } } },
+      trialSlot(deps),
+    ] }));
   } catch (e) {
-    if ((e as { name?: string }).name === 'ConditionalCheckFailedException') throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
+    const reasons = cancelReasons(e);
+    if (!reasons) throw e;
+    const failed = reasons.findIndex((r) => r?.Code === 'ConditionalCheckFailed');
+    if (failed === 0) throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
+    if (failed === 1) throw new SignupError('AT_CAPACITY', 'No trial slot is free');
     throw e;
   }
-  await emit(req!, signupId, deps);
+  await emit(req, signupId, deps);
 }
 
-/** Re-emits verified sign-ups the provisioner has not taken within `olderThanMinutes` (a failed PutEvents leaves the row in approved). */
+/** Re-emits approved sign-ups still not provisioned `olderThanMinutes` after their approval (gsi1sk is the approval time, so a school approved days after sign-up is not re-emitted at once). */
 export async function reemitStuck(deps: SignupDeps, olderThanMinutes = 10): Promise<number> {
   const cutoff = new Date(deps.now().getTime() - olderThanMinutes * 60000).toISOString();
   const res = await deps.ddb.send(new QueryCommand({
@@ -219,43 +244,58 @@ export interface ProvisionResult {
   success: boolean;
 }
 
-/** Applies the provisioner's answer. A failure keeps the school lock so a retry cannot create a second tenant. */
-export async function applyProvisionResult(result: ProvisionResult, deps: SignupDeps): Promise<void> {
-  const key = { pk: `SIGNUP#${result.signupId}`, sk: 'REQUEST' };
-  const now = deps.now();
-  const status: SignupStatus = result.success ? 'provisioned' : 'failed';
-  const items: any[] = [
-    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :ap', UpdateExpression: 'SET #s = :next, gsi1pk = :g' + (result.success ? ', tenantId = :t' : ''),
-      ExpressionAttributeNames: { '#s': 'status' },
-      ExpressionAttributeValues: { ':ap': 'approved', ':next': status, ':g': `SIGNUP#${status}`, ...(result.success ? { ':t': result.tenantId } : {}) } } },
-  ];
-  if (result.success) {
-    if (!result.tenantId) throw new SignupError('INVALID', 'A successful provision needs its tenant id');
-    items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: {
-      pk: result.tenantId, sk: 'PLAN', lifecycleState: 'trial',
-      trialEndsOn: new Date(now.getTime() + TRIAL_DAYS * 86400000).toISOString().slice(0, 10), updatedAt: now.toISOString(),
-    } } });
+const TERMINAL_TTL_DAYS = 30;
+
+/** Marks an approved sign-up terminal and starts the clock on its rows; the e-mail lock is released 30 days later so the school can try again. Returns false when it was not approved. */
+async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' | 'failed', extra: { set?: string; values?: Record<string, unknown>; remove?: string; plan?: Record<string, unknown> }): Promise<boolean> {
+  const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
+  const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+  if (!req || req.status !== 'approved') {
+    deps.log?.(`Sign-up ${signupId}: a provision answer arrived while the row was ${req?.status ?? 'missing'}, ignored`);
+    return false;
   }
+  const ttl = epoch(deps.now()) + TERMINAL_TTL_DAYS * 86400;
+  const items: any[] = [
+    { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :ap',
+      UpdateExpression: `SET #s = :next, gsi1pk = :g, #ttl = :ttl${extra.set ?? ''}${extra.remove ? ` REMOVE ${extra.remove}` : ''}`,
+      ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
+      ExpressionAttributeValues: { ':ap': 'approved', ':next': status, ':g': `SIGNUP#${status}`, ':ttl': ttl, ...(extra.values ?? {}) } } },
+    { Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'attribute_exists(pk)',
+      UpdateExpression: 'SET #ttl = :ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':ttl': ttl } } },
+  ];
+  if (extra.plan) items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: extra.plan } });
   try {
     await deps.ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (e) {
-    if (cancelReasons(e)) return;
+    if (cancelReasons(e)) {
+      deps.log?.(`Sign-up ${signupId}: the ${status} update was cancelled (already applied or the row changed)`);
+      return false;
+    }
     throw e;
   }
+  return true;
+}
+
+/** Applies the provisioner's answer. A failure keeps the school lock so a retry cannot create a second tenant. */
+export async function applyProvisionResult(result: ProvisionResult, deps: SignupDeps): Promise<void> {
+  const now = deps.now();
+  if (!result.success) {
+    await finish(result.signupId, deps, 'failed', {});
+    return;
+  }
+  if (!result.tenantId) throw new SignupError('INVALID', 'A successful provision needs its tenant id');
+  await finish(result.signupId, deps, 'provisioned', {
+    set: ', tenantId = :t', values: { ':t': result.tenantId }, remove: 'contactEmail',
+    plan: {
+      pk: result.tenantId, sk: 'PLAN', lifecycleState: 'trial',
+      trialEndsOn: new Date(now.getTime() + TRIAL_DAYS * 86400000).toISOString().slice(0, 10), updatedAt: now.toISOString(),
+    },
+  });
 }
 
 export const SIGNUP_PROVISION_REFUSED_DETAIL_TYPE = 'SignupProvisionRefused';
 
-/** The provisioner refused a request it re-checked (not verified, wrong tier). The lock stays; the owner sees the reason. */
+/** The provisioner refused a request it re-checked (not approved, wrong tier). The lock stays; the owner sees the reason. */
 export async function applyProvisionRefusal(refusal: { signupId: string; reason: string }, deps: SignupDeps): Promise<void> {
-  try {
-    await deps.ddb.send(new UpdateCommand({
-      TableName: deps.table, Key: { pk: `SIGNUP#${refusal.signupId}`, sk: 'REQUEST' }, ConditionExpression: '#s = :ap',
-      UpdateExpression: 'SET #s = :failed, gsi1pk = :g, refusedReason = :r',
-      ExpressionAttributeNames: { '#s': 'status' },
-      ExpressionAttributeValues: { ':ap': 'approved', ':failed': 'failed', ':g': 'SIGNUP#failed', ':r': String(refusal.reason).slice(0, 200) },
-    }));
-  } catch (e) {
-    if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
-  }
+  await finish(refusal.signupId, deps, 'failed', { set: ', refusedReason = :r', values: { ':r': String(refusal.reason).slice(0, 200) } });
 }
