@@ -149,11 +149,11 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     t.resourceCountIs('AWS::Events::Rule', 2);
   });
 
-  it('listens for SignupVerified, reads only SIGNUP# rows, and never writes the platform table', () => {
+  it('listens for SignupApproved, reads only SIGNUP# rows, and never writes the platform table', () => {
     const t = synthWithSignup(true);
     t.hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-signup-provisioner',
-      EventPattern: { source: ['edforge.signup'], 'detail-type': ['SignupVerified'] },
+      EventPattern: { source: ['edforge.signup'], 'detail-type': ['SignupApproved'] },
     });
     const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
     const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
@@ -171,5 +171,19 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     expect(JSON.stringify(fn.Properties.Environment.Variables)).not.toContain('not-a-real-secret');
     expect(fn.Properties.Environment.Variables.SBT_MACHINE_CLIENT_SECRET_ARN).toBeDefined();
     expect(fn.Properties.Environment.Variables.MACHINE_CLIENT_SCOPE).toBe('tenants/write');
+  });
+
+  it('parks events that outlive their retries in a DLQ with an alarm, and lets the role put only its refusal event', () => {
+    const t = synthWithSignup(true);
+    t.hasResourceProperties('AWS::SQS::Queue', { QueueName: 'edforge-signup-provisioner-dlq' });
+    t.hasResourceProperties('AWS::CloudWatch::Alarm', { AlarmName: 'edforge-signup-provisioner-dlq-not-empty', Threshold: 1 });
+    t.hasResourceProperties('AWS::Events::Rule', {
+      Name: 'edforge-signup-provisioner',
+      Targets: Match.arrayWith([Match.objectLike({ DeadLetterConfig: Match.anyValue(), RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 900 } })]),
+    });
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
+    const putEvents = policies.flatMap((p) => p.Properties.PolicyDocument.Statement).filter((s) => s.Action === 'events:PutEvents' && s.Condition);
+    expect(putEvents).toHaveLength(1);
+    expect(putEvents[0].Condition).toEqual({ StringEquals: { 'events:source': 'edforge.signup', 'events:detail-type': 'SignupProvisionRefused' } });
   });
 });

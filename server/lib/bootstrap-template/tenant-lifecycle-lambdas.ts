@@ -11,7 +11,11 @@ import * as cdk from 'aws-cdk-lib';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
@@ -180,6 +184,8 @@ export class TenantLifecycleLambdas extends Construct {
    * writes the platform table.
    */
   private createSignupProvisioner(signup: SignupProvisionerProps, bus: events.IEventBus, alertTopicArn: string): lambda.Function {
+    // A copy of SBT's client secret: if SBT's client secret is rotated this copy goes stale,
+    // the token call answers 401, and the event lands in the DLQ below until it is refreshed.
     const secret = new secretsmanager.Secret(this, 'SbtMachineClientSecret', {
       description: 'SBT control-plane machine client secret, read only by the sign-up provisioner',
       secretStringValue: signup.machineClientSecret,
@@ -193,7 +199,7 @@ export class TenantLifecycleLambdas extends Construct {
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
       logRetention: logs.RetentionDays.ONE_MONTH,
-      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupVerified). Refuses anything not email_verified.',
+      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupApproved). Refuses anything not email_verified.',
       environment: {
         PLATFORM_TABLE_NAME: signup.platformTableName,
         EVENT_BUS_NAME: bus.eventBusName,
@@ -206,12 +212,28 @@ export class TenantLifecycleLambdas extends Construct {
       },
     });
 
+    // An event that outlives its retries must never vanish: it parks here and the alarm tells the operator.
+    const dlq = new sqs.Queue(this, 'SignupProvisionerDlq', {
+      queueName: `${SIGNUP_PROVISIONER_FUNCTION_NAME}-dlq`,
+      retentionPeriod: cdk.Duration.days(14),
+      enforceSSL: true,
+    });
+    new cloudwatch.Alarm(this, 'SignupProvisionerDlqAlarm', {
+      alarmName: `${SIGNUP_PROVISIONER_FUNCTION_NAME}-dlq-not-empty`,
+      alarmDescription: 'A verified sign-up could not be provisioned and is parked in the DLQ.',
+      metric: dlq.metricApproximateNumberOfMessagesVisible({ period: cdk.Duration.minutes(5), statistic: 'Maximum' }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, 'SignupAlertTopic', alertTopicArn)));
+
     new events.Rule(this, 'SignupProvisionerRule', {
       ruleName: SIGNUP_PROVISIONER_FUNCTION_NAME,
-      description: 'edforge.signup SignupVerified → signup provisioner',
+      description: 'edforge.signup SignupApproved → signup provisioner',
       eventBus: bus,
-      eventPattern: { source: ['edforge.signup'], detailType: ['SignupVerified'] },
-      targets: [new targets.LambdaFunction(fn, { retryAttempts: 2, maxEventAge: cdk.Duration.minutes(15) })],
+      eventPattern: { source: ['edforge.signup'], detailType: ['SignupApproved'] },
+      targets: [new targets.LambdaFunction(fn, { retryAttempts: 2, maxEventAge: cdk.Duration.minutes(15), deadLetterQueue: dlq })],
     });
 
     fn.addToRolePolicy(
@@ -221,7 +243,13 @@ export class TenantLifecycleLambdas extends Construct {
         conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } },
       }),
     );
-    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['events:PutEvents'], resources: [bus.eventBusArn] }));
+    fn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['events:PutEvents'],
+        resources: [bus.eventBusArn],
+        conditions: { StringEquals: { 'events:source': 'edforge.signup', 'events:detail-type': 'SignupProvisionRefused' } },
+      }),
+    );
     fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:Publish'], resources: [alertTopicArn] }));
     secret.grantRead(fn);
     return fn;
