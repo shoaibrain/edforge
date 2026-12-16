@@ -17,10 +17,11 @@ export const TRIAL_DAYS = 60;
 export const IP_LIMIT_PER_HOUR = 5;
 export const EMAIL_LIMIT_PER_DAY = 3;
 const VERIFY_TTL_HOURS = 24;
+const TERMINAL_TTL_DAYS = 30;
 const HOUR = 3600;
 
 export type Archetype = 'PABSON' | 'GENERIC';
-export type SignupStatus = 'pending_verify' | 'pending_approval' | 'approved' | 'provisioned' | 'failed';
+export type SignupStatus = 'pending_verify' | 'pending_approval' | 'approved' | 'provisioned' | 'failed' | 'rejected';
 
 export interface SignupInput {
   schoolName: string;
@@ -170,8 +171,8 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   if (pabson) {
     items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#emis#${req.emisSchoolCode}`, sk: 'LOCK', signupId } } });
   }
-  items.push({ Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'attribute_exists(pk)',
-    UpdateExpression: 'REMOVE #ttl', ExpressionAttributeNames: { '#ttl': 'ttl' } } });
+  items.push({ Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'signupId = :id',
+    UpdateExpression: 'REMOVE #ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':id': signupId } } });
   if (pabson) items.push(trialSlot(deps));
   try {
     await deps.ddb.send(new TransactWriteCommand({ TransactItems: items }));
@@ -202,7 +203,72 @@ async function emit(req: Record<string, any>, signupId: string, deps: SignupDeps
 }
 
 /** Owner approval of a verified GENERIC school (no automatic lock: no verifiable identifier yet). The trial slot is taken here, so a rejected school never holds one. */
-export async function approveSignup(signupId: string, deps: SignupDeps): Promise<void> {
+const ACTOR = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+function checkActor(actor: unknown): string {
+  if (typeof actor !== 'string' || !ACTOR.test(actor)) throw new SignupError('INVALID', 'actor must be 1-64 letters, digits or _.:- (no e-mail addresses)');
+  return actor;
+}
+
+/** One audit row per owner decision, beside the request. Written with UpdateItem so the worker needs no Put on SIGNUP# keys. */
+function auditItem(signupId: string, at: string, action: 'approve' | 'reject', actor: string, deps: SignupDeps, reason?: string) {
+  return { Update: { TableName: deps.table, Key: { pk: `SIGNUP#${signupId}`, sk: `AUDIT#${at}#${action}` }, ConditionExpression: 'attribute_not_exists(pk)',
+    UpdateExpression: `SET actor = :a, #act = :act, #at = :at${reason ? ', reason = :r' : ''}`,
+    ExpressionAttributeNames: { '#act': 'action', '#at': 'at' },
+    ExpressionAttributeValues: { ':a': actor, ':act': action, ':at': at, ...(reason ? { ':r': reason } : {}) } } };
+}
+
+export interface PendingSignup {
+  signupId: string;
+  schoolName: string;
+  contactEmail: string;
+  country: string;
+  archetype: string;
+  createdAt?: string;
+  verifiedAt?: string;
+}
+
+/** Verified GENERIC sign-ups waiting for the owner, oldest first. */
+export async function listPendingApproval(deps: SignupDeps, limit = 50): Promise<PendingSignup[]> {
+  const res = await deps.ddb.send(new QueryCommand({
+    TableName: deps.table, IndexName: 'GSI1', KeyConditionExpression: 'gsi1pk = :g',
+    ExpressionAttributeValues: { ':g': 'SIGNUP#pending_approval' }, Limit: Math.min(Math.max(limit, 1), 100),
+  }));
+  return (res.Items ?? []).map((i) => ({
+    signupId: String(i.pk).slice('SIGNUP#'.length), schoolName: i.schoolName, contactEmail: i.contactEmail,
+    country: i.country, archetype: i.archetype, createdAt: i.createdAt, verifiedAt: i.verifiedAt,
+  }));
+}
+
+/** The owner turns a GENERIC school down: the request and its e-mail lock expire in 30 days, the contact e-mail is dropped, nothing is provisioned. */
+export async function rejectSignup(signupId: string, deps: SignupDeps, actorIn: unknown, reasonIn: unknown): Promise<void> {
+  const actor = checkActor(actorIn);
+  const reason = typeof reasonIn === 'string' ? reasonIn.trim().slice(0, 200) : '';
+  if (!reason) throw new SignupError('INVALID', 'A reason is required to reject a sign-up');
+  const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
+  const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
+  if (!req || req.status !== 'pending_approval') throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
+  const at = deps.now().toISOString();
+  const ttl = epoch(deps.now()) + TERMINAL_TTL_DAYS * 86400;
+  try {
+    await deps.ddb.send(new TransactWriteCommand({ TransactItems: [
+      { Update: { TableName: deps.table, Key: key, ConditionExpression: '#s = :pa',
+        UpdateExpression: 'SET #s = :rj, gsi1pk = :g, gsi1sk = :sk, rejectedAt = :at, rejectedReason = :r, #ttl = :ttl REMOVE contactEmail',
+        ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
+        ExpressionAttributeValues: { ':pa': 'pending_approval', ':rj': 'rejected', ':g': 'SIGNUP#rejected', ':sk': `${at}#${signupId}`, ':at': at, ':r': reason, ':ttl': ttl } } },
+      { Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'signupId = :id',
+        UpdateExpression: 'SET #ttl = :ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':id': signupId, ':ttl': ttl } } },
+      auditItem(signupId, at, 'reject', actor, deps, reason),
+    ] }));
+  } catch (e) {
+    const reasons = cancelReasons(e);
+    if (reasons?.[0]?.Code === 'ConditionalCheckFailed') throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
+    throw e;
+  }
+}
+
+export async function approveSignup(signupId: string, deps: SignupDeps, actorIn: unknown): Promise<void> {
+  const actor = checkActor(actorIn);
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
   const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
   if (!req || req.status !== 'pending_approval' || !req.verifiedAt) throw new SignupError('NOT_FOUND', 'No verified sign-up is waiting for approval');
@@ -214,6 +280,7 @@ export async function approveSignup(signupId: string, deps: SignupDeps): Promise
         ExpressionAttributeNames: { '#s': 'status' },
         ExpressionAttributeValues: { ':pa': 'pending_approval', ':ap': 'approved', ':g': 'SIGNUP#approved', ':sk': `${at}#${signupId}`, ':at': at } } },
       trialSlot(deps),
+      auditItem(signupId, at, 'approve', actor, deps),
     ] }));
   } catch (e) {
     const reasons = cancelReasons(e);
@@ -247,8 +314,6 @@ export interface ProvisionResult {
   success: boolean;
 }
 
-const TERMINAL_TTL_DAYS = 30;
-
 /** Marks an approved sign-up terminal and starts the clock on its rows; the e-mail lock is released 30 days later so the school can try again. Returns false when it was not approved. */
 async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' | 'failed', extra: { set?: string; values?: Record<string, unknown>; remove?: string; plan?: Record<string, unknown> }): Promise<boolean> {
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
@@ -279,6 +344,8 @@ async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' 
   return true;
 }
 
+const TENANT_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** Applies the provisioner's answer. A failure keeps the school lock so a retry cannot create a second tenant. */
 export async function applyProvisionResult(result: ProvisionResult, deps: SignupDeps): Promise<void> {
   const now = deps.now();
@@ -286,7 +353,7 @@ export async function applyProvisionResult(result: ProvisionResult, deps: Signup
     await finish(result.signupId, deps, 'failed', {});
     return;
   }
-  if (!result.tenantId) throw new SignupError('INVALID', 'A successful provision needs its tenant id');
+  if (!result.tenantId || !TENANT_ID_SHAPE.test(result.tenantId)) throw new SignupError('INVALID', 'A successful provision needs a UUID-shaped tenant id');
   await finish(result.signupId, deps, 'provisioned', {
     set: ', tenantId = :t', values: { ':t': result.tenantId }, remove: 'contactEmail',
     plan: {

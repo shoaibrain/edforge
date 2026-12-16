@@ -20,6 +20,7 @@ import {
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
 import { maskEmail } from '@app/logger';
+import { PlatformStudentCapReader, StudentCapGate } from '@app/auth';
 import { guardianLinkTransaction } from './guardian-link-transaction';
 import { contactLoginClears } from './contacts/contact-login';
 import { guardianUnlinkedItem } from './guardian-unlinked';
@@ -192,6 +193,14 @@ export class StudentsService {
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
+  private studentCapGateInstance?: StudentCapGate;
+
+  private get studentCapGate(): StudentCapGate {
+    return (this.studentCapGateInstance ??= new StudentCapGate(
+      new PlatformStudentCapReader((tenantId, bearer) => this.dynamoDBClient.getClient(tenantId, bearer)),
+      'StudentCap',
+    ));
+  }
   private jobRunnerInstance?: JobRunner;
 
   get outbox(): AcademicsOutbox {
@@ -2233,6 +2242,7 @@ export class StudentsService {
     this.logger.debug(`importStudents: entry, schoolId=${schoolId}, rowCount=${rows?.length || 0} dryRun=${!!options.dryRun}`);
     this.checkGenericImportSize(rows, options.dryRun ? GENERIC_IMPORT_MAX_ROWS : GENERIC_IMPORT_SYNC_MAX_ROWS);
     await this.validateSchoolExists(schoolId, context);
+    await this.studentCapGate.check(context.tenantId, context.jwtToken, rows.length);
     const result = await this.runGenericImport(rows, schoolId, context, options);
     this.logger.log(`CSV Import${options.dryRun ? ' (dry run)' : ''}: ${result.imported} imported, ${result.skipped} skipped, ${result.errors.length} errors, ${result.duplicates.length} duplicate flags`);
     return result;
@@ -2260,6 +2270,7 @@ export class StudentsService {
   ): Promise<IemisImportJob> {
     this.checkGenericImportSize(rows, GENERIC_IMPORT_MAX_ROWS);
     await this.validateSchoolExists(schoolId, context);
+    await this.studentCapGate.check(context.tenantId, context.jwtToken, rows.length);
     if (enrollInAcademicYearId) await this.activeImportYear(schoolId, enrollInAcademicYearId, context);
     return this.iemisImportJobsService.create(schoolId, rows.length, context, enrollInAcademicYearId, 'generic');
   }

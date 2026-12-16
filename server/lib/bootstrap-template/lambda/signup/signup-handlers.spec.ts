@@ -56,7 +56,7 @@ describe('worker handler', () => {
   it('applies provisionSuccess, provisionFailure and refusals that carry a signupId', async () => {
     for (const type of [cfg.successDetailType, cfg.failureDetailType, cfg.refusedDetailType]) {
       const { d, sent } = deps(approved);
-      const out = await buildWorkerHandler(d, cfg)({ 'detail-type': type, detail: { signupId: 's1', tenantId: 'tenant-uuid-0001', reason: 'x' } });
+      const out = await buildWorkerHandler(d, cfg)({ 'detail-type': type, detail: { signupId: 's1', tenantId: '11111111-2222-4333-8444-555555555555', reason: 'x' } });
       expect(out).toEqual({ applied: type });
       expect(sent.some((c) => c.constructor.name === 'TransactWriteCommand')).toBe(true);
     }
@@ -73,5 +73,14 @@ describe('worker handler', () => {
     const { d } = deps({ QueryCommand: () => ({ Items: [] }) });
     expect(await buildWorkerHandler(d, cfg)({ 'detail-type': 'Scheduled Event' })).toEqual({ reemitted: 0 });
     await expect(buildWorkerHandler(d, cfg)({ action: 'delete' } as any)).rejects.toThrow('unknown action');
+  });
+
+  it('lists, approves and rejects through a direct invoke', async () => {
+    const waiting = { pk: 'SIGNUP#s1', status: 'pending_approval', verifiedAt: 'x', contactEmail: 'a@b.np', archetype: 'GENERIC' };
+    const { d } = deps({ QueryCommand: () => ({ Items: [waiting] }), GetCommand: () => ({ Item: waiting }) });
+    const h = buildWorkerHandler(d, cfg);
+    expect(await h({ action: 'list' })).toMatchObject({ pending: [{ signupId: 's1' }] });
+    expect(await h({ action: 'approve', signupId: 's1', actor: 'owner' })).toEqual({ approved: 's1' });
+    expect(await h({ action: 'reject', signupId: 's1', actor: 'owner', reason: 'duplicate' })).toEqual({ rejected: 's1' });
   });
 });
