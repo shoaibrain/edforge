@@ -1,4 +1,4 @@
-import { applyProvisionResult, approveSignup, createSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
+import { applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
 
 const NOW = new Date('2026-12-17T08:00:00.000Z');
 const input = { schoolName: 'Saraswati School', email: 'Head@School.edu.np ', country: 'NPL', archetype: 'PABSON' as const, emisSchoolCode: '12345', captchaToken: 't', ip: '203.0.113.9' };
@@ -124,5 +124,16 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     expect(bad.transactions()[0].Update.ExpressionAttributeValues[':next']).toBe('failed');
     const replay = setup({ TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined]); } });
     await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, replay.deps)).resolves.toBeUndefined();
+  });
+
+  it('a provisioner refusal fails the sign-up with its reason, only from email_verified, and keeps the lock', async () => {
+    const s = setup();
+    await applyProvisionRefusal({ signupId: 'sid-1', reason: 'not verified' }, s.deps);
+    const input = s.sent[0].input;
+    expect(input.ConditionExpression).toBe('#s = :ev');
+    expect(input.ExpressionAttributeValues).toMatchObject({ ':failed': 'failed', ':r': 'not verified' });
+    expect(s.transactions()).toEqual([]);
+    const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
+    await expect(applyProvisionRefusal({ signupId: 'sid-1', reason: 'x' }, setup({ UpdateCommand: () => { throw lost; } }).deps)).resolves.toBeUndefined();
   });
 });

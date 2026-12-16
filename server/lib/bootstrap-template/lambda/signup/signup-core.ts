@@ -243,3 +243,19 @@ export async function applyProvisionResult(result: ProvisionResult, deps: Signup
     throw e;
   }
 }
+
+export const SIGNUP_PROVISION_REFUSED_DETAIL_TYPE = 'SignupProvisionRefused';
+
+/** The provisioner refused a request it re-checked (not verified, wrong tier). The lock stays; the owner sees the reason. */
+export async function applyProvisionRefusal(refusal: { signupId: string; reason: string }, deps: SignupDeps): Promise<void> {
+  try {
+    await deps.ddb.send(new UpdateCommand({
+      TableName: deps.table, Key: { pk: `SIGNUP#${refusal.signupId}`, sk: 'REQUEST' }, ConditionExpression: '#s = :ev',
+      UpdateExpression: 'SET #s = :failed, gsi1pk = :g, refusedReason = :r',
+      ExpressionAttributeNames: { '#s': 'status' },
+      ExpressionAttributeValues: { ':ev': 'email_verified', ':failed': 'failed', ':g': 'SIGNUP#failed', ':r': String(refusal.reason).slice(0, 200) },
+    }));
+  } catch (e) {
+    if ((e as { name?: string }).name !== 'ConditionalCheckFailedException') throw e;
+  }
+}
