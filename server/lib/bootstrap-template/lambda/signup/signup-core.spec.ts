@@ -196,6 +196,7 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     expect(plan.Item.activeStudentCap).toBeUndefined();
     expect(items[0].Update.UpdateExpression).toContain('REMOVE contactEmail');
     expect(items[1].Update.Key.pk).toMatch(/^LOCK#email#/);
+    expect(items[1].Update).toMatchObject({ ConditionExpression: 'signupId = :id', ExpressionAttributeValues: { ':id': 'sid-1' } });
   });
 
   it('rejects a tenant id that is not UUID-shaped before writing anything', async () => {
