@@ -88,7 +88,7 @@ Child rows in the same partition: `pk = SIGNUP#{requestId}`, `sk = VERIFY#{token
 | Row | `pk` / `sk` | Rule |
 |---|---|---|
 | Open sign-up per e-mail | `LOCK#email#{sha256(normalizedEmail)}` / `LOCK` | `attribute_not_exists`; `ttl` set when the request ends, so a rejected school can try again later |
-| One tenant per school registration number | `LOCK#reg#{normalizedRegNo}` / `LOCK` | `attribute_not_exists`; no TTL while the tenant exists. The registration number field is NV; confirm what a school actually has (PAN or a CEHRD code) |
+| One tenant per school IEMIS code | `LOCK#emis#{emisSchoolCode}` / `LOCK` | `attribute_not_exists`; no TTL while the tenant exists. IEMIS code is the identifier for the PABSON archetype (owner, 2026-12-16). The existing School-row uniqueness (GSI8, `emisSchoolCode`) only fires after a tenant exists, so this lock is what stops a second tenant for the same school at sign-up |
 | Per-IP window | `RATE#ip#{ipHash}#{yyyy-mm-dd-hh}` / `COUNT` | conditional `ADD`, refuse above the limit, `ttl` 2 hours |
 | Per-e-mail window | `RATE#email#{hash}#{yyyy-mm-dd}` / `COUNT` | same, `ttl` 2 days |
 | Live trial cap | `PLATFORM#CAPS` / `TRIALS` | `{ trials, trialCap, schools, schoolCap }`; approval does one conditional `ADD` while `trials < trialCap`, in the same transaction as the status change |
@@ -145,6 +145,6 @@ Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 
 ## 8. Open questions
 
 1. **Public sign-up hand-off (L1).** The independent backend review agrees with the first option; the owner has not decided. Whichever option is chosen, it is reached only after e-mail verification (section 4 rule). How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
-2. **Registration number.** What identifier does a school have that can be locked for one-tenant-per-school (NV)?
+2. **Identifier for non-PABSON schools.** The owner set the IEMIS code as the unique, verifiable identifier for PABSON (the only archetype shipped). For a `GENERIC` school with no IEMIS code there is no equivalent; until one is chosen, `GENERIC` sign-ups go to owner approval with no automatic uniqueness lock. Whether the code is also verified against CEHRD's list at sign-up is not decided.
 3. **What "active student" means** for the cap and the invoice, and whether a withdrawn-then-readmitted student counts twice in a year (#1952).
 4. **Who may change `METADATA.status`** after this change (section 5).
