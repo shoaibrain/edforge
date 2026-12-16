@@ -39,7 +39,7 @@ aws apigateway update-authorizer --rest-api-id "$API" --authorizer-id "$AUTHZ" -
 
 # 4. SBT's Python functions use AWS's public Powertools layer, whose content
 #    Floci cannot fetch. Publish a local copy and point those functions at it.
-PT=/tmp/floci-powertools
+PT="$FLOCI_STATE/powertools"
 if [[ ! -f "$PT/layer.zip" ]]; then
   rm -rf "$PT" && mkdir -p "$PT"
   docker run --rm -v "$PT:/out" python:3.13-slim sh -c \
