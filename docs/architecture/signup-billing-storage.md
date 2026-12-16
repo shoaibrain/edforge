@@ -75,18 +75,18 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 
 ### 3.4 Sign-up request (platform only)
 
-`pk = SIGNUP#{requestId}`, `sk = REQUEST`, `ttl` = 30 days after a terminal state.
+`pk = SIGNUP#{requestId}`, `sk = REQUEST`. `ttl` is set to 30 days at creation so an abandoned, unverified request expires; it is removed when the e-mail is verified (an owner-pending GENERIC request must not vanish) and set again, to 30 days, when the request reaches `provisioned` or `failed`. The e-mail lock follows the same rule.
 
 | Field | Meaning |
 |---|---|
-| `status` | `pending_verify`, `pending_approval`, `approved`, `rejected`, `expired`, `provisioned`, `failed` |
+| `status` | `pending_verify` (e-mail not yet confirmed), `pending_approval` (GENERIC school, e-mail confirmed, owner has not approved), `approved` (cleared to provision: PABSON with its IEMIS lock on e-mail confirmation, GENERIC on owner approval; `approvedAt` is set and `SignupApproved` is emitted at this transition only), `provisioned`, `failed` (provisioner refused or failed; the school lock stays), plus `rejected` and `expired` for owner rejection and the expiry sweep. `verifiedAt` is set when the e-mail is confirmed. `schoolName`, `contactEmail`, `country`, `archetype` and `emisSchoolCode` are read by the provisioner from this row. `tenantId` is derived from the sign-up id by the provisioner and stored on the row by the result consumer from `sbt_aws_provisionSuccess`, which also writes the `{tenantId}/PLAN` trial row. |
 | `schoolName`, `country`, `archetype` | as the provisioner needs them (`normalizeArchetype`) |
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
-| `tenantId`, `registrationId` | set at approval |
+| `tenantId` | derived from the sign-up id by the provisioner; stored here by the result consumer when the tenant is provisioned |
 | `ipHash` | HMAC of the source address, key from a secret; never the raw address |
-| `createdAt`, `verifiedAt`, `decidedAt`, `decidedBy` | |
+| `createdAt`, `verifiedAt`, `approvedAt`, `decidedBy` | |
 
-`gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`. This one index serves the owner's approval list and the expiry sweep.
+`gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`, rewritten to `{approvedAt}#{requestId}` when the request becomes `approved`, so the re-emit sweep ages a request from its approval. This one index serves the owner's approval list and the expiry sweep.
 
 Child rows in the same partition: `pk = SIGNUP#{requestId}`, `sk = VERIFY#{tokenHash}`, `ttl` 24 hours. Only the hash of the e-mail verification token is stored.
 
@@ -107,9 +107,9 @@ Not stored: the disposable-e-mail list (a static list shipped with the function)
 
 ## 4. Flows
 
-**Rule (owner, 2026-12-16): no onboarding and no provisioning of any resource until the e-mail is verified.** A request in `pending_verify` creates only the `SIGNUP#` request row, its verification token, the e-mail lock and the rate counters. No tenant id is assigned, no `PLAN` row is written, no trial counter moves, and nothing is put on the SBT bus or sent to the control-plane API until the verified state is reached. The provisioner is reachable only from the approval function, and the approval function refuses a request whose status is not `pending_approval` or later with a recorded `verifiedAt`. A spec on the approval function asserts this.
+**Rule (owner, 2026-12-16): no onboarding and no provisioning of any resource until the e-mail is verified.** A request in `pending_verify` creates only the `SIGNUP#` request row, its verification token, the e-mail lock and the rate counters. No tenant id is assigned, no `PLAN` row is written, no trial counter moves, and nothing is put on the SBT bus or sent to the control-plane API until the verified state is reached. The provisioner is reached only by the `SignupApproved` event, and re-reads the row and refuses one whose status is not `approved` with recorded `verifiedAt` and `approvedAt`. A spec on the approval function asserts this.
 
-**Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. A verified e-mail moves it to `pending_approval` (owner tap, optional per #1958) or straight to `approved`. Approval, run by the non-public approval function, in one transaction, assigns the tenant id, increments the trial counter, writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days), and sets the status.
+**Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. Confirming the e-mail, in one transaction, sets `approved` (PABSON, taking the IEMIS lock) or `pending_approval` (GENERIC, no automatic lock), increments the trial counter and records `verifiedAt`; `SignupApproved` goes on the bus once it commits (a sweep re-emits a row stuck in `approved`). A GENERIC school moves to `approved` when the owner approves. The provisioner (not the sign-up functions) assigns the tenant id; the result consumer then sets `provisioned` and writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days).
 
 **Hand-off to provisioning.** Today provisioning starts from `POST /tenants` on the control-plane API, which is behind the system-admin pool; the provisioner reacts to `sbt_aws_onboardingRequest`. A public sign-up has no admin token. **Open question 1** below. Either way the existing provisioner and seeder run unchanged, and the seeder stops being the source of plan state.
 
