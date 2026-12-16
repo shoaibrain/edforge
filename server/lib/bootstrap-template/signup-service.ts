@@ -109,8 +109,16 @@ export class SignupService extends Construct {
     });
     this.workerFn.addToRolePolicy(new iam.PolicyStatement({
       sid: 'ApplySignupResults',
-      actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
+      actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
       resources: [props.table.tableArn],
+      conditions: keys('SIGNUP#*', 'LOCK#email#*', 'PLATFORM#CAPS'),
+    }));
+    // The trial PLAN row's key is a bare tenant id. The provisioner derives UUID-shaped ids, so only that shape may be put: no sign-up, lock, cap or rate row.
+    this.workerFn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'WriteTrialPlanRow',
+      actions: ['dynamodb:PutItem'],
+      resources: [props.table.tableArn],
+      conditions: keys('????????-????-????-????-????????????'),
     }));
     this.workerFn.addToRolePolicy(new iam.PolicyStatement({
       sid: 'SweepApprovedSignups',
@@ -154,6 +162,11 @@ export class SignupService extends Construct {
     this.api.addRoutes({ path: '/signup/verify', methods: [apigwv2.HttpMethod.POST], integration: new HttpLambdaIntegration('VerifyIntegration', this.verifyFn) });
     const stage = this.api.defaultStage?.node.defaultChild as apigwv2.CfnStage;
     stage.defaultRouteSettings = { throttlingRateLimit: 5, throttlingBurstLimit: 10 };
+    const accessLogs = new logs.LogGroup(this, 'AccessLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY });
+    stage.accessLogSettings = {
+      destinationArn: accessLogs.logGroupArn,
+      format: JSON.stringify({ requestId: '$context.requestId', ip: '$context.identity.sourceIp', time: '$context.requestTime', route: '$context.routeKey', status: '$context.status', latency: '$context.responseLatency' }),
+    };
 
     new cdk.CfnOutput(this, 'SignupApiUrl', { value: this.api.apiEndpoint, description: 'Public sign-up API base URL' });
   }

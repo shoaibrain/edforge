@@ -38,6 +38,16 @@ describe('SignupService', () => {
     expect(put.Condition).toEqual({ StringEquals: { 'events:source': 'edforge.signup', 'events:detail-type': 'SignupApproved' } });
   });
 
+  it('the worker may put only UUID-shaped plan keys and touch only sign-up and e-mail-lock rows otherwise', () => {
+    const s = statements('edforge-signup-worker');
+    expect(s.find((x) => x.Sid === 'WriteTrialPlanRow').Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['????????-????-????-????-????????????']);
+    expect(s.find((x) => x.Sid === 'ApplySignupResults').Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys']).toEqual(['SIGNUP#*', 'LOCK#email#*', 'PLATFORM#CAPS']);
+  });
+
+  it('writes access logs for the public stage', () => {
+    t.hasResourceProperties('AWS::ApiGatewayV2::Stage', { AccessLogSettings: Match.objectLike({ DestinationArn: Match.anyValue() }) });
+  });
+
   it('the worker has no public route and a rule for each answer plus a 10-minute sweep', () => {
     const integrations = Object.values(t.findResources('AWS::ApiGatewayV2::Integration')).map((r: any) => JSON.stringify(r.Properties.IntegrationUri));
     expect(integrations).toHaveLength(2);

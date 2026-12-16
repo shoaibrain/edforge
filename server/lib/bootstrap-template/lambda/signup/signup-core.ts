@@ -116,7 +116,10 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
   try {
     await deps.ddb.send(new TransactWriteCommand({
       TransactItems: [
-        { Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#email#${emailHash}`, sk: 'LOCK', signupId, ttl: epoch(now) + 30 * 24 * HOUR } } },
+        // Held for the verify window only: a link that was missed or expired must not block signing up again. DynamoDB deletes
+        // expired items lazily, so an expired pending lock is also taken over here. Verification removes the ttl.
+        { Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk) OR #ttl < :now', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':now': epoch(now) },
+          Item: { pk: `LOCK#email#${emailHash}`, sk: 'LOCK', signupId, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
         { Put: { TableName: deps.table, Item: {
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
           schoolName: input.schoolName.trim(), contactEmail: email, country: input.country, archetype: input.archetype,
@@ -145,12 +148,13 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
   const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
   if (!req) throw new SignupError('INVALID_TOKEN', 'This link is not valid');
-  if (req.status !== 'pending_verify') return { status: req.status };
 
-  const hash = sha256(token);
-  const verifyKey = { pk: key.pk, sk: `VERIFY#${hash}` };
+  // The token is checked before anything about the request is revealed. Its row outlives verification
+  // (it expires on its own), so a second click on the link still reads the status.
+  const verifyKey = { pk: key.pk, sk: `VERIFY#${sha256(token)}` };
   const row = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: verifyKey }))).Item;
   if (!row) throw new SignupError('INVALID_TOKEN', 'This link is not valid');
+  if (req.status !== 'pending_verify') return { status: req.status };
   const now = deps.now();
   if (new Date(row.expiresAt) < now) throw new SignupError('EXPIRED', 'This link has expired, sign up again');
 
@@ -162,7 +166,6 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
       UpdateExpression: 'SET #s = :next, gsi1pk = :g, verifiedAt = :at' + (pabson ? ', approvedAt = :at, gsi1sk = :sk' : '') + ' REMOVE #ttl',
       ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
       ExpressionAttributeValues: { ':pending': 'pending_verify', ':next': next, ':g': `SIGNUP#${next}`, ':at': at, ...(pabson ? { ':sk': `${at}#${signupId}` } : {}) } } },
-    { Delete: { TableName: deps.table, Key: verifyKey } },
   ];
   if (pabson) {
     items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#emis#${req.emisSchoolCode}`, sk: 'LOCK', signupId } } });
@@ -180,7 +183,7 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
       const current = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
       return { status: current?.status ?? 'pending_approval' };
     }
-    if (pabson && failed === 2) throw new SignupError('SCHOOL_TAKEN', 'A school with this IEMIS code is already registered');
+    if (pabson && failed === 1) throw new SignupError('SCHOOL_TAKEN', 'A school with this IEMIS code is already registered');
     if (pabson && failed === items.length - 1) throw new SignupError('AT_CAPACITY', 'We are at capacity right now, you are on the list');
     throw e;
   }
