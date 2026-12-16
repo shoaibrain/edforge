@@ -329,8 +329,8 @@ async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' 
       UpdateExpression: `SET #s = :next, gsi1pk = :g, #ttl = :ttl${extra.set ?? ''}${extra.remove ? ` REMOVE ${extra.remove}` : ''}`,
       ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
       ExpressionAttributeValues: { ':ap': 'approved', ':next': status, ':g': `SIGNUP#${status}`, ':ttl': ttl, ...(extra.values ?? {}) } } },
-    { Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'attribute_exists(pk)',
-      UpdateExpression: 'SET #ttl = :ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':ttl': ttl } } },
+    { Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'signupId = :id',
+      UpdateExpression: 'SET #ttl = :ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':ttl': ttl, ':id': signupId } } },
   ];
   if (extra.plan) items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: extra.plan } });
   try {
