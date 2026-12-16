@@ -1,0 +1,84 @@
+import * as cdk from 'aws-cdk-lib';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import * as path from 'path';
+import { Construct } from 'constructs';
+import { attachSchedule } from '../cdk-patterns/scheduled-target';
+import { PLATFORM_TABLE_NAME } from './platform-table';
+
+/** Fixed so analytics-stack can alarm on its errors without a cross-stack export. */
+export const PLAN_CLOCK_FUNCTION_NAME = 'edforge-plan-clock';
+/** 00:15 in Nepal: the first run of the new day, so a trial ends on its end day. */
+export const PLAN_CLOCK_SCHEDULE = 'cron(15 0 * * ? *)';
+export const PLAN_CLOCK_TIMEZONE = 'Asia/Kathmandu';
+/** Must equal PLAN_CLOCK_EVENT_SOURCE in lambda/plan-clock.ts. */
+const PLAN_CLOCK_SOURCE = 'edforge.plan-clock';
+
+export interface PlanClockProps {
+  readonly eventBusName: string;
+  readonly table: cdk.aws_dynamodb.ITable;
+  /**
+   * The free plan's active-student cap (owner decision #1952), from
+   * `CDK_PARAM_FREE_TIER_STUDENT_CAP`. Left unset, no trial ends: the clock
+   * reports it as a failure every day instead.
+   */
+  readonly freeTierActiveStudentCap?: string;
+  /** Days before the trial end that `TrialEndingSoon` goes out; the function defaults to 7. */
+  readonly trialWarningDays?: string;
+}
+
+/**
+ * #1958 slice 3c — the daily plan clock: ends trials, warns before they end,
+ * and moves overdue plans to read-only, through the platform table's GSI1
+ * sweep keys. Its rights: query GSI1, update and put rows on the platform
+ * table, and put its own two event types on the bus.
+ */
+export class PlanClock extends Construct {
+  public readonly fn: lambda.Function;
+
+  constructor(scope: Construct, id: string, props: PlanClockProps) {
+    super(scope, id);
+    const { region, account } = cdk.Stack.of(this);
+
+    const environment: Record<string, string> = { PLATFORM_TABLE_NAME, EVENT_BUS_NAME: props.eventBusName };
+    if (props.freeTierActiveStudentCap) environment.FREE_TIER_ACTIVE_STUDENT_CAP = props.freeTierActiveStudentCap;
+    if (props.trialWarningDays) environment.TRIAL_WARNING_DAYS = props.trialWarningDays;
+
+    this.fn = new lambdaNodejs.NodejsFunction(this, 'Fn', {
+      functionName: PLAN_CLOCK_FUNCTION_NAME,
+      runtime: lambda.Runtime.NODEJS_22_X,
+      entry: path.join(__dirname, 'lambda/plan-clock.ts'),
+      handler: 'handler',
+      timeout: cdk.Duration.minutes(5),
+      memorySize: 256,
+      logRetention: logs.RetentionDays.ONE_MONTH,
+      description: '#1958 — daily plan clock: trial end, trial warning, overdue to read-only.',
+      environment,
+    });
+
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'SweepPlanRows',
+      actions: ['dynamodb:Query'],
+      resources: [`${props.table.tableArn}/index/GSI1`],
+    }));
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'WritePlanRows',
+      actions: ['dynamodb:UpdateItem', 'dynamodb:PutItem'],
+      resources: [props.table.tableArn],
+    }));
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'PublishPlanEvents',
+      actions: ['events:PutEvents'],
+      resources: [`arn:aws:events:${region}:${account}:event-bus/${props.eventBusName}`],
+      conditions: { StringEquals: { 'events:source': PLAN_CLOCK_SOURCE } },
+    }));
+
+    attachSchedule(this, this.fn, {
+      schedule: PLAN_CLOCK_SCHEDULE,
+      timezone: PLAN_CLOCK_TIMEZONE,
+      description: '#1958 daily plan clock',
+    });
+  }
+}

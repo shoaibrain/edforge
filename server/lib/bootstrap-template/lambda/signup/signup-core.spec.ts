@@ -176,7 +176,11 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     const items = ok.transactions();
     const plan = items.find((i: any) => i.Put).Put;
     expect(plan.ConditionExpression).toBe('attribute_not_exists(pk)');
-    expect(plan.Item).toMatchObject({ pk: '11111111-2222-4333-8444-555555555555', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
+    expect(plan.Item).toMatchObject({
+      pk: '11111111-2222-4333-8444-555555555555', sk: 'PLAN', planCode: 'FREE_TRIAL', lifecycleState: 'trial', trialStartsOn: '2026-12-17', trialEndsOn: '2027-02-15',
+      gsi1pk: 'LIFECYCLE#trial', gsi1sk: '2027-02-15#11111111-2222-4333-8444-555555555555', version: 1,
+    });
+    expect(plan.Item.activeStudentCap).toBeUndefined();
     expect(items[0].Update.UpdateExpression).toContain('REMOVE contactEmail');
     expect(items[1].Update.Key.pk).toMatch(/^LOCK#email#/);
   });
