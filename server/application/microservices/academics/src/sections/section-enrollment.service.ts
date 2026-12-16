@@ -846,7 +846,7 @@ export class SectionEnrollmentService {
       const grade = gradeOf(e);
       return courseGrades.length === 0 || (!!grade && isGradeInList(grade, courseGrades));
     });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
 
     const items: SectionEligibleStudentDto[] = candidates.map((e) => {
       const st = byKey.get(EntityKeyBuilder.student(e.studentId));

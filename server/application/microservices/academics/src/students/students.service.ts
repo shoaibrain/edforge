@@ -1453,7 +1453,7 @@ export class StudentsService {
           
           if (value === 'withdrawn' || value === 'transferred') {
             updates.push('withdrawalDate = :withdrawalDate');
-            values[':withdrawalDate'] = new Date().toISOString().split('T')[0];
+            values[':withdrawalDate'] = await this.schoolToday(context);
           }
         } else if (key === 'guardians' && Array.isArray(value)) {
           // #503 — this SETs the whole array, so anything the client cannot
@@ -1896,7 +1896,7 @@ export class StudentsService {
       try {
         // Calculate date range for current year (use enrollment date to now)
         const startDate = currentEnrollmentDto.enrollmentDate;
-        const endDate = new Date().toISOString().split('T')[0];
+        const endDate = await this.schoolToday(context);
         
         const attSummary = await this.attendanceService.getStudentAttendanceSummary(
           studentId,
@@ -2370,9 +2370,13 @@ export class StudentsService {
   }
 
   /** The entry date of an import into `year`: today, or the year's start when it has not begun. */
-  private importEntryDate(year: AcademicYearResponse): string {
-    const today = new Date().toISOString().slice(0, 10);
+  private importEntryDate(year: AcademicYearResponse, today: string): string {
     return today < year.startDate ? year.startDate : today;
+  }
+
+  /** #1967 — the school's today in the tenant's timezone; the UTC date is a day behind Nepal until 05:45. */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null) ?? null);
   }
 
   /**
@@ -2383,10 +2387,11 @@ export class StudentsService {
    */
   private async reEnrollImportRows(rows: Array<{ outcome: string; studentId?: string; reEnrollGrade?: string; emisStudentId?: string; reasons: Array<{ code: string; field?: string; message: string }> }>, schoolId: string, year: AcademicYearResponse, context: RequestContext): Promise<number> {
     let done = 0;
+    const today = await this.schoolToday(context);
     for (const r of rows) {
       try {
         await this.enrollmentService.reEnrollStudent(
-          schoolId, year.yearId, r.studentId!, { gradeLevel: r.reEnrollGrade!, entryDate: this.importEntryDate(year), enrollmentType: 'returning' }, context,
+          schoolId, year.yearId, r.studentId!, { gradeLevel: r.reEnrollGrade!, entryDate: this.importEntryDate(year, today), enrollmentType: 'returning' }, context,
           r.emisStudentId ? { emisStudentId: r.emisStudentId } : {},
         );
         done++;

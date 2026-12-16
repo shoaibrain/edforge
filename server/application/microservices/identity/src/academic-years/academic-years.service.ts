@@ -16,6 +16,8 @@ import {
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { localIsoDate } from '@app/common-utils';
 import { queryEveryPage } from '../common/services/query-pages';
 import { claimSingleHolder } from '../common/services/single-holder';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -417,7 +419,7 @@ export class AcademicYearsService {
       );
     }
 
-    const dropped = datesLeftOutside(year.startDate, year.endDate, updateDto.startDate ?? year.startDate, updateDto.endDate ?? year.endDate, new Date().toISOString().slice(0, 10));
+    const dropped = datesLeftOutside(year.startDate, year.endDate, updateDto.startDate ?? year.startDate, updateDto.endDate ?? year.endDate, localIsoDate(await tenantTimeZone(this.dynamoDBClient, context)));
     if (dropped.length > 0 && this.termUsageReader) {
       const first = await this.termUsageReader.firstAttendanceDate(context.tenantId, schoolId, dropped);
       if (first) {
