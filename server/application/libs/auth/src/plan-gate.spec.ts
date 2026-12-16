@@ -59,6 +59,16 @@ describe('planRefusal', () => {
     expect(planRefusal('suspended', 'GET', '/auth/me')).toBeNull();
   });
 
+  it('never refuses service-to-service /internal/ routes, even suspended', () => {
+    for (const state of ['readonly', 'suspended'] as const) {
+      expect(planRefusal(state, 'POST', '/internal/webhooks/enrollment-completed')).toBeNull();
+      expect(planRefusal(state, 'POST', '/finance/internal/webhooks/enrollment-completed')).toBeNull();
+      expect(planRefusal(state, 'POST', '/internal/academic-years/y1/enrollments-closed')).toBeNull();
+    }
+    expect(planRefusal('suspended', 'POST', '/schools/s1/internal')).not.toBeNull();
+    expect(planRefusal('suspended', 'POST', '/x/internal/y')).not.toBeNull();
+  });
+
   it('does not let a prefix trick through the allowlist', () => {
     expect(planRefusal('readonly', 'POST', '/finance/schools/s1/payments/p1/void/extra')).not.toBeNull();
     expect(planRefusal('readonly', 'POST', '/evil/finance/schools/s1/payments')).not.toBeNull();
