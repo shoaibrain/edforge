@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.join(HERE, '..', 'Resources'))
 os.environ.setdefault('AWS_REGION', 'ap-south-1')
 os.environ.setdefault('AWS_DEFAULT_REGION', 'ap-south-1')
 os.environ.setdefault('POWERTOOLS_SERVICE_NAME', 'authorizer-test')
-os.environ['AUTHORIZER_ACCESS_ROLE'] = 'arn:aws:iam::000000000000:role/test'
 os.environ['IDP_DETAILS'] = json.dumps({'name': 'Cognito', 'trustedIdpParameterPath': '/edforge/tenant-idp/', 'issuerCheck': 'enforce'})
 
 tenant_authorizer = importlib.import_module('tenant_authorizer')
@@ -39,15 +38,8 @@ class FakeIdp:
         return self.result
 
 
-class FakeSts:
-    def assume_role(self, **kwargs):
-        return {'Credentials': {'AccessKeyId': 'a', 'SecretAccessKey': 's', 'SessionToken': 't'}}
-
-
 def call(monkeypatch, result):
     monkeypatch.setattr(tenant_authorizer, 'idp_authorizer_service', FakeIdp(result))
-    monkeypatch.setattr(tenant_authorizer, 'sts_client', FakeSts())
-    monkeypatch.setattr(tenant_authorizer.auth_manager, 'getPolicyForUser', lambda *a: '{}')
     return tenant_authorizer.lambda_handler(
         {'authorizationToken': 'Bearer x.y.z', 'methodArn': 'arn:aws:execute-api:ap-south-1:000000000000:api123/prod/GET/analytics/x', 'headers': {}},
         None,
@@ -62,6 +54,13 @@ def test_context_carries_the_verified_claims(monkeypatch):
     assert context['email'] == 'user@example.test'
     assert context['userRole'] == 'TenantAdmin'
     assert all(isinstance(v, str) for v in context.values())
+
+
+def test_context_carries_no_aws_credentials(monkeypatch):
+    context = call(monkeypatch, dict(CLAIMS))['context']
+    for key in ('accesskey', 'secretkey', 'sessiontoken'):
+        assert key not in context
+    assert not hasattr(tenant_authorizer, 'sts_client')
 
 
 @pytest.mark.parametrize('tier,expected_tier,expected_path', [

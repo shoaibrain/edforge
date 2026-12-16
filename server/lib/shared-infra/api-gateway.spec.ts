@@ -51,7 +51,6 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3 / Wave 2A
         Variables: {
           IDP_DETAILS: Match.anyValue(),
           CORS_ALLOWED_ORIGINS: 'https://test.edforge.app',
-          AUTHORIZER_ACCESS_ROLE: Match.anyValue(),
         },
       },
     }));
@@ -64,15 +63,13 @@ describe('ApiGateway construct — shared tenant authorizer only (C6.3 / Wave 2A
     expect(construct.authorizerFunction).toBeDefined();
   });
 
-  it('gives the authorizer a tenant-scoped access role it alone may assume', () => {
-    template.hasResourceProperties('AWS::IAM::Role', Match.objectLike({
-      AssumeRolePolicyDocument: Match.objectLike({
-        Statement: Match.arrayWith([
-          Match.objectLike({ Action: 'sts:AssumeRole', Principal: { AWS: Match.anyValue() } }),
-        ]),
-      }),
-    }));
-    expect(construct.tenantScopedAccessRole).toBeDefined();
+  it('mints no AWS credentials in the authorizer: no role for it to assume, no role ARN in its environment', () => {
+    const roles = Object.values(template.findResources('AWS::IAM::Role')) as Array<{ Properties: { AssumeRolePolicyDocument: unknown } }>;
+    expect(roles.filter((r) => JSON.stringify(r.Properties.AssumeRolePolicyDocument).includes('"AWS"'))).toHaveLength(0);
+    const fn = (Object.values(template.findResources('AWS::Lambda::Function')) as Array<{ Properties: Record<string, any> }>)
+      .map((r) => r.Properties)
+      .find((p) => p.Environment?.Variables?.IDP_DETAILS);
+    expect(fn.Environment.Variables.AUTHORIZER_ACCESS_ROLE).toBeUndefined();
   });
 
   it('keeps 30-day retention on the authorizer log group and nothing else to retain', () => {

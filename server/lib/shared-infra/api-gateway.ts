@@ -14,7 +14,6 @@ interface ApiGatewayProps {
 }
 
 export class ApiGateway extends Construct {
-  public readonly tenantScopedAccessRole: cdk.aws_iam.Role;
   /**
    * Authorizer Lambda function exposed so downstream stacks (e.g.,
    * analytics-stack) can attach the same authorizer to additional methods
@@ -73,16 +72,6 @@ export class ApiGateway extends Construct {
         CORS_ALLOWED_ORIGINS: props.corsAllowedOrigins,
       }
     });
-    if (!authorizerFunction.role?.roleArn) {
-      throw new Error('AuthorizerFunction roleArn is undefined');
-    }
-    this.tenantScopedAccessRole = new cdk.aws_iam.Role(this, 'AuthorizerAccessRole', {
-      assumedBy: new cdk.aws_iam.ArnPrincipal(authorizerFunction.role?.roleArn)
-    });
-    authorizerFunction.addEnvironment(
-      'AUTHORIZER_ACCESS_ROLE',
-      this.tenantScopedAccessRole.roleArn
-    );
     (this as { -readonly [K in keyof this]: this[K] }).authorizerFunction =
       authorizerFunction;
   }
