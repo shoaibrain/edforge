@@ -116,7 +116,7 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
         { Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#email#${emailHash}`, sk: 'LOCK', signupId, ttl: epoch(now) + 30 * 24 * HOUR } } },
         { Put: { TableName: deps.table, Item: {
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
-          tenantName: input.schoolName.trim(), email, country: input.country, archetype: input.archetype,
+          schoolName: input.schoolName.trim(), contactEmail: email, country: input.country, archetype: input.archetype,
           emisSchoolCode: input.archetype === 'PABSON' ? input.emisSchoolCode : undefined, createdAt,
           ttl: epoch(now) + 30 * 24 * HOUR,
         } } },
@@ -178,7 +178,7 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
 }
 
 async function emit(req: Record<string, any>, signupId: string, deps: SignupDeps) {
-  await deps.emitVerified({ signupId, tenantName: req.tenantName, email: req.email, country: req.country, archetype: req.archetype });
+  await deps.emitVerified({ signupId, tenantName: req.schoolName, email: req.contactEmail, country: req.country, archetype: req.archetype });
 }
 
 /** Owner approval of a verified GENERIC school (no automatic lock: no verifiable identifier yet). */

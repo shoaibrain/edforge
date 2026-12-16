@@ -18,7 +18,7 @@ function setup(responses: Record<string, (cmd: any) => any> = {}) {
 }
 const canceled = (codes: Array<string | undefined>) =>
   Object.assign(new Error('c'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) });
-const pendingReq = (over: object = {}) => ({ pk: 'SIGNUP#sid-1', sk: 'REQUEST', status: 'pending_verify', archetype: 'PABSON', emisSchoolCode: '12345', tenantName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', ...over });
+const pendingReq = (over: object = {}) => ({ pk: 'SIGNUP#sid-1', sk: 'REQUEST', status: 'pending_verify', archetype: 'PABSON', emisSchoolCode: '12345', schoolName: 'Saraswati School', contactEmail: 'head@school.edu.np', country: 'NPL', ...over });
 const verifyResponses = (req: object, expiresAt = '2026-12-18T08:00:00.000Z') => {
   let n = 0;
   return { GetCommand: () => (n++ === 0 ? { Item: req } : { Item: { sk: 'VERIFY#x', expiresAt } }) };
