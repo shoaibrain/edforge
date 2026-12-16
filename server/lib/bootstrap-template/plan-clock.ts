@@ -34,8 +34,8 @@ export interface PlanClockProps {
 /**
  * #1958 slice 3c — the daily plan clock: ends trials, warns before they end,
  * and moves overdue plans to read-only, through the platform table's GSI1
- * sweep keys. Its rights: query GSI1, update and put rows on the platform
- * table, and put its own two event types on the bus.
+ * sweep keys. Its rights: query GSI1; update, put and delete tenant-keyed rows
+ * (plan, audit, event outbox) on the platform table; and put its own two event types on the bus.
  */
 export class PlanClock extends Construct {
   public readonly fn: lambda.Function;
@@ -67,9 +67,9 @@ export class PlanClock extends Construct {
     }));
     this.fn.addToRolePolicy(new iam.PolicyStatement({
       sid: 'WritePlanRows',
-      actions: ['dynamodb:UpdateItem', 'dynamodb:PutItem'],
+      actions: ['dynamodb:UpdateItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem'],
       resources: [props.table.tableArn],
-      // Plan and audit rows are keyed by the tenant UUID; SIGNUP#, LOCK#, RATE# and PLATFORM# rows stay out of reach.
+      // Plan, audit and outbox rows are keyed by the tenant UUID; SIGNUP#, LOCK#, RATE# and PLATFORM# rows stay out of reach.
       conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } },
     }));
     this.fn.addToRolePolicy(new iam.PolicyStatement({
