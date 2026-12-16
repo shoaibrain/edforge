@@ -449,12 +449,14 @@ export class AnalyticsStack extends cdk.Stack {
     }
     controlPlaneTerms.documents = this.documentsStorage.failureMetric;
     // A verified sign-up that outlived its retries parks in this DLQ (fixed name, controlplane-stack).
+    // Messages sent per period, not depth: a parked message must not hold the shared alarm in ALARM
+    // and hide the next lifecycle or document-scan error.
     controlPlaneTerms.signupDlq = new cloudwatch.Metric({
       namespace: 'AWS/SQS',
-      metricName: 'ApproximateNumberOfMessagesVisible',
+      metricName: 'NumberOfMessagesSent',
       dimensionsMap: { QueueName: 'edforge-signup-provisioner-dlq' },
       period: cdk.Duration.minutes(5),
-      statistic: 'Maximum',
+      statistic: 'Sum',
     });
     const controlPlaneErrorsAlarm = new cloudwatch.Alarm(this, 'TenantSeederErrorAlarm', {
       alarmName: 'edforge-control-plane-functions-errors',
