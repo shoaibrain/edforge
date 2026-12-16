@@ -400,6 +400,10 @@ export class StudentsController {
       if (body.enrollInAcademicYearId) {
         throw new BadRequestException({ code: 'IMPORT_ENROLL_NEEDS_BACKGROUND', message: 'Enrolling on import runs as a background job; send background: true' });
       }
+      // Placement joins one classroom at a time and cannot fit the API's 29 s.
+      if (body.students.some((r) => String(r.section ?? r.sectionName ?? '').trim())) {
+        throw new BadRequestException({ code: 'IMPORT_SECTION_NEEDS_BACKGROUND', message: 'Placing students in sections runs as a background job with an academic year; send background: true and enrollInAcademicYearId' });
+      }
       return this.studentsService.importStudents(body.students, body.schoolId, context);
     }
     const job = await this.studentsService.startGenericImportJob(body.students, body.schoolId, context, body.enrollInAcademicYearId);
