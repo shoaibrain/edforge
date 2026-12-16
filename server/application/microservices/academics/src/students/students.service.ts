@@ -2384,7 +2384,8 @@ export class StudentsService {
       if (year) {
         const returningRows = classified.filter((r) => r.outcome === 'update');
         enrolled += await this.reEnrollImportRows(returningRows, schoolId, year, context);
-        for (const r of returningRows.filter((x) => x.outcome === 'update')) {
+        const toPlace = [...returningRows.filter((x) => x.outcome === 'update'), ...classified.filter((r) => r.outcome === 'skip' && r.sectionIds?.length)];
+        for (const r of toPlace) {
           if (await this.placeImportRow(r, schoolId, context)) placed++;
         }
       }
@@ -2398,10 +2399,11 @@ export class StudentsService {
   }
 
   /**
-   * Join an enrolled import row's student to each classroom of its section,
-   * through the one-student enroll with all its checks. A refusal is kept on
+   * Join an import row's student to each classroom of its section, through
+   * the one-student enroll with all its checks. A classroom the student is
+   * already in counts as joined, so a rerun converges. A refusal is kept on
    * the row as a warning; the student and their year enrollment stay.
-   * Returns whether at least one classroom was joined.
+   * Returns whether the student is in at least one of the classrooms.
    */
   private async placeImportRow(r: ClassifiedRow, schoolId: string, context: RequestContext): Promise<boolean> {
     if (!r.sectionIds?.length || !r.studentId) return false;
@@ -2412,6 +2414,7 @@ export class StudentsService {
         await this.sectionEnrollmentService.enrollStudent(sectionId, schoolId, r.studentId, context);
       } catch (err) {
         const code = (err as { response?: { code?: string } }).response?.code;
+        if (code === 'SECTION_STUDENT_ALREADY_ENROLLED') continue;
         refused.push(code ?? (err as Error).message);
       }
     }

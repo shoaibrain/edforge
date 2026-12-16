@@ -39,6 +39,13 @@ describe('section placement on import', () => {
     expect([here.outcome, here.reasons[0].code]).toEqual(['skip', 'already_here']);
   });
 
+  it('a row already on the roster keeps its section classrooms, so a rerun places it; an unknown section is noted on the skip', () => {
+    const [here] = classifyGenericRows([row({ section: 'A' })], SCHOOL, [onRoster()], { classrooms });
+    expect([here.outcome, here.studentId, here.sectionIds]).toEqual(['skip', 'here-1', ['math-3a', 'nep-3a']]);
+    const [unknown] = classifyGenericRows([row({ section: 'Q' })], SCHOOL, [onRoster()], { classrooms });
+    expect([unknown.outcome, unknown.sectionIds, unknown.reasons.map((x) => x.code)]).toEqual(['skip', undefined, ['already_here', 'section_not_found']]);
+  });
+
   it('a returning student is re-enrolled with the section classrooms, or held when the section is unknown', () => {
     const leaver = onRoster({ status: 'withdrawn' });
     const [back] = classifyGenericRows([row({ section: 'B' })], SCHOOL, [leaver], { returning: { yearChosen: true }, classrooms });
@@ -110,10 +117,33 @@ describe('StudentsService placeImportRow', () => {
     expect(r.reasons).toEqual([{ code: 'section_enroll_failed', field: 'section', message: 'Joined 0 of 2 classrooms; refused: SECTION_AT_CAPACITY' }]);
   });
 
+  it('a classroom the student is already in counts as joined, so a rerun converges without a warning', async () => {
+    const enroll = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('dup'), { response: { code: 'SECTION_STUDENT_ALREADY_ENROLLED' } }))
+      .mockResolvedValueOnce({});
+    const r = { row: 1, outcome: 'skip', reasons: [], matches: [], studentId: 's1', sectionIds: ['a', 'b'] } as any;
+    await expect(build(enroll).placeImportRow(r, SCHOOL, ctx)).resolves.toBe(true);
+    expect(r.reasons).toEqual([]);
+  });
+
   it('does nothing for a row without classrooms or without a written student', async () => {
     const enroll = jest.fn();
     await expect(build(enroll).placeImportRow({ sectionIds: ['a'] } as any, SCHOOL, ctx)).resolves.toBe(false);
     await expect(build(enroll).placeImportRow({ studentId: 's1' } as any, SCHOOL, ctx)).resolves.toBe(false);
     expect(enroll).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /academics/students/import with a section column', () => {
+  it('the synchronous path refuses it; placement runs as a background job', async () => {
+    const { StudentsController } = await import('./students.controller');
+    const service = { importStudents: jest.fn() };
+    const ctrl = new (StudentsController as any)(service, {}, {}, {}, {}, {}, {}, {});
+    ctrl.buildContext = () => ({ tenantId: 't', userId: 'u' });
+    await expect(ctrl.importStudents({ students: [row({ section: 'A' })], schoolId: SCHOOL }, {}, { headers: {} }, { status: jest.fn() }))
+      .rejects.toMatchObject({ response: { code: 'IMPORT_SECTION_NEEDS_BACKGROUND' } });
+    expect(service.importStudents).not.toHaveBeenCalled();
+    await ctrl.importStudents({ students: [row({ section: 'A' })], schoolId: SCHOOL, dryRun: true }, {}, { headers: {} }, { status: jest.fn() });
+    expect(service.importStudents).toHaveBeenCalledTimes(1);
   });
 });

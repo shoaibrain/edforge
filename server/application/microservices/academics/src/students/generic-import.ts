@@ -117,7 +117,6 @@ export function classifyGenericRows(
     }
     const section = text(raw.section || raw.sectionName);
     const sectionIds = section && options.classrooms ? options.classrooms.get(placementKey(gradeLevel, section)) : undefined;
-    // A row the roster already holds is skipped whatever its section says.
     const sectionFix = !section ? undefined
       : !options.classrooms ? fix('section_needs_year', 'section', 'Choose the academic year to place students in their section')
         : !sectionIds?.length ? fix('section_not_found', 'section', `No open classroom of grade ${gradeLevel} is named section "${section}" in the chosen year`)
@@ -139,9 +138,11 @@ export function classifyGenericRows(
         : { row, outcome: 'fix', matches, studentId: back.studentId, reasons: [reason('returning_needs_year', 'A student who left: choose the academic year to re-enroll them into', { studentIds: [back.studentId] })] };
     }
     if (high.length) {
+      // Still placed in its section's classrooms, so a rerun after a timeout or a redelivery converges.
       return {
         row, outcome: 'skip', matches, studentId: high[0].student.studentId,
-        reasons: [reason('already_here', high[0].match.reason, { studentIds: high.map((m) => m.student.studentId) })],
+        ...(sectionIds?.length && !sectionFix && { sectionIds }),
+        reasons: [reason('already_here', high[0].match.reason, { studentIds: high.map((m) => m.student.studentId) }), ...(sectionFix?.reasons ?? [])],
       };
     }
     if (sectionFix) return { ...sectionFix, matches };
