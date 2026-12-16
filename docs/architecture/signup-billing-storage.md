@@ -140,7 +140,7 @@ Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 
 
 ## 8. Open questions
 
-1. **Public sign-up hand-off (L1).** The owner's review agrees with the first option. How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
+1. **Public sign-up hand-off (L1).** The independent backend review agrees with the first option; the owner has not decided. How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
 2. **Registration number.** What identifier does a school have that can be locked for one-tenant-per-school (NV)?
 3. **What "active student" means** for the cap and the invoice, and whether a withdrawn-then-readmitted student counts twice in a year (#1952).
 4. **Who may change `METADATA.status`** after this change (section 5).
