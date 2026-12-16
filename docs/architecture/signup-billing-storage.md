@@ -6,7 +6,7 @@ Status: design for review, 2026-12-16. Read from `origin/main` a20d12a. Extends 
 ## 1. Decisions
 
 1. **A new small platform table, `edforge-platform-basic`, in `controlplane-stack`.** It holds sign-up requests, abuse counters, entitlements, the usage meter and (later) plan invoices. It is not one of the three service tables and not an SBT table.
-2. **Entitlements leave the tenant's own partition.** Verified today: `PATCH /tenants/:tenantId` is open to a `TenantAdmin` of that tenant and writes `status` (`tenants.service.ts:142`) and merges `features` (`:481`) on the `METADATA` row. So a school can already flip its own status. Plan, trial and cap fields must not go on that row.
+2. **Entitlements leave the tenant's own partition.** Verified today: `PATCH /tenants/:tenantId` is open to a `TenantAdmin` of that tenant and writes `status` (`tenants.service.ts:142`) on its own `METADATA` row. This is **latent, not a live bypass**: nothing reads `METADATA.status` to decide access (the only readers map it into the response, `:93` and `:569`), and `features` on that path is the school's own workspace toggle. It becomes a bypass the day anything reads `status` for access. Plan, trial and cap fields therefore must not go on that row, and the `status` write is closed in the next identity change, before slice 2: drop the branch from `updateTenant`, or make `status` an `immutableField` in `updateTenantSchema` (a shared-types bump, so serialise it after 0.122.0), with a spec that a `TenantAdmin` PATCH carrying `status` is refused. The tenant frontend does not call `updateTenant`, so refusing the field breaks nothing.
 3. **Tenants read their entitlement but cannot write it.** One IAM statement on the platform table gives the tenant-scoped service roles `GetItem` and `Query` only, with the same `LeadingKeys = ${aws:PrincipalTag/tenant}` condition as the service tables, and no index access.
 4. **No new GSI on the three service tables.** The platform table is created with its one GSI at creation time, which DynamoDB allows.
 5. **Platform rows are never reachable with tenant credentials.** Their partition keys do not equal a tenant id, so the `LeadingKeys` condition excludes them.
@@ -54,7 +54,7 @@ Every transition is a conditional `UpdateItem` on `version` and writes an audit 
 
 Written **once a day by a job**, never per request: `activeStudents`, `storageBytes`, `messages`, `requests`. Request counts come from API Gateway metrics or access logs. An `ADD` on every API request would double the write cost per call and put a tenant's whole traffic on one item.
 
-Active students: the job counts enrolled, non-withdrawn students per tenant. The count query against the academics table is NV; read the enrollment entity and its indexes before building, and measure the read cost on a tenant of about 1,000 students. The snapshot is what the quota reads. Enrollment create checks the snapshot, and only when it is within 10 percent of the cap does it confirm with a live count before refusing.
+Active students: **academics keeps a per-tenant counter** in the tenant's own partition, an atomic `ADD` on enrollment create and withdraw. The daily job reads that one item per tenant and copies it into the `USAGE` row. The job must not read tenant academics rows: that would give a platform role read access to every tenant's student data (personal data, Red Line 2 territory). Drift is reconciled periodically by a job running with tenant-scoped credentials. The counter item's key and where enrollment create and withdraw can maintain it atomically are NV; read the enrollment service before building. Enrollment create checks the snapshot against the cap.
 
 ### 3.3 Plan invoice (tenant-readable, provisional)
 
@@ -98,13 +98,13 @@ Not stored: the disposable-e-mail list (a static list shipped with the function)
 
 ## 4. Flows
 
-**Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. A verified e-mail moves it to `pending_approval` (owner tap, optional per #1958) or straight to `approved`. Approval, in one transaction, assigns the tenant id, increments the trial counter, writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days), and sets the status.
+**Sign-up.** Public function checks the CAPTCHA, then in one transaction: puts the request (`pending_verify`), puts the e-mail lock, increments the IP and e-mail windows. A verified e-mail moves it to `pending_approval` (owner tap, optional per #1958) or straight to `approved`. Approval, run by the non-public approval function, in one transaction, assigns the tenant id, increments the trial counter, writes the `PLAN` row (`lifecycleState = trial`, `trialEndsOn` = start + 60 days), and sets the status.
 
 **Hand-off to provisioning.** Today provisioning starts from `POST /tenants` on the control-plane API, which is behind the system-admin pool; the provisioner reacts to `sbt_aws_onboardingRequest`. A public sign-up has no admin token. **Open question 1** below. Either way the existing provisioner and seeder run unchanged, and the seeder stops being the source of plan state.
 
 **Daily job.** Writes the `USAGE` row, advances `lifecycleState` by the dates in the `PLAN` row (trial to overdue, overdue to readonly), and keeps the sweep keys in step.
 
-**Enforcement.** Tenant services read `{tenantId}/PLAN` with `GetItem` and cache it for 60 seconds per warm environment. `readonly` rejects writes with one error code; `suspended` rejects everything but login and the invoice screen. The cache means a state change takes up to a minute to bite, which is acceptable for billing.
+**Enforcement.** Tenant services read `{tenantId}/PLAN` with `GetItem` and cache it for 60 seconds per warm environment. `readonly` refuses setup and new-module writes with one error code, but **payments, receipts and refunds stay allowed**, so an overdue school can still record parents' fee payments (the default; an owner product call). The check lives in one shared guard in `libs/auth` used by all three services, not in each controller, and the cross-tenant route suite (#1969) includes it so a route that skips it shows up. `suspended` rejects everything but login and the invoice screen. The cache means a state change takes up to a minute to bite, which is acceptable for billing.
 
 ## 5. Existing fields that must change
 
@@ -117,12 +117,13 @@ Not stored: the disposable-e-mail list (a static list shipped with the function)
 | Principal | Rights on `edforge-platform-basic` |
 |---|---|
 | Tenant-scoped service roles (identity, academics, finance) | `GetItem`, `Query` on the table ARN only, `LeadingKeys = ${aws:PrincipalTag/tenant}`; no `index/*` |
-| Sign-up function | read and write `SIGNUP#`, `LOCK#`, `RATE#`, `PLATFORM#CAPS`; no tenant partitions except creating the `PLAN` row at approval |
+| Public sign-up function | read and write `SIGNUP#`, `LOCK#`, `RATE#` only. It is internet-facing, so it holds no right on tenant partitions or on `PLATFORM#CAPS` |
+| Approval function (not public) | the approval transaction: tenant id, `PLATFORM#CAPS` increment, `PLAN` row, status change. May be the provisioner |
 | Provisioner | write the `PLAN` row; read `SIGNUP#` |
-| Daily job | read and write tenant `PLAN` and `USAGE` rows, `index/GSI1` query |
+| Daily job | read and write tenant `PLAN` and `USAGE` rows, `index/GSI1` query; reads the per-tenant student counter, never academics rows |
 | Billing job (#1860, later) | invoice rows and the sequence row |
 
-Every principal gets its own statement; none gets `dynamodb:*`.
+Every principal gets its own statement; none gets `dynamodb:*`. The tenant-role statement must be written exactly like the service-table one: `ForAllValues:StringEquals` on `dynamodb:LeadingKeys` with `${aws:PrincipalTag/tenant}`, actions `GetItem` and `Query`, table ARN only. A synth snapshot test asserts the statement, because an empty `tenant-template-stack-basic` diff would hide a missing grant.
 
 Order (CLAUDE.md change-to-deploy matrix): (1) `controlplane-stack` creates the table and the platform-role grants. (2) `tenant-template-stack-basic` adds the tenant-role read statement and the table-name environment variable in `service-info.txt`. (3) Service code that reads the plan ships with that stack. The `cdk diff` for step 2 must show the IAM statement; per the cross-service trap, an empty diff means the grant is missing. Both steps are Tier 2 (new table, IAM). A `controlplane-stack` deploy rebuilds AdminWeb through CodePipeline, so run the bundle-init simulation first only if AdminWeb inputs changed; this change should not touch them.
 
@@ -139,7 +140,7 @@ Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 
 
 ## 8. Open questions
 
-1. **Public sign-up hand-off (L1).** How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
+1. **Public sign-up hand-off (L1).** The owner's review agrees with the first option. How does an unauthenticated sign-up reach the provisioner? Options: a machine client in the control-plane Cognito pool with a narrow scope that calls the existing `POST /tenants`; or the sign-up function puts the onboarding event on the SBT bus itself. The first keeps SBT's registration record; the second depends on how the registration service treats an event with no registration (NV, package not installed). I recommend the first.
 2. **Registration number.** What identifier does a school have that can be locked for one-tenant-per-school (NV)?
 3. **What "active student" means** for the cap and the invoice, and whether a withdrawn-then-readmitted student counts twice in a year (#1952).
 4. **Who may change `METADATA.status`** after this change (section 5).
