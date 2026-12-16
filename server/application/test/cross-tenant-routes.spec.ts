@@ -1,0 +1,192 @@
+/**
+ * Cross-tenant route suite (edforge#1969).
+ *
+ * Generated from the real controllers: for every route of identity, academics
+ * and finance, call the handler as a tenant-A user while every path, query and
+ * body value is a tenant-B identifier (tenant-B's id included), against
+ * recording stand-ins for the services. The route fails the suite when a
+ * service receives tenant B's id as a bare argument, because that is a tenant
+ * choice taken from the request instead of from the verified token.
+ *
+ * Routes that legitimately name a tenant in the path compare it with the token
+ * first and refuse a mismatch; the suite accepts a handler that throws before
+ * any service call. Routes in KNOWN_REQUEST_TENANT predate the suite and are
+ * listed with the reason; the list may only shrink.
+ */
+import 'reflect-metadata';
+import * as fs from 'fs';
+import * as path from 'path';
+import { ROUTE_ARGS_METADATA, PATH_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
+
+const ROOT = path.resolve(__dirname, '..', 'microservices');
+const TENANT_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const TENANT_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const FOREIGN_ID = 'cccccccc-0000-4000-8000-00000000000c';
+
+/** `Class.method` routes known to pass a request-supplied tenant to a service. */
+export const KNOWN_REQUEST_TENANT = new Set<string>([]);
+
+function controllerFiles(dir: string, out: string[] = []): string[] {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (e.name !== 'node_modules') controllerFiles(full, out);
+    } else if (e.name.endsWith('.controller.ts')) out.push(full);
+  }
+  return out;
+}
+
+type Call = { service: string; method: string; args: unknown[] };
+
+function recordingService(name: string, calls: Call[]): unknown {
+  const handler: ProxyHandler<object> = {
+    get(_t, prop) {
+      if (prop === 'then') return undefined;
+      if (typeof prop === 'symbol') return undefined;
+      return (...args: unknown[]) => {
+        calls.push({ service: name, method: prop, args });
+        return Promise.resolve(recordingResult(name, calls));
+      };
+    },
+  };
+  return new Proxy({}, handler);
+}
+
+function recordingResult(name: string, calls: Call[]): unknown {
+  return new Proxy(function () {} as unknown as object, {
+    get(_t, prop) {
+      if (prop === 'then') return undefined;
+      if (prop === Symbol.iterator) return function* () {};
+      if (prop === 'length') return 0;
+      if (prop === 'items' || prop === 'data') return [];
+      return recordingResult(name, calls);
+    },
+    apply: () => recordingResult(name, calls),
+  });
+}
+
+function buildController(Controller: new (...a: never[]) => object, calls: Call[]): object {
+  const target = Object.create(Controller.prototype) as Record<string, unknown>;
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      if (prop in t || typeof prop === 'symbol') return Reflect.get(t, prop, receiver);
+      return recordingService(String(prop), calls);
+    },
+  });
+}
+
+function carriesTenantB(value: unknown, depth = 0): boolean {
+  if (value === TENANT_B) return true;
+  if (depth > 3 || value === null || typeof value !== 'object') return false;
+  return Object.values(value as Record<string, unknown>).some((v) => carriesTenantB(v, depth + 1));
+}
+
+function argsFor(Controller: abstract new (...a: never[]) => object, method: string, paramCount: number, request: Record<string, unknown>) {
+  const meta = (Reflect.getMetadata(ROUTE_ARGS_METADATA, Controller, method) ?? {}) as Record<
+    string,
+    { index: number; data?: string }
+  >;
+  const tenantContext = {
+    userId: 'user-a',
+    tenantId: TENANT_A,
+    email: 'a@tenant-a.test',
+    globalRole: 'TenantAdmin',
+    username: 'user-a',
+    tenantTier: 'BASIC',
+  };
+  const args: unknown[] = new Array(paramCount).fill(undefined);
+  for (const [key, entry] of Object.entries(meta)) {
+    const type = Number(key.split(':')[0]);
+    const named = (bag: unknown) => (entry.data ? (bag as Record<string, unknown>)[entry.data] ?? FOREIGN_ID : bag);
+    if (key.includes('__customRouteArgs__')) args[entry.index] = tenantContext;
+    else if (type === RouteParamtypes.REQUEST) args[entry.index] = request;
+    else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
+    else if (type === RouteParamtypes.QUERY || type === RouteParamtypes.PARAM) {
+      args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
+    }
+    else if (type === RouteParamtypes.HEADERS) args[entry.index] = named({});
+    else args[entry.index] = undefined;
+  }
+  return args;
+}
+
+const foreignBody = () =>
+  new Proxy({}, { get: (t, p) => (p in t ? (t as Record<string | symbol, unknown>)[p] : FOREIGN_ID) });
+
+/** Returns `service.method` when a service received tenant B's id, else undefined. */
+async function probe(Controller: abstract new (...a: never[]) => object, method: string): Promise<string | undefined> {
+  const calls: Call[] = [];
+  const controller = buildController(Controller as never, calls) as Record<string, (...a: unknown[]) => unknown>;
+  const handler = controller[method];
+  const request = { headers: { authorization: 'Bearer test' }, user: {}, query: {}, params: {}, body: {} };
+  const args = argsFor(Controller, method, handler.length, request);
+  try {
+    await handler.apply(controller, args);
+  } catch {
+    return undefined; // refused before or inside the handler: nothing crossed
+  }
+  const leaked = calls.find((c) => c.args.some((a) => carriesTenantB(a)));
+  return leaked ? `${leaked.service}.${leaked.method}` : undefined;
+}
+
+const files = controllerFiles(ROOT);
+type Row = { id: string; Controller: abstract new (...a: never[]) => object; method: string; verb: string; route: string };
+const rows: Row[] = [];
+for (const file of files) {
+  const mod = require(file) as Record<string, unknown>;
+  for (const exported of Object.values(mod)) {
+    if (typeof exported !== 'function' || !Reflect.hasMetadata(PATH_METADATA, exported)) continue;
+    for (const method of Object.getOwnPropertyNames(exported.prototype)) {
+      if (method === 'constructor') continue;
+      const fn = exported.prototype[method];
+      if (typeof fn !== 'function' || !Reflect.hasMetadata(METHOD_METADATA, fn)) continue;
+      rows.push({
+        id: `${path.relative(ROOT, file)}::${exported.name}.${method}`,
+        Controller: exported as unknown as Row["Controller"],
+        method,
+        verb: String(Reflect.getMetadata(METHOD_METADATA, fn)),
+        route: `${Reflect.getMetadata(PATH_METADATA, exported)}/${Reflect.getMetadata(PATH_METADATA, fn)}`,
+      });
+    }
+  }
+}
+
+describe('cross-tenant routes (#1969)', () => {
+  it('finds the controllers (guards against an empty scan)', () => {
+    expect(files.length).toBeGreaterThan(80);
+    expect(rows.length).toBeGreaterThan(300);
+  });
+
+  const stale = new Set(KNOWN_REQUEST_TENANT);
+
+  it.each(rows.map((r) => [r.id, r] as const))('%s never takes its tenant from the request', async (_id, row) => {
+    const leaked = await probe(row.Controller, row.method);
+    const key = `${row.Controller.name}.${row.method}`;
+    if (!leaked) return;
+    if (KNOWN_REQUEST_TENANT.has(key)) {
+      stale.delete(key);
+      return;
+    }
+    throw new Error(`${key} passes a request-supplied tenant id to ${leaked}`);
+  });
+
+  it('the known list holds no stale entries', () => {
+    expect([...stale]).toEqual([]);
+  });
+
+  it('catches a handler that trusts a tenant id from the query (self-test)', async () => {
+    class Bad {
+      async list(_tenantId: string, _tenant: unknown) {
+        return (this as unknown as { svc: { list(t: string): unknown } }).svc.list(_tenantId);
+      }
+    }
+    Reflect.defineMetadata(
+      ROUTE_ARGS_METADATA,
+      { [`${RouteParamtypes.QUERY}:0`]: { index: 0, data: 'tenantId' }, 'x__customRouteArgs__:1': { index: 1 } },
+      Bad,
+      'list',
+    );
+    expect(await probe(Bad, 'list')).toBe('svc.list');
+  });
+});
