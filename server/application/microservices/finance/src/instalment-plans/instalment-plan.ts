@@ -18,6 +18,8 @@ export type PlanState = 'active' | 'completed' | 'broken';
 export interface InstalmentStatus extends InstalmentInput {
   seq: number;
   state: InstalmentState;
+  /** What still has to be paid for this instalment's running total to be met; 0 once kept. */
+  owed: number;
 }
 
 export interface PlanStatus {
@@ -99,7 +101,7 @@ export function planStatus(
       : today > addDays(i.dueDate, graceDays) ? 'late'
       : today >= i.dueDate ? 'due'
       : 'upcoming';
-    return { seq: k + 1, dueDate: i.dueDate, amount: i.amount, state };
+    return { seq: k + 1, dueDate: i.dueDate, amount: i.amount, state, owed: state === 'kept' ? 0 : Math.max(0, subMoney(target, paidSincePlan)) };
   });
   const state: PlanState = out.some((i) => i.state === 'late') ? 'broken' : out.every((i) => i.state === 'kept') ? 'completed' : 'active';
   return { state, instalments: out, paidSincePlan, remaining: Math.max(0, subMoney(target, paidSincePlan)) };

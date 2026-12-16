@@ -13,6 +13,7 @@
 import { z } from 'zod';
 import { ledgerEntryTypeEnum, moneyAmount } from './common';
 import { uuidSchema } from '../common';
+import { instalmentPlanSchema, reminderSuggestionSchema } from './instalment-plan.schema';
 
 // ============================================================================
 // STUDENT ACCOUNT RESPONSE
@@ -109,7 +110,7 @@ export const billingAccountResponseSchema = z.object({
     priority: z.enum(['high', 'medium', 'low', 'none']),
     score: z.number().int().nonnegative(),
     reasons: z.array(z.object({
-      code: z.enum(['DAYS_LATE', 'NEVER_PAID', 'NO_RECENT_PAYMENT', 'PREVIOUS_DUES', 'HIGH_BALANCE', 'ON_AGREEMENT', 'PROMISE_BROKEN', 'PROMISE_PENDING', 'REMINDED_RECENTLY']),
+      code: z.enum(['DAYS_LATE', 'NEVER_PAID', 'NO_RECENT_PAYMENT', 'PREVIOUS_DUES', 'HIGH_BALANCE', 'ON_AGREEMENT', 'PROMISE_BROKEN', 'PROMISE_PENDING', 'PLAN_BROKEN', 'ON_PLAN', 'REMINDED_RECENTLY']),
       points: z.number().int(),
       value: z.number().optional(),
     })),
@@ -122,6 +123,9 @@ export const billingAccountResponseSchema = z.object({
     promisedDate: z.string(),
     state: z.enum(['pending', 'kept', 'broken', 'cancelled', 'superseded']),
   }).optional(),
+  // #1875 — the live instalment plan, and the reminder to offer now (list view only).
+  instalmentPlan: instalmentPlanSchema.optional(),
+  reminder: reminderSuggestionSchema.optional(),
   /** Earliest `dueDate` among the open invoices not yet past due. */
   nextDueDate: z.string().optional(),
   studentNumber: z.string().optional(),

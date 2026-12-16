@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { InstalmentPlansService } from './instalment-plans.service';
-import { createInstalmentPlanSchema } from './instalment-plan.schema';
+import { createInstalmentPlanSchema } from '@aibrains/shared-types';
 import { plansOf } from './plan-view';
 
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'Accountant' } as any;
@@ -17,7 +17,8 @@ function build(account: unknown = { balance: 6000, totalPaid: 700 }, stored: any
     queryGSI: jest.fn(async () => ({ items: stored, hasMore: false })),
   };
   const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
-  return { service: new InstalmentPlansService(ddb, identity), ddb };
+  const audit: any = { emit: jest.fn() };
+  return { service: new InstalmentPlansService(ddb, identity, audit), ddb, audit };
 }
 
 const row = (o: any) => ({ rowId: 'p1', kind: 'plan', schoolId: S, studentId: STU, createdAt: '2027-01-01T00:00:00.000Z', createdBy: 'u', totalPaidAtPlan: 0, balanceAtPlan: 6000, instalments: parts, ...o });
@@ -42,6 +43,20 @@ describe('InstalmentPlansService.create', () => {
     expect(r).toMatchObject({ state: 'active', remaining: 6000 });
   });
 
+  it('writes a finance audit event with the plan id, count and total', async () => {
+    const { service, audit } = build();
+    const r = await service.create(S, { studentId: STU, instalments: parts }, ctx);
+    expect(audit.emit).toHaveBeenCalledWith('finance.instalment_plan.created', { schoolId: S, studentId: STU, metadata: { planId: r.id, instalments: 2, total: 6000 } }, ctx);
+  });
+
+  it('still answers, and warns, when the school time zone cannot be read', async () => {
+    const { service } = build();
+    (service as any).identityClient.getTenantTimezone = jest.fn().mockRejectedValue(new Error('identity down'));
+    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation();
+    await expect(service.list(S, STU, ctx)).resolves.toEqual({ items: [] });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('time zone unreadable'));
+  });
+
   it('refuses a plan larger than the balance, with a reason code', async () => {
     const { service, ddb } = build({ balance: 5000, totalPaid: 0 });
     await expect(service.create(S, { studentId: STU, instalments: parts }, ctx)).rejects.toMatchObject({ response: { code: 'INSTALMENT_PLAN_TOTAL_EXCEEDS_BALANCE' } });
@@ -59,9 +74,11 @@ describe('InstalmentPlansService.cancel', () => {
     const first = build({ balance: 6000, totalPaid: 0 }, [row({})], row({}));
     await expect(first.service.cancel(S, 'p1', ctx)).resolves.toMatchObject({ id: 'p1', state: 'cancelled' });
     expect(first.ddb.putItem.mock.calls[0][1]).toMatchObject({ kind: 'plan_cancelled', planId: 'p1' });
+    expect(first.audit.emit).toHaveBeenCalledWith('finance.instalment_plan.cancelled', { schoolId: S, studentId: STU, metadata: { planId: 'p1' } }, ctx);
     const again = build({ balance: 6000, totalPaid: 0 }, [row({}), row({ rowId: 'c1', kind: 'plan_cancelled', planId: 'p1', instalments: undefined, createdAt: '2027-01-02T00:00:00.000Z' })], row({}));
     await expect(again.service.cancel(S, 'p1', ctx)).resolves.toMatchObject({ state: 'cancelled' });
     expect(again.ddb.putItem).not.toHaveBeenCalled();
+    expect(again.audit.emit).not.toHaveBeenCalled();
   });
 
   it('refuses a plan that is not in this school or does not exist', async () => {

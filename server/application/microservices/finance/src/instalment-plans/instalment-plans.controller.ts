@@ -7,7 +7,7 @@ import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
-import { createInstalmentPlanSchema, InstalmentPlanView } from './instalment-plan.schema';
+import { createInstalmentPlanSchema, type InstalmentPlanView } from '@aibrains/shared-types';
 
 class CreateInstalmentPlanDtoZ extends createZodDto(createInstalmentPlanSchema) {}
 
@@ -30,7 +30,7 @@ export class InstalmentPlansController {
 
   @Post(':planId/cancel')
   @UseGuards(PermissionGuard, FinanceStaffGuard)
-  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async cancel(
     @Param('schoolId') schoolId: string,
     @Param('planId') planId: string,
