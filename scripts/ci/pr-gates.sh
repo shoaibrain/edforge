@@ -105,6 +105,7 @@ bash scripts/lint/check-no-country-branch.sh --self-test
 bash scripts/lint/check-no-country-branch.sh
 bash scripts/lint/check-no-utc-today.sh --self-test
 bash scripts/lint/check-no-utc-today.sh
+bash scripts/ci/check-cloudbuild-substitutions.sh
 python3 - <<'PY'
 import json, pathlib, sys
 bad = []
