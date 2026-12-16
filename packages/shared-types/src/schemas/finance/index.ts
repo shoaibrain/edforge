@@ -17,6 +17,7 @@ export * from './discount-rule.schema';
 export * from './credit-note.schema';
 export * from './refund.schema';
 export * from './collection-note.schema';
+export * from './instalment-plan.schema';
 export * from './dashboard.schema';
 export * from './audit.schema';
 export * from './finance-reports.schema';

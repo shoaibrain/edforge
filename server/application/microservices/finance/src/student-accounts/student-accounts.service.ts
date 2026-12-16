@@ -36,6 +36,11 @@ import {
   type AccountFacts, type AccountViewQuery, type AccountViewSort,
 } from './account-report';
 import { followUpOf, medianOwed } from './follow-up';
+import { reminderOf } from './reminder';
+import { readSchoolPlanRows } from '../instalment-plans/instalment-plans.service';
+import { plansOf } from '../instalment-plans/plan-view';
+import type { InstalmentPlanView } from '@aibrains/shared-types';
+import type { InstalmentPlanEntity } from '../common/entities/instalment-plan.entity';
 import { readSchoolNotes } from '../collection-notes/collection-notes.service';
 import { collectionOf, type StudentCollection } from '../collection-notes/promise-state';
 import type { CollectionNoteEntity } from '../common/entities/collection-note.entity';
@@ -512,7 +517,21 @@ export class StudentAccountsService {
     const collections = new Map<string, StudentCollection>(
       list.map((f) => [f.account.studentId, collectionOf(byStudent.get(f.account.studentId) ?? [], f.account.totalPaid ?? 0, computed.today)]),
     );
-    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId))]));
+    const planRows = await readSchoolPlanRows(this.dynamoDBClient, client, context.tenantId, schoolId).catch(() => undefined);
+    const planRowsByStudent = new Map<string, InstalmentPlanEntity[]>();
+    for (const r of planRows ?? []) planRowsByStudent.set(r.studentId, [...(planRowsByStudent.get(r.studentId) ?? []), r]);
+    const livePlans = new Map<string, InstalmentPlanView>();
+    for (const f of list) {
+      const rows = planRowsByStudent.get(f.account.studentId);
+      const live = rows && plansOf(rows, f.account.totalPaid ?? 0, computed.today).find((p) => p.state === 'active' || p.state === 'broken' || p.state === 'completed');
+      if (live) livePlans.set(f.account.studentId, live);
+    }
+    const followUps = new Map(list.map((f) => [f.account.studentId, followUpOf(f, computed.today, median, !!computed.onAgreement?.has(f.account.studentId), collections.get(f.account.studentId), livePlans.get(f.account.studentId))]));
+    const reminders = new Map<string, NonNullable<ReturnType<typeof reminderOf>>>();
+    for (const f of list) {
+      const r = reminderOf(f, computed.today, collections.get(f.account.studentId), livePlans.get(f.account.studentId));
+      if (r) reminders.set(f.account.studentId, r);
+    }
     const sorted = sortAccountFacts(list, sort);
     if (byFollowUp) sorted.sort((a, b) => (followUps.get(b.account.studentId)?.score ?? 0) - (followUps.get(a.account.studentId)?.score ?? 0));
     const limit = Math.min(VIEW_MAX_PAGE_SIZE, Math.max(1, Math.floor(Number(options.limit ?? VIEW_PAGE_SIZE)) || VIEW_PAGE_SIZE));
@@ -525,6 +544,8 @@ export class StudentAccountsService {
       openInvoiceCount: f.openInvoices,
       overdue: f.overdue,
       followUp: followUps.get(f.account.studentId),
+      ...(livePlans.has(f.account.studentId) ? { instalmentPlan: livePlans.get(f.account.studentId) } : {}),
+      ...(reminders.has(f.account.studentId) ? { reminder: reminders.get(f.account.studentId) } : {}),
       ...(collections.get(f.account.studentId)?.lastNotice ? { lastNotice: collections.get(f.account.studentId)!.lastNotice } : {}),
       ...(collections.get(f.account.studentId)?.promise ? { promise: collections.get(f.account.studentId)!.promise } : {}),
       ...(f.oldestDaysLate !== undefined ? { oldestDaysLate: f.oldestDaysLate, daysLate: f.oldestDaysLate } : {}),

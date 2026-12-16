@@ -1,6 +1,7 @@
 import { daysBetween } from '../common/utils/school-days';
 import type { AccountFacts } from './account-report';
 import type { StudentCollection } from '../collection-notes/promise-state';
+import type { InstalmentPlanView } from '@aibrains/shared-types';
 
 /** #1875 — who the accountant calls first, and why. Plain points, no model; every point has a reason code the screen words. */
 export type FollowUpReasonCode =
@@ -12,6 +13,8 @@ export type FollowUpReasonCode =
   | 'ON_AGREEMENT'
   | 'PROMISE_BROKEN'
   | 'PROMISE_PENDING'
+  | 'PLAN_BROKEN'
+  | 'ON_PLAN'
   | 'REMINDED_RECENTLY';
 
 export interface FollowUpReason {
@@ -51,7 +54,7 @@ export function medianOwed(facts: Iterable<AccountFacts>): number {
  * promise to keep) but does not hide the account; a broken promise raises it,
  * and a reminder sent in the last week lowers it so nobody is chased twice.
  */
-export function followUpOf(f: AccountFacts, today: string, median: number, onAgreement: boolean, collection?: StudentCollection): FollowUp {
+export function followUpOf(f: AccountFacts, today: string, median: number, onAgreement: boolean, collection?: StudentCollection, plan?: InstalmentPlanView): FollowUp {
   if (!(f.balance > 0) || !(f.overdue > 0)) return { priority: 'none', score: 0, reasons: [] };
   const reasons: FollowUpReason[] = [];
   const late = f.oldestDaysLate ?? 0;
@@ -64,6 +67,8 @@ export function followUpOf(f: AccountFacts, today: string, median: number, onAgr
   if (f.previousDues > 0) reasons.push({ code: 'PREVIOUS_DUES', points: 10, value: f.previousDues });
   if (median > 0 && f.balance >= 2 * median) reasons.push({ code: 'HIGH_BALANCE', points: 10, value: f.balance });
   if (onAgreement) reasons.push({ code: 'ON_AGREEMENT', points: -25 });
+  if (plan?.state === 'broken') reasons.push({ code: 'PLAN_BROKEN', points: 25 });
+  else if (plan?.state === 'active') reasons.push({ code: 'ON_PLAN', points: -20 });
   const promise = collection?.promise;
   if (promise?.state === 'broken') reasons.push({ code: 'PROMISE_BROKEN', points: 25, value: Math.max(1, daysBetween(promise.promisedDate, today)) });
   else if (promise?.state === 'pending') reasons.push({ code: 'PROMISE_PENDING', points: -15 });

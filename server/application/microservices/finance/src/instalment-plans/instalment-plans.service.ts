@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -6,22 +6,58 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { INSTALMENT_PLAN_PREFIX, InstalmentPlanEntity, createInstalmentPlanEntity } from '../common/entities/instalment-plan.entity';
 import { validatePlan, type InstalmentInput } from './instalment-plan';
+import { addMoney } from '../common/utils/money';
 import { plansOf } from './plan-view';
-import type { CreateInstalmentPlanDto, InstalmentPlanView } from './instalment-plan.schema';
+import type { CreateInstalmentPlanDto, InstalmentPlanView } from '@aibrains/shared-types';
+import { FinanceAuditService } from '../common/services/finance-audit.service';
 
 type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 
+/** The school's plan rows, up to the ceiling; undefined when there are more. */
+export async function readSchoolPlanRows(
+  dynamo: DynamoDBClientService,
+  client: Client,
+  tenantId: string,
+  schoolId: string,
+  ceiling = 4000,
+): Promise<InstalmentPlanEntity[] | undefined> {
+  const out: InstalmentPlanEntity[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await dynamo.queryGSI<InstalmentPlanEntity>(
+      client, 'GSI1', GSIKeyBuilder.schoolScope(tenantId, schoolId), INSTALMENT_PLAN_PREFIX, 'begins_with',
+      undefined, undefined, undefined, 500, true, decodeCursor(cursor),
+    );
+    out.push(...page.items);
+    if (out.length > ceiling) return undefined;
+    cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+  } while (cursor);
+  return out;
+}
+
 @Injectable()
 export class InstalmentPlansService {
+  private readonly logger = new Logger(InstalmentPlansService.name);
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
+    private readonly audit: FinanceAuditService,
   ) {}
+
+  /** The school's today. Falls back to the server's clock when the time zone cannot be read, and says so. */
+  private async today(context: RequestContext): Promise<string> {
+    const tz = await this.identityClient.getTenantTimezone(context).catch((err: unknown) => {
+      this.logger.warn(`school time zone unreadable, using the default for today's date: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    return localIsoDate(tz);
+  }
 
   async create(schoolId: string, dto: CreateInstalmentPlanDto, context: RequestContext): Promise<InstalmentPlanView> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const account = await this.account(client, context.tenantId, schoolId, dto.studentId);
-    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null));
+    const today = await this.today(context);
     const instalments = dto.instalments as InstalmentInput[];
     const problem = validatePlan(instalments, account.balance, today);
     if (problem) {
@@ -41,6 +77,11 @@ export class InstalmentPlansService {
       context.userId,
     );
     await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+    await this.audit.emit(
+      'finance.instalment_plan.created',
+      { schoolId, studentId: dto.studentId, metadata: { planId: entity.rowId, instalments: instalments.length, total: addMoney(...instalments.map((i) => i.amount)) } },
+      context,
+    );
     return plansOf([entity], account.totalPaid ?? 0, today)[0];
   }
 
@@ -53,22 +94,23 @@ export class InstalmentPlansService {
     if (!rows.some((r) => r.kind === 'plan_cancelled' && r.planId === planId)) {
       const entity = createInstalmentPlanEntity(context.tenantId, schoolId, { kind: 'plan_cancelled', studentId: plan.studentId, planId }, context.userId);
       await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
+      await this.audit.emit('finance.instalment_plan.cancelled', { schoolId, studentId: plan.studentId, metadata: { planId } }, context);
       rows.push(entity);
     }
     const account = await this.account(client, context.tenantId, schoolId, plan.studentId);
-    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null));
+    const today = await this.today(context);
     return plansOf(rows, account.totalPaid ?? 0, today).find((p) => p.id === planId)!;
   }
 
   /** A student's plans, newest first, each with its state today. */
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<{ items: InstalmentPlanView[] }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const [rows, account, tz] = await Promise.all([
+    const [rows, account, today] = await Promise.all([
       this.studentRows(client, context.tenantId, schoolId, studentId),
       this.dynamoDBClient.getItem<BillingAccountEntity>(client, context.tenantId, EntityKeyBuilder.billingAccount(schoolId, studentId)),
-      this.identityClient.getTenantTimezone(context).catch(() => null),
+      this.today(context),
     ]);
-    return { items: plansOf(rows, account?.totalPaid ?? 0, localIsoDate(tz)) };
+    return { items: plansOf(rows, account?.totalPaid ?? 0, today) };
   }
 
   private async account(client: Client, tenantId: string, schoolId: string, studentId: string): Promise<BillingAccountEntity> {

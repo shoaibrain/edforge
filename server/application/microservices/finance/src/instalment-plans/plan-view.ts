@@ -1,6 +1,6 @@
 import type { InstalmentPlanEntity } from '../common/entities/instalment-plan.entity';
 import { planStatus } from './instalment-plan';
-import type { InstalmentPlanView } from './instalment-plan.schema';
+import type { InstalmentPlanView } from '@aibrains/shared-types';
 
 /** A student's plan rows (any order) as views, newest first. Only the newest uncancelled plan is live; older ones are superseded. */
 export function plansOf(rows: readonly InstalmentPlanEntity[], totalPaid: number, today: string): InstalmentPlanView[] {
