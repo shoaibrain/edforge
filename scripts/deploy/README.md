@@ -287,14 +287,17 @@ commit. It runs whatever the auto-deploy switch says, deploys nothing and:
 
 1. for each package, shared-types first (pdf-renderer depends on it), reads the version from its `package.json`; if the registry
    already serves it, it ends green (a re-run is a no-op);
-2. builds and tests the package, then runs `npm publish --access public` with
+2. builds and tests the package, then runs `npm stage publish --access public` (staged, no 2FA) with
    the token below, output redacted;
-3. fails unless the registry then serves the version, and says so on the PR and
-   the control issue. A red publish means the frontend must not pin that version.
+3. fails if staging fails, and says so on the PR and the control issue with a
+   short reason. A staged version is not public until the owner approves it on
+   the Mac: `npm stage list @aibrains/shared-types`, then
+   `npm stage approve <stage-id>` (2FA prompt). Until then the frontend must not
+   pin that version (`pnpm lint:shared-types-pin` enforces it).
 
 One-time setup (the token never goes in chat, a PR or a log): create an npm
 granular access token limited to `@aibrains/shared-types` and `@aibrains/pdf-renderer` with read and write
-permission and "bypass 2FA" on, then from CloudShell in the target account:
+permission (bypass 2FA is not needed for staging; a token without it is safer), then from CloudShell in the target account:
 
 ```bash
 read -rs NPM_TOKEN && aws ssm put-parameter --region <region> \
@@ -305,4 +308,6 @@ read -rs NPM_TOKEN && aws ssm put-parameter --region <region> \
 The runner role gets `ssm:GetParameter` on that one parameter, so deploy the
 `edforge-deploy-runner` stack (IAM change, `--allow-iam-changes`) before the
 first publish. npm trusted publishing is not used: it supports only GitHub
-Actions and GitLab CI as the publishing host, not CodeBuild.
+Actions, GitLab CI and CircleCI as the publishing host, not CodeBuild. npm is
+ending direct publishing with 2FA-bypass tokens (target January 2027), which is
+why the runner stages (edforge#1949).

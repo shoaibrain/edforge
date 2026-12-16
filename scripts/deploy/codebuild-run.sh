@@ -482,12 +482,14 @@ cmd_run() {
   smoke || fail "post-deploy smoke failed"
 }
 
-# MODE=publish: publishes @aibrains/shared-types, then @aibrains/pdf-renderer
-# (which depends on it), to npm when their version is not on the registry yet
+# MODE=publish: stages @aibrains/shared-types, then @aibrains/pdf-renderer
+# (which depends on it), on npm when their version is not on the registry yet
 # (a merged PR that changed a package.json starts this build; a re-run is a
-# no-op). Reads the npm token from SSM, never prints it, and fails unless the
-# registry then serves each version. Appends
-# "publish <short-name> <rc> <version>:published|present|failed" to RESULTS.
+# no-op). `npm stage publish` needs no 2FA and works with any token; the owner
+# approves each staged version with 2FA (npm stage approve), because npm is
+# ending direct publishing with 2FA-bypass tokens. Reads the npm token from
+# SSM, never prints it. Appends
+# "publish <short-name> <rc> <version>:staged|present|failed" to RESULTS.
 cmd_publish() {
   publish_package shared-types @aibrains/shared-types
   publish_package pdf-renderer @aibrains/pdf-renderer
@@ -497,6 +499,9 @@ cmd_publish() {
 publish_reason() {
   printf '%s %s\n' "$short" "$*" | tr -cd 'A-Za-z0-9 :_.@/\n-' | cut -c1-120 > "$STATE_DIR/publish-failure"
 }
+
+# npm CLI that has `npm stage` (the build image ships an older npm).
+STAGE_NPM_VERSION="11.21.3"
 
 # publish_package <directory under packages/> <expected npm name>
 publish_package() {
@@ -530,28 +535,22 @@ publish_package() {
   set +e
   local pubout
   pubout="$(mktemp)"
-  (cd "$dir" && npm publish --access public --userconfig "$npmrc") 2>&1 | tee "$pubout" \
+  (cd "$dir" && npm exec --yes --package="npm@$STAGE_NPM_VERSION" -- npm stage publish --access public --userconfig "$npmrc") 2>&1 | tee "$pubout" \
     | perl "$REPO_ROOT/scripts/deploy/redact-stream.pl" "$REDACT_VALUES"
   rc=${PIPESTATUS[0]}
   set -e
   rm -f "$npmrc"
   if [[ "$rc" -ne 0 ]]; then
-    publish_reason "npm publish $(grep -oE 'npm (error|ERR!) code [A-Z0-9_]+' "$pubout" | head -n 1 | awk '{print $NF}')"
+    publish_reason "npm stage $(grep -oE 'npm (error|ERR!) code [A-Z0-9_]+' "$pubout" | head -n 1 | awk '{print $NF}')"
   fi
   rm -f "$pubout"
   unset token
-  local i served=1
-  for i in 1 2 3 4 5 6; do
-    if npm view "$name@$version" version >/dev/null 2>&1; then served=0; break; fi
-    sleep 10
-  done
-  if [[ "$rc" -ne 0 || "$served" -ne 0 ]]; then
-    [[ "$rc" -ne 0 ]] || publish_reason "registry does not serve $version"
+  if [[ "$rc" -ne 0 ]]; then
     echo "publish $short 1 $version:failed" >> "$RESULTS"
-    fail "publish of $name@$version failed or the registry does not serve it"
+    fail "staging $name@$version failed"
   fi
-  echo "    $name@$version is on the registry"
-  echo "publish $short 0 $version:published" >> "$RESULTS"
+  echo "    $name@$version is staged; the owner approves it with 2FA (npm stage approve)"
+  echo "publish $short 0 $version:staged" >> "$RESULTS"
 }
 
 # Counts [+]/[-]/[~] resource lines in the newest raw diff log of a stack.

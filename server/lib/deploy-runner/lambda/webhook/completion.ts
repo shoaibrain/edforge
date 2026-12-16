@@ -260,7 +260,7 @@ export function formatCompletionComment(
     lines.push(
       '',
       status === 'SUCCEEDED'
-        ? '`@aibrains/shared-types` and `@aibrains/pdf-renderer` are on npm at the versions in the merged commit.'
+        ? 'Each changed package is on npm or staged for approval. To publish a staged version, the owner runs `npm stage list <package>` and then `npm stage approve <stage-id>` (asks for 2FA).'
         : 'A package was **not** published (`@aibrains/shared-types` or `@aibrains/pdf-renderer`), so nothing may pin that version. The owner decides the retry.',
     );
   }
