@@ -14,6 +14,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as path from 'path';
 import { Construct } from 'constructs';
 import type * as sbt from '@cdklabs/sbt-aws';
@@ -24,6 +25,19 @@ export const PROVISIONING_ALERT_TOPIC_NAME = 'edforge-provisioning-alerts';
 export const TENANT_ALERT_TOPIC_PREFIX = 'edforge-alerts-tenant-';
 export const TENANT_PROVISIONER_FUNCTION_NAME = 'edforge-tenant-provisioner';
 export const TENANT_DEPROVISIONER_FUNCTION_NAME = 'edforge-tenant-deprovisioner';
+export const SIGNUP_PROVISIONER_FUNCTION_NAME = 'edforge-signup-provisioner';
+
+/** What the sign-up provisioner needs to call the control plane as SBT's machine client. */
+export interface SignupProvisionerProps {
+  readonly platformTableName: string;
+  readonly platformTableArn: string;
+  readonly controlPlaneApiUrl: string;
+  readonly tokenEndpoint: string;
+  readonly machineClientId: string;
+  readonly machineClientSecret: cdk.SecretValue;
+  /** The one scope the token asks for: SBT's tenant-write scope. */
+  readonly machineClientScope: string;
+}
 
 export interface TenantLifecycleLambdasProps {
   readonly eventManager: sbt.IEventManager;
@@ -32,11 +46,14 @@ export interface TenantLifecycleLambdasProps {
   /** API-B base URL, carried in `tenantConfig.apiGatewayUrl` as the script carried API-A's. */
   readonly tenantApiUrl: string;
   readonly tableNames: { readonly identity: string; readonly academics: string; readonly finance: string };
+  /** Public sign-up hand-off; omitted until the sign-up approval function exists. */
+  readonly signup?: SignupProvisionerProps;
 }
 
 export class TenantLifecycleLambdas extends Construct {
   public readonly provisioner: lambda.Function;
   public readonly deprovisioner: lambda.Function;
+  public readonly signupProvisioner?: lambda.Function;
 
   constructor(scope: Construct, id: string, props: TenantLifecycleLambdasProps) {
     super(scope, id);
@@ -152,5 +169,61 @@ export class TenantLifecycleLambdas extends Construct {
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
+
+    if (props.signup) this.signupProvisioner = this.createSignupProvisioner(props.signup, bus, provisioningAlertTopicArn);
+  }
+
+  /**
+   * Public sign-up hand-off. Its role holds: GetItem on the platform table
+   * limited to SIGNUP# keys, PutEvents on the SBT bus, Publish on the
+   * provisioning-alerts topic, and read of one secret. Nothing else; it never
+   * writes the platform table.
+   */
+  private createSignupProvisioner(signup: SignupProvisionerProps, bus: events.IEventBus, alertTopicArn: string): lambda.Function {
+    const secret = new secretsmanager.Secret(this, 'SbtMachineClientSecret', {
+      description: 'SBT control-plane machine client secret, read only by the sign-up provisioner',
+      secretStringValue: signup.machineClientSecret,
+    });
+
+    const fn = new lambdaNodejs.NodejsFunction(this, 'SignupProvisioner', {
+      functionName: SIGNUP_PROVISIONER_FUNCTION_NAME,
+      runtime: lambda.Runtime.NODEJS_22_X,
+      entry: path.join(__dirname, 'lambda/tenant-lifecycle/signup-handler.ts'),
+      handler: 'handler',
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 256,
+      logRetention: logs.RetentionDays.ONE_MONTH,
+      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupVerified). Refuses anything not email_verified.',
+      environment: {
+        PLATFORM_TABLE_NAME: signup.platformTableName,
+        EVENT_BUS_NAME: bus.eventBusName,
+        CONTROL_PLANE_API_URL: signup.controlPlaneApiUrl,
+        TOKEN_ENDPOINT: signup.tokenEndpoint,
+        MACHINE_CLIENT_ID: signup.machineClientId,
+        MACHINE_CLIENT_SCOPE: signup.machineClientScope,
+        SBT_MACHINE_CLIENT_SECRET_ARN: secret.secretArn,
+        PROVISIONING_ALERT_TOPIC_ARN: alertTopicArn,
+      },
+    });
+
+    new events.Rule(this, 'SignupProvisionerRule', {
+      ruleName: SIGNUP_PROVISIONER_FUNCTION_NAME,
+      description: 'edforge.signup SignupVerified → signup provisioner',
+      eventBus: bus,
+      eventPattern: { source: ['edforge.signup'], detailType: ['SignupVerified'] },
+      targets: [new targets.LambdaFunction(fn, { retryAttempts: 2, maxEventAge: cdk.Duration.minutes(15) })],
+    });
+
+    fn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:GetItem'],
+        resources: [signup.platformTableArn],
+        conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } },
+      }),
+    );
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['events:PutEvents'], resources: [bus.eventBusArn] }));
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:Publish'], resources: [alertTopicArn] }));
+    secret.grantRead(fn);
+    return fn;
   }
 }
