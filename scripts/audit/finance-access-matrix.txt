@@ -55,6 +55,7 @@ staff POST /finance/schools/:schoolId/payments/:paymentId/refund
 staff POST /finance/schools/:schoolId/payments/:paymentId/void
 staff PUT /finance/schools/:schoolId/payment-gateways/:gateway
 staff PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
+staff POST /finance/schools/:schoolId/student-accounts/opening-balances/import
 family POST /finance/schools/:schoolId/payments/initiate
 
 # School-wide reads

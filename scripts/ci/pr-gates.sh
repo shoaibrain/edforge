@@ -128,6 +128,10 @@ if bad:
 print('zod pin and AdminWeb isolation guards OK')
 PY
 if [[ "$F_ENV_SCRIPTS" == 1 ]]; then
+  if ! command -v jq >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    echo "jq not in this image; installing it for the pull-dev-env self-test"
+    apt-get update -qq >/dev/null && apt-get install -y -qq jq >/dev/null
+  fi
   bash scripts/env/pull-dev-env.sh --self-test
   if command -v aws >/dev/null 2>&1; then
     bash scripts/operations/aws-monitor-check.sh --self-test
@@ -181,7 +185,7 @@ fi
 
 if [[ "$F_SERVICES" == 1 ]]; then
   echo "== service Jest (full; includes ABAC and finance specs) =="
-  (cd server/application && NODE_OPTIONS=--max-old-space-size=6144 npx jest --ci --maxWorkers=4)
+  (cd server/application && NODE_OPTIONS=--max-old-space-size="${JEST_HEAP_MB:-6144}" npx jest --ci --maxWorkers="${JEST_WORKERS:-4}")
 else
   [[ "$F_ABAC" == 1 ]] && npm run test:abac -- --ci
   if [[ "$F_FINANCE" == 1 ]]; then
@@ -193,6 +197,8 @@ fi
 if [[ "$F_SCRIPTS" == 1 ]]; then
   echo "== scripts Jest =="
   npm run test:scripts -- --ci
+  echo "== CI failure report (python) =="
+  python3 -I -m unittest discover -s scripts/ci -p 'test_failure_report.py'
 fi
 
 echo "All backend PR gates passed."

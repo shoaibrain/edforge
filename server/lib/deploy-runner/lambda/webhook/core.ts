@@ -67,6 +67,7 @@ export interface BuildInfo {
   env: Record<string, string>;
   exportedEnv?: Record<string, string>;
   phases?: BuildPhaseInfo[];
+  logRef?: { group: string; stream: string };
 }
 
 export interface StartBuildInput {
@@ -84,6 +85,8 @@ export interface Deps {
   startBuild(input: StartBuildInput): Promise<BuildInfo>;
   getBuilds(ids: string[]): Promise<BuildInfo[]>;
   recentBuildIds(limit: number): Promise<string[]>;
+  /** Last raw log lines of a build (newest last); unset where logs cannot be read. */
+  getLogTail?(build: BuildInfo, maxLines: number): Promise<string[]>;
   postComment(issue: number, body: string, token: string): Promise<void>;
   now(): number;
   log(message: string): void;
@@ -109,8 +112,8 @@ const DIFF_RE =
   /^\/deploy diff (?<stacks>[a-z0-9,-]+)(?: (?<ref>[A-Za-z0-9._/][A-Za-z0-9._/-]*))?(?<flags>(?: --allow-(?:iam|ddb)-changes)*)$/;
 const RUN_RE = /^\/deploy run (?<stacks>[a-z0-9,-]+) (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)$/;
 const APPROVE_RE = /^\/deploy approve (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)(?: (?<minutes>[1-9][0-9]{0,2}))?$/;
-const INSPECT_RE = /^\/deploy inspect (?<check>dlq|tables|alarms)$/;
-export const INSPECT_CHECKS = ['dlq', 'tables', 'alarms'] as const;
+const INSPECT_RE = /^\/deploy inspect (?<check>dlq|tables|alarms|errors|dlq-history)$/;
+export const INSPECT_CHECKS = ['dlq', 'tables', 'alarms', 'errors', 'dlq-history'] as const;
 export const APPROVAL_DEFAULT_MINUTES = 60;
 export const APPROVAL_MAX_MINUTES = 240;
 const USAGE = [

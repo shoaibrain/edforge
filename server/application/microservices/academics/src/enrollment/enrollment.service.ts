@@ -17,6 +17,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
 import { HttpClientService } from '@app/http-client';
+import { PlatformStudentCapReader, StudentCapGate } from '@app/auth';
 import { FinanceWebhooks } from './finance-webhooks';
 import {
   Enrollment,
@@ -132,6 +133,7 @@ export class EnrollmentService {
   private readonly logger = new Logger(EnrollmentService.name);
   /** CORE-3.B06 — finance billing webhooks, queued or inline by flag (finance-webhooks.ts). */
   financeWebhooks: FinanceWebhooks;
+  private readonly studentCap: StudentCapGate;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -142,11 +144,21 @@ export class EnrollmentService {
     @Optional() private readonly audit?: AcademicAuditService,
   ) {
     this.financeWebhooks = new FinanceWebhooks(httpClient);
+    this.studentCap = new StudentCapGate(new PlatformStudentCapReader((tenantId, bearer) => dynamoDBClient.getClient(tenantId, bearer)), 'StudentCap');
     this.logger.log({
       action: 'enrollment_service.init',
       financeServiceUrl: process.env.FINANCE_SERVICE_URL || 'http://finance-api.default.sc:3010',
       internalApiKeyConfigured: !!process.env.INTERNAL_API_KEY,
     });
+  }
+
+  /**
+   * #1958 — refuses a new active student past the plan's active-student cap
+   * (403 PLAN_STUDENT_CAP, the import check's gate). No cap, no snapshot, no
+   * plan row or a failed read allows.
+   */
+  async assertStudentRoom(context: RequestContext, adding = 1): Promise<void> {
+    await this.studentCap.check(context.tenantId, context.jwtToken, adding);
   }
 
   /**
@@ -467,6 +479,8 @@ export class EnrollmentService {
         meta: { field: 'lastGradePassed', enrollmentType: dto.enrollmentType },
       });
     }
+    // A student who is not active yet becomes one more active student; an active one (a transfer) is already counted.
+    if (student.status !== 'active') await this.assertStudentRoom(context);
     // Validate academic year exists and is active
     const identityCtx = {
       tenantId: context.tenantId,

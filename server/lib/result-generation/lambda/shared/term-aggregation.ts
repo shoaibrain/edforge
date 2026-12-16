@@ -118,6 +118,7 @@ export interface AggregatedCourseScore {
   pass?: boolean;
   components?: AggComponentScore[];
   highestInClass?: number | null;
+  classAverage?: number | null;
   // P1b — Absent / Not-Graded (distinct non-failing state)
   notGraded?: boolean;
   grade: string;
@@ -331,6 +332,7 @@ function buildCourseScore(
     maxMarks: ec.maxMarks,
     passMarks: ec.passingMarks,
     highestInClass: null,
+    classAverage: null,
   };
 
   if (score === undefined) {
@@ -380,21 +382,29 @@ function buildCourseScore(
 /**
  * P1.5d — cohort post-aggregation pass (mirrors the academics service copy; keep
  * in sync). Mutates rows in place: `courseScores[].highestInClass` (H.M., top
- * obtained per subject across graded rows) + `classRank` (the card "Position",
+ * obtained per subject across graded rows), `classAverage` (the mean obtained
+ * mark per subject across graded rows, one decimal) + `classRank` (the card "Position",
  * by totalScore desc, competition ranking; fully-absent rows left null).
  */
 function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
   const highest = new Map<string, number>();
+  const totals = new Map<string, { sum: number; count: number }>();
   for (const row of rows) {
     for (const cs of row.courseScores) {
       if (cs.notGraded) continue;
       const cur = highest.get(cs.examCourseId);
       if (cur === undefined || cs.rawScore > cur) highest.set(cs.examCourseId, cs.rawScore);
+      const t = totals.get(cs.examCourseId) ?? { sum: 0, count: 0 };
+      t.sum += cs.rawScore;
+      t.count++;
+      totals.set(cs.examCourseId, t);
     }
   }
   for (const row of rows) {
     for (const cs of row.courseScores) {
       cs.highestInClass = highest.get(cs.examCourseId) ?? null;
+      const t = totals.get(cs.examCourseId);
+      cs.classAverage = t ? Math.round((t.sum / t.count) * 10) / 10 : null;
     }
   }
   const rankable = rows.filter((r) => r.courseScores.some((cs) => !cs.notGraded));
