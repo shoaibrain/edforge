@@ -10,6 +10,7 @@
  */
 import { createHash } from 'crypto';
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { trialPlanRow } from '../plan-rows';
 
 export const SIGNUP_EVENT_SOURCE = 'edforge.signup';
 export const SIGNUP_APPROVED_DETAIL_TYPE = 'SignupApproved';
@@ -356,10 +357,7 @@ export async function applyProvisionResult(result: ProvisionResult, deps: Signup
   if (!result.tenantId || !TENANT_ID_SHAPE.test(result.tenantId)) throw new SignupError('INVALID', 'A successful provision needs a UUID-shaped tenant id');
   await finish(result.signupId, deps, 'provisioned', {
     set: ', tenantId = :t', values: { ':t': result.tenantId }, remove: 'contactEmail',
-    plan: {
-      pk: result.tenantId, sk: 'PLAN', lifecycleState: 'trial',
-      trialEndsOn: new Date(now.getTime() + TRIAL_DAYS * 86400000).toISOString().slice(0, 10), updatedAt: now.toISOString(),
-    },
+    plan: trialPlanRow(result.tenantId, now, TRIAL_DAYS),
   });
 }
 
