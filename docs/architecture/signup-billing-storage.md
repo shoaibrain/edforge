@@ -75,18 +75,18 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 
 ### 3.4 Sign-up request (platform only)
 
-`pk = SIGNUP#{requestId}`, `sk = REQUEST`, `ttl` = 30 days after a terminal state.
+`pk = SIGNUP#{requestId}`, `sk = REQUEST`. `ttl` is set to 30 days at creation so an abandoned, unverified request expires; it is removed when the e-mail is verified (an owner-pending GENERIC request must not vanish) and set again, to 30 days, when the request reaches `provisioned` or `failed`. The e-mail lock follows the same rule.
 
 | Field | Meaning |
 |---|---|
 | `status` | `pending_verify` (e-mail not yet confirmed), `pending_approval` (GENERIC school, e-mail confirmed, owner has not approved), `approved` (cleared to provision: PABSON with its IEMIS lock on e-mail confirmation, GENERIC on owner approval; `approvedAt` is set and `SignupApproved` is emitted at this transition only), `provisioned`, `failed` (provisioner refused or failed; the school lock stays), plus `rejected` and `expired` for owner rejection and the expiry sweep. `verifiedAt` is set when the e-mail is confirmed. `schoolName`, `contactEmail`, `country`, `archetype` and `emisSchoolCode` are read by the provisioner from this row. `tenantId` is derived from the sign-up id by the provisioner and stored on the row by the result consumer from `sbt_aws_provisionSuccess`, which also writes the `{tenantId}/PLAN` trial row. |
 | `schoolName`, `country`, `archetype` | as the provisioner needs them (`normalizeArchetype`) |
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
-| `tenantId`, `registrationId` | set at approval |
+| `tenantId` | derived from the sign-up id by the provisioner; stored here by the result consumer when the tenant is provisioned |
 | `ipHash` | HMAC of the source address, key from a secret; never the raw address |
 | `createdAt`, `verifiedAt`, `approvedAt`, `decidedBy` | |
 
-`gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`. This one index serves the owner's approval list and the expiry sweep.
+`gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`, rewritten to `{approvedAt}#{requestId}` when the request becomes `approved`, so the re-emit sweep ages a request from its approval. This one index serves the owner's approval list and the expiry sweep.
 
 Child rows in the same partition: `pk = SIGNUP#{requestId}`, `sk = VERIFY#{tokenHash}`, `ttl` 24 hours. Only the hash of the e-mail verification token is stored.
 

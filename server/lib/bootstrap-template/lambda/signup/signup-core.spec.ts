@@ -7,14 +7,15 @@ function setup(responses: Record<string, (cmd: any) => any> = {}) {
   const sent: any[] = [];
   const verifications: any[] = [];
   const emitted: any[] = [];
+  const logs: string[] = [];
   const deps: SignupDeps = {
     ddb: { send: async (cmd: any) => { sent.push(cmd); const f = responses[cmd.constructor.name]; return f ? f(cmd) : {}; } },
     table: 'edforge-platform-basic', now: () => NOW, newId: () => 'sid-1', newToken: () => 'tok-1',
     verifyCaptcha: async (t) => t === 't', isDisposableDomain: (d) => d === 'mailinator.com',
-    sendVerification: async (...a) => { verifications.push(a); }, emitApproved: async (d) => { emitted.push(d); },
+    sendVerification: async (...a) => { verifications.push(a); }, emitApproved: async (d) => { emitted.push(d); }, log: (m) => { logs.push(m); },
   };
   const transactions = () => sent.filter((c) => c.constructor.name === 'TransactWriteCommand').flatMap((c) => c.input.TransactItems);
-  return { deps, sent, verifications, emitted, transactions };
+  return { deps, sent, verifications, emitted, logs, transactions };
 }
 const canceled = (codes: Array<string | undefined>) =>
   Object.assign(new Error('c'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) });
@@ -36,6 +37,16 @@ describe('createSignup: before the e-mail is verified', () => {
     const req = s.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item;
     expect(req.status).toBe('pending_verify');
     expect(req.tenantId).toBeUndefined();
+    expect(req.emisSchoolCode).toBe('12345');
+  });
+
+  it('stores one canonical IEMIS code, and leaves the key out for a GENERIC school', async () => {
+    const a = setup();
+    await createSignup({ ...input, emisSchoolCode: ' ab-123 ' }, a.deps);
+    expect(a.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item.emisSchoolCode).toBe('AB-123');
+    const g = setup();
+    await createSignup({ ...input, archetype: 'GENERIC', emisSchoolCode: undefined }, g.deps);
+    expect('emisSchoolCode' in g.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item).toBe(false);
   });
 
   it('refuses bad input, a failed CAPTCHA and disposable addresses without writing anything', async () => {
@@ -67,7 +78,12 @@ describe('verifyEmail', () => {
     const items = s.transactions();
     expect(items.find((i: any) => i.Put)?.Put.Item.pk).toBe('LOCK#emis#12345');
     expect(items.some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(true);
-    expect(items.find((i: any) => i.Update?.Key.sk === 'REQUEST').Update.UpdateExpression).toContain('approvedAt = :at');
+    const reqUpdate = items.find((i: any) => i.Update?.Key.sk === 'REQUEST').Update;
+    expect(reqUpdate.UpdateExpression).toContain('approvedAt = :at');
+    expect(reqUpdate.UpdateExpression).toContain('gsi1sk = :sk');
+    expect(reqUpdate.ExpressionAttributeValues[':sk']).toBe('2026-12-17T08:00:00.000Z#sid-1');
+    expect(reqUpdate.UpdateExpression).toContain('REMOVE #ttl');
+    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl')).toBe(true);
     expect(s.emitted).toEqual([{ signupId: 'sid-1', tenantName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON' }]);
   });
 
@@ -76,6 +92,7 @@ describe('verifyEmail', () => {
     await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'pending_approval' });
     expect(s.transactions().some((i: any) => i.Put)).toBe(false);
     expect(s.transactions().find((i: any) => i.Update?.Key.sk === 'REQUEST').Update.UpdateExpression).not.toContain('approvedAt');
+    expect(s.transactions().some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(false);
     expect(s.emitted).toEqual([]);
   });
 
@@ -92,20 +109,39 @@ describe('verifyEmail', () => {
   it('maps a taken IEMIS code and a full trial cap to their own errors, emitting nothing', async () => {
     const taken = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, 'ConditionalCheckFailed', undefined]); } });
     await expect(verifyEmail('sid-1', 'tok-1', taken.deps)).rejects.toMatchObject({ code: 'SCHOOL_TAKEN' });
-    const full = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, undefined, 'ConditionalCheckFailed']); } });
+    const full = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, undefined, undefined, 'ConditionalCheckFailed']); } });
     await expect(verifyEmail('sid-1', 'tok-1', full.deps)).rejects.toMatchObject({ code: 'AT_CAPACITY' });
     expect(taken.emitted.concat(full.emitted)).toEqual([]);
+  });
+
+  it('a concurrent verify returns the row\'s real status, not a guess', async () => {
+    let n = 0;
+    const s = setup({
+      GetCommand: () => (n++ === 0 ? { Item: pendingReq() } : n === 2 ? { Item: { sk: 'VERIFY#x', expiresAt: '2026-12-18T08:00:00.000Z' } } : { Item: pendingReq({ status: 'approved' }) }),
+      TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed']); },
+    });
+    await expect(verifyEmail('sid-1', 'tok-1', s.deps)).resolves.toEqual({ status: 'approved' });
   });
 });
 
 describe('approveSignup, reemitStuck, applyProvisionResult', () => {
-  it('approves only a verified, waiting sign-up and then emits', async () => {
-    const s = setup({ UpdateCommand: () => ({ Attributes: pendingReq({ archetype: 'GENERIC', status: 'approved' }) }) });
+  it('approves a verified GENERIC school, takes its trial slot then, and emits', async () => {
+    const waiting = pendingReq({ archetype: 'GENERIC', status: 'pending_approval', verifiedAt: '2026-12-16T00:00:00.000Z' });
+    const s = setup({ GetCommand: () => ({ Item: waiting }) });
     await approveSignup('sid-1', s.deps);
-    expect(s.sent[0].input.ConditionExpression).toBe('#s = :pa AND attribute_exists(verifiedAt)');
+    const items = s.transactions();
+    expect(items[0].Update.ExpressionAttributeValues[':sk']).toBe('2026-12-17T08:00:00.000Z#sid-1');
+    expect(items.some((i: any) => i.Update?.Key.pk === 'PLATFORM#CAPS')).toBe(true);
     expect(s.emitted).toHaveLength(1);
-    const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
-    await expect(approveSignup('sid-1', setup({ UpdateCommand: () => { throw lost; } }).deps)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('refuses to approve a sign-up that is not verified and waiting, or when no trial slot is free', async () => {
+    await expect(approveSignup('sid-1', setup({ GetCommand: () => ({ Item: pendingReq() }) }).deps)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(approveSignup('sid-1', setup({ GetCommand: () => ({}) }).deps)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const waiting = pendingReq({ archetype: 'GENERIC', status: 'pending_approval', verifiedAt: 'x' });
+    const full = setup({ GetCommand: () => ({ Item: waiting }), TransactWriteCommand: () => { throw canceled([undefined, 'ConditionalCheckFailed']); } });
+    await expect(approveSignup('sid-1', full.deps)).rejects.toMatchObject({ code: 'AT_CAPACITY' });
+    expect(full.emitted).toEqual([]);
   });
 
   it('re-emits sign-ups stuck in approved', async () => {
@@ -114,28 +150,49 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     expect(s.emitted[0].signupId).toBe('sid-9');
   });
 
-  it('a successful provision writes the trial PLAN row under the tenant id; a failure writes none', async () => {
-    const ok = setup();
+  const approvedRow = () => ({ GetCommand: () => ({ Item: pendingReq({ status: 'approved' }) }) });
+
+  it('a successful provision writes the trial PLAN row under the tenant id and drops the contact e-mail', async () => {
+    const ok = setup(approvedRow());
     await applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, ok.deps);
-    const plan = ok.transactions().find((i: any) => i.Put).Put;
+    const items = ok.transactions();
+    const plan = items.find((i: any) => i.Put).Put;
     expect(plan.ConditionExpression).toBe('attribute_not_exists(pk)');
     expect(plan.Item).toMatchObject({ pk: 'tenant-uuid-0001', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
-    const bad = setup();
-    await applyProvisionResult({ signupId: 'sid-1', success: false }, bad.deps);
-    expect(bad.transactions().some((i: any) => i.Put)).toBe(false);
-    expect(bad.transactions()[0].Update.ExpressionAttributeValues[':next']).toBe('failed');
-    const replay = setup({ TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined]); } });
-    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, replay.deps)).resolves.toBeUndefined();
+    expect(items[0].Update.UpdateExpression).toContain('REMOVE contactEmail');
+    expect(items[1].Update.Key.pk).toMatch(/^LOCK#email#/);
   });
 
-  it('a provisioner refusal fails the sign-up with its reason, only from approved, and keeps the lock', async () => {
-    const s = setup();
-    await applyProvisionRefusal({ signupId: 'sid-1', reason: 'not verified' }, s.deps);
-    const input = s.sent[0].input;
-    expect(input.ConditionExpression).toBe('#s = :ap');
-    expect(input.ExpressionAttributeValues).toMatchObject({ ':failed': 'failed', ':r': 'not verified' });
-    expect(s.transactions()).toEqual([]);
-    const lost = Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
-    await expect(applyProvisionRefusal({ signupId: 'sid-1', reason: 'x' }, setup({ UpdateCommand: () => { throw lost; } }).deps)).resolves.toBeUndefined();
+  it('a failure writes no PLAN, keeps the contact e-mail and the school lock, and starts the 30-day clock', async () => {
+    const bad = setup(approvedRow());
+    await applyProvisionResult({ signupId: 'sid-1', success: false }, bad.deps);
+    const items = bad.transactions();
+    expect(items.some((i: any) => i.Put)).toBe(false);
+    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#emis#'))).toBe(false);
+    expect(items[0].Update.ExpressionAttributeValues[':next']).toBe('failed');
+    expect(items[0].Update.UpdateExpression).not.toContain('REMOVE');
+    expect(items[0].Update.ExpressionAttributeValues[':ttl']).toBe(Math.floor(NOW.getTime() / 1000) + 30 * 86400);
+  });
+
+  it('logs and ignores an answer for a row that is not approved, or a cancelled update', async () => {
+    const late = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'failed' }) }) });
+    await applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, late.deps);
+    expect(late.transactions()).toEqual([]);
+    expect(late.logs[0]).toMatch(/was failed, ignored/);
+    const replay = setup({ ...approvedRow(), TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined]); } });
+    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, replay.deps)).resolves.toBeUndefined();
+    expect(replay.logs[0]).toMatch(/cancelled/);
+  });
+
+  it('a provisioner refusal fails the sign-up with its reason, only from approved, and keeps the school lock', async () => {
+    const s = setup(approvedRow());
+    await applyProvisionRefusal({ signupId: 'sid-1', reason: 'not approved' }, s.deps);
+    const update = s.transactions()[0].Update;
+    expect(update.ConditionExpression).toBe('#s = :ap');
+    expect(update.ExpressionAttributeValues).toMatchObject({ ':next': 'failed', ':r': 'not approved' });
+    expect(s.transactions().some((i: any) => i.Update?.Key.pk.startsWith('LOCK#emis#'))).toBe(false);
+    const gone = setup({ GetCommand: () => ({}) });
+    await applyProvisionRefusal({ signupId: 'sid-1', reason: 'x' }, gone.deps);
+    expect(gone.transactions()).toEqual([]);
   });
 });
