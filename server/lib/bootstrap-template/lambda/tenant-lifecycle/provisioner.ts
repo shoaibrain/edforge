@@ -160,7 +160,8 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
   if (!tenantRegistrationId || !tenantId) {
     throw new Error('onboarding event without tenantRegistrationId and tenantId');
   }
-  const ctx = { tenantId, tenantRegistrationId };
+  const signupId = detail.signupId ? String(detail.signupId) : undefined;
+  const ctx = { tenantId, tenantRegistrationId, ...(signupId ? { signupId } : {}) };
 
   try {
     const tier = String(detail.tier ?? '').trim().toUpperCase();
@@ -191,6 +192,7 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
     await putLifecycleEvent(
       SUCCESS_DETAIL_TYPE,
       provisionSuccessDetail({
+        signupId,
         tenantRegistrationId,
         tenantId,
         tenantName,
@@ -208,7 +210,7 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const permanent = err instanceof PermanentFailure;
-    await putLifecycleEvent(FAILURE_DETAIL_TYPE, lifecycleFailureDetail(tenantRegistrationId, PROVISION_FAILURE_STATUS, message)).catch((e) =>
+    await putLifecycleEvent(FAILURE_DETAIL_TYPE, lifecycleFailureDetail(tenantRegistrationId, PROVISION_FAILURE_STATUS, message, { tenantId, signupId })).catch((e) =>
       log('error', `could not emit ${FAILURE_DETAIL_TYPE}: ${(e as Error).message}`, ctx),
     );
     await alertOperator(`[EdForge] Tenant provisioning ${permanent ? 'refused' : 'failed'}: ${tenantId}`, {
