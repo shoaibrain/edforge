@@ -132,7 +132,7 @@ async function exportTable(db: DynamoDBClient, table: string, tenantId: string):
   return items;
 }
 
-async function currentKeys(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
+export async function currentKeys(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
   const keys: Item[] = [];
   let startKey: Item | undefined;
   do {
@@ -150,7 +150,7 @@ async function currentKeys(db: DynamoDBClient, table: string, tenantId: string):
   return keys;
 }
 
-async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Promise<void> {
+export async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Promise<void> {
   for (const batch of chunk(keys, 25)) {
     let pending: Record<string, { DeleteRequest: { Key: Item } }[]> = { [table]: batch.map((Key) => ({ DeleteRequest: { Key } })) };
     for (let attempt = 0; attempt < 6 && Object.keys(pending).length > 0; attempt++) {
@@ -162,7 +162,7 @@ async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Prom
   }
 }
 
-async function importItems(db: DynamoDBClient, table: string, items: Item[]): Promise<void> {
+export async function importItems(db: DynamoDBClient, table: string, items: Item[]): Promise<void> {
   for (const batch of chunk(items, 25)) {
     let pending: Record<string, { PutRequest: { Item: Item } }[]> = { [table]: batch.map((Item) => ({ PutRequest: { Item } })) };
     for (let attempt = 0; attempt < 6 && Object.keys(pending).length > 0; attempt++) {
