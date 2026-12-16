@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { SchoolConfiguration } from '../common/entities/department.entity';
-import { StaffAttendanceKeys, tenantTimeZone, type StaffAttendanceDay } from '../staff-attendance/staff-attendance.service';
+import { StaffAttendanceKeys, type StaffAttendanceDay } from '../staff-attendance/staff-attendance.service';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 
 export interface StaffToday {
   awayToday: number;

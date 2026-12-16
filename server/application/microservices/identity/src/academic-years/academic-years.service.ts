@@ -16,7 +16,7 @@ import {
 import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { localIsoDate } from '@app/common-utils';
 import { queryEveryPage } from '../common/services/query-pages';
 import { claimSingleHolder } from '../common/services/single-holder';
