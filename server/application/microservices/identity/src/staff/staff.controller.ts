@@ -54,6 +54,7 @@ import {
   CreateStaffAccountDtoZ,
   ChangeLoginEmailDtoZ,
   StaffSummaryQueryDtoZ,
+  StaffImportDtoZ,
 } from '../common/dto/zod-dtos';
 import type {
   StaffResponseDto,
@@ -68,6 +69,7 @@ import type {
   LoginEmailChangeResultDto,
   StaffSummaryDto,
   StaffScheduledChangeResponseDto,
+  StaffImportResultDto,
 } from '@aibrains/shared-types';
 import { staffLifecycleQuerySchema } from '@aibrains/shared-types';
 
@@ -101,6 +103,22 @@ export class StaffController {
   ): Promise<StaffResponseDto> {
     const context = this.buildContext(tenant, req);
     return this.staffService.createStaff(createDto, context);
+  }
+
+  /**
+   * #1939 — import a school's staff from a spreadsheet, with a dry run.
+   * POST /staff/import
+   */
+  @Post('import')
+  @HttpCode(HttpStatus.OK)
+  @RequireGlobalRole('TenantAdmin')
+  @UseGuards(GlobalRoleGuard)
+  async importStaff(
+    @Body() dto: StaffImportDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<StaffImportResultDto> {
+    return this.staffService.importStaff(dto, this.buildContext(tenant, req));
   }
 
   // ============================================
