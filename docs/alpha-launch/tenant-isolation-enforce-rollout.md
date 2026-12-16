@@ -57,6 +57,63 @@ The set is the parameters under `/edforge/tenant-idp/`, one per tenant-template 
 3. `--apply` only after the owner approves it for that pool. The run log goes to `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}`, never into the repository, and `--undo <run-log.json>` reverses exactly that run.
 4. Repeat the dry run until it plans nothing, then start the claim check soak (order step 4).
 
+## Production switch-to-enforce runbook
+
+Each flip is Tier 2: it needs the owner's explicit yes, it rides the deploy ladder (nonprod first, `cdk diff`, then prod), and it goes out alone, not inside a larger release. Do the issuer check first and the claim check in a later release.
+
+### Flip 1: issuer check to `enforce` (`shared-infra-stack`)
+
+Before:
+
+1. Trusted pool set: follow "Preparing the trusted pool set". Each pool and app client that real users sign in with has a parameter under `/edforge/tenant-idp/`.
+2. Soak in `warn` for at least 7 days. During the soak, `AuthorizerIssuerMismatch` (namespace `EdForge/Auth`) and `AuthorizerTrustedSetMissing` must both stay at 0 for the whole window. Read them in Logs Insights on the authorizer's log group.
+3. Nonprod: set `CDK_PARAM_AUTHORIZER_ISSUER_CHECK=enforce` in `server/.env.<nonprod profile>`, run `cdk diff shared-infra-stack`, and deploy with `scripts/deploy.sh`. The diff must show only the authorizer function's `IDP_DETAILS` environment changing, updated in place. A replaced authorizer function is a stop: a cross-stack export depends on it.
+
+Flip:
+
+4. Set `CDK_PARAM_AUTHORIZER_ISSUER_CHECK=enforce` in `server/.env.<prod profile>`, run `cdk diff shared-infra-stack` (same shape as nonprod), then `scripts/deploy.sh shared-infra-stack`.
+
+Watch for the first hour, then daily for 3 days:
+
+5. A sign-in on the internal test tenant loads the dashboard. A request with a token from another pool (for example the control-plane pool) gets 401.
+6. `AuthorizerIssuerMismatch` with `Mode=enforce`: every point is a refused request. Any count above the background of stray tokens means a real pool is missing from the set. Roll back first, then investigate.
+7. `AuthorizerTrustedSetMissing`: one point means the authorizer could not read the set and is refusing everyone. That is an outage, and `edforge-analytics-functions-errors` fires. Roll back at once.
+8. API Gateway 4xx on the tenant API, compared with the previous day.
+
+Rollback: set the value back to `warn` and redeploy `shared-infra-stack` (about 5 minutes; no data changes). Authorizer results are cached for 30 seconds, and the trusted set is cached for 5 minutes in a warm authorizer. Both clear on their own.
+
+### Flip 2: claim check to `enforce` (`tenant-template-stack-basic`)
+
+Before:
+
+1. Sprint H forensic check confirmed clean by the owner, then the tenant-group backfill dry run plans nothing (see "Preparing the tenant-group backfill").
+2. Set `CDK_PARAM_AUTH_CLAIM_CHECK=warn` and deploy `tenant-template-stack-basic` (nonprod, then prod). Soak for at least 7 days with `AuthClaimMismatch` at 0 (dimension `Reason`: `no-groups`, `tenant-not-in-groups`). Users are counted only when they make a request, so the soak must cover a full school week.
+3. Every path that creates a Cognito user adds the tenant group in the same call sequence: `users.service.ts` `createUser`, `login-reissue.service.ts`, and the tenant provisioner (checked 2026-12-16). A new path that creates users without the group would lock those users out under `enforce`.
+4. Nonprod: set `enforce`, run `cdk diff tenant-template-stack-basic` (only the three service functions' `AUTH_CLAIM_CHECK` environment changes), and deploy.
+
+Flip:
+
+5. Set `CDK_PARAM_AUTH_CLAIM_CHECK=enforce` in `server/.env.<prod profile>`, diff, and deploy `tenant-template-stack-basic` with `scripts/deploy.sh`.
+
+Watch:
+
+6. The test-tenant sign-in works. `AuthClaimMismatch` with `Mode=enforce`: each point is a user who got 401. One point on a pilot user means roll back. Re-adding that user's group fixes only that user.
+7. Service 401 counts per function compared with the previous day.
+
+Rollback: set the value to `warn` (or `off`) and redeploy `tenant-template-stack-basic`. No data changes. A user's next request after the deploy succeeds.
+
+### Rehearsal on Floci (2026-12-16)
+
+Both flips, their failure cases and the rollback were rehearsed on the Floci emulator (`scripts/floci`, edforge#2036) with the four BASIC stacks and two onboarded tenants. The flips were made by changing the functions' environment, the same variables the parameters set; a CloudFormation update was not rehearsed, because Floci starts from empty every run. All 18 checks passed:
+
+- Cross-tenant smoke with both checks in `enforce`: 8 of 8 (cross-tenant read, list and rename get 404; no token and a token from another pool get 401).
+- Claim check: a user in their tenant group gets 200 under `enforce`. The same user removed from the group gets 401 under `enforce`, 200 under `warn` (with an `AuthClaimMismatch` metric line), and 200 after rolling back to `off`. Restoring the group and `enforce` gives 200.
+- Issuer check: with the trusted set deleted, `enforce` refuses a valid token (401) and writes `AuthorizerTrustedSetMissing`, while `warn` lets it through (200). Restoring the parameter with `enforce` gives 200.
+
+Not proven by the rehearsal: the real Cognito issuer URL, the CloudFormation update path, and the metrics in CloudWatch (Floci only has the log lines). The post-deploy checks in `scripts/floci/FIDELITY.md` still apply.
+
 ## What these checks do not cover
 
 On the shared pool the tenant still comes from `custom:tenantId`, which only admin APIs can write (the app client cannot write custom attributes). A pool per tenant (#1785, decision #1984) removes that trust by giving each tenant its own issuer.
+
+GSI reads are not covered by the per-tenant IAM layer either: each service's ABAC role allows `dynamodb:Query` on its table's indexes with no `LeadingKeys` condition, because index partition keys are not all tenant ids. GSI isolation rests on service code, and CI guards it with `gsi-tenant-prefix.spec.ts` and `gsi-reads-tenant-bound.spec.ts` in `server/application/test/`.
