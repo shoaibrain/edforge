@@ -70,6 +70,11 @@ class Report(unittest.TestCase):
         self.write("b", 3, "boom")
         self.assertEqual(self.run_main(), 1)
 
+    def test_a_gate_with_no_result_counts_as_failed(self):
+        self.write("a", 0, "ok")
+        self.assertEqual(self.run_main({"EXPECTED_GATES": "a,b"}), 1)
+        self.assertEqual(fr.collect(self.dir, ["a", "b"]), [("a", 0), ("b", 127)])
+
     def test_comment_is_redacted_and_bounded(self):
         self.write("b", 1, "\n".join(f"line {i} user@example.invalid" for i in range(500)))
         body = fr.build_comment([("b", 1, fr.tail(os.path.join(self.dir, "b.log")))], "a" * 40, "build-1234567")
