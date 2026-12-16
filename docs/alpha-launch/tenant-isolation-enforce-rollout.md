@@ -116,4 +116,4 @@ Not proven by the rehearsal: the real Cognito issuer URL, the CloudFormation upd
 
 On the shared pool the tenant still comes from `custom:tenantId`, which only admin APIs can write (the app client cannot write custom attributes). A pool per tenant (#1785, decision #1984) removes that trust by giving each tenant its own issuer.
 
-GSI reads are not covered by the per-tenant IAM layer either: each service's ABAC role allows `dynamodb:Query` on its table's indexes with no `LeadingKeys` condition, because index partition keys are not all tenant ids. GSI isolation rests on service code, and CI guards it with `gsi-tenant-prefix.spec.ts` and `gsi-reads-tenant-bound.spec.ts` in `server/application/test/`.
+Index reads: access gap, details held; guarded in CI by `gsi-tenant-prefix.spec.ts` and `gsi-reads-tenant-bound.spec.ts`.
