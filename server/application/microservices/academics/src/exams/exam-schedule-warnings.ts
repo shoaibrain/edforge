@@ -98,7 +98,7 @@ export function notSchoolDayWarning(
     return null;
   }
 
-  // An exam window marks its own days instructional, so a Saturday exam day reads true; the classification still says weekend.
+  // Rows written before #1987 mark a day off inside the exam dates instructional; the classification still says weekend.
   const closed = day.classification === 'weekend' || day.classification === 'holiday' || day.classification === 'vacation';
   if (day.isInstructionalDay !== false && !closed) {
     return null;
