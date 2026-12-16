@@ -11,7 +11,8 @@
 # runs only the shell guards, one npm ci per build. E2_HIGHCPU_8 because the
 # full service Jest run (~10,800 tests) needs the CPU and memory.
 # The secret scan fails closed: if the PR base cannot be resolved it fails.
-# Built-in PR substitutions used: $_BASE_BRANCH, $COMMIT_SHA.
+# Cloud Build reads every unescaped $NAME in a step as a substitution, so shell
+# variables are written $$NAME. Substitution used: _BASE_BRANCH (declared below).
 
 substitutions:
   _BASE_BRANCH: main
@@ -26,8 +27,8 @@ steps:
         set +e
         git fetch --quiet origin "${_BASE_BRANCH}" 2>&1 || git fetch --quiet --unshallow origin 2>&1
         BASE="$(git merge-base "origin/${_BASE_BRANCH}" HEAD 2>/dev/null)"
-        echo "$BASE" > /workspace/.ci-base-sha
-        echo "base sha: ${BASE:-unresolved (gates will run in full)}"
+        echo "$$BASE" > /workspace/.ci-base-sha
+        echo "base sha: $${BASE:-unresolved (gates will run in full)}"
         exit 0
 
   - name: 'node:22'
@@ -67,9 +68,9 @@ steps:
       - '-c'
       - |
         BASE="$(cat /workspace/.ci-base-sha)"
-        if [ -z "$BASE" ]; then echo "FAIL: PR base unresolved; refusing to scan only part of the PR (fail closed)"; exit 1; fi
-        RANGE="$BASE..HEAD"
-        gitleaks detect --source . --config .gitleaks.toml --log-opts="$RANGE" --redact --verbose
+        if [ -z "$$BASE" ]; then echo "FAIL: PR base unresolved; refusing to scan only part of the PR (fail closed)"; exit 1; fi
+        RANGE="$$BASE..HEAD"
+        gitleaks detect --source . --config .gitleaks.toml --log-opts="$$RANGE" --redact --verbose
 
 options:
   logging: CLOUD_LOGGING_ONLY
