@@ -317,6 +317,7 @@ const SAFE_LOG_LINE_RE = /^[A-Za-z0-9 /_.=:,()\-[\]#>]+$/;
 export function formatLogTail(rawLines: string[]): string[] {
   const kept: string[] = [];
   for (const raw of rawLines) {
+    // eslint-disable-next-line no-control-regex -- strips ANSI colour codes from build log lines
     const line = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+$/, '').slice(0, LOG_LINE_MAX);
     if (!line.trim() || !SAFE_LOG_LINE_RE.test(line)) continue;
     if (/[A-Za-z0-9+/_=-]{32,}/.test(line)) continue;
