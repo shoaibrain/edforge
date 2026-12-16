@@ -170,8 +170,8 @@ export async function verifyEmail(signupId: string, token: string, deps: SignupD
   if (pabson) {
     items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: { pk: `LOCK#emis#${req.emisSchoolCode}`, sk: 'LOCK', signupId } } });
   }
-  items.push({ Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'attribute_exists(pk)',
-    UpdateExpression: 'REMOVE #ttl', ExpressionAttributeNames: { '#ttl': 'ttl' } } });
+  items.push({ Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'signupId = :id',
+    UpdateExpression: 'REMOVE #ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':id': signupId } } });
   if (pabson) items.push(trialSlot(deps));
   try {
     await deps.ddb.send(new TransactWriteCommand({ TransactItems: items }));
@@ -279,6 +279,8 @@ async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' 
   return true;
 }
 
+const TENANT_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /** Applies the provisioner's answer. A failure keeps the school lock so a retry cannot create a second tenant. */
 export async function applyProvisionResult(result: ProvisionResult, deps: SignupDeps): Promise<void> {
   const now = deps.now();
@@ -286,7 +288,7 @@ export async function applyProvisionResult(result: ProvisionResult, deps: Signup
     await finish(result.signupId, deps, 'failed', {});
     return;
   }
-  if (!result.tenantId) throw new SignupError('INVALID', 'A successful provision needs its tenant id');
+  if (!result.tenantId || !TENANT_ID_SHAPE.test(result.tenantId)) throw new SignupError('INVALID', 'A successful provision needs a UUID-shaped tenant id');
   await finish(result.signupId, deps, 'provisioned', {
     set: ', tenantId = :t', values: { ':t': result.tenantId }, remove: 'contactEmail',
     plan: {

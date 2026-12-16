@@ -93,7 +93,7 @@ describe('verifyEmail', () => {
     expect(reqUpdate.UpdateExpression).toContain('gsi1sk = :sk');
     expect(reqUpdate.ExpressionAttributeValues[':sk']).toBe('2026-12-17T08:00:00.000Z#sid-1');
     expect(reqUpdate.UpdateExpression).toContain('REMOVE #ttl');
-    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl')).toBe(true);
+    expect(items.some((i: any) => i.Update?.Key.pk.startsWith('LOCK#email#') && i.Update.UpdateExpression === 'REMOVE #ttl' && i.Update.ConditionExpression === 'signupId = :id' && i.Update.ExpressionAttributeValues[':id'] === 'sid-1')).toBe(true);
     expect(s.emitted).toEqual([{ signupId: 'sid-1', tenantName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON' }]);
   });
 
@@ -172,13 +172,19 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
 
   it('a successful provision writes the trial PLAN row under the tenant id and drops the contact e-mail', async () => {
     const ok = setup(approvedRow());
-    await applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, ok.deps);
+    await applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, ok.deps);
     const items = ok.transactions();
     const plan = items.find((i: any) => i.Put).Put;
     expect(plan.ConditionExpression).toBe('attribute_not_exists(pk)');
-    expect(plan.Item).toMatchObject({ pk: 'tenant-uuid-0001', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
+    expect(plan.Item).toMatchObject({ pk: '11111111-2222-4333-8444-555555555555', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
     expect(items[0].Update.UpdateExpression).toContain('REMOVE contactEmail');
     expect(items[1].Update.Key.pk).toMatch(/^LOCK#email#/);
+  });
+
+  it('rejects a tenant id that is not UUID-shaped before writing anything', async () => {
+    const bad = setup(approvedRow());
+    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'not-a-uuid', success: true }, bad.deps)).rejects.toMatchObject({ code: 'INVALID' });
+    expect(bad.transactions()).toEqual([]);
   });
 
   it('a failure writes no PLAN, keeps the contact e-mail and the school lock, and starts the 30-day clock', async () => {
@@ -194,11 +200,11 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
 
   it('logs and ignores an answer for a row that is not approved, or a cancelled update', async () => {
     const late = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'failed' }) }) });
-    await applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, late.deps);
+    await applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, late.deps);
     expect(late.transactions()).toEqual([]);
     expect(late.logs[0]).toMatch(/was failed, ignored/);
     const replay = setup({ ...approvedRow(), TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined]); } });
-    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: 'tenant-uuid-0001', success: true }, replay.deps)).resolves.toBeUndefined();
+    await expect(applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, replay.deps)).resolves.toBeUndefined();
     expect(replay.logs[0]).toMatch(/cancelled/);
   });
 

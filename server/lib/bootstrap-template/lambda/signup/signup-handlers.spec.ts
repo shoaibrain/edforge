@@ -56,7 +56,7 @@ describe('worker handler', () => {
   it('applies provisionSuccess, provisionFailure and refusals that carry a signupId', async () => {
     for (const type of [cfg.successDetailType, cfg.failureDetailType, cfg.refusedDetailType]) {
       const { d, sent } = deps(approved);
-      const out = await buildWorkerHandler(d, cfg)({ 'detail-type': type, detail: { signupId: 's1', tenantId: 'tenant-uuid-0001', reason: 'x' } });
+      const out = await buildWorkerHandler(d, cfg)({ 'detail-type': type, detail: { signupId: 's1', tenantId: '11111111-2222-4333-8444-555555555555', reason: 'x' } });
       expect(out).toEqual({ applied: type });
       expect(sent.some((c) => c.constructor.name === 'TransactWriteCommand')).toBe(true);
     }
