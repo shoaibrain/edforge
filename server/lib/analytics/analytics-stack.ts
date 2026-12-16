@@ -454,10 +454,18 @@ export class AnalyticsStack extends cdk.Stack {
       statistic: 'Sum', period: cdk.Duration.minutes(5),
     });
     controlPlaneTerms.documents = this.documentsStorage.failureMetric;
+    // A verified sign-up that outlived its retries parks in this DLQ (fixed name, controlplane-stack). New dead letters per period, so one parked message does not hold the alarm.
+    controlPlaneTerms.signupDlq = new cloudwatch.Metric({
+      namespace: 'AWS/SQS',
+      metricName: 'NumberOfMessagesSent',
+      dimensionsMap: { QueueName: 'edforge-signup-provisioner-dlq' },
+      period: cdk.Duration.minutes(5),
+      statistic: 'Sum',
+    });
     const controlPlaneErrorsAlarm = new cloudwatch.Alarm(this, 'TenantSeederErrorAlarm', {
       alarmName: 'edforge-control-plane-functions-errors',
       alarmDescription:
-        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, a usage-meter event was dead-lettered to edforge-usage-meter-dlq (an active-student count was lost; replay it from the queue), or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
+        'A tenant-lifecycle Lambda (tenant-seeder, provisioner or deprovisioner) errored, a usage-meter event was dead-lettered to edforge-usage-meter-dlq (an active-student count was lost; replay it from the queue), a verified public sign-up was dead-lettered to edforge-signup-provisioner-dlq (provisioning failed after its retries; fix the cause, then redrive the queue), or the document scan pipeline failed (a scan errored or was dead-lettered, or the ClamAV definition refresh failed; documents stay unreadable until a scan succeeds, drain edforge-documents-scan-dlq after the fix). A just-provisioned tenant is likely missing identity METADATA/SETTINGS rows — the tenant cannot log in or create schools until manually repaired.',
       metric: new cloudwatch.MathExpression({
         expression: Object.keys(controlPlaneTerms).map((k) => `FILL(${k}, 0)`).join(' + '),
         usingMetrics: controlPlaneTerms,
