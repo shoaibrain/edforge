@@ -1,6 +1,6 @@
 # Year rollover: start the next academic year end to end (#1944)
 
-Status: **plan for owner sign-off (DR-010). No code is written.** Read from `origin/main` on 2026-12-16. "NV" means not verified.
+Status: **plan for owner sign-off (DR-010). No code is written.** Correction 2026-12-16: an earlier draft said no fee copy existed; `copy-year` does, and gap 3 and ROLL-3 are fixed below. Read from `origin/main` on 2026-12-16. "NV" means not verified.
 
 ## 1. Goal and deadline
 A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one guided flow, with a dry run first. A school not set up by about Baisakh 21 waits a year, so this gates revenue. The school's own labels and assignments are never changed, only proposed.
@@ -13,12 +13,13 @@ A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one gu
 | Public holidays for the new year | Frontend `StartYear.tsx` seeds them after the rollover, per holiday | Written by separate calls from the browser, so a failure is reported as a count (`holidaysFailed`), not resumed server-side. |
 | "Start 2084" screen | Frontend `pages/academics-setup/year/StartYear.tsx`, `nextYear.ts` | Shows the server dry run, then makes the year. |
 | Promotion | `POST /academics/schools/:schoolId/academic-years/:fromAyId/promote-from` (evaluate, read-only) and `.../promote-from/:targetAyId/commit` | Chunked commit, write-once at the table layer, returns per-enrollment failures for retry. |
+| Fee structures to the next year | `POST` fee-structures action `copy-year` (`FeeStructuresService.copyYear`, #1513) | Copies a year's live fees into the target year as **inactive drafts**, with an optional percent price change and an optional id list. A fee already copied (same name and type) is skipped. Returned for review. Not yet reached from the Start screen (NV). |
 | Opening balance | `BillingAccount.openingBalance` and the previous-dues runbook | Built for onboarding a school mid-year; NV that it is the right carry-forward for a year change. |
 
 ## 3. Gaps (read the code, not yet run)
 1. **Calendar days.** Generating the new year's calendar rows is a separate endpoint (`POST academic-years/:yearId/generate-calendar` in the identity calendar controller). NV that the Start screen calls it.
 2. **Classrooms (sections) and class teachers.** Sections are created one at a time (`POST /academics/sections`). I found no carry-over to the new year. NV whether sections are year-bound.
-3. **Fee structures and agreements.** `FeeStructure` carries `academicYearId`, and I found no copy-to-next-year path. NV for agreements and per-student fee assignments.
+3. **Fee structures are copied; agreements and assignments are not.** The fee copy exists (above), so what is missing is calling it as one step of the rollover and a review step that turns the drafts on. I found no copy for billing agreements or per-student fee assignments (NV).
 4. **Opening dues at year change.** Unpaid dues across the change need a defined carry-forward and a no-double-billing rule. NV.
 5. **One report.** The dry run covers year, terms, week and bells only. Promotion, sections and fees have separate dry runs, so no single "everything this will do" report exists.
 6. **Undo.** Only retry exists. The issue asks for a rollback or undo window. NV that any exists.
@@ -28,7 +29,7 @@ A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one gu
 - **ROLL-0, audit run (no code, read-only).** Run the existing rollover dry run, the promotion evaluate and the fee reads against the internal test tenant and write a sanitized gap report here. Replaces every "NV" above.
 - **ROLL-1, one orchestrated plan.** A read-only `plan` that returns, in one response, the year, terms, calendar days, holidays, sections proposed, promotion counts per grade, fee structures to copy and opening dues to carry. It writes nothing and reuses the existing dry runs.
 - **ROLL-2, resumable commit.** A rollover "run" record with per-step status so a failure partway is reported as written and not written, and a retry fills only what is missing. Steps in order: year and terms, calendar days and holidays, sections, fee structures, promotion, dues. A step never edits something the school already set.
-- **ROLL-3, fees.** Copy fee structures to the new year with the same ids lineage as terms, carry dues once under a stored marker, and refuse to bill twice.
+- **ROLL-3, fees.** Call the existing `copy-year` as a run step and list the drafts for review; add agreements and student fee assignments only after ROLL-0 shows they are needed. Carry dues once under a stored marker, as a proposal, and refuse to bill twice.
 - **ROLL-4, undo window.** Reverse only what the run created and nothing the school has since edited, for a short window after the run. Refuse once the new year has invoices or marks.
 - **ROLL-5, frontend.** The Start screen shows the one report, then the run progress, then what was and was not written.
 - **ROLL-6, rehearsal.** Two runs on the generated test tenant with a failure injected midway, then a read-only dry run on the pilot. The pilot commit is the owner's yes.
