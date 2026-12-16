@@ -244,3 +244,54 @@ describe('shift-profile bell by grade (#1638 B3/B5)', () => {
     expect((await svc.resolve(SCHOOL, '2026-07-27', ctx, 'NUR')).bell?.bellScheduleId).toBe('regular');
   });
 });
+
+describe('shift-profile range (FE#1254)', () => {
+  // Sun 13 Dec .. Sat 19 Dec 2026; the school week is Sunday to Friday.
+  const exam = day('2026-12-16', 'wednesday', { bellScheduleId: 'exam', calendarEvents: [{ eventType: 'exam_window', isAllDay: true, description: 'Terminal' }] as CalendarDateResponseDto['calendarEvents'] });
+  function buildRange(years: Array<{ yearId: string; startDate: string; endDate: string }>) {
+    const query = jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
+      items: prefix.includes('#BELL#') ? [REGULAR, EXAM] : prefix.includes('#PERIOD#') ? CLASS_PERIODS : [],
+      hasMore: false,
+    }));
+    const getItem = jest.fn(async (_c: unknown, _t: string, key: string) => (key.endsWith('#CONFIG') ? { schoolDays: [0, 1, 2, 3, 4, 5] } : null));
+    const ddb = { getClient: jest.fn().mockResolvedValue({}), query, getItem };
+    const cds = {
+      getCalendarDate: jest.fn(),
+      listCalendarDates: jest.fn().mockResolvedValue({ items: [exam], hasMore: false }),
+    } as unknown as CalendarDateService;
+    const ays = { listAcademicYears: jest.fn().mockResolvedValue({ items: years }) };
+    return { svc: new ShiftResolverService(cds, ddb as never, ays as never), cds, ays, query };
+  }
+
+  it('answers every date of the range from one read of each source', async () => {
+    const { svc, cds, ays, query } = buildRange([{ yearId: 'ay', startDate: '2026-04-14', endDate: '2027-04-13' }]);
+    const r = await svc.resolveRange(SCHOOL, '2026-12-13', '2026-12-19', ctx);
+    expect(r.items.map((i) => [i.date, i.classification, i.bell?.bellScheduleId ?? null])).toEqual([
+      ['2026-12-13', 'regular', 'regular'],
+      ['2026-12-14', 'regular', 'regular'],
+      ['2026-12-15', 'regular', 'regular'],
+      ['2026-12-16', 'exam_day', 'exam'],
+      ['2026-12-17', 'regular', 'regular'],
+      ['2026-12-18', 'regular', 'regular'],
+      ['2026-12-19', 'weekend', null],
+    ]);
+    expect(cds.listCalendarDates).toHaveBeenCalledTimes(1);
+    expect(cds.listCalendarDates).toHaveBeenCalledWith(SCHOOL, { from: '2026-12-13', to: '2026-12-19', limit: 400 }, ctx);
+    expect(ays.listAcademicYears).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
+    for (const item of r.items) expect(shiftProfileResponseSchema.safeParse(item).success).toBe(true);
+  });
+
+  it('leaves out dates outside every academic year', async () => {
+    const { svc } = buildRange([{ yearId: 'ay', startDate: '2026-12-15', endDate: '2027-04-13' }]);
+    const r = await svc.resolveRange(SCHOOL, '2026-12-13', '2026-12-19', ctx);
+    expect(r.items.map((i) => i.date)).toEqual(['2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19']);
+  });
+
+  it('matches the single-date read for the same day', async () => {
+    const { svc } = buildRange([{ yearId: 'ay', startDate: '2026-04-14', endDate: '2027-04-13' }]);
+    const range = await svc.resolveRange(SCHOOL, '2026-12-16', '2026-12-16', ctx);
+    const { svc: one } = build(exam, [REGULAR, EXAM]);
+    expect(range.items[0]).toEqual(await one.resolve(SCHOOL, '2026-12-16', ctx));
+  });
+});
