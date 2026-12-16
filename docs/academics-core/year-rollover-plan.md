@@ -40,8 +40,9 @@ A school rolls from BS 2083 to BS 2084 on Baisakh 1 (about 2027-04-14) in one gu
 - Any shared-types change goes in the slice's single bump PR.
 - Nepali labels and the converter: use only the existing BS converter in shared-types (covers BS 2000 to 2090).
 
-## 6. Decisions needed from the owner
-1. Is a short undo window (ROLL-4) required for V1, or is resumable retry enough?
-2. Should the run carry unpaid dues automatically, or only propose them for the accountant to confirm?
-3. Should sections and class teachers be copied as proposals the principal accepts, or not carried at all?
-4. Which school is the rehearsal tenant, and may ROLL-0 read it?
+## 6. Decisions (agent default, owner may override)
+Taken on 2026-12-16 on the owner's direction to keep moving; any of these can be reversed by a comment on #1944.
+1. **Undo window: yes, in V1.** ROLL-4 stays in scope. It reverses only what the run created and nothing the school edited since, and refuses once the new year has invoices or marks.
+2. **Dues: propose, never auto-carry.** The run lists unpaid dues per student for the accountant to confirm; it writes none by itself. Pilot money needs the owner's approval (Red Line 2), so this is also the compliant default.
+3. **Sections and class teachers: proposals the principal accepts.** Nothing the school set is copied silently.
+4. **Rehearsal tenant: the internal test tenant**, read-only first. The pilot is a read-only dry run and its commit is the owner's yes.
