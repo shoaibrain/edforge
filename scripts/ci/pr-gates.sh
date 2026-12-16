@@ -8,6 +8,7 @@
 #   bash scripts/ci/pr-gates.sh              # base from $CI_BASE_SHA, else full run
 #   bash scripts/ci/pr-gates.sh --plan       # print which gates would run, run none
 #   bash scripts/ci/pr-gates.sh --self-test  # check the path filters, run no gate
+#   PR_GATES_PY_ONLY=1 bash scripts/ci/pr-gates.sh  # authorizer python gate only (python image)
 #
 # Fail-safe: when the changed-file list cannot be computed, every gate runs.
 set -euo pipefail
@@ -73,6 +74,10 @@ else
   echo "WARN: base commit unavailable; running every gate" >&2
 fi
 [[ -z "$FILES" ]] && FILES="NONE"
+if [[ "$FILES" != "ALL" ]] && printf '%s\n' "$FILES" | grep -qE '^(cloudbuild-pr\.yaml|scripts/ci/pr-gates\.sh)$'; then
+  echo "CI config changed; running every gate" >&2
+  FILES="ALL"
+fi
 
 compute_flags "$FILES"
 echo "== changed-path flags =="
@@ -80,6 +85,18 @@ for f in CDK ROUTES AUTHZ ABAC FINANCE PDF ESLINT SERVICES SCRIPTS AUTH_PY ENV_S
   v="F_$f"; echo "$f=${!v}"
 done
 [[ "$MODE" == "plan" ]] && exit 0
+
+if [[ "${PR_GATES_PY_ONLY:-0}" == 1 ]]; then
+  if [[ "$F_AUTH_PY" == 1 ]]; then
+    echo "== authorizer python =="
+    python3 -m venv /tmp/authorizer-venv
+    /tmp/authorizer-venv/bin/pip install --quiet -r server/lib/shared-infra/layers-tests/requirements.txt
+    PYTHONDONTWRITEBYTECODE=1 /tmp/authorizer-venv/bin/python -B -m pytest -q -p no:cacheprovider server/lib/shared-infra/layers-tests
+  else
+    echo "authorizer paths unchanged; python gate skipped."
+  fi
+  exit 0
+fi
 
 echo "== fast guards (always) =="
 bash scripts/lint/check-deploy-evidence-hygiene.sh --self-test
@@ -116,12 +133,6 @@ if [[ "$F_ENV_SCRIPTS" == 1 ]]; then
   else
     echo "WARN: aws CLI not in this image; aws-monitor-check self-test skipped (run it locally)" >&2
   fi
-fi
-
-if [[ "$F_AUTH_PY" == 1 ]]; then
-  echo "== authorizer python =="
-  pip install --quiet -r server/lib/shared-infra/layers-tests/requirements.txt
-  npm run test:authorizer-py
 fi
 
 if [[ "$F_NODE_ANY" != 1 ]]; then
