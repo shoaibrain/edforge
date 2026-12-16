@@ -12,6 +12,7 @@ export * from './billing-resolution.schema';
 export * from './payment.schema';
 export * from './student-account.schema';
 export * from './opening-balance-import.schema';
+export * from './fee-structure-import.schema';
 export * from './payment-gateway.schema';
 export * from './billing-agreement.schema';
 export * from './discount-rule.schema';
