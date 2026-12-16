@@ -82,20 +82,13 @@ Already built: the dated notice record. `COLLECTION_NOTE` (`collection-note.enti
 
 Aged dues need **no new row and no new index**. Invoices already carry `gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}`, `gsi1sk = INVOICE#{status}#{dueDate}`. The aged list is one query per unpaid status with `begins_with`, then rank by days overdue and balance in the service. (The exact unpaid status values are in `InvoiceStatus`; read them before writing the query.)
 
-New row: **instalment plan**, one item per (invoice or student) agreement.
+New row: **instalment plan**, specified in the fee-recovery design (`edforge-plan/2026-12-16-fee-recovery-design.md`), which this budget adopts as the key shape: finance table, PK `tenantId`, SK `INSTALMENT#{schoolId}#{planId}`, `gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}`, `gsi1sk = INSTALMENT#{studentId}#{createdAt}`. Rows are immutable (cancel or replace writes a new row) and the state of each instalment is derived from payments, never stored. An earlier draft of this section put a mutable status in `gsi1sk`; that is dropped, because a status re-key is a write per transition and the derived state makes it unnecessary. Budget impact: one new GSI1 prefix, no new index.
 
-| Field | Value |
-|---|---|
-| Key | PK `tenantId`, SK `INSTALMENT_PLAN#{schoolId}#{planId}` |
-| GSI1 | `gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}`, `gsi1sk = INSTALMENT_PLAN#{status}#{nextDueDate}`. Serves "plans with an instalment due soon" and "broken plans" by status prefix. |
-| GSI2 | `gsi2pk = TENANT#{tid}#STUDENT#{studentId}`, `gsi2sk = INSTALMENT_PLAN#{planId}`. Serves one student's plans, the finance GSI2 convention. |
-| Body | The instalment lines (amount, due date, state) live inside the one item. A plan is a handful of lines, far below the 400 KB item limit, and one item means one conditional update per change. |
-
-Correctness rule: a plan is a **promise schedule over existing invoices**. It never changes an invoice amount and never writes a ledger entry. Payments still apply to invoices through the existing payment path, and the plan's lines are marked paid or broken by a read-time comparison with those payments. This keeps the ledger and the reconciliation epic (#1797) untouched.
+Correctness rule: a plan is a **promise schedule over existing invoices**. It never changes an invoice amount and never writes a ledger entry. Payments still apply to invoices through the existing payment path. This keeps the ledger and the reconciliation epic (#1797) untouched.
 
 Early-warning flag: computed from invoices, notes and plans when the aged list is read (transparent rules, per the issue). No stored flag in V1.
 
-Proposed routes (finance prefix already mapped to `financeFn`): `POST /finance/instalment-plans`, `GET /finance/students/{studentId}/instalment-plans`, `PATCH /finance/instalment-plans/{planId}` (cancel or amend), `GET /finance/schools/{schoolId}/aged-dues`, `GET /finance/schools/{schoolId}/instalments/due`.
+Routes are those in the fee-recovery design (`POST/GET /finance/schools/{schoolId}/instalment-plans`, `POST .../{planId}/cancel`, `GET /finance/schools/{schoolId}/reminders/due`); the finance prefix is already mapped to `financeFn`.
 
 ### 6.2 Set a section on the student profile and propagate (new issue needed), academics table
 
