@@ -11,7 +11,7 @@ bash scripts/floci/up.sh --enforce          # restart with IAM enforcement on, s
 bash scripts/floci/smoke-cross-tenant.sh    # same checks under IAM
 ```
 
-Needs Docker with compose, Node 22, the AWS CLI and python3. The scripts force
+Needs Docker, Node 22, the AWS CLI and python3. The scripts force
 Floci's all-zero fake account and `AWS_ENDPOINT_URL`, and Floci resolves every
 AWS service hostname inside its Lambda containers to itself
 (`FLOCI_DNS_SPOOF_AWS_ENDPOINTS`), so nothing reaches a real account.
