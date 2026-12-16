@@ -145,21 +145,41 @@ export class ExamsService {
     return { ...examEntityToDto(exam), ...(warnings.length > 0 && { warnings }) };
   }
 
-  /** #1869 — advice, never a block: duplicate name, overlapping dates, a Final outside the last term. A failed lookup returns no warnings. */
+  /**
+   * #1869 — advice, never a block: duplicate name, overlapping dates, a Final outside the last term.
+   * One lean read of the year's active exams (drafts count as peers); a failed lookup returns no warnings.
+   * A Final exam costs one extra grading-periods read.
+   */
   private async setupWarnings(
     exam: Pick<Exam, 'examId' | 'schoolId' | 'academicYearId' | 'termId' | 'examName' | 'examType' | 'startDate' | 'endDate' | 'gradeLevels'>,
     context: RequestContext,
   ): Promise<ExamSetupWarning[]> {
     try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
       const [others, terms] = await Promise.all([
-        this.listExams(exam.schoolId, context, 200, undefined, { academicYearId: exam.academicYearId }),
+        queryEveryPage<Exam>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.queryGSI<Exam>(
+            client,
+            'GSI1',
+            `tenant#${context.tenantId}#school#${exam.schoolId}`,
+            'exam#',
+            'begins_with',
+            'academicYearId = :academicYearId AND isActive = :isActive',
+            { ':academicYearId': exam.academicYearId, ':isActive': true },
+            undefined,
+            limit,
+            true,
+            startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        }),
         exam.examType === 'final' && exam.academicYearId && typeof this.identityClient?.getGradingPeriods === 'function'
           ? this.identityClient.getGradingPeriods(exam.schoolId, exam.academicYearId, context)
           : Promise.resolve(null),
       ]);
       return examSetupWarnings({
         exam,
-        others: others.items,
+        others,
         examType: exam.examType,
         termId: exam.termId,
         terms,
