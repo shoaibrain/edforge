@@ -198,19 +198,23 @@ export class TenantsService {
     context: RequestContext,
   ): Promise<WorkspaceSettingsResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    let settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(
-      client,
-      tenantId,
-      EntityKeyBuilder.workspaceSettings(),
+    const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings());
+    return this.workspaceSettingsResponse(client, tenantId, context, settings, () =>
+      this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()),
     );
+  }
 
+  /** Lazy-creates defaults when the tenant has no settings row; `tenantRow` reads the tenant only then. */
+  private async workspaceSettingsResponse(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
+    context: RequestContext,
+    found: WorkspaceSettings | null | undefined,
+    tenantRow: () => Promise<Tenant | null | undefined>,
+  ): Promise<WorkspaceSettingsResponseDto> {
+    let settings = found;
     if (!settings) {
-      // Lazy-create defaults — fetch tenant for org name
-      const tenant = await this.dynamoDBClient.getItem<Tenant>(
-        client,
-        tenantId,
-        EntityKeyBuilder.tenantMetadata(),
-      );
+      const tenant = await tenantRow();
       const orgName = tenant?.name || 'My Organization';
       const country = tenant?.country || tenant?.address?.country;
       const archetype = tenant?.archetype;
@@ -230,20 +234,30 @@ export class TenantsService {
     return this.toWorkspaceSettingsResponse(settings, lockHolders);
   }
 
-  /** The caller's own settings plus whether the tenant is tagged internal (never true for production or an untagged tenant). */
+  /**
+   * The caller's own settings plus whether the tenant is tagged internal (never true for
+   * production or an untagged tenant). The settings and tenant rows are read together, and
+   * a lazy-create reuses the tenant row rather than reading it again.
+   */
   async getMyWorkspaceSettings(
     tenantId: string,
     context: RequestContext,
   ): Promise<WorkspaceSettingsResponseDto> {
-    const settings = await this.getWorkspaceSettings(tenantId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const tenant = await this.dynamoDBClient
-      .getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata())
-      .catch((err: unknown) => {
-        this.logger.warn(`my settings: tenant tag unread, internal flag left false: ${err instanceof Error ? err.message : String(err)}`);
-        return undefined;
-      });
-    return { ...settings, isInternalTenant: tenant?.tenantTag?.startsWith('internal-') === true };
+    const [found, tenant] = await Promise.all([
+      this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings()),
+      this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()).then(
+        (row) => ({ row, read: true as const }),
+        (err: unknown) => {
+          this.logger.warn(`my settings: tenant tag unread, internal flag left false: ${err instanceof Error ? err.message : String(err)}`);
+          return { row: undefined, read: false as const };
+        },
+      ),
+    ]);
+    const settings = await this.workspaceSettingsResponse(client, tenantId, context, found, () =>
+      tenant.read ? Promise.resolve(tenant.row) : this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()),
+    );
+    return { ...settings, isInternalTenant: tenant.row?.tenantTag?.startsWith('internal-') === true };
   }
 
   /**
