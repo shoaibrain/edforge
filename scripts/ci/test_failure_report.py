@@ -84,8 +84,11 @@ class Report(unittest.TestCase):
 
         def fake(method, path, token, payload=None):
             calls.append((method, path))
+            if path == "/user":
+                return {"login": "bot"}
             if method == "GET":
-                return [{"id": 7, "body": fr.MARKER + " old"}] if len([c for c in calls if c[0] == "GET"]) > 1 else []
+                got = len([c for c in calls if c[0] == "GET" and c[1] != "/user"])
+                return [{"id": 7, "body": fr.MARKER + " old", "user": {"login": "bot"}}, {"id": 8, "body": fr.MARKER + " forged", "user": {"login": "someone"}}] if got > 1 else []
             return {}
 
         with mock.patch.object(fr, "github", fake):

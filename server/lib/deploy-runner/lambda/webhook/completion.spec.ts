@@ -466,6 +466,21 @@ describe('failed build log tail', () => {
     expect(out.join('\n')).not.toMatch(/TOKEN|ghp_|owner@example|arn:aws|xxxxxxxx/);
   });
 
+  it('redacts service hostnames, pool ids, uuids and jwts from every comment', () => {
+    const text = [
+      'ApiUrl = https://abc123def4.execute-api.ap-south-1.amazonaws.com/prod/',
+      'login pilot.auth.ap-south-1.amazoncognito.com pool ap-south-1_AbCdEf123',
+      'cdn d111111abcdef8.cloudfront.net tenant 3f2b9c1e-8a4d-4c1b-9e2f-0a1b2c3d4e5f',
+      'jwt eyJhbGciOiJI.eyJzdWIiOiIx.sig school saraswati.edforge.app www.edforge.app',
+    ].join('\n');
+    const out = sanitizeComment(text);
+    for (const leaked of ['execute-api', 'amazoncognito', 'ap-south-1_AbCdEf123', 'cloudfront', '3f2b9c1e', 'eyJhbGci', 'saraswati']) {
+      expect(out).not.toContain(leaked);
+    }
+    expect(out).toContain('www.edforge.app');
+    expect(formatLogTail([text]).join('\n')).not.toContain('execute-api');
+  });
+
   it('keeps only the last 25 safe lines', () => {
     const many = Array.from({ length: 80 }, (_, i) => `line ${i}`);
     const out = formatLogTail(many);
