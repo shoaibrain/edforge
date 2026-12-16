@@ -190,7 +190,12 @@ export function sanitizeComment(text: string): string {
   return text
     .replace(/arn:aws(?:-[a-z0-9-]+)?:[^\s`"')]+/gi, '[redacted-arn]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
-    .replace(/\b\d{12}\b/g, '[redacted-account]');
+    .replace(/\b\d{12}\b/g, '[redacted-account]')
+    .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.?[A-Za-z0-9_-]*/g, '[redacted-jwt]')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[redacted-uuid]')
+    .replace(/\b[a-z0-9.-]+\.(?:amazonaws\.com|amazoncognito\.com|cloudfront\.net)\b/gi, '[redacted-host]')
+    .replace(/\b(?!www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.edforge\.app\b/gi, '[redacted-host]')
+    .replace(/\b[a-z]{2}-[a-z]+-\d_[A-Za-z0-9]{6,}\b/g, '[redacted-pool-id]');
 }
 
 function failedPhaseName(build: BuildInfo): string | undefined {
@@ -267,7 +272,7 @@ export function formatCompletionComment(
   }
 
   if (mode === 'inspect') {
-    const check = /^(dlq|tables|alarms)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
+    const check = /^(dlq|tables|alarms|errors)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
     const result = parseInspectResult(build.exportedEnv?.INSPECT_RESULT);
     lines.push('', `Check: \`${check}\` (read-only, no item data)`);
     lines.push(...(status === 'SUCCEEDED' && result.length > 0 ? ['```', ...result, '```'] : ['No result: the inspect build did not finish.']));
@@ -298,6 +303,27 @@ export function formatCompletionComment(
   }
 
   return sanitizeComment(lines.join('\n'));
+}
+
+const LOG_TAIL_LINES = 25;
+const LOG_LINE_MAX = 160;
+const SAFE_LOG_LINE_RE = /^[A-Za-z0-9 /_.=:,()\-[\]#>]+$/;
+
+/**
+ * Last lines of a failed build log for the comment. Only lines made of plain
+ * route-safe characters survive, long tokens and secret-looking values are
+ * dropped, and sanitizeComment still runs over the whole comment (DR-021).
+ */
+export function formatLogTail(rawLines: string[]): string[] {
+  const kept: string[] = [];
+  for (const raw of rawLines) {
+    const line = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+$/, '').slice(0, LOG_LINE_MAX);
+    if (!line.trim() || !SAFE_LOG_LINE_RE.test(line)) continue;
+    if (/[A-Za-z0-9+/_=-]{32,}/.test(line)) continue;
+    if (/(secret|token|password|passwd|authorization|bearer|api[_-]?key|access[_-]?key)/i.test(line)) continue;
+    kept.push(line);
+  }
+  return kept.slice(-LOG_TAIL_LINES);
 }
 
 export async function handleBuildStateChange(
@@ -365,8 +391,20 @@ export async function handleBuildStateChange(
     deps.log(`auto chain error: ${(err as Error).name}`);
     note = 'The automatic next step failed, so nothing more was started. The owner decides the next step.';
   }
+  let logTail: string[] = [];
+  if (status !== 'SUCCEEDED' && deps.getLogTail) {
+    try {
+      logTail = formatLogTail(await deps.getLogTail(build, 60));
+    } catch (err) {
+      deps.log(`log tail failed: ${(err as Error).name}`);
+    }
+  }
   const comment = sanitizeComment(
-    [formatCompletionComment(build, buildId, status, mode, normalizedStacks), ...(note ? ['', note] : [])].join('\n'),
+    [
+      formatCompletionComment(build, buildId, status, mode, normalizedStacks),
+      ...(logTail.length ? ['', 'Last log lines (redacted, safe characters only):', '```', ...logTail, '```'] : []),
+      ...(note ? ['', note] : []),
+    ].join('\n'),
   );
   await deps.postComment(cfg.controlIssue, comment, token);
   deps.log(`posted completion comment for ${buildId} (${mode} ${status})`);

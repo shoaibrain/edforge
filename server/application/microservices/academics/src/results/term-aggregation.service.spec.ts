@@ -562,6 +562,35 @@ describe('TermAggregationService.aggregateTermResults', () => {
     }
   });
 
+  it('cohort: classAverage is the mean obtained mark of the graded roster, one decimal; absent rows excluded', () => {
+    const exam = buildExam();
+    const ec = buildExamCourse('ec-1', 'c-math', 100, { passingMarks: 40 });
+    const enrollments = new Map([
+      ['e1', buildEnrollment('e1', 'student-1')],
+      ['e2', buildEnrollment('e2', 'student-2')],
+      ['e3', buildEnrollment('e3', 'student-3')],
+      ['e4', buildEnrollment('e4', 'student-4')],
+    ]);
+    const scores = [
+      buildExamScore('s1', 'ec-1', 'e1', 80),
+      buildExamScore('s2', 'ec-1', 'e2', 90),
+      buildExamScore('s3', 'ec-1', 'e3', 50),
+    ];
+
+    const out = service.aggregateTermResults({
+      exam,
+      examCourses: [ec],
+      examScores: scores,
+      enrollments,
+      gradingPolicy: buildGradingPolicy(),
+      isTerminalExam: false,
+    });
+
+    for (const row of out.perEnrollment) {
+      expect(row.courseScores[0].classAverage).toBe(73.3);
+    }
+  });
+
   it('P1.5d cohort: classRank ranks by totalScore (competition ranking; ties share, absent unranked)', () => {
     const exam = buildExam();
     const ec = buildExamCourse('ec-1', 'c-math', 100, { passingMarks: 40 });

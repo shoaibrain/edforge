@@ -125,3 +125,27 @@ describe('EXM-3 — a paper the student does not take', () => {
     expect(out.perEnrollment.find((r) => r.enrollmentId === 'e10')).toBeUndefined();
   });
 });
+
+describe('cohort classAverage (mirrors academics)', () => {
+  it('is the mean obtained mark of the graded roster, one decimal; absent rows excluded', () => {
+    const enrollments = new Map<string, AggEnrollment>(
+      ['e1', 'e2', 'e3', 'e4'].map((id) => [id, { enrollmentId: id, studentId: `s-${id}` }]),
+    );
+    const out = aggregateTermResults({
+      exam: { examId: 'x', schoolId: 's', termId: 't', academicYearId: 'ay' },
+      examCourses: [{ examCourseId: 'p-math', courseId: 'c-math', maxMarks: 100 }],
+      examScores: [
+        { examCourseId: 'p-math', enrollmentId: 'e1', rawScore: 80 },
+        { examCourseId: 'p-math', enrollmentId: 'e2', rawScore: 90 },
+        { examCourseId: 'p-math', enrollmentId: 'e3', rawScore: 50 },
+      ],
+      enrollments,
+      gradingPolicy: { policyId: 'p', letterGrades: NEB_POLICY.letterGrades as never },
+      isTerminalExam: false,
+    });
+    for (const row of out.perEnrollment) {
+      expect(row.courseScores[0].classAverage).toBe(73.3);
+      expect(row.courseScores[0].highestInClass).toBe(90);
+    }
+  });
+});

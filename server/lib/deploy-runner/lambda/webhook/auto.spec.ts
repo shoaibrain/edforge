@@ -169,6 +169,13 @@ const baseDeployBuild = (
 });
 
 describe('verdictFor', () => {
+  it('ignores a CI failure report comment even from the owner login', () => {
+    const items = [
+      { body: `<!-- ci-gate-failures -->\nsafe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
+    ];
+    expect(verdictFor(items, HEAD_SHA)).toBe('none');
+  });
+
   it('returns safe for a verdict naming the 7-char prefix of head', () => {
     const items = [
       { body: `safe to merge at ${HEAD_SHA.slice(0, 7)}`, at: '2026-11-28T05:00:00Z', authorAssociation: 'OWNER' },
