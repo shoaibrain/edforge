@@ -41,6 +41,7 @@ function build(
   const identity = {
     getStudentDirectoryBySchool: jest.fn<any>().mockResolvedValue(opts.directory ?? new Map()),
     getTenantTimezone: jest.fn<any>().mockResolvedValue('Asia/Kathmandu'),
+    listFamilies: jest.fn<any>().mockResolvedValue([]),
     directReads: { payerContacts },
   };
   return { svc: new StudentAccountsService(ddb as never, identity as never), queryGSI, batchGetItems, payerContacts };
@@ -166,6 +167,15 @@ describe('list(include=payerContact)', () => {
     const [row] = (await failed.svc.list(SCHOOL, ctx, { include: 'payerContact' })).items;
     expect(row).not.toHaveProperty('payerContact');
     expect(row).toMatchObject({ studentId: sid(2), overdueAmount: 1100 });
+  });
+});
+
+describe('follow-up ranking when plan rows cannot be read', () => {
+  it('warns that plans were left out of the scores', async () => {
+    const { svc } = build(school, { failOn: 'INSTALMENT#', accounts: [sid(1), sid(2)] });
+    const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    await svc.list(SCHOOL, ctx, { sort: 'followUp' } as any);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('instalment plans unread'));
   });
 });
 

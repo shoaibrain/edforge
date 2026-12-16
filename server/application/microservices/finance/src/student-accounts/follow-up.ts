@@ -66,9 +66,10 @@ export function followUpOf(f: AccountFacts, today: string, median: number, onAgr
   }
   if (f.previousDues > 0) reasons.push({ code: 'PREVIOUS_DUES', points: 10, value: f.previousDues });
   if (median > 0 && f.balance >= 2 * median) reasons.push({ code: 'HIGH_BALANCE', points: 10, value: f.balance });
+  // An agreement and a healthy plan are the same promise to the family: only the larger reduction counts.
   if (onAgreement) reasons.push({ code: 'ON_AGREEMENT', points: -25 });
   if (plan?.state === 'broken') reasons.push({ code: 'PLAN_BROKEN', points: 25 });
-  else if (plan?.state === 'active') reasons.push({ code: 'ON_PLAN', points: -20 });
+  else if (plan?.state === 'active' && !onAgreement) reasons.push({ code: 'ON_PLAN', points: -20 });
   const promise = collection?.promise;
   if (promise?.state === 'broken') reasons.push({ code: 'PROMISE_BROKEN', points: 25, value: Math.max(1, daysBetween(promise.promisedDate, today)) });
   else if (promise?.state === 'pending') reasons.push({ code: 'PROMISE_PENDING', points: -15 });
