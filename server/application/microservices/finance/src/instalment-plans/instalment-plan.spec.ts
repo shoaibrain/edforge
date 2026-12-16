@@ -35,6 +35,9 @@ describe('validatePlan, bad input never throws', () => {
     expect(validatePlan([three[0], { dueDate: 'soon', amount: 1 }, three[2]], 9000, '2027-01-01')).toBe('DATE_INVALID');
     expect(validatePlan(three, 9000, '2027-01-01T00:00')).toBe('DATE_INVALID');
     expect(validatePlan([three[0], { dueDate: '2027-02-30', amount: 1 }, { dueDate: '2027-03-10', amount: 1 }], 9000, '2027-01-01')).toBe('DATE_INVALID');
+    expect(validatePlan([three[0], { dueDate: '2027-13-01', amount: 1 }, { dueDate: '2027-03-10', amount: 1 }], 9000, '2027-01-01')).toBe('DATE_INVALID');
+    expect(validatePlan([three[0], { dueDate: '2027-02-32', amount: 1 }, { dueDate: '2027-03-10', amount: 1 }], 9000, '2027-01-01')).toBe('DATE_INVALID');
+    expect(validatePlan(three, 9000, '2027-13-01')).toBe('DATE_INVALID');
   });
 });
 

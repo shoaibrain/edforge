@@ -29,7 +29,11 @@ export interface PlanStatus {
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-const isRealDay = (v: string): boolean => ISO_DAY.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+const isRealDay = (v: string): boolean => {
+  if (!ISO_DAY.test(v)) return false;
+  const ms = Date.parse(`${v}T00:00:00Z`);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === v;
+};
 
 export type PlanProblem =
   | 'NOTHING_OWED'
