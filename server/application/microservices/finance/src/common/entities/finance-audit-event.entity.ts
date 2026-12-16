@@ -86,7 +86,10 @@ export type FinanceAuditEventType =
   // `studentId`); the invoice provenance ("why") trace resolves overrides[]
   // by querying these rows for the invoice. Shares the historical
   // `AUDIT#FINANCE_BULK#` SK prefix (eventType is the real discriminator).
-  | 'finance.agreement.bypassed';
+  | 'finance.agreement.bypassed'
+  // #1875 — an instalment plan was made or ended. `metadata` carries the plan id and, on create, the instalment count and total.
+  | 'finance.instalment_plan.created'
+  | 'finance.instalment_plan.cancelled';
 
 export interface FinanceAuditEventEntity extends BaseEntity {
   entityType: 'FINANCE_AUDIT_EVENT';

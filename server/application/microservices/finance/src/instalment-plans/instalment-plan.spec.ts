@@ -80,6 +80,10 @@ describe('planStatus', () => {
     expect(planStatus(three, 0, 3000, '2027-01-20').state).toBe('active');
     expect(planStatus(three, 0, 0, '2027-01-20').state).toBe('broken');
   });
+  it('says what each unmet instalment still needs, as a running total', () => {
+    const s = planStatus(three, 0, 4000, '2027-02-12');
+    expect(s.instalments.map((i) => i.owed)).toEqual([0, 2000, 5000]);
+  });
   it('is completed when the last target is met', () => {
     expect(planStatus(three, 0, 9000, '2027-03-11').state).toBe('completed');
   });
