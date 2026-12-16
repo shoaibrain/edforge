@@ -54,7 +54,7 @@ export class TenantsController {
     @Req() req: Request
   ): Promise<WorkspaceSettingsResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.tenantsService.getWorkspaceSettings(tenant.tenantId, context);
+    return this.tenantsService.getMyWorkspaceSettings(tenant.tenantId, context);
   }
 
   /**

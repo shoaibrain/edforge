@@ -66,6 +66,34 @@ describe('TenantsService', () => {
     jest.clearAllMocks();
   });
 
+  describe('getMyWorkspaceSettings — isInternalTenant', () => {
+    const settings = {
+      tenantId: 'tenant-123', entityKey: 'SETTINGS#WORKSPACE', regional: {}, branding: {}, policies: {},
+      isLocked: false, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const flag = async (metadata: unknown) => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce(metadata);
+      return (await service.getMyWorkspaceSettings('tenant-123', mockContext)).isInternalTenant;
+    };
+
+    it('is true for internal-dev tags only', async () => {
+      expect(await flag({ tenantTag: 'internal-dev' })).toBe(true);
+      expect(await flag({ tenantTag: 'internal-dev-rehearsal' })).toBe(true);
+    });
+
+    it('is false for production, an untagged tenant and a missing METADATA row', async () => {
+      expect(await flag({ tenantTag: 'production' })).toBe(false);
+      expect(await flag({})).toBe(false);
+      expect(await flag(undefined)).toBe(false);
+    });
+
+    it('is false, with a warning, when the tenant row cannot be read', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockRejectedValueOnce(new Error('throttled'));
+      const out = await service.getMyWorkspaceSettings('tenant-123', mockContext);
+      expect(out.isInternalTenant).toBe(false);
+    });
+  });
+
   describe('getWorkspaceSettings — lazy-creation with country', () => {
     it('should create Nepal defaults when tenant has country NPL', async () => {
       // First call: no existing workspace settings
