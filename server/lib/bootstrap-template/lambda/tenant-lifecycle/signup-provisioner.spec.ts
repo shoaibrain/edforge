@@ -39,14 +39,21 @@ describe('signup provisioner', () => {
 
   it.each([
     ['no row', undefined],
-    ['pending verification', { ...verified, status: 'pending_verify' }],
-    ['approved but not verified', { ...verified, status: 'approved' }],
+    ['rejected', { ...verified, status: 'rejected' }],
+    ['expired', { ...verified, status: 'expired' }],
     ['verified status without verifiedAt', { ...verified, verifiedAt: undefined }],
   ])('creates nothing and reports a refusal when the sign-up is %s', async (_n, row) => {
     const d = deps(row as SignupRow | undefined);
     expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('refused');
     expect(d.calls.createTenant).not.toHaveBeenCalled();
     expect(d.calls.emitRefusal).toHaveBeenCalledWith({ signupId: 's1', reason: expect.any(String) });
+  });
+
+  it.each(['pending_verify', 'pending_approval', 'approved'])('retries instead of refusing when the row still says %s (a late read)', async (status) => {
+    const d = deps({ ...verified, status, verifiedAt: undefined });
+    await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow(/retrying/);
+    expect(d.calls.createTenant).not.toHaveBeenCalled();
+    expect(d.calls.emitRefusal).not.toHaveBeenCalled();
   });
 
   it('refuses a verified sign-up with no contact email, school name or country', async () => {

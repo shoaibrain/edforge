@@ -13,6 +13,10 @@
  * - The tenant id is derived from the sign-up id, so a re-delivered event asks
  *   for the same tenant and `POST /tenants` answering "already exists" counts
  *   as done. A retry can never create a second tenant.
+ * - NV, to confirm in nonprod before this is wired live: how SBT's `POST
+ *   /tenants` answers a repeated tenantId. The code treats 409 as "exists"; if
+ *   it registers a second record instead, `createTenant` must look the tenant
+ *   up first.
  * - Tier is always BASIC. The tenant tag is `production`: a trial tenant keeps
  *   the default-deny deprovision guard (D7.4), and no shared-types change is
  *   needed.
@@ -52,7 +56,13 @@ export interface CreateTenantBody {
 
 export type CreateTenantResult = { status: 'created' } | { status: 'exists' };
 
+/** The one status the data model lane's approval function leaves on the row before it emits SignupVerified. */
+export const VERIFIED_STATUS = 'email_verified';
+/** Statuses that mean the row may not have caught up yet, or the sign-up is still in flight: retry, never refuse. */
+const NOT_YET_STATUSES = ['pending_verify', 'pending_approval', 'approved'];
+
 export interface SignupDeps {
+  /** Must be a strongly consistent read: the event fires right after the approval transaction commits. */
   getSignup(signupId: string): Promise<SignupRow | undefined>;
   createTenant(body: CreateTenantBody): Promise<CreateTenantResult>;
   emitRefusal(detail: { signupId: string; reason: string }): Promise<void>;
@@ -92,7 +102,10 @@ export async function provisionVerifiedSignup(deps: SignupDeps, detail: { signup
   try {
     const row = await deps.getSignup(signupId);
     if (!row) throw new PermanentFailure('sign-up not found');
-    if (row.status !== 'email_verified' || !row.verifiedAt) {
+    if (NOT_YET_STATUSES.includes(row.status ?? '') && !(row.status === VERIFIED_STATUS && row.verifiedAt)) {
+      throw new Error(`sign-up is not verified yet (status '${row.status}'); retrying`);
+    }
+    if (row.status !== VERIFIED_STATUS || !row.verifiedAt) {
       throw new PermanentFailure(`sign-up is not email-verified (status '${row.status ?? ''}')`);
     }
     const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
