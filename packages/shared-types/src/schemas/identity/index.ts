@@ -37,6 +37,7 @@ export * from './education-org-hierarchy.schema';
 
 // Staff Management (Ed-Fi aligned)
 export * from './staff.schema';
+export * from './staff-import.schema';
 export * from './staff-assignment.schema';
 export * from './staff-employment-history.schema';
 export * from './staff-lifecycle.schema';

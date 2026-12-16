@@ -26,7 +26,7 @@ export function studentCapRefusal(batch: number, facts: StudentCapFacts): Studen
   if (batch <= room) return null;
   return {
     code: 'PLAN_STUDENT_CAP',
-    message: `This import has ${batch} rows but the plan has room for ${room} more active students (${snapshot} of ${cap} used at the last nightly count)`,
+    message: `${batch === 1 ? 'Enrolling this student' : `Adding ${batch} students`} would pass the plan's limit: room for ${room} more active students (${snapshot} of ${cap} used at the last nightly count)`,
   };
 }
 

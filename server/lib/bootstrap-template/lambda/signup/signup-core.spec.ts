@@ -1,7 +1,7 @@
-import { applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, listPendingApproval, rejectSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
+import { applyProvisionRefusal, applyProvisionResult, approveSignup, createSignup, ipPrefix, listPendingApproval, rejectSignup, reemitStuck, SignupDeps, SignupError, verifyEmail } from './signup-core';
 
 const NOW = new Date('2026-12-17T08:00:00.000Z');
-const input = { schoolName: 'Saraswati School', email: 'Head@School.edu.np ', country: 'NPL', archetype: 'PABSON' as const, emisSchoolCode: '12345', captchaToken: 't', ip: '203.0.113.9' };
+const input = { schoolName: 'Saraswati School', email: 'Head@School.edu.np ', country: 'NPL', archetype: 'PABSON' as const, emisSchoolCode: '12345', captchaToken: 't', ip: '203.0.113.9', acceptTerms: true, termsVersion: '2026-12-v1' };
 
 function setup(responses: Record<string, (cmd: any) => any> = {}) {
   const sent: any[] = [];
@@ -50,11 +50,26 @@ describe('createSignup: before the e-mail is verified', () => {
   });
 
   it('refuses bad input, a failed CAPTCHA and disposable addresses without writing anything', async () => {
-    for (const bad of [{ captchaToken: 'x' }, { email: 'a@mailinator.com' }, { email: 'nope' }, { emisSchoolCode: undefined }, { country: 'Nepal' }, { archetype: 'CBSE_IN' }]) {
+    for (const bad of [{ captchaToken: 'x' }, { email: 'a@mailinator.com' }, { email: 'nope' }, { emisSchoolCode: undefined }, { country: 'Nepal' }, { archetype: 'CBSE_IN' }, { acceptTerms: false }, { acceptTerms: undefined }, { termsVersion: '2020-01-v0' }, { termsVersion: undefined }]) {
       const s = setup();
       await expect(createSignup({ ...input, ...bad } as any, s.deps)).rejects.toBeInstanceOf(SignupError);
       expect(s.sent).toEqual([]);
     }
+  });
+
+  it('records the accepted terms version at server time with only the IP network, never the address', async () => {
+    const s = setup();
+    await createSignup({ ...input, termsAcceptedAt: '1999-01-01T00:00:00.000Z' } as any, s.deps);
+    const req = s.transactions().find((i: any) => i.Put.Item.sk === 'REQUEST').Put.Item;
+    expect(req).toMatchObject({ termsVersion: '2026-12-v1', termsAcceptedAt: NOW.toISOString(), termsIpPrefix: '203.0.113.0/24' });
+    expect(JSON.stringify(req)).not.toContain('203.0.113.9');
+  });
+
+  it('cuts IPv4 to /24 and IPv6 to /48', () => {
+    expect(ipPrefix('198.51.100.77')).toBe('198.51.100.0/24');
+    expect(ipPrefix('2001:DB8:abcd:12:1:2:3:4')).toBe('2001:db8:abcd::/48');
+    expect(ipPrefix('2001:db8::1')).toBe('2001:db8:0::/48');
+    expect(ipPrefix('unknown')).toBe('unknown');
   });
 
   it('refuses over the per-IP or per-e-mail limit', async () => {
@@ -189,9 +204,28 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
     const items = ok.transactions();
     const plan = items.find((i: any) => i.Put).Put;
     expect(plan.ConditionExpression).toBe('attribute_not_exists(pk)');
-    expect(plan.Item).toMatchObject({ pk: '11111111-2222-4333-8444-555555555555', sk: 'PLAN', lifecycleState: 'trial', trialEndsOn: '2027-02-15' });
+    expect(plan.Item).toMatchObject({
+      pk: '11111111-2222-4333-8444-555555555555', sk: 'PLAN', planCode: 'FREE_TRIAL', lifecycleState: 'trial', trialStartsOn: '2026-12-17', trialEndsOn: '2027-02-15',
+      gsi1pk: 'LIFECYCLE#trial', gsi1sk: '2027-02-15#11111111-2222-4333-8444-555555555555', version: 1,
+    });
+    expect(plan.Item.activeStudentCap).toBeUndefined();
     expect(items[0].Update.UpdateExpression).toContain('REMOVE contactEmail');
     expect(items[1].Update.Key.pk).toMatch(/^LOCK#email#/);
+    expect(items[1].Update).toMatchObject({ ConditionExpression: 'signupId = :id', ExpressionAttributeValues: { ':id': 'sid-1' } });
+  });
+
+  it('a successful provision keeps the terms consent under the tenant id, without the e-mail or the full IP', async () => {
+    const ok = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved', termsVersion: '2026-12-v1', termsAcceptedAt: '2026-12-16T10:00:00.000Z', termsIpPrefix: '203.0.113.0/24' }) }) });
+    await applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, ok.deps);
+    const put = ok.transactions().find((i: any) => i.Put?.Item.sk?.startsWith('CONSENT#')).Put;
+    expect(put.ConditionExpression).toBe('attribute_not_exists(pk)');
+    expect(put.Item).toEqual({
+      pk: '11111111-2222-4333-8444-555555555555', sk: 'CONSENT#terms#2026-12-v1', termsVersion: '2026-12-v1',
+      acceptedAt: '2026-12-16T10:00:00.000Z', ipPrefix: '203.0.113.0/24', signupId: 'sid-1', source: 'signup',
+    });
+    const failed = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved', termsVersion: '2026-12-v1' }) }) });
+    await applyProvisionResult({ signupId: 'sid-1', success: false }, failed.deps);
+    expect(failed.transactions().some((i: any) => i.Put?.Item.sk?.startsWith('CONSENT#'))).toBe(false);
   });
 
   it('rejects a tenant id that is not UUID-shaped before writing anything', async () => {

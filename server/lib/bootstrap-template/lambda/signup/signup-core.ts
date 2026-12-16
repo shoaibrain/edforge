@@ -10,6 +10,7 @@
  */
 import { createHash } from 'crypto';
 import { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { trialPlanRow } from '../plan-rows';
 
 export const SIGNUP_EVENT_SOURCE = 'edforge.signup';
 export const SIGNUP_APPROVED_DETAIL_TYPE = 'SignupApproved';
@@ -31,6 +32,30 @@ export interface SignupInput {
   emisSchoolCode?: string;
   captchaToken: string;
   ip: string;
+  /** The person ticked "I accept the terms"; the server records when. */
+  acceptTerms?: boolean;
+  /** The version of the terms the page showed; one of ACCEPTED_TERMS_VERSIONS. */
+  termsVersion?: string;
+}
+
+/** Terms versions a sign-up may accept. Add the new one here when the terms change, before the page shows it. */
+export const ACCEPTED_TERMS_VERSIONS: readonly string[] = ['2026-12-v1'];
+
+/**
+ * The network an IP belongs to, not the address: IPv4 to /24, IPv6 to /48.
+ * Enough to show the consent came from the sign-up request, without keeping the
+ * person's own address.
+ */
+export function ipPrefix(ip: string): string {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/.exec(ip);
+  if (v4) return `${v4[1]}.${v4[2]}.${v4[3]}.0/24`;
+  if (ip.includes(':')) {
+    const [head] = ip.split('::');
+    const groups = head.split(':').filter(Boolean);
+    const full = ip.includes('::') ? [...groups, '0', '0', '0'] : ip.split(':');
+    return `${full.slice(0, 3).map((g) => g.toLowerCase()).join(':')}::/48`;
+  }
+  return 'unknown';
 }
 
 export interface SignupApprovedDetail {
@@ -66,7 +91,7 @@ export const normalizeEmail = (e: string) => e.trim().toLowerCase();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMIS = /^[A-Z0-9-]{3,20}$/;
 
-function validate(input: SignupInput, deps: SignupDeps): { email: string; emis?: string } {
+function validate(input: SignupInput, deps: SignupDeps): { email: string; emis?: string; termsVersion: string } {
   const email = normalizeEmail(input.email ?? '');
   if (!EMAIL.test(email) || email.length > 254) throw new SignupError('INVALID', 'A valid e-mail is required');
   if (deps.isDisposableDomain(email.split('@')[1])) throw new SignupError('INVALID', 'Use your school e-mail address');
@@ -79,7 +104,10 @@ function validate(input: SignupInput, deps: SignupDeps): { email: string; emis?:
   if (input.archetype === 'PABSON' && !EMIS.test(emis ?? '')) {
     throw new SignupError('INVALID', 'The school IEMIS code is required');
   }
-  return { email, emis };
+  if (input.acceptTerms !== true) throw new SignupError('INVALID', 'Accept the terms to sign up');
+  const termsVersion = String(input.termsVersion ?? '');
+  if (!ACCEPTED_TERMS_VERSIONS.includes(termsVersion)) throw new SignupError('INVALID', 'These terms are out of date; reload the page');
+  return { email, emis, termsVersion };
 }
 
 async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): Promise<void> {
@@ -100,7 +128,7 @@ async function bump(deps: SignupDeps, pk: string, limit: number, ttl: number): P
 
 /** Always answers the same way for a repeated e-mail, so the form cannot be used to find registered addresses. */
 export async function createSignup(input: SignupInput, deps: SignupDeps): Promise<{ accepted: true }> {
-  const { email, emis } = validate(input, deps);
+  const { email, emis, termsVersion } = validate(input, deps);
   if (!(await deps.verifyCaptcha(input.captchaToken, input.ip))) throw new SignupError('CAPTCHA', 'Could not verify you are human');
 
   const now = deps.now();
@@ -125,6 +153,7 @@ export async function createSignup(input: SignupInput, deps: SignupDeps): Promis
           pk: `SIGNUP#${signupId}`, sk: 'REQUEST', status: 'pending_verify', gsi1pk: 'SIGNUP#pending_verify', gsi1sk: `${createdAt}#${signupId}`,
           schoolName: input.schoolName.trim(), contactEmail: email, country: input.country, archetype: input.archetype,
           ...(emis ? { emisSchoolCode: emis } : {}), createdAt,
+          termsVersion, termsAcceptedAt: createdAt, termsIpPrefix: ipPrefix(input.ip),
           ttl: epoch(now) + 30 * 24 * HOUR,
         } } },
         { Put: { TableName: deps.table, Item: { pk: `SIGNUP#${signupId}`, sk: `VERIFY#${sha256(token)}`, expiresAt, ttl: epoch(now) + VERIFY_TTL_HOURS * HOUR } } },
@@ -315,7 +344,7 @@ export interface ProvisionResult {
 }
 
 /** Marks an approved sign-up terminal and starts the clock on its rows; the e-mail lock is released 30 days later so the school can try again. Returns false when it was not approved. */
-async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' | 'failed', extra: { set?: string; values?: Record<string, unknown>; remove?: string; plan?: Record<string, unknown> }): Promise<boolean> {
+async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' | 'failed', extra: { set?: string; values?: Record<string, unknown>; remove?: string; plan?: Record<string, unknown>; consentTenantId?: string }): Promise<boolean> {
   const key = { pk: `SIGNUP#${signupId}`, sk: 'REQUEST' };
   const req = (await deps.ddb.send(new GetCommand({ TableName: deps.table, Key: key }))).Item;
   if (!req || req.status !== 'approved') {
@@ -328,10 +357,12 @@ async function finish(signupId: string, deps: SignupDeps, status: 'provisioned' 
       UpdateExpression: `SET #s = :next, gsi1pk = :g, #ttl = :ttl${extra.set ?? ''}${extra.remove ? ` REMOVE ${extra.remove}` : ''}`,
       ExpressionAttributeNames: { '#s': 'status', '#ttl': 'ttl' },
       ExpressionAttributeValues: { ':ap': 'approved', ':next': status, ':g': `SIGNUP#${status}`, ':ttl': ttl, ...(extra.values ?? {}) } } },
-    { Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'attribute_exists(pk)',
-      UpdateExpression: 'SET #ttl = :ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':ttl': ttl } } },
+    { Update: { TableName: deps.table, Key: { pk: `LOCK#email#${sha256(req.contactEmail)}`, sk: 'LOCK' }, ConditionExpression: 'signupId = :id',
+      UpdateExpression: 'SET #ttl = :ttl', ExpressionAttributeNames: { '#ttl': 'ttl' }, ExpressionAttributeValues: { ':ttl': ttl, ':id': signupId } } },
   ];
   if (extra.plan) items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: extra.plan } });
+  // The REQUEST row expires; the school's acceptance of the terms is kept with its tenant.
+  if (extra.consentTenantId && req.termsVersion) items.push({ Put: { TableName: deps.table, ConditionExpression: 'attribute_not_exists(pk)', Item: termsConsentRow(extra.consentTenantId, signupId, req) } });
   try {
     await deps.ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (e) {
@@ -356,11 +387,22 @@ export async function applyProvisionResult(result: ProvisionResult, deps: Signup
   if (!result.tenantId || !TENANT_ID_SHAPE.test(result.tenantId)) throw new SignupError('INVALID', 'A successful provision needs a UUID-shaped tenant id');
   await finish(result.signupId, deps, 'provisioned', {
     set: ', tenantId = :t', values: { ':t': result.tenantId }, remove: 'contactEmail',
-    plan: {
-      pk: result.tenantId, sk: 'PLAN', lifecycleState: 'trial',
-      trialEndsOn: new Date(now.getTime() + TRIAL_DAYS * 86400000).toISOString().slice(0, 10), updatedAt: now.toISOString(),
-    },
+    plan: trialPlanRow(result.tenantId, now, TRIAL_DAYS),
+    consentTenantId: result.tenantId,
   });
+}
+
+/** The tenant's record of the terms its sign-up accepted, with no e-mail and no full IP. */
+export function termsConsentRow(tenantId: string, signupId: string, req: Record<string, unknown>): Record<string, unknown> {
+  return {
+    pk: tenantId,
+    sk: `CONSENT#terms#${req.termsVersion}`,
+    termsVersion: req.termsVersion,
+    acceptedAt: req.termsAcceptedAt,
+    ...(req.termsIpPrefix ? { ipPrefix: req.termsIpPrefix } : {}),
+    signupId,
+    source: 'signup',
+  };
 }
 
 export const SIGNUP_PROVISION_REFUSED_DETAIL_TYPE = 'SignupProvisionRefused';

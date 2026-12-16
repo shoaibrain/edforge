@@ -15,6 +15,7 @@ import { TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
 import { SignupService } from './signup-service';
 import { UsageMeter } from './usage-meter';
 import { PlatformTable } from './platform-table';
+import { PlanClock } from './plan-clock';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { applyLogRetentionToFunctions } from '../utilities/log-retention';
 
@@ -37,6 +38,7 @@ export class ControlPlaneStack extends cdk.Stack {
   public readonly platformTable: PlatformTable;
   public readonly usageMeter: UsageMeter;
   public readonly signup?: SignupService;
+  public readonly planClock: PlanClock;
   public readonly adminSiteUrl: string;
   public readonly staticSite: StaticSite;
   /**
@@ -149,6 +151,12 @@ export class ControlPlaneStack extends cdk.Stack {
 
     this.platformTable = new PlatformTable(this, 'PlatformTable');
     this.usageMeter = new UsageMeter(this, 'UsageMeter', { eventBusName: this.eventBusName, table: this.platformTable.table });
+    this.planClock = new PlanClock(this, 'PlanClock', {
+      eventBusName: this.eventBusName,
+      table: this.platformTable.table,
+      freeTierActiveStudentCap: process.env.CDK_PARAM_FREE_TIER_STUDENT_CAP,
+      trialWarningDays: process.env.CDK_PARAM_TRIAL_WARNING_DAYS,
+    });
 
     if (process.env.CDK_PARAM_SIGNUP_ENABLED === 'true') {
       const need = (name: string) => {
