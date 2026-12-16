@@ -165,6 +165,7 @@ function buildCourseScore(
     maxMarks: ec.maxMarks,
     passMarks: ec.passingMarks,
     highestInClass: null,
+    classAverage: null,
   };
 
   if (score === undefined) {
@@ -258,22 +259,31 @@ function computeWeightedTermGpa(
  * to fill the two cohort stats the card shows but a per-student pass can't know:
  *   - `courseScores[].highestInClass` (H.M.) = the top obtained mark per subject,
  *     across graded rows only.
+ *   - `courseScores[].classAverage` = the mean obtained mark per subject across
+ *     graded rows, to one decimal (the student page compares against it).
  *   - `classRank` (the card "Position") = rank by totalScore descending with
  *     competition ranking (ties share a rank; the next rank skips). Rows with no
  *     graded subject (fully absent) are left unranked (`null`).
  */
 function applyCohortStats(rows: AggregatedEnrollmentRow[]): void {
   const highest = new Map<string, number>();
+  const totals = new Map<string, { sum: number; count: number }>();
   for (const row of rows) {
     for (const cs of row.courseScores) {
       if (cs.notGraded) continue;
       const cur = highest.get(cs.examCourseId);
       if (cur === undefined || cs.rawScore > cur) highest.set(cs.examCourseId, cs.rawScore);
+      const t = totals.get(cs.examCourseId) ?? { sum: 0, count: 0 };
+      t.sum += cs.rawScore;
+      t.count++;
+      totals.set(cs.examCourseId, t);
     }
   }
   for (const row of rows) {
     for (const cs of row.courseScores) {
       cs.highestInClass = highest.get(cs.examCourseId) ?? null;
+      const t = totals.get(cs.examCourseId);
+      cs.classAverage = t ? Math.round((t.sum / t.count) * 10) / 10 : null;
     }
   }
   const rankable = rows.filter((r) => r.courseScores.some((cs) => !cs.notGraded));
