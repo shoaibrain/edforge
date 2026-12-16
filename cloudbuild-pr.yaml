@@ -3,7 +3,7 @@
 # while the account's Actions billing is blocked.
 #
 # One trigger (Shoaib creates it): GitHub app, event "Pull request", base branch
-# ^main$, config file cloudbuild-pr.yaml, comment control off. Its status check
+# ^main$, config file cloudbuild-pr.yaml, comment control external-contributors-only. Its status check
 # is what branch protection should require. Heavy/nightly suites stay in
 # cloudbuild.yaml.
 #
@@ -83,9 +83,9 @@ steps:
         ) 2>&1 | tee /workspace/ci/secret-scan.log
 
   # Always last. Fails the build when any gate above failed, and posts the redacted tail of
-  # each failing gate as one PR comment so agents can read it. The token (secret
-  # edforge-ci-github-token, read with the build service account) is optional: without it
-  # the comment is skipped and the build still fails.
+  # each failing gate as one PR comment so agents can read it. It posts as the CI GitHub App
+  # (secrets edforge-ci-app-id and edforge-ci-app-key, one-hour tokens limited to PR comments);
+  # without them the comment is skipped and the build still fails.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
     id: 'report'
     waitFor: ['pr-gates', 'authorizer-python', 'secret-scan']

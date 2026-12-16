@@ -84,22 +84,20 @@ class Report(unittest.TestCase):
 
         def fake(method, path, token, payload=None):
             calls.append((method, path))
-            if path == "/user":
-                return {"login": "bot"}
             if method == "GET":
-                got = len([c for c in calls if c[0] == "GET" and c[1] != "/user"])
+                got = len([c for c in calls if c[0] == "GET"])
                 return [{"id": 7, "body": fr.MARKER + " old", "user": {"login": "bot"}}, {"id": 8, "body": fr.MARKER + " forged", "user": {"login": "someone"}}] if got > 1 else []
             return {}
 
         with mock.patch.object(fr, "github", fake):
-            self.assertIn("posted", fr.post("o/r", "5", "t", fr.MARKER + " x"))
-            self.assertIn("updated", fr.post("o/r", "5", "t", fr.MARKER + " x"))
+            self.assertIn("posted", fr.post("o/r", "5", "t", fr.MARKER + " x", "bot"))
+            self.assertIn("updated", fr.post("o/r", "5", "t", fr.MARKER + " x", "bot"))
         self.assertIn(("POST", "/repos/o/r/issues/5/comments"), calls)
         self.assertIn(("PATCH", "/repos/o/r/issues/comments/7"), calls)
 
     def test_github_error_never_changes_the_verdict(self):
         self.write("b", 1, "boom")
-        env = {"PR_NUMBER": "5", "REPO": "o/r", "GH_TOKEN": "t"}
+        env = {"PR_NUMBER": "5", "REPO": "o/r", "GH_TOKEN": "t", "GH_LOGIN": "bot"}
         with mock.patch.object(fr, "github", side_effect=RuntimeError("down")):
             self.assertEqual(self.run_main(env), 1)
 
