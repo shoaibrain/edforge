@@ -28,5 +28,6 @@ export interface ContainerInfo {
     IDENTITY_TABLE_NAME?: string  // CORE-3.B07 — finance-only; identity table finance reads academic years from (applyFinanceDirectReadGrant).
     ACADEMICS_TABLE_NAME?: string  // CORE-3.B08 — finance: academics table finance reads enrollment rows from (applyFinanceDirectReadGrant); R4B-8 — identity: academics table a setup-school purge deletes from (applyIdentitySchoolPurgeGrant).
     FINANCE_TABLE_NAME?: string  // R4B-8 — identity-only; finance table a setup-school purge deletes from (applyIdentitySchoolPurgeGrant).
+    PLATFORM_TABLE_NAME?: string  // #1958 — every service; platform table holding the tenant plan row (applyPlatformPlanReadGrant).
   }
 }

@@ -16,6 +16,9 @@ export const ACADEMIC_RECONCILE_TIMEZONE = 'Asia/Kathmandu';
 export const ACADEMICS_NAMESPACE = 'EdForge/Academics';
 export const ACADEMIC_RECONCILE_INCREASE_METRIC = 'AcademicReconcileIncreasedChecks';
 export const ACADEMIC_RECONCILE_FAILED_TENANTS_METRIC = 'AcademicReconcileFailedTenants';
+/** The active-student count event (reconcile-handler.ts ACTIVE_STUDENTS_*); the platform usage meter's rule matches the same pair. */
+export const ACTIVE_STUDENTS_EVENT_SOURCE = 'edforge.academics-reconcile';
+export const ACTIVE_STUDENTS_DETAIL_TYPE = 'ActiveStudentsCounted';
 
 export interface AcademicReconcileProps {
   readonly tier: string;
@@ -24,6 +27,10 @@ export interface AcademicReconcileProps {
   readonly userPool: cognito.IUserPool;
   readonly academicsTableArn: string;
   readonly academicsTableName: string;
+  /** The SBT event bus the count event goes to. */
+  readonly eventBusName: string;
+  /** #1958: publish the nightly active-student count. Off unless CDK_PARAM_ACTIVE_STUDENT_COUNT=true. */
+  readonly activeStudentCount?: boolean;
 }
 
 /**
@@ -45,7 +52,10 @@ export class AcademicReconcile extends Construct {
       serviceName: 'academics',
       tier: props.tier,
       assetPath: props.assetPath,
-      environment: { TABLE_NAME: props.academicsTableName, IDENTITY_TABLE_NAME: identityTable, USER_POOL_ID: props.userPool.userPoolId },
+      environment: { TABLE_NAME: props.academicsTableName, IDENTITY_TABLE_NAME: identityTable, USER_POOL_ID: props.userPool.userPoolId,
+        EVENT_BUS_NAME: props.eventBusName,
+        ACTIVE_STUDENT_COUNT_ENABLED: props.activeStudentCount ? 'true' : 'false',
+      },
       handler: 'index.reconcileHandler',
       nameSuffix: 'reconcile',
       memorySize: 1024,
@@ -62,6 +72,15 @@ export class AcademicReconcile extends Construct {
       sid: 'ReadTenantMetadata',
       actions: ['dynamodb:GetItem'],
       resources: [`arn:aws:dynamodb:${region}:${account}:table/${identityTable}`],
+    }));
+    // #1958: this role may put exactly the active-student count event, on the SBT bus, and nothing else.
+    role.addToPolicy(new iam.PolicyStatement({
+      sid: 'PublishActiveStudentCount',
+      actions: ['events:PutEvents'],
+      resources: [`arn:aws:events:${region}:${account}:event-bus/${props.eventBusName}`],
+      conditions: {
+        StringEquals: { 'events:source': ACTIVE_STUDENTS_EVENT_SOURCE, 'events:detail-type': ACTIVE_STUDENTS_DETAIL_TYPE },
+      },
     }));
     role.addToPolicy(new iam.PolicyStatement({
       sid: 'ListTenantGroups',

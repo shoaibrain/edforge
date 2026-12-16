@@ -12,6 +12,7 @@ import { StaticSiteDistro } from '../shared-infra/static-site-distro';
 import { EventDlqStack } from '../shared-infra/event-dlq-stack';
 import { TenantSeederLambda } from './tenant-seeder-lambda';
 import { TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { UsageMeter } from './usage-meter';
 import { PlatformTable } from './platform-table';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { applyLogRetentionToFunctions } from '../utilities/log-retention';
@@ -144,6 +145,7 @@ export class ControlPlaneStack extends cdk.Stack {
     });
 
     this.platformTable = new PlatformTable(this, 'PlatformTable');
+    new UsageMeter(this, 'UsageMeter', { eventBusName: this.eventBusName, table: this.platformTable.table });
 
     // V1 is BASIC-only: one tenant stack and one table per service, named as
     // the seeder and the analytics stack name them.
