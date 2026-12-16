@@ -8,8 +8,8 @@
 # cloudbuild.yaml.
 #
 # Cost control: path-filtered gates (scripts/ci/pr-gates.sh), a docs-only PR
-# runs only the shell guards, one npm ci per build. E2_HIGHCPU_8 because the
-# full service Jest run (~10,800 tests) needs the CPU and memory.
+# runs only the shell guards, one npm ci per build. Default machine type: the
+# first 8-vCPU run sat queued for 20+ minutes behind other high-CPU builds.
 # The secret scan fails closed: if the PR base cannot be resolved it fails.
 # Cloud Build reads every unescaped $NAME in a step as a substitution, so shell
 # variables are written $$NAME. Substitutions used: _BASE_BRANCH and _PR_NUMBER (declared
@@ -42,6 +42,8 @@ steps:
     entrypoint: 'bash'
     env:
       - 'CI=true'
+      - 'JEST_WORKERS=2'
+      - 'JEST_HEAP_MB=3072'
     args:
       - '-euo'
       - 'pipefail'
@@ -102,5 +104,4 @@ steps:
 
 options:
   logging: CLOUD_LOGGING_ONLY
-  machineType: 'E2_HIGHCPU_8'
-timeout: '2400s'
+timeout: '3000s'
