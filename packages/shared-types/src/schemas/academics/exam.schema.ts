@@ -229,7 +229,9 @@ export const examResponseSchema = z.object({
 
   // #1869 — advice on setup, never a block: EXAM_NAME_DUPLICATE, EXAM_DATES_OVERLAP, EXAM_FINAL_NOT_LAST_TERM.
   // Present only on the response of a create or update that set the name, type, grades or dates.
-  warnings: z.array(z.object({ code: z.string(), message: z.string() })).optional(),
+  warnings: z
+    .array(z.object({ code: z.enum(['EXAM_NAME_DUPLICATE', 'EXAM_DATES_OVERLAP', 'EXAM_FINAL_NOT_LAST_TERM']), message: z.string() }))
+    .optional(),
 });
 
 export type ExamResponseDto = z.infer<typeof examResponseSchema>;

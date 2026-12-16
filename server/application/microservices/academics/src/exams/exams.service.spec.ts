@@ -746,3 +746,65 @@ describe('ExamsService.transitionStatus missing marks guard (#1869)', () => {
     }
   });
 });
+
+describe('ExamsService setup warnings (#1869)', () => {
+  const PEER = { examId: 'e2', examName: 'Dup', startDate: '2030-01-01', endDate: '2030-01-02', gradeLevels: ['1'] };
+
+  function updateService(queryGSI: jest.Mock) {
+    const updateItem = jest.fn(async (..._args: any[]) => ({ ...ACTIVE_EXAM, examName: 'Dup' }));
+    const service = makeServiceWith({
+      getClient: jest.fn(async () => ({})),
+      getItem: jest.fn(async () => ACTIVE_EXAM),
+      updateItem,
+      queryGSI,
+    });
+    return { service, queryGSI };
+  }
+
+  it('create returns warnings when a peer in the year has the same name, reading only the exam index', async () => {
+    const queryGSI = jest.fn(async (..._args: any[]) => ({ items: [PEER], hasMore: false }));
+    const school = { enabledGradeLevels: ['2'] };
+    const service = new ExamsService(
+      { getClient: jest.fn(async () => ({})), putItem: jest.fn(async () => undefined), queryGSI } as any,
+      { publishExamCreated: jest.fn(async () => undefined) } as any,
+      { getSchool: jest.fn(async () => school), validateSchoolExists: jest.fn(async () => true) } as any,
+      { getArchetype: jest.fn(async () => 'PABSON') } as any,
+    );
+    const out = await service.createExam(
+      {
+        examName: 'dup',
+        schoolId: '11111111-1111-1111-1111-111111111111',
+        academicYearId: 'ay-1',
+        termId: 'term-1',
+        examType: 'terminal',
+        gradeLevels: ['2'],
+        startDate: '2026-06-01',
+        endDate: '2026-06-15',
+      } as any,
+      ctx,
+    );
+    expect(out.warnings?.map((w) => w.code)).toEqual(['EXAM_NAME_DUPLICATE']);
+    expect(queryGSI).toHaveBeenCalledTimes(1);
+    expect(queryGSI.mock.calls[0][1]).toBe('GSI1');
+  });
+
+  it('update with a rename returns the duplicate-name warning', async () => {
+    const { service } = updateService(jest.fn(async () => ({ items: [PEER], hasMore: false })));
+    const out = await service.updateExam('e1', 's1', { examName: 'Dup' } as any, ctx);
+    expect(out.warnings?.map((w) => w.code)).toEqual(['EXAM_NAME_DUPLICATE']);
+  });
+
+  it('a rejected lookup still returns the exam with no warnings', async () => {
+    const { service } = updateService(jest.fn(async () => { throw new Error('ddb down'); }));
+    const out = await service.updateExam('e1', 's1', { examName: 'Dup' } as any, ctx);
+    expect(out.examId).toBe('e1');
+    expect(out.warnings).toBeUndefined();
+  });
+
+  it('update that changes only the description does no lookup', async () => {
+    const { service, queryGSI } = updateService(jest.fn(async () => ({ items: [PEER], hasMore: false })));
+    const out = await service.updateExam('e1', 's1', { description: 'x' } as any, ctx);
+    expect(queryGSI).not.toHaveBeenCalled();
+    expect(out.warnings).toBeUndefined();
+  });
+});
