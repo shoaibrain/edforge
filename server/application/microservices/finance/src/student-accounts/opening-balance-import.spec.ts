@@ -77,9 +77,10 @@ describe('StudentAccountsService.importOpeningBalances', () => {
     const out = await service.importOpeningBalances(SCHOOL, { rows: rows.slice(0, 3), asOf: '2026-04-13' }, ctx);
     expect(service.getOrCreate).toHaveBeenCalledWith(SCHOOL, S3, 'Asha Rai', ctx);
     expect(service.setOpeningBalance.mock.calls).toEqual([
-      [SCHOOL, 'acc-2', 900, '2026-04-13', undefined, ctx],
-      [SCHOOL, 'acc-new', 300, '2026-04-13', undefined, ctx],
+      [SCHOOL, 'acc-2', 900, '2026-04-13', undefined, ctx, { today: expect.any(String) }],
+      [SCHOOL, 'acc-new', 300, '2026-04-13', undefined, ctx, { today: expect.any(String) }],
     ]);
+    expect(service.tenantTimezone).toHaveBeenCalledTimes(1);
     expect(out).toMatchObject({ written: 2, counts: { new: 2, update: 0, fix: 0, skip: 1 } });
   });
 

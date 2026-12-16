@@ -1063,7 +1063,7 @@ export class StudentAccountsService {
     asOf: string,
     note: string | undefined,
     context: RequestContext,
-    options: { confirmExistingHistory?: boolean } = {},
+    options: { confirmExistingHistory?: boolean; today?: string } = {},
   ): Promise<{
     account: BillingAccountEntity;
     ledgerEntryId: string | null;
@@ -1086,7 +1086,8 @@ export class StudentAccountsService {
     }
     // FIN-3.16 — the school's today, not the UTC day (F-07: between 00:00
     // and 05:45 in Kathmandu the school's own today was refused as future).
-    const today = localIsoDate(await this.tenantTimezone(context));
+    // A bulk caller reads the school's today once and passes it.
+    const today = options.today ?? localIsoDate(await this.tenantTimezone(context));
     if (asOf > today) {
       throw new BadRequestException({
         code: 'OPENING_BALANCE_ASOF_FUTURE',
@@ -1481,7 +1482,7 @@ export class StudentAccountsService {
       }
       if (dto.dryRun) continue;
       try {
-        await this.setOpeningBalance(schoolId, account.accountId, r.amount!, r.asOf!, r.note, context);
+        await this.setOpeningBalance(schoolId, account.accountId, r.amount!, r.asOf!, r.note, context, { today });
         written++;
       } catch (err) {
         if (!(err instanceof HttpException)) throw err;
