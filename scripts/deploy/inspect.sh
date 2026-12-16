@@ -45,7 +45,9 @@ print(f"dead-letter queues checked={n}")
     printf '%s' "$names" | python3 -I -c '
 import json, re, subprocess, sys
 tables = [t for t in (json.load(sys.stdin) or {}).get("TableNames", []) if re.fullmatch(r"edforge-[A-Za-z0-9_.-]{1,80}", t)]
-print("item counts refresh about every 6 hours")
+# The control-issue comment keeps the first 40 lines, so every table line comes before any index line.
+print(f"tables checked={len(tables)}; item counts refresh about every 6 hours")
+gsi_lines = []
 for t in sorted(tables):
     out = subprocess.run(["aws", "dynamodb", "describe-table", "--table-name", t, "--output", "json"],
                          check=True, capture_output=True, text=True).stdout
@@ -58,7 +60,9 @@ for t in sorted(tables):
         if re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", gname):
             gstatus = g.get("IndexStatus", "?")
             gitems = g.get("ItemCount", "?")
-            print(f"gsi {t} {gname} status={gstatus} items={gitems}")
+            gsi_lines.append(f"gsi {t} {gname} status={gstatus} items={gitems}")
+for line in gsi_lines:
+    print(line)
 '
     ;;
   alarms)
