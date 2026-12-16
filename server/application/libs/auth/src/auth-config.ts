@@ -9,5 +9,8 @@ export class AuthConfig {
   public userPoolId: string = process.env.COGNITO_USER_POOL_ID;
   public clientId: string = process.env.COGNITO_CLIENT_ID;
   public region: string = process.env.COGNITO_REGION;
-  public authority = `https://cognito-idp.${process.env.COGNITO_REGION}.amazonaws.com/${process.env.COGNITO_USER_POOL_ID}`;
+  // Local emulators issue tokens under their own base URL; unset everywhere in AWS.
+  public authority = process.env.COGNITO_ISSUER_BASE_URL
+    ? `${process.env.COGNITO_ISSUER_BASE_URL.replace(/\/$/, '')}/${process.env.COGNITO_USER_POOL_ID}`
+    : `https://cognito-idp.${process.env.COGNITO_REGION}.amazonaws.com/${process.env.COGNITO_USER_POOL_ID}`;
 }

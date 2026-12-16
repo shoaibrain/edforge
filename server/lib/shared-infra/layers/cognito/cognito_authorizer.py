@@ -23,6 +23,10 @@ METRIC_NAMESPACE = 'EdForge/Auth'
 
 
 def issuer_for(user_pool_id):
+    # Local emulators issue tokens under their own base URL; unset everywhere in AWS.
+    base = os.environ.get('COGNITO_ISSUER_BASE_URL')
+    if base:
+        return '{}/{}'.format(base.rstrip('/'), user_pool_id)
     return 'https://cognito-idp.{}.amazonaws.com/{}'.format(region, user_pool_id)
 
 
