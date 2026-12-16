@@ -1,10 +1,10 @@
 /**
  * Not public. Applies the provisioner's answers, re-emits approved sign-ups that were
- * never taken, and lets the owner approve a GENERIC school:
- *   aws lambda invoke --function-name edforge-signup-worker --payload '{"action":"approve","signupId":"..."}'
+ * never taken, and lets the owner review GENERIC schools by direct invoke
+ * (scripts/signup/review.ts): `list`, `approve` and `reject`, each decision with an audit row.
  */
 import {
-  applyProvisionRefusal, applyProvisionResult, approveSignup, reemitStuck, type SignupDeps,
+  applyProvisionRefusal, applyProvisionResult, approveSignup, listPendingApproval, rejectSignup, reemitStuck, type SignupDeps,
 } from './signup-core';
 import { baseDeps } from './signup-runtime';
 
@@ -15,15 +15,24 @@ export interface WorkerConfig {
 }
 
 type WorkerEvent =
-  | { action: 'approve'; signupId: string }
+  | { action: 'list'; limit?: number }
+  | { action: 'approve'; signupId: string; actor: string }
+  | { action: 'reject'; signupId: string; actor: string; reason: string }
   | { 'detail-type': string; detail?: { signupId?: string; tenantId?: string; reason?: string } };
 
 export function buildWorkerHandler(deps: SignupDeps, cfg: WorkerConfig) {
   return async (event: WorkerEvent): Promise<unknown> => {
     if ('action' in event) {
-      if (event.action !== 'approve') throw new Error('unknown action');
-      await approveSignup(String(event.signupId), deps);
-      return { approved: event.signupId };
+      if (event.action === 'list') return { pending: await listPendingApproval(deps, Number(event.limit) || 50) };
+      if (event.action === 'approve') {
+        await approveSignup(String(event.signupId), deps, event.actor);
+        return { approved: event.signupId };
+      }
+      if (event.action === 'reject') {
+        await rejectSignup(String(event.signupId), deps, event.actor, event.reason);
+        return { rejected: event.signupId };
+      }
+      throw new Error('unknown action');
     }
     const type = event['detail-type'];
     if (type === 'Scheduled Event') return { reemitted: await reemitStuck(deps) };

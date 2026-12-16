@@ -84,7 +84,7 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
 | `tenantId` | derived from the sign-up id by the provisioner; stored here by the result consumer when the tenant is provisioned |
 | `ipHash` | HMAC of the source address, key from a secret; never the raw address |
-| `createdAt`, `verifiedAt`, `approvedAt`, `decidedBy` | |
+| `createdAt`, `verifiedAt`, `approvedAt`, `rejectedAt`, `rejectedReason` | who decided is on the `AUDIT#` rows |
 
 `gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`, rewritten to `{approvedAt}#{requestId}` when the request becomes `approved`, so the re-emit sweep ages a request from its approval. This one index serves the owner's approval list and the expiry sweep.
 
@@ -166,7 +166,13 @@ Owner steps before the first real sign-up (none can be done by an agent):
 3. Seed `PLATFORM#CAPS` / `TRIALS` with `trialCap` (and `schoolCap`); until then every verification answers AT_CAPACITY.
 4. Deploy `controlplane-stack`, then `analytics-stack`.
 
-Approving a GENERIC school (no public route by design): `aws lambda invoke --function-name edforge-signup-worker --payload '{"action":"approve","signupId":"<id>"}' out.json`.
+Reviewing GENERIC schools (no public route by design; the script invokes `edforge-signup-worker` and needs `lambda:InvokeFunction` on it):
+
+- `npx tsx scripts/signup/review.ts list` lists verified sign-ups waiting for approval (GSI1, `SIGNUP#pending_approval`).
+- `npx tsx scripts/signup/review.ts approve <signupId> --actor <name>` sets `approved`, takes a trial slot and emits `SignupApproved`.
+- `npx tsx scripts/signup/review.ts reject <signupId> --actor <name> --reason "<why>"` sets `rejected` with `rejectedReason`, drops `contactEmail`, and starts the 30-day `ttl` on the request and on its own e-mail lock, so the address can sign up again later.
+
+Each decision writes `SIGNUP#{id}` / `AUDIT#{at}#{approve|reject}` with `actor` (a short name, never an e-mail address), `action`, `at` and `reason`, in the same transaction as the status change. Audit rows carry no `ttl`.
 
 Routes: `POST /signup` (202, then the mail), `POST /signup/verify` (200 with the status). Answers: 400 invalid input or CAPTCHA, 409 school already registered, 410 expired link, 429 rate limit, 503 at capacity. A repeated e-mail answers 202 like a new one. Throttle: 5 requests per second, burst 10, plus the per-IP and per-e-mail counters in section 3.
 
