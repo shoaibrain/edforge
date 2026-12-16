@@ -36,6 +36,7 @@ import { ContainerInfo } from "../interfaces/container-info";
 /** Must match DEFAULT_FLAG_PARAM_PREFIX in libs/common-utils/src/runtime-flags.ts. */
 export const CORE_FLAGS_PARAM_PREFIX = "/edforge/core-flags";
 import { EcsDynamoDB } from "./ecs-dynamodb";
+import { PLATFORM_TABLE_NAME, platformTenantReadStatement } from "../bootstrap-template/platform-table";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
 import * as path from "path";
 import * as fs from "fs";
@@ -344,6 +345,8 @@ export class TenantTemplateStack extends cdk.Stack {
               userPool: identityProvider.tenantUserPool,
               academicsTableArn: storage.table.tableArn,
               academicsTableName: storage.table.tableName,
+              eventBusName: props.eventBusName,
+              activeStudentCount: process.env.CDK_PARAM_ACTIVE_STUDENT_COUNT === "true",
             });
             if (process.env.CDK_PARAM_ACAD_RECONCILE_ALARM === "true") {
               new AcademicReconcileAlarm(this, "AcademicReconcileAlarm", { tier: props.tier, fn: academicReconcile.service.fn, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
@@ -896,6 +899,7 @@ export class TenantTemplateStack extends cdk.Stack {
     TenantTemplateStack.applyFinanceDirectReadGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyIdentitySchoolPurgeGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyAcademicsFinanceReadGrant(this, info, abacRole, tier);
+    TenantTemplateStack.applyPlatformPlanReadGrant(this, info, abacRole);
 
     // Add environment variables for TokenVendingMachine
     info.environment = info.environment || {};
@@ -1386,6 +1390,24 @@ export class TenantTemplateStack extends cdk.Stack {
     );
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     info.environment.FINANCE_TABLE_NAME = table;
+  }
+
+  /**
+   * #1958 — every service reads its tenant's plan row (`{tenantId}/PLAN`) from
+   * the platform table to enforce the trial, read-only and suspended states.
+   * Read-only, main table only, tenant-bound by `dynamodb:LeadingKeys`, no
+   * index access: the tenant can read its own entitlement and cannot write it.
+   * The platform table lives in controlplane-stack and is addressed by its
+   * literal name, so there is no cross-stack export; deploy controlplane-stack
+   * first. An empty `cdk diff` here would mean the grant is missing.
+   */
+  static applyPlatformPlanReadGrant(scope: Construct, info: ContainerInfo, abacRole: iam.IRole): void {
+    const stack = cdk.Stack.of(scope);
+    abacRole.addToPrincipalPolicy(
+      platformTenantReadStatement(`arn:aws:dynamodb:${stack.region}:${stack.account}:table/${PLATFORM_TABLE_NAME}`),
+    );
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    info.environment.PLATFORM_TABLE_NAME = PLATFORM_TABLE_NAME;
   }
 
   /**

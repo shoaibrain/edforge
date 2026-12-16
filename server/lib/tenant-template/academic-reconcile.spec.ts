@@ -21,7 +21,7 @@ function synth() {
   fs.writeFileSync(path.join(asset, 'index.js'), 'exports.reconcileHandler = async () => ({});');
   const stack = new cdk.Stack(new cdk.App(), 'T', { env: { account: '111111111111', region: 'ap-south-1' } });
   const userPool = new cognito.UserPool(stack, 'Pool');
-  new AcademicReconcile(stack, 'R', { tier: 'BASIC', assetPath: asset, userPool, academicsTableArn: TABLE_ARN, academicsTableName: 'edforge-academics-basic' });
+  new AcademicReconcile(stack, 'R', { tier: 'BASIC', assetPath: asset, userPool, academicsTableArn: TABLE_ARN, academicsTableName: 'edforge-academics-basic', eventBusName: 'sbt-bus' });
   return { template: Template.fromStack(stack), poolId: stack.getLogicalId(userPool.node.defaultChild as cognito.CfnUserPool) };
 }
 
@@ -42,13 +42,27 @@ describe('AcademicReconcile (ACAD-10.B02)', () => {
     });
   });
 
-  it('its role is read-only: query on academics, get on identity, list the pool groups, read metrics', () => {
+  it('may put exactly the active-student count event on the bus, and the count is off unless switched on', () => {
+    const statements = Object.values(template.findResources('AWS::IAM::Policy'))
+      .flatMap((p: any) => p.Properties.PolicyDocument.Statement);
+    const put = statements.filter((s: any) => s.Action === 'events:PutEvents');
+    expect(put).toHaveLength(1);
+    expect(JSON.stringify(put[0].Resource)).toMatch(/event-bus\/sbt-bus/);
+    expect(put[0].Condition).toEqual({
+      StringEquals: { 'events:source': 'edforge.academics-reconcile', 'events:detail-type': 'ActiveStudentsCounted' },
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: { Variables: Match.objectLike({ EVENT_BUS_NAME: 'sbt-bus', ACTIVE_STUDENT_COUNT_ENABLED: 'false' }) },
+    });
+  });
+
+  it('its role reads only: query on academics, get on identity, list the pool groups, read metrics', () => {
     const policies = Object.values(template.findResources('AWS::IAM::Policy'))
       .filter((p: any) => p.Properties.PolicyDocument.Statement.some((s: any) => s.Sid === 'ReadAcademicsTable'));
     expect(policies).toHaveLength(1);
     const statements = (policies[0] as any).Properties.PolicyDocument.Statement;
     expect(statements.flatMap((s: any) => [].concat(s.Action)).sort()).toEqual([
-      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'dynamodb:GetItem', 'dynamodb:Query',
+      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'dynamodb:GetItem', 'dynamodb:Query', 'events:PutEvents',
     ]);
     expect(statements.find((s: any) => s.Sid === 'ReadAcademicsTable').Resource).toBe(TABLE_ARN);
     expect(JSON.stringify(statements.find((s: any) => s.Sid === 'ReadTenantMetadata').Resource)).toMatch(/table\/edforge-identity-basic/);
