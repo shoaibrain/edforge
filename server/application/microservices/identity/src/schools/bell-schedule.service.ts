@@ -50,7 +50,7 @@ import {
 import { Tenant } from '../common/entities/tenant.entity';
 import { ClassPeriodEntity, ClassPeriodKeyBuilder } from '../common/entities/class-period.entity';
 import { AuditedWriteService } from '../common/services/audited-write.service';
-import { tenantTimeZone } from '../staff-attendance/staff-attendance.service';
+import { tenantTimeZone } from '../common/services/tenant-time-zone';
 import { localIsoDate } from '@app/common-utils';
 import { bellScheduleInEffect, uncoveredGrades, withResolvedClassPeriods, type CoverageBell } from './bell-resolution';
 
