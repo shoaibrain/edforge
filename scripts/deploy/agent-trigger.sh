@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Starts a read-only deploy-runner DIFF of main. Agents never start a run: they
-# read the diff, then give the owner the `/deploy run` line to post on the control issue.
+# Starts a read-only deploy-runner DIFF of main, a read-only inspect, or (DR-059) a run
+# that the owner approved with `/deploy approve <diff build id>` on the control issue.
+# Without that approval an agent never starts a run: it reads the diff, then gives the
+# owner the `/deploy run` line to post.
 # Needs only curl (>= 7.75) and the trigger user's keys in the environment:
 #   EDFORGE_DEPLOY_TRIGGER_KEY_ID, EDFORGE_DEPLOY_TRIGGER_SECRET
 # The key can do one thing: lambda:InvokeFunction on the webhook function, which
-# allows only `diff`, `main`, allowlisted stacks, no IAM/DDB allow flags, and
-# posts the trail on the control issue.
+# allows `diff` of `main` for allowlisted stacks (no IAM/DDB allow flags), `inspect
+# dlq|tables|alarms`, and an approved function-code-only `run`; it posts the trail on
+# the control issue.
 #
 #   agent-trigger.sh --requester "<thread name>" \
 #     --command "/deploy diff tenant-template-stack-basic main"

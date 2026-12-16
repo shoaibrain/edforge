@@ -16,7 +16,7 @@ FAIL=0
 
 T="$WORK/tree"
 mkdir -p "$T/scripts/deploy" "$T/scripts/operations" "$T/server/bin" "$T/server/cdk.out" "$WORK/bin" "$WORK/fx"
-cp "$SRC"/scripts/deploy/codebuild-run.sh "$SRC"/scripts/deploy/diff-gates.py "$SRC"/scripts/deploy/redact-stream.pl "$T/scripts/deploy/"
+cp "$SRC"/scripts/deploy/codebuild-run.sh "$SRC"/scripts/deploy/diff-gates.py "$SRC"/scripts/deploy/redact-stream.pl "$SRC"/scripts/deploy/inspect.sh "$T/scripts/deploy/"
 cp "$SRC/scripts/operations/load-prod-cdk-ssm.py" "$T/scripts/operations/"
 cat > "$T/server/bin/app.ts" <<'EOF'
 process.env.CDK_PARAM_SYSTEM_ADMIN_EMAIL; process.env.CDK_PARAM_CORS_ALLOWED_ORIGINS;
@@ -418,6 +418,39 @@ if [[ "$DIFF_SUMMARY_OUT" == "shared-infra-stack:+0~1-0:pass;tenant-template-sta
 else
   echo "  FAIL: diff-summary emitted '$DIFF_SUMMARY_OUT'"; FAIL=$((FAIL + 1))
 fi
+
+# MODE=inspect: a named read-only check, counts only, nothing built, diffed or deployed.
+mkdir -p "$WORK/inspect-bin"
+cat > "$WORK/inspect-bin/aws" <<'AWSEOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FX/inspect-aws-calls"
+case "$*" in
+  "sqs list-queues"*) echo '{"QueueUrls":["https://sqs.example.invalid/000000000000/edforge-finance-webhook-dlq","https://sqs.example.invalid/000000000000/edforge-jobs"]}' ;;
+  "sqs get-queue-attributes"*) echo '{"Attributes":{"ApproximateNumberOfMessages":"3","ApproximateNumberOfMessagesNotVisible":"1"}}' ;;
+  "dynamodb list-tables"*) echo '{"TableNames":["edforge-finance-basic","unrelated"]}' ;;
+  "dynamodb describe-table"*) echo '{"Table":{"TableStatus":"ACTIVE","ItemCount":120,"GlobalSecondaryIndexes":[{"IndexName":"GSI4","IndexStatus":"ACTIVE","ItemCount":0}]}}' ;;
+  "cloudwatch describe-alarms"*) echo '{"MetricAlarms":[]}' ;;
+  *) echo "unexpected aws call: $*" >&2; exit 1 ;;
+esac
+AWSEOF
+chmod +x "$WORK/inspect-bin/aws"
+inspect_run() {
+  local state="$1" check="$2"; shift 2
+  env PATH="$WORK/inspect-bin:$PATH" FX="$FX" AWS_REGION=ap-south-1 RUNNER_PROFILE=prod PROFILE=prod MODE=inspect INSPECT_CHECK="$check" STACKS=all-basic-ordered \
+    RUNNER_PROJECT_NAME=edforge-deploy-runner CODEBUILD_RESOLVED_SOURCE_VERSION="$(printf 'b%.0s' {1..40})" EDFORGE_RUNNER_STATE_DIR="$state" "$@" \
+    bash -c "bash '$T/scripts/deploy/codebuild-run.sh' preflight && bash '$T/scripts/deploy/codebuild-run.sh' emulation && bash '$T/scripts/deploy/codebuild-run.sh' packages && bash '$T/scripts/deploy/codebuild-run.sh' run && bash '$T/scripts/deploy/codebuild-run.sh' inspect-result" 2>&1
+}
+reset_fixtures
+IN_STATE="$(mktemp -d "$WORK/state.XXXX")"
+IN_OUT="$(inspect_run "$IN_STATE" dlq)" && IN_RC=0 || IN_RC=$?
+check "MODE=inspect dlq passes and reports queue depth by name" '[[ "$IN_RC" -eq 0 ]] && grep -q "^queue edforge-finance-webhook-dlq visible=3 inflight=1" <<< "$IN_OUT"'
+check "MODE=inspect skips non-dead-letter queues and prints no account id or URL" '! grep -q "edforge-jobs" <<< "$IN_OUT" && ! grep -q "000000000000\|https://" <<< "$IN_OUT"'
+check "MODE=inspect builds, diffs and deploys nothing and loads no CDK config" '[[ ! -e "$FX/deploy-calls" && ! -e "$FX/npm-calls" ]] && ! grep -q "ssm" "$FX/inspect-aws-calls"'
+check "inspect-result is one pipe-joined safe line" '[[ "$(tail -n1 <<< "$IN_OUT")" == "queue edforge-finance-webhook-dlq visible=3 inflight=1|dead-letter queues checked=1" ]]'
+IN_TABLES="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" tables)" && IN_TRC=0 || IN_TRC=$?
+check "MODE=inspect tables reports table and index item counts without reading items" '[[ "$IN_TRC" -eq 0 ]] && grep -q "^gsi edforge-finance-basic GSI4 status=ACTIVE items=0" <<< "$IN_TABLES" && ! grep -q "scan\|query\|get-item" "$FX/inspect-aws-calls"'
+IN_BAD="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" scan-everything)" && IN_BRC=0 || IN_BRC=$?
+check "MODE=inspect refuses a check outside the allowlist" '[[ "$IN_BRC" -ne 0 ]] && grep -q "INSPECT_CHECK must be" <<< "$IN_BAD"'
 
 echo ""
 echo "==> Summary: $PASS passed, $FAIL failed"
