@@ -18,8 +18,8 @@ export const PEOPLE_GROUP_MAX_STATIC_MEMBERS = 2000;
 export const PEOPLE_TAG_BULK_MAX = 500;
 export const PEOPLE_GROUP_PREVIEW_SAMPLE = 20;
 
-/** Who a tag can be put on. V1 ships students; guardians and staff reuse the same rows later. */
-export const taggedPersonTypeSchema = z.enum(['student']);
+/** Who a tag can be put on: a student, a guardian (an academics Contact) or a staff member. Saved groups hold students only. */
+export const taggedPersonTypeSchema = z.enum(['student', 'guardian', 'staff']);
 export type TaggedPersonType = z.infer<typeof taggedPersonTypeSchema>;
 
 export const peopleTagStatusSchema = z.enum(['active', 'archived']);
@@ -124,7 +124,7 @@ export const peopleTagMemberListSchema = z.object({
 });
 export type PeopleTagMemberListDto = z.infer<typeof peopleTagMemberListSchema>;
 
-/** GET /academics/schools/:schoolId/students/:studentId/tags */
+/** GET /academics/schools/:schoolId/students/:studentId/tags and /people/:personType/:personId/tags */
 export const studentTagListSchema = z.object({
   items: z.array(
     z.object({

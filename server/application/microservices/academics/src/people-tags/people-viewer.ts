@@ -21,6 +21,11 @@ export function viewerSees(viewer: PeopleViewer, studentId: string): boolean {
   return !viewer.studentIds || viewer.studentIds.has(studentId);
 }
 
+/** A guardian's or staff member's tags are for callers who see the whole school; a teacher sees only their students' tags. */
+export function viewerSeesPerson(viewer: PeopleViewer, personType: string, personId: string): boolean {
+  return personType === 'student' ? viewerSees(viewer, personId) : !viewer.studentIds;
+}
+
 /**
  * #1948 — resolves the caller's acting role and student scope once per call,
  * so every tag and group read is filtered the same way: parents and students

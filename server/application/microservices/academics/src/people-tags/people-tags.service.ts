@@ -20,7 +20,8 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
-import { PeopleViewerService, viewerSees, type PeopleViewer } from './people-viewer';
+import type { ContactEntity } from '../common/entities/contact.entity';
+import { PeopleViewerService, viewerSees, viewerSeesPerson, type PeopleViewer } from './people-viewer';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -51,6 +52,8 @@ export interface PeopleTagAssignmentEntity extends BaseEntity {
 
 /** One transaction holds this many assignment writes, the tag counter update and one audit row. */
 const MEMBER_WRITES_PER_TRANSACTION = 90;
+/** A school's staff list is read in pages of 200; 25 pages covers 5,000 staff. */
+const STAFF_PAGES_MAX = 25;
 
 export function tagMemberSortPrefix(tagId: string): string {
   return `TAG_ASSIGN#${tagId}#`;
@@ -246,7 +249,7 @@ export class PeopleTagsService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.visibleTag(client, schoolId, tagId, context, viewer);
     const items = (await this.tagHolders(client, schoolId, context.tenantId, tagId))
-      .filter((a) => a.personType !== 'student' || viewerSees(viewer, a.personId))
+      .filter((a) => viewerSeesPerson(viewer, a.personType, a.personId))
       .map((a) => ({
         personType: a.personType,
         personId: a.personId,
@@ -274,8 +277,8 @@ export class PeopleTagsService {
     }
 
     const holders = new Set((await this.tagHolders(client, schoolId, context.tenantId, tagId)).filter((a) => a.personType === personType).map((a) => a.personId));
-    const atSchool = await this.studentsAtSchool(client, schoolId, add, context.tenantId);
-    const notFound = add.filter((id) => !atSchool.has(id) || !viewerSees(viewer, id));
+    const atSchool = await this.peopleAtSchool(client, schoolId, personType, add, context);
+    const notFound = add.filter((id) => !atSchool.has(id) || !viewerSeesPerson(viewer, personType, id));
     const valid = add.filter((id) => !notFound.includes(id));
     const toAdd = valid.filter((id) => !holders.has(id));
     const toRemove = remove.filter((id) => holders.has(id));
@@ -355,13 +358,24 @@ export class PeopleTagsService {
   }
 
   async studentTags(schoolId: string, studentId: string, context: RequestContext): Promise<StudentTagListDto> {
+    return this.personTags(schoolId, 'student', studentId, context);
+  }
+
+  /** A person's current tags. A guardian or staff member is visible only to callers who see the whole school. */
+  async personTags(schoolId: string, personType: TaggedPersonType, personId: string, context: RequestContext): Promise<StudentTagListDto> {
     const viewer = await this.viewers.viewer(schoolId, context, 'read');
-    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (!viewerSees(viewer, studentId) || !(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
-      throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'Student not found', meta: { studentId } });
-    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    const prefix = `TAG_ASSIGN#${schoolId}#student#${studentId}#`;
+    let visible = viewerSeesPerson(viewer, personType, personId);
+    if (visible && personType === 'student') {
+      const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+      visible = await this.dataScope.checkStudentInScope(scope, personId, context);
+    } else if (visible) {
+      visible = (await this.peopleAtSchool(client, schoolId, personType, [personId], context)).has(personId);
+    }
+    if (!visible) {
+      throw new NotFoundException({ code: 'PERSON_NOT_FOUND', message: 'Person not found', meta: { personType, personId } });
+    }
+    const prefix = `TAG_ASSIGN#${schoolId}#${personType}#${personId}#`;
     const holds = await queryEveryPage<PeopleTagAssignmentEntity>(async (startKey, pageSize) => {
       const r = await this.dynamoDBClient.query<PeopleTagAssignmentEntity>(client, context.tenantId, prefix, undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
@@ -389,6 +403,30 @@ export class PeopleTagsService {
       })
       .sort((a, b) => a.name.localeCompare(b.name));
     return { items };
+  }
+
+  /**
+   * The ids that name a live person of this kind at the school: a student
+   * whose primary school it is, an active guardian Contact of the tenant, or a
+   * staff member identity lists at the school.
+   */
+  async peopleAtSchool(client: DynamoDBDocumentClient, schoolId: string, personType: TaggedPersonType, ids: string[], context: RequestContext): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    if (personType === 'student') return this.studentsAtSchool(client, schoolId, ids, context.tenantId);
+    if (personType === 'guardian') {
+      const found = await this.dynamoDBClient.batchGetItems<ContactEntity>(client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.contact(id) })));
+      return new Set(found.filter((c) => c.entityType === 'CONTACT' && c.isActive !== false).map((c) => c.contactId));
+    }
+    const wanted = new Set(ids);
+    const atSchool = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < STAFF_PAGES_MAX; page++) {
+      const r = await this.identityClient.getSchoolStaff(schoolId, context, { limit: 200, ...(cursor && { cursor }) });
+      for (const s of r.items ?? []) if (wanted.has(s.staffId)) atSchool.add(s.staffId);
+      if (!r.hasMore || !r.lastEvaluatedKey || atSchool.size === wanted.size) break;
+      cursor = r.lastEvaluatedKey;
+    }
+    return atSchool;
   }
 
   /** The ids among `studentIds` that are live students of this school (not merged away). */

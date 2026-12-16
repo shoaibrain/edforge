@@ -40,7 +40,7 @@ function viewerService(viewer: Partial<PeopleViewer> | Error): PeopleViewerServi
   } as unknown as PeopleViewerService;
 }
 
-function ddbWith(opts: { tags?: any[]; holds?: Record<string, any[]>; students?: any[]; groups?: any[]; item?: any; sections?: Record<string, any[]> }) {
+function ddbWith(opts: { tags?: any[]; holds?: Record<string, any[]>; students?: any[]; groups?: any[]; item?: any; sections?: Record<string, any[]>; contacts?: any[]; staff?: string[] }) {
   return {
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: jest.fn().mockReturnValue('tbl'),
@@ -57,8 +57,10 @@ function ddbWith(opts: { tags?: any[]; holds?: Record<string, any[]>; students?:
       if (sk.startsWith('SEC_ENROLL#')) return { items: opts.sections?.[sk.split('#')[1]] ?? [] };
       return { items: [] };
     }),
-    batchGetItems: jest.fn().mockImplementation(async (_c: unknown, keys: Array<{ entityKey: string }>) =>
-      (opts.students ?? []).filter((s) => keys.some((k) => k.entityKey === `STUDENT#${s.studentId}`))),
+    batchGetItems: jest.fn().mockImplementation(async (_c: unknown, keys: Array<{ entityKey: string }>) => [
+      ...(opts.students ?? []).filter((s) => keys.some((k) => k.entityKey === `STUDENT#${s.studentId}`)),
+      ...(opts.contacts ?? []).filter((c) => keys.some((k) => k.entityKey === `CONTACT#${c.contactId}`)),
+    ]),
   } as any;
 }
 
@@ -70,7 +72,10 @@ function build(opts: Parameters<typeof ddbWith>[0], viewer: Partial<PeopleViewer
     resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL }),
     checkStudentInScope: jest.fn().mockResolvedValue(true),
   } as any;
-  const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') } as any;
+  const identity = {
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    getSchoolStaff: jest.fn().mockResolvedValue({ items: (opts.staff ?? []).map((staffId) => ({ staffId })), hasMore: false }),
+  } as any;
   const tags = new PeopleTagsService(ddb, audit, viewers, dataScope, identity);
   const groups = new PeopleGroupsService(ddb, audit, viewers, tags);
   return { ddb, audit, tags, groups, dataScope };
@@ -285,5 +290,40 @@ describe('PeopleViewerService', () => {
     expect([...t.studentIds!]).toEqual([S1]);
     expect(await code(svc({ type: 'section', role: 'Teacher', studentIds: [] }).viewer(SCHOOL, ctx, 'manage'))).toBe('PEOPLE_TAGS_MANAGE_FORBIDDEN');
     expect(await code(svc({ type: 'student', role: 'Parent', studentIds: [S1] }).viewer(SCHOOL, ctx, 'read'))).toBe('PEOPLE_TAGS_READ_FORBIDDEN');
+  });
+});
+
+describe('guardian and staff tags', () => {
+  const G1 = 'cccccccc-0000-4000-8000-000000000001';
+  const G2 = 'cccccccc-0000-4000-8000-000000000002';
+  const T1 = 'dddddddd-0000-4000-8000-000000000001';
+  const T2 = 'dddddddd-0000-4000-8000-000000000002';
+
+  it('tags an active guardian contact and a staff member at the school; others are not found', async () => {
+    const { tags, audit } = build({
+      tags: [tag(TAG)],
+      contacts: [{ entityType: 'CONTACT', contactId: G1, isActive: true }, { entityType: 'CONTACT', contactId: G2, isActive: false }],
+      staff: [T1],
+    });
+    const g = await tags.updateTagMembers(SCHOOL, TAG, { personType: 'guardian', add: [G1, G2] }, ctx);
+    expect(g).toMatchObject({ added: 1, notFound: [G2] });
+    expect(audit.commit.mock.calls[0][2][0].Put.Item.entityKey).toBe(`TAG_ASSIGN#${SCHOOL}#guardian#${G1}#${TAG}`);
+    const t = await tags.updateTagMembers(SCHOOL, TAG, { personType: 'staff', add: [T1, T2], dryRun: true }, ctx);
+    expect(t).toMatchObject({ added: 1, notFound: [T2] });
+  });
+
+  it('a teacher sees only student holders, and cannot read a guardian\'s or staff member\'s tags', async () => {
+    const opts = { tags: [tag(TAG)], holds: { [TAG]: [hold(TAG, S1), hold(TAG, G1, { personType: 'guardian' }), hold(TAG, T1, { personType: 'staff' })] }, contacts: [{ entityType: 'CONTACT', contactId: G1, isActive: true }] };
+    const teacher = build(opts, { role: 'Teacher', seesSensitive: false, studentIds: new Set([S1]) });
+    expect((await teacher.tags.listTagMembers(SCHOOL, TAG, ctx)).items.map((m) => m.personId)).toEqual([S1]);
+    expect(await code(teacher.tags.personTags(SCHOOL, 'guardian', G1, ctx))).toBe('PERSON_NOT_FOUND');
+    const office = build(opts);
+    expect((await office.tags.listTagMembers(SCHOOL, TAG, ctx)).total).toBe(3);
+    office.ddb.query.mockImplementation(async (_c: unknown, _t: string, prefix: string) => ({
+      items: prefix === `TAG_ASSIGN#${SCHOOL}#guardian#${G1}#` ? [hold(TAG, G1, { personType: 'guardian' })] : [],
+    }));
+    office.ddb.batchGetItems.mockImplementation(async (_c: unknown, keys: Array<{ entityKey: string }>) =>
+      keys[0].entityKey.startsWith('CONTACT#') ? [{ entityType: 'CONTACT', contactId: G1, isActive: true }] : [tag(TAG)]);
+    expect((await office.tags.personTags(SCHOOL, 'guardian', G1, ctx)).items.map((t) => t.tagId)).toEqual([TAG]);
   });
 });

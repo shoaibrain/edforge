@@ -10,6 +10,7 @@ import {
   updatePeopleGroupSchema,
   updatePeopleTagMembersSchema,
   updatePeopleTagSchema,
+  taggedPersonTypeSchema,
   type PeopleGroupListDto,
   type PeopleGroupMembersDto,
   type PeopleGroupResponseDto,
@@ -152,6 +153,31 @@ export class StudentTagsController {
     @Req() req: Request,
   ): Promise<StudentTagListDto> {
     return this.tags.studentTags(schoolId, studentId, contextOf(tenant, req));
+  }
+}
+
+/** #1948 — a guardian's or staff member's current tags (students too, by the same path). */
+@Controller('academics/schools/:schoolId/people')
+@UseGuards(JwtAuthGuard)
+export class PersonTagsController {
+  constructor(private readonly tags: PeopleTagsService) {}
+
+  /** GET /academics/schools/:schoolId/people/:personType/:personId/tags */
+  @Get(':personType/:personId/tags')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async personTags(
+    @Param('schoolId') schoolId: string,
+    @Param('personType') personTypeRaw: string,
+    @Param('personId') personId: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StudentTagListDto> {
+    const personType = taggedPersonTypeSchema.safeParse(personTypeRaw);
+    if (!personType.success) {
+      throw new BadRequestException({ code: 'INVALID_PERSON_TYPE', message: `personType must be one of: ${taggedPersonTypeSchema.options.join(', ')}`, meta: { personType: personTypeRaw } });
+    }
+    return this.tags.personTags(schoolId, personType.data, personId, contextOf(tenant, req));
   }
 }
 
