@@ -26,6 +26,7 @@ One construct builds the identity, academics and finance tables, so a new GSI la
 
 **Three deployed slots look unused: GSI4, GSI5, GSI6.** A grep of `server/`, `scripts/` and `packages/` (non-spec) finds no writer of `gsi4pk`, `gsi5pk` or `gsi6pk`, and no `IndexName: 'GSI4|5|6'` query. Live index users today are only GSI1, 2, 3 and 15 through `queryGSI`, plus the sparse natural-key indexes GSI7-10, 13, 14. The one reference (`enrollment.entity.ts:116`, a comment naming GSI4 for the flip lookup) is stale; the flip uses GSI10.
 - Using them needs **no deploy**, because only the attribute values change.
+- Before first use, the item count must be read and posted. Do not treat the slots as free until that number exists.
 - Before first use, check they are empty. Git history here is a single squash, so past writers cannot be ruled out from the repo. Read-only check, per table: `aws dynamodb describe-table` and read `GlobalSecondaryIndexes[].ItemCount` for GSI4, 5 and 6 (about six hours stale, free). Run it on non-prod first; a prod read needs the owner's yes (CLAUDE.md house rule).
 - Effective budget if they are empty: **3 free slots now plus 7 new** = 10.
 
@@ -37,7 +38,7 @@ Pick the first that fits:
 3. **A free slot (GSI4-6)** for a pattern that needs a different key shape. No deploy.
 4. **A new GSI (GSI16+).** One Tier 2 PR, one deploy, at most one per weekly slice, and only with a measured need.
 
-Key rules: the partition key starts with `TENANT#{tid}` unless the pattern is cross-tenant by design (section 4); sparse by default (set the attributes only when the row belongs in the index); uniqueness comes from a lock item with `attribute_not_exists`, never from a GSI (the GSI13 and GSI8 precedent).
+Key rules: code must build every key with its service's existing builder (`GSIKeyBuilder` in each service's `base.entity.ts`), never hand-write a prefix, because casing differs between builders (GSI10 is lowercase `prior-enrollment#`) and a mismatch makes `begins_with` reads miss rows. The partition key starts with `TENANT#{tid}` unless the pattern is cross-tenant by design (section 4); sparse by default (set the attributes only when the row belongs in the index); uniqueness comes from a lock item with `attribute_not_exists`, never from a GSI (the GSI13 and GSI8 precedent).
 
 ## 4. #1971 invariant: what the spec must allow
 
@@ -60,13 +61,15 @@ Recommendation:
 
 ## 5. Sign-up, billing and metering (#1958, #1859, #1860, #1977)
 
-All in the **identity table**, partition key `tenantId`. Platform-owned rows are written only by platform code; tenant ABAC cannot stop a tenant-role Lambda from writing any row of its own tenant, so the service must refuse tenant writes to these sort keys.
+Usage and plan invoices go in the **identity table**, partition key `tenantId`.
+
+**Entitlements must not be writable with tenant credentials.** Tenant ABAC cannot stop a tenant-role Lambda from writing any row of its own partition, so `planCode`, `lifecycleState`, `trialEndsOn` and `activeStudentCap` must not sit on the tenant `METADATA` row behind a service-level "refuse" that every identity endpoint has to get right forever. Either keep them in the control-plane tenant registry (the tenant role cannot reach it; preferred), or add an IAM `Deny` on those attribute names for the tenant role (`dynamodb:Attributes` condition). Decide this together with question 1 in section 7. The table below shows the identity-table shape and applies only if the second option is chosen.
 
 | Row | Sort key | Index | Notes |
 |---|---|---|---|
 | Plan state, on the existing tenant `METADATA` row | existing | none | New fields: `planCode`, `lifecycleState` (trial, active, overdue, readonly, suspended), `trialEndsOn`, `activeStudentCap`. No new row type. |
-| Usage meter day (#1977) | `USAGE#{yyyy-mm-dd}` | none | Atomic `ADD` counters (requests, storage, messages). `ttl` after 400 days. Per-tenant reads by sort-key range. |
-| Active-student snapshot | `USAGE#{yyyy-mm-dd}` same row | none | The quota reads the latest day; no separate counter row. |
+| Usage meter day (#1977) | `USAGE#{yyyy-mm-dd}` | none | Written once a day by a job, not per request. Request counts come from API Gateway metrics or access logs; an `ADD` on every request would double write cost per call and put a tenant's whole traffic on one hot item. `ttl` after 400 days. Per-tenant reads by sort-key range. |
+| Active-student snapshot | `USAGE#{yyyy-mm-dd}` same row | none | The only value that needs its own DynamoDB write. The quota reads the latest day. |
 | Plan invoice (#1860) | `PLAN_INVOICE#{yyyy-mm}#{invoiceId}` | none | EdForge's invoice to a school. Kept out of the finance table on purpose: that table is the school's own money and has its own audit and ledger rules. Design only until the owner approves (#1860 says owner OK before build). |
 | Lifecycle sweep pointer | on the `METADATA` row | **GSI15, new pk prefix** | `gsi15pk = TENANT_LIFECYCLE#{trial\|overdue}`, `gsi15sk = {dueDate}#{tenantId}`. Set while the state needs a daily check, removed when it clears. Cross-tenant by design, a few hundred items, written rarely. |
 
@@ -99,8 +102,8 @@ The "all classrooms of a student" read is already one query: `SEC_ENROLL` rows c
 Design:
 1. `PUT /academics/students/{studentId}/homeroom` with the target homeroom section, plus `?preview=true` (or a sibling `.../homeroom/preview`). Preview is a pure read and returns every classroom change.
 2. Resolve each course's target classroom as the section of the same course, same grade and same section label as the new homeroom. A course with no matching classroom is reported in the preview as unresolved and blocks apply unless the admin lists it as skipped.
-3. Apply in `TransactWriteItems` chunks within the 100-item limit, each move guarded by the existing roster rules and a version condition, with one audit row (`SECTION_REASSIGN_AUDIT#{ts}#{id}`, no GSI) written in the same transaction.
-4. If a student has more changes than one transaction holds, apply by course in order and write the audit row last with the list of what was applied; a retry resumes from the audit row. Preview must show the chunk count.
+3. Apply in `TransactWriteItems` chunks within the 100-item limit. Each move is conditional on the student's **current** section being the one the preview saw, so a retry after a crash skips what already moved and is idempotent. Each chunk writes its own audit row (`SECTION_REASSIGN_AUDIT#{ts}#{id}`, no GSI) in the same transaction, so there is never a moved student without a record.
+4. Preview shows the chunk count. A retry re-runs the preview, which now lists only the remaining moves.
 
 Open item (NV): where the homeroom link lives today. `course.entity.ts` mentions homeroom clean-up and a grep finds homeroom logic in `sections.service.ts`, but I did not trace which row holds a student's homeroom. Read that before writing the issue; this design proposes a `homeroomSectionId` on the student's per-year Enrollment row only if none exists.
 
