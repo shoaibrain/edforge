@@ -732,8 +732,8 @@ export class GradesService {
       studentId,
       skPrefix,
       'begins_with',
-      undefined,
-      undefined,
+      'tenantId = :tenantId',
+      { ':tenantId': context.tenantId },
       undefined,
       100,
     );

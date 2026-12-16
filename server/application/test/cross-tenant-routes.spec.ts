@@ -8,10 +8,10 @@
  * service receives tenant B's id as a bare argument, because that is a tenant
  * choice taken from the request instead of from the verified token.
  *
- * Routes that legitimately name a tenant in the path compare it with the token
- * first and refuse a mismatch; the suite accepts a handler that throws before
- * any service call. Routes in KNOWN_REQUEST_TENANT predate the suite and are
- * listed with the reason; the list may only shrink.
+ * Tenant B is also planted in the raw request (query, params, body, headers),
+ * in any `tenant`-named header, and in every `tenant`-named parameter. A handler
+ * that throws is judged on the service calls it made before throwing. Routes in
+ * KNOWN_REQUEST_TENANT predate the suite and are listed with the reason; the list may only shrink.
  */
 import 'reflect-metadata';
 import * as fs from 'fs';
@@ -98,14 +98,15 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
   const args: unknown[] = new Array(paramCount).fill(undefined);
   for (const [key, entry] of Object.entries(meta)) {
     const type = Number(key.split(':')[0]);
-    const named = (bag: unknown) => (entry.data ? (bag as Record<string, unknown>)[entry.data] ?? FOREIGN_ID : bag);
     if (key.includes('__customRouteArgs__')) args[entry.index] = tenantContext;
     else if (type === RouteParamtypes.REQUEST) args[entry.index] = request;
     else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     else if (type === RouteParamtypes.QUERY || type === RouteParamtypes.PARAM) {
       args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     }
-    else if (type === RouteParamtypes.HEADERS) args[entry.index] = named({});
+    else if (type === RouteParamtypes.HEADERS) {
+      args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : { 'x-tenant-id': TENANT_B };
+    }
     else args[entry.index] = undefined;
   }
   return args;
@@ -114,17 +115,27 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
 const foreignBody = () =>
   new Proxy({}, { get: (t, p) => (p in t ? (t as Record<string | symbol, unknown>)[p] : FOREIGN_ID) });
 
-/** Returns `service.method` when a service received tenant B's id, else undefined. */
+export const stats = { routes: 0, threw: 0, threwAfterServiceCall: 0 };
+
+/** Returns `service.method` when a service received tenant B's id, else undefined. A handler that throws is still judged on the calls it made first. */
 async function probe(Controller: abstract new (...a: never[]) => object, method: string): Promise<string | undefined> {
   const calls: Call[] = [];
   const controller = buildController(Controller as never, calls) as Record<string, (...a: unknown[]) => unknown>;
   const handler = controller[method];
-  const request = { headers: { authorization: 'Bearer test' }, user: {}, query: {}, params: {}, body: {} };
+  const request = {
+    headers: { authorization: 'Bearer test', 'x-tenant-id': TENANT_B },
+    user: {},
+    query: { tenantId: TENANT_B },
+    params: { tenantId: TENANT_B },
+    body: { tenantId: TENANT_B },
+  };
   const args = argsFor(Controller, method, handler.length, request);
+  stats.routes++;
   try {
     await handler.apply(controller, args);
   } catch {
-    return undefined; // refused before or inside the handler: nothing crossed
+    stats.threw++;
+    if (calls.length > 0) stats.threwAfterServiceCall++;
   }
   const leaked = calls.find((c) => c.args.some((a) => carriesTenantB(a)));
   return leaked ? `${leaked.service}.${leaked.method}` : undefined;
@@ -171,6 +182,12 @@ describe('cross-tenant routes (#1969)', () => {
     throw new Error(`${key} passes a request-supplied tenant id to ${leaked}`);
   });
 
+  it('few handlers throw under the stand-ins, so the probe still sees what they pass on', () => {
+    console.log(`cross-tenant probe: ${stats.routes} routes, ${stats.threw} threw, ${stats.threwAfterServiceCall} threw after a service call`);
+    expect(stats.threw).toBeLessThanOrEqual(90);
+    expect(stats.threwAfterServiceCall).toBeLessThanOrEqual(35);
+  });
+
   it('the known list holds no stale entries', () => {
     expect([...stale]).toEqual([]);
   });
@@ -188,5 +205,22 @@ describe('cross-tenant routes (#1969)', () => {
       'list',
     );
     expect(await probe(Bad, 'list')).toBe('svc.list');
+  });
+
+  it('catches a handler that leaks tenant B and then throws (self-test)', async () => {
+    class Bad {
+      async list(_tenantId: string) {
+        const svc = (this as unknown as { svc: { list(t: string): unknown } }).svc;
+        svc.list(_tenantId);
+        throw new Error('after the leak');
+      }
+      async byHeader(_h: string) {
+        return (this as unknown as { svc: { go(t: string): unknown } }).svc.go(_h);
+      }
+    }
+    Reflect.defineMetadata(ROUTE_ARGS_METADATA, { [`${RouteParamtypes.QUERY}:0`]: { index: 0, data: 'tenantId' } }, Bad, 'list');
+    Reflect.defineMetadata(ROUTE_ARGS_METADATA, { [`${RouteParamtypes.HEADERS}:0`]: { index: 0, data: 'x-tenant-id' } }, Bad, 'byHeader');
+    expect(await probe(Bad, 'list')).toBe('svc.list');
+    expect(await probe(Bad, 'byHeader')).toBe('svc.go');
   });
 });

@@ -61,7 +61,7 @@ describe('GSI casing contract — entity factories must use lowercase gsi1pk/gsi
       status: 'completed',
     } as any);
     assertGsiCasing(ent, 'StaffTraining');
-    expect(ent.gsi1pk).toBe('TRAINTYPE#pedagogical');
+    expect(ent.gsi1pk).toBe('TENANT#t1#TRAINTYPE#pedagogical');
     expect(ent.gsi1sk).toBe('STARTDATE#2026-05-01');
   });
 
@@ -110,7 +110,7 @@ describe('GSI casing contract — entity factories must use lowercase gsi1pk/gsi
       renewalReminderDays: 90,
     } as any);
     assertGsiCasing(ent, 'Credential');
-    expect(ent.gsi1pk).toBe('CREDTYPE#certification');
+    expect(ent.gsi1pk).toBe('TENANT#t1#CREDTYPE#certification');
     expect(ent.gsi1sk).toBe('EXPIRY#2027-01-01');
   });
 });

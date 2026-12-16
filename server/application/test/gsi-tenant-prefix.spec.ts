@@ -49,11 +49,7 @@ export const BASELINE: Exemption[] = [
   { file: 'microservices/identity/src/auth/auth.service.ts', value: 'GSIKeyBuilder.emailLookup(email),', category: 'login-lookup' },
   { file: 'microservices/identity/src/common/entities/calendar-date.entity.ts', value: 'CalendarDateKeyBuilder.blockLookup(data.blockId),', category: 'uuid-unique' },
   { file: 'microservices/identity/src/common/entities/calendar-date.entity.ts', value: 'CalendarDateKeyBuilder.academicYearLookup(data.academicYearId),', category: 'uuid-unique' },
-  { file: 'microservices/identity/src/common/entities/credential.entity.ts', value: 'CredentialKeyBuilder.typeLookup(data.credentialTypeDescriptor),', category: 'external-code' },
-  { file: 'microservices/identity/src/common/entities/education-service-center.entity.ts', value: 'data.stateEducationAgencyId', category: 'uuid-unique' },
-  { file: 'microservices/identity/src/common/entities/local-education-agency.entity.ts', value: 'data.stateEducationAgencyId', category: 'uuid-unique' },
   { file: 'microservices/identity/src/common/entities/session.entity.ts', value: '`TOKEN#${accessTokenHash}`,', category: 'login-lookup' },
-  { file: 'microservices/identity/src/common/entities/staff-training.entity.ts', value: 'StaffTrainingKeyBuilder.typeLookup(data.trainingType),', category: 'external-code' },
   { file: 'microservices/identity/src/common/entities/staff.entity.ts', value: 'StaffKeyBuilder.emailLookup(data.email.trim()),', category: 'login-lookup' },
   { file: 'microservices/identity/src/common/entities/tenant.entity.ts', value: 'GSIKeyBuilder.subdomain(data.subdomain),', category: 'login-lookup' },
   { file: 'microservices/identity/src/common/entities/user.entity.ts', value: '`EMAIL#${data.email.toLowerCase()}`,', category: 'login-lookup' },
@@ -107,20 +103,33 @@ function isNotAKeyValue(rhs: string, line: string): boolean {
   );
 }
 
+/** A write `gsi1pk: cond \n ? a \n : b,` is judged on both branches, not on the condition. */
+function valueOf(lines: string[], at: number, rhs: string): string[] {
+  if (!/^\s*\?/.test(lines[at + 1] ?? '')) return [rhs];
+  const joined = [rhs, ...lines.slice(at + 1, at + 6)].join(' ');
+  const branches = /\?\s*(.+?)\s+:\s*(.+?),?\s*$/.exec(joined.replace(/\s+/g, ' '));
+  return branches ? [branches[1], branches[2]] : [rhs];
+}
+
 export function findUnscopedGsiKeyWrites(files: string[], root: string): Exemption[] {
   const helpers = tenantScopedHelpers(files);
   const found: Exemption[] = [];
   for (const file of files) {
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
       const m = KEY_WRITE.exec(line);
-      if (!m) continue;
+      if (!m) return;
       const rhs = m[3].trim();
-      if (isNotAKeyValue(rhs, line)) continue;
-      const called = [...rhs.matchAll(/(\w+)\s*\(/g)].map((x) => x[1]);
-      if (TENANT_TEMPLATE.test(rhs) || called.some((n) => helpers.has(n))) continue;
-      found.push({ file: path.relative(root, file), value: rhs, category: 'uuid-unique' });
-    }
+      if (isNotAKeyValue(rhs, line)) return;
+      for (const value of valueOf(lines, i, rhs)) {
+        if (/^undefined\b/.test(value.trim())) continue;
+        const called = [...value.matchAll(/(\w+)\s*\(/g)].map((x) => x[1]);
+        if (TENANT_TEMPLATE.test(value.trim()) || called.some((n) => helpers.has(n))) continue;
+        found.push({ file: path.relative(root, file), value: rhs, category: 'uuid-unique' });
+        break;
+      }
+    });
   }
   return found;
 }
@@ -155,9 +164,19 @@ describe('GSI partition keys carry the tenant id (#1971)', () => {
       [
         'export const ok = (t: string) => ({ gsi1pk: `TENANT#${t}#SCHOOL#x` });',
         'export const bad = (id: string) => ({ gsi2pk: `STUDENT#${id}` });',
+        'export const tern = (t: string, x?: string) => ({',
+        '  gsi1pk: x',
+        '    ? `TENANT#${t}#SEA#${x}`',
+        '    : undefined,',
+        '});',
+        'export const badTern = (x?: string) => ({',
+        '  gsi1pk: x',
+        '    ? `SEA#${x}`',
+        '    : undefined,',
+        '});',
       ].join('\n'),
     );
     const hits = findUnscopedGsiKeyWrites([file], dir).map((e) => e.value);
-    expect(hits).toEqual(['`STUDENT#${id}` });']);
+    expect(hits).toEqual(['`STUDENT#${id}` });', 'x']);
   });
 });

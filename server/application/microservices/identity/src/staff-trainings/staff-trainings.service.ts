@@ -249,7 +249,7 @@ export class StaffTrainingsService {
     // so we can drop the ExpressionAttributeName aliases too.
     if (updateDto.trainingType !== undefined) {
       updates.push('gsi1pk = :gsi1pk');
-      values[':gsi1pk'] = StaffTrainingKeyBuilder.typeLookup(updateDto.trainingType as TrainingType);
+      values[':gsi1pk'] = StaffTrainingKeyBuilder.typeLookup(context.tenantId, updateDto.trainingType as TrainingType);
     }
     if (updateDto.startDate !== undefined) {
       updates.push('gsi1sk = :gsi1sk');
