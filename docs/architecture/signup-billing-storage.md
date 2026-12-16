@@ -84,7 +84,7 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
 | `tenantId`, `registrationId` | set at approval |
 | `ipHash` | HMAC of the source address, key from a secret; never the raw address |
-| `createdAt`, `verifiedAt`, `decidedAt`, `decidedBy` | |
+| `createdAt`, `verifiedAt`, `approvedAt`, `decidedBy` | |
 
 `gsi1pk = SIGNUP#{status}`, `gsi1sk = {createdAt}#{requestId}`. This one index serves the owner's approval list and the expiry sweep.
 
