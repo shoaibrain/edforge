@@ -37,4 +37,11 @@ describe('followUpOf with a plan', () => {
     expect(followUpOf(f, today, 0, false, undefined, plan('active', [])).score).toBe(base - 20);
     expect(followUpOf(f, today, 0, false, undefined, plan('completed', [])).score).toBe(base);
   });
+  it('a family on both an agreement and a healthy plan gets the larger reduction once', () => {
+    const f = facts({ overdue: 100, oldestDaysLate: 40 });
+    const base = followUpOf(f, today, 0, false).score;
+    const r = followUpOf(f, today, 0, true, undefined, plan('active', []));
+    expect(r.score).toBe(Math.max(0, base - 25));
+    expect(r.reasons.map((x) => x.code)).not.toContain('ON_PLAN');
+  });
 });
