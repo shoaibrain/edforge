@@ -40,7 +40,7 @@ describe('PlanClock', () => {
     expect(fn.Properties.Environment.Variables.FREE_TIER_ACTIVE_STUDENT_CAP).toBeUndefined();
   });
 
-  it('may query only GSI1, write only update and put, and put only its own event source', () => {
+  it('may query only GSI1, write only update, put and delete, and put only its own event source', () => {
     const sweep = statement(t, 'SweepPlanRows');
     expect(sweep).toHaveLength(1);
     expect(sweep[0].Action).toBe('dynamodb:Query');
@@ -48,7 +48,7 @@ describe('PlanClock', () => {
 
     const write = statement(t, 'WritePlanRows');
     expect(write).toHaveLength(1);
-    expect(write[0].Action).toEqual(['dynamodb:UpdateItem', 'dynamodb:PutItem']);
+    expect(write[0].Action).toEqual(['dynamodb:UpdateItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem']);
     expect(JSON.stringify(write[0].Resource)).not.toContain('index');
     expect(write[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
 
