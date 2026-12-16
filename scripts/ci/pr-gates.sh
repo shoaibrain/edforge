@@ -181,7 +181,7 @@ fi
 
 if [[ "$F_SERVICES" == 1 ]]; then
   echo "== service Jest (full; includes ABAC and finance specs) =="
-  (cd server/application && NODE_OPTIONS=--max-old-space-size=6144 npx jest --ci --maxWorkers=4)
+  (cd server/application && NODE_OPTIONS=--max-old-space-size="${JEST_HEAP_MB:-6144}" npx jest --ci --maxWorkers="${JEST_WORKERS:-4}")
 else
   [[ "$F_ABAC" == 1 ]] && npm run test:abac -- --ci
   if [[ "$F_FINANCE" == 1 ]]; then
