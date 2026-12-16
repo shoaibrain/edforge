@@ -32,10 +32,14 @@ const cfg: Config = {
 function fakeDeps(builds: BuildInfo[] = []) {
   const started: Array<{ sourceVersion: string; env: Record<string, string> }> = [];
   const replies: string[] = [];
+  const records = new Map<string, string>();
   let replyFails = false;
   const deps: Deps = {
     getParameter: async (name) => (name === cfg.secretParam ? SECRET : 'gh-token'),
-    getSwitch: async () => '',
+    putRecord: async (name, value) => {
+      records.set(name, value);
+    },
+    getSwitch: async (name) => records.get(name) ?? '',
     githubGet: async () => {
       throw new Error('unexpected githubGet');
     },
@@ -52,7 +56,7 @@ function fakeDeps(builds: BuildInfo[] = []) {
     now: () => NOW,
     log: () => undefined,
   };
-  return { deps, started, replies, failReplies: () => (replyFails = true) };
+  return { deps, started, replies, records, failReplies: () => (replyFails = true) };
 }
 
 function commentPayload(overrides: Record<string, unknown> = {}, comment: Record<string, unknown> = {}) {
@@ -419,13 +423,8 @@ describe('handleAgentTrigger', () => {
       startTimeMs: 0,
       env: { MODE: 'deploy', PROFILE: 'prod', STACKS: 'all-basic-ordered' },
     } as BuildInfo;
-    const approvalComment = (over: Record<string, unknown> = {}) => ({
-      body: `/deploy approve ${DIFF_ID} 30`,
-      created_at: new Date(NOW - 5 * 60_000).toISOString(),
-      author_association: 'OWNER',
-      user: { login: cfg.allowedLogin },
-      ...over,
-    });
+    const approveName = `/edforge/prod/runner/approvals/${DIFF_ID.replace(':', '_')}`;
+    const record = (over: Record<string, unknown> = {}) => JSON.stringify({ exp: NOW + 25 * 60_000, used: false, ...over });
     const goodDiff = (over: Partial<BuildInfo> = {}, exported: Record<string, string> = {}): BuildInfo => ({
       id: DIFF_ID,
       number: 11,
@@ -441,11 +440,10 @@ describe('handleAgentTrigger', () => {
       },
       ...over,
     });
-    function setup(opts: { comments?: unknown[]; builds?: BuildInfo[]; mainSha?: string; reviews?: unknown[] } = {}) {
+    function setup(opts: { rec?: string | null; builds?: BuildInfo[]; mainSha?: string; reviews?: unknown[] } = {}) {
       const f = fakeDeps(opts.builds ?? [goodDiff(), prior]);
-      const comments = opts.comments ?? [approvalComment()];
+      if (opts.rec !== null) f.records.set(approveName, opts.rec ?? record());
       f.deps.githubGet = (async (path: string) => {
-        if (path.includes('/issues/42/comments')) return comments;
         if (path.includes('/git/ref/heads/main')) return { object: { sha: opts.mainSha ?? MERGE } };
         if (path.includes(`/compare/${PREV}...`)) return { status: 'ahead', total_commits: 1, commits: [{ sha: MERGE }] };
         if (/\/commits\/[0-9a-f]{40}\/pulls$/.test(path)) {
@@ -461,9 +459,10 @@ describe('handleAgentTrigger', () => {
     }
 
     it('starts the deploy for an approved, gate-clean, function-only diff and marks it as an agent run', async () => {
-      const { deps, started, replies } = setup();
+      const { deps, started, replies, records } = setup();
       const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
       expect(res.statusCode).toBe(202);
+      expect(JSON.parse(records.get(approveName) as string)).toMatchObject({ used: true });
       expect(started).toHaveLength(1);
       expect(started[0].sourceVersion).toBe(MERGE);
       expect(started[0].env).toMatchObject({
@@ -478,17 +477,50 @@ describe('handleAgentTrigger', () => {
     });
 
     it.each([
-      ['no approval', { comments: [] }],
-      ['an approval for another build', { comments: [approvalComment({ body: '/deploy approve edforge-deploy-runner:other-build 30' })] }],
-      ['an expired approval', { comments: [approvalComment({ created_at: new Date(NOW - 31 * 60_000).toISOString() })] }],
-      ['an approval by someone else', { comments: [approvalComment({ user: { login: 'intruder' } })] }],
-      ['an approval without owner association', { comments: [approvalComment({ author_association: 'CONTRIBUTOR' })] }],
+      ['no approval', { rec: null }],
+      ['an expired approval', { rec: record({ exp: NOW - 1 }) }],
+      ['an already used approval', { rec: record({ used: true }) }],
+      ['a malformed record', { rec: 'not json' }],
     ])('refuses with %s', async (_name, opts) => {
       const { deps, started, replies } = setup(opts as Parameters<typeof setup>[0]);
       const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
       expect(res.statusCode).toBe(403);
       expect(started).toHaveLength(0);
       expect(replies[0]).toMatch(/^Not started/);
+    });
+
+    it('refuses an approval recorded for another diff build', async () => {
+      const { deps, started } = setup({ rec: null });
+      const other = approveName.replace('diff-build-1', 'other-build');
+      await deps.putRecord(other, record());
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(403);
+      expect(started).toHaveLength(0);
+    });
+
+    it('covers one run only: the second run on the same approval is refused', async () => {
+      const { deps, started } = setup();
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(202);
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(403);
+      expect(started).toHaveLength(1);
+    });
+
+    it('records an approval only from a signed, fresh, created owner comment, never from an edit or a comment re-read', async () => {
+      const body = `/deploy approve ${DIFF_ID} 30`;
+      const ok = fakeDeps();
+      await handleRequest(signed(commentPayload({}, { body })), cfg, ok.deps);
+      expect(JSON.parse(ok.records.get(approveName) as string)).toEqual({ exp: NOW + 30 * 60_000, used: false });
+
+      const edited = fakeDeps();
+      expect((await handleRequest(signed(commentPayload({ action: 'edited' }, { body })), cfg, edited.deps)).statusCode).toBe(204);
+      const stale = fakeDeps();
+      const old = commentPayload({}, { body, created_at: new Date(NOW - 3_600_000).toISOString() });
+      expect((await handleRequest(signed(old), cfg, stale.deps)).statusCode).toBe(409);
+      const forged = fakeDeps();
+      expect((await handleRequest(signed(commentPayload({}, { body }), { secret: 'wrong' }), cfg, forged.deps)).statusCode).toBe(401);
+      const stranger = fakeDeps();
+      const other = commentPayload({ sender: { login: 'intruder' } }, { body, user: { login: 'intruder' } });
+      expect((await handleRequest(signed(other), cfg, stranger.deps)).statusCode).toBe(403);
+      for (const f of [edited, stale, forged, stranger]) expect(f.records.size).toBe(0);
     });
 
     it.each([
@@ -518,11 +550,10 @@ describe('handleAgentTrigger', () => {
       }
     });
 
-    it('covers one run only: a second run of the same diff build is refused', async () => {
+    it('also refuses a diff build that already has a deploy build', async () => {
       const used = { ...prior, id: 'edforge-deploy-runner:used', startTimeMs: 2000, env: { ...prior.env, DIFF_BUILD_ID: DIFF_ID } } as BuildInfo;
       const { deps, started, replies } = setup({ builds: [goodDiff(), prior, used] });
-      const res = await handleAgentTrigger(ev(runCmd), cfg, deps);
-      expect(res.statusCode).toBe(403);
+      expect((await handleAgentTrigger(ev(runCmd), cfg, deps)).statusCode).toBe(403);
       expect(started).toHaveLength(0);
       expect(replies[0]).toMatch(/already deployed/);
     });
