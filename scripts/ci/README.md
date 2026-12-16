@@ -50,5 +50,5 @@ done
 ```
 
 Delete the downloaded `.pem` afterwards. Each build mints a one-hour token that can only write pull
-request comments on the one repository, so a leaked build log holds nothing reusable. The key is read
-only inside the final `report` step.
+request comments on the one repository, so a leaked build log holds nothing reusable. The build service account can read the key from any
+step, which is why PRs from non-writers must not build automatically (step 1).
