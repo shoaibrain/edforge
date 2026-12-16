@@ -156,6 +156,8 @@ export class ControlPlaneStack extends cdk.Stack {
       table: this.platformTable.table,
       freeTierActiveStudentCap: process.env.CDK_PARAM_FREE_TIER_STUDENT_CAP,
       trialWarningDays: process.env.CDK_PARAM_TRIAL_WARNING_DAYS,
+      pricePerStudentNpr: process.env.CDK_PARAM_PLAN_PRICE_PER_STUDENT_NPR,
+      planFreeStudents: process.env.CDK_PARAM_PLAN_FREE_STUDENTS,
     });
 
     if (process.env.CDK_PARAM_SIGNUP_ENABLED === 'true') {
