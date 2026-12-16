@@ -216,6 +216,7 @@ const analyticsStack = new AnalyticsStack(app, 'analytics-stack', {
   tenantSeederLambda: controlPlaneStack.tenantSeeder.lambda,
   tenantProvisionerLambda: controlPlaneStack.tenantLifecycle.provisioner,
   tenantDeprovisionerLambda: controlPlaneStack.tenantLifecycle.deprovisioner,
+  usageMeterDlq: controlPlaneStack.usageMeter.dlq,
   // CORS origins for the pdfAssetsBucket — operator-supplied via
   // CDK_PARAM_CORS_ALLOWED_ORIGINS so EdForge ships no hardcoded
   // production URLs (S9 pre-flight invariant).
