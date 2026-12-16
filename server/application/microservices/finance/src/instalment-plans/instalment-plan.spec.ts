@@ -42,16 +42,19 @@ describe('validatePlan, bad input never throws', () => {
 });
 
 describe('evenSplit', () => {
-  it('returns nothing for a bad count or a total smaller than the count in paisa', () => {
+  it('returns nothing for a bad count or a total under one rupee a part', () => {
     expect(evenSplit(100, 0, '2027-01-10', 30)).toEqual([]);
     expect(evenSplit(100, 1, '2027-01-10', 30)).toEqual([]);
     expect(evenSplit(100, 13, '2027-01-10', 30)).toEqual([]);
     expect(evenSplit(0.02, 3, '2027-01-10', 30)).toEqual([]);
+    expect(evenSplit(2.99, 3, '2027-01-10', 30)).toEqual([]);
     expect(evenSplit(NaN, 3, '2027-01-10', 30)).toEqual([]);
   });
-  it('sums exactly and the last part takes the rounding', () => {
+  it('splits in whole rupees, sums exactly, and the last part takes the remainder', () => {
     const parts = evenSplit(100, 3, '2027-01-10', 30);
-    expect(parts.map((p) => p.amount)).toEqual([33.33, 33.33, 33.34]);
+    expect(parts.map((p) => p.amount)).toEqual([33, 33, 34]);
+    expect(evenSplit(12500.5, 3, '2027-01-10', 30).map((p) => p.amount)).toEqual([4166, 4166, 4168.5]);
+    expect(evenSplit(3, 3, '2027-01-10', 30).map((p) => p.amount)).toEqual([1, 1, 1]);
     expect(parts.map((p) => p.dueDate)).toEqual(['2027-01-10', '2027-02-09', '2027-03-11']);
   });
 });
