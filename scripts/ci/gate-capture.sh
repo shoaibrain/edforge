@@ -15,7 +15,9 @@ fi
 
 dir="${CI_CAPTURE_DIR:-/workspace/ci}"
 mkdir -p "$dir"
+start=$SECONDS
 "$@" 2>&1 | tee "$dir/$id.log"
 rc=${PIPESTATUS[0]}
+echo "gate $id finished in $((SECONDS - start))s (exit $rc)" | tee -a "$dir/$id.log"
 echo "$rc" > "$dir/$id.rc"
 exit 0
