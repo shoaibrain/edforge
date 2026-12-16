@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
-import { PeopleGroupsController, PeopleTagsController, StudentTagsController } from './people-tags.controller';
+import { PeopleGroupsController, PeopleTagsController, PersonTagsController, StudentTagsController } from './people-tags.controller';
 import { PeopleTagsService } from './people-tags.service';
 import { PeopleGroupsService } from './people-groups.service';
 import { PeopleViewerService } from './people-viewer';
@@ -18,7 +18,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
  */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [PeopleTagsController, StudentTagsController, PeopleGroupsController],
+  controllers: [PeopleTagsController, StudentTagsController, PersonTagsController, PeopleGroupsController],
   providers: [
     PeopleTagsService,
     PeopleGroupsService,
