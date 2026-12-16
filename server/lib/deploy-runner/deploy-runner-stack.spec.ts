@@ -102,7 +102,10 @@ describe('DeployRunnerStack', () => {
     const health = statements.find((s) => s.Sid === 'ReadOnlyHealthCheck');
     const exportsRead = statements.find((s) => s.Sid === 'ExportImportersForPreflight');
     expect(exportsRead?.Action).toEqual(['cloudformation:ListImports', 'cloudformation:ListExports']);
-    const actions = [...(health?.Action as string[]), ...(exportsRead?.Action as string[])];
+    const tables = statements.find((s) => s.Sid === 'ReadTableMetadataForInspect');
+    expect(tables?.Action).toBe('dynamodb:DescribeTable');
+    expect(JSON.stringify(tables?.Resource)).toContain('table/edforge-*');
+    const actions = [...(health?.Action as string[]), ...(exportsRead?.Action as string[]), tables?.Action as string];
     for (const action of actions) {
       expect(action).toMatch(/:(List|Describe|Get)[A-Za-z]*$/);
     }

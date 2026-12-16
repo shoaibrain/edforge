@@ -408,12 +408,12 @@ export async function chainAfterBuild(
   build: BuildInfo,
   buildId: string,
   status: string,
-  mode: 'diff' | 'deploy' | 'retest' | 'publish',
+  mode: 'diff' | 'deploy' | 'retest' | 'publish' | 'inspect',
   cfg: Config,
   deps: Deps,
   token: string,
 ): Promise<string | undefined> {
-  if (mode === 'publish') return undefined;
+  if (mode === 'publish' || mode === 'inspect') return undefined;
   const sw = await switchMode(cfg, deps);
 
   if (mode === 'diff') {
