@@ -393,11 +393,13 @@ describe('identity contract parsing (tolerant)', () => {
     });
     expect(day).toEqual({
       isInstructionalDay: true,
+      classification: null,
       bell: { bellScheduleId: 'b', name: null, dayType: null, source: 'calendar_date', periods: [{ classPeriodId: P1, name: null, startTime: '09:05', endTime: null, order: null }] },
       gradeBells: [],
     });
-    expect(parseShiftDay({ classification: 'regular', bell: { source: 'other' } })).toEqual({ isInstructionalDay: null, bell: null, gradeBells: [] });
-    expect(parseShiftDay(undefined)).toEqual({ isInstructionalDay: null, bell: null, gradeBells: [] });
+    expect(parseShiftDay({ classification: 'regular', bell: { source: 'other' } })).toEqual({ isInstructionalDay: null, classification: 'regular', bell: null, gradeBells: [] });
+    expect(parseShiftDay({ classification: 7 })).toMatchObject({ classification: null });
+    expect(parseShiftDay(undefined)).toEqual({ isInstructionalDay: null, classification: null, bell: null, gradeBells: [] });
   });
 
   it('reads approved leave rows with their substitute, skipping incomplete or unapproved ones', () => {
