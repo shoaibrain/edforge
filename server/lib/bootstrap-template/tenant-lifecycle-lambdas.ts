@@ -21,7 +21,9 @@ import type * as sbt from '@cdklabs/sbt-aws';
 import { documentsBucketName } from '../documents/documents-storage';
 import { TENANT_UUID_PATTERN } from './plan-clock';
 
-/** Platform-table access by the lifecycle functions stays in tenant partitions (bare tenant UUIDs). */
+/** #1981 sibling — identity's event when a TenantAdmin asks for a copy of the school's data. */
+export const DATA_EXPORT_REQUESTED = { source: 'edforge.identity-service', detailType: 'TenantDataExportRequested' } as const;
+/** Platform-table access by the lifecycle functions stay in tenant partitions (bare tenant UUIDs). */
 const tenantPartitions = { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } };
 
 /** SNS topic the CodeBuild alarm used and the functions now publish refusals and failures to (core-appplane owns it). */
@@ -191,13 +193,30 @@ export class TenantLifecycleLambdas extends Construct {
     }));
 
     this.offboarding = this.createOffboarding(props, { pdfsBucket, pdfAssetsBucket, documentsBucket }, provisioningAlertTopicArn, tableArn, bucketArn);
+    // The school's own export: identity puts the request on the SBT bus; the tenant id comes from the caller's verified token there.
+    new events.Rule(this, 'DataExportRule', {
+      ruleName: 'edforge-tenant-data-export',
+      description: `${DATA_EXPORT_REQUESTED.detailType} → ${TENANT_OFFBOARDING_FUNCTION_NAME} (school-export)`,
+      eventBus: bus,
+      eventPattern: { source: [DATA_EXPORT_REQUESTED.source], detailType: [DATA_EXPORT_REQUESTED.detailType] },
+      targets: [new targets.LambdaFunction(this.offboarding, {
+        retryAttempts: 2,
+        maxEventAge: cdk.Duration.minutes(15),
+        event: events.RuleTargetInput.fromObject({
+          action: 'school-export',
+          tenantId: events.EventField.fromPath('$.detail.tenantId'),
+          requestId: events.EventField.fromPath('$.detail.requestId'),
+          requestedBy: events.EventField.fromPath('$.detail.requestedBy'),
+        }),
+      })],
+    });
 
     if (props.signup) this.signupProvisioner = this.createSignupProvisioner(props.signup, bus, provisioningAlertTopicArn);
   }
 
   /**
    * #1981 — school offboarding and data export, invoked by the operator
-   * script only (no event rule, no API route, no resource policy). Its role
+   * script, and by one event rule for a school's own copy (school-export). Its role
    * reads the three service tables and the tenant's identity METADATA row,
    * reads and writes offboarding records on the platform table, reads clean
    * documents and branding under `tenants/`, and writes archives only under

@@ -18,7 +18,7 @@ go-ahead.** Starting offboarding on a production school needs
 | 2. Start | `offboarding.ts start --tenant <id> [--retention-days 30] [--by <name>] [--reason <text>] [--confirm-production --confirm-name "<school name>"] --execute` | The school is read-only at once (every write refused with `PLAN_READ_ONLY`, fee payments included; reads and sign-in stay open). After 70 seconds (the services cache the plan check for 60) the export runs and the retention window starts. |
 | 3. Hand over | `offboarding.ts link --tenant <id> [--hours 72]` | Nothing. Prints a download link and the archive's SHA-256 for the school. |
 | 4. Wait | | The window (default 30 days, 1–365) runs from the latest export. `export --execute` makes a fresh archive and restarts the window. |
-| 5. Delete | `offboarding.ts export --tenant <id> --execute` a day or so before the deletion date, then, once the new window passes, `offboarding.ts delete --tenant <id>` | Nothing by itself: checks the window and prints the `offboard.ts` command. Delete the registration in AdminWeb first, then run that command. |
+| 5. Delete | `offboarding.ts export --tenant <id> --execute`, then `offboarding.ts delete --tenant <id>` after the new window passes (the fresh export restarts the window, so deletion moves out by one more full window) | Nothing by itself: checks the window and prints the `offboard.ts` command. Delete the registration in AdminWeb first, then run that command. |
 | 6. Receipt | `offboarding.ts receipt --tenant <id>` | Nothing. Prints the deletion receipt (also emailed to the operator topic when deletion finishes); send it to the school. |
 
 `cancel --execute` at steps 2–4 makes the school writable again and removes
@@ -81,3 +81,23 @@ and documents-bucket deletion, IAM). The read-only check is in `libs/auth`
 deployed, `start` still exports and the deletion gate still holds, but the
 school is not yet read-only. Deploy `tenant-template-stack-basic` with or
 before the first real offboarding.
+
+## A school's own copy (no offboarding)
+
+A school's TenantAdmin can take a copy of all its data at any time, also
+while the plan is read-only:
+
+- `POST /data-exports` → 202. Puts `TenantDataExportRequested` on the SBT bus
+  (tenant id from the caller's token); the rule `edforge-tenant-data-export`
+  runs this same function in `school-export` mode. 429
+  `DATA_EXPORT_RATE_LIMITED` (with `nextAllowedAt`) inside 24 hours of the last
+  start.
+- `GET /data-exports/latest` → `none | building | ready | failed | expired`,
+  and when ready a link valid for 10 minutes.
+
+The 24-hour limit is the function's conditional write on
+`{tenantId}/DATA_EXPORT` (its only writer), so two clicks cannot start two
+exports; identity's read only answers an obvious repeat early. A failed export
+may be retried at once. The archive is the same ZIP, under `data-export/`,
+removed after 7 days. Identity signs the link with the caller's own tenant
+credentials, which may read only `tenants/<own tenant>/data-export/*`.
