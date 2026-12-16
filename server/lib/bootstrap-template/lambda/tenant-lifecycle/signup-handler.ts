@@ -83,6 +83,7 @@ export const deps: SignupDeps = {
     return {
       status: str(res.Item.status),
       verifiedAt: str(res.Item.verifiedAt),
+      approvedAt: str(res.Item.approvedAt),
       schoolName: str(res.Item.schoolName),
       contactEmail: str(res.Item.contactEmail),
       country: str(res.Item.country),
@@ -101,7 +102,8 @@ export const deps: SignupDeps = {
     if (res.status === 401 || res.status === 403) token = undefined;
     // A 4xx other than auth or throttling means the request itself is wrong; a retry sends the same request.
     if (res.status >= 400 && res.status < 500 && ![401, 403, 429].includes(res.status)) {
-      throw new PermanentFailure(`control plane refused the tenant (${res.status})`);
+      const code = await res.json().then((b: { code?: unknown; errorCode?: unknown }) => String(b.errorCode ?? b.code ?? '')).catch(() => '');
+      throw new PermanentFailure(`control plane refused the tenant (${res.status}${/^[A-Za-z0-9_.-]{1,60}$/.test(code) ? ` ${code}` : ''})`);
     }
     throw new Error(`POST /tenants answered ${res.status}`);
   },

@@ -2,8 +2,9 @@ import { buildCreateTenantBody, provisionVerifiedSignup, tenantIdForSignup, type
 import { lifecycleFailureDetail, provisionSuccessDetail } from './sbt-lifecycle';
 
 const verified: SignupRow = {
-  status: 'email_verified',
+  status: 'approved',
   verifiedAt: '2026-12-16T10:00:00Z',
+  approvedAt: '2026-12-16T10:00:01Z',
   schoolName: 'Test School',
   contactEmail: 'Admin@Example.Test',
   country: 'npl',
@@ -39,9 +40,11 @@ describe('signup provisioner', () => {
 
   it.each([
     ['no row', undefined],
+    ['failed', { ...verified, status: 'failed' }],
     ['rejected', { ...verified, status: 'rejected' }],
     ['expired', { ...verified, status: 'expired' }],
-    ['verified status without verifiedAt', { ...verified, verifiedAt: undefined }],
+    ['approved without verifiedAt', { ...verified, verifiedAt: undefined }],
+    ['approved without approvedAt', { ...verified, approvedAt: undefined }],
   ])('creates nothing and reports a refusal when the sign-up is %s', async (_n, row) => {
     const d = deps(row as SignupRow | undefined);
     expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('refused');
@@ -49,9 +52,16 @@ describe('signup provisioner', () => {
     expect(d.calls.emitRefusal).toHaveBeenCalledWith({ signupId: 's1', reason: expect.any(String) });
   });
 
-  it.each(['pending_verify', 'pending_approval', 'approved'])('retries instead of refusing when the row still says %s (a late read)', async (status) => {
+  it.each(['pending_verify', 'pending_approval'])('retries instead of refusing when the row still says %s (a late read)', async (status) => {
     const d = deps({ ...verified, status, verifiedAt: undefined });
     await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow(/retrying/);
+    expect(d.calls.createTenant).not.toHaveBeenCalled();
+    expect(d.calls.emitRefusal).not.toHaveBeenCalled();
+  });
+
+  it('treats a re-delivered event for an already provisioned sign-up as done, without creating anything', async () => {
+    const d = deps({ ...verified, status: 'provisioned' });
+    expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('exists');
     expect(d.calls.createTenant).not.toHaveBeenCalled();
     expect(d.calls.emitRefusal).not.toHaveBeenCalled();
   });

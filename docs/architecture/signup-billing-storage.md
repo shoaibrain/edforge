@@ -70,7 +70,7 @@ Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` 
 
 | Field | Meaning |
 |---|---|
-| `status` | `pending_verify`, `pending_approval`, `approved`, `rejected`, `expired`, `provisioned` |
+| `status` | `pending_verify`, `pending_approval`, `approved`, `rejected`, `expired`, `provisioned`, `failed` |
 | `schoolName`, `country`, `archetype` | as the provisioner needs them (`normalizeArchetype`) |
 | `contactEmail` | needed to send the invite; removed from this row once the tenant is provisioned |
 | `tenantId`, `registrationId` | set at approval |

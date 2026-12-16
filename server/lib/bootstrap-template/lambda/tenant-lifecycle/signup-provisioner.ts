@@ -1,13 +1,13 @@
 /**
  * Public sign-up hand-off, provisioner side (sign-up and billing storage, open
- * question 1). Consumes `edforge.signup` / `SignupVerified`, which the sign-up
+ * question 1). Consumes `edforge.signup` / `SignupApproved`, which the sign-up
  * approval function emits after its transaction commits, and creates the
  * tenant through the existing `POST /tenants` with a machine client, so SBT's
  * registration record and the onboarding event stay as they are.
  *
  * Guarantees, each covered by a spec:
- * - Nothing is created unless the SIGNUP row itself says `email_verified` with
- *   a `verifiedAt`. The event is only a trigger; the row is re-read here, and
+ * - Nothing is created unless the SIGNUP row itself says `approved` with `verifiedAt`
+ *   (the e-mail was verified) and `approvedAt`. The event is only a trigger; the row is re-read here, and
  *   the school name, e-mail, country and archetype come from the row, never
  *   from the event.
  * - The tenant id is derived from the sign-up id, so a re-delivered event asks
@@ -30,12 +30,13 @@ import { createHash } from 'crypto';
 import { PermanentFailure, normalizeArchetype } from './sbt-lifecycle';
 
 export const SIGNUP_SOURCE = 'edforge.signup';
-export const SIGNUP_VERIFIED_DETAIL_TYPE = 'SignupVerified';
+export const SIGNUP_APPROVED_DETAIL_TYPE = 'SignupApproved';
 export const SIGNUP_REFUSED_DETAIL_TYPE = 'SignupProvisionRefused';
 
 export interface SignupRow {
   status?: string;
   verifiedAt?: string;
+  approvedAt?: string;
   schoolName?: string;
   contactEmail?: string;
   country?: string;
@@ -56,10 +57,14 @@ export interface CreateTenantBody {
 
 export type CreateTenantResult = { status: 'created' } | { status: 'exists' };
 
-/** The one status the data model lane's approval function leaves on the row before it emits SignupVerified. */
-export const VERIFIED_STATUS = 'email_verified';
-/** Statuses that mean the row may not have caught up yet, or the sign-up is still in flight: retry, never refuse. */
-const NOT_YET_STATUSES = ['pending_verify', 'pending_approval', 'approved'];
+/**
+ * Sign-up statuses (signup-billing-storage §3.4). `approved` is the one that
+ * provisions: a PABSON school with an IEMIS lock reaches it when its e-mail is
+ * verified, a GENERIC school when the owner approves.
+ */
+export const PROVISIONABLE_STATUS = 'approved';
+/** The row may not have caught up yet, or the sign-up is still in flight: retry, never refuse. */
+const NOT_YET_STATUSES = ['pending_verify', 'pending_approval'];
 
 export interface SignupDeps {
   /** Must be a strongly consistent read: the event fires right after the approval transaction commits. */
@@ -98,15 +103,18 @@ export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateT
 
 export async function provisionVerifiedSignup(deps: SignupDeps, detail: { signupId?: unknown }): Promise<'created' | 'exists' | 'refused'> {
   const signupId = String(detail.signupId ?? '').trim();
-  if (!signupId) throw new Error('SignupVerified event without signupId');
+  if (!signupId) throw new Error('SignupApproved event without signupId');
   try {
     const row = await deps.getSignup(signupId);
     if (!row) throw new PermanentFailure('sign-up not found');
-    if (NOT_YET_STATUSES.includes(row.status ?? '') && !(row.status === VERIFIED_STATUS && row.verifiedAt)) {
-      throw new Error(`sign-up is not verified yet (status '${row.status}'); retrying`);
+    if (row.status === 'provisioned') return 'exists';
+    if (NOT_YET_STATUSES.includes(row.status ?? '')) {
+      throw new Error(`sign-up is not approved yet (status '${row.status}'); retrying`);
     }
-    if (row.status !== VERIFIED_STATUS || !row.verifiedAt) {
-      throw new PermanentFailure(`sign-up is not email-verified (status '${row.status ?? ''}')`);
+    if (row.status !== PROVISIONABLE_STATUS || !row.verifiedAt || !row.approvedAt) {
+      throw new PermanentFailure(
+        `sign-up cannot be provisioned (status '${row.status ?? ''}', verified ${row.verifiedAt ? 'yes' : 'no'}, approved ${row.approvedAt ? 'yes' : 'no'})`,
+      );
     }
     const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
     return result.status;
