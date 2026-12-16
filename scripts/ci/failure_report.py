@@ -7,17 +7,23 @@ request number are available, posts (or updates) one comment on the pull request
 agents that hold no Google Cloud login can read why a build failed.
 
 Env: CI_CAPTURE_DIR (default /workspace/ci), PR_NUMBER, REPO (owner/name), COMMIT_SHA, BUILD_ID,
-GH_TOKEN (else the secret edforge-ci-github-token is read with gcloud when gcloud exists).
-No token, no pull request number or a GitHub error never changes the verdict; the build
+GH_TOKEN and GH_LOGIN (tests and local use) else the CI GitHub App: its id and private key are
+read with gcloud from the secrets edforge-ci-app-id and edforge-ci-app-key, and a one-hour token
+limited to pull request comments on REPO is minted per build. The app posts as a bot, never as
+the repository owner, so its comments carry no owner authority.
+No app, no pull request number or a GitHub error never changes the verdict; the build
 still fails on a failing gate and the tail is printed to the build log.
 Exit: 0 all gates passed, 1 a gate failed, 2 nothing was captured.
 """
+import base64
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.request
 
 TAIL_LINES = 60
@@ -98,8 +104,7 @@ def github(method: str, path: str, token: str, payload=None):
         return json.loads(res.read() or b"null")
 
 
-def post(repo: str, pr: str, token: str, body: str) -> str:
-    login = (github("GET", "/user", token) or {}).get("login", "")
+def post(repo: str, pr: str, token: str, body: str, login: str) -> str:
     comments = github("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100", token) or []
     mine = [c for c in comments if MARKER in (c.get("body") or "") and login and (c.get("user") or {}).get("login") == login]
     if mine:
@@ -109,18 +114,52 @@ def post(repo: str, pr: str, token: str, body: str) -> str:
     return "posted a failure comment"
 
 
-def token_from_env_or_secret() -> str:
-    token = os.environ.get("GH_TOKEN", "").strip()
-    if token or not shutil.which("gcloud"):
-        return token
-    try:
-        out = subprocess.run(
-            ["gcloud", "secrets", "versions", "access", "latest", "--secret=edforge-ci-github-token"],
-            capture_output=True, text=True, timeout=30,
-        )
-        return out.stdout.strip() if out.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def app_jwt(app_id: str, key_pem: str) -> str:
+    now = int(time.time())
+    head = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    claims = _b64url(json.dumps({"iat": now - 30, "exp": now + 300, "iss": app_id}).encode())
+    signing_input = f"{head}.{claims}".encode()
+    with tempfile.NamedTemporaryFile("w", suffix=".pem") as key_file:
+        os.chmod(key_file.name, 0o600)
+        key_file.write(key_pem)
+        key_file.flush()
+        sig = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", key_file.name], input=signing_input,
+            capture_output=True, check=True, timeout=20,
+        ).stdout
+    return f"{head}.{claims}.{_b64url(sig)}".replace("\n", "")
+
+
+def secret(name: str) -> str:
+    out = subprocess.run(
+        ["gcloud", "secrets", "versions", "access", "latest", f"--secret={name}"],
+        capture_output=True, text=True, timeout=30,
+    )
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def app_token(repo: str):
+    """Installation token and bot login of the CI GitHub App, or None. The token can only
+    write pull request comments on this one repository and expires in an hour."""
+    if not shutil.which("gcloud") or not shutil.which("openssl"):
+        return None
+    app_id, key = secret("edforge-ci-app-id"), secret("edforge-ci-app-key")
+    if not app_id or not key:
+        return None
+    jwt = app_jwt(app_id, key)
+    slug = (github("GET", "/app", jwt) or {}).get("slug", "")
+    install = github("GET", f"/repos/{repo}/installation", jwt) or {}
+    minted = github(
+        "POST", f"/app/installations/{install['id']}/access_tokens", jwt,
+        {"repositories": [repo.split("/", 1)[1]], "permissions": {"pull_requests": "write"}},
+    ) or {}
+    if not slug or not minted.get("token"):
+        return None
+    return minted["token"], f"{slug}[bot]"
 
 
 def main() -> int:
@@ -138,14 +177,14 @@ def main() -> int:
     body = build_comment(failed, os.environ.get("COMMIT_SHA", ""), os.environ.get("BUILD_ID", ""))
     pr, repo = os.environ.get("PR_NUMBER", ""), os.environ.get("REPO", "")
     if re.fullmatch(r"\d{1,7}", pr) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        token = token_from_env_or_secret()
-        if token:
-            try:
-                print(f"failure report: {post(repo, pr, token, body)}")
-            except Exception as err:  # a reporting problem never hides the real failure
-                print(f"failure report: GitHub comment failed ({type(err).__name__})")
-        else:
-            print("failure report: no GitHub token available, comment not posted")
+        try:
+            creds = (os.environ["GH_TOKEN"], os.environ.get("GH_LOGIN", "")) if os.environ.get("GH_TOKEN") else app_token(repo)
+            if creds:
+                print(f"failure report: {post(repo, pr, creds[0], body, creds[1])}")
+            else:
+                print("failure report: CI GitHub App not configured, comment not posted")
+        except Exception as err:  # a reporting problem never hides the real failure
+            print(f"failure report: GitHub comment failed ({type(err).__name__})")
     else:
         print("failure report: not a pull request build, comment not posted")
     return 1

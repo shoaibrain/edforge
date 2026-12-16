@@ -12,26 +12,43 @@ gate's log and exit code and never fails its own step. The last step, `report`
   posts one PR comment, updated in place on the next failure of the same PR;
 - never lets a reporting problem hide the real failure.
 
-The comment needs a GitHub token. Without one the build still works and fails correctly; the
-tail is only in the Cloud Build log.
+The comment needs the CI GitHub App (below). Without it the build still works and fails correctly;
+the tail is only in the Cloud Build log. The app posts as a bot, so its comments never carry owner
+authority (the deploy runner also ignores any comment holding the `ci-gate-failures` marker).
 
-## One-time owner setup (about two minutes)
+## One-time owner setup
 
-1. Create a **separate GitHub account for CI (a machine user, not your own login)** and add it as a collaborator
-   on `edforge` and `edforge-saas-frontend` with Triage access. Under that account create a fine-grained token:
-   only those two repositories, permission **Pull requests: Read and write** only (no Contents, no other
-   permission), 90-day expiry. Do not create the token under your own account: comments would then carry owner
-   authority and could be read as a merge verdict, and the report step runs a script from the PR branch with the
-   token. The deploy webhook also ignores any comment holding the `ci-gate-failures` marker.
-   The comments are posted under that account's login.
-2. In Cloud Shell:
+1. **Trigger comment control (do this before anything else).** `COMMENTS_DISABLED` means every PR
+   build runs automatically, including PRs from forks and outside contributors, and a PR build can read
+   what the build service account can read. Use
+   `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`, so a build from a non-writer needs a `/gcbrun`
+   comment from you. For the existing trigger and the new one:
 
 ```bash
-gcloud secrets create edforge-ci-github-token --project=edforge-technologies --replication-policy=automatic
-printf %s "PASTE_THE_TOKEN" | gcloud secrets versions add edforge-ci-github-token --project=edforge-technologies --data-file=-
-gcloud secrets add-iam-policy-binding edforge-ci-github-token --project=edforge-technologies \
-  --member=serviceAccount:cloudbuild-ci@edforge-technologies.iam.gserviceaccount.com \
-  --role=roles/secretmanager.secretAccessor
+gcloud builds triggers update github be-pr-gates --project=edforge-technologies --region=us-south1 \
+  --comment-control=COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY
+gcloud builds triggers update github fe-pr-full-suite --project=edforge-technologies --region=us-south1 \
+  --comment-control=COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY
 ```
 
-Rotate by adding a new version. The token is read only inside the final `report` step.
+2. **Create a GitHub App** (GitHub, Settings, Developer settings, GitHub Apps, New): name it
+   `edforge-ci-reporter`, no webhook, no callback, only the permission **Pull requests: Read and
+   write**, installable on this account only. Install it on `edforge` and `edforge-saas-frontend`
+   only. Generate a private key (a `.pem` downloads) and note the App ID.
+3. In Cloud Shell:
+
+```bash
+gcloud secrets create edforge-ci-app-id --project=edforge-technologies --replication-policy=automatic
+printf %s "APP_ID_NUMBER" | gcloud secrets versions add edforge-ci-app-id --project=edforge-technologies --data-file=-
+gcloud secrets create edforge-ci-app-key --project=edforge-technologies --replication-policy=automatic
+gcloud secrets versions add edforge-ci-app-key --project=edforge-technologies --data-file=PATH_TO_THE_PEM
+for s in edforge-ci-app-id edforge-ci-app-key; do
+  gcloud secrets add-iam-policy-binding $s --project=edforge-technologies \
+    --member=serviceAccount:cloudbuild-ci@edforge-technologies.iam.gserviceaccount.com \
+    --role=roles/secretmanager.secretAccessor
+done
+```
+
+Delete the downloaded `.pem` afterwards. Each build mints a one-hour token that can only write pull
+request comments on the one repository, so a leaked build log holds nothing reusable. The key is read
+only inside the final `report` step.
