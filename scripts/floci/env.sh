@@ -26,8 +26,8 @@ floci_fidelity_note() {
 Patched for Floci, so not proven here: Cognito issuer URL, REST stage variables,
   Powertools layer, Lambda architecture, control-plane JWT issuer.
 Not covered here: CloudFormation updates of existing stacks and export checks,
-  IAM condition keys (ABAC LeadingKeys) and resource policies, analytics-stack,
-  CloudFront, SES, CodePipeline, SBT registration status callback.
+  IAM on GSI queries and resource policies, analytics-stack, CloudFront, SES,
+  CodePipeline, SBT registration status callback.
 Still required after a real deploy: cdk diff, /deploy inspect dlq|tables|alarms|errors,
   post-deploy-readonly and post-deploy-roles, rbac-smoke-test on the internal test tenant.
 NOTE

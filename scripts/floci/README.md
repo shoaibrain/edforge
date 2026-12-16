@@ -9,7 +9,10 @@ bash scripts/floci/up.sh                    # fresh emulator, bundles, synth, de
 bash scripts/floci/smoke-cross-tenant.sh    # onboard two tenants, check isolation
 bash scripts/floci/up.sh --enforce          # restart with IAM enforcement on, state kept
 bash scripts/floci/smoke-cross-tenant.sh    # same checks under IAM
+bash scripts/floci/isolation-suite.sh       # #1969: smoke, route sweep, negative token-vending test
 ```
+
+`cloudbuild-floci.yaml` runs `up.sh` and `isolation-suite.sh` on Cloud Build.
 
 Needs Docker, Node 22, the AWS CLI and python3. The scripts force
 Floci's all-zero fake account and `AWS_ENDPOINT_URL`, and Floci resolves every
@@ -26,7 +29,9 @@ AWS service hostname inside its Lambda containers to itself
 - Onboarding: `POST /tenant-registrations` → EventBridge → `edforge-tenant-provisioner`
   → `sbt_aws_provisionSuccess` → tenant seeder → identity METADATA and settings rows.
 - With `--enforce`, Floci evaluates each function role's IAM policy, so a missing
-  cross-service DynamoDB grant fails here instead of silently in prod.
+  cross-service DynamoDB grant fails here instead of silently in prod. It also
+  refuses the services' GSI queries, unlike AWS (FIDELITY.md), so run route-level checks
+  with enforcement off.
 
 ## Gaps and the workaround for each
 

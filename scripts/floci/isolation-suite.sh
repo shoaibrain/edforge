@@ -4,8 +4,8 @@
 #     then sweep every route in the tenant API spec with A's token and B's ids.
 #  2. IAM enforcement on: the negative token-vending test for each service.
 # The sweep runs with enforcement off because Floci 2.7.0 also checks the table
-# ARN on an index query, so under enforcement every GSI read is refused where
-# AWS allows it (FIDELITY.md). Exits 1 if any part fails.
+# ARN on an index query, unlike AWS, so under enforcement the services' GSI
+# reads are refused (FIDELITY.md). Exits 1 if any part fails.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"

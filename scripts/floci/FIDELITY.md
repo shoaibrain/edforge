@@ -22,7 +22,9 @@ Each status below means one of three things:
 | CloudFormation update of a live stack, replacements, export-in-use refusal | not covered | Every run starts from empty. `cdk diff` against the real stack is still the gate. |
 | DynamoDB tables, GSIs, conditional writes | matches | Proven only for the paths the smoke and seeder use. Capacity, throttling and item-size limits are not verified. |
 | IAM identity policies (`--enforce`) | matches | A role with no policy is denied, so a missing cross-service table grant fails here. |
-| IAM condition keys (ABAC `LeadingKeys`, session tags), resource policies, SCPs, boundaries | not verified | Tenant scoping through the token vending machine is not proven here. No negative test exists yet. |
+| IAM ABAC: session tags and `dynamodb:LeadingKeys` on the table | matches | `tvm-negative.sh` checks that tenant A's scoped client reaches A's partition and is refused B's (get, query, put, delete) in all three services. The same test fails when enforcement is off. |
+| IAM on a GSI query | differs | Floci 2.7.0 checks an index query against the table ARN as well as the index ARN, which AWS does not. Under enforcement, the services' index reads are refused, so the route sweep runs with enforcement off. |
+| IAM resource policies, SCPs, boundaries | not covered | |
 | Cognito user pools, `USER_PASSWORD_AUTH`, groups, admin APIs | matches | |
 | Cognito token `iss` | patched | Floci signs `https://floci:4566/<pool>`. `COGNITO_ISSUER_BASE_URL` is accepted only for local emulator hosts and is never set in AWS (`server/lib/issuer-override-guard.spec.ts`). |
 | Cognito invite email, hosted UI, custom domain | not covered | |
@@ -47,6 +49,15 @@ Each status below means one of three things:
   and the tenant partitioning in service code. The smoke runs 8 such checks:
   cross-tenant reads, lists and edits return 404, and requests with no token or
   a token from another pool return 401.
+- The route sweep (`cross-tenant-routes.ts`) sends every operation in
+  `tenant-api-prod.json` with tenant A's token and tenant B's ids. It fails
+  when B's marker shows up in any response to A, or when B's fixtures change.
+  Some routes get B's real ids: school, academic year, department, staff,
+  student and tenant. The other ids are synthetic. Many writes stop at request
+  validation (400) before any lookup, so a write that would pass validation
+  is exercised less than a read.
+- The ABAC scoping of the token vending machine, with `--enforce`
+  (`tvm-negative.sh`).
 - Onboarding through the real control-plane path.
 - Missing identity-policy grants, with `--enforce`.
 
