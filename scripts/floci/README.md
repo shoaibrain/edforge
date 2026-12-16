@@ -39,3 +39,5 @@ AWS service hostname inside its Lambda containers to itself
 | SBT's EventBridge API destination calls `*.amazoncognito.com`, which is not redirected | registration status stays `In progress`; provisioning still completes |
 | `analytics-stack` builds a ClamAV image and needs a container registry login | not deployed yet |
 | CloudFront, CodePipeline, SES delivery | created as control-plane records only; not exercised |
+
+How close this is to production, and which checks still have to run after a real deploy: [FIDELITY.md](FIDELITY.md).

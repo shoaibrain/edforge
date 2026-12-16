@@ -15,3 +15,16 @@ export CDK_PARAM_AUTH_CLAIM_CHECK="${CDK_PARAM_AUTH_CLAIM_CHECK:-enforce}"
 export CDK_PARAM_AUTHORIZER_ISSUER_CHECK="${CDK_PARAM_AUTHORIZER_ISSUER_CHECK:-enforce}"
 # Issuer Floci puts in Cognito tokens (its base URL plus the pool id).
 export FLOCI_ISSUER_BASE=https://floci:4566
+
+floci_fidelity_note() {
+  cat <<'NOTE'
+--- EMULATOR-ONLY RESULTS (Floci), see scripts/floci/FIDELITY.md ---
+Patched for Floci, so not proven here: Cognito issuer URL, REST stage variables,
+  Powertools layer, Lambda architecture, control-plane JWT issuer.
+Not covered here: CloudFormation updates of existing stacks and export checks,
+  IAM condition keys (ABAC LeadingKeys) and resource policies, analytics-stack,
+  CloudFront, SES, CodePipeline, SBT registration status callback.
+Still required after a real deploy: cdk diff, /deploy inspect dlq|tables|alarms|errors,
+  post-deploy-readonly and post-deploy-roles, rbac-smoke-test on the internal test tenant.
+NOTE
+}
