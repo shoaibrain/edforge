@@ -18,12 +18,14 @@ env:
     - RETEST_RECEIPT
     - RETEST_FAILURES
     - PUBLISH_FAILURE
+    - INSPECT_RESULT
   variables:
     PROFILE: ''
     STACKS: 'all-basic-ordered'
     MODE: 'diff'
     GIT_REF: 'main'
     DIFF_BUILD_ID: ''
+    INSPECT_CHECK: ''
     ALLOW_IAM_CHANGES: 'false'
     ALLOW_DDB_CHANGES: 'false'
     NPM_CONFIG_UPDATE_NOTIFIER: 'false'
@@ -55,6 +57,7 @@ phases:
       - RETEST_RECEIPT="$(bash scripts/deploy/codebuild-run.sh retest-receipt)" && export RETEST_RECEIPT
       - RETEST_FAILURES="$(bash scripts/deploy/codebuild-run.sh retest-failures)" && export RETEST_FAILURES
       - PUBLISH_FAILURE="$(bash scripts/deploy/codebuild-run.sh publish-failure)" && export PUBLISH_FAILURE
+      - INSPECT_RESULT="$(bash scripts/deploy/codebuild-run.sh inspect-result)" && export INSPECT_RESULT
 
 # Kept 30 days in the runner's artifact bucket for byte-level comparisons.
 artifacts:

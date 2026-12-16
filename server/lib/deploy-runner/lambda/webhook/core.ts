@@ -15,15 +15,16 @@
  * its stacks and ALLOW_* flags; the runner's own diff-first gate checks it again.
  *
  * An agent trigger (handleAgentTrigger) is a direct, IAM-authenticated invoke of
- * this function from the dedicated trigger user. It can only start a read-only
- * `diff` of `main` for allowlisted stacks: never `run`, never the IAM or DynamoDB
- * allow flags. The owner reads the diff and posts the `/deploy run` line.
+ * this function from the dedicated trigger user. It can start a read-only `diff`
+ * of `main` for allowlisted stacks, a read-only `inspect`, and (DR-059) a `run`
+ * only inside the owner's signed `/deploy approve` and only for a function-code-only
+ * diff that passes every auto-deploy gate. Never the IAM or DynamoDB allow flags.
  *
  * A `pull_request` event (merged into main) goes to the auto-deploy chain in
  * auto.ts, after the same signature and delivery checks.
  */
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import { handlePullRequest } from './auto';
+import { autoDeployBlocker, handlePullRequest } from './auto';
 
 export interface Config {
   projectName: string;
@@ -77,6 +78,8 @@ export interface Deps {
   getParameter(name: string): Promise<string>;
   /** Uncached read of an SSM parameter; '' when it does not exist. */
   getSwitch(name: string): Promise<string>;
+  /** Writes an owner-approval record. Only the webhook function's role may write under the approvals prefix. */
+  putRecord(name: string, value: string): Promise<void>;
   githubGet<T>(path: string, token: string): Promise<T>;
   startBuild(input: StartBuildInput): Promise<BuildInfo>;
   getBuilds(ids: string[]): Promise<BuildInfo[]>;
@@ -105,10 +108,17 @@ const PRESETS: Record<string, string[]> = {
 const DIFF_RE =
   /^\/deploy diff (?<stacks>[a-z0-9,-]+)(?: (?<ref>[A-Za-z0-9._/][A-Za-z0-9._/-]*))?(?<flags>(?: --allow-(?:iam|ddb)-changes)*)$/;
 const RUN_RE = /^\/deploy run (?<stacks>[a-z0-9,-]+) (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)$/;
+const APPROVE_RE = /^\/deploy approve (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)(?: (?<minutes>[1-9][0-9]{0,2}))?$/;
+const INSPECT_RE = /^\/deploy inspect (?<check>dlq|tables|alarms)$/;
+export const INSPECT_CHECKS = ['dlq', 'tables', 'alarms'] as const;
+export const APPROVAL_DEFAULT_MINUTES = 60;
+export const APPROVAL_MAX_MINUTES = 240;
 const USAGE = [
   'Usage (first line of the comment):',
   '`/deploy diff <stacks> [ref] [--allow-iam-changes] [--allow-ddb-changes]`',
   '`/deploy run <stacks> <diff-build-id>`',
+  '`/deploy approve <diff-build-id> [minutes]` (owner only: lets the agent trigger run that one diff build)',
+  `\`/deploy inspect <${INSPECT_CHECKS.join('|')}>\` (read-only counts, no deploy)`,
   `Stacks: ${ALLOWED_STACKS.join(', ')}, or ${Object.keys(PRESETS).join(', ')}.`,
 ].join('\n');
 
@@ -131,7 +141,9 @@ export function normalizeStacks(raw: string): string[] {
 
 export type Command =
   | { kind: 'diff'; stacks: string; ref: string; allowIam: boolean; allowDdb: boolean }
-  | { kind: 'run'; stacks: string; diffBuildId: string };
+  | { kind: 'run'; stacks: string; diffBuildId: string }
+  | { kind: 'approve'; diffBuildId: string; minutes: number }
+  | { kind: 'inspect'; check: (typeof INSPECT_CHECKS)[number] };
 
 /** null when the comment is not a /deploy command at all. */
 export function parseCommand(commentBody: string): Command | null {
@@ -154,6 +166,14 @@ export function parseCommand(commentBody: string): Command | null {
     normalizeStacks(run.groups.stacks);
     return { kind: 'run', stacks: run.groups.stacks, diffBuildId: run.groups.id };
   }
+  const approve = APPROVE_RE.exec(first);
+  if (approve?.groups) {
+    const minutes = Number(approve.groups.minutes ?? APPROVAL_DEFAULT_MINUTES);
+    if (minutes > APPROVAL_MAX_MINUTES) throw new CommandError(`An approval lasts at most ${APPROVAL_MAX_MINUTES} minutes.`);
+    return { kind: 'approve', diffBuildId: approve.groups.id, minutes };
+  }
+  const inspect = INSPECT_RE.exec(first);
+  if (inspect?.groups) return { kind: 'inspect', check: inspect.groups.check as (typeof INSPECT_CHECKS)[number] };
   throw new CommandError(`Not a valid /deploy command.\n\n${USAGE}`);
 }
 
@@ -247,6 +267,8 @@ interface ExecContext {
   /** '' when the command did not come from a GitHub comment. */
   commentId: string;
   reply: (text: string) => Promise<void>;
+  /** Extra build env for a run started under an owner approval (audit trail). */
+  runEnv?: Record<string, string>;
 }
 
 /** The shared diff/run logic; the caller has already authenticated the sender. */
@@ -259,6 +281,35 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
   }
 
   const trigger = { TRIGGER_DELIVERY_ID: delivery, TRIGGER_COMMENT_ID: commentId };
+
+  if (command.kind === 'approve') {
+    const expiresAtMs = deps.now() + command.minutes * 60_000;
+    await deps.putRecord(approvalName(cfg, command.diffBuildId), JSON.stringify({ exp: expiresAtMs, used: false }));
+    await reply(
+      `Approval recorded for \`${command.diffBuildId}\` for ${command.minutes} minutes. The agent trigger may now start \`run\` for that one diff build, ` +
+        'and only if every runner gate passed and the diff changes Lambda function code only. IAM, table or other stack changes still need your own `/deploy run`.',
+    );
+    return respond(200, 'approval recorded');
+  }
+
+  if (command.kind === 'inspect') {
+    const build = await deps.startBuild({
+      sourceVersion: 'main',
+      env: {
+        PROFILE: cfg.profile,
+        STACKS: 'all-basic-ordered',
+        MODE: 'inspect',
+        GIT_REF: 'main',
+        INSPECT_CHECK: command.check,
+        ALLOW_IAM_CHANGES: 'false',
+        ALLOW_DDB_CHANGES: 'false',
+        ...trigger,
+      },
+    });
+    deps.log(`started inspect build ${build.id} (${command.check}) for delivery ${delivery}`);
+    await reply(`Started **inspect** build #${build.number ?? '?'} \`${build.id}\` · check \`${command.check}\` (read-only). The result is posted here when it ends.`);
+    return respond(202, 'started');
+  }
 
   if (command.kind === 'diff') {
     const build = await deps.startBuild({
@@ -320,6 +371,7 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
       DIFF_BUILD_ID: diffBuild.id,
       ALLOW_IAM_CHANGES: diffBuild.env.ALLOW_IAM_CHANGES === 'true' ? 'true' : 'false',
       ALLOW_DDB_CHANGES: diffBuild.env.ALLOW_DDB_CHANGES === 'true' ? 'true' : 'false',
+      ...(ctx.runEnv ?? {}),
       ...trigger,
     },
   });
@@ -329,6 +381,79 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
       `commit \`${sha.slice(0, 12)}\` · stacks \`${diffBuild.env.STACKS ?? command.stacks}\``,
   );
   return respond(202, 'started');
+}
+
+export const approvalName = (cfg: Config, diffBuildId: string): string =>
+  `/edforge/${cfg.profile}/runner/approvals/${diffBuildId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+
+interface ApprovalRecord {
+  exp: number;
+  used: boolean;
+}
+
+/**
+ * The record the signed `issue_comment.created` webhook wrote for this diff build
+ * (owner sender, owner association, fresh comment; edits never reach it). Agents hold
+ * no ssm permission and cannot forge the HMAC, so nothing re-reads comments here.
+ */
+export async function readApproval(diffBuildId: string, cfg: Config, deps: Deps): Promise<ApprovalRecord | null> {
+  const raw = await deps.getSwitch(approvalName(cfg, diffBuildId));
+  if (!raw) return null;
+  try {
+    const rec = JSON.parse(raw) as Partial<ApprovalRecord>;
+    return typeof rec.exp === 'number' && typeof rec.used === 'boolean' ? { exp: rec.exp, used: rec.used } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An agent `run` starts only inside the owner's signed, time-boxed
+ * `/deploy approve <diff build id>` (DR-059), once, and only for a diff that
+ * passes the same gates as auto-deploy (autoDeployBlocker: gates passed, Lambda
+ * function code only, no allow flags, main unmoved, last deploy GREEN, every
+ * commit reviewed). Anything else stays the owner's `/deploy run`.
+ */
+async function agentRun(
+  command: Extract<Command, { kind: 'run' }>,
+  who: string,
+  post: (text: string) => Promise<void>,
+  cfg: Config,
+  deps: Deps,
+): Promise<HttpResponse> {
+  const refuse = async (reason: string): Promise<HttpResponse> => {
+    await post(`Not started. Agent trigger by ${who} asked for \`run\`: ${reason}.`);
+    return respond(403, 'run refused');
+  };
+  const token = await deps.getParameter(cfg.tokenParam);
+  const approval = await readApproval(command.diffBuildId, cfg, deps);
+  if (!approval || approval.exp <= deps.now()) {
+    return refuse(`no unexpired owner approval; the owner posts \`/deploy approve ${command.diffBuildId}\` first`);
+  }
+  if (approval.used) return refuse('an approval covers one run and this one was already used');
+
+  const [diffBuild] = await deps.getBuilds([command.diffBuildId]);
+  if (!diffBuild || diffBuild.projectName !== cfg.projectName || diffBuild.env.MODE !== 'diff' || diffBuild.env.PROFILE !== cfg.profile) {
+    return refuse('that is not a diff build of this project and profile');
+  }
+  const used = (await deps.getBuilds(await deps.recentBuildIds(20))).some((b) => b.env.MODE === 'deploy' && b.env.DIFF_BUILD_ID === diffBuild.id);
+  if (used) return refuse('an approval covers one run and this diff build was already deployed');
+  const blocker = await autoDeployBlocker(diffBuild, diffBuild.status ?? '', cfg, deps, token);
+  if (blocker) return refuse(`${blocker}. This needs the owner's own \`/deploy run\``);
+
+  await deps.putRecord(approvalName(cfg, diffBuild.id), JSON.stringify({ exp: approval.exp, used: true }));
+  await post(`Agent trigger by ${who} · \`run\` inside the owner's approval · diff build \`${diffBuild.id}\``);
+  return executeCommand(
+    command,
+    {
+      delivery: `agent-${randomUUID()}`,
+      commentId: '',
+      reply: post,
+      runEnv: { AGENT_RUN: 'true', APPROVAL_EXPIRES_AT: new Date(approval.exp).toISOString() },
+    },
+    cfg,
+    deps,
+  );
 }
 
 export const AGENT_TRIGGER_KEY = 'agentTrigger';
@@ -345,8 +470,8 @@ const clean = (v: string): string => v.replace(/[`\r\n]+/g, ' ').trim();
 
 /**
  * Agent path: IAM (lambda:InvokeFunction on this function, held only by the
- * trigger user) replaces the GitHub signature. A diff deploys nothing, so no
- * approval is needed; deploying stays a comment from the owner.
+ * trigger user) replaces the GitHub signature. A diff or inspect deploys nothing, so
+ * no approval is needed; a run needs the owner's approval comment (agentRun).
  */
 export async function handleAgentTrigger(event: AgentTriggerEvent, cfg: Config, deps: Deps): Promise<HttpResponse> {
   const { command: raw = '', requester = '' } = event.agentTrigger ?? {};
@@ -369,10 +494,15 @@ export async function handleAgentTrigger(event: AgentTriggerEvent, cfg: Config, 
     throw err;
   }
   if (!command) return respond(400, 'not a /deploy command');
-  if (command.kind !== 'diff') {
-    await post(`Not started. Agent trigger by ${who} asked for \`run\`; agents may only start a diff. The owner posts the run line.`);
-    return respond(403, 'diff only');
+  if (command.kind === 'approve') {
+    await post(`Not started. Agent trigger by ${who} asked for \`approve\`; only the owner can approve.`);
+    return respond(403, 'owner only');
   }
+  if (command.kind === 'inspect') {
+    await post(`Agent trigger by ${who} · \`inspect ${command.check}\``);
+    return executeCommand(command, { delivery: `agent-${randomUUID()}`, commentId: '', reply: post }, cfg, deps);
+  }
+  if (command.kind === 'run') return agentRun(command, who, post, cfg, deps);
   if (command.allowIam || command.allowDdb) {
     await post(`Not started. Agent trigger by ${who} asked for an IAM or DynamoDB allow flag; the owner must post that diff command.`);
     return respond(403, 'allow flags are owner-only');

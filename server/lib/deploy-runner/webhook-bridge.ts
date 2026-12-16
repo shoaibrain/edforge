@@ -44,6 +44,7 @@ export class DeployWebhookBridge extends Construct {
     const tokenParam = `/edforge/${props.profile}/runner/github-token`;
     // on | retest | off (missing = off): the auto-deploy chain in lambda/webhook/auto.ts.
     const switchParam = `/edforge/${props.profile}/runner/auto-deploy`;
+    const approvalsPrefix = `/edforge/${props.profile}/runner/approvals/`;
     const paramArn = (name: string) =>
       stack.formatArn({ service: 'ssm', resource: 'parameter', resourceName: name.replace(/^\//, '') });
 
@@ -74,9 +75,22 @@ export class DeployWebhookBridge extends Construct {
               resources: [paramArn(secretParam), paramArn(tokenParam), paramArn(switchParam)],
             }),
             new iam.PolicyStatement({
+              // Owner approvals for agent runs (DR-059): the signed webhook writes one record per diff build id.
+              sid: 'ReadWriteOwnerApprovals',
+              actions: ['ssm:GetParameter', 'ssm:PutParameter'],
+              resources: [paramArn(approvalsPrefix) + '*'],
+            }),
+            new iam.PolicyStatement({
               sid: 'WriteOwnLogs',
               actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
               resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],
+            }),
+            new iam.PolicyStatement({
+              // Every parameter write except the approvals prefix stays denied.
+              sid: 'ExplicitDenyParameterWritesOutsideApprovals',
+              effect: iam.Effect.DENY,
+              actions: ['ssm:PutParameter'],
+              notResources: [paramArn(approvalsPrefix) + '*'],
             }),
             new iam.PolicyStatement({
               sid: 'ExplicitDenyDirectCustomerDataAccess',
@@ -84,7 +98,6 @@ export class DeployWebhookBridge extends Construct {
               actions: [
                 'dynamodb:*',
                 'cognito-idp:*',
-                'ssm:PutParameter',
                 'ssm:DeleteParameter',
                 'ssm:DeleteParameters',
                 'codebuild:UpdateProject',
