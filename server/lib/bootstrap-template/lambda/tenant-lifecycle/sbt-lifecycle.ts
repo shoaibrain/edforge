@@ -24,6 +24,8 @@ const TENANT_TAGS: readonly TenantTag[] = ['production', 'internal-dev', 'intern
 export class PermanentFailure extends Error {}
 
 export interface OnboardingDetail {
+  /** Set when the tenant came from a public sign-up; carried back in the success and failure events. */
+  signupId?: string;
   tenantRegistrationId?: string;
   tenantId?: string;
   tenantName?: string;
@@ -59,6 +61,7 @@ export function normalizeTenantTag(raw: unknown): TenantTag {
 }
 
 export interface ProvisionedTenant {
+  signupId?: string;
   tenantRegistrationId: string;
   tenantId: string;
   tenantName: string;
@@ -76,6 +79,7 @@ export function provisionSuccessDetail(t: ProvisionedTenant): Record<string, unk
   return {
     tenantRegistrationId: t.tenantRegistrationId,
     tenantId: t.tenantId,
+    ...(t.signupId ? { signupId: t.signupId } : {}),
     jobOutput: {
       tenantData: {
         tenantId: t.tenantId,
@@ -105,8 +109,18 @@ export function deprovisionSuccessDetail(tenantRegistrationId: string, tenantId:
   };
 }
 
-export function lifecycleFailureDetail(tenantRegistrationId: string, tenantStatus: string, reason: string): Record<string, unknown> {
-  return { tenantRegistrationId, jobOutput: { tenantStatus, reason } };
+export function lifecycleFailureDetail(
+  tenantRegistrationId: string,
+  tenantStatus: string,
+  reason: string,
+  ids: { tenantId?: string; signupId?: string } = {},
+): Record<string, unknown> {
+  return {
+    tenantRegistrationId,
+    ...(ids.tenantId ? { tenantId: ids.tenantId } : {}),
+    ...(ids.signupId ? { signupId: ids.signupId } : {}),
+    jobOutput: { tenantStatus, reason },
+  };
 }
 
 /**

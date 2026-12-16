@@ -40,6 +40,23 @@ Set the parameter back (`warn` or `off`) and redeploy the same stack. No data ch
 
 Both metrics are written as embedded-metric log lines, so they show in CloudWatch metrics and Logs Insights with no new resource. No alarm exists for the two mismatch metrics: the account's alarm budget has no free slot (see the comment in `analytics-stack.ts`), and only `AuthorizerTrustedSetMissing` is folded into `edforge-analytics-functions-errors`. During the soak, read the metrics daily by hand or ask the owner whether to spend a slot.
 
+## Preparing the trusted pool set (read-only, owner runs it)
+
+The set is the parameters under `/edforge/tenant-idp/`, one per tenant-template stack, written by `identity-provider.ts` as `{ userPoolId, appClientId }`. Before the issuer check enforces, on each account:
+
+1. List the parameters under the path and compare them with the pools and app clients that real users sign in with (the shared BASIC pool and its client today, plus any per-tenant pool once #1984 option A lands). Every pool in use needs one parameter; a pool with none would lock its users out under `enforce`.
+2. Confirm `AuthorizerTrustedSetMissing` is 0 for the soak window, and that `AuthorizerIssuerMismatch` has no `Reason` for a pool you expected to be trusted.
+3. When the provisioner starts creating a pool per tenant, its stack publishes the parameter in the same deploy, so a new tenant joins the set without an operator step. Nothing may be provisioned before the sign-up email is verified (owner rule, 2026-12-16).
+
+## Preparing the tenant-group backfill (dry run is gated)
+
+`scripts/operations/identity-backfill-tenant-groups.ts` adds the missing group membership and nothing else. Its header says not to run it, even as a dry run against a pool, until Sprint H (FIN-H.1, FIN-H.2) has landed and its forensic check is clean, because until then a user's own `custom:tenantId` cannot be trusted. Whether that check is clean is not verified here.
+
+1. Owner confirms the Sprint H forensic check is clean for the account.
+2. Dry run with `--user-pool-id`, `--region` and `--identity-table`, and read the counts: planned adds, `identity-mismatch` (claim names a tenant with no USER row, investigate each by hand) and `identity-unchecked` (never added).
+3. `--apply` only after the owner approves it for that pool. The run log goes to `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}`, never into the repository, and `--undo <run-log.json>` reverses exactly that run.
+4. Repeat the dry run until it plans nothing, then start the claim check soak (order step 4).
+
 ## What these checks do not cover
 
 On the shared pool the tenant still comes from `custom:tenantId`, which only admin APIs can write (the app client cannot write custom attributes). A pool per tenant (#1785, decision #1984) removes that trust by giving each tenant its own issuer.

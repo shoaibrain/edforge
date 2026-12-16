@@ -159,6 +159,17 @@ export class ControlPlaneStack extends cdk.Stack {
         academics: 'edforge-academics-basic',
         finance: 'edforge-finance-basic',
       },
+      signup: this.auth.createTenantScope
+        ? {
+            platformTableName: this.platformTable.table.tableName,
+            platformTableArn: this.platformTable.table.tableArn,
+            controlPlaneApiUrl: this.regApiGatewayUrl,
+            tokenEndpoint: this.auth.tokenEndpoint,
+            machineClientId: this.auth.machineClientId,
+            machineClientSecret: this.auth.machineClientSecret,
+            machineClientScope: this.auth.createTenantScope,
+          }
+        : undefined,
     });
 
     // NOTE: C0a (Cognito PostAuthentication trigger) was originally wired
