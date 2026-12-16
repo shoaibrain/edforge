@@ -130,6 +130,8 @@ export class DeployRunnerStack extends cdk.Stack {
               actions: [
                 'lambda:ListEventSourceMappings',
                 'cloudwatch:DescribeAlarms',
+                'cloudwatch:ListMetrics',
+                'cloudwatch:GetMetricStatistics',
                 'sqs:ListQueues',
                 'sqs:GetQueueAttributes',
                 'dynamodb:ListTables',

@@ -1,6 +1,7 @@
 import {
   type CodeBuildStateChangeEvent,
   extractBuildId,
+  formatLogTail,
   formatDuration,
   handleBuildStateChange,
   isCodeBuildStateChangeEvent,
@@ -443,5 +444,58 @@ describe('handleBuildStateChange', () => {
     expect(res.commented).toBe(false);
     expect(res.reason).toBe(expectedReason);
     expect(comments).toHaveLength(0);
+  });
+});
+
+describe('failed build log tail', () => {
+  const tail = [
+    '[Container] 2026/12/16 06:01:02 Running command bash scripts/deploy/codebuild-run.sh diff',
+    'Error: Stack shared-infra-stack drifted (see above)',
+    'TOKEN=abcdefghijklmnopqrstuvwxyz0123456789',
+    'contact owner@example.com about arn:aws:iam::000000000000:role/x',
+    'x'.repeat(40),
+    '\u001b[31mred line failed\u001b[0m',
+    '',
+    'user ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCD fails',
+  ];
+
+  it('keeps plain lines and drops secrets, long tokens and odd characters', () => {
+    const out = formatLogTail(tail);
+    expect(out).toContain('Error: Stack shared-infra-stack drifted (see above)');
+    expect(out).toContain('red line failed');
+    expect(out.join('\n')).not.toMatch(/TOKEN|ghp_|owner@example|arn:aws|xxxxxxxx/);
+  });
+
+  it('keeps only the last 25 safe lines', () => {
+    const many = Array.from({ length: 80 }, (_, i) => `line ${i}`);
+    const out = formatLogTail(many);
+    expect(out).toHaveLength(25);
+    expect(out[24]).toBe('line 79');
+  });
+
+  it('adds the tail to a failed build comment only', async () => {
+    const failed = runnerBuild({ status: 'FAILED' });
+    const a = fakeDeps([failed]);
+    a.deps.getLogTail = async () => tail;
+    await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, a.deps);
+    expect(a.comments[0].body).toContain('Last log lines (redacted, safe characters only):');
+    expect(a.comments[0].body).toContain('Error: Stack shared-infra-stack drifted');
+    expect(a.comments[0].body).not.toContain('ghp_');
+    const ok = fakeDeps([runnerBuild({})]);
+    ok.deps.getLogTail = async () => {
+      throw new Error('must not be called for a green build');
+    };
+    await handleBuildStateChange(stateEvent(), cfg, ok.deps);
+    expect(ok.comments[0].body).not.toContain('Last log lines');
+  });
+
+  it('still posts the comment when reading the log fails', async () => {
+    const f = fakeDeps([runnerBuild({ status: 'FAILED' })]);
+    f.deps.getLogTail = async () => {
+      throw new Error('denied');
+    };
+    await handleBuildStateChange(stateEvent({ 'build-status': 'FAILED' }), cfg, f.deps);
+    expect(f.comments).toHaveLength(1);
+    expect(f.comments[0].body).not.toContain('Last log lines');
   });
 });

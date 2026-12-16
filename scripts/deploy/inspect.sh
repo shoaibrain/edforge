@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Read-only inspection for the deploy runner's MODE=inspect build (DR-059).
-#   scripts/deploy/inspect.sh dlq|tables|alarms
+#   scripts/deploy/inspect.sh dlq|tables|alarms|errors
 # Prints counts and resource names only, one fact per line, never item data:
 #   dlq     visible and in-flight messages of every queue whose name looks like a dead-letter queue
 #   tables  status and item count of each edforge-* table and of each of its indexes
 #   alarms  every CloudWatch alarm currently in ALARM
+#   errors  Lambda invocations, errors and throttles, and API Gateway 4XX/5XX counts, last 60 minutes
 # The runner role holds sqs:ListQueues/GetQueueAttributes, cloudwatch:DescribeAlarms,
-# dynamodb:ListTables/DescribeTable (edforge-* only) and an explicit deny on item reads.
+# dynamodb:ListTables/DescribeTable (edforge-* only), cloudwatch:ListMetrics/GetMetricStatistics
+# and an explicit deny on item reads. Metrics hold no request or tenant data.
 # DescribeTable item counts are refreshed by DynamoDB about every six hours.
 set -euo pipefail
 
@@ -68,8 +70,44 @@ for n in names:
         print(f"alarm {n}")
 '
     ;;
+  errors)
+    python3 -I - <<'PY'
+import datetime, json, re, subprocess
+
+def aws(*args):
+    out = subprocess.run(["aws", *args, "--output", "json"], check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+def dim_values(namespace, metric, dim):
+    found = set()
+    for m in aws("cloudwatch", "list-metrics", "--namespace", namespace, "--metric-name", metric).get("Metrics", []):
+        for d in m.get("Dimensions", []):
+            if d.get("Name") == dim:
+                found.add(d.get("Value", ""))
+    return sorted(found)
+
+end = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+start = end - datetime.timedelta(minutes=60)
+
+def total(namespace, metric, dim, value):
+    data = aws("cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name", metric,
+               "--dimensions", f"Name={dim},Value={value}", "--start-time", start.isoformat(),
+               "--end-time", end.isoformat(), "--period", "3600", "--statistics", "Sum")
+    return int(sum(p.get("Sum", 0) for p in data.get("Datapoints", [])))
+
+functions = [f for f in dim_values("AWS/Lambda", "Invocations", "FunctionName") if re.fullmatch(r"edforge-[A-Za-z0-9_.-]{1,80}", f)]
+print("window=60m")
+for f in functions[:30]:
+    inv, err, thr = (total("AWS/Lambda", m, "FunctionName", f) for m in ("Invocations", "Errors", "Throttles"))
+    print(f"lambda {f} invocations={inv} errors={err} throttles={thr}")
+apis = [a for a in dim_values("AWS/ApiGateway", "5XXError", "ApiName") if re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", a)]
+for a in apis[:10]:
+    print(f"api {a} 4xx={total('AWS/ApiGateway', '4XXError', 'ApiName', a)} 5xx={total('AWS/ApiGateway', '5XXError', 'ApiName', a)}")
+print(f"lambda functions checked={min(len(functions), 30)}")
+PY
+    ;;
   *)
-    echo "usage: inspect.sh dlq|tables|alarms" >&2
+    echo "usage: inspect.sh dlq|tables|alarms|errors" >&2
     exit 2
     ;;
 esac
