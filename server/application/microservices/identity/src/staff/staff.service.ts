@@ -13,6 +13,10 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { localIsoDate } from '@app/common-utils';
+import type { StaffImportDto, StaffImportResultDto } from '@aibrains/shared-types';
+import { classifyStaffRows, staffImportResult } from './staff-import';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { forEachQueryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
@@ -794,6 +798,37 @@ export class StaffService {
       expressionAttributeValues: { ':entityType': 'STAFF_EMPLOYMENT_HISTORY' },
     });
     return !entry;
+  }
+
+  /**
+   * #1939 — a school's staff list from a spreadsheet. Every row is classified
+   * against the tenant's staff (archived included) by one rule; unless a dry
+   * run, each `new` row is written through `createStaff`, one at a time, and a
+   * row whose create fails becomes a `fix` with the reason. No logins.
+   */
+  async importStaff(dto: StaffImportDto, context: RequestContext): Promise<StaffImportResultDto> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const school = await this.dynamoDBClient.getItem<{ isActive?: boolean }>(client, context.tenantId, EntityKeyBuilder.school(dto.schoolId));
+    if (!school) throw new NotFoundException({ code: 'SCHOOL_NOT_FOUND', message: `School ${dto.schoolId} not found` });
+    const existing: Staff[] = [];
+    await forEachQueryPage<Staff>(this.dynamoDBClient, client, context.tenantId, 'STAFF#', 'entityType = :entityType', { ':entityType': 'STAFF' }, (items) => {
+      existing.push(...items);
+    });
+    const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, context.tenantId, EntityKeyBuilder.workspaceSettings());
+    const rows = classifyStaffRows(dto.rows, dto.schoolId, existing, localIsoDate(settings?.regional?.defaultTimezone));
+    if (!dto.dryRun) {
+      for (const r of rows.filter((x) => x.outcome === 'new')) {
+        try {
+          r.staffId = (await this.createStaff(r.dto!, context)).staffId;
+        } catch (err) {
+          r.outcome = 'fix';
+          r.reasons.push({ code: 'create_failed', field: 'general', message: (err as Error).message || 'Failed to create staff member' });
+        }
+      }
+    }
+    const result = staffImportResult(rows, !!dto.dryRun);
+    this.logger.log(`importStaff${dto.dryRun ? ' (dry run)' : ''}: schoolId=${dto.schoolId} new=${result.counts.new} fix=${result.counts.fix} skip=${result.counts.skip} imported=${result.imported}`);
+    return result;
   }
 
   private async checkEmailNotExists(email: string, context: RequestContext): Promise<void> {

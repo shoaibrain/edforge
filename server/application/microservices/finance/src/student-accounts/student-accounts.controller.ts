@@ -3,7 +3,7 @@ import {
   Body,
   Controller,
   Get,
-  Param, Put, Query,
+  HttpCode, HttpStatus, Param, Post, Put, Query,
   UseGuards, Req, Res,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
@@ -20,7 +20,8 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { Idempotent } from '../common/interceptors/idempotent.interceptor';
-import { SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
+import { OpeningBalanceImportDtoZ, SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
+import type { OpeningBalanceImportResultDto } from '@aibrains/shared-types';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { studentAccountsListQuerySchema } from '@aibrains/shared-types';
@@ -158,6 +159,24 @@ export class StudentAccountsController {
     await this.identityClient.enforceStudentOwnership(account.studentId, schoolId, context);
 
     return account;
+  }
+
+  /**
+   * #1939 — previous dues for many students from one file, with a dry run.
+   * POST /finance/schools/:schoolId/student-accounts/opening-balances/import
+   * Each row goes through the one-account rule above; a rerun converges.
+   */
+  @Post('opening-balances/import')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
+  async importOpeningBalances(
+    @Param('schoolId') schoolId: string,
+    @Body() dto: OpeningBalanceImportDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<OpeningBalanceImportResultDto> {
+    return this.studentAccountsService.importOpeningBalances(schoolId, dto, buildRequestContext(tenant, req, schoolId));
   }
 
   /**
