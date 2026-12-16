@@ -6,7 +6,8 @@ failing gate it takes the redacted tail of the log and, when a GitHub token and 
 request number are available, posts (or updates) one comment on the pull request, so
 agents that hold no Google Cloud login can read why a build failed.
 
-Env: CI_CAPTURE_DIR (default /workspace/ci), PR_NUMBER, REPO (owner/name), COMMIT_SHA, BUILD_ID,
+Env: CI_CAPTURE_DIR (default /workspace/ci), EXPECTED_GATES (comma-separated gate ids; one with no
+result file counts as failed, because its step crashed or never ran), PR_NUMBER, REPO (owner/name), COMMIT_SHA, BUILD_ID,
 GH_TOKEN and GH_LOGIN (tests and local use) else the CI GitHub App: its id and private key are
 read with gcloud from the secrets edforge-ci-app-id and edforge-ci-app-key, and a one-hour token
 limited to pull request comments on REPO is minted per build. The app posts as a bot, never as
@@ -66,7 +67,7 @@ def tail(path: str) -> str:
     return text[-MAX_CHARS:]
 
 
-def collect(directory: str):
+def collect(directory: str, expected=()):
     gates = []
     for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
         if not name.endswith(".rc"):
@@ -77,6 +78,8 @@ def collect(directory: str):
         except (OSError, ValueError):
             rc = 1
         gates.append((gate, rc))
+    seen = {g for g, _ in gates}
+    gates += [(g, 127) for g in expected if g not in seen]
     return gates
 
 
@@ -139,13 +142,17 @@ def secret(name: str) -> str:
         ["gcloud", "secrets", "versions", "access", "latest", f"--secret={name}"],
         capture_output=True, text=True, timeout=30,
     )
+    if out.returncode != 0:
+        print(f"failure report: secret {name} not read: {redact(out.stderr.strip())[-300:]}")
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def app_token(repo: str):
     """Installation token and bot login of the CI GitHub App, or None. The token can only
     write pull request comments on this one repository and expires in an hour."""
-    if not shutil.which("gcloud") or not shutil.which("openssl"):
+    missing = [t for t in ("gcloud", "openssl") if not shutil.which(t)]
+    if missing:
+        print(f"failure report: tools missing in this image: {', '.join(missing)}")
         return None
     app_id, key = secret("edforge-ci-app-id"), secret("edforge-ci-app-key")
     if not app_id or not key:
@@ -164,11 +171,13 @@ def app_token(repo: str):
 
 def main() -> int:
     directory = os.environ.get("CI_CAPTURE_DIR", "/workspace/ci")
-    gates = collect(directory)
+    expected = [g for g in os.environ.get("EXPECTED_GATES", "").split(",") if re.fullmatch(r"[a-z0-9-]{1,40}", g)]
+    gates = collect(directory, expected)
     if not gates:
         print("failure report: no gate results were captured")
         return 2
     failed = [(g, rc, tail(os.path.join(directory, f"{g}.log"))) for g, rc in gates if rc != 0]
+    failed = [(g, rc, t if rc != 127 or t != "(no log captured)" else "(its step did not run to the end: see the Cloud Build step list)") for g, rc, t in failed]
     for g, rc in gates:
         print(f"gate {g}: {'passed' if rc == 0 else f'FAILED (exit {rc})'}")
     if not failed:
@@ -184,7 +193,8 @@ def main() -> int:
             else:
                 print("failure report: CI GitHub App not configured, comment not posted")
         except Exception as err:  # a reporting problem never hides the real failure
-            print(f"failure report: GitHub comment failed ({type(err).__name__})")
+            detail = getattr(err, "code", "") or redact(str(err))[:200]
+            print(f"failure report: GitHub comment failed ({type(err).__name__}: {detail})")
     else:
         print("failure report: not a pull request build, comment not posted")
     return 1
