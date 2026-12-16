@@ -117,3 +117,73 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     });
   });
 });
+
+describe('TenantLifecycleLambdas — sign-up provisioner', () => {
+  function synthWithSignup(withSignup: boolean) {
+    const app = new cdk.App();
+    const stack = new cdk.Stack(app, 'SignupTest', { env: { account: '111111111111', region: 'us-east-2' } });
+    const eventManager = new sbt.EventManager(stack, 'EventManager');
+    new TenantLifecycleLambdas(stack, 'TenantLifecycle', {
+      eventManager,
+      tenantStackName: 'tenant-template-stack-basic',
+      tenantApiUrl: 'https://api.example.com/prod',
+      tableNames: { identity: 'i', academics: 'a', finance: 'f' },
+      signup: withSignup
+        ? {
+            platformTableName: 'edforge-platform-basic',
+            platformTableArn: 'arn:aws:dynamodb:us-east-2:111111111111:table/edforge-platform-basic',
+            controlPlaneApiUrl: 'https://cp.example.com/prod',
+            tokenEndpoint: 'https://auth.example.com/oauth2/token',
+            machineClientId: 'machine-client',
+            machineClientSecret: cdk.SecretValue.unsafePlainText('not-a-real-secret'),
+            machineClientScope: 'tenants/write',
+          }
+        : undefined,
+    });
+    return Template.fromStack(stack);
+  }
+
+  it('adds nothing when the sign-up props are absent', () => {
+    const t = synthWithSignup(false);
+    t.resourceCountIs('AWS::SecretsManager::Secret', 0);
+    t.resourceCountIs('AWS::Events::Rule', 2);
+  });
+
+  it('listens for SignupApproved, reads only SIGNUP# rows, and never writes the platform table', () => {
+    const t = synthWithSignup(true);
+    t.hasResourceProperties('AWS::Events::Rule', {
+      Name: 'edforge-signup-provisioner',
+      EventPattern: { source: ['edforge.signup'], 'detail-type': ['SignupApproved'] },
+    });
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    const platformStatements = statements.filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
+    expect(platformStatements).toHaveLength(1);
+    expect(platformStatements[0].Action).toBe('dynamodb:GetItem');
+    expect(platformStatements[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } });
+  });
+
+  it('passes the secret by ARN, never the secret value, in the environment', () => {
+    const t = synthWithSignup(true);
+    const fn = (Object.values(t.findResources('AWS::Lambda::Function')) as Array<{ Properties: Record<string, any> }>).find(
+      (f) => f.Properties.FunctionName === 'edforge-signup-provisioner',
+    )!;
+    expect(JSON.stringify(fn.Properties.Environment.Variables)).not.toContain('not-a-real-secret');
+    expect(fn.Properties.Environment.Variables.SBT_MACHINE_CLIENT_SECRET_ARN).toBeDefined();
+    expect(fn.Properties.Environment.Variables.MACHINE_CLIENT_SCOPE).toBe('tenants/write');
+  });
+
+  it('parks events that outlive their retries in a DLQ (no alarm of its own), and lets the role put only its refusal event', () => {
+    const t = synthWithSignup(true);
+    t.hasResourceProperties('AWS::SQS::Queue', { QueueName: 'edforge-signup-provisioner-dlq' });
+    t.resourceCountIs('AWS::CloudWatch::Alarm', 0);
+    t.hasResourceProperties('AWS::Events::Rule', {
+      Name: 'edforge-signup-provisioner',
+      Targets: Match.arrayWith([Match.objectLike({ DeadLetterConfig: Match.anyValue(), RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 900 } })]),
+    });
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
+    const putEvents = policies.flatMap((p) => p.Properties.PolicyDocument.Statement).filter((s) => s.Action === 'events:PutEvents' && s.Condition);
+    expect(putEvents).toHaveLength(1);
+    expect(putEvents[0].Condition).toEqual({ StringEquals: { 'events:source': 'edforge.signup', 'events:detail-type': 'SignupProvisionRefused' } });
+  });
+});
