@@ -213,6 +213,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'academic',
   },
   {
+    resource: 'library',
+    actions: ['view', 'manage', 'edit', 'approve'],
+    description: 'School library: catalogue and settings (manage), issue and return (edit), billing or waiving late fines (approve)',
+    category: 'academic',
+  },
+  {
     resource: 'staff-assignments',
     actions: ['view', 'create', 'edit', 'delete'],
     description: 'Staff-to-school assignment management',
