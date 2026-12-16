@@ -397,7 +397,12 @@ export class StudentsService {
     const entityData = createStudentDtoToEntity({
       ...createStudentDto,
       enrollmentDate: createStudentDto.enrollmentDate
-        || localIsoDate(await Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch(() => null) ?? null),
+        || localIsoDate(
+          await Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch((err: unknown) => {
+            this.logger.warn(`tenant timezone lookup failed, defaulting enrollmentDate to the UTC date: ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+          }) ?? null,
+        ),
     });
 
     // Prepare guardians with IDs (from DTO guardians)
@@ -1934,8 +1939,8 @@ export class StudentsService {
           studentId,
           `SEC_ENROLL#${currentEnrollmentDto.academicYearId}#`,
           'begins_with',
-          'isActive = :isActive',
-          { ':isActive': true },
+          'isActive = :isActive AND tenantId = :tenantId',
+          { ':isActive': true, ':tenantId': context.tenantId },
           undefined,
           100,
         );

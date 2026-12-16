@@ -21,6 +21,10 @@ export const ALLOWED: Record<string, string> = {
     'create-time check that an IEMIS school code is unused by any tenant; returns only whether a row exists and the caller is told nothing about the other tenant',
   'identity/src/calendar-blocks/calendar-block.service.ts | GSI9':
     'blockId comes from a block row already read with the caller tenant-scoped client, so the child dates are that tenant\'s',
+  'academics/src/families/families.service.ts | GSI2 | studentId':
+    'enforces one-family-per-student at link time; the studentId was read with the caller tenant-scoped client first and the result is only a membership check',
+  'academics/src/students/admissions.service.ts | GSI2 | studentId':
+    'the lookup only yields keys, and the follow-up getItem is keyed by the caller tenant, so another tenant\'s row is never returned',
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -52,6 +56,50 @@ export function queryCalls(text: string): string[] {
   }
 }
 
+function splitArgs(call: string): string[] {
+  const open = call.indexOf('(');
+  const args: string[] = [];
+  let depth = 0;
+  let cur = '';
+  let inTemplate = false;
+  for (let i = open + 1; i < call.length - 1; i++) {
+    const ch = call[i];
+    if (ch === '`') inTemplate = !inTemplate;
+    if (!inTemplate && '([{'.includes(ch)) depth++;
+    if (!inTemplate && ')]}'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0 && !inTemplate) {
+      args.push(cur.trim());
+      cur = '';
+    } else cur += ch;
+  }
+  args.push(cur.trim());
+  return args;
+}
+
+/** True when `name` is assigned, anywhere in the file, from an expression that names the tenant. */
+function assignedFromTenant(text: string, name: string): boolean {
+  return new RegExp(`(?:const|let)\\s+${name}\\b[^=]*=[^;]*(?:tenantId|TENANT#)`).test(text);
+}
+
+/** `queryGSI` on GSI2 or GSI3 keyed by a bare id (`studentId`, `exam#${id}`): the partition key has no tenant. */
+function bareIdReads(file: string, text: string): string[] {
+  const hits: string[] = [];
+  if (file.endsWith('common/services/dynamodb-client.service.ts')) return hits;
+  for (const call of queryCalls(text)) {
+    const args = splitArgs(call.replace(/^queryGSI(\w*)\s*<[\s\S]*?>\s*\(/, 'queryGSI$1('));
+    const wrapper = /^queryGSI([23])(?:Range)?\b/.exec(call);
+    const generic = /^queryGSI\s*[<(]/.test(call);
+    const index = wrapper ? `GSI${wrapper[1]}` : generic ? /^['"](GSI[23])['"]$/.exec(args[1] ?? '')?.[1] : undefined;
+    if (!index) continue;
+    const pk = (wrapper ? args[1] : args[2]) ?? '';
+    if (/^[`'"]?(TOKEN|EMAIL)#/.test(pk) || /GSIKeyBuilder\.|KeyBuilder\./.test(pk)) continue;
+    if (/^(gsi\dpk|gsi\d|pk|partition)$/.test(pk) && assignedFromTenant(text, pk)) continue;
+    if (/tenantId/.test(call.replace(/^queryGSI\w*\s*<[\s\S]*?>/, ''))) continue;
+    hits.push(`${file} | ${index} | ${pk.replace(/\s+/g, ' ')}`);
+  }
+  return hits;
+}
+
 export function untenantedReads(file: string, text: string): string[] {
   const hits: string[] = [];
   for (const call of queryCalls(text)) {
@@ -62,7 +110,7 @@ export function untenantedReads(file: string, text: string): string[] {
       if (new RegExp(`['"]${index}['"]`).test(call) && !names) hits.push(`${file} | ${index}`);
     }
   }
-  return hits;
+  return [...hits, ...bareIdReads(file, text)];
 }
 
 describe('GSI reads on keys with no tenant segment name the tenant (F1, F2, F4)', () => {

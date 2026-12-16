@@ -454,7 +454,7 @@ export class ExamsService {
         endDate,
         context,
       );
-      await this.assertSittingsWithinDates(client, examId, startDate, endDate);
+      await this.assertSittingsWithinDates(client, context.tenantId, examId, startDate, endDate);
     }
 
     const now = new Date().toISOString();
@@ -572,7 +572,7 @@ export class ExamsService {
       }
     }
     if (dto.targetStatus === 'published' && !dto.acknowledgeIncompleteRemarks) {
-      const missingRemarksCount = await this.countCardsMissingRemarks(client, examId);
+      const missingRemarksCount = await this.countCardsMissingRemarks(client, context.tenantId, examId);
       if (missingRemarksCount > 0) {
         throw new ConflictException({
           errorCode: 'EXAM_PUBLISH_INCOMPLETE_REMARKS',
@@ -680,11 +680,11 @@ export class ExamsService {
   }
 
   /** EXM-2 — live result cards of the exam with no class-teacher remark or no conduct. */
-  private async countCardsMissingRemarks(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, examId: string): Promise<number> {
+  private async countCardsMissingRemarks(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, tenantId: string, examId: string): Promise<number> {
     const cards = await queryEveryPage<ResultCard>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<ResultCard>(
         client, 'GSI3', `exam#${examId}`, 'result-card#', 'begins_with',
-        undefined, undefined, undefined, limit, true, startKey,
+        'tenantId = :tenantId', { ':tenantId': tenantId }, undefined, limit, true, startKey,
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
@@ -870,6 +870,7 @@ export class ExamsService {
   /** #1743 — moving an exam's dates must not strand a paper's sitting outside them. */
   private async assertSittingsWithinDates(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    tenantId: string,
     examId: string,
     startDate: string,
     endDate: string,
@@ -877,7 +878,7 @@ export class ExamsService {
     const papers = await queryEveryPage<ExamCourse>(async (startKey, limit) => {
       const page = await this.dynamoDBClient.queryGSI<ExamCourse>(
         client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with',
-        undefined, undefined, undefined, limit, true, startKey,
+        'tenantId = :tenantId', { ':tenantId': tenantId }, undefined, limit, true, startKey,
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });

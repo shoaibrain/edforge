@@ -217,7 +217,7 @@ export class ExamCoursesService {
     assertPaperSitting(exam, dto);
 
     const sameCourse = await this.dynamoDBClient.queryGSI<ExamCourse & { isActive?: boolean }>(
-      client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', undefined, undefined, undefined, 200, true,
+      client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, 200, true,
     );
     if (sameCourse.items.some((ec) => ec.courseId === dto.courseId && ec.isActive !== false)) {
       throw new ConflictException({
@@ -300,8 +300,8 @@ export class ExamCoursesService {
       `exam#${examId}`,
       'course#',
       'begins_with',
-      undefined,
-      undefined,
+      'tenantId = :tenantId',
+      { ':tenantId': context.tenantId },
       undefined,
       limit,
       true,
@@ -433,7 +433,7 @@ export class ExamCoursesService {
     let warnings: ExamScheduleWarning[] = [];
     if (sittingAfter?.sittingDate) {
       const papers = await this.dynamoDBClient.queryGSI<ExamCourse & { isActive?: boolean }>(
-        client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', undefined, undefined, undefined, 200, true,
+        client, 'GSI2', `exam#${examId}`, 'course#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, 200, true,
       ).then((r) => r.items).catch(() => []);
       const course = await this.dynamoDBClient.getItem<Course>(
         client,
