@@ -128,6 +128,10 @@ if bad:
 print('zod pin and AdminWeb isolation guards OK')
 PY
 if [[ "$F_ENV_SCRIPTS" == 1 ]]; then
+  if ! command -v jq >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    echo "jq not in this image; installing it for the pull-dev-env self-test"
+    apt-get update -qq >/dev/null && apt-get install -y -qq jq >/dev/null
+  fi
   bash scripts/env/pull-dev-env.sh --self-test
   if command -v aws >/dev/null 2>&1; then
     bash scripts/operations/aws-monitor-check.sh --self-test
