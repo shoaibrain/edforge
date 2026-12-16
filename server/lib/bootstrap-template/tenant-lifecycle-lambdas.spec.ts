@@ -173,10 +173,10 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     expect(fn.Properties.Environment.Variables.MACHINE_CLIENT_SCOPE).toBe('tenants/write');
   });
 
-  it('parks events that outlive their retries in a DLQ with an alarm, and lets the role put only its refusal event', () => {
+  it('parks events that outlive their retries in a DLQ (no alarm of its own), and lets the role put only its refusal event', () => {
     const t = synthWithSignup(true);
     t.hasResourceProperties('AWS::SQS::Queue', { QueueName: 'edforge-signup-provisioner-dlq' });
-    t.hasResourceProperties('AWS::CloudWatch::Alarm', { AlarmName: 'edforge-signup-provisioner-dlq-not-empty', Threshold: 1 });
+    t.resourceCountIs('AWS::CloudWatch::Alarm', 0);
     t.hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-signup-provisioner',
       Targets: Match.arrayWith([Match.objectLike({ DeadLetterConfig: Match.anyValue(), RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 900 } })]),
