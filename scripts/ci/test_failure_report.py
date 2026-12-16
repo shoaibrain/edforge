@@ -27,6 +27,21 @@ class Redact(unittest.TestCase):
             self.assertNotIn(leaked, out)
         self.assertIn("red done", out)
 
+    def test_strips_tenant_and_service_identifiers(self):
+        text = "\n".join([
+            "tenant 3f2b9c1e-8a4d-4c1b-9e2f-0a1b2c3d4e5f failed",
+            "GET https://abc123def4.execute-api.ap-south-1.amazonaws.com/prod/x",
+            "login https://pilot.auth.ap-south-1.amazoncognito.com/oauth2",
+            "pool ap-south-1_AbCdEf123",
+            "jwt eyJhbGciOiJI.eyJzdWIiOiIx.sig",
+            "site https://saraswati.edforge.app/dashboard and https://www.edforge.app/",
+            "cdn d111111abcdef8.cloudfront.net",
+        ])
+        out = fr.redact(text)
+        for leaked in ("3f2b9c1e", "execute-api", "amazoncognito", "ap-south-1_AbCdEf123", "eyJhbGci", "saraswati", "cloudfront"):
+            self.assertNotIn(leaked, out)
+        self.assertIn("www.edforge.app", out)
+
     def test_keeps_ordinary_failure_lines(self):
         line = "FAIL server/lib/x.spec.ts > does a thing (12 ms)"
         self.assertEqual(fr.redact(line), line)

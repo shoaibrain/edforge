@@ -18,7 +18,7 @@ tail is only in the Cloud Build log.
 ## One-time owner setup (about two minutes)
 
 1. Create a fine-grained GitHub personal access token: only the repositories `edforge` and
-   `edforge-saas-frontend`, permission **Pull requests: Read and write**, a 90-day expiry.
+   `edforge-saas-frontend`, permission **Pull requests: Read and write** only (no Contents, no other permission), a 90-day expiry. The report step runs a script from the PR branch with this token, so it must be able to do nothing beyond commenting.
    The comments are posted under the token owner's login.
 2. In Cloud Shell:
 
