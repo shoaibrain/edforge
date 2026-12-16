@@ -70,6 +70,7 @@ function fakeDeps(opts: FakeDepsOptions = {}) {
     log: (message) => {
       logs.push(message);
     },
+    putRecord: async () => undefined,
     getSwitch: async () => switchValue,
     githubGet: async <T>(path: string): Promise<T> => {
       if (path.includes('/pulls/7/files')) return (opts.prFiles ?? [{ filename: 'server/application/microservices/finance/src/x.ts' }]) as unknown as T;

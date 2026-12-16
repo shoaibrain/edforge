@@ -78,6 +78,8 @@ export interface Deps {
   getParameter(name: string): Promise<string>;
   /** Uncached read of an SSM parameter; '' when it does not exist. */
   getSwitch(name: string): Promise<string>;
+  /** Writes an owner-approval record. Only the webhook function's role may write under the approvals prefix. */
+  putRecord(name: string, value: string): Promise<void>;
   githubGet<T>(path: string, token: string): Promise<T>;
   startBuild(input: StartBuildInput): Promise<BuildInfo>;
   getBuilds(ids: string[]): Promise<BuildInfo[]>;
@@ -281,6 +283,8 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
   const trigger = { TRIGGER_DELIVERY_ID: delivery, TRIGGER_COMMENT_ID: commentId };
 
   if (command.kind === 'approve') {
+    const expiresAtMs = deps.now() + command.minutes * 60_000;
+    await deps.putRecord(approvalName(cfg, command.diffBuildId), JSON.stringify({ exp: expiresAtMs, used: false }));
     await reply(
       `Approval recorded for \`${command.diffBuildId}\` for ${command.minutes} minutes. The agent trigger may now start \`run\` for that one diff build, ` +
         'and only if every runner gate passed and the diff changes Lambda function code only. IAM, table or other stack changes still need your own `/deploy run`.',
@@ -379,33 +383,28 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
   return respond(202, 'started');
 }
 
-interface IssueComment {
-  body?: string;
-  created_at?: string;
-  author_association?: string;
-  user?: { login?: string };
+export const approvalName = (cfg: Config, diffBuildId: string): string =>
+  `/edforge/${cfg.profile}/runner/approvals/${diffBuildId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+
+interface ApprovalRecord {
+  exp: number;
+  used: boolean;
 }
 
-/** The owner's newest unexpired `/deploy approve <id>` on the control issue, or null. */
-export async function findApproval(diffBuildId: string, cfg: Config, deps: Deps, token: string): Promise<{ expiresAtMs: number } | null> {
-  const since = new Date(deps.now() - APPROVAL_MAX_MINUTES * 60_000).toISOString();
-  const comments = await deps.githubGet<IssueComment[]>(
-    `/repos/${cfg.repository}/issues/${cfg.controlIssue}/comments?per_page=100&since=${encodeURIComponent(since)}`,
-    token,
-  );
-  let best: { expiresAtMs: number } | null = null;
-  for (const c of Array.isArray(comments) ? comments : []) {
-    if (c.user?.login !== cfg.allowedLogin || c.author_association !== 'OWNER') continue;
-    const first = ((c.body ?? '').split(/\r?\n/)[0] ?? '').trim();
-    const m = APPROVE_RE.exec(first);
-    if (m?.groups?.id !== diffBuildId) continue;
-    const minutes = Math.min(Number(m.groups.minutes ?? APPROVAL_DEFAULT_MINUTES), APPROVAL_MAX_MINUTES);
-    const createdAt = Date.parse(c.created_at ?? '');
-    if (!Number.isFinite(createdAt) || createdAt > deps.now() + 60_000) continue;
-    const expiresAtMs = createdAt + minutes * 60_000;
-    if (expiresAtMs > deps.now() && (!best || expiresAtMs > best.expiresAtMs)) best = { expiresAtMs };
+/**
+ * The record the signed `issue_comment.created` webhook wrote for this diff build
+ * (owner sender, owner association, fresh comment; edits never reach it). Agents hold
+ * no ssm permission and cannot forge the HMAC, so nothing re-reads comments here.
+ */
+export async function readApproval(diffBuildId: string, cfg: Config, deps: Deps): Promise<ApprovalRecord | null> {
+  const raw = await deps.getSwitch(approvalName(cfg, diffBuildId));
+  if (!raw) return null;
+  try {
+    const rec = JSON.parse(raw) as Partial<ApprovalRecord>;
+    return typeof rec.exp === 'number' && typeof rec.used === 'boolean' ? { exp: rec.exp, used: rec.used } : null;
+  } catch {
+    return null;
   }
-  return best;
 }
 
 /**
@@ -427,8 +426,11 @@ async function agentRun(
     return respond(403, 'run refused');
   };
   const token = await deps.getParameter(cfg.tokenParam);
-  const approval = await findApproval(command.diffBuildId, cfg, deps, token);
-  if (!approval) return refuse(`no unexpired owner approval; the owner posts \`/deploy approve ${command.diffBuildId}\` first`);
+  const approval = await readApproval(command.diffBuildId, cfg, deps);
+  if (!approval || approval.exp <= deps.now()) {
+    return refuse(`no unexpired owner approval; the owner posts \`/deploy approve ${command.diffBuildId}\` first`);
+  }
+  if (approval.used) return refuse('an approval covers one run and this one was already used');
 
   const [diffBuild] = await deps.getBuilds([command.diffBuildId]);
   if (!diffBuild || diffBuild.projectName !== cfg.projectName || diffBuild.env.MODE !== 'diff' || diffBuild.env.PROFILE !== cfg.profile) {
@@ -439,6 +441,7 @@ async function agentRun(
   const blocker = await autoDeployBlocker(diffBuild, diffBuild.status ?? '', cfg, deps, token);
   if (blocker) return refuse(`${blocker}. This needs the owner's own \`/deploy run\``);
 
+  await deps.putRecord(approvalName(cfg, diffBuild.id), JSON.stringify({ exp: approval.exp, used: true }));
   await post(`Agent trigger by ${who} · \`run\` inside the owner's approval · diff build \`${diffBuild.id}\``);
   return executeCommand(
     command,
@@ -446,7 +449,7 @@ async function agentRun(
       delivery: `agent-${randomUUID()}`,
       commentId: '',
       reply: post,
-      runEnv: { AGENT_RUN: 'true', APPROVAL_EXPIRES_AT: new Date(approval.expiresAtMs).toISOString() },
+      runEnv: { AGENT_RUN: 'true', APPROVAL_EXPIRES_AT: new Date(approval.exp).toISOString() },
     },
     cfg,
     deps,

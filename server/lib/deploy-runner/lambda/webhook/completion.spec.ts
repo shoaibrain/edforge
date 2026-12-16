@@ -37,6 +37,7 @@ function fakeDeps(builds: BuildInfo[] = [], opts: { switchValue?: string; mainSh
   const logs: string[] = [];
   const deps: Deps = {
     getParameter: async (name) => (name === cfg.tokenParam ? 'gh-token' : 'webhook-secret'),
+    putRecord: async () => undefined,
     getSwitch: async () => opts.switchValue ?? '',
     githubGet: async <T,>(path: string) => {
       if (path.endsWith('/git/ref/heads/main')) return { object: { sha: opts.mainSha ?? SHA } } as T;

@@ -94,6 +94,11 @@ export function createAwsDeps(projectName: string, repository: string, cacheMs =
       }
     },
 
+    async putRecord(name: string, value: string): Promise<void> {
+      const { mod, client } = await sm();
+      await client.send(new mod.PutParameterCommand({ Name: name, Value: value, Type: 'String', Overwrite: true }));
+    },
+
     async githubGet<T>(path: string, token: string): Promise<T> {
       const res = await fetch(`https://api.github.com${path}`, {
         headers: {
