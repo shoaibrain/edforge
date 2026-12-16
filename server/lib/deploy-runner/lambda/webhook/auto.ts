@@ -61,6 +61,7 @@ export function verdictFor(items: VerdictSource[], headSha: string): 'safe' | 'n
   let latest: { at: number; safe: boolean } | undefined;
   for (const item of items) {
     if (item.authorAssociation !== 'OWNER') continue;
+    if ((item.body ?? '').includes('ci-gate-failures')) continue;
     const at = Date.parse(item.at ?? '');
     for (const m of (item.body ?? '').matchAll(VERDICT_RE)) {
       if (!head.startsWith(m[2].toLowerCase())) continue;

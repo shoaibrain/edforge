@@ -3,7 +3,7 @@
 # while the account's Actions billing is blocked.
 #
 # One trigger (Shoaib creates it): GitHub app, event "Pull request", base branch
-# ^main$, config file cloudbuild-pr.yaml, comment control off. Its status check
+# ^main$, config file cloudbuild-pr.yaml, comment control external-contributors-only. Its status check
 # is what branch protection should require. Heavy/nightly suites stay in
 # cloudbuild.yaml.
 #
@@ -12,10 +12,15 @@
 # full service Jest run (~10,800 tests) needs the CPU and memory.
 # The secret scan fails closed: if the PR base cannot be resolved it fails.
 # Cloud Build reads every unescaped $NAME in a step as a substitution, so shell
-# variables are written $$NAME. Substitution used: _BASE_BRANCH (declared below).
+# variables are written $$NAME. Substitutions used: _BASE_BRANCH and _PR_NUMBER (declared
+# below), COMMIT_SHA and BUILD_ID (built in).
+# Failure logs for agents: each gate runs through scripts/ci/gate-capture.sh and the last
+# step (scripts/ci/failure_report.py) posts the redacted tail of any failing gate as one
+# PR comment. One-time owner setup for the comment is in scripts/ci/README.md.
 
 substitutions:
   _BASE_BRANCH: main
+  _PR_NUMBER: ''
 
 steps:
   - name: 'gcr.io/cloud-builders/git'
@@ -43,8 +48,7 @@ steps:
       - '-c'
       - |
         export CI_BASE_SHA="$(cat /workspace/.ci-base-sha)"
-        bash scripts/ci/pr-gates.sh --self-test
-        bash scripts/ci/pr-gates.sh
+        bash scripts/ci/gate-capture.sh pr-gates -- bash -euo pipefail -c 'bash scripts/ci/pr-gates.sh --self-test && bash scripts/ci/pr-gates.sh'
 
   - name: 'python:3.12'
     id: 'authorizer-python'
@@ -58,7 +62,7 @@ steps:
       - '-c'
       - |
         export CI_BASE_SHA="$(cat /workspace/.ci-base-sha)"
-        bash scripts/ci/pr-gates.sh
+        bash scripts/ci/gate-capture.sh authorizer-python -- bash scripts/ci/pr-gates.sh
 
   - name: 'zricethezav/gitleaks:v8.21.2'
     id: 'secret-scan'
@@ -67,10 +71,34 @@ steps:
     args:
       - '-c'
       - |
-        BASE="$(cat /workspace/.ci-base-sha)"
-        if [ -z "$$BASE" ]; then echo "FAIL: PR base unresolved; refusing to scan only part of the PR (fail closed)"; exit 1; fi
-        RANGE="$$BASE..HEAD"
-        gitleaks detect --source . --config .gitleaks.toml --log-opts="$$RANGE" --redact --verbose
+        mkdir -p /workspace/ci
+        (
+          (
+            BASE="$(cat /workspace/.ci-base-sha)"
+            if [ -z "$$BASE" ]; then echo "FAIL: PR base unresolved; refusing to scan only part of the PR (fail closed)"; exit 1; fi
+            RANGE="$$BASE..HEAD"
+            gitleaks detect --source . --config .gitleaks.toml --log-opts="$$RANGE" --redact --verbose
+          )
+          echo $$? > /workspace/ci/secret-scan.rc
+        ) 2>&1 | tee /workspace/ci/secret-scan.log
+
+  # Always last. Fails the build when any gate above failed, and posts the redacted tail of
+  # each failing gate as one PR comment so agents can read it. It posts as the CI GitHub App
+  # (secrets edforge-ci-app-id and edforge-ci-app-key, one-hour tokens limited to PR comments);
+  # without them the comment is skipped and the build still fails.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
+    id: 'report'
+    waitFor: ['pr-gates', 'authorizer-python', 'secret-scan']
+    entrypoint: 'bash'
+    env:
+      - 'REPO=shoaibrain/edforge'
+      - 'PR_NUMBER=$_PR_NUMBER'
+      - 'COMMIT_SHA=$COMMIT_SHA'
+      - 'BUILD_ID=$BUILD_ID'
+    args:
+      - '-c'
+      - |
+        python3 -I scripts/ci/failure_report.py
 
 options:
   logging: CLOUD_LOGGING_ONLY
