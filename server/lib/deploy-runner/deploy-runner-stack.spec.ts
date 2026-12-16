@@ -295,7 +295,7 @@ describe('DeployRunnerStack webhook bridge', () => {
     expect(ssmResources).toContain('parameter/edforge/prod/runner/auto-deploy');
     expect(ssmResources).not.toContain('*');
     const logRead = allows.find((s) => s.Sid === 'ReadRunnerBuildLogs');
-    expect(logRead?.Action).toEqual(['logs:GetLogEvents']);
+    expect(logRead?.Action).toBe('logs:GetLogEvents');
     expect(JSON.stringify(logRead?.Resource)).toContain('/aws/codebuild/edforge-deploy-runner:log-stream:*');
     const deny = statements.find((s) => s.Sid === 'ExplicitDenyDirectCustomerDataAccess');
     expect(deny?.Action).toEqual(expect.arrayContaining(['dynamodb:*', 'cognito-idp:*', 'codebuild:UpdateProject', 'ssm:DeleteParameter']));

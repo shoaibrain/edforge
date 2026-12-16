@@ -99,8 +99,9 @@ def github(method: str, path: str, token: str, payload=None):
 
 
 def post(repo: str, pr: str, token: str, body: str) -> str:
+    login = (github("GET", "/user", token) or {}).get("login", "")
     comments = github("GET", f"/repos/{repo}/issues/{pr}/comments?per_page=100", token) or []
-    mine = [c for c in comments if MARKER in (c.get("body") or "")]
+    mine = [c for c in comments if MARKER in (c.get("body") or "") and login and (c.get("user") or {}).get("login") == login]
     if mine:
         github("PATCH", f"/repos/{repo}/issues/comments/{mine[-1]['id']}", token, {"body": body})
         return "updated the failure comment"

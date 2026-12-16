@@ -17,9 +17,13 @@ tail is only in the Cloud Build log.
 
 ## One-time owner setup (about two minutes)
 
-1. Create a fine-grained GitHub personal access token: only the repositories `edforge` and
-   `edforge-saas-frontend`, permission **Pull requests: Read and write** only (no Contents, no other permission), a 90-day expiry. The report step runs a script from the PR branch with this token, so it must be able to do nothing beyond commenting.
-   The comments are posted under the token owner's login.
+1. Create a **separate GitHub account for CI (a machine user, not your own login)** and add it as a collaborator
+   on `edforge` and `edforge-saas-frontend` with Triage access. Under that account create a fine-grained token:
+   only those two repositories, permission **Pull requests: Read and write** only (no Contents, no other
+   permission), 90-day expiry. Do not create the token under your own account: comments would then carry owner
+   authority and could be read as a merge verdict, and the report step runs a script from the PR branch with the
+   token. The deploy webhook also ignores any comment holding the `ci-gate-failures` marker.
+   The comments are posted under that account's login.
 2. In Cloud Shell:
 
 ```bash
