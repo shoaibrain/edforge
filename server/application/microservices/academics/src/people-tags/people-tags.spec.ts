@@ -327,3 +327,34 @@ describe('guardian and staff tags', () => {
     expect((await office.tags.personTags(SCHOOL, 'guardian', G1, ctx)).items.map((t) => t.tagId)).toEqual([TAG]);
   });
 });
+
+describe('review follow-ups on #2051', () => {
+  const teacher = { role: 'Teacher', seesSensitive: false, studentIds: new Set([S1]) };
+
+  it('a static group shows a teacher only the member ids in their scope', async () => {
+    const { groups } = build({ item: { entityType: 'PEOPLE_GROUP', entityKey: `GROUP#${SCHOOL}#g1`, groupId: 'g1', schoolId: SCHOOL, name: 'Bus', kind: 'static', memberIds: [S1, S2], isActive: true, version: 1 } }, teacher);
+    expect((await groups.getGroup(SCHOOL, 'g1', ctx)).memberIds).toEqual([S1]);
+  });
+
+  it('a manager with a limited scope cannot untag a student outside it', async () => {
+    const { tags, audit } = build({ tags: [tag(TAG)], students: [student(S1), student(S2)], holds: { [TAG]: [hold(TAG, S1), hold(TAG, S2)] } }, { role: 'Staff', seesSensitive: false, studentIds: new Set([S1]) });
+    const r = await tags.updateTagMembers(SCHOOL, TAG, { personType: 'student', remove: [S1, S2] }, ctx);
+    expect(r).toMatchObject({ removed: 1, notTagged: 1 });
+    expect(audit.commit.mock.calls[0][2][0].Delete.Key.entityKey).toBe(`TAG_ASSIGN#${SCHOOL}#student#${S1}#${TAG}`);
+  });
+
+  it('a hold that starts in the future is not shown as a current tag', async () => {
+    const { tags, ddb } = build({ tags: [tag(TAG)] });
+    ddb.query.mockImplementation(async (_c: unknown, _t: string, prefix: string) => ({
+      items: prefix.startsWith('TAG_ASSIGN#') ? [hold(TAG, S1, { startDate: '2999-01-01' })] : [],
+    }));
+    ddb.batchGetItems.mockResolvedValue([tag(TAG)]);
+    expect((await tags.studentTags(SCHOOL, S1, ctx)).items).toEqual([]);
+  });
+
+  it('a soft-deleted student cannot be tagged', async () => {
+    const { tags } = build({ tags: [tag(TAG)], students: [student(S1, { status: 'inactive' })] });
+    const r = await tags.updateTagMembers(SCHOOL, TAG, { personType: 'student', add: [S1], dryRun: true }, ctx);
+    expect(r.notFound).toEqual([S1]);
+  });
+});

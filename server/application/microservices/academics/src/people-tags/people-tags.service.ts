@@ -296,7 +296,8 @@ export class PeopleTagsService {
     const notFound = add.filter((id) => !atSchool.has(id) || !viewerSeesPerson(viewer, personType, id));
     const valid = add.filter((id) => !notFound.includes(id));
     const toAdd = valid.filter((id) => !holders.has(id));
-    const toRemove = remove.filter((id) => holders.has(id));
+    const outOfScope = remove.filter((id) => !viewerSeesPerson(viewer, personType, id));
+    const toRemove = remove.filter((id) => holders.has(id) && !outOfScope.includes(id));
     const result: PeopleTagMembersResultDto = {
       dryRun: !!dto.dryRun,
       added: toAdd.length,
@@ -396,7 +397,7 @@ export class PeopleTagsService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     });
     const today = await this.schoolToday(context);
-    const current = holds.filter((h) => !h.endDate || h.endDate >= today);
+    const current = holds.filter((h) => assignmentHolds(h, today));
     const tags = await this.dynamoDBClient.batchGetItems<PeopleTagEntity>(
       client,
       current.map((h) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.peopleTag(schoolId, h.tagId) })),
@@ -444,11 +445,11 @@ export class PeopleTagsService {
     return atSchool;
   }
 
-  /** The ids among `studentIds` that are live students of this school (not merged away). */
+  /** The ids among `studentIds` that are live students of this school (not merged away, and not deleted: `deleteStudent` sets status `inactive`). */
   async studentsAtSchool(client: DynamoDBDocumentClient, schoolId: string, studentIds: string[], tenantId: string): Promise<Set<string>> {
     if (studentIds.length === 0) return new Set();
     const found = await this.dynamoDBClient.batchGetItems<Student>(client, studentIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })));
-    return new Set(found.filter((s) => s.primarySchoolId === schoolId && !s.mergedIntoStudentId).map((s) => s.studentId));
+    return new Set(found.filter((s) => s.primarySchoolId === schoolId && !s.mergedIntoStudentId && s.status !== 'inactive').map((s) => s.studentId));
   }
 
   private assertNameFree(tags: PeopleTagEntity[], name: string, schoolId: string): void {
