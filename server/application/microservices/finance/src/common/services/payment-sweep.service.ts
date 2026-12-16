@@ -26,6 +26,8 @@ import { GatewayAdapterRegistryService } from '../../payment-gateways/adapters/g
 import { SequenceService } from './sequence.service';
 import { PaymentEntity } from '../entities/payment.entity';
 import { GatewayConfigEntity } from '../entities/gateway-config.entity';
+import { GatewaySecretsService } from '../../payment-gateways/gateway-secrets.service';
+import { resolveGatewayConfig } from '../../payment-gateways/payment-gateways.service';
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
 import type { GatewayVerifyResult } from '../../payment-gateways/adapters/gateway-adapter.interface';
 import { isLambdaRuntime } from '@app/common-utils';
@@ -51,6 +53,7 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly gatewayRegistry: GatewayAdapterRegistryService,
     private readonly sequenceService: SequenceService,
+    private readonly gatewaySecrets: GatewaySecretsService,
   ) {}
 
   onModuleInit() {
@@ -250,10 +253,14 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
         return null;
       }
 
-      const gatewayConfig = configResult.Item as GatewayConfigEntity;
-      if (!gatewayConfig.isEnabled) {
+      const row = configResult.Item as GatewayConfigEntity;
+      if (!row.isEnabled) {
         return null;
       }
+      const gatewayConfig = resolveGatewayConfig(
+        row,
+        row.credentialsRef ? await this.gatewaySecrets.getForJob(payment.tenantId, payment.schoolId, payment.gateway) : {},
+      );
 
       const adapter = this.gatewayRegistry.getAdapter(payment.gateway);
       const sessionId = payment.gatewaySessionId || payment.paymentId;

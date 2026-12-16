@@ -35,6 +35,8 @@ import { ContainerInfo } from "../interfaces/container-info";
 
 /** Must match DEFAULT_FLAG_PARAM_PREFIX in libs/common-utils/src/runtime-flags.ts. */
 export const CORE_FLAGS_PARAM_PREFIX = "/edforge/core-flags";
+/** Must equal GATEWAY_SECRETS_PREFIX in finance gateway-secrets.service.ts. */
+export const GATEWAY_SECRETS_PARAM_PREFIX = "/edforge/payment-gateways";
 import { EcsDynamoDB } from "./ecs-dynamodb";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
 import * as path from "path";
@@ -805,6 +807,20 @@ export class TenantTemplateStack extends cdk.Stack {
       }
     });
     this.abacRoles.set(info.name, abacRole);
+    if (info.name === 'finance') {
+      // #1943 — per-school payment gateway credentials are SSM SecureStrings
+      // (aws/ssm key) under the caller's own tenant tag, never in the table.
+      const stack = cdk.Stack.of(this);
+      abacRole.addToPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["ssm:GetParameter", "ssm:PutParameter"],
+          resources: [
+            `arn:aws:ssm:${stack.region}:${stack.account}:parameter${GATEWAY_SECRETS_PARAM_PREFIX}/\${aws:PrincipalTag/tenant}/*`,
+          ],
+        })
+      );
+    }
     // Add Cognito permissions for Identity service (Cognito-first pattern)
     // Identity service needs to read user information from Cognito User Pool
     if (info.name === 'identity') {
