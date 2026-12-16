@@ -217,8 +217,9 @@ describe('approveSignup, reemitStuck, applyProvisionResult', () => {
   it('a successful provision keeps the terms consent under the tenant id, without the e-mail or the full IP', async () => {
     const ok = setup({ GetCommand: () => ({ Item: pendingReq({ status: 'approved', termsVersion: '2026-12-v1', termsAcceptedAt: '2026-12-16T10:00:00.000Z', termsIpPrefix: '203.0.113.0/24' }) }) });
     await applyProvisionResult({ signupId: 'sid-1', tenantId: '11111111-2222-4333-8444-555555555555', success: true }, ok.deps);
-    const consent = ok.transactions().find((i: any) => i.Put?.Item.sk?.startsWith('CONSENT#')).Put.Item;
-    expect(consent).toEqual({
+    const put = ok.transactions().find((i: any) => i.Put?.Item.sk?.startsWith('CONSENT#')).Put;
+    expect(put.ConditionExpression).toBe('attribute_not_exists(pk)');
+    expect(put.Item).toEqual({
       pk: '11111111-2222-4333-8444-555555555555', sk: 'CONSENT#terms#2026-12-v1', termsVersion: '2026-12-v1',
       acceptedAt: '2026-12-16T10:00:00.000Z', ipPrefix: '203.0.113.0/24', signupId: 'sid-1', source: 'signup',
     });
