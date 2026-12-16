@@ -46,6 +46,9 @@ function fakeTable(rows: Row[], opts: { failUpdateFor?: string; failDelete?: boo
       if (name === 'UpdateCommand') { applyUpdate(input); return {}; }
       if (name === 'DeleteCommand') {
         if (opts.failDelete) throw new Error('delete down');
+        if (input.ConditionExpression !== 'begins_with(sk, :o)' || !String(input.Key.sk).startsWith(input.ExpressionAttributeValues[':o'])) {
+          throw Object.assign(new Error('cc'), { name: 'ConditionalCheckFailedException' });
+        }
         byKey.delete(`${input.Key.pk}|${input.Key.sk}`); return {};
       }
       if (name === 'TransactWriteCommand') {
@@ -211,6 +214,9 @@ describe('runPlanClock', () => {
     expect(second).toMatchObject({ trialsEnded: 0, eventsSent: 1, eventsPending: 0, failures: [] });
     expect(emitted).toEqual([{ detailType: PLAN_LIFECYCLE_CHANGED, detail: expect.objectContaining({ tenantId: 'tenant-end', to: 'active', eventId: outbox[0].detail.eventId }) }]);
     expect(table.all().some((r) => String(r.sk).startsWith('OUTBOX#'))).toBe(false);
+    const deletes = table.sent.filter((c) => c.name === 'DeleteCommand');
+    expect(deletes.length).toBeGreaterThan(0);
+    for (const d of deletes) expect(d.input).toMatchObject({ ConditionExpression: 'begins_with(sk, :o)', ExpressionAttributeValues: { ':o': 'OUTBOX#' } });
 
     const third: PlanEvent[] = [];
     await runPlanClock(deps(table, third), config);
