@@ -11,10 +11,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
-import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -199,7 +196,7 @@ export class TenantLifecycleLambdas extends Construct {
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
       logRetention: logs.RetentionDays.ONE_MONTH,
-      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupApproved). Refuses anything not email_verified.',
+      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
       environment: {
         PLATFORM_TABLE_NAME: signup.platformTableName,
         EVENT_BUS_NAME: bus.eventBusName,
@@ -218,15 +215,7 @@ export class TenantLifecycleLambdas extends Construct {
       retentionPeriod: cdk.Duration.days(14),
       enforceSSL: true,
     });
-    new cloudwatch.Alarm(this, 'SignupProvisionerDlqAlarm', {
-      alarmName: `${SIGNUP_PROVISIONER_FUNCTION_NAME}-dlq-not-empty`,
-      alarmDescription: 'A verified sign-up could not be provisioned and is parked in the DLQ.',
-      metric: dlq.metricApproximateNumberOfMessagesVisible({ period: cdk.Duration.minutes(5), statistic: 'Maximum' }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(new cwActions.SnsAction(sns.Topic.fromTopicArn(this, 'SignupAlertTopic', alertTopicArn)));
+    // No alarm of its own (alarm budget, cost-redesign C0.4): analytics-stack folds this queue's depth into edforge-control-plane-functions-errors.
 
     new events.Rule(this, 'SignupProvisionerRule', {
       ruleName: SIGNUP_PROVISIONER_FUNCTION_NAME,
