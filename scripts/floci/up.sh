@@ -29,7 +29,10 @@ NET="${FLOCI_NETWORK:-floci_default}"
 floci_start() { # IAM enforcement true|false
   docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
   docker rm -f floci >/dev/null 2>&1 || true
-  docker run -d --name floci --network "$NET" --network-alias floci -p 4566:4566 \
+  # The second alias lets cdk publish to the asset bucket by virtual-hosted S3 name
+  # when Floci is reached as http://floci:4566 (Cloud Build) rather than localhost.
+  docker run -d --name floci --network "$NET" --network-alias floci \
+    --network-alias "cdk-hnb659fds-assets-$CDK_DEFAULT_ACCOUNT-$CDK_DEFAULT_REGION.floci" -p 4566:4566 \
     -v /var/run/docker.sock:/var/run/docker.sock -v floci-data:/app/data \
     -e FLOCI_STORAGE_MODE=persistent -e FLOCI_SERVICES_DOCKER_NETWORK="$NET" \
     -e FLOCI_HOSTNAME=floci -e FLOCI_BASE_URL=http://floci:4566 \
