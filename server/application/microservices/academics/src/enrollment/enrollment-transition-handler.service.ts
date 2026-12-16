@@ -122,8 +122,10 @@ export class EnrollmentTransitionHandlerService {
       // Belt-and-suspenders: GSI10 is already sparse (only rows with
       // priorEnrollmentId carry the keys), but filter on status too so
       // a future non-provisional use of GSI10 doesn't double-flip.
-      '#status = :provisional',
-      { ':provisional': 'provisional' },
+      // This is the system client and the GSI10 key has no tenant segment, so
+      // the tenant filter is the only thing that keeps the read to one tenant.
+      '#status = :provisional AND tenantId = :tenantId',
+      { ':provisional': 'provisional', ':tenantId': tenantId },
       { '#status': 'status' },
       100,
     );

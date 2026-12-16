@@ -538,8 +538,7 @@ export class StaffAssignmentController {
     @Req() req: Request
   ): Promise<void> {
     const context = this.buildContext(tenant, req);
-    const effectiveEndDate = endDate || new Date().toISOString().split('T')[0];
-    return this.assignmentService.endAssignment(staffId, assignmentId, effectiveEndDate, context);
+    return this.assignmentService.endAssignment(staffId, assignmentId, endDate, context);
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

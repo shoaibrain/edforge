@@ -173,6 +173,16 @@ describe('EnrollmentWebhookController', () => {
       .expect(HttpStatus.BAD_REQUEST);
   });
 
+  it('should return 400 when enrollmentDate is missing, instead of billing from the UTC date', async () => {
+    const { enrollmentDate, ...noDate } = validPayload;
+    await request(app.getHttpServer())
+      .post('/internal/webhooks/enrollment-completed')
+      .set('x-internal-api-key', VALID_API_KEY)
+      .set('Authorization', 'Bearer jwt')
+      .send(noDate)
+      .expect(HttpStatus.BAD_REQUEST);
+  });
+
   // --------------------------------------------------------------------------
   // enrollmentType normalization: 'new' → 'new_admission'
   // --------------------------------------------------------------------------
