@@ -209,14 +209,28 @@ describe('draftDueInvoices', () => {
     expect(later.invoicesDrafted).toBe(1);
   });
 
-  it('a year at or under the free students closes with no invoice', async () => {
+  it('a fully counted year at or under the free students closes with no invoice', async () => {
     const start = addDays(TODAY, -365);
-    const table = fakeTable(paidSchool(start, { [addDays(start, 5)]: 45 }));
+    const table = fakeTable(paidSchool(start, everyDay(start, 40, { [addDays(start, 5)]: 45 })));
     const s = emptySummary();
     await draftDueInvoices(deps(table), { pricePerStudentNpr: 150, freeStudents: 50 }, s);
     expect(s).toMatchObject({ invoicesDrafted: 0, periodsClosedFree: 1 });
     expect(table.all().some((r) => String(r.sk).startsWith('INVOICE#'))).toBe(false);
     expect(table.row(T, 'BILLING')!.periodStartsOn).toBe(TODAY);
+  });
+
+  it('a partly counted year under the free students is a 0 draft for review, not a free close, and cannot be issued', async () => {
+    const start = addDays(TODAY, -365);
+    const table = fakeTable(paidSchool(start, { [addDays(start, 5)]: 45 }));
+    const logs: string[] = [];
+    const s = emptySummary();
+    await draftDueInvoices(deps(table, logs), { pricePerStudentNpr: 150, freeStudents: 50 }, s);
+    expect(s).toMatchObject({ invoicesDrafted: 1, periodsClosedFree: 0, draftsIncomplete: 1, failures: [] });
+    const sk = `INVOICE#${start}`;
+    expect(table.row(T, sk)).toMatchObject({ status: 'draft', amountNpr: 0, coverageComplete: false, snapshotDays: 1 });
+    expect(table.all().find((r) => r.kind === 'BILLING_YEAR_CLOSED')).toMatchObject({ invoiceSk: sk });
+    expect(logs.some((l) => l.includes('within the free allowance'))).toBe(true);
+    await expect(issueInvoice(deps(table), T, sk, 'shoaib', '2083-84', 30, { acceptIncompleteCoverage: true })).rejects.toThrow('charges 0');
   });
 
   it('a year with no snapshot is a failure (the count job did not run) and stays due', async () => {
