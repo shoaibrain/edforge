@@ -26,6 +26,8 @@ steps:
   - name: 'gcr.io/cloud-builders/git'
     id: 'resolve-base'
     entrypoint: 'bash'
+    env:
+      - 'GATE_TIMEOUT=300'
     args:
       - '-c'
       - |
@@ -37,6 +39,7 @@ steps:
     waitFor: ['resolve-base']
     entrypoint: 'bash'
     env:
+      - 'GATE_TIMEOUT=2100'
       - 'CI=true'
       - 'JEST_WORKERS=2'
       - 'JEST_HEAP_MB=3072'
@@ -53,6 +56,7 @@ steps:
     waitFor: ['resolve-base']
     entrypoint: 'bash'
     env:
+      - 'GATE_TIMEOUT=900'
       - 'PR_GATES_PY_ONLY=1'
     args:
       - '-euo'
@@ -75,21 +79,25 @@ steps:
             BASE="$(cat /workspace/.ci-base-sha)"
             if [ -z "$$BASE" ]; then echo "FAIL: PR base unresolved; refusing to scan only part of the PR (fail closed)"; exit 1; fi
             RANGE="$$BASE..HEAD"
-            gitleaks detect --source . --config .gitleaks.toml --log-opts="$$RANGE" --redact --verbose
+            timeout 540 gitleaks detect --source . --config .gitleaks.toml --log-opts="$$RANGE" --redact --verbose
           )
           echo $$? > /workspace/ci/secret-scan.rc
         ) 2>&1 | tee /workspace/ci/secret-scan.log
 
-  # Always last. Fails the build when any gate above failed, and posts the redacted tail of
+  # Always last. Each gate is cut off by `timeout` inside gate-capture.sh (GATE_TIMEOUT, shorter
+  # than the build's), so a hung gate is counted as failed with its partial log and this step
+  # still runs. No step uses allowFailure: its interplay with waitFor is not documented.
+  # Fails the build when any gate above failed, and posts the redacted tail of
   # each failing gate as one PR comment so agents can read it. It posts as the CI GitHub App
   # (secrets edforge-ci-app-id and edforge-ci-app-key, one-hour tokens limited to PR comments);
   # without them the comment is skipped and the build still fails.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim'
     id: 'report'
-    waitFor: ['pr-gates', 'authorizer-python', 'secret-scan']
+    waitFor: ['resolve-base', 'pr-gates', 'authorizer-python', 'secret-scan']
     entrypoint: 'bash'
     env:
       - 'REPO=shoaibrain/edforge'
+      - 'EXPECTED_GATES=resolve-base,pr-gates,authorizer-python,secret-scan'
       - 'PR_NUMBER=$_PR_NUMBER'
       - 'COMMIT_SHA=$COMMIT_SHA'
       - 'BUILD_ID=$BUILD_ID'

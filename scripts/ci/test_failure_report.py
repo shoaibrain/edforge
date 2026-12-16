@@ -70,6 +70,11 @@ class Report(unittest.TestCase):
         self.write("b", 3, "boom")
         self.assertEqual(self.run_main(), 1)
 
+    def test_a_gate_with_no_result_counts_as_failed(self):
+        self.write("a", 0, "ok")
+        self.assertEqual(self.run_main({"EXPECTED_GATES": "a,b"}), 1)
+        self.assertEqual(fr.collect(self.dir, ["a", "b"]), [("a", 0), ("b", 127)])
+
     def test_comment_is_redacted_and_bounded(self):
         self.write("b", 1, "\n".join(f"line {i} user@example.invalid" for i in range(500)))
         body = fr.build_comment([("b", 1, fr.tail(os.path.join(self.dir, "b.log")))], "a" * 40, "build-1234567")
@@ -126,6 +131,13 @@ class Capture(unittest.TestCase):
             self.assertEqual(open(os.path.join(d, "okgate.rc")).read().strip(), "0")
             self.assertEqual(open(os.path.join(d, "badgate.rc")).read().strip(), "7")
             self.assertIn("oops", open(os.path.join(d, "badgate.log")).read())
+
+    def test_capture_cuts_off_a_hung_gate(self):
+        d = tempfile.mkdtemp()
+        env = dict(os.environ, CI_CAPTURE_DIR=d, GATE_TIMEOUT="1")
+        r = subprocess.run(["bash", os.path.join(os.path.dirname(__file__), "gate-capture.sh"), "slow", "--", "sleep", "30"], env=env, timeout=20)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(open(os.path.join(d, "slow.rc")).read().strip(), "124")
 
     def test_capture_rejects_a_bad_gate_id(self):
         r = subprocess.run(["bash", os.path.join(HERE, "gate-capture.sh"), "../x", "--", "true"], capture_output=True, text=True)
