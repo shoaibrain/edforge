@@ -70,6 +70,8 @@ import {
   updateStudentDtoToEntity,
 } from '../common/mappers';
 import { EnrollmentService } from '../enrollment/enrollment.service';
+import { SectionsService } from '../sections/sections.service';
+import { SectionEnrollmentService } from '../sections/section-enrollment.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
@@ -80,7 +82,7 @@ import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
-import { classifyGenericRows, genericImportResult, genericJobCounts, returningMatch } from './generic-import';
+import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCounts, returningMatch, type ClassifiedRow } from './generic-import';
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
@@ -190,6 +192,10 @@ export class StudentsService {
     private readonly iemisImportJobsService: IemisImportJobsService,
     @Optional() private readonly auditService?: AcademicAuditService,
     @Optional() private readonly contactsService?: ContactsService,
+    @Optional() @Inject(forwardRef(() => SectionsService))
+    private readonly sectionsService?: SectionsService,
+    @Optional() @Inject(forwardRef(() => SectionEnrollmentService))
+    private readonly sectionEnrollmentService?: SectionEnrollmentService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -2339,14 +2345,19 @@ export class StudentsService {
     // ACAD-6.B06 — a row naming the same child as an earlier row is held back only under enforce.
     const repeatedMode = await academicFlag('acadImportRepeatedRows', context.tenantId);
     const returning = await this.importReturningMatch(context.tenantId);
+    const classrooms = year && rows.some((r) => String(r.section ?? r.sectionName ?? '').trim())
+      ? classroomIndex(await this.importClassrooms().openClassroomsInYear(schoolId, year.yearId, context))
+      : undefined;
     const classified = classifyGenericRows(rows, schoolId, await this.schoolRoster(client, context.tenantId, schoolId), {
       holdRepeatedRows: repeatedMode === 'enforce',
       ...(returning && { returning: { yearChosen: !!year } }),
+      ...(classrooms && { classrooms }),
     });
     if (classified.some((r) => r.reasons.some((x) => x.code === 'repeated_in_file'))) {
       flaggedRefusal(repeatedMode, 'AcadImportRepeatedRows', { Route: options.dryRun ? 'students.import.dryRun' : 'students.import' });
     }
     let enrolled = 0;
+    let placed = 0;
     if (!options.dryRun) {
       const schoolCache = new RequestScopedSchoolCache(this.identityClient);
       const toCreate = classified.filter((r) => r.outcome === 'new');
@@ -2376,12 +2387,52 @@ export class StudentsService {
             enrolled++;
           } catch (enrollErr) {
             r.reasons.push({ code: 'enrollment_failed', field: 'enrollment', message: `Student created but enrollment failed: ${(enrollErr as Error).message}` });
+            continue;
           }
+          if (await this.placeImportRow(r, schoolId, context)) placed++;
         }
       }
-      if (year) enrolled += await this.reEnrollImportRows(classified.filter((r) => r.outcome === 'update'), schoolId, year, context);
+      if (year) {
+        const returningRows = classified.filter((r) => r.outcome === 'update');
+        enrolled += await this.reEnrollImportRows(returningRows, schoolId, year, context);
+        const toPlace = [...returningRows.filter((x) => x.outcome === 'update'), ...classified.filter((r) => r.outcome === 'skip' && r.sectionIds?.length)];
+        for (const r of toPlace) {
+          if (await this.placeImportRow(r, schoolId, context)) placed++;
+        }
+      }
     }
-    return genericImportResult(classified, !!options.dryRun, enrolled);
+    return genericImportResult(classified, !!options.dryRun, enrolled, classrooms ? placed : undefined);
+  }
+
+  private importClassrooms(): SectionsService {
+    if (!this.sectionsService) throw new Error('SectionsService is not wired into StudentsService');
+    return this.sectionsService;
+  }
+
+  /**
+   * Join an import row's student to each classroom of its section, through
+   * the one-student enroll with all its checks. A classroom the student is
+   * already in counts as joined, so a rerun converges. A refusal is kept on
+   * the row as a warning; the student and their year enrollment stay.
+   * Returns whether the student is in at least one of the classrooms.
+   */
+  private async placeImportRow(r: ClassifiedRow, schoolId: string, context: RequestContext): Promise<boolean> {
+    if (!r.sectionIds?.length || !r.studentId) return false;
+    if (!this.sectionEnrollmentService) throw new Error('SectionEnrollmentService is not wired into StudentsService');
+    const refused: string[] = [];
+    for (const sectionId of r.sectionIds) {
+      try {
+        await this.sectionEnrollmentService.enrollStudent(sectionId, schoolId, r.studentId, context);
+      } catch (err) {
+        const code = (err as { response?: { code?: string } }).response?.code;
+        if (code === 'SECTION_STUDENT_ALREADY_ENROLLED') continue;
+        refused.push(code ?? (err as Error).message);
+      }
+    }
+    if (refused.length) {
+      r.reasons.push({ code: 'section_enroll_failed', field: 'section', message: `Joined ${r.sectionIds.length - refused.length} of ${r.sectionIds.length} classrooms; refused: ${[...new Set(refused)].join(', ')}` });
+    }
+    return refused.length < r.sectionIds.length;
   }
 
   /** ACAD-6.B07 (#1263.2) — whether imports re-enroll a returning student's record (`acadImportReturningMatch`, default off). */
