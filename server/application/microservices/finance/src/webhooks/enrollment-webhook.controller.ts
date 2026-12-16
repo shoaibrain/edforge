@@ -44,7 +44,7 @@ const enrollmentCompletedSchema = z.object({
   // Accepts both academics ('new') and finance ('new_admission') enum values.
   // Normalized to 'new_admission' in the handler before passing to billing service.
   enrollmentType: z.enum(['new', 'new_admission', 'transfer', 'returning', 're_enrollment']).optional(),
-  enrollmentDate: z.string().optional(),
+  enrollmentDate: z.string(),
   termStartDate: z.string().optional(),
   termEndDate: z.string().optional(),
   entrySource: z.enum(['admission', 'transfer', 'import']).optional(),
@@ -122,7 +122,7 @@ export class EnrollmentWebhookController {
         schoolId: event.schoolId,
         studentId: event.studentId,
         gradeLevel: event.gradeLevel,
-        enrollmentDate: event.enrollmentDate || new Date().toISOString().split('T')[0],
+        enrollmentDate: event.enrollmentDate,
         academicYearId: event.academicYearId,
         studentName: event.studentName,
         enrollmentId: event.enrollmentId,

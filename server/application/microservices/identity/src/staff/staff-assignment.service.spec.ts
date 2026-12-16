@@ -387,6 +387,25 @@ describe('StaffAssignmentService', () => {
       );
     });
 
+    it("ends on the school's day, not the UTC day, when no date is given (01:45 in Kathmandu is still the previous UTC day)", async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T20:00:00Z'));
+      try {
+        mockDynamoDBClient.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) =>
+          key.includes('ASSIGN#') ? { id: 'assign-1', staffId: 'staff-1', schoolId: 'school-1', assignmentStatus: 'active' }
+            : { regional: { defaultTimezone: 'Asia/Kathmandu' } });
+        mockDynamoDBClient.updateItem.mockResolvedValue(undefined);
+
+        await service.endAssignment('staff-1', 'assign-1', undefined, mockContext);
+
+        expect(mockDynamoDBClient.updateItem).toHaveBeenCalledWith(
+          'mock-client', 'tenant-1', expect.stringContaining('ASSIGN#assign-1'), expect.any(String),
+          expect.objectContaining({ ':endDate': '2026-12-16' }),
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('should throw NotFoundException when assignment not found', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 

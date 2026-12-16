@@ -394,7 +394,11 @@ export class StudentsService {
     }
 
     // Convert DTO to entity fields using mapper
-    const entityData = createStudentDtoToEntity(createStudentDto);
+    const entityData = createStudentDtoToEntity({
+      ...createStudentDto,
+      enrollmentDate: createStudentDto.enrollmentDate
+        || localIsoDate(await Promise.resolve(this.identityClient.getTenantTimezone?.(context)).catch(() => null) ?? null),
+    });
 
     // Prepare guardians with IDs (from DTO guardians)
     // CORE-5.B07 (GP-02) — the client's hasPortalAccess is a request, stored as

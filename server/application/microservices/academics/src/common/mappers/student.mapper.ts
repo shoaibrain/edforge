@@ -212,7 +212,7 @@ export function createStudentDtoToEntity(dto: CreateStudentDto): Partial<Student
     primarySchoolId: dto.schoolId,  // schoolId -> primarySchoolId
     currentGradeLevel: dto.currentGradeLevel,
     status: 'active',
-    enrollmentDate: dto.enrollmentDate || new Date().toISOString().split('T')[0],
+    enrollmentDate: dto.enrollmentDate,
     previousSchool: sanitizeField(dto.previousSchool),
     residency: dto.residency,
     transportRouteId: sanitizeField(dto.transportRouteId),
