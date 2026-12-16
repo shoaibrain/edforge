@@ -285,6 +285,21 @@ export const shiftProfileResponseSchema = z.object({
 });
 export type ShiftProfileResponseDto = z.infer<typeof shiftProfileResponseSchema>;
 
+/** Most days one shift-profile range read answers (six weeks: a month view with its edges). */
+export const SHIFT_PROFILE_RANGE_MAX_DAYS = 42;
+
+/**
+ * `GET /schools/:schoolId/shift-profile?from=&to=` (FE#1254): the profile of
+ * each date in the range that falls inside one of the school's academic
+ * years, in date order. Dates outside every year are left out.
+ */
+export const shiftProfileRangeResponseSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  items: z.array(shiftProfileResponseSchema),
+});
+export type ShiftProfileRangeResponseDto = z.infer<typeof shiftProfileRangeResponseSchema>;
+
 // ============================================
 // Set Default Schedule Schema
 // ============================================
