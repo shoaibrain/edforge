@@ -2,8 +2,8 @@
  * #1972 — per-tenant snapshot and restore. Point-in-time recovery restores a
  * whole table; this exports or imports one tenant's partition.
  *
- *   npx tsx scripts/tenant/snapshot.ts export --tenant <id> --tables a,b,c --out <dir> [--bucket <name> --prefix <key>]
- *   npx tsx scripts/tenant/snapshot.ts import --tenant <id> --tables a,b,c --in <dir> [--execute]
+ *   npx tsx scripts/tenant/snapshot.ts export --tenant <id> --tables a,b,c --out <dir> --confirm-quiet [--bucket <name> --bucket-owner <account> --prefix <key>]
+ *   npx tsx scripts/tenant/snapshot.ts import --tenant <id> --tables a,b,c --in <dir> [--execute [--delete-extra]]
  *
  * The base tables are keyed by the bare tenant id, so one Query per table reads
  * exactly one tenant. Export writes one `<table>.jsonl` file per table (DynamoDB
@@ -13,8 +13,24 @@
  * tenant can never write into another. Import overwrites items with the same
  * key and never deletes anything.
  *
+ * Not a point-in-time snapshot. Each table is read one page at a time, one
+ * table after another, so concurrent writes can leave tables that disagree
+ * (an invoice without its payment). Export therefore needs --confirm-quiet:
+ * the operator states that writes for this tenant are stopped. For a
+ * guaranteed point in time, export from point-in-time recovery to S3 and
+ * filter by tenant instead.
+ *
+ * Import checks manifest.json first (same tenant, same line counts) and its
+ * dry run lists, per table, the keys that exist now but are not in the
+ * snapshot. Those rows are left alone unless --delete-extra is also given with
+ * --execute, because a restore that keeps rows created after the snapshot
+ * gives a mixed state. The tables have no DynamoDB streams, so an import
+ * triggers nothing downstream and is safe to run again.
+ *
  * The output holds personal data: it goes to the --out directory you name
- * (never the repository) and to a private bucket.
+ * (never the repository; created 0700, files 0600) and to a private bucket
+ * you name with --bucket-owner, so a mistyped bucket cannot send it to
+ * another account.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,8 +44,11 @@ export interface Args {
   tables: string[];
   dir: string;
   bucket?: string;
+  bucketOwner?: string;
   prefix: string;
   execute: boolean;
+  deleteExtra: boolean;
+  confirmQuiet: boolean;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -37,13 +56,24 @@ export function parseArgs(argv: string[]): Args {
   if (mode !== 'export' && mode !== 'import') throw new Error('usage: snapshot.ts export|import --tenant <id> --tables a,b --out|--in <dir>');
   const get = (flag: string): string | undefined => {
     const i = rest.indexOf(flag);
-    return i >= 0 ? rest[i + 1] : undefined;
+    if (i < 0) return undefined;
+    const value = rest[i + 1];
+    if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value`);
+    return value;
   };
   const tenantId = get('--tenant');
   const tables = get('--tables')?.split(',').filter(Boolean) ?? [];
   const dir = get(mode === 'export' ? '--out' : '--in');
   if (!tenantId || tables.length === 0 || !dir) throw new Error('--tenant, --tables and ' + (mode === 'export' ? '--out' : '--in') + ' are required');
-  return { mode, tenantId, tables, dir, bucket: get('--bucket'), prefix: get('--prefix') ?? `tenant-snapshots/${tenantId}`, execute: rest.includes('--execute') };
+  const bucket = get('--bucket');
+  const bucketOwner = get('--bucket-owner');
+  if (bucket && !bucketOwner) throw new Error('--bucket needs --bucket-owner (the account id that owns it)');
+  const execute = rest.includes('--execute');
+  const deleteExtra = rest.includes('--delete-extra');
+  if (deleteExtra && (mode !== 'import' || !execute)) throw new Error('--delete-extra only applies to import with --execute');
+  const confirmQuiet = rest.includes('--confirm-quiet');
+  if (mode === 'export' && !confirmQuiet) throw new Error('export reads tables one after another and is not a point in time: stop writes for the tenant and pass --confirm-quiet');
+  return { mode, tenantId, tables, dir, bucket, bucketOwner, prefix: get('--prefix') ?? `tenant-snapshots/${tenantId}`, execute, deleteExtra, confirmQuiet };
 }
 
 /** Lines of one table file that belong to the tenant; throws on the first line that does not. */
@@ -56,6 +86,27 @@ export function parseSnapshotLines(text: string, tenantId: string): Item[] {
     items.push(item);
   });
   return items;
+}
+
+export interface Manifest {
+  tenantId: string;
+  counts: Record<string, number>;
+}
+
+/** Throws unless the manifest names this tenant and every table file has the counted number of lines. */
+export function checkManifest(manifest: Manifest, tenantId: string, lineCounts: Record<string, number>): void {
+  if (manifest.tenantId !== tenantId) throw new Error(`manifest is for tenant ${manifest.tenantId}, not ${tenantId}`);
+  for (const [table, count] of Object.entries(lineCounts)) {
+    if (manifest.counts[table] !== count) throw new Error(`${table}: manifest counts ${manifest.counts[table]} items but the file has ${count}`);
+  }
+}
+
+export const keyOf = (item: Item): string => `${item.tenantId?.S}|${item.entityKey?.S}`;
+
+/** Keys present in the table now that the snapshot does not hold. */
+export function extraKeys(current: string[], snapshot: Item[]): string[] {
+  const kept = new Set(snapshot.map(keyOf));
+  return current.filter((k) => !kept.has(k));
 }
 
 export function chunk<T>(items: T[], size: number): T[][] {
@@ -81,6 +132,36 @@ async function exportTable(db: DynamoDBClient, table: string, tenantId: string):
   return items;
 }
 
+async function currentKeys(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
+  const keys: Item[] = [];
+  let startKey: Item | undefined;
+  do {
+    const page = await db.send(new QueryCommand({
+      TableName: table,
+      KeyConditionExpression: 'tenantId = :t',
+      ExpressionAttributeValues: { ':t': { S: tenantId } },
+      ProjectionExpression: 'tenantId, entityKey',
+      ExclusiveStartKey: startKey,
+      ConsistentRead: true,
+    }));
+    keys.push(...((page.Items ?? []) as Item[]));
+    startKey = page.LastEvaluatedKey as Item | undefined;
+  } while (startKey);
+  return keys;
+}
+
+async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Promise<void> {
+  for (const batch of chunk(keys, 25)) {
+    let pending: Record<string, { DeleteRequest: { Key: Item } }[]> = { [table]: batch.map((Key) => ({ DeleteRequest: { Key } })) };
+    for (let attempt = 0; attempt < 6 && Object.keys(pending).length > 0; attempt++) {
+      const res = await db.send(new BatchWriteItemCommand({ RequestItems: pending }));
+      pending = (res.UnprocessedItems ?? {}) as typeof pending;
+      if (Object.keys(pending).length > 0) await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
+    }
+    if (Object.keys(pending).length > 0) throw new Error(`${table}: keys still undeleted after retries; stop and check the table`);
+  }
+}
+
 async function importItems(db: DynamoDBClient, table: string, items: Item[]): Promise<void> {
   for (const batch of chunk(items, 25)) {
     let pending: Record<string, { PutRequest: { Item: Item } }[]> = { [table]: batch.map((Item) => ({ PutRequest: { Item } })) };
@@ -96,38 +177,51 @@ async function importItems(db: DynamoDBClient, table: string, items: Item[]): Pr
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const db = new DynamoDBClient({});
-  fs.mkdirSync(args.dir, { recursive: true });
+  fs.mkdirSync(args.dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(args.dir, 0o700);
 
   if (args.mode === 'export') {
     const counts: Record<string, number> = {};
     for (const table of args.tables) {
       const items = await exportTable(db, table, args.tenantId);
-      fs.writeFileSync(path.join(args.dir, `${table}.jsonl`), items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : ''));
+      fs.writeFileSync(path.join(args.dir, `${table}.jsonl`), items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : ''), { mode: 0o600 });
       counts[table] = items.length;
     }
-    fs.writeFileSync(path.join(args.dir, 'manifest.json'), JSON.stringify({ tenantId: args.tenantId, takenAt: new Date().toISOString(), counts }, null, 2));
+    fs.writeFileSync(path.join(args.dir, 'manifest.json'), JSON.stringify({ tenantId: args.tenantId, takenAt: new Date().toISOString(), counts }, null, 2), { mode: 0o600 });
     console.error(`exported ${JSON.stringify(counts)} to ${args.dir}`);
     if (args.bucket) {
       const { S3Client, PutObjectCommand } = await import('@aws-sdk/client-s3');
       const s3 = new S3Client({});
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       for (const file of fs.readdirSync(args.dir)) {
-        await s3.send(new PutObjectCommand({ Bucket: args.bucket, Key: `${args.prefix}/${stamp}/${file}`, Body: fs.readFileSync(path.join(args.dir, file)), ServerSideEncryption: 'AES256' }));
+        await s3.send(new PutObjectCommand({ Bucket: args.bucket, Key: `${args.prefix}/${stamp}/${file}`, Body: fs.readFileSync(path.join(args.dir, file)), ServerSideEncryption: 'AES256', ExpectedBucketOwner: args.bucketOwner }));
       }
       console.error(`uploaded to s3://${args.bucket}/${args.prefix}/${stamp}/`);
     }
     return;
   }
 
+  const manifest = JSON.parse(fs.readFileSync(path.join(args.dir, 'manifest.json'), 'utf8')) as Manifest;
+  const snapshots: Record<string, Item[]> = {};
   for (const table of args.tables) {
-    const file = path.join(args.dir, `${table}.jsonl`);
-    const items = parseSnapshotLines(fs.readFileSync(file, 'utf8'), args.tenantId);
-    if (!args.execute) {
-      console.error(`dry run: would write ${items.length} items to ${table}`);
-      continue;
-    }
+    snapshots[table] = parseSnapshotLines(fs.readFileSync(path.join(args.dir, `${table}.jsonl`), 'utf8'), args.tenantId);
+  }
+  checkManifest(manifest, args.tenantId, Object.fromEntries(Object.entries(snapshots).map(([t, items]) => [t, items.length])));
+
+  for (const table of args.tables) {
+    const items = snapshots[table];
+    const keys = await currentKeys(db, table, args.tenantId);
+    const extra = extraKeys(keys.map(keyOf), items);
+    console.error(`${table}: ${items.length} items in the snapshot, ${extra.length} rows in the table that the snapshot does not hold`);
+    if (extra.length > 0) console.error(extra.slice(0, 20).map((k) => `  extra ${k.split('|')[1]}`).join('\n') + (extra.length > 20 ? `\n  ... and ${extra.length - 20} more` : ''));
+    if (!args.execute) continue;
     await importItems(db, table, items);
     console.error(`wrote ${items.length} items to ${table}`);
+    if (args.deleteExtra && extra.length > 0) {
+      const gone = new Set(extra);
+      await deleteKeys(db, table, keys.filter((k) => gone.has(keyOf(k))));
+      console.error(`deleted ${extra.length} rows from ${table}`);
+    }
   }
 }
 
