@@ -18,7 +18,7 @@ function deps(responses: Record<string, (c: any) => any> = {}) {
   return { d, sent, mail };
 }
 const body = (o: object) => ({ body: JSON.stringify(o), requestContext: { http: { sourceIp: '203.0.113.7' } } });
-const good = { schoolName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON', emisSchoolCode: 'ab-123', captchaToken: 'ok' };
+const good = { schoolName: 'Saraswati School', email: 'head@school.edu.np', country: 'NPL', archetype: 'PABSON', emisSchoolCode: 'ab-123', captchaToken: 'ok', acceptTerms: true, termsVersion: '2026-12-v1' };
 
 describe('public sign-up handler', () => {
   it('accepts a valid request with 202 and sends the verification mail', async () => {
@@ -30,6 +30,8 @@ describe('public sign-up handler', () => {
 
   it('maps expected failures to their status and never leaks internals', async () => {
     expect((await buildApiHandler(deps().d)(body({ ...good, captchaToken: 'bad' }))).statusCode).toBe(400);
+    expect((await buildApiHandler(deps().d)(body({ ...good, acceptTerms: 'yes' }))).statusCode).toBe(400);
+    expect((await buildApiHandler(deps().d)(body({ ...good, termsVersion: 'old' }))).statusCode).toBe(400);
     expect((await buildApiHandler(deps().d)({ body: '{not json' })).statusCode).toBe(400);
     expect((await buildApiHandler(deps().d)({ body: 'x'.repeat(5000) })).statusCode).toBe(400);
     const limited = deps({ UpdateCommand: () => { throw Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' }); } });
