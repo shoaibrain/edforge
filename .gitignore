@@ -133,3 +133,5 @@ edforge-saas-frontend/
 # Recorded owner decisions (Platform Core POL-01..13 and earlier ADR-style notes,
 # which were force-added before this line existed). Same allowlist convention.
 !/docs/decisions/
+__pycache__/
+*.pyc
