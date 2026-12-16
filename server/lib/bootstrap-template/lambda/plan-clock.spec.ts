@@ -8,7 +8,7 @@ const TODAY = '2026-12-17';
 type Row = Record<string, any>;
 
 /** A tiny in-memory platform table: GSI1 queries by key range and conditional writes that check state and version. */
-function fakeTable(rows: Row[], opts: { failUpdateFor?: string } = {}) {
+function fakeTable(rows: Row[], opts: { failUpdateFor?: string; failDelete?: boolean } = {}) {
   const sent: any[] = [];
   const byKey = new Map(rows.map((r) => [`${r.pk}|${r.sk}`, { ...r }]));
   const conflict = () => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' });
@@ -39,15 +39,21 @@ function fakeTable(rows: Row[], opts: { failUpdateFor?: string } = {}) {
       if (name === 'QueryCommand') {
         const v = input.ExpressionAttributeValues;
         const items = [...byKey.values()]
-          .filter((r) => r.gsi1pk === v[':pk'] && r.gsi1sk < v[':before'] && (v[':from'] === undefined || r.gsi1sk >= v[':from']))
+          .filter((r) => r.gsi1pk === v[':pk'] && (v[':before'] === undefined || r.gsi1sk < v[':before']) && (v[':from'] === undefined || r.gsi1sk >= v[':from']))
           .sort((a, b) => a.gsi1sk.localeCompare(b.gsi1sk));
         return { Items: items.map((r) => ({ ...r })) };
       }
       if (name === 'UpdateCommand') { applyUpdate(input); return {}; }
+      if (name === 'DeleteCommand') {
+        if (opts.failDelete) throw new Error('delete down');
+        byKey.delete(`${input.Key.pk}|${input.Key.sk}`); return {};
+      }
       if (name === 'TransactWriteCommand') {
-        const [update, put] = input.TransactItems;
-        applyUpdate(update.Update);
-        byKey.set(`${put.Put.Item.pk}|${put.Put.Item.sk}`, put.Put.Item);
+        const [update, ...puts] = input.TransactItems;
+        try { applyUpdate(update.Update); } catch (e: any) {
+          throw e.name === 'ConditionalCheckFailedException' ? Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' }) : e;
+        }
+        for (const put of puts) byKey.set(`${put.Put.Item.pk}|${put.Put.Item.sk}`, put.Put.Item);
         return {};
       }
       throw new Error(`unexpected ${name}`);
@@ -56,13 +62,13 @@ function fakeTable(rows: Row[], opts: { failUpdateFor?: string } = {}) {
   return { ddb, sent, row: (pk: string, sk = 'PLAN') => byKey.get(`${pk}|${sk}`), all: () => [...byKey.values()] };
 }
 
+let idSeq = 0;
 function deps(table: ReturnType<typeof fakeTable>, emitted: PlanEvent[], emitFails = false): PlanClockDeps {
-  let n = 0;
   return {
     ddb: table.ddb,
     table: 'edforge-platform-basic',
     now: () => NOW,
-    newId: () => `id-${++n}`,
+    newId: () => `id-${++idSeq}`,
     emit: async (events) => { if (emitFails) throw new Error('bus down'); emitted.push(...events); },
     log: () => undefined,
   };
@@ -192,11 +198,44 @@ describe('runPlanClock', () => {
     expect(table.row('tenant-good')!.lifecycleState).toBe('active');
   });
 
-  it('a failed emit is reported after the rows moved', async () => {
+  it('a failed emit keeps the event in the outbox, and the next run sends it once', async () => {
     const table = fakeTable([trialStartedDaysAgo('tenant-end', 60)]);
-    const s = await runPlanClock(deps(table, [], true), config);
-    expect(s.trialsEnded).toBe(1);
-    expect(s.failures).toEqual([expect.stringContaining('bus down')]);
+    const first = await runPlanClock(deps(table, [], true), config);
+    expect(first).toMatchObject({ trialsEnded: 1, eventsSent: 0, eventsPending: 1 });
+    expect(first.failures).toEqual([expect.stringContaining('bus down')]);
+    const outbox = table.all().filter((r) => String(r.sk).startsWith('OUTBOX#'));
+    expect(outbox).toEqual([expect.objectContaining({ pk: 'tenant-end', gsi1pk: 'PLAN_OUTBOX', detailType: PLAN_LIFECYCLE_CHANGED })]);
+
+    const emitted: PlanEvent[] = [];
+    const second = await runPlanClock(deps(table, emitted), config);
+    expect(second).toMatchObject({ trialsEnded: 0, eventsSent: 1, eventsPending: 0, failures: [] });
+    expect(emitted).toEqual([{ detailType: PLAN_LIFECYCLE_CHANGED, detail: expect.objectContaining({ tenantId: 'tenant-end', to: 'active', eventId: outbox[0].detail.eventId }) }]);
+    expect(table.all().some((r) => String(r.sk).startsWith('OUTBOX#'))).toBe(false);
+
+    const third: PlanEvent[] = [];
+    await runPlanClock(deps(table, third), config);
+    expect(third).toEqual([]);
+  });
+
+  it('a sent event whose outbox row could not be deleted is reported and sent again with the same eventId', async () => {
+    const table = fakeTable([trialStartedDaysAgo('tenant-end', 60)], { failDelete: true });
+    const emitted: PlanEvent[] = [];
+    const first = await runPlanClock(deps(table, emitted), config);
+    expect(first.eventsSent).toBe(1);
+    expect(first.failures).toEqual([expect.stringContaining('outbox-delete tenant-end')]);
+    await runPlanClock(deps(table, emitted), config);
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0].detail.eventId).toBe(emitted[1].detail.eventId);
+  });
+
+  it('the outbox row is written in the same transaction as the transition and the warning', async () => {
+    const table = fakeTable([trialStartedDaysAgo('tenant-end', 60), trialStartedDaysAgo('tenant-soon', 58)]);
+    await runPlanClock(deps(table, [], true), config);
+    const txs = table.sent.filter((c) => c.name === 'TransactWriteCommand');
+    expect(txs).toHaveLength(2);
+    for (const tx of txs) {
+      expect(tx.input.TransactItems.some((i: any) => String(i.Put?.Item.sk).startsWith('OUTBOX#'))).toBe(true);
+    }
   });
 
   it('an overdue plan becomes read-only on its read-only day, not before', async () => {
@@ -217,7 +256,7 @@ describe('runPlanClock', () => {
   it('only ever queries GSI1 (no scan)', async () => {
     const table = fakeTable([trialStartedDaysAgo('tenant-end', 60)]);
     await runPlanClock(deps(table, []), config);
-    const reads = table.sent.filter((c) => !['UpdateCommand', 'TransactWriteCommand'].includes(c.name));
+    const reads = table.sent.filter((c) => !['UpdateCommand', 'TransactWriteCommand', 'DeleteCommand'].includes(c.name));
     expect(reads.every((c) => c.name === 'QueryCommand' && c.input.IndexName === 'GSI1')).toBe(true);
   });
 });
