@@ -1,5 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { PlatformTable } from './platform-table';
 import { UsageMeter } from './usage-meter';
 import { ACTIVE_STUDENTS_DETAIL_TYPE as PRODUCER_TYPE, ACTIVE_STUDENTS_EVENT_SOURCE as PRODUCER_SOURCE } from '../tenant-template/academic-reconcile';
@@ -17,6 +17,13 @@ describe('UsageMeter', () => {
   it('the rule matches exactly the producer source and detail-type', () => {
     template.hasResourceProperties('AWS::Events::Rule', {
       EventPattern: { source: [PRODUCER_SOURCE], 'detail-type': [PRODUCER_TYPE] },
+    });
+  });
+
+  it('events that fail after their retries land in a DLQ', () => {
+    template.hasResourceProperties('AWS::SQS::Queue', { QueueName: 'edforge-usage-meter-dlq' });
+    template.hasResourceProperties('AWS::Events::Rule', {
+      Targets: [Match.objectLike({ RetryPolicy: { MaximumRetryAttempts: 2 }, DeadLetterConfig: Match.objectLike({ Arn: Match.anyValue() }) })],
     });
   });
 

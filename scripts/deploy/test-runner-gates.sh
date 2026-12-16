@@ -430,6 +430,9 @@ case "$*" in
   "dynamodb list-tables"*) echo '{"TableNames":["edforge-finance-basic","unrelated"]}' ;;
   "dynamodb describe-table"*) echo '{"Table":{"TableStatus":"ACTIVE","ItemCount":120,"GlobalSecondaryIndexes":[{"IndexName":"GSI4","IndexStatus":"ACTIVE","ItemCount":0}]}}' ;;
   "cloudwatch describe-alarms"*) echo '{"MetricAlarms":[]}' ;;
+  "cloudwatch list-metrics --namespace AWS/Lambda"*) echo '{"Metrics":[{"Dimensions":[{"Name":"FunctionName","Value":"edforge-identity-prod"}]},{"Dimensions":[{"Name":"FunctionName","Value":"unrelated"}]}]}' ;;
+  "cloudwatch list-metrics --namespace AWS/ApiGateway"*) echo '{"Metrics":[{"Dimensions":[{"Name":"ApiName","Value":"edforge-api-prod"}]}]}' ;;
+  "cloudwatch get-metric-statistics"*) echo '{"Datapoints":[{"Sum":2.0},{"Sum":1.0}]}' ;;
   *) echo "unexpected aws call: $*" >&2; exit 1 ;;
 esac
 AWSEOF
@@ -451,6 +454,8 @@ IN_TABLES="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" tables)" && IN_TRC=0 
 check "MODE=inspect tables reports table and index item counts without reading items" '[[ "$IN_TRC" -eq 0 ]] && grep -q "^gsi edforge-finance-basic GSI4 status=ACTIVE items=0" <<< "$IN_TABLES" && ! grep -q "scan\|query\|get-item" "$FX/inspect-aws-calls"'
 IN_BAD="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" scan-everything)" && IN_BRC=0 || IN_BRC=$?
 check "MODE=inspect refuses a check outside the allowlist" '[[ "$IN_BRC" -ne 0 ]] && grep -q "INSPECT_CHECK must be" <<< "$IN_BAD"'
+IN_ERR="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" errors)" && IN_ERC=0 || IN_ERC=$?
+check "MODE=inspect errors reports per-function and API counts from metrics only" '[[ "$IN_ERC" -eq 0 ]] && grep -q "^lambda edforge-identity-prod invocations=3 errors=3 throttles=3" <<< "$IN_ERR" && grep -q "^api edforge-api-prod 4xx=3 5xx=3" <<< "$IN_ERR" && ! grep -q "unrelated" <<< "$IN_ERR" && ! grep -q "filter-log-events\|get-log-events" "$FX/inspect-aws-calls"'
 
 echo ""
 echo "==> Summary: $PASS passed, $FAIL failed"

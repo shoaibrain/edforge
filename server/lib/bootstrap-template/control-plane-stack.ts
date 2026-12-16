@@ -34,6 +34,7 @@ export class ControlPlaneStack extends cdk.Stack {
   public readonly eventDlq: EventDlqStack;
   public readonly auth: sbt.CognitoAuth;
   public readonly platformTable: PlatformTable;
+  public readonly usageMeter: UsageMeter;
   public readonly adminSiteUrl: string;
   public readonly staticSite: StaticSite;
   /**
@@ -145,7 +146,7 @@ export class ControlPlaneStack extends cdk.Stack {
     });
 
     this.platformTable = new PlatformTable(this, 'PlatformTable');
-    new UsageMeter(this, 'UsageMeter', { eventBusName: this.eventBusName, table: this.platformTable.table });
+    this.usageMeter = new UsageMeter(this, 'UsageMeter', { eventBusName: this.eventBusName, table: this.platformTable.table });
 
     // V1 is BASIC-only: one tenant stack and one table per service, named as
     // the seeder and the analytics stack name them.
@@ -158,6 +159,17 @@ export class ControlPlaneStack extends cdk.Stack {
         academics: 'edforge-academics-basic',
         finance: 'edforge-finance-basic',
       },
+      signup: this.auth.createTenantScope
+        ? {
+            platformTableName: this.platformTable.table.tableName,
+            platformTableArn: this.platformTable.table.tableArn,
+            controlPlaneApiUrl: this.regApiGatewayUrl,
+            tokenEndpoint: this.auth.tokenEndpoint,
+            machineClientId: this.auth.machineClientId,
+            machineClientSecret: this.auth.machineClientSecret,
+            machineClientScope: this.auth.createTenantScope,
+          }
+        : undefined,
     });
 
     // NOTE: C0a (Cognito PostAuthentication trigger) was originally wired
