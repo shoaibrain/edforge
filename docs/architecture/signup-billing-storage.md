@@ -175,3 +175,18 @@ Reviewing GENERIC schools (no public route by design; the script invokes `edforg
 Each decision writes `SIGNUP#{id}` / `AUDIT#{at}#{approve|reject}` with `actor` (a short name, never an e-mail address), `action`, `at` and `reason`, in the same transaction as the status change. Audit rows carry no `ttl`.
 
 Routes: `POST /signup` (202, then the mail), `POST /signup/verify` (200 with the status). Answers: 400 invalid input or CAPTCHA, 409 school already registered, 410 expired link, 429 rate limit, 503 at capacity. A repeated e-mail answers 202 like a new one. Throttle: 5 requests per second, burst 10, plus the per-IP and per-e-mail counters in section 3.
+
+## 10. Trial clock and student quota (slice 3c, built)
+
+**Plan row at provisioning.** The sign-up result consumer writes `{tenantId}/PLAN` with `planCode = FREE_TRIAL`, `lifecycleState = trial`, `trialStartsOn` (the Nepal day of provisioning), `trialEndsOn` (start + 60 days, the first day not in trial), `version = 1`, and the sweep keys `gsi1pk = LIFECYCLE#trial`, `gsi1sk = {trialEndsOn}#{tenantId}`. No `activeStudentCap` during the trial: it is a full trial. Shape: `lambda/plan-rows.ts`.
+
+**Plan clock** (`edforge-plan-clock`, controlplane-stack, EventBridge Scheduler at 00:15 Asia/Kathmandu). Reads only GSI1:
+- `LIFECYCLE#trial` with `gsi1sk < {tomorrow}`: the trial has ended. The row becomes `planCode = FREE`, `lifecycleState = active`, `activeStudentCap = {free-tier cap}`, `trialEndedOn`; the sweep keys are removed. Nothing is locked (quota-based freemium): the only effect is the student quota below. How paying changes the row belongs to the invoice slice (later).
+- `LIFECYCLE#trial` with `gsi1sk` in the next 7 days and no `trialWarnedOn`: one `TrialEndingSoon` event, and `trialWarnedOn` is set so it goes out once.
+- `LIFECYCLE#overdue` with `gsi1sk = {readonlyFrom}#{tenantId}` due: `readonly`. Nothing writes `overdue` until plan invoices exist, so this is idle.
+
+Every transition is a conditional `UpdateItem` on the expected state and `version` (or on `version` being absent, for a row written before versions), with an `AUDIT#` row in the same transaction; a row changed in between is skipped, not overwritten. After the writes it puts `PlanLifecycleChanged` / `TrialEndingSoon` (source `edforge.plan-clock`) on the SBT bus. A run with any failure finishes the other tenants first and then fails, which is a term of `edforge-control-plane-functions-errors` (no new alarm).
+
+**Configuration, not code.** The free-tier cap is `CDK_PARAM_FREE_TIER_STUDENT_CAP` (owner decision #1952). Unset, no trial ends: the trial keeps running and the run logs one info line (not a failure, so no alarm) while the size is still an open owner decision. `CDK_PARAM_TRIAL_WARNING_DAYS` overrides the 7-day warning. The price is not used here.
+
+**Student cap on single enrollments.** The import check (#1939) refuses a bulk import that does not fit; the same gate (`StudentCapGate`, `libs/auth/src/student-cap.ts`) now also runs in `buildEnrollment`, the step every new enrollment, admission and re-enrollment passes, when the student is not active yet (a transfer moves an already counted student and is not checked). It reads `{tenantId}/PLAN` (`activeStudentCap`) and the newest `{tenantId}/USAGE#{day}` row with the tenant's own session and refuses with 403 `PLAN_STUDENT_CAP` when `snapshot + 1 > cap`. No cap, no snapshot yet, no bearer or a failed read allows. Per the decision the count is the latest daily snapshot, so students added since the last snapshot are not counted until the next one.
