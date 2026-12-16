@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { paymentGatewayEnum } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   GatewayConfigEntity,
@@ -84,8 +85,12 @@ export class PaymentGatewaysService {
 
   /**
    * Save (upsert) a gateway configuration.
-   * Credential values go to SSM SecureString; the table row keeps only their
-   * names (#1943). A value sent as '****' or '' keeps the stored one.
+   * Credential values go to a new SSM SecureString; the table row keeps only
+   * their names and the parameter name (#1943). A value sent as '****' or ''
+   * keeps the stored one (from SSM, or from a pre-#1943 plaintext row, which
+   * this save then moves to SSM). The row update is version-checked and only
+   * then points at the new parameter, so a failed or losing save leaves the
+   * live keys untouched.
    */
   async save(
     schoolId: string,
@@ -93,6 +98,9 @@ export class PaymentGatewaysService {
     dto: SaveGatewayConfigDto,
     context: RequestContext,
   ): Promise<PaymentGatewayConfig> {
+    if (!paymentGatewayEnum.safeParse(gateway).success) {
+      throw new BadRequestException({ code: FinanceErrors.GATEWAY_CONFIG_INVALID, message: `Unknown gateway '${String(gateway).slice(0, 32)}'` });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const entityKey = EntityKeyBuilder.gatewayConfig(schoolId, gateway);
 
@@ -104,51 +112,66 @@ export class PaymentGatewaysService {
 
     const { credentials, changedKeys } = await this.mergeCredentials(dto.credentials ?? {}, existing, schoolId, gateway, context);
     const credentialKeys = Object.keys(credentials).sort();
+    if (dto.isEnabled && credentialKeys.length === 0) {
+      throw new BadRequestException({ code: FinanceErrors.GATEWAY_CREDENTIALS_MISSING, message: 'Enter the gateway credentials before enabling it' });
+    }
     const credentialsRef = await this.gatewaySecrets.put(context, schoolId, gateway, credentials);
 
     let saved: GatewayConfigEntity;
-    if (existing) {
-      const now = new Date().toISOString();
-      saved = await this.dynamoDBClient.updateItem<GatewayConfigEntity>(
-        client,
-        context.tenantId,
-        entityKey,
-        'SET isEnabled = :enabled, isTestMode = :testMode, displayName = :name, displayOrder = :order, credentialKeys = :keys, credentialsRef = :ref, updatedAt = :now, updatedBy = :userId, #v = #v + :one REMOVE credentials',
-        {
-          ':enabled': dto.isEnabled,
-          ':testMode': dto.isTestMode,
-          ':name': dto.displayName || existing.displayName,
-          ':order': dto.displayOrder ?? existing.displayOrder,
-          ':keys': credentialKeys,
-          ':ref': credentialsRef,
-          ':now': now,
-          ':userId': context.userId,
-          ':one': 1,
-          ':currentVersion': existing.version,
-        },
-        '#v = :currentVersion',
-        { '#v': 'version' },
-      );
-    } else {
-      saved = createGatewayConfigEntity(
-        context.tenantId,
-        schoolId,
-        gateway,
-        {
-          isEnabled: dto.isEnabled,
-          isTestMode: dto.isTestMode,
-          displayName: dto.displayName,
-          displayOrder: dto.displayOrder,
-          credentialKeys,
-          credentialsRef,
-        },
-        context.userId,
-      );
-      await this.dynamoDBClient.putItem(client, saved);
+    try {
+      if (existing) {
+        const now = new Date().toISOString();
+        saved = await this.dynamoDBClient.updateItem<GatewayConfigEntity>(
+          client,
+          context.tenantId,
+          entityKey,
+          'SET isEnabled = :enabled, isTestMode = :testMode, displayName = :name, displayOrder = :order, credentialKeys = :keys, credentialsRef = :ref, updatedAt = :now, updatedBy = :userId, #v = #v + :one REMOVE credentials',
+          {
+            ':enabled': dto.isEnabled,
+            ':testMode': dto.isTestMode,
+            ':name': dto.displayName || existing.displayName,
+            ':order': dto.displayOrder ?? existing.displayOrder,
+            ':keys': credentialKeys,
+            ':ref': credentialsRef,
+            ':now': now,
+            ':userId': context.userId,
+            ':one': 1,
+            ':currentVersion': existing.version,
+          },
+          '#v = :currentVersion',
+          { '#v': 'version' },
+        );
+      } else {
+        saved = createGatewayConfigEntity(
+          context.tenantId,
+          schoolId,
+          gateway,
+          {
+            isEnabled: dto.isEnabled,
+            isTestMode: dto.isTestMode,
+            displayName: dto.displayName,
+            displayOrder: dto.displayOrder,
+            credentialKeys,
+            credentialsRef,
+          },
+          context.userId,
+        );
+        await this.dynamoDBClient.putItem(client, saved, 'attribute_not_exists(entityKey)');
+      }
+    } catch (err) {
+      await this.gatewaySecrets.remove(context, schoolId, gateway, credentialsRef);
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        throw new ConflictException('Gateway settings were changed by another request. Reload and save again.');
+      }
+      throw err;
     }
 
+    if (existing?.credentialsRef && existing.credentialsRef !== credentialsRef) {
+      await this.gatewaySecrets.remove(context, schoolId, gateway, existing.credentialsRef);
+    }
+    // Clears this instance only; other warm instances pick up new keys within CONFIG_CACHE_TTL.
     this.configCache.delete(`${context.tenantId}#${schoolId}#${gateway}`);
-    // Audit trail: who changed which fields; never the values.
+    // Audit trail: who changed which fields; never the values. SSM PutParameter is also in CloudTrail.
     this.logger.log({
       action: 'payment_gateway.credentials_saved',
       tenantId: context.tenantId,
@@ -178,17 +201,26 @@ export class PaymentGatewaysService {
       }
     }
     const keepsStored = (v: string) => v === MASKED_CREDENTIAL || v === '';
-    const needsStored = existing?.credentialsRef && Object.values(incoming).some(keepsStored);
-    const stored = needsStored ? await this.gatewaySecrets.get(context, schoolId, gateway) : {};
+    let stored: Record<string, string> = {};
+    if (Object.values(incoming).some(keepsStored)) {
+      stored = existing?.credentialsRef
+        ? await this.gatewaySecrets.get(context, schoolId, gateway, existing.credentialsRef)
+        : legacyStrings(existing?.credentials);
+    }
 
     const credentials: Record<string, string> = {};
     const changedKeys: string[] = [];
     for (const [key, value] of Object.entries(incoming)) {
-      if (keepsStored(value)) {
-        if (stored[key] !== undefined) credentials[key] = stored[key];
-      } else {
+      if (!keepsStored(value)) {
         credentials[key] = value;
         changedKeys.push(key);
+      } else if (stored[key] !== undefined) {
+        credentials[key] = stored[key];
+      } else if (value === MASKED_CREDENTIAL) {
+        throw new BadRequestException({
+          code: FinanceErrors.GATEWAY_CREDENTIALS_MISSING,
+          message: `No stored value for '${key}'; enter it again`,
+        });
       }
     }
     return { credentials, changedKeys: changedKeys.sort() };
@@ -220,7 +252,9 @@ export class PaymentGatewaysService {
     );
     if (!entity) throw new NotFoundException(`Gateway config for ${gateway} not found`);
 
-    const credentials = entity.credentialsRef ? await this.gatewaySecrets.get(context, schoolId, gateway) : {};
+    const credentials = entity.credentialsRef
+      ? await this.gatewaySecrets.get(context, schoolId, gateway, entity.credentialsRef)
+      : {};
     const resolved = resolveGatewayConfig(entity, credentials);
 
     this.configCache.set(cacheKey, { data: resolved, expiresAt: Date.now() + CONFIG_CACHE_TTL });
@@ -258,6 +292,12 @@ export class PaymentGatewaysService {
       credentials: maskedCredentials,
     };
   }
+}
+
+function legacyStrings(map: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map ?? {})) if (typeof v === 'string') out[k] = v;
+  return out;
 }
 
 /**

@@ -28,6 +28,13 @@ import { PaymentEntity } from '../entities/payment.entity';
 import { GatewayConfigEntity } from '../entities/gateway-config.entity';
 import { GatewaySecretsService } from '../../payment-gateways/gateway-secrets.service';
 import { resolveGatewayConfig } from '../../payment-gateways/payment-gateways.service';
+
+export class CredentialsUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(`Gateway credentials unavailable: ${(cause as Error)?.message ?? String(cause)}`);
+    this.name = 'CredentialsUnavailableError';
+  }
+}
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
 import type { GatewayVerifyResult } from '../../payment-gateways/adapters/gateway-adapter.interface';
 import { isLambdaRuntime } from '@app/common-utils';
@@ -257,10 +264,17 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
       if (!row.isEnabled) {
         return null;
       }
-      const gatewayConfig = resolveGatewayConfig(
-        row,
-        row.credentialsRef ? await this.gatewaySecrets.getForJob(payment.tenantId, payment.schoolId, payment.gateway) : {},
-      );
+      let gatewayConfig;
+      try {
+        gatewayConfig = resolveGatewayConfig(
+          row,
+          row.credentialsRef
+            ? await this.gatewaySecrets.getForJob(payment.tenantId, payment.schoolId, payment.gateway, row.credentialsRef)
+            : {},
+        );
+      } catch (err) {
+        throw new CredentialsUnavailableError(err);
+      }
 
       const adapter = this.gatewayRegistry.getAdapter(payment.gateway);
       const sessionId = payment.gatewaySessionId || payment.paymentId;
@@ -278,6 +292,9 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
 
       return verifyResult;
     } catch (err: any) {
+      // #1943 — without credentials the gateway was never asked, so the payment
+      // may be paid: leave it pending for the next sweep instead of expiring it.
+      if (err instanceof CredentialsUnavailableError) throw err;
       this.logger.warn({
         action: 'payment.sweep_gateway_check_failed',
         paymentId: payment.paymentId,
