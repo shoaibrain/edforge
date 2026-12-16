@@ -372,7 +372,7 @@ export class FeeStructuresService {
    */
   async copyYear(
     schoolId: string,
-    dto: { fromAcademicYearId: string; toAcademicYearId: string; feeStructureIds?: string[]; percentChange?: number },
+    dto: { fromAcademicYearId: string; toAcademicYearId: string; feeStructureIds?: string[]; percentChange?: number; dryRun?: boolean },
     context: RequestContext,
   ): Promise<{ items: FeeStructure[]; skipped: Array<{ feeStructureId: string; reason: string }> }> {
     const years = await this.identityClient.getAcademicYears(schoolId, context);
@@ -431,18 +431,20 @@ export class FeeStructuresService {
         enrollmentTypes: fs.enrollmentTypes,
       }, context.userId);
       entity.isActive = false;
-      await this.dynamoDBClient.putItemWithAudit(
-        client,
-        entity,
-        buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
-          action: 'fee_structure.created',
-          subjectType: 'FEE_STRUCTURE',
-          subjectId: entity.feeStructureId,
-          schoolId,
-          amount: entity.amount,
-          after: { ...pickAuditFields(entity, ['feeType', 'amount', 'currency', 'frequency', 'academicYear']), copiedFrom: fs.feeStructureId },
-        }, context),
-      );
+      if (!dto.dryRun) {
+        await this.dynamoDBClient.putItemWithAudit(
+          client,
+          entity,
+          buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+            action: 'fee_structure.created',
+            subjectType: 'FEE_STRUCTURE',
+            subjectId: entity.feeStructureId,
+            schoolId,
+            amount: entity.amount,
+            after: { ...pickAuditFields(entity, ['feeType', 'amount', 'currency', 'frequency', 'academicYear']), copiedFrom: fs.feeStructureId },
+          }, context),
+        );
+      }
       items.push(feeStructureEntityToDto(entity));
     }
     return { items, skipped };
