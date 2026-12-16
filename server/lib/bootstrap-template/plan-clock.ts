@@ -22,7 +22,7 @@ export interface PlanClockProps {
   /**
    * The free plan's active-student cap (owner decision #1952), from
    * `CDK_PARAM_FREE_TIER_STUDENT_CAP`. Left unset, no trial ends: the clock
-   * reports it as a failure every day instead.
+   * logs one info line a day and does not fail (no alarm).
    */
   readonly freeTierActiveStudentCap?: string;
   /** Days before the trial end that `TrialEndingSoon` goes out; the function defaults to 7. */

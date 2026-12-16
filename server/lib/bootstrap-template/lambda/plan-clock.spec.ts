@@ -151,12 +151,13 @@ describe('runPlanClock', () => {
     expect(s.trialsEnded).toBe(1);
   });
 
-  it('without a configured cap no trial ends and the run reports why', async () => {
-    const table = fakeTable([trialStartedDaysAgo('tenant-end', 61)]);
+  it('without a configured cap no trial ends, one info line says why, and the run does not fail', async () => {
+    const table = fakeTable([trialStartedDaysAgo('tenant-end', 61), trialStartedDaysAgo('tenant-end-2', 60)]);
     const emitted: PlanEvent[] = [];
-    const s = await runPlanClock(deps(table, emitted), { freeTierCap: undefined, trialWarningDays: 7 });
-    expect(s.trialsEnded).toBe(0);
-    expect(s.failures).toEqual([expect.stringContaining('FREE_TIER_ACTIVE_STUDENT_CAP')]);
+    const logs: string[] = [];
+    const s = await runPlanClock({ ...deps(table, emitted), log: (m) => logs.push(m) }, { freeTierCap: undefined, trialWarningDays: 7 });
+    expect(s).toMatchObject({ trialsEnded: 0, trialsPendingCap: 2, failures: [] });
+    expect(logs.filter((l) => l.includes('FREE_TIER_ACTIVE_STUDENT_CAP'))).toEqual([expect.stringContaining('plan_clock.info 2 trial(s)')]);
     expect(table.row('tenant-end')).toMatchObject({ lifecycleState: 'trial', gsi1pk: 'LIFECYCLE#trial' });
     expect(emitted).toEqual([]);
   });

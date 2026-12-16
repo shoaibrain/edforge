@@ -18,8 +18,8 @@
  *
  * The free-tier cap is configuration (`FREE_TIER_ACTIVE_STUDENT_CAP`, price
  * and size are owner decision #1952). Without it, expired trials are left in
- * trial (the school keeps full access) and the run fails so the control-plane
- * errors alarm says why.
+ * trial (the school keeps full access) with one info log line; that is not a
+ * failure, so the control-plane errors alarm stays quiet.
  */
 import { randomUUID } from 'crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -59,6 +59,8 @@ export interface PlanClockSummary {
   trialsWarned: number;
   madeReadonly: number;
   skipped: number;
+  /** Ended trials left running because the free-tier cap is not configured. */
+  trialsPendingCap: number;
   failures: string[];
 }
 
@@ -154,7 +156,7 @@ async function transition(
 export async function runPlanClock(deps: PlanClockDeps, config: PlanClockConfig): Promise<PlanClockSummary> {
   const day = nepalDay(deps.now());
   const tomorrow = addDays(day, 1);
-  const summary: PlanClockSummary = { day, trialsEnded: 0, trialsWarned: 0, madeReadonly: 0, skipped: 0, failures: [] };
+  const summary: PlanClockSummary = { day, trialsEnded: 0, trialsWarned: 0, madeReadonly: 0, skipped: 0, trialsPendingCap: 0, failures: [] };
   const events: PlanEvent[] = [];
   const attempt = async (tenantId: string, what: string, fn: () => Promise<void>) => {
     try {
@@ -164,13 +166,15 @@ export async function runPlanClock(deps: PlanClockDeps, config: PlanClockConfig)
     }
   };
 
-  // Trials whose end day has come (trialEndsOn <= today).
-  for (const row of await queryAll(deps, 'LIFECYCLE#trial', { before: tomorrow })) {
-    if (config.freeTierCap === undefined) {
-      summary.failures.push(`trial-end ${row.pk}: FREE_TIER_ACTIVE_STUDENT_CAP is not set; the trial was left running`);
-      continue;
-    }
-    const cap = config.freeTierCap;
+  // Trials whose end day has come (trialEndsOn <= today). The free-tier size is an open owner decision (#1952):
+  // until it is configured, expiry is skipped with one info line and no failure, so the alarm stays quiet.
+  const ended = await queryAll(deps, 'LIFECYCLE#trial', { before: tomorrow });
+  if (ended.length && config.freeTierCap === undefined) {
+    summary.trialsPendingCap = ended.length;
+    deps.log(`plan_clock.info ${ended.length} trial(s) past their end day left running: FREE_TIER_ACTIVE_STUDENT_CAP is not set`);
+  }
+  for (const row of config.freeTierCap === undefined ? [] : ended) {
+    const cap = config.freeTierCap as number;
     await attempt(row.pk, 'trial-end', async () => {
       const moved = await transition(deps, row, {
         state: 'active',
