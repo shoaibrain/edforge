@@ -50,6 +50,7 @@ import {
   type ExamPatternKey,
 } from '@aibrains/shared-types';
 import { examEntityToDto } from '../common/mappers/exam.mapper';
+import { examSetupWarnings, type ExamSetupWarning } from './exam-setup-warnings';
 import {
   validateTransition,
   isExamTombstoned,
@@ -140,7 +141,33 @@ export class ExamsService {
       dto.examType,
     ).catch(err => this.logger.error('Failed to publish ExamCreated event', err));
 
-    return examEntityToDto(exam);
+    const warnings = await this.setupWarnings(exam, context);
+    return { ...examEntityToDto(exam), ...(warnings.length > 0 && { warnings }) };
+  }
+
+  /** #1869 — advice, never a block: duplicate name, overlapping dates, a Final outside the last term. A failed lookup returns no warnings. */
+  private async setupWarnings(
+    exam: Pick<Exam, 'examId' | 'schoolId' | 'academicYearId' | 'termId' | 'examName' | 'examType' | 'startDate' | 'endDate' | 'gradeLevels'>,
+    context: RequestContext,
+  ): Promise<ExamSetupWarning[]> {
+    try {
+      const [others, terms] = await Promise.all([
+        this.listExams(exam.schoolId, context, 200, undefined, { academicYearId: exam.academicYearId }),
+        exam.examType === 'final' && exam.academicYearId && typeof this.identityClient?.getGradingPeriods === 'function'
+          ? this.identityClient.getGradingPeriods(exam.schoolId, exam.academicYearId, context)
+          : Promise.resolve(null),
+      ]);
+      return examSetupWarnings({
+        exam,
+        others: others.items,
+        examType: exam.examType,
+        termId: exam.termId,
+        terms,
+      });
+    } catch (err) {
+      this.logger.warn(`setup warnings unavailable: ${(err as Error).message}`);
+      return [];
+    }
   }
 
   // ============================================================================
@@ -512,7 +539,9 @@ export class ExamsService {
       Object.keys(dto),
     ).catch(err => this.logger.error('Failed to publish ExamUpdated event', err));
 
-    return examEntityToDto(updated);
+    const touched = (['examName', 'examType', 'gradeLevels', 'startDate', 'endDate'] as const).some((f) => dto[f] !== undefined);
+    const warnings = touched ? await this.setupWarnings(updated, context) : [];
+    return { ...examEntityToDto(updated), ...(warnings.length > 0 && { warnings }) };
   }
 
   // ============================================================================
