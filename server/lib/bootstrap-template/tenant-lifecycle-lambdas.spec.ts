@@ -127,6 +127,14 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
   });
 
+  it('#1981: platform-table access is bound to tenant-UUID partitions', () => {
+    for (const fnName of ['edforge-tenant-offboarding', 'edforge-tenant-deprovisioner']) {
+      const platform = roleStatements(fnName).filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
+      expect(platform).toHaveLength(1);
+      expect(platform[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
+    }
+  });
+
   it('#1981: the offboarding function has no trigger and a narrow role', () => {
     const fn = named('edforge-tenant-offboarding');
     expect(fn.Properties.Runtime).toBe('nodejs22.x');

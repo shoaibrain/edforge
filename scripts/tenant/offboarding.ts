@@ -94,7 +94,7 @@ export function offboardCommand(tenantId: string): string {
 }
 
 async function invoke(region: string, payload: Record<string, unknown>): Promise<{ ok?: boolean; refused?: string; record?: OffboardingRecord }> {
-  const lambda = new LambdaClient({ region });
+  const lambda = new LambdaClient({ region, maxAttempts: 1, requestHandler: { requestTimeout: 16 * 60_000 } });
   const res = await lambda.send(new InvokeCommand({ FunctionName: FUNCTION_NAME, Payload: Buffer.from(JSON.stringify(payload)) }));
   const body = res.Payload ? JSON.parse(Buffer.from(res.Payload).toString('utf8')) : {};
   if (res.FunctionError) throw new Error(`${FUNCTION_NAME} failed: ${body.errorMessage ?? JSON.stringify(body)}`);

@@ -19,6 +19,10 @@ import * as path from 'path';
 import { Construct } from 'constructs';
 import type * as sbt from '@cdklabs/sbt-aws';
 import { documentsBucketName } from '../documents/documents-storage';
+import { TENANT_UUID_PATTERN } from './plan-clock';
+
+/** Platform-table access by the lifecycle functions stays in tenant partitions (bare tenant UUIDs). */
+const tenantPartitions = { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } };
 
 /** SNS topic the CodeBuild alarm used and the functions now publish refusals and failures to (core-appplane owns it). */
 export const PROVISIONING_ALERT_TOPIC_NAME = 'edforge-provisioning-alerts';
@@ -182,7 +186,9 @@ export class TenantLifecycleLambdas extends Construct {
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
     // #1981 — read the offboarding gate, write the deletion receipt.
-    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'], resources: [props.platformTable.arn] }));
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'], resources: [props.platformTable.arn], conditions: tenantPartitions,
+    }));
 
     this.offboarding = this.createOffboarding(props, { pdfsBucket, pdfAssetsBucket, documentsBucket }, provisioningAlertTopicArn, tableArn, bucketArn);
 
@@ -230,7 +236,7 @@ export class TenantLifecycleLambdas extends Construct {
     });
     const serviceTables = [props.tableNames.identity, props.tableNames.academics, props.tableNames.finance].map(tableArn);
     fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:Query', 'dynamodb:GetItem'], resources: serviceTables }));
-    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem', 'dynamodb:PutItem'], resources: [props.platformTable.arn] }));
+    fn.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem', 'dynamodb:PutItem'], resources: [props.platformTable.arn], conditions: tenantPartitions }));
     fn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['s3:ListBucket'],
       resources: [buckets.documentsBucket, buckets.pdfAssetsBucket, buckets.pdfsBucket].map((b) => bucketArn(b)),
