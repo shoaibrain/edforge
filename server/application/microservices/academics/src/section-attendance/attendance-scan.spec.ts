@@ -67,9 +67,9 @@ describe('scan targets (#1934)', () => {
     expect(scanTargets([fridayOnly], DATE, WEEK)).toEqual([]);
   });
 
-  it('keeps only memberships in the school that cover the date', () => {
-    const m = (extra: Record<string, unknown>) => ({ schoolId: SCHOOL, sectionId: REGISTER, isActive: true, beginDate: '2026-04-14', ...extra }) as any;
-    expect(membershipsOn([m({}), m({ schoolId: 'other' }), m({ beginDate: '2027-02-01' }), m({ isActive: false, endDate: '2026-12-01' })], SCHOOL, DATE)).toHaveLength(1);
+  it('keeps only memberships of the tenant, in the school, that cover the date', () => {
+    const m = (extra: Record<string, unknown>) => ({ tenantId: 't1', schoolId: SCHOOL, sectionId: REGISTER, isActive: true, beginDate: '2026-04-14', ...extra }) as any;
+    expect(membershipsOn([m({}), m({ schoolId: 'other' }), m({ beginDate: '2027-02-01' }), m({ isActive: false, endDate: '2026-12-01' }), m({ tenantId: 't2' })], 't1', SCHOOL, DATE)).toHaveLength(1);
   });
 
   it('gives each classroom of a scan its own save id', () => {
@@ -87,7 +87,7 @@ describe('recordScans (#1934)', () => {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       queryGSI: jest.fn(async (_c: unknown, _i: string, studentId: string) => ({
-        items: (sections[studentId] ?? []).map((s) => ({ schoolId: SCHOOL, sectionId: s.sectionId, studentId, isActive: true, beginDate: '2026-04-14' })),
+        items: (sections[studentId] ?? []).map((s) => ({ tenantId: s.tenantId ?? context.tenantId, schoolId: SCHOOL, sectionId: s.sectionId, studentId, isActive: true, beginDate: '2026-04-14' })),
       })),
       getTableName: () => 'tbl',
     };
@@ -150,6 +150,17 @@ describe('recordScans (#1934)', () => {
     }, context);
     expect(res.results.map((r) => r.code)).toEqual(['ATTENDANCE_SCAN_CODE_INVALID', 'ATTENDANCE_SCAN_OUT_OF_SCOPE', 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM']);
     expect(h.writer.write).not.toHaveBeenCalled();
+  });
+
+  it('a card of another tenant\'s student marks nothing, even if its classroom row comes back from the index', async () => {
+    const h = build({ [S1]: [section(REGISTER, { keepsDailyRegister: true, tenantId: 't2' })] });
+    const load = jest.spyOn(h.service as any, 'loadSection');
+    const res = await h.service.recordScans(batch({}), context);
+    expect(res.results).toEqual([{ mutationId: M1, studentId: S1, code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM', marks: [] }]);
+    expect(h.ddb.queryGSI.mock.calls[0][6]).toEqual({ ':tenantId': 't1', ':schoolId': SCHOOL });
+    expect(load).not.toHaveBeenCalled();
+    expect(h.writer.write).not.toHaveBeenCalled();
+    expect(h.refresh).not.toHaveBeenCalled();
   });
 
   it('a classroom the scanning staff may not write is refused for that classroom only', async () => {
