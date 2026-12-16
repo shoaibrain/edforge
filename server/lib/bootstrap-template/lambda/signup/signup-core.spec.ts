@@ -64,6 +64,16 @@ describe('createSignup: before the e-mail is verified', () => {
     expect(s.transactions()).toEqual([]);
   });
 
+  it('holds the e-mail lock only for the verify window and takes over an expired one', async () => {
+    const s = setup();
+    await createSignup(input, s.deps);
+    const lock = s.transactions().find((i: any) => i.Put.Item.pk.startsWith('LOCK#email#')).Put;
+    const now = Math.floor(NOW.getTime() / 1000);
+    expect(lock.Item.ttl).toBe(now + 24 * 3600);
+    expect(lock.ConditionExpression).toBe('attribute_not_exists(pk) OR #ttl < :now');
+    expect(lock.ExpressionAttributeValues).toEqual({ ':now': now });
+  });
+
   it('answers a repeated e-mail the same way and sends nothing', async () => {
     const s = setup({ TransactWriteCommand: () => { throw canceled(['ConditionalCheckFailed', undefined, undefined]); } });
     await expect(createSignup(input, s.deps)).resolves.toEqual({ accepted: true });
@@ -106,10 +116,18 @@ describe('verifyEmail', () => {
     expect(again.transactions()).toEqual([]);
   });
 
+  it('checks the token before it reveals anything about the request', async () => {
+    let n = 0;
+    const wrongToken = setup({ GetCommand: () => (n++ === 0 ? { Item: pendingReq({ status: 'approved' }) } : {}) });
+    await expect(verifyEmail('sid-1', 'guess', wrongToken.deps)).rejects.toMatchObject({ code: 'INVALID_TOKEN' });
+    const rightToken = setup({ GetCommand: (c: any) => (c.input.Key.sk === 'REQUEST' ? { Item: pendingReq({ status: 'approved' }) } : { Item: { sk: 'VERIFY#x', expiresAt: '2026-12-16T00:00:00.000Z' } }) });
+    await expect(verifyEmail('sid-1', 'tok-1', rightToken.deps)).resolves.toEqual({ status: 'approved' });
+  });
+
   it('maps a taken IEMIS code and a full trial cap to their own errors, emitting nothing', async () => {
-    const taken = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, 'ConditionalCheckFailed', undefined]); } });
+    const taken = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, 'ConditionalCheckFailed', undefined, undefined]); } });
     await expect(verifyEmail('sid-1', 'tok-1', taken.deps)).rejects.toMatchObject({ code: 'SCHOOL_TAKEN' });
-    const full = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, undefined, undefined, 'ConditionalCheckFailed']); } });
+    const full = setup({ ...verifyResponses(pendingReq()), TransactWriteCommand: () => { throw canceled([undefined, undefined, undefined, 'ConditionalCheckFailed']); } });
     await expect(verifyEmail('sid-1', 'tok-1', full.deps)).rejects.toMatchObject({ code: 'AT_CAPACITY' });
     expect(taken.emitted.concat(full.emitted)).toEqual([]);
   });
