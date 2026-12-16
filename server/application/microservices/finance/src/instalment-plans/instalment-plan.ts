@@ -29,6 +29,8 @@ export interface PlanStatus {
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+const isRealDay = (v: string): boolean => ISO_DAY.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+
 export type PlanProblem =
   | 'NOTHING_OWED'
   | 'COUNT_OUT_OF_RANGE'
@@ -49,7 +51,7 @@ export function validatePlan(instalments: readonly InstalmentInput[], balance: n
   if (instalments.length < MIN_INSTALMENTS || instalments.length > MAX_INSTALMENTS) return 'COUNT_OUT_OF_RANGE';
   if (instalments.some((i) => !Number.isFinite(i.amount) || !(i.amount > 0) || i.amount > MAX_AMOUNT)) return 'AMOUNT_NOT_POSITIVE';
   if (instalments.some((i) => !isWholePaisa(i.amount))) return 'AMOUNT_NOT_WHOLE_PAISA';
-  if (!ISO_DAY.test(today) || instalments.some((i) => !ISO_DAY.test(i.dueDate))) return 'DATE_INVALID';
+  if (!isRealDay(today) || instalments.some((i) => !isRealDay(i.dueDate))) return 'DATE_INVALID';
   for (let k = 1; k < instalments.length; k++) {
     if (instalments[k].dueDate <= instalments[k - 1].dueDate) return 'DATES_NOT_ASCENDING';
   }
