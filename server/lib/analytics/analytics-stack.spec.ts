@@ -295,7 +295,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
       synth({}, true).hasResourceProperties('AWS::CloudWatch::Alarm', {
         AlarmName: 'edforge-control-plane-functions-errors',
         Metrics: Match.arrayWith([
-          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(prov, 0) + FILL(deprov, 0) + FILL(usage, 0) + FILL(documents, 0) + FILL(signupDlq, 0)' }),
+          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(prov, 0) + FILL(deprov, 0) + FILL(usage, 0) + FILL(signupWorker, 0) + FILL(documents, 0) + FILL(signupDlq, 0)' }),
           Match.objectLike({ Id: 'prov' }),
           Match.objectLike({ Id: 'deprov' }),
           Match.objectLike({ Id: 'signupDlq' }),
@@ -309,7 +309,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
         Threshold: 0,
         ComparisonOperator: 'GreaterThanThreshold',
         Metrics: Match.arrayWith([
-          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(usage, 0) + FILL(documents, 0) + FILL(signupDlq, 0)' }),
+          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(usage, 0) + FILL(signupWorker, 0) + FILL(documents, 0) + FILL(signupDlq, 0)' }),
           Match.objectLike({ Id: 'seeder' }),
         ]),
       });
@@ -328,6 +328,21 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
                 MetricName: 'NumberOfMessagesSent',
                 Dimensions: [{ Name: 'QueueName', Value: 'edforge-signup-provisioner-dlq' }],
               }),
+            }),
+          }),
+        ]),
+      });
+    });
+
+    it('control-plane-functions alarm includes the sign-up worker errors', () => {
+      t.hasResourceProperties('AWS::CloudWatch::Alarm', {
+        AlarmName: 'edforge-control-plane-functions-errors',
+        Metrics: Match.arrayWith([
+          Match.objectLike({
+            Id: 'signupWorker',
+            MetricStat: Match.objectLike({
+              Stat: 'Sum',
+              Metric: Match.objectLike({ Namespace: 'AWS/Lambda', MetricName: 'Errors', Dimensions: [{ Name: 'FunctionName', Value: 'edforge-signup-worker' }] }),
             }),
           }),
         ]),
