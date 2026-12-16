@@ -1,10 +1,11 @@
-import { addMoney, toPaisa, fromPaisa } from '../common/utils/money';
+import { addMoney, subMoney, toPaisa, fromPaisa, isWholePaisa } from '../common/utils/money';
 import { addDays, daysBetween } from '../common/utils/school-days';
 
 export const MIN_INSTALMENTS = 2;
 export const MAX_INSTALMENTS = 12;
 export const MAX_PLAN_DAYS = 180;
 export const DEFAULT_GRACE_DAYS = 3;
+const MAX_AMOUNT = 100_000_000;
 
 export interface InstalmentInput {
   dueDate: string;
@@ -26,19 +27,29 @@ export interface PlanStatus {
   remaining: number;
 }
 
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 export type PlanProblem =
   | 'NOTHING_OWED'
   | 'COUNT_OUT_OF_RANGE'
   | 'AMOUNT_NOT_POSITIVE'
+  | 'AMOUNT_NOT_WHOLE_PAISA'
+  | 'DATE_INVALID'
   | 'DATES_NOT_ASCENDING'
   | 'DATE_OUT_OF_RANGE'
   | 'TOTAL_EXCEEDS_BALANCE';
 
-/** The first reason a plan cannot be made, or undefined when it can. Amounts in rupees, dates are school-local ISO days. */
+/**
+ * The first reason a plan cannot be made, or undefined when it can. Never throws.
+ * Amounts are rupees; dates and `today` are Gregorian (AD) `YYYY-MM-DD` school-local days
+ * (the caller converts "now" to the school's time zone), never Bikram Sambat.
+ */
 export function validatePlan(instalments: readonly InstalmentInput[], balance: number, today: string): PlanProblem | undefined {
-  if (!(balance > 0)) return 'NOTHING_OWED';
+  if (!Number.isFinite(balance) || !(balance > 0)) return 'NOTHING_OWED';
   if (instalments.length < MIN_INSTALMENTS || instalments.length > MAX_INSTALMENTS) return 'COUNT_OUT_OF_RANGE';
-  if (instalments.some((i) => !(toPaisa(i.amount) > 0))) return 'AMOUNT_NOT_POSITIVE';
+  if (instalments.some((i) => !Number.isFinite(i.amount) || !(i.amount > 0) || i.amount > MAX_AMOUNT)) return 'AMOUNT_NOT_POSITIVE';
+  if (instalments.some((i) => !isWholePaisa(i.amount))) return 'AMOUNT_NOT_WHOLE_PAISA';
+  if (!ISO_DAY.test(today) || instalments.some((i) => !ISO_DAY.test(i.dueDate))) return 'DATE_INVALID';
   for (let k = 1; k < instalments.length; k++) {
     if (instalments[k].dueDate <= instalments[k - 1].dueDate) return 'DATES_NOT_ASCENDING';
   }
@@ -51,6 +62,8 @@ export function validatePlan(instalments: readonly InstalmentInput[], balance: n
 
 /** An even split of `total` into `count` parts in whole paisa; the last part takes the rounding. Dates every `everyDays` from `firstDate`. */
 export function evenSplit(total: number, count: number, firstDate: string, everyDays: number): InstalmentInput[] {
+  if (!Number.isInteger(count) || count < MIN_INSTALMENTS || count > MAX_INSTALMENTS) return [];
+  if (!Number.isFinite(total) || !(total > 0) || toPaisa(total) < count) return [];
   const paisa = toPaisa(total);
   const base = Math.floor(paisa / count);
   return Array.from({ length: count }, (_, k) => ({
@@ -71,7 +84,7 @@ export function planStatus(
   today: string,
   graceDays = DEFAULT_GRACE_DAYS,
 ): PlanStatus {
-  const paidSincePlan = Math.max(0, addMoney(totalPaidNow, -totalPaidAtPlan));
+  const paidSincePlan = Math.max(0, subMoney(totalPaidNow, totalPaidAtPlan));
   let target = 0;
   const out: InstalmentStatus[] = instalments.map((i, k) => {
     target = addMoney(target, i.amount);
@@ -83,5 +96,5 @@ export function planStatus(
     return { seq: k + 1, dueDate: i.dueDate, amount: i.amount, state };
   });
   const state: PlanState = out.some((i) => i.state === 'late') ? 'broken' : out.every((i) => i.state === 'kept') ? 'completed' : 'active';
-  return { state, instalments: out, paidSincePlan, remaining: Math.max(0, addMoney(target, -paidSincePlan)) };
+  return { state, instalments: out, paidSincePlan, remaining: Math.max(0, subMoney(target, paidSincePlan)) };
 }
