@@ -295,7 +295,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
       synth({}, true).hasResourceProperties('AWS::CloudWatch::Alarm', {
         AlarmName: 'edforge-control-plane-functions-errors',
         Metrics: Match.arrayWith([
-          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(prov, 0) + FILL(deprov, 0) + FILL(documents, 0)' }),
+          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(prov, 0) + FILL(deprov, 0) + FILL(usage, 0) + FILL(documents, 0)' }),
           Match.objectLike({ Id: 'prov' }),
           Match.objectLike({ Id: 'deprov' }),
         ]),
@@ -308,8 +308,27 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
         Threshold: 0,
         ComparisonOperator: 'GreaterThanThreshold',
         Metrics: Match.arrayWith([
-          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(documents, 0)' }),
+          Match.objectLike({ Expression: 'FILL(seeder, 0) + FILL(usage, 0) + FILL(documents, 0)' }),
           Match.objectLike({ Id: 'seeder' }),
+        ]),
+      });
+    });
+
+    it('control-plane-functions alarm counts new usage-meter dead letters per period (#1958)', () => {
+      t.hasResourceProperties('AWS::CloudWatch::Alarm', {
+        AlarmName: 'edforge-control-plane-functions-errors',
+        Metrics: Match.arrayWith([
+          Match.objectLike({
+            Id: 'usage',
+            MetricStat: Match.objectLike({
+              Stat: 'Sum',
+              Metric: Match.objectLike({
+                Namespace: 'AWS/SQS',
+                MetricName: 'NumberOfMessagesSent',
+                Dimensions: [{ Name: 'QueueName', Value: 'edforge-usage-meter-dlq' }],
+              }),
+            }),
+          }),
         ]),
       });
     });
