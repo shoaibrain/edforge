@@ -6,6 +6,8 @@
  * School validation requires Identity service call.
  */
 
+import { PeopleTagsService } from '../people-tags/people-tags.service';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import {
   Injectable,
   Logger,
@@ -110,8 +112,10 @@ export type StudentProfileDto = StudentProfileResponseDto;
 const splitList = (value: string | undefined): string[] =>
   [...new Set((value ?? '').split(',').map((v) => v.trim()).filter(Boolean))];
 
-const rosterFilterKey = (f: { sectionId?: string; absentToday?: boolean; backToday?: boolean } | undefined): Record<string, string | undefined> => ({
+const rosterFilterKey = (f: { sectionId?: string; absentToday?: boolean; backToday?: boolean; tagId?: string; groupId?: string } | undefined): Record<string, string | undefined> => ({
   sectionId: splitList(f?.sectionId).sort().join(',') || undefined,
+  tagId: splitList(f?.tagId).sort().join(',') || undefined,
+  groupId: f?.groupId || undefined,
   absentToday: f?.absentToday ? '1' : undefined,
   backToday: f?.backToday ? '1' : undefined,
 });
@@ -196,6 +200,9 @@ export class StudentsService {
     private readonly sectionsService?: SectionsService,
     @Optional() @Inject(forwardRef(() => SectionEnrollmentService))
     private readonly sectionEnrollmentService?: SectionEnrollmentService,
+    // #1948 — tag and group list filters.
+    @Optional() private readonly peopleTags?: PeopleTagsService,
+    @Optional() private readonly peopleGroups?: PeopleGroupsService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -808,6 +815,10 @@ export class StudentsService {
       sectionId?: string;
       absentToday?: boolean;
       backToday?: boolean;
+      /** #1948 — comma-separated tag ids: students holding any of them today. */
+      tagId?: string;
+      /** #1948 — a saved group: its students today. */
+      groupId?: string;
     },
     options: {
       linkedOnly?: boolean;
@@ -1010,11 +1021,12 @@ export class StudentsService {
   private async narrowByRosterFilters(
     client: DynamoDBDocumentClient,
     schoolId: string,
-    filters: { sectionId?: string; absentToday?: boolean; backToday?: boolean } | undefined,
+    filters: { sectionId?: string; absentToday?: boolean; backToday?: boolean; tagId?: string; groupId?: string } | undefined,
     context: RequestContext,
   ): Promise<{ ids: Set<string>; partial: boolean } | undefined> {
     const sectionIds = splitList(filters?.sectionId);
-    if (sectionIds.length === 0 && !filters?.absentToday && !filters?.backToday) return undefined;
+    const tagIds = splitList(filters?.tagId);
+    if (sectionIds.length === 0 && tagIds.length === 0 && !filters?.groupId && !filters?.absentToday && !filters?.backToday) return undefined;
     let ids: Set<string> | undefined;
     let partial = false;
     const intersect = (next: Set<string>) => { ids = ids ? new Set([...ids].filter((id) => next.has(id))) : next; };
@@ -1029,6 +1041,11 @@ export class StudentsService {
         }),
       ));
       intersect(new Set(rosters.flat().map((e) => e.studentId).filter((id): id is string => !!id)));
+    }
+    if (tagIds.length > 0 || filters?.groupId) {
+      if (!this.peopleTags || !this.peopleGroups) throw new Error('tag and group filters need PeopleTagsModule');
+      if (tagIds.length > 0) intersect(await this.peopleTags.tagStudentIds(schoolId, tagIds, context));
+      if (filters?.groupId) intersect(new Set(await this.peopleGroups.resolveGroupStudentIds(schoolId, filters.groupId, context)));
     }
     if (filters?.absentToday || filters?.backToday) {
       const today = await this.attendanceService.studentStatusToday(schoolId, context);
