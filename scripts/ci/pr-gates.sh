@@ -193,6 +193,8 @@ fi
 if [[ "$F_SCRIPTS" == 1 ]]; then
   echo "== scripts Jest =="
   npm run test:scripts -- --ci
+  echo "== CI failure report (python) =="
+  python3 -I -m unittest discover -s scripts/ci -p 'test_failure_report.py'
 fi
 
 echo "All backend PR gates passed."

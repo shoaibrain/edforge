@@ -258,9 +258,12 @@ scripts/deploy/agent-trigger.sh --requester "<thread>" --command "/deploy inspec
 
 Checks: `dlq` (visible and in-flight messages of each dead-letter queue),
 `tables` (status and item count of each `edforge-*` table and index; DynamoDB
-refreshes counts about every six hours), `alarms` (alarms in ALARM).
+refreshes counts about every six hours), `alarms` (alarms in ALARM), `errors` (Lambda invocations, errors and throttles per
+`edforge-*` function and API Gateway 4XX/5XX counts over the last 60 minutes,
+from CloudWatch metrics only: no log lines, so no request or student data).
 [inspect.sh](inspect.sh) runs inside the runner with its existing role plus
-`dynamodb:DescribeTable` on `edforge-*` tables; the explicit deny on item reads
+`dynamodb:DescribeTable` on `edforge-*` tables and the read-only
+`cloudwatch:ListMetrics` / `GetMetricStatistics`; the explicit deny on item reads
 stays. Nothing is built, diffed or deployed, and no new key exists. The result is
 posted on the control issue as names and counts only (route-safe characters,
 at most 40 lines). Adding the `DescribeTable` statement is an IAM change to the
