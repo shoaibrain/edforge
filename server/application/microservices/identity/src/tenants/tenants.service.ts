@@ -230,6 +230,22 @@ export class TenantsService {
     return this.toWorkspaceSettingsResponse(settings, lockHolders);
   }
 
+  /** The caller's own settings plus whether the tenant is tagged internal (never true for production or an untagged tenant). */
+  async getMyWorkspaceSettings(
+    tenantId: string,
+    context: RequestContext,
+  ): Promise<WorkspaceSettingsResponseDto> {
+    const settings = await this.getWorkspaceSettings(tenantId, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const tenant = await this.dynamoDBClient
+      .getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata())
+      .catch((err: unknown) => {
+        this.logger.warn(`my settings: tenant tag unread, internal flag left false: ${err instanceof Error ? err.message : String(err)}`);
+        return undefined;
+      });
+    return { ...settings, isInternalTenant: tenant?.tenantTag?.startsWith('internal-') === true };
+  }
+
   /**
    * Query every (school, active-academic-year) pair for the tenant. Used to
    * answer "which year on which school is keeping the workspace locked?"
