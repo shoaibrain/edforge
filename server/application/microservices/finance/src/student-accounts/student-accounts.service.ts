@@ -517,7 +517,11 @@ export class StudentAccountsService {
     const collections = new Map<string, StudentCollection>(
       list.map((f) => [f.account.studentId, collectionOf(byStudent.get(f.account.studentId) ?? [], f.account.totalPaid ?? 0, computed.today)]),
     );
-    const planRows = await readSchoolPlanRows(this.dynamoDBClient, client, context.tenantId, schoolId).catch(() => undefined);
+    const planRows = await readSchoolPlanRows(this.dynamoDBClient, client, context.tenantId, schoolId).catch((err: unknown) => {
+      this.logger.warn(`instalment plans unread, follow-up scores leave plans out: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    if (planRows === undefined) this.logger.warn('instalment plans above the read ceiling, follow-up scores leave plans out');
     const planRowsByStudent = new Map<string, InstalmentPlanEntity[]>();
     for (const r of planRows ?? []) planRowsByStudent.set(r.studentId, [...(planRowsByStudent.get(r.studentId) ?? []), r]);
     const livePlans = new Map<string, InstalmentPlanView>();
