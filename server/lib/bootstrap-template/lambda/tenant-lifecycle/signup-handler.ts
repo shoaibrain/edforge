@@ -82,6 +82,15 @@ async function accessToken(): Promise<string> {
   return token.value;
 }
 
+async function controlPlane(path: string, init: { method: string; body?: string }): Promise<Response> {
+  const res = await fetch(`${CONTROL_PLANE_API_URL.replace(/\/$/, '')}${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
+  });
+  if (res.status === 401 || res.status === 403) token = undefined;
+  return res;
+}
+
 const str = (v: { S?: string } | undefined): string | undefined => v?.S;
 
 export const deps: SignupDeps = {
@@ -105,21 +114,32 @@ export const deps: SignupDeps = {
     };
   },
 
+  async findTenantForSignup(signupId: string): Promise<string | undefined> {
+    let next: string | undefined;
+    do {
+      const qs = new URLSearchParams({ limit: '100', ...(next ? { next_token: next } : {}) });
+      const res = await controlPlane(`/tenants?${qs}`, { method: 'GET' });
+      if (!res.ok) throw new Error(`GET /tenants answered ${res.status}`);
+      const page = (await res.json()) as { data?: Array<{ tenantId?: string; signupId?: string }>; next_token?: string };
+      const hit = page.data?.find((t) => t.signupId === signupId && t.tenantId);
+      if (hit) return hit.tenantId;
+      next = page.next_token || undefined;
+    } while (next);
+    return undefined;
+  },
+
   async createTenant(body: CreateTenantBody): Promise<CreateTenantResult> {
-    const res = await fetch(`${CONTROL_PLANE_API_URL.replace(/\/$/, '')}/tenants`, {
+    const res = await controlPlane('/tenant-registrations', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ tenantData: body, tenantRegistrationData: { registrationStatus: 'In progress' } }),
     });
     if (res.ok) return { status: 'created' };
-    if (res.status === 409) return { status: 'exists' };
-    if (res.status === 401 || res.status === 403) token = undefined;
     // A 4xx other than auth or throttling means the request itself is wrong; a retry sends the same request.
     if (res.status >= 400 && res.status < 500 && ![401, 403, 429].includes(res.status)) {
       const code = await res.json().then((b: { code?: unknown; errorCode?: unknown }) => String(b.errorCode ?? b.code ?? '')).catch(() => '');
       throw new PermanentFailure(`control plane refused the tenant (${res.status}${/^[A-Za-z0-9_.-]{1,60}$/.test(code) ? ` ${code}` : ''})`);
     }
-    throw new Error(`POST /tenants answered ${res.status}`);
+    throw new Error(`POST /tenant-registrations answered ${res.status}`);
   },
 
   async emitRefusal(detail): Promise<void> {
