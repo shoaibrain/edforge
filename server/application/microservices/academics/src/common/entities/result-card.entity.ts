@@ -72,6 +72,7 @@ export interface ResultCardCourseScore {
   pass?: boolean;                               // subject pass (per-component in division scheme)
   components?: ResultCardComponentScoreDto[];   // Theory/Practical breakdown
   highestInClass?: number | null;              // "H.M." — field now, compute V1.5
+  classAverage?: number | null;                // mean obtained mark of the graded cohort, one decimal
   // P1b — Absent / Not-Graded: distinct non-failing state (render "AB"/"—", not 0%→E)
   notGraded?: boolean;
   grade: string;                                // letter, e.g. 'A+', 'NG'
