@@ -351,9 +351,16 @@ commit. It runs whatever the auto-deploy switch says, deploys nothing and:
    the token below, output redacted;
 3. fails if staging fails, and says so on the PR and the control issue with a
    short reason. A staged version is not public until the owner approves it on
-   the Mac: `npm stage list @aibrains/shared-types`, then
-   `npm stage approve <stage-id>` (2FA prompt). Until then the frontend must not
-   pin that version (`pnpm lint:shared-types-pin` enforces it).
+   the Mac. One command does all of it: `bash scripts/deploy/approve-staged.sh`
+   lists every staged version of both packages, oldest first, asks for the 2FA
+   code once and approves each. It runs `npx -y npm@11.21.3`, so the Mac's own npm can be older (npm 10 has no `stage`). Until then the frontend must not pin that
+   version (`pnpm lint:shared-types-pin` enforces it).
+
+One version bump per release slice: put the shared-types and pdf-renderer
+version bump in a single PR for the slice (or the slice's last PR), not one per
+feature PR. Each merged bump stages two versions that each need an approval, and
+a pin on a staged version breaks every runner build from main until it is
+approved.
 
 One-time setup (the token never goes in chat, a PR or a log): create an npm
 granular access token limited to `@aibrains/shared-types` and `@aibrains/pdf-renderer` with read and write
