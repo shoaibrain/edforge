@@ -26,7 +26,7 @@ import {
 } from '../common/entities/session.entity';
 import { User, UserPreferences, createDefaultPreferences } from '../common/entities/user.entity';
 import { normaliseEmail, recordCoreMetric } from '@app/common-utils';
-import { STABLE_USER_ID_CLAIM } from '@app/auth';
+import { STABLE_USER_ID_CLAIM, tenantPoolDirectory } from '@app/auth';
 import { syncAccountEmail } from '../users/email-change';
 import { RoleAssignment, EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities';
 import type {
@@ -41,8 +41,6 @@ import type {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly cognitoClient: CognitoIdentityProviderClient;
-  private readonly userPoolId: string;
-  private readonly clientId: string;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -51,8 +49,6 @@ export class AuthService {
     this.cognitoClient = new CognitoIdentityProviderClient({
       region: process.env.AWS_REGION || 'us-east-1',
     });
-    this.userPoolId = process.env.COGNITO_USER_POOL_ID || '';
-    this.clientId = process.env.COGNITO_CLIENT_ID || '';
   }
 
   /**
@@ -86,10 +82,11 @@ export class AuthService {
         throw new UnauthorizedException('Invalid refresh token');
       }
 
-      // Refresh with Cognito
+      // Refresh with Cognito, in the pool that issued the session (#1785)
+      const pool = await tenantPoolDirectory().poolFor(tenantId);
       const authResult = await this.cognitoClient.send(new AdminInitiateAuthCommand({
-        UserPoolId: this.userPoolId,
-        ClientId: this.clientId,
+        UserPoolId: pool.userPoolId,
+        ClientId: pool.appClientId,
         AuthFlow: AuthFlowType.REFRESH_TOKEN_AUTH,
         AuthParameters: {
           REFRESH_TOKEN: refreshTokenDto.refreshToken,
@@ -243,7 +240,7 @@ export class AuthService {
     if (context.username) {
       try {
         cognitoUser = await this.cognitoClient.send(new AdminGetUserCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await tenantPoolDirectory().userPoolIdFor(context.tenantId),
           Username: context.username,
         }));
       } catch (error: any) {
@@ -256,7 +253,7 @@ export class AuthService {
     if (!cognitoUser) {
       try {
         cognitoUser = await this.cognitoClient.send(new AdminGetUserCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await tenantPoolDirectory().userPoolIdFor(context.tenantId),
           Username: context.userId,
         }));
       } catch (error: any) {
@@ -269,7 +266,7 @@ export class AuthService {
     if (!cognitoUser) {
       try {
         cognitoUser = await this.cognitoClient.send(new AdminGetUserCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await tenantPoolDirectory().userPoolIdFor(context.tenantId),
           Username: context.email,
         }));
       } catch (error: any) {
@@ -507,7 +504,7 @@ export class AuthService {
     // 2. Cognito global sign-out (invalidates all refresh tokens)
     try {
       await this.cognitoClient.send(new AdminUserGlobalSignOutCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await tenantPoolDirectory().userPoolIdFor(tenantId),
         Username: cognitoUsername,
       }));
       this.logger.log(`Cognito global sign-out for user ${userId} (${reason})`);

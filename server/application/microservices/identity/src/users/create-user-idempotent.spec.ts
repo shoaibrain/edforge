@@ -41,7 +41,8 @@ function build(opts: { existsIn?: string; failPut?: string; failInvite?: boolean
     return {};
   });
   const svc = new UsersService(ddb as never, noop as never, noop as never, noop as never, noop as never, noop as never, noop as never);
-  Object.assign(svc, { cognitoClient: { send }, userPoolId: 'pool-1', peopleAudit: { record: jest.fn() } });
+  process.env.COGNITO_USER_POOL_ID = 'pool-1';
+  Object.assign(svc, { cognitoClient: { send }, peopleAudit: { record: jest.fn() } });
   return { svc, order, puts, send };
 }
 
@@ -58,6 +59,20 @@ describe('POST /users: invite after the rows, adopt, compensate (CORE-8.B06)', (
     expect(order.slice(createAt, inviteAt).filter((o) => o.startsWith('put:'))).toEqual(['put:USER', 'put:USER_INVITATION', 'put:USER_PREFERENCES']);
     const invite = send.mock.calls.map(([c]) => c).find((c) => c.params.MessageAction === 'RESEND')!;
     expect(invite.params).toMatchObject({ UserPoolId: 'pool-1', Username: 'new@example.test', DesiredDeliveryMediums: ['EMAIL'] });
+  });
+
+  it('#1785: a tenant with its own pool gets the user, group and invitation in that pool', async () => {
+    const { setTenantPoolDirectory, TenantPoolDirectory } = jest.requireActual('../../../../libs/auth/src/tenant-pool-directory');
+    const previous = new TenantPoolDirectory(undefined, { send: async () => { throw Object.assign(new Error('x'), { name: 'ParameterNotFound' }); } });
+    setTenantPoolDirectory(new TenantPoolDirectory(undefined, { send: async () => ({ Parameter: { Value: JSON.stringify({ userPoolId: 'own-pool', appClientId: 'own-client', tenantId: T }) } }) }));
+    try {
+      const { svc, send } = build();
+      await svc.createUser(dto, ctx);
+      const pools = new Set(send.mock.calls.map(([c]) => c.params.UserPoolId).filter(Boolean));
+      expect([...pools]).toEqual(['own-pool']);
+    } finally {
+      setTenantPoolDirectory(previous);
+    }
   });
 
   it('the new login carries the tenant name, as the provisioned admin\'s does', async () => {

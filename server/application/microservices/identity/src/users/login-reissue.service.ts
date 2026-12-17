@@ -14,6 +14,7 @@ import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk
 import type { ChangeLoginEmailDto, LoginEmailChangeRefusal, LoginEmailChangeResultDto } from '@aibrains/shared-types';
 import { newOutboxItem, normaliseEmail, recordCoreMetric, type OutboxItem } from '@app/common-utils';
 import { maskEmail } from '@app/logger';
+import { tenantPoolDirectory } from '@app/auth';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityOutbox } from '../common/services/identity-outbox';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -117,11 +118,14 @@ interface CognitoAccount {
 export class LoginReissueService {
   private readonly logger = new Logger(LoginReissueService.name);
   private readonly cognito: CognitoIdentityProviderClient;
-  private readonly userPoolId: string;
 
   constructor(private readonly ddb: DynamoDBClientService) {
     this.cognito = new CognitoIdentityProviderClient({ region: process.env.AWS_REGION });
-    this.userPoolId = process.env.COGNITO_USER_POOL_ID ?? '';
+  }
+
+  /** #1785: the tenant's own user pool, or the shared pool. */
+  private poolOf(tenantId: string): Promise<string> {
+    return tenantPoolDirectory().userPoolIdFor(tenantId);
   }
 
   /** `PATCH /staff/:staffId/account` with `action: 'change_email'`. */
@@ -155,7 +159,7 @@ export class LoginReissueService {
     let result: LoginEmailChangeResultDto;
     let followUp: OutboxItem;
     try {
-      const old = await this.cognitoAccount(user.cognitoUsername);
+      const old = await this.cognitoAccount(tenantId, user.cognitoUsername);
       if (!old) refuse('login_missing');
       if (old.enabled === false && !lock.oldDisabled) refuse('disabled');
       if (old.status !== FORCE_CHANGE_PASSWORD) refuse('signed_in');
@@ -163,15 +167,15 @@ export class LoginReissueService {
       await this.assertEmailFree(client, tenantId, email, user);
       if (old.enabled !== false) {
         await this.updateLock(client, lock, { oldDisabled: true });
-        await this.cognito.send(new AdminDisableUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername }));
+        await this.cognito.send(new AdminDisableUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: user.cognitoUsername }));
       }
       // A sign-in that finished before the disable has set a password by now.
-      if ((await this.cognitoAccount(user.cognitoUsername))?.status !== FORCE_CHANGE_PASSWORD) refuse('signed_in');
+      if ((await this.cognitoAccount(tenantId, user.cognitoUsername))?.status !== FORCE_CHANGE_PASSWORD) refuse('signed_in');
 
       const newSub = await this.createLogin(user, old, email, tenantId);
       createdSub = newSub;
       await this.updateLock(client, lock, { newSub });
-      await this.cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: this.userPoolId, Username: email, GroupName: tenantId }));
+      await this.cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: await this.poolOf(tenantId), Username: email, GroupName: tenantId }));
 
       const now = new Date();
       const at = now.toISOString();
@@ -230,17 +234,17 @@ export class LoginReissueService {
       this.logger.error({ action: 'login_reissue.follow_up_malformed', outboxKey: item.entityKey });
       return;
     }
-    if ((await this.cognitoAccount(p.oldUsername))?.sub === p.oldSub) {
+    if ((await this.cognitoAccount(item.tenantId, p.oldUsername))?.sub === p.oldSub) {
       try {
-        await this.cognito.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: p.oldUsername }));
+        await this.cognito.send(new AdminDeleteUserCommand({ UserPoolId: await this.poolOf(item.tenantId), Username: p.oldUsername }));
       } catch (err: unknown) {
         if ((err as { name?: string }).name !== 'UserNotFoundException') throw err;
       }
     }
-    const fresh = await this.cognitoAccount(p.newUsername);
+    const fresh = await this.cognitoAccount(item.tenantId, p.newUsername);
     if (fresh?.sub !== p.newSub || fresh.status !== FORCE_CHANGE_PASSWORD) return;
     await this.cognito.send(new AdminCreateUserCommand({
-      UserPoolId: this.userPoolId,
+      UserPoolId: await this.poolOf(item.tenantId),
       Username: p.newUsername,
       MessageAction: 'RESEND',
       DesiredDeliveryMediums: ['EMAIL'],
@@ -454,13 +458,13 @@ export class LoginReissueService {
    */
   private async removeOrphan(client: DynamoDBDocumentClient, tenantId: string, lock: ReissueLock): Promise<void> {
     const orphan = lock.orphan as Orphan;
-    const holder = await this.cognitoAccount(orphan.email);
+    const holder = await this.cognitoAccount(tenantId, orphan.email);
     const madeByThatAttempt = orphan.sub
       ? holder?.sub === orphan.sub
       : !!holder?.createdAt && holder.createdAt.getTime() >= Date.parse(orphan.after);
     if (holder?.sub && madeByThatAttempt && holder.tenantId === tenantId && holder.status === FORCE_CHANGE_PASSWORD
       && !(await this.ddb.getItem(client, tenantId, EntityKeyBuilder.user(holder.sub)))) {
-      await this.cognito.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: orphan.email }));
+      await this.cognito.send(new AdminDeleteUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: orphan.email }));
       this.logger.warn({ action: 'login_reissue.orphan_removed' });
     }
     await this.updateLock(client, lock, {}, ['orphan']);
@@ -476,8 +480,8 @@ export class LoginReissueService {
     const users = await this.ddb.queryGSI<User>(client, 'GSI1', GSIKeyBuilder.emailLookup(email), `TENANT#${tenantId}`, 'eq');
     const staff = await this.ddb.queryGSI<Row>(client, 'GSI2', StaffKeyBuilder.emailLookup(email), undefined, 'eq', 'tenantId = :tenantId', { ':tenantId': tenantId });
     if (users.items.length > 0 || staff.items.some((s) => s.userId !== user.userId)) throw emailInUse();
-    if (await this.cognitoAccount(email)) throw emailInUse();
-    const listed = await this.cognito.send(new ListUsersCommand({ UserPoolId: this.userPoolId, Filter: `email = "${email.replace(/["\\]/g, '')}"`, Limit: 2 }));
+    if (await this.cognitoAccount(tenantId, email)) throw emailInUse();
+    const listed = await this.cognito.send(new ListUsersCommand({ UserPoolId: await this.poolOf(tenantId), Filter: `email = "${email.replace(/["\\]/g, '')}"`, Limit: 2 }));
     if ((listed.Users ?? []).some((u) => u.Username !== user.cognitoUsername)) throw emailInUse();
   }
 
@@ -485,7 +489,7 @@ export class LoginReissueService {
   private async createLogin(user: User, old: CognitoAccount, email: string, tenantId: string): Promise<string> {
     try {
       const created = await this.cognito.send(new AdminCreateUserCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await this.poolOf(tenantId),
         Username: email,
         MessageAction: 'SUPPRESS',
         UserAttributes: [
@@ -534,8 +538,8 @@ export class LoginReissueService {
       }
     };
     const newGone = !createdSub || await attempt('delete_new', async () => {
-      if ((await this.cognitoAccount(email))?.sub === createdSub) {
-        await this.cognito.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: email }));
+      if ((await this.cognitoAccount(tenantId, email))?.sub === createdSub) {
+        await this.cognito.send(new AdminDeleteUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: email }));
       }
     });
     let oldSettled = !lock.oldDisabled;
@@ -544,7 +548,7 @@ export class LoginReissueService {
       await attempt('check_old', async () => { stillWanted = await this.stillWanted(client, tenantId, user.userId, staffId); });
       if (stillWanted === false) oldSettled = true;
       else if (stillWanted) {
-        oldSettled = await attempt('enable_old', () => this.cognito.send(new AdminEnableUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername })));
+        oldSettled = await attempt('enable_old', async () => this.cognito.send(new AdminEnableUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: user.cognitoUsername })));
       }
     }
     if (newGone && oldSettled && !lock.orphan) {
@@ -577,9 +581,9 @@ export class LoginReissueService {
     }
   }
 
-  private async cognitoAccount(username: string): Promise<CognitoAccount | undefined> {
+  private async cognitoAccount(tenantId: string, username: string): Promise<CognitoAccount | undefined> {
     try {
-      const out = await this.cognito.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: username }));
+      const out = await this.cognito.send(new AdminGetUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: username }));
       const attr = (name: string) => out.UserAttributes?.find((a) => a.Name === name)?.Value;
       return { sub: attr('sub'), tenantId: attr('custom:tenantId'), status: out.UserStatus, enabled: out.Enabled, createdAt: out.UserCreateDate, attr };
     } catch (err: unknown) {

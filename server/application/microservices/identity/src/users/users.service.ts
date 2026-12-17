@@ -39,6 +39,7 @@ import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/erro
 import { InvitationHistory, invitationRow } from './invitations';
 import { UserTimeline } from './user-timeline';
 import { AuthService } from '../auth/auth.service';
+import { tenantPoolDirectory } from '@app/auth';
 import { StaffService } from '../staff/staff.service';
 import {
   User,
@@ -93,7 +94,6 @@ const RETIRED_SCHOOL_STATUSES = new Set<string>(['inactive', 'closed', 'archived
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
   private readonly cognitoClient: CognitoIdentityProviderClient;
-  private readonly userPoolId: string;
   private readonly auditLogger: AuditLoggerService;
   /** CORE-4.B12 — one people audit row per account change. */
   readonly peopleAudit: PeopleAuditService;
@@ -123,7 +123,11 @@ export class UsersService {
     this.cognitoClient = new CognitoIdentityProviderClient({
       region: process.env.AWS_REGION,
     });
-    this.userPoolId = process.env.COGNITO_USER_POOL_ID;
+  }
+
+  /** #1785: the tenant's own user pool, or the shared pool. */
+  private poolOf(tenantId: string): Promise<string> {
+    return tenantPoolDirectory().userPoolIdFor(tenantId);
   }
 
   /**
@@ -174,12 +178,12 @@ export class UsersService {
       // 2. Ensure tenant group exists in Cognito
       try {
         await this.cognitoClient.send(new GetGroupCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await this.poolOf(tenantId),
           GroupName: tenantId,
         }));
       } catch {
         await this.cognitoClient.send(new CreateGroupCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await this.poolOf(tenantId),
           GroupName: tenantId,
           Description: `Tenant group: ${tenantId}`,
         }));
@@ -187,7 +191,7 @@ export class UsersService {
 
       // 3. Add user to tenant group
       await this.cognitoClient.send(new AdminAddUserToGroupCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await this.poolOf(tenantId),
         Username: email,
         GroupName: tenantId,
       }));
@@ -224,7 +228,7 @@ export class UsersService {
         await this.dynamoDBClient.putItem(client, createDefaultPreferences(tenantId, userId, context.userId));
       } catch (rowError: unknown) {
         if (cognitoAccount.created) {
-          await this.cognitoClient.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: email })).catch((cleanupError: unknown) =>
+          await this.cognitoClient.send(new AdminDeleteUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: email })).catch((cleanupError: unknown) =>
             this.logger.error(`Could not remove the Cognito user after a failed create: ${(cleanupError as Error).message}`));
         }
         throw rowError;
@@ -232,7 +236,7 @@ export class UsersService {
 
       // 6. Send the invitation now that the account exists; a failure leaves it for a resend (8.B04).
       await this.cognitoClient.send(new AdminCreateUserCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await this.poolOf(tenantId),
         Username: email,
         MessageAction: 'RESEND',
         DesiredDeliveryMediums: ['EMAIL'],
@@ -374,7 +378,7 @@ export class UsersService {
     assertNoPlaceholderLogin(user.cognitoUsername, user.email);
 
     await this.cognitoClient.send(new AdminCreateUserCommand({
-      UserPoolId: this.userPoolId,
+      UserPoolId: await this.poolOf(context.tenantId),
       Username: user.cognitoUsername,
       MessageAction: 'RESEND',
       DesiredDeliveryMediums: ['EMAIL'],
@@ -493,12 +497,12 @@ export class UsersService {
       // Sync with Cognito
       if (updateUserDto.status === 'active') {
         await this.cognitoClient.send(new AdminEnableUserCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await this.poolOf(context.tenantId),
           Username: user.cognitoUsername,
         }));
       } else if (updateUserDto.status === 'inactive' || updateUserDto.status === 'suspended') {
         await this.cognitoClient.send(new AdminDisableUserCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: await this.poolOf(context.tenantId),
           Username: user.cognitoUsername,
         }));
       }
@@ -526,7 +530,7 @@ export class UsersService {
 
     if (cognitoUpdates.length > 0) {
       await this.cognitoClient.send(new AdminUpdateUserAttributesCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await this.poolOf(context.tenantId),
         Username: user.cognitoUsername,
         UserAttributes: cognitoUpdates,
       }));
@@ -705,7 +709,7 @@ export class UsersService {
 
     // Disable in Cognito
     await this.cognitoClient.send(new AdminDisableUserCommand({
-      UserPoolId: this.userPoolId,
+      UserPoolId: await this.poolOf(context.tenantId),
       Username: user.cognitoUsername,
     }));
 
@@ -1367,7 +1371,7 @@ export class UsersService {
     // 6. Update Cognito first (if fails, abort before DynamoDB)
     try {
       await this.cognitoClient.send(new AdminUpdateUserAttributesCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await this.poolOf(context.tenantId),
         Username: user.cognitoUsername,
         UserAttributes: [
           { Name: 'custom:userRole', Value: newRole },
@@ -1727,7 +1731,7 @@ export class UsersService {
   ): Promise<{ userId: string; created: boolean }> {
     try {
       const response = await this.cognitoClient.send(new AdminCreateUserCommand({
-        UserPoolId: this.userPoolId,
+        UserPoolId: await this.poolOf(tenantId),
         Username: email,
         MessageAction: 'SUPPRESS',
         TemporaryPassword: dto.temporaryPassword,
@@ -1745,7 +1749,7 @@ export class UsersService {
       return { userId: response.User?.Attributes?.find((a) => a.Name === 'sub')?.Value || uuid(), created: true };
     } catch (err: unknown) {
       if ((err as { name?: string }).name !== 'UsernameExistsException') throw err;
-      const existing = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: email }));
+      const existing = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: await this.poolOf(tenantId), Username: email }));
       const attr = (name: string) => existing.UserAttributes?.find((a) => a.Name === name)?.Value;
       const sub = attr('sub');
       if (attr('custom:tenantId') !== tenantId || !sub) {
@@ -1777,10 +1781,12 @@ export class UsersService {
   }
 
   /** Cognito's view of one user (Enabled, UserStatus); empty when it cannot be read, and the row decides. */
-  private async cognitoState(user: Pick<User, 'cognitoUsername'>): Promise<CognitoAccountState> {
-    if (!user.cognitoUsername || !this.userPoolId) return {};
+  private async cognitoState(user: Pick<User, 'cognitoUsername' | 'tenantId'>): Promise<CognitoAccountState> {
+    if (!user.cognitoUsername) return {};
+    const userPoolId = await this.poolOf(user.tenantId);
+    if (!userPoolId) return {};
     try {
-      const out = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername }));
+      const out = await this.cognitoClient.send(new AdminGetUserCommand({ UserPoolId: userPoolId, Username: user.cognitoUsername }));
       return { enabled: out.Enabled !== false, userStatus: out.UserStatus };
     } catch (err: unknown) {
       if ((err as { name?: string }).name === 'UserNotFoundException') return { enabled: false };

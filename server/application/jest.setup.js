@@ -19,6 +19,15 @@ process.env.EVENT_BUS_NAME = 'test-event-bus';
 process.env.SKIP_ABAC = 'true';
 process.env.LOG_LEVEL = 'error'; // Reduce log noise in tests
 
+// #1785: no tenant has its own user pool in unit tests unless a spec sets one.
+require('./libs/auth/src/tenant-pool-directory').setTenantPoolDirectory(
+  new (require('./libs/auth/src/tenant-pool-directory').TenantPoolDirectory)(undefined, {
+    send: async () => {
+      throw Object.assign(new Error('not found'), { name: 'ParameterNotFound' });
+    },
+  }),
+);
+
 // Increase timeout for async tests
 jest.setTimeout(10000);
 
