@@ -181,3 +181,12 @@ GET /calendar-feeds/:token
 # see which fields the body carries.
 PATCH /schools/:schoolId/configuration
 GET /academics/audit                   # AcademicAuditAccessGuard delegates to PermissionGuard (reports:view); only ?scope=mine skips it, and the reader then resolves the caller scope at the school and filters changedBy = caller
+
+# ── The caller's own inbox (#1798): acts only on the caller ───────────────────
+# SystemInboxService.party() resolves the caller's role at the school through
+# DataScopeService (403 without one) and reads only the inbox of the party
+# derived from the verified token (guardian:{userId}, student:{studentId} from
+# their own link, staff:{staffId} from their own staff link). No id in the
+# request names whose inbox it is. Flag acadSystemMessages hides both (404).
+GET /messages/system/inbox
+POST /messages/system/read
