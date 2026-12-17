@@ -38,21 +38,35 @@ export interface RosterPdf {
   fileName: string;
 }
 
-/** The exam's dated sittings in the window: one per date and paper time, in timetable order. */
+/**
+ * The exam's dated sittings in the window, in time order. Papers on one day
+ * whose times overlap form one sitting spanning all of them, so nobody is
+ * rostered into two rooms at once; papers with no time form one sitting.
+ */
 export function sittingsOf(timetable: ExamTimetableDto, from?: string, to?: string): Sitting[] {
   const out: Sitting[] = [];
   for (const day of timetable.days) {
     if ((from && day.date < from) || (to && day.date > to)) continue;
-    const seen = new Set<string>();
-    const times = day.papers
-      .map((p) => ({ startTime: p.startTime || undefined, endTime: p.endTime || undefined }))
-      .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''));
-    for (const t of times) {
-      const key = `${t.startTime ?? ''}|${t.endTime ?? ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ date: day.date, ...(t.startTime && { startTime: t.startTime }), ...(t.endTime && { endTime: t.endTime }) });
+    const timed = day.papers
+      .filter((p) => p.startTime)
+      .map((p) => ({ startTime: p.startTime!, endTime: p.endTime && p.endTime > p.startTime! ? p.endTime : p.startTime! }))
+      .sort((a, b) => a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime));
+    if (day.papers.some((p) => !p.startTime)) out.push({ date: day.date });
+    let open: { startTime: string; endTime: string; hasEnd: boolean } | undefined;
+    const close = () => {
+      if (open) out.push({ date: day.date, startTime: open.startTime, ...(open.hasEnd && { endTime: open.endTime }) });
+    };
+    for (const t of timed) {
+      const hasEnd = t.endTime !== t.startTime;
+      if (open && (t.startTime < open.endTime || t.startTime === open.startTime)) {
+        if (t.endTime > open.endTime) open.endTime = t.endTime;
+        open.hasEnd ||= hasEnd;
+      } else {
+        close();
+        open = { ...t, hasEnd };
+      }
     }
+    close();
   }
   return out;
 }
