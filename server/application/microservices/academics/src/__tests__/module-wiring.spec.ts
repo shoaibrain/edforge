@@ -30,6 +30,7 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { TransportModule } from '../transport/transport.module';
 import { TransportService } from '../transport/transport.service';
 import { TransportController } from '../transport/transport.controller';
@@ -96,6 +97,7 @@ import { SectionAttendanceModule } from '../section-attendance/section-attendanc
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { MarksLeftService } from '../dashboard/marks-left.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentsModule } from '../students/students.module';
 import { PromotionRulesModule } from '../promotion-rules/promotion-rules.module';
@@ -544,6 +546,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('exports', AttendanceModule)).toContain(AttendanceService);
       expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(AttendanceService);
     });
+
+    it('DashboardModule provides the MarksLeftService its include=marksLeft uses (#1612)', () => {
+      expect(getModuleProviders(DashboardModule)).toContain(MarksLeftService);
+      expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(MarksLeftService);
+      expect(Reflect.getMetadata('design:paramtypes', MarksLeftService)).toEqual([DynamoDBClientService]);
+    });
   });
 
   describe('StudentWriteSchoolGuard wiring (CORE-3.B01)', () => {
@@ -682,6 +690,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
       expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+    });
+
+    it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {
+      expect(getModuleProviders(MessagingModule)).toContain(SystemMessagesService);
+      expect(Reflect.getMetadata('exports', MessagingModule)).toContain(SystemMessagesService);
+      expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
     });
 
     it('TransportModule provides the transport service with its scope, audit, identity and finance readers (#1935)', () => {

@@ -9,8 +9,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import type { RequestContext } from '../common/entities/base.entity';
 import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRoute, TransportVehicle } from './transport.service';
-import { BUS_LOCATION_CONSENT_VERSION, BusKeys, fixStale, newestUsableFix, tripExpiry, tripOver, type LocationFix } from './bus-tracking-rules';
-import type { GrantBusConsentBody, StartTripBody, TripLocationsBody } from './bus-tracking.dto';
+import { BusKeys, fixStale, newestUsableFix, tripExpiry, tripOver } from './bus-tracking-rules';
+import { BUS_LOCATION_CONSENT_VERSION, type GrantBusConsentDto, type LocationFix, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
 
 export interface BusConsent {
   tenantId: string;
@@ -91,7 +91,7 @@ export class BusTrackingService {
     return { consentVersion: BUS_LOCATION_CONSENT_VERSION, consent: row };
   }
 
-  async grantConsent(body: GrantBusConsentBody, context: RequestContext): Promise<BusConsent> {
+  async grantConsent(body: GrantBusConsentDto, context: RequestContext): Promise<BusConsent> {
     const client = await this.open(context);
     const staffId = await this.ownStaffId(body.schoolId, context);
     const now = new Date().toISOString();
@@ -133,7 +133,7 @@ export class BusTrackingService {
    * route names none, its vehicle's driver) with consent given may start one;
    * a trip still running on the route is refused unless it is past its length.
    */
-  async startTrip(routeId: string, body: StartTripBody, context: RequestContext): Promise<TripView> {
+  async startTrip(routeId: string, body: StartTripDto, context: RequestContext): Promise<TripView> {
     const { schoolId } = body;
     const client = await this.open(context);
     const staffId = await this.ownStaffId(schoolId, context);
@@ -156,13 +156,25 @@ export class BusTrackingService {
       tripId: randomUUID(), direction: body.direction, driverStaffId: staffId, driverUserId: context.userId,
       ...(route.vehicleId && { vehicleId: route.vehicleId }), startedAt, ttl: tripExpiry(startedAt),
     };
+    // A trip still running under someone who is no longer the route's driver is handed over:
+    // the route's current driver replaces it, and the old phone's fixes stop matching.
+    const running = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, trip.entityKey, true);
+    const handover = running && !tripOver(running.startedAt, new Date(startedAt)) && running.driverStaffId !== staffId ? running : null;
     try {
-      await this.audit.commit(client, context, [{ Put: {
-        TableName: this.table(), Item: trip,
-        ConditionExpression: 'attribute_not_exists(entityKey) OR #ttl <= :now',
-        ExpressionAttributeNames: { '#ttl': 'ttl' },
-        ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) },
-      } }], [{ schoolId, action: 'TRANSPORT_TRIP_STARTED', target: { type: 'transport_route', id: routeId }, after: { tripId: trip.tripId, direction: trip.direction } }]);
+      await this.audit.commit(client, context, [{ Put: handover
+        ? {
+          TableName: this.table(), Item: trip,
+          ConditionExpression: 'tripId = :old',
+          ExpressionAttributeValues: { ':old': handover.tripId },
+        }
+        : {
+          TableName: this.table(), Item: trip,
+          ConditionExpression: 'attribute_not_exists(entityKey) OR #ttl <= :now',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) },
+        } }], [handover
+        ? { schoolId, action: 'TRANSPORT_TRIP_HANDED_OVER', target: { type: 'transport_route', id: routeId }, before: { tripId: handover.tripId, driverStaffId: handover.driverStaffId }, after: { tripId: trip.tripId, direction: trip.direction } }
+        : { schoolId, action: 'TRANSPORT_TRIP_STARTED', target: { type: 'transport_route', id: routeId }, after: { tripId: trip.tripId, direction: trip.direction } }]);
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_TRIP_RUNNING', message: 'A trip is already running on this route; end it first', meta: { routeId } });
       throw error;
@@ -175,7 +187,7 @@ export class BusTrackingService {
    * started and only when newer than the fix held. No audit row per fix: the
    * position is not a record, and the write is the only cost of a ping.
    */
-  async recordLocations(routeId: string, tripId: string, body: TripLocationsBody, context: RequestContext): Promise<{ kept: boolean }> {
+  async recordLocations(routeId: string, tripId: string, body: TripLocationsDto, context: RequestContext): Promise<{ kept: boolean }> {
     const { schoolId } = body;
     const client = await this.open(context);
     const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);

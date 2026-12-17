@@ -29,6 +29,7 @@ import { resolvePaymentTargets, targetSummary } from '../payments/payment-target
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
 import { dailyCollections, type DailyCollection } from './daily-collections';
 import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
+import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -206,8 +207,8 @@ export interface DashboardSummary {
   invoicesByStatus: Record<string, number>;
   /** FB-0.1(d) — the overlap block: past-due partially_paid count + amountDue. */
   pastDuePartiallyPaid: { count: number; amount: number };
-  /** FB-0.3(b) — draft exposure (count + grandTotal sum), always reported. */
-  draftTotals: { count: number; amount: number };
+  /** FB-0.3(b) — draft exposure (count + grandTotal sum), always reported; `byRun` (#1612) says which grade and period wait. */
+  draftTotals: { count: number; amount: number; byRun: DraftRun[] };
   /**
    * EPIC-FB FB-5.5 — agreement coverage tile (additive).
    *
@@ -395,6 +396,7 @@ export class DashboardService {
     let pastDuePartialAmount = 0;
     let draftCount = 0;
     let draftAmount = 0;
+    const draftRuns = new Map<string, DraftRunTally>();
     let agreementInvoiceCount = 0;
     let agreementInvoiceAmount = 0;
     // #1793: agreement coverage on the school's day, like the rest of this method.
@@ -447,6 +449,7 @@ export class DashboardService {
       if (inv.status === 'draft') {
         draftCount++;
         draftAmount += inv.grandTotal;
+        addDraftRun(draftRuns, inv);
         // FB-0.3(b) — legacy draft-inclusive view: drafts fold into the
         // headline invoiced/outstanding figures only (never overdue, never
         // the breakdowns/aging/monthly, which stay issued-and-later).
@@ -716,7 +719,7 @@ export class DashboardService {
         count: pastDuePartialCount,
         amount: roundMoney(pastDuePartialAmount),
       },
-      draftTotals: { count: draftCount, amount: roundMoney(draftAmount) },
+      draftTotals: { count: draftCount, amount: roundMoney(draftAmount), byRun: sortDraftRuns(draftRuns) },
       agreementCoverage: {
         studentsCovered: coveredStudentIds.size,
         activeAgreements: liveAgreements.length,

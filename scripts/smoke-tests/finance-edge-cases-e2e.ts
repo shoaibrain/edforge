@@ -30,6 +30,7 @@
 
 import axios, { AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { randomUUID } from 'crypto';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -262,6 +263,7 @@ let creditNoteId: string | undefined;
 // ============================================================================
 
 async function main() {
+  await requireDevTenant(BASE_URL, TOKEN);
   const startTime = new Date().toISOString();
   const globalStart = Date.now();
 

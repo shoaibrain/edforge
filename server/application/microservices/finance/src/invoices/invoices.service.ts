@@ -2646,6 +2646,16 @@ export class InvoicesService {
       }
     }
     const on = billDateOf(dto.billingPeriod, billDate, year);
+    if (!on && dto.billingPeriod?.trim() && !year) {
+      throw new BadRequestException({
+        code: FinanceErrors.FEE_PRICE_YEAR_UNKNOWN,
+        message:
+          `The price of ${scheduled.map(f => `"${f.name}"`).join(', ')} changes on a date, and the academic year ` +
+          `"${dto.academicYear ?? scheduled[0].academicYear}" is not one of the school's years with start and end dates, ` +
+          'so the period cannot be placed in it. Check the year on the bill, or give the year its dates.',
+        params: { feeStructureIds: scheduled.map(f => f.feeStructureId) },
+      });
+    }
     if (!on) {
       throw new BadRequestException({
         code: FinanceErrors.FEE_PRICE_PERIOD_UNKNOWN,
@@ -6187,7 +6197,10 @@ export class InvoicesService {
   ): Promise<{ rows: BulkPreviewStudentDetail[]; totals: BulkPreviewTotals }> {
     // Same batch-level test as generation's skipZeroTotal pre-filter.
     const customSum = (dto.customLineItems ?? []).reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
-    const feeSum = feeStructures.reduce((sum, fs) => sum + (Number(fs.amount) || 0), 0);
+    // The price in force for the period, not the listed one: a fee listed at 0 can have a price from a date.
+    const feeSum = dto.skipZeroTotal === true
+      ? (await this.pricesInForce(schoolId, feeStructures, dto, context)).reduce((sum, fs) => sum + (Number(fs.amount) || 0), 0)
+      : 0;
     const zeroTotalBatch = dto.skipZeroTotal === true && customSum + feeSum === 0;
 
     const agreementMemo: AgreementResolutionMemo = new Map();
@@ -6644,7 +6657,7 @@ export class InvoicesService {
         (s, l) => s + (Number(l.amount) || 0),
         0,
       );
-      const projectedFeeSum = feeStructures.reduce(
+      const projectedFeeSum = (await this.pricesInForce(schoolId, feeStructures, dto, context)).reduce(
         (s, fs) => s + (Number(fs.amount) || 0),
         0,
       );

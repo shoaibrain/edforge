@@ -55,8 +55,9 @@ export const PORTAL_ACCESS_ACTOR = 'system:portal-access';
  * The identity consumer of `PortalAccessChanged` (CORE-11.B01). On a
  * transfer (`toSchoolId`) it grants the user's Parent or Student role for the
  * student at the new school first, then ends the grant at the old one; at the
- * end of a POL-05 window it only ends it. On a session tagged with the
- * event's tenant.
+ * end of a POL-05 window it only ends it. With `toSchoolId` equal to
+ * `fromSchoolId` (a guardian linked to a child at the school) it only grants.
+ * On a session tagged with the event's tenant.
  */
 export class PortalAccessChangedConsumer {
   private readonly logger = new Logger(PortalAccessChangedConsumer.name);
@@ -79,6 +80,8 @@ export class PortalAccessChangedConsumer {
     const roleSync = (await this.getApp()).get(RoleSyncService, { strict: false });
     const outcome = await runAsJob(d.tenantId, async () => {
       if (d.toSchoolId) await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
+      // A link at the same school (academics link-guardian) only grants.
+      if (d.toSchoolId === d.fromSchoolId) return { granted: true, ended: 'none' as const };
       const ended = d.role === 'Parent'
         ? await roleSync.endGuardianGrant(d.userId, d.fromSchoolId, d.studentId, d.remainingLinkedStudentsAtFromSchool, d.timestamp, context)
         : await roleSync.endStudentGrant(d.userId, d.fromSchoolId, d.studentId, d.timestamp, context);
