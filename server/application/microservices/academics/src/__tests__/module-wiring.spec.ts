@@ -86,6 +86,7 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { ResidentialModule } from '../residential/residential.module';
 import { FamiliesService } from '../families/families.service';
 import { FamilySearchService } from '../families/family-search';
 import { SiblingDismissalsService } from '../families/sibling-dismissals';
@@ -170,6 +171,9 @@ const consumerModules = [
   // ACAD-S10 — owner-approved repairs; audited, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
+  // #1947 — residential life; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: ResidentialModule, name: 'ResidentialModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -285,7 +289,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'AcademicAuditModule' &&
-        m.name !== 'AcademicRepairsModule',
+        m.name !== 'AcademicRepairsModule' &&
+        m.name !== 'ResidentialModule',
     );
 
     it.each(writePathModules)(
