@@ -145,6 +145,9 @@ Key builders: `EntityKeyBuilder.agreement` / `agreementMember` / `agreementActiv
 
 **No new GSI slot claimed.** A guardian's leave request for a student is base-table `STUDENT_LEAVE#{schoolId}#{studentId}#{leaveId}` and, on GSI1, `gsi1pk = TENANT#{tid}#SCHOOL#{sid}` with `gsi1sk = STUDENT_LEAVE#{fromDate}#{leaveId}`. The school's leave queue reads `gsi1sk BETWEEN STUDENT_LEAVE#{from - 30 days} AND STUDENT_LEAVE#{to}~` (a request lasts at most 31 days) and filters overlap and status after the read. Non-pollution: student rows sort as `STUDENT#…`, so no `begins_with 'STUDENT#'` read matches `STUDENT_LEAVE#`.
 
+
+Each day of a pending or approved request is also claimed as a base-only row `STUDENT_LEAVE_DAY#{schoolId}#{studentId}#{date}` (no GSI), written `attribute_not_exists` in the request's transaction, so two overlapping requests cannot both land; reject and cancel delete the claims in theirs. A request lasts at most 31 days, so the transaction stays at 33 items.
+
 ### **GSI1 overload — Guardian forms (#1778, academics table)**
 
 **No new GSI slot claimed.** One sort-key prefix on GSI1 under the school partition, and one base-table-only row shape.
