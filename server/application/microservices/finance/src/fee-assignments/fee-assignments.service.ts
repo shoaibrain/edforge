@@ -25,6 +25,12 @@ import { FeeAssignmentResolver } from './fee-assignment.resolver';
 
 export type AssignmentListStatus = 'active' | 'ended' | 'all';
 
+/** #1947 — the periods academics sends for students' stays in a residence. */
+export interface ResidentialFeePeriodsInput {
+  checkFeeStructureIds: string[];
+  periods: Array<{ residencyId: string; studentId: string; feeStructureId: string; effectiveFrom: string; effectiveTo?: string }>;
+}
+
 const WRITE_CONCURRENCY = 5;
 const LOOKUP_CONCURRENCY = 10;
 
@@ -188,6 +194,120 @@ export class FeeAssignmentsService {
     return studentFeeAssignmentToDto(row!);
   }
 
+  /**
+   * #1947 — a residence's hostel fee follows the student's stays. Academics
+   * sends the exact period each stay is billed for (an ended stay carries its
+   * last day); each period is written as given, so a resend changes nothing.
+   * Every fee named must be this school's opt-in hostel fee; a fee being
+   * checked or opened must also be live. Nothing is written if any check fails.
+   */
+  async applyStayPeriods(
+    schoolId: string,
+    dto: ResidentialFeePeriodsInput,
+    context: RequestContext,
+  ): Promise<{ changed: number; unchanged: number }> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const mustBeLive = new Set([...dto.checkFeeStructureIds, ...dto.periods.filter(p => !p.effectiveTo).map(p => p.feeStructureId)]);
+    const fees = new Map<string, FeeStructureEntity>();
+    for (const id of new Set([...dto.checkFeeStructureIds, ...dto.periods.map(p => p.feeStructureId)])) {
+      const fee = await this.dynamoDBClient.getItem<FeeStructureEntity>(client, context.tenantId, EntityKeyBuilder.feeStructure(schoolId, id));
+      const problem = !fee || fee.deletedAt ? 'not_found'
+        : fee.feeType !== 'hostel' ? 'not_hostel'
+          : !isOptInFee(fee) ? 'not_opt_in'
+            : mustBeLive.has(id) && fee.isActive === false ? 'inactive'
+              : undefined;
+      if (problem) {
+        throw new BadRequestException({
+          code: FinanceErrors.HOSTEL_FEE_INVALID,
+          message: `Fee structure ${id} cannot bill a stay (${problem}); link an active opt-in hostel fee of this school.`,
+          feeStructureId: id,
+          reason: problem,
+        });
+      }
+      fees.set(id, fee!);
+    }
+    const opening = [...new Set(dto.periods.filter(p => !p.effectiveTo).map(p => p.studentId))];
+    if (opening.length) {
+      const inSchool = await this.studentsInSchool(schoolId, opening, context);
+      const missing = opening.filter(id => !inSchool.has(id));
+      if (missing.length) {
+        throw new BadRequestException({
+          code: FinanceErrors.STUDENT_NOT_IN_SCHOOL,
+          message: 'A stay names a student this school does not have',
+          studentIds: missing,
+        });
+      }
+    }
+    let changed = 0;
+    for (const p of dto.periods) {
+      const outcome = await this.setPeriod(client, schoolId, feeAssignmentChainId(fees.get(p.feeStructureId)!), p, context);
+      if (outcome === 'changed') changed += 1;
+    }
+    this.logger.log({ action: 'fee_assignment.residential', schoolId, periods: dto.periods.length, changed });
+    return { changed, unchanged: dto.periods.length - changed };
+  }
+
+  private async setPeriod(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    chainId: string,
+    p: ResidentialFeePeriodsInput['periods'][number],
+    context: RequestContext,
+  ): Promise<'changed' | 'unchanged'> {
+    const entityKey = EntityKeyBuilder.feeAssignment(schoolId, chainId, p.studentId);
+    const existing = await this.dynamoDBClient.getItem<StudentFeeAssignmentEntity>(
+      client, context.tenantId, entityKey, { consistentRead: true },
+    );
+    const status = p.effectiveTo ? 'ended' : 'active';
+    // A late resend for an older stay never replaces the period of a later one.
+    if (existing?.residencyId && existing.residencyId !== p.residencyId && existing.effectiveFrom > p.effectiveFrom) {
+      return 'unchanged';
+    }
+    if (
+      existing
+      && existing.isActive !== false
+      && existing.status === status
+      && existing.effectiveFrom === p.effectiveFrom
+      && (existing.effectiveTo ?? null) === (p.effectiveTo ?? null)
+      && existing.residencyId === p.residencyId
+    ) {
+      return 'unchanged';
+    }
+    const now = new Date().toISOString();
+    const audit = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+      action: p.effectiveTo ? 'fee_assignment.ended' : 'fee_assignment.assigned',
+      subjectType: 'FEE_ASSIGNMENT',
+      subjectId: chainId,
+      schoolId,
+      studentId: p.studentId,
+      refs: { residencyId: p.residencyId },
+      ...(existing ? { before: { status: existing.status, effectiveFrom: existing.effectiveFrom, effectiveTo: existing.effectiveTo ?? null } } : {}),
+      after: { status, effectiveFrom: p.effectiveFrom, effectiveTo: p.effectiveTo ?? null },
+    }, context);
+    if (!existing) {
+      const entity = createStudentFeeAssignmentEntity(
+        context.tenantId, schoolId, chainId, p.studentId, { effectiveFrom: p.effectiveFrom, effectiveTo: p.effectiveTo }, context.userId, now,
+      );
+      await this.dynamoDBClient.putItemWithAudit(client, { ...entity, status, residencyId: p.residencyId }, audit, 'attribute_not_exists(entityKey)');
+      return 'changed';
+    }
+    const values: Record<string, unknown> = {
+      ':from': p.effectiveFrom, ':status': status, ':true': true, ':now': now, ':user': context.userId, ':one': 1, ':current': existing.version,
+      ':stay': p.residencyId,
+    };
+    let update = 'SET effectiveFrom = :from, #status = :status, isActive = :true, residencyId = :stay, updatedAt = :now, updatedBy = :user, #v = #v + :one';
+    if (p.effectiveTo) {
+      update += ', effectiveTo = :to';
+      values[':to'] = p.effectiveTo;
+    } else {
+      update += ' REMOVE effectiveTo';
+    }
+    await this.dynamoDBClient.updateItemWithAudit(
+      client, context.tenantId, entityKey, update, values, '#v = :current', { '#status': 'status', '#v': 'version' }, audit,
+    );
+    return 'changed';
+  }
+
   private async loadFee(
     client: DynamoDBDocumentClient,
     schoolId: string,
@@ -275,11 +395,12 @@ export class FeeAssignmentsService {
       ':current': existing.version,
     };
     let update = 'SET effectiveFrom = :from, #status = :active, isActive = :true, updatedAt = :now, updatedBy = :user, #v = #v + :one';
+    // A hand assignment is no longer a residential stay's period.
     if (effectiveTo) {
-      update += ', effectiveTo = :to';
+      update += ', effectiveTo = :to REMOVE residencyId';
       values[':to'] = effectiveTo;
     } else {
-      update += ' REMOVE effectiveTo';
+      update += ' REMOVE effectiveTo, residencyId';
     }
     await this.dynamoDBClient.updateItemWithAudit(
       client,
