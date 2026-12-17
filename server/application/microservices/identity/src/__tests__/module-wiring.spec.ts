@@ -40,6 +40,7 @@ import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
 import { CalendarBlockModule } from '../calendar-blocks/calendar-block.module';
+import { RolloverRunsModule } from '../academic-years/rollover-runs/rollover-runs.module';
 import { HolidaySeedModule } from '../holiday-seeds/holiday-seed.module';
 import { ReportingSnapshotModule } from '../external-reporting/reporting-snapshot.module';
 import { BrandingModule } from '../branding/branding.module';
@@ -126,6 +127,8 @@ describe('Module wiring contract — DI graph completeness', () => {
       // CalendarBlockModule only imported AcademicYearsModule and missed
       // DynamoDBClientService + AuditedWriteService in its providers list.
       { module: CalendarBlockModule, name: 'CalendarBlockModule' },
+      // #1944 — RolloverRunsService audits run start, step reports and undo deletes.
+      { module: RolloverRunsModule, name: 'RolloverRunsModule' },
       // Sprint E.1 — ReportingSnapshotService emits REPORTING_SNAPSHOT
       // audit rows on create + every state transition (generating →
       // generated | submitted | verified | failed).
@@ -163,6 +166,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: PdfTemplatesModule, name: 'PdfTemplatesModule' },
       // Gate 1 (CF-06) — HolidaySeedController uses PermissionGuard (needs DynamoDBClientService).
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
+      { module: RolloverRunsModule, name: 'RolloverRunsModule' },
     ];
 
     it.each(consumerModules)(
@@ -237,6 +241,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       // Gate 1 (BE-PERM-0 / CF-06) — CalendarBlockController + HolidaySeedController gated by PermissionGuard.
       { module: CalendarBlockModule, name: 'CalendarBlockModule' },
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
+      { module: RolloverRunsModule, name: 'RolloverRunsModule' },
     ];
 
     it.each(consumerModules)(

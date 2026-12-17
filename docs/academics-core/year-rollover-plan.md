@@ -49,3 +49,18 @@ Taken on 2026-12-16 on the owner's direction to keep moving; any of these can be
 4. **Rehearsal tenant: the internal test tenant**, read-only first. The pilot is a read-only dry run and its commit is the owner's yes.
 
 _Backend review notes folded in (2026-12-16): undo stops before write-once promotion, wider refusal list, snapshot before commit, paged plan with read ceilings, and the dues confirm is pilot money (Red Line 2), so on the pilot it needs the owner's yes just as the commit does. Name the calendar endpoint's file as `schools/calendar-date.controller.ts`._
+
+## 7. Built (2026-12-17): run record, plan and undo behind `acadYearRollover`
+
+ROLL-1, ROLL-2 and ROLL-4 ship in the identity service, off by default. The flag is the identity runtime flag `acadYearRollover` (SSM, per tenant with `acadYearRollover@tenant:<id>`); while it is off every route below answers 404. Routes sit under `/schools/{schoolId}/academic-years/{yearId}/rollover`, where `yearId` is the year being rolled over, and all need `scheduling:create`.
+
+| Route | What it does |
+|---|---|
+| `GET plan?archetype=&region=` | Read-only: the year dry run, the seed holidays it would add, the open run if any, and every step with its owner, whether it can be undone and the dry run that previews it. |
+| `POST runs` | Starts a run (`entryPausedConfirmed: true` is required; `snapshotRef` is recorded). Runs the year step (year, terms, week, bells) and the holidays step (seed holidays as calendar blocks). One live run per year; a second start is 409 `ROLLOVER_RUN_OPEN` with its id. |
+| `GET runs`, `GET runs/{runId}` | The run record: each step's status, counts, errors, and what the run created. |
+| `POST runs/{runId}/resume` | Runs the identity steps not yet done. A step that nears the request time limit stops as `pending`; resume finishes it. |
+| `PUT runs/{runId}/steps/{step}` | The Start screen reports `sections`, `fees`, `promotion` or `dues` after calling that service (`done`, `failed`, `skipped`, or `undone` for sections and fees). Promotion and dues are final once done. |
+| `POST runs/{runId}/undo` | Within 7 days of the start: refuses (409 `ROLLOVER_UNDO_REFUSED`, every reason listed) once promotion or dues ran, sections or fees are not undone, the new year was edited, set current or activated, a new term has exams or marks, the new year has attendance, or the school added terms, holidays or edited days. Otherwise removes only the rows the run made that are still unedited (version 1), audits each removal and frees the year for a new run. |
+
+What is not built yet: the identity service cannot read the academics or finance tables for enrollments, sections or fees, so the plan points the Start screen at their own dry runs instead of folding their counts in; a section carry-over (gap 2) and the dues proposal (ROLL-3) do not exist as endpoints. The undo removes the run's rows outright (not a soft delete) so a later run can write the same deterministic ids again; the audit log keeps each removal.
