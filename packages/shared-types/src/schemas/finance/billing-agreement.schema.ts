@@ -496,8 +496,9 @@ const coveredFeeTypesSchema = z
  * partial payments against that one invoice, and the duplicate-billing
  * guard blocks any second agreement-priced invoice for the same
  * (agreementId, studentId) regardless of billingPeriod label.
+ * Not `term` (#1515): agreements do not bill per school term.
  */
-const agreementBillingFrequencySchema = feeFrequencyEnum;
+const agreementBillingFrequencySchema = feeFrequencyEnum.exclude(['term']);
 
 // ============================================================================
 // RESPONSE
