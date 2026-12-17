@@ -120,7 +120,10 @@ export class AgreementResolverService {
       if (!agreement) continue;
       if (agreement.isActive === false) continue;
       if (agreement.schoolId !== schoolId) continue;
-      if (agreement.status !== 'active') continue;
+      // #1489 — a version replaced from a later date prices bills up to `pricesUntil`.
+      const pricing = agreement.status === 'active'
+        || (agreement.status === 'superseded' && !!agreement.pricesUntil && onDateISO <= agreement.pricesUntil);
+      if (!pricing) continue;
       if (agreement.effectiveFrom > onDateISO || agreement.effectiveTo < onDateISO) continue;
       if (!agreement.studentIds.includes(studentId)) continue;
       matches.push(agreement);

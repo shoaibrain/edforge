@@ -31,13 +31,15 @@ export const sectionTimetableQuerySchema = z
     /** `scope=school` only: periods per page (default 200). */
     limit: z.coerce.number().int().min(1).max(TIMETABLE_PAGE_MAX).optional(),
     cursor: z.string().min(1).optional(),
+    /** #1893 — `scope=school` only: just the periods that need cover. */
+    cover: z.literal('needed').optional(),
   })
   .refine(
     (q) => [q.teacher, q.staffId, q.studentId, q.sectionId, q.scope].filter((v) => v !== undefined).length === 1,
     { message: 'Give exactly one of teacher=me, staffId, studentId, sectionId or scope=school', path: ['teacher'] },
   )
-  .refine((q) => q.scope === 'school' || (q.limit === undefined && q.cursor === undefined), {
-    message: 'limit and cursor apply to scope=school only',
+  .refine((q) => q.scope === 'school' || (q.limit === undefined && q.cursor === undefined && q.cover === undefined), {
+    message: 'limit, cursor and cover apply to scope=school only',
     path: ['limit'],
   });
 export type SectionTimetableQueryDto = z.infer<typeof sectionTimetableQuerySchema>;
@@ -66,6 +68,19 @@ export const timetableCoverSchema = z.object({
 });
 export type TimetableCoverDto = z.infer<typeof timetableCoverSchema>;
 
+/**
+ * #1893 — a period with no teacher: every teacher of the classroom on the date
+ * (teacher of record and co-teachers) is on approved leave and no leave names
+ * a substitute.
+ */
+export const timetableCoverNeededSchema = z.object({
+  /** The teacher of record on leave, else the first co-teacher. */
+  absentStaffId: z.string(),
+  absentName: z.string().optional(),
+  leaveId: z.string().optional(),
+});
+export type TimetableCoverNeededDto = z.infer<typeof timetableCoverNeededSchema>;
+
 export const timetablePeriodSchema = z.object({
   /** Position in the day, from 1: by start time, else by the bell's order. */
   order: z.number().int().min(1),
@@ -81,6 +96,8 @@ export const timetablePeriodSchema = z.object({
   staff: z.array(timetableStaffSchema),
   /** A substitute from approved leave of a teacher of this classroom on the date. */
   cover: timetableCoverSchema.nullable(),
+  /** #1893 — set when the period has no teacher; null otherwise, and null when the leave read failed. Absent from older services. */
+  coverNeeded: timetableCoverNeededSchema.nullable().optional(),
   attendanceTaken: z.boolean().nullable(),
 });
 export type TimetablePeriodDto = z.infer<typeof timetablePeriodSchema>;
