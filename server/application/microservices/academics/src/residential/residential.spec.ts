@@ -133,7 +133,7 @@ describe('ResidentialService', () => {
     const residenceId = await setUp(svc);
     const stay = await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'a', startDate: '2026-12-17' }, ctx);
     expect(stay).toMatchObject({ studentId: S1, bed: 'A', status: 'active', startDate: '2026-12-17' });
-    expect(events.map((e) => e.action)).toEqual(['residence.created', 'residence.room_saved', 'residence.room_saved', 'residency.started']);
+    expect(events.map((e) => e.action)).toEqual(['RESIDENCE_CREATED', 'RESIDENCE_ROOM_SAVED', 'RESIDENCE_ROOM_SAVED', 'RESIDENCY_STARTED']);
 
     expect(await code(svc.start(SCHOOL, { studentId: S2, residenceId, roomId: ROOM_A, bed: 'A', startDate: '2026-12-17' }, ctx))).toBe('BED_TAKEN');
     expect(await code(svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_B, bed: 'A', startDate: '2026-12-17' }, ctx))).toBe('STUDENT_ALREADY_RESIDENT');
@@ -270,8 +270,8 @@ describe('leave of absence', () => {
     expect(await leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({}), ctx)).toEqual([]);
     expect(await code(leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({ status: 'all' }), ctx))).toBe('STUDENT_REQUIRED');
     expect((await leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({ status: 'all', studentId: S1 }), ctx)).map((l) => l.status)).toEqual(['returned']);
-    expect(events.map((e) => e.action).filter((a) => a.startsWith('residential_leave'))).toEqual([
-      'residential_leave.requested', 'residential_leave.approved', 'residential_leave.out', 'residential_leave.returned',
+    expect(events.map((e) => e.action).filter((a) => a.startsWith('RESIDENTIAL_LEAVE'))).toEqual([
+      'RESIDENTIAL_LEAVE_REQUESTED', 'RESIDENTIAL_LEAVE_APPROVED', 'RESIDENTIAL_LEAVE_OUT', 'RESIDENTIAL_LEAVE_RETURNED',
     ]);
     expect(await code(svc.end(SCHOOL, stay.residencyId, { endDate: '2026-12-20' }, ctx))).toBe('ok');
   });
