@@ -46,23 +46,25 @@ compute_flags() {
   return 0
 }
 
-# Prints the service folders whose Jest specs a change needs, or ALL. A change confined to one or
-# more service folders (server/application/microservices/<svc>/) cannot reach another service's
-# code, so only those folders run; libs, shared packages, dependencies or Jest config run all.
+# Prints the changed .ts files under server/application (relative to it) for `jest --findRelatedTests`,
+# which selects every spec that imports them in any service, libs/ or test/. Prints ALL when the
+# full suite is needed: libs, test or Jest config, shared packages, dependencies, a non-.ts file
+# in the services, or an unknown base.
 jest_scope() {
-  local files="$1" svcs="" f svc
+  local files="$1" out="" f
   [[ "$files" == "ALL" ]] && { echo ALL; return; }
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
-    if [[ "$f" =~ ^server/application/microservices/([a-z-]+)/ ]]; then
-      svc="microservices/${BASH_REMATCH[1]}"
-      [[ " $svcs " == *" $svc "* ]] || svcs="${svcs:+$svcs }$svc"
+    if [[ "$f" =~ ^server/application/microservices/[a-z-]+/.+\.ts$ ]]; then
+      out="${out:+$out }${f#server/application/}"
     elif [[ "$f" =~ ^(server/application/|packages/|package(-lock)?\.json$) ]]; then
       echo ALL; return
     fi
   done <<< "$files"
-  echo "${svcs:-ALL}"
+  echo "${out:-ALL}"
 }
+# Specs that read service folders instead of importing them, so the import graph never selects them.
+JEST_ALWAYS=(test/cross-tenant-routes.spec.ts test/access-harness.spec.ts libs/common-utils/src/academic-flags.spec.ts)
 
 if [[ "$MODE" == "self-test" ]]; then
   fail=0
@@ -82,9 +84,14 @@ if [[ "$MODE" == "self-test" ]]; then
   check "script change runs gsi tenant prefix" "scripts/tenant/a.ts" F_GSI 1
   check "docs only skips gsi tenant prefix" "docs/a.md" F_GSI 0
   scope() { local got; got="$(jest_scope "$2")"; if [[ "$got" != "$3" ]]; then echo "FAIL: $1 (jest scope '$got', want '$3')" >&2; fail=1; else echo "ok: $1"; fi; }
-  scope "one service scopes jest" $'server/application/microservices/academics/src/a.ts\ndocs/x.md' "microservices/academics"
-  scope "two services scope jest" $'server/application/microservices/academics/src/a.ts\nserver/application/microservices/finance/src/b.ts' "microservices/academics microservices/finance"
-  scope "libs change runs all jest" $'server/application/microservices/academics/src/a.ts\nserver/application/libs/x.ts' "ALL"
+  scope "service change lists its files" $'server/application/microservices/academics/src/a.ts
+docs/x.md' "microservices/academics/src/a.ts"
+  scope "two services list both" $'server/application/microservices/academics/src/a.ts
+server/application/microservices/finance/src/b.ts' "microservices/academics/src/a.ts microservices/finance/src/b.ts"
+  scope "non-ts service file runs all jest" "server/application/microservices/academics/src/a.json" "ALL"
+  scope "libs change runs all jest" $'server/application/microservices/academics/src/a.ts
+server/application/libs/x.ts' "ALL"
+  scope "test folder runs all jest" "server/application/test/a.spec.ts" "ALL"
   scope "shared types run all jest" "packages/shared-types/src/a.ts" "ALL"
   scope "lockfile runs all jest" "package-lock.json" "ALL"
   scope "jest config runs all jest" "server/application/jest.config.js" "ALL"
@@ -220,12 +227,24 @@ fi
 
 if [[ "$F_SERVICES" == 1 ]]; then
   JEST_SCOPE="$(jest_scope "$FILES")"
+  if [[ "$JEST_SCOPE" != "ALL" ]]; then
+    for f in $JEST_SCOPE; do
+      # A deleted or renamed file has no import graph left: its dependents are unknown.
+      [[ -f "server/application/$f" ]] || { echo "$f is gone from the tree; running the full suite"; JEST_SCOPE=ALL; break; }
+    done
+  fi
   if [[ "$JEST_SCOPE" == "ALL" ]]; then
     echo "== service Jest (full; includes ABAC and finance specs) =="
     JEST_PATHS=()
   else
-    echo "== service Jest (changed services only: $JEST_SCOPE; full suite runs when libs, packages or deps change) =="
+    # Guard: the import graph must reach across services (identity role defaults -> academics matrix parity).
+    if ! (cd server/application && npx jest --listTests --findRelatedTests microservices/identity/src/common/entities/role-assignment.entity.ts) | grep -q 'academics/src/common/guards/permission-matrix.spec.ts'; then
+      echo "FAIL: jest --findRelatedTests no longer follows cross-service imports; run the full suite and fix the selection" >&2
+      exit 1
+    fi
     read -ra JEST_PATHS <<< "$JEST_SCOPE"
+    echo "== service Jest (specs related to ${#JEST_PATHS[@]} changed files, plus ${JEST_ALWAYS[*]}) =="
+    JEST_PATHS=(--findRelatedTests "${JEST_PATHS[@]}" "${JEST_ALWAYS[@]}")
   fi
   (cd server/application && NODE_OPTIONS=--max-old-space-size="${JEST_HEAP_MB:-6144}" npx jest --ci --maxWorkers="${JEST_WORKERS:-4}" "${JEST_PATHS[@]}")
 else
