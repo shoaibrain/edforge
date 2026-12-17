@@ -63,7 +63,14 @@ export function poolPerTenant(raw: string | undefined = process.env.POOL_PER_TEN
  * required standard attributes are sent: Cognito defines the other standard
  * ones itself.
  */
-export function createPoolInput(template: UserPoolType, tenantId: string): CreateUserPoolCommandInput {
+export interface TenantPoolOptions {
+  /** Lazy pilot migration: the user-migration trigger that pulls the tenant's users from the shared pool. */
+  userMigrationLambdaArn?: string;
+  /** Publish the pool for the authorizer and the services (default true). The pilot migration publishes as its own step. */
+  publish?: boolean;
+}
+
+export function createPoolInput(template: UserPoolType, tenantId: string, options: TenantPoolOptions = {}): CreateUserPoolCommandInput {
   const schema = (template.SchemaAttributes ?? [])
     .filter((a) => a.Name?.startsWith('custom:') || (a.Required && a.Name !== 'sub'))
     .map((a) => ({ ...a, Name: a.Name!.replace(/^custom:/, '') }));
@@ -71,7 +78,7 @@ export function createPoolInput(template: UserPoolType, tenantId: string): Creat
     PoolName: tenantPoolName(tenantId),
     Policies: template.Policies,
     DeletionProtection: template.DeletionProtection,
-    LambdaConfig: template.LambdaConfig,
+    LambdaConfig: options.userMigrationLambdaArn ? { ...(template.LambdaConfig ?? {}), UserMigration: options.userMigrationLambdaArn } : template.LambdaConfig,
     AutoVerifiedAttributes: template.AutoVerifiedAttributes,
     AliasAttributes: template.AliasAttributes,
     UsernameAttributes: template.UsernameAttributes,
@@ -160,7 +167,13 @@ async function findClientByName(cognito: Sender, userPoolId: string): Promise<st
 }
 
 /** The tenant's own pool and client, created from the shared pool if missing, and published for the authorizer. */
-export async function ensureTenantPool(cognito: Sender, ssm: Sender, tenantId: string, template: TenantPool): Promise<TenantPool & { created: boolean }> {
+export async function ensureTenantPool(
+  cognito: Sender,
+  ssm: Sender,
+  tenantId: string,
+  template: TenantPool,
+  options: TenantPoolOptions = {},
+): Promise<TenantPool & { created: boolean }> {
   const published = await readParameter(ssm, tenantId);
   if (published) {
     if (published.tenantId !== tenantId) throw new Error(`parameter ${tenantPoolParameterName(tenantId)} names another tenant`);
@@ -171,7 +184,7 @@ export async function ensureTenantPool(cognito: Sender, ssm: Sender, tenantId: s
   let userPoolId = await findPoolByName(cognito, tenantPoolName(tenantId));
   if (!userPoolId) {
     const pool = (await cognito.send(new DescribeUserPoolCommand({ UserPoolId: template.userPoolId }))).UserPool as UserPoolType;
-    const res = await cognito.send(new CreateUserPoolCommand(createPoolInput(pool, tenantId)));
+    const res = await cognito.send(new CreateUserPoolCommand(createPoolInput(pool, tenantId, options)));
     userPoolId = res.UserPool?.Id as string;
     if (!userPoolId) throw new Error('CreateUserPool returned no id');
     created = true;
@@ -196,16 +209,21 @@ export async function ensureTenantPool(cognito: Sender, ssm: Sender, tenantId: s
     if (!appClientId) throw new Error('CreateUserPoolClient returned no id');
   }
 
+  if (options.publish !== false) await publishTenantPool(ssm, tenantId, { userPoolId, appClientId });
+  return { userPoolId, appClientId, created };
+}
+
+/** Puts the tenant's pool under the trusted-IdP path: from here the authorizer and the services accept its tokens. */
+export async function publishTenantPool(ssm: Sender, tenantId: string, pool: TenantPool): Promise<void> {
   await ssm.send(
     new PutParameterCommand({
       Name: tenantPoolParameterName(tenantId),
       Type: 'String',
       Overwrite: true,
-      Value: JSON.stringify({ userPoolId, appClientId, tenantId }),
+      Value: JSON.stringify({ userPoolId: pool.userPoolId, appClientId: pool.appClientId, tenantId }),
       Description: `User pool and app client of tenant ${tenantId}; the tenant API authorizer pins its tokens to that tenant`,
     }),
   );
-  return { userPoolId, appClientId, created };
 }
 
 /** The tenant's own pool, if it has one. */
