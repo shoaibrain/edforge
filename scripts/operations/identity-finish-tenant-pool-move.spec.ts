@@ -99,6 +99,12 @@ describe('#1785 finish a tenant pool move', () => {
       return { clients: { cognito, ssm, cfn }, tenantPool, groupMembers, sharedEnabled, sent };
     }
 
+    function unpublish(w: ReturnType<typeof world>) {
+      w.clients.ssm.send.mockImplementation(async () => {
+        throw Object.assign(new Error('nf'), { name: 'ParameterNotFound' });
+      });
+    }
+
     const args = (mode: 'dry-run' | 'apply' | 'retire-shared' | 'undo') => ({ tenantId: T, region: 'r', mode, tenantStack: 's', logDir: dir });
 
     it('dry run changes nothing; apply moves, groups and resumes; retire and undo reverse cleanly', async () => {
@@ -120,16 +126,40 @@ describe('#1785 finish a tenant pool move', () => {
       expect(await run(args('retire-shared'), w.clients, () => undefined)).toBe(0);
       expect([...w.sharedEnabled.values()]).toEqual([false, false]);
 
-      expect(await run(args('undo'), w.clients, () => undefined)).toBe(0);
+      const undoOut: string[] = [];
+      expect(await run(args('undo'), w.clients, (l) => undoOut.push(l))).toBe(0);
       expect([...w.sharedEnabled.values()]).toEqual([true, true]);
+      expect(w.tenantPool.has('never')).toBe(true);
+      expect(undoOut.join('\n')).toMatch(/still published/);
+
+      unpublish(w);
+      expect(await run(args('undo'), w.clients, () => undefined)).toBe(0);
       expect(w.tenantPool.has('never')).toBe(false);
       expect(w.tenantPool.has('moved')).toBe(true);
+    });
+
+    it('sets the password on resume for a user created before a failed password step', async () => {
+      const w = world();
+      const send = w.clients.cognito.send.getMockImplementation()!;
+      let failOnce = true;
+      w.clients.cognito.send.mockImplementation(async (cmd: any) => {
+        if (cmd.constructor.name === 'AdminSetUserPasswordCommand' && failOnce) {
+          failOnce = false;
+          throw new Error('throttled');
+        }
+        return send(cmd);
+      });
+      await expect(run(args('apply'), w.clients, () => undefined)).rejects.toThrow('throttled');
+      expect(readState(statePath(dir, T), T).created).toEqual([expect.objectContaining({ username: 'never', passwordSet: false })]);
+      expect(await run(args('apply'), w.clients, () => undefined)).toBe(0);
+      expect(readState(statePath(dir, T), T).created).toEqual([expect.objectContaining({ username: 'never', passwordSet: true })]);
     });
 
     it('undo keeps an account the user changed after it was created', async () => {
       const w = world();
       await run(args('apply'), w.clients, () => undefined);
       w.tenantPool.get('never')!.modified = new Date(Date.now() + 3_600_000);
+      unpublish(w);
       const out: string[] = [];
       await run(args('undo'), w.clients, (l) => out.push(l));
       expect(w.tenantPool.has('never')).toBe(true);

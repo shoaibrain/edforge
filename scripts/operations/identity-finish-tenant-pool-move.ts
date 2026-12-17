@@ -17,9 +17,10 @@
  *                   adds every user of the tenant pool to the tenant group.
  *   --retire-shared once every user is moved: disables their shared-pool
  *                   accounts, so the old password stops working there.
- *   --undo          re-enables the shared accounts this tool disabled, and
- *                   deletes the tenant-pool accounts this tool created that
- *                   have not changed since (a changed one is reported, kept).
+ *   --undo          re-enables the shared accounts this tool disabled. Once the
+ *                   pool is rolled back (unpublished), it also deletes the
+ *                   tenant-pool accounts this tool created; while the pool is
+ *                   published those accounts may be in use, so they are kept.
  *
  * Nothing is ever deleted from the shared pool, and the tool sends no email.
  * Each change is written to the state file as it happens, so a re-run resumes.
@@ -97,7 +98,7 @@ export interface State {
   tenantId: string;
   userPoolId?: string;
   createdGroup?: boolean;
-  created: Array<{ username: string; at: string }>;
+  created: Array<{ username: string; at: string; passwordSet?: boolean }>;
   grouped: string[];
   disabled: string[];
 }
@@ -216,11 +217,15 @@ async function sharedPoolId(cfn: Sender, stack: string): Promise<string> {
   return id;
 }
 
-async function undo(cognito: Sender, sharedId: string, tenantPoolId: string, state: State, file: string, out: (l: string) => void): Promise<void> {
+async function undo(cognito: Sender, sharedId: string, tenantPoolId: string, published: boolean, state: State, file: string, out: (l: string) => void): Promise<void> {
   for (const username of [...state.disabled]) {
     await cognito.send(new AdminEnableUserCommand({ UserPoolId: sharedId, Username: username }));
     state.disabled = state.disabled.filter((u) => u !== username);
     writeState(file, state);
+  }
+  if (published && state.created.length) {
+    out(`kept ${state.created.length} account(s) this tool created: the pool is still published, so they may be in use. Roll the pool back first, then run --undo again to delete them.`);
+    return;
   }
   for (const entry of [...state.created]) {
     let user: CognitoUser | undefined;
@@ -253,8 +258,8 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; c
   if (state.userPoolId && state.userPoolId !== tenantPoolId) throw new Error(`${file} was written for another pool`);
 
   if (args.mode === 'undo') {
-    out(`will re-enable ${state.disabled.length} shared account(s) and delete up to ${state.created.length} account(s) this tool created`);
-    await undo(clients.cognito, sharedId, tenantPoolId, state, file, out);
+    out(`will re-enable ${state.disabled.length} shared account(s)${pool ? '' : ` and delete up to ${state.created.length} account(s) this tool created`}`);
+    await undo(clients.cognito, sharedId, tenantPoolId, Boolean(pool), state, file, out);
     out(`done; state in ${file}`);
     return 0;
   }
@@ -285,6 +290,11 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; c
       state.createdGroup = true;
       writeState(file, state);
     }
+    for (const entry of state.created.filter((c) => !c.passwordSet)) {
+      await clients.cognito.send(new AdminSetUserPasswordCommand({ UserPoolId: tenantPoolId, Username: entry.username, Password: unknownPassword(), Permanent: true }));
+      entry.passwordSet = true;
+      writeState(file, state);
+    }
     for (const username of plan.toCreate) {
       const attrs = migratedAttributes(facts.shared.get(username)!);
       await clients.cognito.send(
@@ -295,9 +305,12 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; c
           UserAttributes: Object.entries(attrs).map(([Name, Value]) => ({ Name, Value })),
         }),
       );
-      state.created.push({ username, at: new Date().toISOString() });
+      const entry: State['created'][number] = { username, at: new Date().toISOString(), passwordSet: false };
+      state.created.push(entry);
       writeState(file, state);
       await clients.cognito.send(new AdminSetUserPasswordCommand({ UserPoolId: tenantPoolId, Username: username, Password: unknownPassword(), Permanent: true }));
+      entry.passwordSet = true;
+      writeState(file, state);
     }
     for (const username of plan.toGroup) {
       await clients.cognito.send(new AdminAddUserToGroupCommand({ UserPoolId: tenantPoolId, Username: username, GroupName: args.tenantId }));

@@ -51,7 +51,7 @@ Undo:
 ... --undo --confirm-tenant <tenantId>
 ```
 
-This re-enables the shared accounts the tool disabled. It also deletes the tenant-pool accounts the tool created, except any that changed after creation (most likely a user who set their own password): those are listed and kept. Run it together with the migration script's `--rollback`. Group memberships are left in place; they are harmless in a withdrawn pool.
+This re-enables the shared accounts the tool disabled. While the pool is still published it deletes nothing else, because the accounts it created may be in use. After the migration script's `--rollback`, run `--undo` again: it then deletes the tenant-pool accounts the tool created, except any that changed after creation (most likely a user who set their own password), which are listed and kept. Group memberships are left in place; they are harmless in a withdrawn pool.
 
 ## Rollback
 
@@ -90,7 +90,7 @@ Not yet run. Uses `scripts/floci/` from PR #2036 (not merged yet: run from a bra
 5. Sign in as the first user with `USER_PASSWORD_AUTH` against the **new** pool's client with their old password. Expect tokens, a new `sub`, and `custom:edforgeUserId` equal to the old id. Call `GET /users/me` through API-B with the token and expect 200 with the same profile. Try a wrong password and a user of another tenant: both must read as "user not found".
 6. `identity-finish-tenant-pool-move.ts` dry run (expect one user to create), `--apply`, then confirm the second user exists in the new pool, every user is in the tenant group, and the core reconcile reports no new findings for the tenant.
 7. `--retire-shared`, then confirm the shared-pool password of a moved user is refused.
-8. Roll back: `identity-finish-tenant-pool-move.ts --undo`, then `identity-migrate-tenant-pool.ts --rollback`. Confirm shared-pool sign-in works again for both users, and a tenant-pool token gets 401 once the authorizer cache expires.
+8. Roll back: `identity-finish-tenant-pool-move.ts --undo` (re-enables shared accounts), `identity-migrate-tenant-pool.ts --rollback`, then `--undo` again (deletes the created accounts). Confirm shared-pool sign-in works again for both users, and a tenant-pool token gets 401 once the authorizer cache expires.
 9. Deprovision the test tenant and confirm the pool and its parameter are gone.
 10. Record a sanitized summary (no ids) in `docs/architecture/` like `signup-floci-rehearsal.md`.
 
