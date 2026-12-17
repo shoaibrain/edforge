@@ -201,7 +201,7 @@ export class TenantTemplateStack extends cdk.Stack {
           code: lambda.Code.fromAsset(this.lambdaAssetPath("layers/sharp")),
           compatibleRuntimes: [lambda.Runtime.NODEJS_22_X],
           compatibleArchitectures: [lambda.Architecture.X86_64],
-          description: "sharp (linux-x64) for the finance logo optimiser",
+          description: "sharp (linux-x64) for the finance logo optimiser and identity profile photos",
         });
         const jobDeadLetterQueues: Record<string, sqs.IQueue> = {};
         const jobQueues: Record<string, sqs.IQueue> = {};
@@ -227,7 +227,7 @@ export class TenantTemplateStack extends cdk.Stack {
               },
               cdk.Fn.importValue(API_B_URL_EXPORT),
             ),
-            layers: info.name === "finance" ? [sharpLayer] : undefined,
+            layers: TenantTemplateStack.usesSharp(info.name) ? [sharpLayer] : undefined,
             logRetention: serviceLogRetention(info.name),
           });
           // C2.5 — API-B reaches the function through a stage variable, which
@@ -952,6 +952,11 @@ export class TenantTemplateStack extends cdk.Stack {
    * Cost-redesign C1.6 — the AdditionalPolicy JSON from service-info with the
    * tenant pool id substituted. Shared by the ECS task role and the Lambda role.
    */
+  /** The HTTP functions that get the sharp layer: finance (logo optimiser) and identity (#1777 profile photos). */
+  static usesSharp(serviceName: string): boolean {
+    return serviceName === "finance" || serviceName === "identity";
+  }
+
   /**
    * Document storage (#1842): identity (staff and school papers) and
    * academics (student papers) read and write the documents bucket with

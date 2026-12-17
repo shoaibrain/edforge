@@ -19,14 +19,9 @@ import { TenantContext, TenantCredentials } from '@app/auth';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { RequestContext } from '../../common/entities';
-import { RolloverRunsService, type RolloverPlanResponse } from './rollover-runs.service';
-import {
-  ReportRolloverStepDtoZ,
-  StartRolloverRunDtoZ,
-  UndoRolloverRunDtoZ,
-  reportedStepSchema,
-  rolloverPlanQuerySchema,
-} from './rollover-run.dto';
+import { reportedRolloverStepSchema, rolloverPlanQuerySchema, type RolloverPlanResponse } from '@aibrains/shared-types';
+import { RolloverRunsService } from './rollover-runs.service';
+import { ReportRolloverStepDtoZ, StartRolloverRunDtoZ, UndoRolloverRunDtoZ } from './rollover-run.dto';
 import type { RolloverRun } from './rollover-run.entity';
 
 const ROLLOVER_WRITE = { resource: 'scheduling', action: 'create', schoolIdParam: 'schoolId' } as const;
@@ -114,7 +109,7 @@ export class RolloverRunsController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<RolloverRun> {
-    const parsed = reportedStepSchema.safeParse(step);
+    const parsed = reportedRolloverStepSchema.safeParse(step);
     if (!parsed.success) {
       throw new BadRequestException({
         code: 'ROLLOVER_STEP_NOT_REPORTABLE',
