@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  checkNestToSpec, checkNoResidue, checkSpecToFunction, checkSpecToNest, methodOwnershipIndex, ownershipIndex,
+  checkExemptGates, checkNestToSpec, checkNoResidue, checkSpecToFunction, checkSpecToNest, methodOwnershipIndex, ownershipIndex,
   parseAnalyticsRouterSource, parseControllerSource, resourceNodeCount, type ControllerRoute,
 } from './check-route-drift';
 
@@ -119,5 +119,34 @@ describe('repo lockstep (C2.1/C2.3)', () => {
     const ours = Object.fromEntries(Object.entries(additions.paths).filter(([p]) => p.startsWith('/internal/')).map(([p, a]) => [p, { fn: a.fn, methods: [...a.methods].sort() }]));
     const theirs = Object.fromEntries(Object.entries(found).map(([p, a]) => [p, { fn: a.fn, methods: [...a.methods].sort() }]));
     expect(ours).toEqual(theirs);
+  });
+});
+
+describe('(5) checkExemptGates', () => {
+  const src = (files: Record<string, string>) => (f: string) => files[f] ?? '';
+  const routes = [r('academics', 'GET', '/hidden'), r('academics', 'PUT', '/hidden')];
+
+  it('passes when the owning controller applies the named guard', () => {
+    const read = src({ 'academics.controller.ts': "@Controller('x')\n@UseGuards(JwtAuthGuard, HiddenFlagGuard)\nexport class X {}" });
+    expect(checkExemptGates(routes, { '/hidden': 'HiddenFlagGuard' }, read)).toEqual([]);
+  });
+
+  it('fails when the guard is only mentioned, not applied', () => {
+    const read = src({ 'academics.controller.ts': "import { HiddenFlagGuard } from './g';\n@UseGuards(JwtAuthGuard)\nexport class X {}" });
+    expect(checkExemptGates(routes, { '/hidden': 'HiddenFlagGuard' }, read)).toHaveLength(2);
+  });
+
+  it('accepts an explicit reason and flags an entry no controller declares', () => {
+    expect(checkExemptGates(routes, { '/hidden': 'accepted: harmless probe' }, src({}))).toEqual([]);
+    expect(checkExemptGates(routes, { '/gone': 'HiddenFlagGuard' }, src({}))).toEqual(['/gone: exempt but no controller declares it; remove the entry']);
+  });
+
+  it('holds for the real exempt list', () => {
+    const read = (f: string) => fs.readFileSync(path.join(REPO, f), 'utf8');
+    const live = [
+      ...['/messages/guardians/absence', '/messages/guardians/absence/template', '/messages/guardians/absence/{sendId}', '/messages/consents']
+        .map((p) => ({ sourceFile: 'server/application/microservices/academics/src/messaging/guardian-messages.controller.ts', service: 'academics', method: 'GET', path: p })),
+    ];
+    expect(checkExemptGates(live, undefined, read)).toEqual([]);
   });
 });

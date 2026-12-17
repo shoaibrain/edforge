@@ -60,36 +60,26 @@ export const SERVICE_FUNCTION: Record<string, string> = {
 export const VPCLINK_OWNER = 'financeFn';
 const RESIDUE = ['VPC_LINK', 'connectionId', 'requestParameters', 'tenantPath', 'integration_uri'];
 
-// Exempt routes — for paths that are deliberately NOT in the OpenAPI
-// document (e.g. internal-only health/admin endpoints exposed via
-// rproxy but not API Gateway). Add with a one-line justification.
-const EXEMPT_PATHS = new Set<string>([
-  // Auth endpoints are added at root level via /auth/* on API GW — they
-  // resolve before any controller-mounted route does, and the OpenAPI
-  // doc has them under `/auth` not `/auth/login`. Skipped to avoid noisy
-  // false positives from the regex parser.
-  // (Add specific exemptions here with comments.)
+// Exempt routes — controller routes deliberately NOT in the OpenAPI document.
+// The gateway list must not be the only thing hiding a route: once API
+// Gateway forwards a whole prefix, any controller route under it is
+// reachable by a signed-in caller. So each entry names its app-level gate:
+// a guard class that must appear in an @UseGuards(...) of the controller
+// file that declares the route, or `accepted: <reason>` when reaching it is
+// harmless. Check (5) enforces this.
+export const EXEMPT_PATH_GATES: Record<string, string> = {
+  // Container-liveness probe (AuthController @Get('health')); no client calls
+  // it and it returns no tenant data.
+  '/auth/health': 'accepted: liveness probe, returns no data',
 
-  // The three /internal/* service-to-service routes used to be exempt
-  // ("Service Connect only"). Since cost-redesign C2.1 they are API-B paths
-  // in tenant-api-additions.json, so they are part of the spec surface and
-  // checked like any other route.
-
-  // Internal container-liveness probe (AuthController @Get('health')).
-  // The ALB target group checks /identity/health and the reverse proxy
-  // serves /health directly (nginx `location = /health`); neither routes
-  // through API Gateway to this handler, and no client calls it. Adding
-  // it to the API GW spec would expose a redundant public liveness probe
-  // with no consumer. (Slice 2, BH-2.1.)
-  '/auth/health',
-
-  // #1628 out-of-V1: texting guardians of absent students stays unshown; its
-  // spec paths were removed to free API Gateway resource nodes.
-  '/messages/guardians/absence',
-  '/messages/guardians/absence/template',
-  '/messages/guardians/absence/{sendId}',
-  '/messages/consents',
-]);
+  // #1628 out-of-V1: texting guardians of absent students stays unshown. The
+  // guard 404s every route on the controller unless acadAbsenceTexts is on.
+  '/messages/guardians/absence': 'AbsenceTextsFlagGuard',
+  '/messages/guardians/absence/template': 'AbsenceTextsFlagGuard',
+  '/messages/guardians/absence/{sendId}': 'AbsenceTextsFlagGuard',
+  '/messages/consents': 'AbsenceTextsFlagGuard',
+};
+const EXEMPT_PATHS = new Set<string>(Object.keys(EXEMPT_PATH_GATES));
 
 // Known drift — routes missing from the OpenAPI doc, tolerated so the
 // linter doesn't fail on every CI run and obscure NEW drift.
@@ -314,6 +304,33 @@ export function methodOwnershipIndex(routes: ControllerRoute[]): Map<string, Set
 // Checks (pure; main() wires the files)
 // ============================================
 
+/**
+ * (5) Every exempt route has an app-level gate: its controller file applies
+ * the named guard in an @UseGuards(...), or the entry is `accepted: <reason>`.
+ */
+export function checkExemptGates(
+  routes: ControllerRoute[],
+  gates: Record<string, string> = EXEMPT_PATH_GATES,
+  readSource: (file: string) => string = (file) => fs.readFileSync(path.join(REPO_ROOT, file), 'utf8'),
+): string[] {
+  const problems: string[] = [];
+  for (const [exemptPath, gate] of Object.entries(gates)) {
+    if (/^accepted: \S/.test(gate)) continue;
+    const owners = routes.filter((r) => r.path === exemptPath);
+    if (owners.length === 0) {
+      problems.push(`${exemptPath}: exempt but no controller declares it; remove the entry`);
+      continue;
+    }
+    const applied = new RegExp(`@UseGuards\\([^)]*\\b${gate}\\b`);
+    for (const r of owners) {
+      if (!applied.test(readSource(r.sourceFile))) {
+        problems.push(`${r.method} ${exemptPath}: ${r.sourceFile} does not apply ${gate} in an @UseGuards(...)`);
+      }
+    }
+  }
+  return problems;
+}
+
 /** (1) Nest → spec surface. Returns missing `METHOD path` (or missing paths when given a path Set). */
 export function checkNestToSpec(
   routes: ControllerRoute[],
@@ -479,6 +496,7 @@ function main(): number {
   report('(2) every API-B operation targets the function that owns the path', checkSpecToFunction(lambdaSpec, ownership));
   report('(3) no VPC-link residue on Lambda-targeted operations', checkNoResidue(lambdaSpec, routeMap));
   report('(4) every spec METHOD + path has a controller or analytics route', checkSpecToNest(surface, methodOwnership));
+  report('(5) every exempt (not in spec) route has an app-level gate', checkExemptGates(routes));
 
   if (!failed) console.log('\nOK — routing contract holds (Nest ⇄ spec ⇄ function).');
   return failed ? 1 : 0;
