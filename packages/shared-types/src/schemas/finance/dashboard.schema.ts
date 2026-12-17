@@ -205,6 +205,14 @@ export const dashboardSummarySchema = z.object({
   dailyCollections: z.array(dailyCollectionSchema).optional(),
   months: z.array(dashboardMonthSchema).optional(),
   discounts: z.number().optional(),
+  // #1501: share of last year's bills paid by the matching day of last year
+  // (as many days after its start as today is after this year's). Absent when
+  // there is no previous year with bills by then, or from an older backend.
+  lastYearSameDate: z.object({
+    paidShare: z.number().min(0).max(1),
+    asOf: z.string(),
+    academicYear: z.string(),
+  }).optional(),
   recentPayments: z.array(z.object({
     id: z.string(),
     amount: z.number(),

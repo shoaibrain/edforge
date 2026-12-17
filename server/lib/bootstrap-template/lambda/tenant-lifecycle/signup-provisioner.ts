@@ -17,15 +17,17 @@
  *   tenant data, SBT stores it on the tenant record, and a delivery first looks
  *   for a tenant carrying this sign-up id and treats one as done. Rehearsed on
  *   Floci: without the lookup a re-delivered event registered a second tenant.
- *   Two deliveries at the same instant can still both miss; EventBridge
- *   delivers a rule's event to one target invocation at a time, and the
- *   re-emit sweep waits 10 minutes.
+ * - Two deliveries at the same instant cannot both register: each first claims
+ *   the SIGNUP row with a conditional write (`provisionClaim`), and the one
+ *   that loses retries later, by when the winner's tenant is found. A claim is
+ *   released when its delivery fails and expires after CLAIM_LEASE_MS if the
+ *   function dies holding it.
  * - Tier is always BASIC. The tenant tag is `production`: a trial tenant keeps
  *   the default-deny deprovision guard (D7.4), and no shared-types change is
  *   needed.
- * - A refusal emits `SignupProvisionRefused` for the sign-up consumer. This
- *   function never writes the platform table and never releases the school
- *   lock; the consumer decides.
+ * - A refusal emits `SignupProvisionRefused` for the sign-up consumer. Apart
+ *   from the claim, this function never writes the platform table, and it
+ *   never releases the school lock; the consumer decides.
  * - The Cognito invite sent later by the tenant provisioner is not a second
  *   verification.
  */
@@ -72,10 +74,17 @@ export interface SignupDeps {
   getSignup(signupId: string): Promise<SignupRow | undefined>;
   /** The id of a tenant whose record carries this sign-up id, if one exists. */
   findTenantForSignup(signupId: string): Promise<string | undefined>;
+  /** Claims the SIGNUP row for this delivery (status was just read as approved); false when a live claim is held by another. */
+  claimProvision(signupId: string, claim: string, nowMs: number, leaseMs: number): Promise<boolean>;
+  /** Drops this delivery's claim; a claim held by another is left alone. */
+  releaseProvision(signupId: string, claim: string): Promise<void>;
+  newClaim(): string;
   createTenant(body: CreateTenantBody): Promise<CreateTenantResult>;
   emitRefusal(detail: { signupId: string; reason: string }): Promise<void>;
   alertOperator(subject: string, body: Record<string, unknown>): Promise<void>;
 }
+
+export const CLAIM_LEASE_MS = 5 * 60_000;
 
 export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateTenantBody {
   const email = String(row.contactEmail ?? '').trim().toLowerCase();
@@ -112,8 +121,18 @@ export async function provisionVerifiedSignup(deps: SignupDeps, detail: { signup
       );
     }
     if (await deps.findTenantForSignup(signupId)) return 'exists';
-    const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
-    return result.status;
+    const claim = deps.newClaim();
+    if (!(await deps.claimProvision(signupId, claim, Date.now(), CLAIM_LEASE_MS))) {
+      throw new Error('another delivery is provisioning this sign-up; retrying');
+    }
+    try {
+      if (await deps.findTenantForSignup(signupId)) return 'exists';
+      const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
+      return result.status;
+    } catch (err) {
+      await deps.releaseProvision(signupId, claim).catch(() => undefined);
+      throw err;
+    }
   } catch (err) {
     if (!(err instanceof PermanentFailure)) throw err;
     await deps.emitRefusal({ signupId, reason: err.message });

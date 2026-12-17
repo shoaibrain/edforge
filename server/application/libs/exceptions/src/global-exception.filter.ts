@@ -16,6 +16,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { safeRequestPath } from '@app/logger';
 import { ErrorResponseDto } from './error-response.dto';
 import { BusinessException } from './exceptions';
 
@@ -175,8 +176,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     };
 
     // Log the HTTP error response
-    // Format: [METHOD] /path - STATUS CODE: message
-    const logMessage = `[${request.method}] ${request.url} - ${status} ${errorCode}: ${message}`;
+    // Format: [METHOD] /path - STATUS CODE: message (no query string, path secrets masked)
+    const logMessage = `[${request.method}] ${safeRequestPath(request.url ?? '')} - ${status} ${errorCode}: ${message}`;
 
     // Severity follows the status class (issue #468). A 4xx is a request
     // the service refused on purpose — an operator hitting a guard such as

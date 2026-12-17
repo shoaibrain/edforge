@@ -46,6 +46,8 @@ export interface StandardInput {
   /** Per student, the fee structure ids on non-cancelled invoices of the year (one-time and annual fees billed already). */
   billedFeeIds?: ReadonlyMap<string, ReadonlySet<string>>;
   calendarSystem: CalendarSystem;
+  /** #1515 — the school's terms of the years the agreement touches; required when a covered fee is termly. */
+  schoolTerms?: ReadonlyArray<{ startDate: string; endDate: string }>;
 }
 
 /**
@@ -53,6 +55,12 @@ export interface StandardInput {
  * term. Opt-in fees and taxed fees are left out; a one-time or annual fee the
  * child was already billed this year is left out.
  */
+/** #1515 — how many of the school's terms the window touches; a termly fee is billed once for each. */
+function termsTouched(from: string, to: string, terms: StandardInput['schoolTerms']): number {
+  if (!terms) throw new Error('a termly fee needs the school\'s terms');
+  return terms.filter((t) => t.startDate.slice(0, 10) <= to && t.endDate.slice(0, 10) >= from).length;
+}
+
 export function computeStandard(input: StandardInput): AgreementStandard {
   const covered = new Set(input.coveredFeeTypes);
   const candidates = input.fees.filter((fee) =>
@@ -75,7 +83,9 @@ export function computeStandard(input: StandardInput): AgreementStandard {
       const from = fee.effectiveFrom.slice(0, 10) > input.effectiveFrom ? fee.effectiveFrom.slice(0, 10) : input.effectiveFrom;
       const to = fee.effectiveTo && fee.effectiveTo.slice(0, 10) < input.effectiveTo ? fee.effectiveTo.slice(0, 10) : input.effectiveTo;
       const months = schoolMonthsTouched(from, to, input.calendarSystem);
-      const cycles = once ? 1 : fee.frequency === 'quarterly' ? Math.ceil(months / 3) : months;
+      const cycles = once ? 1
+        : fee.frequency === 'term' ? termsTouched(from, to, input.schoolTerms)
+          : fee.frequency === 'quarterly' ? Math.ceil(months / 3) : months;
       return cycles > 0 ? [{
         feeType: fee.feeType,
         feeStructureId: fee.feeStructureId,
