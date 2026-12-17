@@ -44,6 +44,17 @@ export interface StudentDocumentEntity extends BaseEntity {
   /** #1845 — the document this one replaced; the replaced one carries `replacedBy`. */
   replacesDocumentId?: string;
   replacedBy?: string;
+  /** #1845 — the one replacement under way for this document, and when it started. */
+  pendingReplacementId?: string;
+  pendingReplacementAt?: string;
+}
+
+/** #1845 — a replacement not finished in this time no longer blocks another; the retention sweep clears its pending row after the same 24 hours. */
+export const REPLACEMENT_CLAIM_MS = 24 * 60 * 60 * 1000;
+
+/** True while another replacement of this document is under way. */
+export function replacementPending(doc: Pick<StudentDocumentEntity, 'pendingReplacementId' | 'pendingReplacementAt'>, now = Date.now()): boolean {
+  return !!doc.pendingReplacementId && !!doc.pendingReplacementAt && now - Date.parse(doc.pendingReplacementAt) < REPLACEMENT_CLAIM_MS;
 }
 
 /** #1850 — only the school's head or the tenant admin places or releases a legal hold. */
@@ -154,18 +165,26 @@ export class StudentDocumentsService {
     if (old.legalHold === true) {
       throw new ConflictException({ code: 'DOCUMENT_ON_LEGAL_HOLD', message: 'This document is on legal hold and cannot be replaced', meta: { documentId } });
     }
+    if (replacementPending(old)) {
+      throw new ConflictException({ code: 'REPLACEMENT_PENDING', message: 'A replacement of this document is already under way; finish or remove it first', meta: { documentId, replacementId: old.pendingReplacementId } });
+    }
     const entity = { ...this.newDocument(schoolId, studentId, body, context), replacesDocumentId: documentId };
     const table = this.dynamoDb.getTableName();
+    const now = Date.now();
     try {
       await this.audit.commit(client, context, [
         { Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         {
-          ConditionCheck: {
+          Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: old.entityKey },
-            ConditionExpression: '#version = :v AND isActive = :on AND (attribute_not_exists(legalHold) OR legalHold <> :on)',
+            UpdateExpression: 'SET pendingReplacementId = :new, pendingReplacementAt = :at, #version = #version + :one',
+            ConditionExpression: '#version = :v AND isActive = :on AND (attribute_not_exists(legalHold) OR legalHold <> :on) AND (attribute_not_exists(pendingReplacementId) OR pendingReplacementAt < :stale)',
             ExpressionAttributeNames: { '#version': 'version' },
-            ExpressionAttributeValues: { ':on': true, ':v': old.version },
+            ExpressionAttributeValues: {
+              ':on': true, ':v': old.version, ':new': entity.documentId, ':one': 1,
+              ':at': new Date(now).toISOString(), ':stale': new Date(now - REPLACEMENT_CLAIM_MS).toISOString(),
+            },
           },
         },
       ], [{
@@ -244,6 +263,7 @@ export class StudentDocumentsService {
       throw new ConflictException({ code: 'DOCUMENT_ON_LEGAL_HOLD', message: 'This document is on legal hold and cannot be removed', meta: { documentId } });
     }
     await this.set(client, doc, { isActive: false, removedAt: new Date().toISOString() }, context);
+    if (doc.status !== 'ready') await this.releaseClaim(client, doc, context);
     await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.removed', target: { type: 'student_document', id: documentId }, before: { studentId, documentType: doc.documentType } }]);
   }
 
@@ -286,7 +306,20 @@ export class StudentDocumentsService {
     }
     if (status === doc.status) return doc;
     if (status === 'ready' && doc.replacesDocumentId) return this.swap(client, doc, context);
-    return this.set(client, doc, { status }, context);
+    const settled = await this.set(client, doc, { status }, context);
+    if (status === 'quarantined') await this.releaseClaim(client, doc, context);
+    return settled;
+  }
+
+  /** #1845 — a replacement that will never go live frees the document for another; a claim held by someone else is left alone. */
+  private async releaseClaim(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, context: RequestContext): Promise<void> {
+    if (!doc.replacesDocumentId) return;
+    try {
+      await this.dynamoDb.updateItem(client, context.tenantId, EntityKeyBuilder.studentDocument(doc.studentId, doc.replacesDocumentId),
+        'REMOVE pendingReplacementId, pendingReplacementAt', { ':me': doc.documentId }, 'pendingReplacementId = :me');
+    } catch (error) {
+      if ((error as { name?: string }).name !== 'ConditionalCheckFailedException') throw error;
+    }
   }
 
   /**
@@ -317,8 +350,8 @@ export class StudentDocumentsService {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: oldKey },
-            UpdateExpression: 'SET isActive = :off, removedAt = :now, replacedBy = :new, updatedAt = :now, updatedBy = :by, #version = #version + :one',
-            ConditionExpression: 'isActive = :on AND attribute_not_exists(replacedBy) AND (attribute_not_exists(legalHold) OR legalHold <> :on)',
+            UpdateExpression: 'SET isActive = :off, removedAt = :now, replacedBy = :new, updatedAt = :now, updatedBy = :by, #version = #version + :one REMOVE pendingReplacementId, pendingReplacementAt',
+            ConditionExpression: 'isActive = :on AND attribute_not_exists(replacedBy) AND pendingReplacementId = :new AND (attribute_not_exists(legalHold) OR legalHold <> :on)',
             ExpressionAttributeNames: { '#version': 'version' },
             ExpressionAttributeValues: { ':off': false, ':on': true, ':now': now, ':new': doc.documentId, ':by': context.userId, ':one': 1 },
           },
@@ -330,7 +363,15 @@ export class StudentDocumentsService {
     } catch (error) {
       const reasons = (error as { name?: string; CancellationReasons?: Array<{ Code?: string }> });
       if (reasons.name === 'TransactionCanceledException' && reasons.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed' && reasons.CancellationReasons?.[0]?.Code !== 'ConditionalCheckFailed') {
-        return this.set(client, doc, { status: 'ready' }, context);
+        const old = await this.dynamoDb.getItem<StudentDocumentEntity>(client, context.tenantId, oldKey, true);
+        if (old && old.isActive !== false && old.pendingReplacementId && old.pendingReplacementId !== doc.documentId) {
+          // A later replacement took over after this one went stale: this one is removed, never live beside it.
+          await this.set(client, doc, { status: 'ready', isActive: false, removedAt: now }, context);
+          throw new ConflictException({ code: 'REPLACEMENT_SUPERSEDED', message: 'A newer replacement of this document was started; this upload was set aside', meta: { documentId: doc.documentId, replacementId: old.pendingReplacementId } });
+        }
+        const ready = await this.set(client, doc, { status: 'ready' }, context);
+        await this.releaseClaim(client, doc, context);
+        return ready;
       }
       if (reasons.name === 'TransactionCanceledException') {
         throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The document changed meanwhile; read it again and retry', meta: { documentId: doc.documentId } });
