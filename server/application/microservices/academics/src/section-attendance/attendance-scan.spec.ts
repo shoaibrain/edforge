@@ -37,11 +37,11 @@ describe('student card code (#1934)', () => {
     expect(parseStudentCardCode(`edforge:staff:${S1}`)).toBeUndefined();
   });
 
-  it('a batch holds 1 to 100 scans, each with a date, a time and a save id', () => {
+  it('a batch holds 1 to 50 scans, each with a date, a time and a save id', () => {
     const scan = { code: studentCardCode(S1), date: DATE, checkInTime: '7:42', mutationId: M1 };
     expect(attendanceScanBatchSchema.parse({ schoolId: SCHOOL, scans: [scan] }).scans[0].checkInTime).toBe('07:42');
     expect(attendanceScanBatchSchema.safeParse({ schoolId: SCHOOL, scans: [] }).success).toBe(false);
-    expect(attendanceScanBatchSchema.safeParse({ schoolId: SCHOOL, scans: Array(101).fill(scan) }).success).toBe(false);
+    expect(attendanceScanBatchSchema.safeParse({ schoolId: SCHOOL, scans: Array(51).fill(scan) }).success).toBe(false);
     expect(attendanceScanBatchSchema.safeParse({ schoolId: SCHOOL, scans: [{ ...scan, mutationId: undefined }] }).success).toBe(false);
   });
 });
@@ -78,6 +78,10 @@ describe('scan targets (#1934)', () => {
 });
 
 describe('recordScans (#1934)', () => {
+  // The school's today in Kathmandu is DATE (06:00 UTC is 11:45 there).
+  beforeAll(() => jest.useFakeTimers({ now: new Date(`${DATE}T06:00:00Z`), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask'] }));
+  afterAll(() => jest.useRealTimers());
+
   beforeEach(() => {
     flags.acadQrScan = true;
     flags.acadDayState = true;
@@ -95,7 +99,7 @@ describe('recordScans (#1934)', () => {
     const derivation: any = { projectDayState: jest.fn().mockResolvedValue(null), requiredPolicy: jest.fn().mockResolvedValue('daily_presence') };
     const scope: any = { resolveScope: jest.fn().mockResolvedValue({}), isStudentInScope: jest.fn().mockReturnValue(true), checkSectionWrite: jest.fn() };
     const events: any = new Proxy({}, { get: () => jest.fn().mockResolvedValue(undefined) });
-    const service = new SectionAttendanceService(ddb, events, {} as any, scope, derivation, new AcademicAuditService(ddb));
+    const service = new SectionAttendanceService(ddb, events, { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') } as any, scope, derivation, new AcademicAuditService(ddb));
     const writer = { write: jest.fn().mockResolvedValue([{ studentId: S1, result: 'created', version: 1 }]) };
     Object.assign(service as any, { writer });
     jest.spyOn(service as any, 'validateInstructionalDay').mockResolvedValue(WEEK);
@@ -161,6 +165,16 @@ describe('recordScans (#1934)', () => {
     expect(load).not.toHaveBeenCalled();
     expect(h.writer.write).not.toHaveBeenCalled();
     expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it('a scan dated after the school\'s today is refused and never reaches the calendar; an earlier day still marks', async () => {
+    const h = build();
+    const day = jest.spyOn(h.service as any, 'validateInstructionalDay');
+    const res = await h.service.recordScans(batch({ date: '2027-01-06' }, { date: '2027-01-04' }), context);
+    expect(res.results[0]).toEqual({ mutationId: M1, studentId: S1, code: 'ATTENDANCE_SCAN_FUTURE_DATE', marks: [] });
+    expect(res.results[1].marks).toEqual([{ sectionId: REGISTER, result: 'created' }]);
+    expect(day.mock.calls.map((c) => c[1])).toEqual(['2027-01-04']);
+    expect(h.writer.write).toHaveBeenCalledTimes(1);
   });
 
   it('a classroom the scanning staff may not write is refused for that classroom only', async () => {
