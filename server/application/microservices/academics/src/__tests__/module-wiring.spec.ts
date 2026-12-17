@@ -105,6 +105,14 @@ import { SectionAttendanceModule } from '../section-attendance/section-attendanc
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
+import { HttpClientModule } from '@app/http-client';
+import { ApprovalsModule } from '../approvals/approvals.module';
+import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
+import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
+import { StudentLeaveService } from '../student-leave/student-leave.service';
+import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
+import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
+import { FinanceApprovalsReader } from '../approvals/finance-approvals-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { MarksLeftService } from '../dashboard/marks-left.service';
 import { AttendanceService } from '../attendance/attendance.service';
@@ -172,6 +180,8 @@ const consumerModules = [
   { module: SectionAttendanceModule, name: 'SectionAttendanceModule' },
   { module: ClassworkModule, name: 'ClassworkModule' },
   { module: DashboardModule, name: 'DashboardModule' },
+  // #1601 — the approvals inbox; read-only (excluded from the AcademicsEventsService check below).
+  { module: ApprovalsModule, name: 'ApprovalsModule' },
   { module: StudentsModule, name: 'StudentsModule' },
   // Sprint D.2.2 — new CRUD module under PermissionGuard.
   { module: PromotionRulesModule, name: 'PromotionRulesModule' },
@@ -213,12 +223,12 @@ const consumerModules = [
   // ACAD-S10 — owner-approved repairs; audited, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
-  // #1778 — student leave requests; audited writes, no domain events
-  // (excluded from the AcademicsEventsService check below).
-  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: ResidentialModule, name: 'ResidentialModule' },
+  // #1778 — student leave requests; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
@@ -332,14 +342,15 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     const writePathModules = consumerModules.filter(
       (m) =>
         m.name !== 'DashboardModule' &&
+        m.name !== 'ApprovalsModule' &&
         m.name !== 'BoardExamsModule' &&
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
-        m.name !== 'GuardianFormsModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
+        m.name !== 'GuardianFormsModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'StudentLeaveModule' &&
@@ -560,6 +571,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(module);
       expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
       expect(providers).toContain(IdentityClientService);
+    });
+
+    it('ApprovalsModule provides the inbox, its identity leave reader and the staff-only guard (#1601)', () => {
+      const providers = getModuleProviders(ApprovalsModule);
+      for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
+      expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
+      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, GuardianFormsService, FinanceApprovalsReader]) expect(providers).toContain(p);
+      expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(MessagingModule);
     });
 
     it('DashboardModule imports AttendanceModule for the AttendanceService its opt-in trend and alerts use (#873)', () => {
