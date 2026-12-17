@@ -11,6 +11,25 @@ export interface EcsDynamoDBProps  {
   tenantName: string
 }
 
+/**
+ * Indexes whose every partition key, written and queried, starts with the
+ * tenant id (audited for #1971). A key built any other way on these indexes is
+ * denied by IAM on the tenant session, so moving an index here needs the same
+ * audit of its writers and readers.
+ */
+export const TENANT_PREFIXED_INDEXES: Record<string, string[]> = {
+  identity: ['GSI3'],
+  academics: ['GSI1', 'GSI7'],
+  finance: ['GSI1', 'GSI2', 'GSI3', 'GSI14'],
+};
+
+// Academics exam rows use lower-case `tenant#{tid}#school#…`; the student-number check queries `TENANT#{tid}` itself.
+export const TENANT_PREFIX_PATTERNS = [
+  'TENANT#${aws:PrincipalTag/tenant}',
+  'TENANT#${aws:PrincipalTag/tenant}#*',
+  'tenant#${aws:PrincipalTag/tenant}#*',
+];
+
 export class EcsDynamoDB extends Construct {
   public readonly table: dynamodb.Table;
   public readonly policyDocument: cdk.aws_iam.PolicyDocument;
@@ -339,13 +358,9 @@ export class EcsDynamoDB extends Construct {
     });
     */
 
-    // Create ABAC policy for tenant isolation
-    // ARCHITECTURE NOTE: GSI queries cannot use LeadingKeys condition because GSIs
-    // use different partition keys (gsi1pk-gsi12pk) instead of tenantId.
-    // Tenant filtering for GSI queries happens at the application level.
-    this.policyDocument = new cdk.aws_iam.PolicyDocument({ 
+    const prefixed = TENANT_PREFIXED_INDEXES[props.name] ?? [];
+    this.policyDocument = new cdk.aws_iam.PolicyDocument({
       statements: [
-        // Main table access with ABAC tenant isolation
         new cdk.aws_iam.PolicyStatement({
           actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:BatchGetItem', 'dynamodb:BatchWriteItem',
             'dynamodb:UpdateItem', 'dynamodb:DeleteItem', 'dynamodb:Query', 'dynamodb:ConditionCheckItem'],
@@ -357,13 +372,21 @@ export class EcsDynamoDB extends Construct {
             }
           }
         }),
-        // GSI access - tenant filtering at application level
-        // Cannot use LeadingKeys condition for GSIs as they use different partition keys
+        // Indexes outside TENANT_PREFIXED_INDEXES hold keys without the tenant
+        // id (login lookups, bare ids, cross-tenant sweeps); reads on them
+        // post-filter by tenantId.
         new cdk.aws_iam.PolicyStatement({
           actions: ['dynamodb:Query'],
           resources: [`${this.table.tableArn}/index/*`],
           effect: cdk.aws_iam.Effect.ALLOW
-        })
+        }),
+        // On an index Query, LeadingKeys is the index partition key value.
+        ...(prefixed.length ? [new cdk.aws_iam.PolicyStatement({
+          actions: ['dynamodb:Query'],
+          resources: prefixed.map((name) => `${this.table.tableArn}/index/${name}`),
+          effect: cdk.aws_iam.Effect.DENY,
+          conditions: { 'ForAnyValue:StringNotLike': { 'dynamodb:LeadingKeys': TENANT_PREFIX_PATTERNS } }
+        })] : []),
       ]
     });
 
