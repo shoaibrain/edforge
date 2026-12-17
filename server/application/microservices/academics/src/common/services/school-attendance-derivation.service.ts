@@ -73,7 +73,7 @@ export class SchoolAttendancDerivationService {
     const cached = this.policyCache.get(`${tenantId}#${schoolId}`);
     if (cached && Date.now() - cached.at < SchoolAttendancDerivationService.POLICY_TTL_MS) return cached.value.policy;
     try {
-      const resolved = await this.policyResolver.resolveEffectivePolicy(schoolId, { tenantId, userId, jwtToken } as any);
+      const resolved = await this.policyResolver.resolveEffectivePolicy(schoolId, { tenantId, userId, jwtToken } as any, { strict: true });
       return resolved.effectiveMode;
     } catch (err) {
       this.logger.warn(`requiredPolicy: failed for ${schoolId}: ${(err as Error).message}`);
@@ -112,6 +112,7 @@ export class SchoolAttendancDerivationService {
         const resolved = await this.policyResolver.resolveEffectivePolicy(
           schoolId,
           { tenantId, userId, jwtToken } as any,
+          { strict: true },
         );
         const value: ResolvedPolicy = { policy: resolved.effectiveMode, counting: resolved.countingPolicy };
         this.policyCache.set(cacheKey, { value, at: Date.now() }); // cache successes only

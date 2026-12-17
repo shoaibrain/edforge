@@ -11,7 +11,14 @@
  *                         while `acadDayState` was on, marks changed after it
  *                         was switched off). Unexplained until repaired.
  *   DRIFT                 a derived school-day row disagrees with the
- *                         projection of the marks. Unexplained.
+ *                         projection of the marks under either policy.
+ *                         Unexplained.
+ *   POLICY_HISTORY        a derived school-day row disagrees with --policy but
+ *                         matches the other policy: it was derived while the
+ *                         school resolved to that policy (before its own policy
+ *                         was set, or on an archetype-default fallback). The
+ *                         next save re-derives it under the school's policy on
+ *                         either path, so it is history, kept (#1661).
  *   DIRECT_ONLY, DIRECT_WITH_SECTIONS, RESOLVED, SECTIONS_NO_DAY, ORPHAN_DERIVED
  *                         legacy buckets, explained and kept as they are (#1660)
  *
@@ -42,10 +49,12 @@
  *     --tenant <tenantId> --region <region> --policy daily_presence|per_section_granular \
  *     [--table edforge-academics-basic] [--identity-table edforge-identity-basic] \
  *     [--school <schoolId>] [--from YYYY-MM] [--to YYYY-MM] [--checkpoint <file>] \
- *     [--apply | --record-gate] [--confirm <tenant name>] [--production] [--max-writes-per-sec 10]
+ *     [--apply | --record-gate] [--confirm <tenant name>] [--production] [--max-writes-per-sec 10] [--diagnose]
  *
  * Output: counts only (no student, school or tenant ids), safe to paste into
- * an issue. Exit 0 parity passed, 2 unexplained drift or stale day-states
+ * an issue. --diagnose adds a breakdown of DRIFT and POLICY_HISTORY by stored
+ * and projected status, mark count, day-state, whether the row is older than
+ * its newest mark (a lost derive), school (by ordinal) and month. Exit 0 parity passed, 2 unexplained drift or stale day-states
  * left, 1 error.
  */
 
@@ -61,10 +70,10 @@ import {
 } from '../../server/application/microservices/academics/src/attendance-day/day-state';
 import { CUTOVER_GATE_KEY } from '../../server/application/microservices/academics/src/attendance-day/cutover-gate';
 
-export const BUCKETS = ['MATCH', 'DAY_STATE_STALE', 'DRIFT', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'RESOLVED', 'SECTIONS_NO_DAY', 'ORPHAN_DERIVED'] as const;
+export const BUCKETS = ['MATCH', 'DAY_STATE_STALE', 'DRIFT', 'POLICY_HISTORY', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'RESOLVED', 'SECTIONS_NO_DAY', 'ORPHAN_DERIVED'] as const;
 export type Bucket = (typeof BUCKETS)[number];
 export const UNEXPLAINED: readonly Bucket[] = ['DAY_STATE_STALE', 'DRIFT'];
-export const LEGACY: readonly Bucket[] = ['DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'RESOLVED', 'SECTIONS_NO_DAY', 'ORPHAN_DERIVED'];
+export const LEGACY: readonly Bucket[] = ['POLICY_HISTORY', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'RESOLVED', 'SECTIONS_NO_DAY', 'ORPHAN_DERIVED'];
 
 export interface Mark {
   studentId: string;
@@ -75,6 +84,7 @@ export interface Mark {
   reason?: string | null;
   educationalEnvironment?: string;
   createdAt?: string;
+  updatedAt?: string;
   version?: number;
   isActive?: unknown;
 }
@@ -85,6 +95,8 @@ export interface SchoolDayRow {
   date: string;
   status: string;
   derivedFrom?: string;
+  derivedAt?: string;
+  updatedAt?: string;
   resolution?: unknown;
   isActive?: unknown;
 }
@@ -103,6 +115,8 @@ export interface Classified {
   hasDayState: boolean;
   /** The day-state to drop in read repair. */
   stale?: StoredDayState;
+  /** DRIFT and POLICY_HISTORY only: what --diagnose counts (no ids). */
+  detail?: { stored: string; projected: string; marks: number; rowOlderThanMarks: boolean; schoolId: string };
 }
 
 const live = (r: { isActive?: unknown }) => r.isActive !== false && r.isActive !== 'false';
@@ -126,12 +140,18 @@ export function classify(d: StudentDay, policy: AttendancePolicy): Classified {
   if (school.derivedFrom !== 'section_attendance') return { ...base, bucket: 'DIRECT_WITH_SECTIONS' };
 
   const schoolId = marks[0].schoolId ?? school.schoolId ?? '';
-  const projected = d.day?.schoolDay ?? seedDayState(
+  const project = (p: AttendancePolicy) => seedDayState(
     { schoolId, studentId: marks[0].studentId, date: marks[0].date },
-    policy,
+    p,
     marks.map((m) => ({ sectionId: m.sectionId, status: m.status, reason: m.reason ?? undefined, environment: m.educationalEnvironment, createdAt: m.createdAt, version: m.version })),
   ).schoolDay;
-  return { ...base, bucket: projected?.status === school.status ? 'MATCH' : 'DRIFT' };
+  const projected = d.day?.schoolDay ?? project(policy);
+  if (projected?.status === school.status) return { ...base, bucket: 'MATCH' };
+  const newestMark = marks.map((m) => m.updatedAt ?? m.createdAt ?? '').sort().pop() ?? '';
+  const rowAt = school.derivedAt ?? school.updatedAt ?? '';
+  const detail = { stored: school.status, projected: projected?.status ?? 'none', marks: marks.length, rowOlderThanMarks: !!rowAt && rowAt < newestMark, schoolId };
+  const other: AttendancePolicy = policy === 'daily_presence' ? 'per_section_granular' : 'daily_presence';
+  return { ...base, bucket: !d.day && project(other)?.status === school.status ? 'POLICY_HISTORY' : 'DRIFT', detail };
 }
 
 export interface Counts {
@@ -141,10 +161,19 @@ export interface Counts {
   withDayState: number;
   repaired: number;
   repairLost: number;
+  /** --diagnose: DRIFT and POLICY_HISTORY counted by shape, ids left out. */
+  diagnosis: Record<string, number>;
 }
 
 export function emptyCounts(): Counts {
-  return { studentDays: 0, buckets: Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number>, multiAttending: 0, withDayState: 0, repaired: 0, repairLost: 0 };
+  return { studentDays: 0, buckets: Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number>, multiAttending: 0, withDayState: 0, repaired: 0, repairLost: 0, diagnosis: {} };
+}
+
+/** The --diagnose key of one DRIFT or POLICY_HISTORY day; the school is an ordinal, never its id. */
+export function diagnosisKey(c: Classified, hasDayState: boolean, schoolOrdinal: number, month: string): string | undefined {
+  if (!c.detail) return undefined;
+  const d = c.detail;
+  return `${c.bucket} stored=${d.stored} projected=${d.projected} marks=${Math.min(d.marks, 3)}${d.marks > 3 ? '+' : ''} day-state=${hasDayState ? 'yes' : 'no'} row-older-than-marks=${d.rowOlderThanMarks ? 'yes' : 'no'} school=#${schoolOrdinal} month=${month}`;
 }
 
 export function addCounts(a: Counts, b: Counts): Counts {
@@ -155,6 +184,7 @@ export function addCounts(a: Counts, b: Counts): Counts {
   out.withDayState = a.withDayState + b.withDayState;
   out.repaired = a.repaired + b.repaired;
   out.repairLost = a.repairLost + b.repairLost;
+  for (const src of [a.diagnosis ?? {}, b.diagnosis ?? {}]) for (const [k, n] of Object.entries(src)) out.diagnosis[k] = (out.diagnosis[k] ?? 0) + n;
   return out;
 }
 
@@ -172,6 +202,7 @@ export function render(c: Counts): string {
     `stale-day-states-dropped ${c.repaired}`,
     `stale-day-states-changed-meanwhile ${c.repairLost}`,
     `parity ${parityPassed(c) ? 'PASSED' : 'FAILED'}`,
+    ...Object.entries(c.diagnosis ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `diagnose ${k}: ${n}`),
   ].join('\n');
 }
 
@@ -219,6 +250,7 @@ export interface Args {
   confirm?: string;
   production: boolean;
   maxWritesPerSec: number;
+  diagnose: boolean;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -255,6 +287,7 @@ export function parseArgs(argv: string[]): Args {
     region, tenant, policy, school, from, to, checkpoint, apply, recordGate, confirm,
     production: argv.includes('--production'),
     maxWritesPerSec: rate,
+    diagnose: argv.includes('--diagnose'),
   };
 }
 
@@ -314,6 +347,9 @@ async function firstMonth(doc: DynamoDBDocumentClient, args: Args): Promise<stri
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const schoolOrdinals = new Map<string, number>();
+const ordinalOf = (schoolId: string) => schoolOrdinals.get(schoolId) ?? schoolOrdinals.set(schoolId, schoolOrdinals.size + 1).get(schoolId)!;
+
 async function runMonth(doc: DynamoDBDocumentClient, args: Args, month: string): Promise<Counts> {
   const [marks, days, schoolDays] = await Promise.all([
     queryPrefix<Mark>(doc, args, `SEC_ATTEND#${month}-`),
@@ -328,6 +364,8 @@ async function runMonth(doc: DynamoDBDocumentClient, args: Args, month: string):
     counts.buckets[c.bucket]++;
     if (c.multiAttending) counts.multiAttending++;
     if (c.hasDayState) counts.withDayState++;
+    const key = args.diagnose && c.detail ? diagnosisKey(c, c.hasDayState, ordinalOf(c.detail.schoolId), month) : undefined;
+    if (key) counts.diagnosis[key] = (counts.diagnosis[key] ?? 0) + 1;
     if (args.apply && c.stale) {
       try {
         await doc.send(new DeleteCommand({

@@ -65,9 +65,9 @@ While a tenant is on the legacy path, every save drops that student-day's day-st
 
 Order, test tenant first; a pilot tenant only with the owner's approval:
 
-1. Dry run: `scripts/operations/attendance-day-state-parity.ts --tenant … --region … --policy …`. Counts only. `DAY_STATE_STALE` and `DRIFT` are unexplained; the legacy buckets (direct-only, direct with sections, resolved, sections with no day row, orphan derived, multi-attending) are kept as they are and listed for the record.
+1. Dry run: `scripts/operations/attendance-day-state-parity.ts --tenant … --region … --policy …`. Counts only. `DAY_STATE_STALE` and `DRIFT` are unexplained; the legacy buckets (policy history, direct-only, direct with sections, resolved, sections with no day row, orphan derived, multi-attending) are kept as they are and listed for the record.
 2. `DAY_STATE_STALE` > 0: run again with `--apply --confirm <tenant name>` (resumable with `--checkpoint`, throttled by `--max-writes-per-sec`). It deletes only stale day-states.
-3. `DRIFT` > 0: investigate before going on (a policy change, a missed derivation). It is never auto-repaired.
+3. `DRIFT` > 0: investigate before going on with `--diagnose` (counts by stored and projected status, mark count, day-state, whether the row is older than its newest mark, school ordinal and month). It is never auto-repaired. A row derived under the other policy is `POLICY_HISTORY`, not drift: the school resolved to that policy when it was derived (before its own policy was set, or on a fallback to the archetype default after a failed config read, which attendance writes now refuse), and the next save re-derives it under the school's policy on either path.
 4. A clean dry run: `--record-gate --confirm <tenant name>` reads every month fresh and records the gate only if both unexplained buckets are zero.
 5. Set `acadDayState@tenant:<id>` to `on`. It takes effect within 30 seconds of the gate being recorded.
 6. Rollback: set the flag `off` (or delete the gate record). Re-enabling later needs no new parity run, because legacy saves dropped every day-state they made stale; run one anyway if a save failed during that time.
