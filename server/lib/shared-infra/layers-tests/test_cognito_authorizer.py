@@ -268,3 +268,44 @@ def test_a_successful_reload_clears_the_backoff():
     ssm.fail = False
     clock.t += 16
     assert a.trusted_clients(PATH) == {POOL: {CLIENT}}
+
+
+def _tenant_pool_ssm(*values):
+    return FakeSsm(pages=[{'Parameters': [
+        {'Name': PATH + 'p{}'.format(i), 'Value': json.dumps(v)} for i, v in enumerate(values)
+    ]}])
+
+
+@pytest.mark.parametrize('mode', ['enforce', 'warn'])
+def test_a_tenant_pool_accepts_its_own_tenant(mode):
+    ssm = _tenant_pool_ssm({'userPoolId': POOL, 'appClientId': CLIENT, 'tenantId': 'tenant-1'})
+    claims = authorizer(ssm=ssm).validateJWT(event(token(), mode=mode))
+    assert claims and claims[ISSUER_TRUSTED_KEY] is True
+
+
+@pytest.mark.parametrize('mode', ['enforce', 'warn'])
+def test_a_tenant_pool_refuses_a_token_claiming_another_tenant_in_either_mode(mode, capsys):
+    ssm = _tenant_pool_ssm({'userPoolId': POOL, 'appClientId': CLIENT, 'tenantId': 'tenant-1'})
+    assert authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': 'tenant-2'}), mode=mode)) is False
+    assert authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': None}), mode=mode)) is False
+    assert 'tenant not of this pool' in capsys.readouterr().out
+
+
+def test_a_shared_pool_parameter_without_a_tenant_pins_nothing():
+    claims = authorizer().validateJWT(event(token(**{'custom:tenantId': 'tenant-2'})))
+    assert claims and claims['custom:tenantId'] == 'tenant-2'
+
+
+def test_a_pool_named_for_two_tenants_refuses_every_token():
+    ssm = _tenant_pool_ssm(
+        {'userPoolId': POOL, 'appClientId': CLIENT, 'tenantId': 'tenant-1'},
+        {'userPoolId': POOL, 'appClientId': CLIENT, 'tenantId': 'tenant-2'},
+    )
+    assert authorizer(ssm=ssm).validateJWT(event(token())) is False
+    assert authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': 'tenant-2'}))) is False
+
+
+def test_an_untrusted_pool_in_warn_is_not_pinned_by_another_pools_tenant():
+    ssm = _tenant_pool_ssm({'userPoolId': OTHER_POOL, 'appClientId': 'c-o', 'tenantId': 'tenant-9'})
+    claims = authorizer(ssm=ssm).validateJWT(event(token(), mode='warn'))
+    assert claims and claims[ISSUER_TRUSTED_KEY] is False
