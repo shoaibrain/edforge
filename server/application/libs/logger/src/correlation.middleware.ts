@@ -53,6 +53,20 @@ function headerId(value: string | string[] | undefined): string | undefined {
 
 const httpLogger = new Logger('HTTP');
 
+/** A successful read at least this slow still gets its summary line. */
+export const SLOW_REQUEST_MS = 1000;
+
+/**
+ * Successful fast reads are most of the traffic and carry nothing a reader needs, so their summary
+ * line is dropped to keep log ingestion inside the CloudWatch free tier. Writes, slow requests,
+ * 4xx, 5xx and aborted requests always log. LOG_REQUEST_SUMMARY=all logs every request again.
+ */
+export function summaryWanted(method: string | undefined, durationMs: number): boolean {
+  if (process.env.LOG_REQUEST_SUMMARY === 'all') return true;
+  const read = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+  return !read || durationMs >= SLOW_REQUEST_MS;
+}
+
 export function correlationMiddleware(req: Request, res: Response, next: NextFunction): void {
   const apiRequestId = invocationRequestId;
   const correlationId =
@@ -93,7 +107,7 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
     };
     if (res.statusCode >= 500) httpLogger.error(line);
     else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
-    else httpLogger.log(line);
+    else if (summaryWanted(logContext.requestMethod, line.durationMs)) httpLogger.log(line);
   };
   res.on('finish', () => writeSummary(false));
   // 'close' without 'finish': the connection ended before the response was sent.

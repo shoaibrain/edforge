@@ -23,7 +23,7 @@
 import { StructuredLogger } from './logger.service';
 import { EventEmitter } from 'events';
 import { Logger } from '@nestjs/common';
-import { correlationMiddleware, setInvocationRequestId } from './correlation.middleware';
+import { correlationMiddleware, setInvocationRequestId, SLOW_REQUEST_MS, summaryWanted } from './correlation.middleware';
 import { safeRequestPath } from './mask';
 import { getLogContext, updateLogContext } from './async-context';
 
@@ -52,6 +52,15 @@ describe('#519 — StructuredLogger normalizes structured input', () => {
     prodLogger().log({ action: 'payment.manual_recorded', schoolId: 's1', amount: 3000 });
     expect(out).toHaveLength(1);
     expect(out[0]).not.toContain('[object Object]');
+  });
+
+  it("drops Nest's start-up info lines in production but keeps their warnings and other contexts", () => {
+    const l = prodLogger();
+    l.log('Mapped {/students, GET} route', 'RouterExplorer');
+    l.log('AcademicsModule dependencies initialized', 'InstanceLoader');
+    l.log('Student created: s-1', 'StudentsService');
+    l.warn('Duplicate route', 'RouterExplorer');
+    expect(out.map((o) => JSON.parse(o).context)).toEqual(['StudentsService', 'RouterExplorer']);
   });
 
   it('promotes `action` to the human-readable message', () => {
@@ -134,8 +143,8 @@ describe('#519 — StructuredLogger normalizes structured input', () => {
   });
 });
 
-function fakeReq(headers: Record<string, string> = {}, url = '/students?name=Asha') {
-  return { headers, method: 'GET', originalUrl: url, url } as any;
+function fakeReq(headers: Record<string, string> = {}, url = '/students?name=Asha', method = 'GET') {
+  return { headers, method, originalUrl: url, url } as any;
 }
 
 function fakeRes() {
@@ -219,15 +228,42 @@ describe('correlationMiddleware (#1942)', () => {
     expect(typeof lines[0].entry.durationMs).toBe('number');
   });
 
-  it('logs 5xx at error and 2xx at info', () => {
+  it('logs 5xx at error and a successful write at info', () => {
     const a = fakeRes();
     correlationMiddleware(fakeReq(), a, () => undefined);
     a.statusCode = 502;
     a.emit('finish');
     const b = fakeRes();
-    correlationMiddleware(fakeReq(), b, () => undefined);
+    correlationMiddleware(fakeReq({}, '/students', 'POST'), b, () => undefined);
     b.emit('finish');
     expect(lines.map((l) => l.level)).toEqual(['error', 'log']);
+  });
+
+  it('drops the line for a fast successful read, keeps a slow one, and LOG_REQUEST_SUMMARY=all keeps every one', () => {
+    const fast = fakeRes();
+    correlationMiddleware(fakeReq(), fast, () => undefined);
+    fast.emit('finish');
+    expect(lines).toHaveLength(0);
+
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const slow = fakeRes();
+    correlationMiddleware(fakeReq(), slow, () => undefined);
+    now.mockReturnValue(1_000_000 + SLOW_REQUEST_MS);
+    slow.emit('finish');
+    now.mockRestore();
+    expect(lines.map((l) => l.level)).toEqual(['log']);
+
+    process.env.LOG_REQUEST_SUMMARY = 'all';
+    try {
+      const all = fakeRes();
+      correlationMiddleware(fakeReq(), all, () => undefined);
+      all.emit('finish');
+    } finally {
+      delete process.env.LOG_REQUEST_SUMMARY;
+    }
+    expect(lines).toHaveLength(2);
+    expect(summaryWanted('DELETE', 1)).toBe(true);
+    expect(summaryWanted('HEAD', 1)).toBe(false);
   });
 
   it('writes one warn line marked aborted when the connection closes before the response finishes', () => {
@@ -241,7 +277,7 @@ describe('correlationMiddleware (#1942)', () => {
 
   it('writes only the finish line when close follows a finished response', () => {
     const res = fakeRes();
-    correlationMiddleware(fakeReq(), res, () => undefined);
+    correlationMiddleware(fakeReq({}, '/students', 'POST'), res, () => undefined);
     res.emit('finish');
     res.emit('close');
     expect(lines).toHaveLength(1);
