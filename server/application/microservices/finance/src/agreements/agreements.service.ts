@@ -39,7 +39,7 @@ import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { feeRestrictsEnrollmentType, toFeeEnrollmentType } from '../fee-structures/fee-applicability';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
-import { daysBetween } from '../common/utils/school-days';
+import { addDays, daysBetween } from '../common/utils/school-days';
 import {
   computeStandard, matchesAgreementStanding, sortAgreementRows, summarizeAgreementRows,
   type AgreementListSort, type AgreementStanding, type ListRowFacts, type SummaryRow,
@@ -309,6 +309,11 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 export interface PaidAheadRefundPlan {
   lines: Array<{ paymentId: string; invoiceId: string; amount: number }>;
   shortfall: number;
+}
+
+/** #1489 — in force today, or its students still billed by the version it replaces from a later date. */
+function inForceOn(entity: BillingAgreementEntity, today: string): boolean {
+  return entity.effectiveFrom <= today || (entity.predecessorPricesUntil !== undefined && entity.predecessorPricesUntil >= today);
 }
 
 /** FIN-AG.10 — an invoice of this chain that billed the agreement's prices. */
@@ -720,6 +725,7 @@ export class AgreementsService {
       (key) =>
         key !== 'version' &&
         key !== 'acknowledgeDateWarning' &&
+        key !== 'reason' &&
         (dto as Record<string, unknown>)[key] !== undefined,
     );
     const financialChanges = changedFields.filter((f) =>
@@ -902,6 +908,8 @@ export class AgreementsService {
         descriptors.push({ kind: 'lock-delete', studentId });
       }
     }
+
+    await this.cutPredecessor(client, schoolId, existing, context, items, descriptors);
 
     items.push({
       Put: {
@@ -1550,7 +1558,7 @@ export class AgreementsService {
     const rows: SummaryRow[] = [];
     for (const entity of entities) {
       const status = billingAgreementEntityToDto(entity, today).status;
-      const inForce = status === 'active' && entity.effectiveFrom <= today;
+      const inForce = status === 'active' && inForceOn(entity, today);
       const money = inForce
         ? await this.chainMoney(client, schoolId, entity, today, calendarSystem, context)
         : { billed: 0, collected: 0, outstanding: 0, arrears: 0, lateInvoices: 0, byMonth: new Map() };
@@ -1799,7 +1807,7 @@ export class AgreementsService {
     ]);
     const presentedActive = active.filter((a) => a.effectiveTo >= today);
     const covered = new Set(
-      presentedActive.filter((a) => a.effectiveFrom <= today).flatMap((a) => a.studentIds ?? []),
+      presentedActive.filter((a) => inForceOn(a, today)).flatMap((a) => a.studentIds ?? []),
     );
     return {
       studentsCovered: covered.size,
@@ -2364,6 +2372,14 @@ export class AgreementsService {
     // the edit leaves them unchanged.
     const today = await this.schoolToday(context);
     const dateWarnings = assertAgreementDates(merged, today, dto.acknowledgeDateWarning);
+    const changeFrom = await this.datedChangeStart(client, schoolId, existing, dto, today, context);
+    if (existing.predecessorPricesUntil && merged.effectiveFrom <= existing.predecessorPricesUntil) {
+      throw new BadRequestException({
+        code: FinanceErrors.AGREEMENT_DATE_ORDER,
+        message: `The earlier version prices bills until ${existing.predecessorPricesUntil}, so these terms cannot start before ${addDays(existing.predecessorPricesUntil, 1)}.`,
+        field: 'effectiveFrom',
+      });
+    }
     await this.assertCoversNoTaxedFee(schoolId, merged.coveredFeeTypes, context);
     await this.assertNoWideningAfterBilling(client, schoolId, existing, merged, context);
 
@@ -2419,6 +2435,7 @@ export class AgreementsService {
         },
       ],
       gsi1sk: agreementGsi1sk('active', merged.effectiveFrom),
+      ...(changeFrom && { predecessorId: existing.agreementId, predecessorPricesUntil: addDays(changeFrom, -1) }),
       createdAt: now,
       createdBy: context.userId,
       updatedAt: now,
@@ -2428,6 +2445,7 @@ export class AgreementsService {
     const supersededOld: BillingAgreementEntity = {
       ...existing,
       status: 'superseded',
+      ...(changeFrom && { pricesUntil: addDays(changeFrom, -1) }),
       statusHistory: [
         ...(existing.statusHistory ?? []),
         {
@@ -2477,17 +2495,28 @@ export class AgreementsService {
       await this.reclaimExpiredLocks(client, schoolId, addedStudentIds, today, context);
     }
 
+    // A change from a later date keeps the old version's pointers, cut to
+    // its last pricing day: the resolver reaches it through them, and the
+    // create-time overlap check still sees the student covered until then.
+    const oldWindow = changeFrom
+      ? { ...existing, status: 'active' as const, effectiveTo: addDays(changeFrom, -1) }
+      : undefined;
     for (const removed of existing.studentIds.filter((id) => !newSet.has(id))) {
-      items.push({
-        Delete: {
-          TableName: tableName,
-          Key: {
-            tenantId: context.tenantId,
-            entityKey: EntityKeyBuilder.agreementMember(schoolId, removed, existing.agreementId),
+      if (oldWindow) {
+        items.push(this.buildPointerPut(tableName, schoolId, removed, oldWindow, context));
+        descriptors.push({ kind: 'pointer-put', studentId: removed });
+      } else {
+        items.push({
+          Delete: {
+            TableName: tableName,
+            Key: {
+              tenantId: context.tenantId,
+              entityKey: EntityKeyBuilder.agreementMember(schoolId, removed, existing.agreementId),
+            },
           },
-        },
-      });
-      descriptors.push({ kind: 'pointer-delete', studentId: removed });
+        });
+        descriptors.push({ kind: 'pointer-delete', studentId: removed });
+      }
       items.push({
         Delete: {
           TableName: tableName,
@@ -2504,7 +2533,10 @@ export class AgreementsService {
 
     for (const studentId of merged.studentIds) {
       const isKept = oldSet.has(studentId);
-      if (isKept) {
+      if (isKept && oldWindow) {
+        items.push(this.buildPointerPut(tableName, schoolId, studentId, oldWindow, context));
+        descriptors.push({ kind: 'pointer-put', studentId });
+      } else if (isKept) {
         items.push({
           Delete: {
             TableName: tableName,
@@ -2573,7 +2605,9 @@ export class AgreementsService {
       Put: {
         TableName: tableName,
         Item: agreementAuditFor(context.tenantId, newEntity, 'versioned', this.actor(context), {
-          reason: `Versioned from ${existing.agreementId}: ${changedFields.join(', ')}`,
+          reason: changeFrom
+            ? `Versioned from ${existing.agreementId} for bills from ${changeFrom} (${changedFields.join(', ')}): ${dto.reason}`
+            : `Versioned from ${existing.agreementId}: ${changedFields.join(', ')}`,
           occurredAt: now,
         }) as any,
       },
@@ -2604,10 +2638,111 @@ export class AgreementsService {
         newVersion,
         versionParentId: newEntity.versionParentId,
         changedFields,
+        ...(changeFrom && { changeFrom, reason: dto.reason }),
         ...(dateWarnings.length > 0 && { acknowledgedDateWarnings: dateWarnings }),
       },
     );
 
     return billingAgreementEntityToDto(newEntity, await this.schoolToday(context));
+  }
+
+  /**
+   * #1489 — cancelling a version whose predecessor still prices bills
+   * (a change from a later date not yet reached) stops the predecessor
+   * too: from today bills go back to standard, and its students are free
+   * for a new agreement.
+   */
+  private async cutPredecessor(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    agreement: BillingAgreementEntity,
+    context: RequestContext,
+    items: unknown[],
+    descriptors: TransactItemDescriptor[],
+  ): Promise<void> {
+    if (!agreement.predecessorId || !agreement.predecessorPricesUntil) return;
+    const today = await this.schoolToday(context);
+    if (agreement.predecessorPricesUntil < today) return;
+    const predecessor = await this.loadAgreement(client, context.tenantId, schoolId, agreement.predecessorId);
+    if (!predecessor || predecessor.status !== 'superseded' || !predecessor.pricesUntil) return;
+    const tableName = this.dynamoDBClient.getTableName();
+    items.push({
+      Update: {
+        TableName: tableName,
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.agreement(schoolId, predecessor.agreementId) },
+        UpdateExpression: 'SET pricesUntil = :cut',
+        ConditionExpression: '#st = :superseded AND pricesUntil = :was',
+        ExpressionAttributeNames: { '#st': 'status' },
+        ExpressionAttributeValues: { ':cut': addDays(today, -1), ':was': predecessor.pricesUntil, ':superseded': 'superseded' },
+      },
+    });
+    descriptors.push({ kind: 'agreement' });
+    for (const studentId of predecessor.studentIds) {
+      items.push(this.buildPointerPut(tableName, schoolId, studentId, predecessor, context));
+      descriptors.push({ kind: 'pointer-put', studentId });
+    }
+  }
+
+  /**
+   * #1489 — an in-force agreement whose new terms start on a later
+   * `effectiveFrom` is a change from that date: the current version keeps
+   * pricing bills dated before it. Returns that date, or undefined for a
+   * change that replaces the terms at once.
+   */
+  private async datedChangeStart(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    existing: BillingAgreementEntity,
+    dto: UpdateBillingAgreementDto,
+    today: string,
+    context: RequestContext,
+  ): Promise<string | undefined> {
+    const changeFrom = dto.effectiveFrom;
+    if (!changeFrom || changeFrom <= existing.effectiveFrom || existing.effectiveFrom > today) return undefined;
+    if (!dto.reason) {
+      throw new BadRequestException({
+        code: FinanceErrors.AGREEMENT_CHANGE_REASON_REQUIRED,
+        message: 'Give a reason for changing the agreement from a later date.',
+        field: 'reason',
+      });
+    }
+    if (changeFrom > existing.effectiveTo) {
+      throw new BadRequestException({
+        code: FinanceErrors.AGREEMENT_DATE_OUT_OF_RANGE,
+        message: `A change must start by the agreement's last day, ${existing.effectiveTo}.`,
+        field: 'effectiveFrom',
+      });
+    }
+    const lastBilledOn = await this.lastChainBillDate(client, schoolId, existing, context);
+    if (lastBilledOn && changeFrom <= lastBilledOn) {
+      throw new ConflictException({
+        code: FinanceErrors.CHANGE_BEFORE_LAST_BILL,
+        message: `This agreement already priced a bill dated ${lastBilledOn}. The change must start after it.`,
+        lastBilledOn,
+      });
+    }
+    return changeFrom;
+  }
+
+  /** The latest bill date this chain priced (drafts included: their prices are already set). */
+  private async lastChainBillDate(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    schoolId: string,
+    agreement: BillingAgreementEntity,
+    context: RequestContext,
+  ): Promise<string | undefined> {
+    const chainId = agreementChainIdOf(agreement);
+    let last: string | undefined;
+    for (const studentId of agreement.studentIds) {
+      const invoices = await this.queryStudentInvoicesExhaustive(
+        client, studentId, 'schoolId = :schoolId AND agreementChainId = :chainId', { ':schoolId': schoolId, ':chainId': chainId }, undefined, context,
+      );
+      for (const inv of invoices) {
+        if ((inv as { isActive?: boolean }).isActive === false || inv.status === 'cancelled') continue;
+        const day = (inv.issuedDate || inv.createdAt || '').slice(0, 10);
+        if (day && (!last || day > last)) last = day;
+      }
+    }
+    return last;
   }
 }

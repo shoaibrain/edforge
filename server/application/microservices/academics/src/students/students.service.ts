@@ -27,7 +27,7 @@ import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
-import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentDocumentType, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -82,6 +82,7 @@ import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
+import { documentTypesByStudent, type DocumentPresenceRow } from './student-document-types';
 import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCounts, returningMatch, type ClassifiedRow } from './generic-import';
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -1095,7 +1096,7 @@ export class StudentsService {
     const pageStudentIds = pageResult.items.map((s) => s.studentId);
     const pageStudentSet = new Set(pageStudentIds);
 
-    const [sectionsByStudent, attendanceResult] = await Promise.all([
+    const [sectionsByStudent, attendanceResult, documentsByStudent] = await Promise.all([
       opts.includes.has('sections')
         ? this.loadSectionsByStudent(client, schoolId, pageStudentSet, scope, context, opts.academicYearId)
         : Promise.resolve(undefined),
@@ -1113,12 +1114,18 @@ export class StudentsService {
             context,
           )
         : Promise.resolve(undefined),
+      opts.includes.has('documents')
+        ? this.loadDocumentTypes(client, schoolId, pageStudentSet, scope, context)
+        : Promise.resolve(undefined),
     ]);
 
     const enrichedItems = pageResult.items.map((item) => {
       const next: StudentListItemDto = { ...item };
       if (sectionsByStudent) {
         next.sections = sectionsByStudent.get(item.studentId) ?? [];
+      }
+      if (documentsByStudent) {
+        next.documentTypes = documentsByStudent.get(item.studentId) ?? [];
       }
       if (attendanceResult) {
         next.attendanceRate = attendanceResult.rates.get(item.studentId) ?? {
@@ -1136,6 +1143,25 @@ export class StudentsService {
       items: enrichedItems,
       ...(pageResult.partial || attendanceResult?.partial ? { partial: true } : {}),
     };
+  }
+
+  /** #1846 — one paged read of the tenant's student-document rows; empty kinds when documents are off for the tenant. */
+  private async loadDocumentTypes(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    pageStudentIds: ReadonlySet<string>,
+    scope: DataScope,
+    context: RequestContext,
+  ): Promise<Map<string, StudentDocumentType[]>> {
+    if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) return documentTypesByStudent([], schoolId, pageStudentIds, undefined);
+    const rows = await queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
+        client, context.tenantId, 'STUDENT_DOCUMENT#', 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const role = context.role === 'TenantAdmin' ? 'TenantAdmin' : scope.role;
+    return documentTypesByStudent(rows, schoolId, pageStudentIds, role);
   }
 
   /**
