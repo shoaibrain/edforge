@@ -3,6 +3,7 @@
  */
 
 import {
+  BadRequestException,
   Controller,
   Get,
   Patch,
@@ -34,8 +35,11 @@ export class TenantsController {
    */
   @Get('lookup')
   async lookupBySubdomain(
-    @Query('subdomain') subdomain: string
+    @Query('subdomain') subdomain: unknown
   ): Promise<TenantLookupResponseDto> {
+    if (typeof subdomain !== 'string' || !subdomain.trim()) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'subdomain is required' });
+    }
     return this.tenantsService.lookupBySubdomain(subdomain);
   }
 

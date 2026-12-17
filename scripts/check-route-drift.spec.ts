@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  checkExemptGates, checkNestToSpec, checkNoResidue, checkSpecToFunction, checkSpecToNest, methodOwnershipIndex, ownershipIndex,
+  checkExemptGates, checkNestToSpec, checkNoResidue, checkReplay, resolveRoute, checkSpecToFunction, checkSpecToNest, methodOwnershipIndex, ownershipIndex,
   parseAnalyticsRouterSource, parseControllerSource, resourceNodeCount, type ControllerRoute,
 } from './check-route-drift';
 
@@ -148,5 +148,85 @@ describe('(5) checkExemptGates', () => {
         .map((p) => ({ sourceFile: 'server/application/microservices/academics/src/messaging/guardian-messages.controller.ts', service: 'academics', method: 'GET', path: p })),
     ];
     expect(checkExemptGates(live, undefined, read)).toEqual([]);
+  });
+});
+
+describe('(6) resolveRoute + checkReplay: the catch-all layout serves what the explicit layout served', () => {
+  const ANY = 'x-amazon-apigateway-any-method';
+  const auth = [{ sharedApigatewayTenantApiAuthorizer: [] }];
+  const mock = (headers: string) => ({ 'x-amazon-apigateway-integration': { type: 'mock', responses: { default: { responseParameters: { 'method.response.header.Access-Control-Allow-Headers': headers } } } } });
+  const fnOp = (fn: string, authorized = true) => ({ ...lambdaOp(fn), ...(authorized ? { security: auth } : {}) });
+  const source = { paths: {
+    '/schools/{schoolId}': { get: { security: auth }, options: mock("'Content-Type,X-Role-Context'") },
+    '/tenants/lookup': { get: {}, options: mock("'Content-Type'") },
+  } };
+  const routeMap = { prefixes: { schools: { target: 'lambda' as const, fn: 'identityFn' }, tenants: { target: 'lambda' as const, fn: 'identityFn' } } };
+  const additions = { paths: { '/analytics/fleet': { fn: 'analyticsFn', methods: ['get'] } } };
+  const deployed = () => ({ paths: {
+    '/schools': { [ANY]: fnOp('identityFn'), options: mock("'Content-Type,X-Role-Context'") },
+    '/schools/{proxy+}': { [ANY]: fnOp('identityFn'), options: mock("'Content-Type,X-Role-Context'") },
+    '/tenants/lookup': { get: fnOp('identityFn', false), options: mock("'Content-Type'") },
+    '/tenants/{tenantId}': { get: fnOp('identityFn') },
+    '/analytics/{proxy+}': { [ANY]: fnOp('analyticsFn'), options: mock("'Content-Type'") },
+  } as Record<string, Record<string, Record<string, unknown>>> });
+  const routes = [r('identity', 'GET', '/schools/{schoolId}'), r('identity', 'GET', '/tenants/lookup')];
+
+  it('prefers a static segment, then a variable, then the greedy child; ANY never answers OPTIONS', () => {
+    const spec = deployed();
+    expect(resolveRoute(spec, 'GET', '/tenants/lookup')?.path).toBe('/tenants/lookup');
+    expect(resolveRoute(spec, 'GET', '/tenants/{id}')?.path).toBe('/tenants/{tenantId}');
+    expect(resolveRoute(spec, 'DELETE', '/schools/{id}/a/b')).toMatchObject({ path: '/schools/{proxy+}', method: ANY });
+    expect(resolveRoute(spec, 'POST', '/schools')).toMatchObject({ path: '/schools', method: ANY });
+    expect(resolveRoute(spec, 'OPTIONS', '/schools/{id}')?.method).toBe('options');
+    expect(resolveRoute(spec, 'POST', '/tenants/lookup')).toBeUndefined();
+    expect(resolveRoute(spec, 'GET', '/nope/x')).toBeUndefined();
+  });
+
+  it('passes when function, authorizer and preflight headers all carry over', () => {
+    expect(checkReplay(deployed(), source, additions, routeMap, routes, new Set())).toEqual([]);
+  });
+
+  it('fails when a public route picks up the authorizer, a route moves function, or a preflight loses a header', () => {
+    const spec = deployed();
+    spec.paths['/tenants/lookup'].get = fnOp('identityFn', true);
+    spec.paths['/schools/{proxy+}'][ANY] = fnOp('financeFn');
+    spec.paths['/schools/{proxy+}'].options = mock("'Content-Type'");
+    const problems = checkReplay(spec, source, additions, routeMap, routes, new Set());
+    expect(problems).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^spec GET \/tenants\/lookup: .*with the authorizer, expected without/),
+      expect.stringMatching(/^spec GET \/schools\/\{schoolId\}: lands on ANY \/schools\/\{proxy\+\} \(financeFn\), expected identityFn/),
+      expect.stringMatching(/^OPTIONS \/schools\/\{schoolId\}: .*no longer allows x-role-context/),
+      expect.stringMatching(/^controller GET \/schools\/\{schoolId\}/),
+    ]));
+  });
+
+  it('fails when a public route falls into a catch-all, which would put it behind the authorizer', () => {
+    const spec = deployed();
+    delete spec.paths['/tenants/lookup'];
+    delete spec.paths['/tenants/{tenantId}'];
+    spec.paths['/tenants/{proxy+}'] = { [ANY]: fnOp('identityFn'), options: mock("'Content-Type'") };
+    expect(checkReplay(spec, source, additions, routeMap, routes, new Set())).toContain('spec GET /tenants/lookup: lands on ANY /tenants/{proxy+} with the authorizer, expected without');
+  });
+
+  it('checks an ANY catch-all against every controller under its prefix (check 2)', () => {
+    const spec = { paths: { '/schools/{proxy+}': { [ANY]: fnOp('financeFn') } } };
+    expect(checkSpecToFunction(spec, ownershipIndex([r('identity', 'GET', '/schools/{id}')]))).toEqual(['ANY /schools/{proxy+}: targets financeFn but /schools routes live in identityFn']);
+    expect(checkSpecToFunction({ paths: { '/schools/{proxy+}': { [ANY]: fnOp('identityFn', false) } } }, ownershipIndex([r('identity', 'GET', '/schools/{id}')]))).toEqual(['ANY /schools/{proxy+}: catch-all without the authorizer']);
+  });
+
+  it('holds for the committed spec, the contract and the real controllers', () => {
+    const read = (f: string) => JSON.parse(fs.readFileSync(path.join(REPO, f), 'utf8'));
+    const lambda = read('server/lib/tenant-api-lambda.json');
+    expect(Object.keys(lambda.paths).length).toBeLessThan(100);
+    expect(checkReplay(lambda, read('server/lib/tenant-api-prod.json'), read('server/lib/tenant-api-additions.json'), read('server/lib/route-map.json'), [])).toEqual([]);
+  });
+});
+
+describe('(2) no explicit path under a catch-all prefix', () => {
+  it('flags an explicit sibling under /{prefix}/{proxy+}', () => {
+    const ANY = 'x-amazon-apigateway-any-method';
+    const op = { ...lambdaOp('identityFn'), security: [{ sharedApigatewayTenantApiAuthorizer: [] }] };
+    const spec = { paths: { '/schools': { [ANY]: op }, '/schools/{proxy+}': { [ANY]: op }, '/schools/{id}': { get: op } } };
+    expect(checkSpecToFunction(spec, ownershipIndex([r('identity', 'GET', '/schools/{id}')]))).toContain('/schools/{id}: explicit path under the catch-all prefix /schools');
   });
 });
