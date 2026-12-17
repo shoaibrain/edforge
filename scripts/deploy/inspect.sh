@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Read-only inspection for the deploy runner's MODE=inspect build (DR-059).
-#   scripts/deploy/inspect.sh dlq|tables|alarms|errors|dlq-history
+#   scripts/deploy/inspect.sh dlq|tables|alarms|errors|dlq-history|cost|logs
 # Prints counts and resource names only, one fact per line, never item data:
 #   dlq     visible and in-flight messages of every queue whose name looks like a dead-letter queue
 #   tables  status and item count of each edforge-* table and of each of its indexes
 #   alarms  every CloudWatch alarm currently in ALARM
 #   dlq-history  messages sent to each dead-letter queue per day, last 14 days (metrics only, no message is received)
 #   errors  Lambda invocations, errors and throttles, and API Gateway 4XX/5XX counts, last 60 minutes
+#   cost    unblended cost by service, last full month and month to date, and the top usage types this month
+#           (Cost Explorer, two requests at USD 0.01 each)
+#   logs    stored bytes and retention of the largest log groups, and their ingested bytes over the last 7 days
 # The runner role holds sqs:ListQueues/GetQueueAttributes, cloudwatch:DescribeAlarms,
 # dynamodb:ListTables/DescribeTable (edforge-* only), cloudwatch:ListMetrics/GetMetricStatistics
-# and an explicit deny on item reads. Metrics hold no request or tenant data.
+# ce:GetCostAndUsage, logs:DescribeLogGroups and an explicit deny on item reads.
+# Metrics, bills and log-group sizes hold no request or tenant data.
 # DescribeTable item counts are refreshed by DynamoDB about every six hours.
 set -euo pipefail
 
@@ -143,8 +147,72 @@ for a in apis[:10]:
 print(f"lambda functions checked={min(len(functions), 30)}")
 PY
     ;;
+  cost)
+    python3 -I - <<'PY'
+import datetime, json, subprocess
+
+def ce(start, end, group_key):
+    out = subprocess.run(["aws", "ce", "get-cost-and-usage", "--region", "us-east-1",
+                          "--time-period", f"Start={start},End={end}", "--granularity", "MONTHLY",
+                          "--metrics", "UnblendedCost", "--group-by", f"Type=DIMENSION,Key={group_key}",
+                          "--output", "json"], check=True, capture_output=True, text=True).stdout
+    return json.loads(out).get("ResultsByTime", [])
+
+def safe(name):
+    return "".join(c if c.isalnum() or c in " /_.:()-" else "_" for c in name)[:70]
+
+today = datetime.date.today()
+month_start = today.replace(day=1)
+last_start = (month_start - datetime.timedelta(days=1)).replace(day=1)
+end = today + datetime.timedelta(days=1)
+for period in ce(last_start.isoformat(), end.isoformat(), "SERVICE"):
+    label = period["TimePeriod"]["Start"][:7]
+    rows = [(float(g["Metrics"]["UnblendedCost"]["Amount"]), g["Keys"][0]) for g in period.get("Groups", [])]
+    rows = sorted((r for r in rows if r[0] >= 0.005), reverse=True)
+    print(f"month {label} total usd={sum(r[0] for r in rows):.2f} services={len(rows)}")
+    for amount, name in rows[:10]:
+        print(f"cost {label} {safe(name)} usd={amount:.2f}")
+usage = []
+for period in ce(month_start.isoformat(), end.isoformat(), "USAGE_TYPE"):
+    usage += [(float(g["Metrics"]["UnblendedCost"]["Amount"]), g["Keys"][0]) for g in period.get("Groups", [])]
+for amount, name in sorted((u for u in usage if u[0] >= 0.005), reverse=True)[:10]:
+    print(f"usage {month_start.isoformat()[:7]} {safe(name)} usd={amount:.2f}")
+PY
+    ;;
+  logs)
+    python3 -I - <<'PY'
+import datetime, json, re, subprocess
+
+def aws(*args):
+    out = subprocess.run(["aws", *args, "--output", "json"], check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+groups, token = [], None
+while True:
+    args = ["logs", "describe-log-groups"] + (["--next-token", token] if token else [])
+    page = aws(*args)
+    groups += page.get("logGroups", [])
+    token = page.get("nextToken")
+    if not token:
+        break
+groups = [g for g in groups if re.fullmatch(r"[A-Za-z0-9/_.-]{1,90}", g.get("logGroupName", ""))]
+total = sum(g.get("storedBytes", 0) for g in groups)
+never = sum(1 for g in groups if not g.get("retentionInDays"))
+print(f"log groups={len(groups)} stored mb={total / 1e6:.1f} without retention={never}")
+end = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+start = end - datetime.timedelta(days=7)
+for g in sorted(groups, key=lambda g: g.get("storedBytes", 0), reverse=True)[:25]:
+    name = g["logGroupName"]
+    data = aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/Logs", "--metric-name", "IncomingBytes",
+               "--dimensions", f"Name=LogGroupName,Value={name}", "--start-time", start.isoformat(),
+               "--end-time", end.isoformat(), "--period", "604800", "--statistics", "Sum")
+    incoming = sum(p.get("Sum", 0) for p in data.get("Datapoints", []))
+    keep = g.get("retentionInDays") or "never"
+    print(f"group {name[-60:]} stored mb={g.get('storedBytes', 0) / 1e6:.1f} in7d mb={incoming / 1e6:.1f} keep={keep}")
+PY
+    ;;
   *)
-    echo "usage: inspect.sh dlq|tables|alarms|errors|dlq-history" >&2
+    echo "usage: inspect.sh dlq|tables|alarms|errors|dlq-history|cost|logs" >&2
     exit 2
     ;;
 esac
