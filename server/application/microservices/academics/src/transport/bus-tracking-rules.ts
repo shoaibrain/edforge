@@ -9,6 +9,8 @@
  *   the position at once.
  * - A position is taken only between the driver starting and ending a trip on
  *   a route they drive. Outside a trip nothing is accepted.
+ * - When the route's driver changes during a trip, the new driver's start
+ *   takes the trip over (audited); the old phone's fixes then stop matching.
  * - Only the latest position of a trip is kept, on one row per route. There is
  *   no location history: each fix overwrites the last, and the audit records
  *   trips started and ended without coordinates.
