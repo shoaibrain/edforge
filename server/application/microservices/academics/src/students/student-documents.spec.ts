@@ -130,7 +130,7 @@ describe('StudentDocumentsService', () => {
   });
 
   it('the type catalog gates by role and relation: a teacher sees only the photo, a parent not the guardian ID, a Vice Principal cannot upload a medical file', async () => {
-    flags({ acadStudentDocuments: 'on', acadGuardianDocuments: 'on' });
+    flags({ acadStudentDocuments: 'on' });
     const rows = [
       { ...stored, documentId: 'a', documentType: 'photo', status: 'ready' },
       { ...stored, documentId: 'b', documentType: 'birth_certificate', status: 'ready' },

@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, queryEveryPage, academicFlagOn, DocumentObjectStorage, UPLOAD_URL_SECONDS, documentKey, sniffContentType, statusFromScan } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlagOn, guardianDocumentsEnabled, DocumentObjectStorage, UPLOAD_URL_SECONDS, documentKey, sniffContentType, statusFromScan } from '@app/common-utils';
 import {
   canReadDocument, canUploadDocument, studentDocumentCatalogId,
   type DocumentActorRole, type DocumentRelation,
@@ -65,8 +65,8 @@ function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
  * the caller's role and relation may read (the document type catalog).
  * Reads and writes check the student is in the caller's scope at the school;
  * writes stay off until `acadStudentDocuments` is on, and a guardian's reads
- * until `acadGuardianDocuments` is on (#1848: real guardian sign-ins wait for
- * the per-tenant user pools). Removing a document
+ * can be switched off with `acadGuardianDocuments=off` (#1848: a kill switch,
+ * on unless set). Removing a document
  * hides it (the bucket keeps the object; the role has no delete).
  */
 @Injectable()
@@ -83,8 +83,8 @@ export class StudentDocumentsService {
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<StudentDocumentListDto> {
     const scope = await this.inScope(schoolId, studentId, context);
     const actor = actorOf(scope);
-    if (actor?.role === 'Parent' && !(await academicFlagOn('acadGuardianDocuments', context.tenantId))) {
-      throw new ConflictException({ code: 'GUARDIAN_DOCUMENTS_DISABLED', message: 'Guardians cannot view documents for this tenant yet', meta: { flag: 'acadGuardianDocuments' } });
+    if (actor?.role === 'Parent' && !(await guardianDocumentsEnabled(context.tenantId))) {
+      throw new ConflictException({ code: 'GUARDIAN_DOCUMENTS_DISABLED', message: 'Guardian access to documents is switched off for this tenant', meta: { flag: 'acadGuardianDocuments' } });
     }
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const rows = (await queryEveryPage<StudentDocumentEntity>(async (startKey, pageSize) => {

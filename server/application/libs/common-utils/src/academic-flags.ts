@@ -108,6 +108,18 @@ export async function academicFlagOn(key: AcademicFlag, tenantId: string): Promi
 }
 
 /**
+ * #1848 — guardians reading their own child's documents works today, so it is
+ * a kill switch: on unless `acadGuardianDocuments` is `off`/`false` for the
+ * tenant or globally. Unset reads as on, so deploying changes nothing.
+ */
+export async function guardianDocumentsEnabled(tenantId: string): Promise<boolean> {
+  const flags = await runtimeFlags().forService(ACADEMIC_FLAGS.acadGuardianDocuments);
+  const tenantValue = tenantId ? flags[tenantFlagKey('acadGuardianDocuments', tenantId)] : undefined;
+  const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags.acadGuardianDocuments;
+  return !(raw === 'off' || raw === 'false');
+}
+
+/**
  * #1625 — Ed-Fi contacts (the contacts routes and the guardian dual-write) are
  * on unless switched off: `ACAD_SHARED_CONTACTS_ENABLED=false` in the
  * environment, or `acadSharedContacts` set to `off`/`false` for the tenant or

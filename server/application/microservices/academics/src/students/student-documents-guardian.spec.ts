@@ -58,16 +58,23 @@ function build() {
 }
 
 describe('guardian document reads (#1848)', () => {
-  it('stay off until acadGuardianDocuments is on: refused before any document read, URL or audit row', async () => {
-    flags({ acadStudentDocuments: 'on' });
-    const { svc, storage, audit } = build();
-    expect(await code(svc.list(SCHOOL, CHILD, ctx))).toBe('GUARDIAN_DOCUMENTS_DISABLED');
-    expect(storage.downloadUrl).not.toHaveBeenCalled();
-    expect(audit.commit).not.toHaveBeenCalled();
+  it('are on unless acadGuardianDocuments is off, so deploying removes no read', async () => {
+    flags({});
+    expect((await build().svc.list(SCHOOL, CHILD, ctx)).items.length).toBe(2);
+  });
+
+  it('the kill switch (globally, or for the tenant) refuses before any document read, URL or audit row', async () => {
+    for (const f of [{ acadGuardianDocuments: 'off' }, { acadGuardianDocuments: 'false' }, { acadGuardianDocuments: 'on', 'acadGuardianDocuments@tenant:t': 'off' }]) {
+      flags(f);
+      const { svc, storage, audit } = build();
+      expect(await code(svc.list(SCHOOL, CHILD, ctx))).toBe('GUARDIAN_DOCUMENTS_DISABLED');
+      expect(storage.downloadUrl).not.toHaveBeenCalled();
+      expect(audit.commit).not.toHaveBeenCalled();
+    }
   });
 
   it('own child: only the types a guardian may read, at this school, each with a signed read and its own audit row', async () => {
-    flags({ acadGuardianDocuments: 'on' });
+    flags({});
     const { svc, audit } = build();
     const res = await svc.list(SCHOOL, CHILD, ctx);
     expect(res.items.map((d) => d.documentType)).toEqual(['photo', 'birth_certificate']);
@@ -78,13 +85,13 @@ describe('guardian document reads (#1848)', () => {
   });
 
   it('a sibling the same guardian is linked to is readable on its own request', async () => {
-    flags({ acadGuardianDocuments: 'on' });
+    flags({});
     const res = await build().svc.list(SCHOOL, SIBLING, ctx);
     expect(res.items.map((d) => d.documentType)).toEqual(['transfer_certificate']);
   });
 
   it('another family, a child at another school and a revoked link are all out of scope, with no URL and no audit row', async () => {
-    flags({ acadGuardianDocuments: 'on' });
+    flags({});
     for (const id of [OTHER_FAMILY, OTHER_SCHOOL_CHILD, REVOKED]) {
       const { svc, storage, audit } = build();
       expect(await code(svc.list(SCHOOL, id, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
@@ -93,8 +100,8 @@ describe('guardian document reads (#1848)', () => {
     }
   });
 
-  it('staff reads do not need the guardian flag', async () => {
-    flags({});
+  it('staff reads ignore the guardian switch', async () => {
+    flags({ acadGuardianDocuments: 'off' });
     const { svc } = build();
     const principal = { ...ctx, userId: 'p-1' };
     (svc as any).dataScope.identityClient.getUserRole.mockResolvedValue({ role: 'Principal' });
