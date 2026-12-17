@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { QueryCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, forEachQueryPage, queryEveryPage } from '@app/common-utils';
@@ -35,13 +35,26 @@ export interface NoticeEntity extends BaseEntity {
   sectionIds?: string[];
   tagIds?: string[];
   groupIds?: string[];
-  /** The students the tag and group filters reached when the notice was last published or retargeted. */
-  audienceStudentIds?: string[];
+  /**
+   * The tag and group filters' current audience: one NOTICE_AUDIENCE row per
+   * student under this generation, written before the notice names it. Rows
+   * of other generations are stale and ignored.
+   */
+  audienceGen?: string;
+  audienceStudentCount?: number;
   status: NoticeStatus;
   publishAt?: string;
   expiresAt?: string;
   requiresAck: boolean;
   isActive: boolean;
+}
+
+export interface NoticeAudienceEntity extends BaseEntity {
+  entityType: 'NOTICE_AUDIENCE';
+  noticeId: string;
+  schoolId: string;
+  gen: string;
+  studentId: string;
 }
 
 export interface NoticeReadEntity extends BaseEntity {
@@ -79,6 +92,8 @@ type FamilyReach = { gradeLevels: Set<string>; sectionIds: Set<string> };
  */
 @Injectable()
 export class NoticesService {
+  private readonly logger = new Logger(NoticesService.name);
+
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
@@ -124,7 +139,7 @@ export class NoticesService {
     if (row.expiresAt && row.expiresAt <= (row.publishAt ?? now)) {
       throw new BadRequestException({ code: 'NOTICE_EXPIRES_BEFORE_PUBLISH', message: 'A notice must expire after it is published' });
     }
-    await this.resolveAudience(row, context);
+    await this.writeAudience(client, row, await this.resolveAudience(row, context), context);
     await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }], [{
       schoolId, action: status === 'published' ? 'NOTICE_PUBLISHED' : 'NOTICE_CREATED', target: { type: 'notice', id: noticeId },
       after: auditView(row),
@@ -170,7 +185,8 @@ export class NoticesService {
       throw new BadRequestException({ code: 'NOTICE_EXPIRES_BEFORE_PUBLISH', message: 'A notice must expire after it is published' });
     }
     // Tag and group members are taken again when the notice is published or its filters change.
-    if (dto.action === 'publish' || dto.tagIds !== undefined || dto.groupIds !== undefined) await this.resolveAudience(next, context);
+    const retarget = dto.action === 'publish' || dto.tagIds !== undefined || dto.groupIds !== undefined;
+    if (retarget) await this.writeAudience(client, next, await this.resolveAudience(next, context), context);
 
     const action = dto.action === 'publish' ? 'NOTICE_PUBLISHED' : dto.action === 'withdraw' ? 'NOTICE_WITHDRAWN' : 'NOTICE_UPDATED';
     try {
@@ -190,6 +206,7 @@ export class NoticesService {
       }
       throw error;
     }
+    if (retarget) await this.pruneAudience(client, next, context);
     return toDto(next, undefined, true);
   }
 
@@ -220,7 +237,8 @@ export class NoticesService {
     const reach = caller.kind === 'family' && live.some((n) => n.gradeLevels || n.sectionIds)
       ? await this.familyReach(client, caller.studentIds, query.schoolId, context, now)
       : undefined;
-    const visible = live.filter((n) => canRead(caller, n, reach));
+    const targeted = caller.kind === 'family' ? await this.targetedNotices(client, live, caller.studentIds, context) : undefined;
+    const visible = live.filter((n) => canRead(caller, n, reach, targeted));
     const receipts = await this.receiptsFor(client, query.schoolId, visible.map((n) => n.noticeId), context);
     return { items: visible.map((n) => toDto(n, receipts.get(n.noticeId))), ...(partial && { partial: true }) };
   }
@@ -278,10 +296,11 @@ export class NoticesService {
    * group's rule is read on this day. Families are matched against this list,
    * so they never need to read tags or groups themselves.
    */
-  private async resolveAudience(n: NoticeEntity, context: RequestContext): Promise<void> {
+  private async resolveAudience(n: NoticeEntity, context: RequestContext): Promise<string[]> {
     if (!n.tagIds && !n.groupIds) {
-      delete n.audienceStudentIds;
-      return;
+      delete n.audienceGen;
+      delete n.audienceStudentCount;
+      return [];
     }
     const ids = n.tagIds ? await this.peopleTags.tagStudentIds(n.schoolId, n.tagIds, context) : new Set<string>();
     for (const groupId of n.groupIds ?? []) {
@@ -290,7 +309,53 @@ export class NoticesService {
     if (ids.size > MAX_AUDIENCE_STUDENTS) {
       throw new BadRequestException({ code: 'NOTICE_AUDIENCE_TOO_LARGE', message: `Tag and group filters can reach at most ${MAX_AUDIENCE_STUDENTS} students; send to the whole school instead`, meta: { students: ids.size } });
     }
-    n.audienceStudentIds = [...ids].sort();
+    n.audienceGen = randomUUID();
+    n.audienceStudentCount = ids.size;
+    return [...ids].sort();
+  }
+
+  /** Writes this generation's audience rows before the notice that names it is saved. */
+  private async writeAudience(client: DynamoDBDocumentClient, n: NoticeEntity, studentIds: string[], context: RequestContext): Promise<void> {
+    if (!n.audienceGen || studentIds.length === 0) return;
+    const now = new Date().toISOString();
+    const gen = n.audienceGen;
+    await this.dynamoDb.batchWriteItems(client, studentIds.map((studentId) => ({
+      PutRequest: {
+        Item: {
+          tenantId: context.tenantId,
+          entityKey: EntityKeyBuilder.noticeAudience(n.schoolId, n.noticeId, gen, studentId),
+          entityType: 'NOTICE_AUDIENCE',
+          noticeId: n.noticeId, schoolId: n.schoolId, gen, studentId,
+          createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
+        } satisfies NoticeAudienceEntity,
+      },
+    })));
+  }
+
+  /** Deletes audience rows of earlier generations; they are already ignored, so a failure here only leaves garbage. */
+  private async pruneAudience(client: DynamoDBDocumentClient, n: NoticeEntity, context: RequestContext): Promise<void> {
+    try {
+      const rows = await queryEveryPage<NoticeAudienceEntity>(async (startKey, pageSize) => {
+        const r = await this.dynamoDb.query<NoticeAudienceEntity>(client, context.tenantId, EntityKeyBuilder.noticeAudiencePrefix(n.schoolId, n.noticeId), undefined, undefined, undefined, pageSize, startKey);
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      });
+      const stale = rows.filter((r) => r.gen !== n.audienceGen);
+      if (stale.length > 0) {
+        await this.dynamoDb.batchWriteItems(client, stale.map((r) => ({ DeleteRequest: { Key: { tenantId: context.tenantId, entityKey: r.entityKey } } })));
+      }
+    } catch (error) {
+      this.logger.warn(`Stale audience rows of notice ${n.noticeId} not pruned: ${(error as Error).message}`);
+    }
+  }
+
+  /** The tag or group notices that reach one of these students under their current generation. */
+  private async targetedNotices(client: DynamoDBDocumentClient, notices: NoticeEntity[], studentIds: string[], context: RequestContext): Promise<Set<string>> {
+    const keys = notices
+      .filter((n) => (n.tagIds || n.groupIds) && n.audienceGen)
+      .flatMap((n) => studentIds.map((studentId) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.noticeAudience(n.schoolId, n.noticeId, n.audienceGen!, studentId) })));
+    if (keys.length === 0) return new Set();
+    const rows = await this.dynamoDb.batchGetItems<NoticeAudienceEntity>(client, keys);
+    return new Set(rows.filter((r) => r.entityType === 'NOTICE_AUDIENCE').map((r) => r.noticeId));
   }
 
   private async assertOn(context: RequestContext): Promise<void> {
@@ -330,7 +395,8 @@ export class NoticesService {
     const reach = caller.kind === 'family' && (notice.gradeLevels || notice.sectionIds)
       ? await this.familyReach(client, caller.studentIds, notice.schoolId, context, now)
       : undefined;
-    if (!canRead(caller, notice, reach)) throw notFound(notice.noticeId);
+    const targeted = caller.kind === 'family' ? await this.targetedNotices(client, [notice], caller.studentIds, context) : undefined;
+    if (!canRead(caller, notice, reach, targeted)) throw notFound(notice.noticeId);
   }
 
   /** GSI1 notices of the school between two sort keys, newest first, at most 10 pages. */
@@ -438,11 +504,11 @@ function isLive(n: NoticeEntity, now: string): boolean {
   return isPublishedBy(n, now) && (!n.expiresAt || n.expiresAt > now);
 }
 
-function canRead(caller: Caller, n: NoticeEntity, reach: FamilyReach | undefined): boolean {
+function canRead(caller: Caller, n: NoticeEntity, reach: FamilyReach | undefined, targeted: Set<string> | undefined): boolean {
   if (caller.kind !== 'family') return true;
   if (n.audience === 'staff') return false;
   if (!n.gradeLevels && !n.sectionIds && !n.tagIds && !n.groupIds) return caller.studentIds.length > 0;
-  if ((n.tagIds || n.groupIds) && caller.studentIds.some((id) => n.audienceStudentIds?.includes(id))) return true;
+  if ((n.tagIds || n.groupIds) && targeted?.has(n.noticeId)) return true;
   if (!reach) return false;
   return (n.gradeLevels ?? []).some((g) => reach.gradeLevels.has(g)) || (n.sectionIds ?? []).some((s) => reach.sectionIds.has(s));
 }
@@ -467,7 +533,7 @@ function auditView(n: NoticeEntity) {
     ...(n.sectionIds && { sectionIds: n.sectionIds }),
     ...(n.tagIds && { tagIds: n.tagIds }),
     ...(n.groupIds && { groupIds: n.groupIds }),
-    ...(n.audienceStudentIds && { audienceStudentCount: n.audienceStudentIds.length }),
+    ...(n.audienceStudentCount !== undefined && { audienceStudentCount: n.audienceStudentCount }),
     ...(n.publishAt && { publishAt: n.publishAt }),
     ...(n.expiresAt && { expiresAt: n.expiresAt }),
   };
@@ -484,7 +550,7 @@ function toDto(n: NoticeEntity, receipt?: Pick<NoticeReadEntity, 'readAt' | 'ack
     ...(n.sectionIds && { sectionIds: n.sectionIds }),
     ...(manager && n.tagIds && { tagIds: n.tagIds }),
     ...(manager && n.groupIds && { groupIds: n.groupIds }),
-    ...(manager && n.audienceStudentIds && { audienceStudentCount: n.audienceStudentIds.length }),
+    ...(manager && n.audienceStudentCount !== undefined && { audienceStudentCount: n.audienceStudentCount }),
     status: n.status,
     ...(n.publishAt && { publishAt: n.publishAt }),
     ...(n.expiresAt && { expiresAt: n.expiresAt }),
