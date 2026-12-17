@@ -54,6 +54,15 @@ describe('MessagePrefsService preferences', () => {
     expect(await new MessagePrefsService(ddb as never).get(TENANT, USER)).toEqual(DEFAULT_MESSAGE_PREFS);
   });
 
+  it('keeps the time zone only alongside quiet hours', async () => {
+    const { ddb, rows } = fakeDdb();
+    const svc = new MessagePrefsService(ddb as never);
+    await svc.put(TENANT, USER, { push: true, quietHours: { start: '21:00', end: '06:30' }, mutedCategories: [] }, 'Asia/Kathmandu');
+    expect((rows.get(`${TENANT}|MSG_PREFS#${USER}`) as { timeZone?: string }).timeZone).toBe('Asia/Kathmandu');
+    await svc.put(TENANT, USER, { push: true, quietHours: null, mutedCategories: [] }, 'Asia/Kathmandu');
+    expect((rows.get(`${TENANT}|MSG_PREFS#${USER}`) as { timeZone?: string }).timeZone).toBeUndefined();
+  });
+
   it('saves the whole object for that user and reads it back, dropping duplicate categories', async () => {
     const { ddb, rows } = fakeDdb();
     const svc = new MessagePrefsService(ddb as never);
@@ -122,10 +131,10 @@ describe('MessagePrefsService push subscriptions', () => {
     expect(pushSubscribeSchema.safeParse({ endpoint: fcm(1), keys: { p256dh: 'x', auth: 'y' } }).success).toBe(false);
   });
 
-  it('the public key is 503 until it is configured', () => {
+  it('the public key is 503 until the platform key pair exists', async () => {
     const svc = new MessagePrefsService(fakeDdb().ddb as never);
-    expect(() => svc.publicKey({})).toThrow(ServiceUnavailableException);
-    expect(svc.publicKey({ VAPID_PUBLIC_KEY: 'BKey' })).toEqual({ publicKey: 'BKey' });
+    await expect(svc.publicKey({ get: async () => null })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(svc.publicKey({ get: async () => ({ publicKey: 'BKey', privateKey: 'secret' }) })).resolves.toEqual({ publicKey: 'BKey' });
   });
 });
 
@@ -171,7 +180,8 @@ describe('MessagePrefsController (the settings are the caller\'s own party, foun
       publicKey: jest.fn(),
     };
     const parties = { party: jest.fn().mockResolvedValue(party) };
-    return { ctrl: new MessagePrefsController(prefs as never, parties as never), prefs, parties };
+    const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+    return { ctrl: new MessagePrefsController(prefs as never, parties as never, identity as never), prefs, parties, identity };
   }
 
   it('reads and writes the settings of the party the token resolves to at that school', async () => {
@@ -180,7 +190,7 @@ describe('MessagePrefsController (the settings are the caller\'s own party, foun
     expect(parties.party).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ userId: 'u-1', tenantId: TENANT, jwtToken: 'jwt' }));
     expect(prefs.get).toHaveBeenCalledWith(TENANT, USER);
     await ctrl.put({ schoolId: SCHOOL, push: false, quietHours: null, mutedCategories: [] }, tenant, req);
-    expect(prefs.put).toHaveBeenCalledWith(TENANT, USER, { push: false, quietHours: null, mutedCategories: [] });
+    expect(prefs.put).toHaveBeenCalledWith(TENANT, USER, { push: false, quietHours: null, mutedCategories: [] }, undefined);
     await ctrl.subscribe({ schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, tenant, req);
     expect(prefs.subscribe).toHaveBeenCalledWith(TENANT, USER, expect.objectContaining({ endpoint: fcm(1) }));
     await ctrl.unsubscribe({ schoolId: SCHOOL, endpoint: fcm(1) }, tenant, req);
@@ -193,6 +203,17 @@ describe('MessagePrefsController (the settings are the caller\'s own party, foun
     await expect(ctrl.subscribe({ schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, tenant, req)).rejects.toBeInstanceOf(NotFoundException);
     expect(prefs.get).not.toHaveBeenCalled();
     expect(prefs.subscribe).not.toHaveBeenCalled();
+  });
+
+  it('quiet hours are saved with the school time zone, and refused with a 503 if it cannot be read', async () => {
+    const { ctrl, prefs, identity } = build(USER);
+    const quiet = { start: '21:00', end: '06:30' };
+    await ctrl.put({ schoolId: SCHOOL, push: true, quietHours: quiet, mutedCategories: [] }, tenant, req);
+    expect(prefs.put).toHaveBeenCalledWith(TENANT, USER, { push: true, quietHours: quiet, mutedCategories: [] }, 'Asia/Kathmandu');
+    identity.getTenantTimezone.mockResolvedValue(null);
+    prefs.put.mockClear();
+    await expect(ctrl.put({ schoolId: SCHOOL, push: true, quietHours: quiet, mutedCategories: [] }, tenant, req)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(prefs.put).not.toHaveBeenCalled();
   });
 
   it('a refused endpoint is a 400, and the update schema wants the school', async () => {
