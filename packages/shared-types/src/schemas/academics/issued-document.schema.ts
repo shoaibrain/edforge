@@ -154,3 +154,32 @@ export const seatPlanQuerySchema = z.object({
   seatsPerRoom: z.coerce.number().int().min(1).max(500).optional(),
 });
 export type SeatPlanQueryDto = z.infer<typeof seatPlanQuerySchema>;
+
+export const INVIGILATION_MAX_STAFF = 200;
+
+/**
+ * #1782: an invigilation duty roster for an exam's dated sittings, as a PDF.
+ * Duties go to the chosen staff, or every active teacher at the school.
+ */
+export const invigilationRosterQuerySchema = z
+  .object({
+    schoolId: z.string().uuid(),
+    /** Comma-separated room (location) ids staffed at every sitting. */
+    rooms: z
+      .string()
+      .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+      .pipe(z.array(z.string().uuid()).min(1).max(SEAT_PLAN_MAX_ROOMS)),
+    /** Comma-separated staff ids; default every active teacher. */
+    staff: z
+      .string()
+      .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+      .pipe(z.array(z.string().uuid()).min(1).max(INVIGILATION_MAX_STAFF))
+      .optional(),
+    perRoom: z.coerce.number().int().min(1).max(5).default(1),
+    /** Only sittings on or after this date. */
+    from: dateSchema.optional(),
+    /** Only sittings on or before this date. */
+    to: dateSchema.optional(),
+  })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, { message: 'from must not be after to', path: ['to'] });
+export type InvigilationRosterQueryDto = z.infer<typeof invigilationRosterQuerySchema>;
