@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { FinanceApprovalItem, FinanceApprovalKind, FinanceApprovalsResponse } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -20,6 +20,8 @@ const agreementsOn = () => process.env.BILLING_AGREEMENTS_ENABLED !== 'false';
  */
 @Injectable()
 export class ApprovalsService {
+  private readonly logger = new Logger(ApprovalsService.name);
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
@@ -31,7 +33,7 @@ export class ApprovalsService {
     const kinds: FinanceApprovalKind[] = agreementsOn() ? ['refund', 'agreement'] : ['refund'];
     const base = `/finance/schools/${encodeURIComponent(schoolId)}`;
 
-    const [refunds, agreements, concessionApprover] = await Promise.all([
+    const [refunds, agreements] = await Promise.all([
       queryGSIMatches<RefundRequestEntity>(this.dynamoDBClient, client, 'GSI1', pk, {
         skPrefix: 'REFUND#pending_approval#',
         match: (r) => r.entityType === 'REFUND_REQUEST' && r.schoolId === schoolId && r.status === 'pending_approval',
@@ -44,7 +46,12 @@ export class ApprovalsService {
             limit: APPROVALS_PER_KIND,
           })
         : Promise.resolve(undefined),
-      kinds.includes('agreement') ? this.isConcessionApprover(schoolId, context) : Promise.resolve(false),
+    ]);
+    const hasAgreements = (agreements?.items.length ?? 0) > 0;
+    const [billingApprove, billingManage, concessionApprover] = await Promise.all([
+      refunds.items.length > 0 ? this.allowed('approve', schoolId, context) : Promise.resolve(false),
+      hasAgreements ? this.allowed('manage', schoolId, context) : Promise.resolve(false),
+      hasAgreements ? this.isConcessionApprover(schoolId, context) : Promise.resolve(false),
     ]);
 
     const items: FinanceApprovalItem[] = [
@@ -59,7 +66,8 @@ export class ApprovalsService {
           currency: r.currency,
           requestedBy: r.requestedBy,
           requestedAt: r.requestedAt,
-          canDecide: r.requestedBy !== context.userId,
+          canApprove: billingApprove && r.requestedBy !== context.userId,
+          canDecline: billingApprove,
           approve: { method: 'POST', path: `${path}/approve` },
           decline: { method: 'POST', path: `${path}/reject` },
         };
@@ -74,7 +82,8 @@ export class ApprovalsService {
           currency: a.currency,
           requestedBy: a.createdBy,
           requestedAt: a.createdAt,
-          canDecide: concessionApprover,
+          canApprove: billingManage && concessionApprover,
+          canDecline: billingManage,
           approve: { method: 'POST', path: `${path}/activate` },
           decline: { method: 'POST', path: `${path}/cancel` },
         };
@@ -87,10 +96,20 @@ export class ApprovalsService {
     return { schoolId, items, counts, kinds, truncated };
   }
 
-  /** The same rule `assertConcessionApprover` applies when the agreement is activated. */
+  /** The permission the kind's own approve or decline route requires; the check already fails closed. */
+  private async allowed(action: 'approve' | 'manage', schoolId: string, context: RequestContext): Promise<boolean> {
+    return (await this.identityClient.checkPermission(context.userId, 'billing', action, schoolId, context)).allowed === true;
+  }
+
+  /** The same rule `assertConcessionApprover` applies when the agreement is activated; an identity failure reads as no. */
   private async isConcessionApprover(schoolId: string, context: RequestContext): Promise<boolean> {
     if (context.role === 'TenantAdmin') return true;
-    const roles = await this.identityClient.getSchoolRoles(context.userId, schoolId, context);
-    return roles.some((role) => CONCESSION_APPROVER_ROLES.has(role));
+    try {
+      const roles = await this.identityClient.getSchoolRoles(context.userId, schoolId, context);
+      return roles.some((role) => CONCESSION_APPROVER_ROLES.has(role));
+    } catch (err) {
+      this.logger.warn(`approvals: school roles unavailable, agreements shown as not approvable: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
   }
 }

@@ -18,14 +18,21 @@ const agreement = (id: string, over: Record<string, unknown> = {}) => ({
   createdBy: 'u-clerk', createdAt: '2026-12-01T00:00:00Z', status: 'draft', isActive: true, ...over,
 });
 
-function setup(rows: { refunds?: unknown[]; agreements?: unknown[]; refundsHasMore?: boolean }, roles: string[] = []) {
+function setup(
+  rows: { refunds?: unknown[]; agreements?: unknown[]; refundsHasMore?: boolean },
+  roles: string[] = [],
+  grants: string[] = ['approve', 'manage'],
+) {
   const queryGSI = jest.fn<any>(async (_c: unknown, _i: string, _pk: string, sk: string) => {
     if (sk.startsWith('REFUND#pending_approval#')) return { items: rows.refunds ?? [], hasMore: !!rows.refundsHasMore, lastEvaluatedKey: rows.refundsHasMore ? encodeKey({ tenantId: 't-1', entityKey: 'REFUND#x', gsi1pk: 'TENANT#t-1#SCHOOL#school-1', gsi1sk: 'REFUND#pending_approval#z' }) : undefined };
     if (sk.startsWith('AGREEMENT#draft#')) return { items: rows.agreements ?? [], hasMore: false };
     throw new Error(`unexpected sk ${sk}`);
   });
   const ddb = { getClient: jest.fn<any>().mockResolvedValue({}), queryGSI };
-  const identity = { getSchoolRoles: jest.fn<any>().mockResolvedValue(roles) };
+  const identity = {
+    getSchoolRoles: jest.fn<any>().mockResolvedValue(roles),
+    checkPermission: jest.fn<any>(async (_u: string, _r: string, action: string) => ({ allowed: grants.includes(action) })),
+  };
   return { svc: new ApprovalsService(ddb as never, identity as never), queryGSI, identity };
 }
 
@@ -43,28 +50,50 @@ describe('ApprovalsService.waiting (#2200 decision 4)', () => {
     expect(out.truncated).toBe(false);
     expect(out.items.map((i) => [i.kind, i.id])).toEqual([['agreement', 'a1'], ['refund', 'r22']]);
     expect(out.items[1]).toMatchObject({
-      summary: 'Paid twice', studentIds: ['stu-r22'], amount: 1500, currency: 'NPR', canDecide: true,
+      summary: 'Paid twice', studentIds: ['stu-r22'], amount: 1500, currency: 'NPR', canApprove: true, canDecline: true,
       approve: { method: 'POST', path: '/finance/schools/school-1/refunds/r22/approve' },
       decline: { method: 'POST', path: '/finance/schools/school-1/refunds/r22/reject' },
     });
     expect(out.items[0]).toMatchObject({
-      summary: 'Sibling plan', studentIds: ['s1', 's2'], canDecide: true,
+      summary: 'Sibling plan', studentIds: ['s1', 's2'], canApprove: true, canDecline: true,
       approve: { method: 'POST', path: '/finance/schools/school-1/agreements/a1/activate' },
       decline: { method: 'POST', path: '/finance/schools/school-1/agreements/a1/cancel' },
     });
     expect(out.items[0]).not.toHaveProperty('amount');
   });
 
-  it('the requester cannot decide their own refund; a non-approver cannot activate an agreement', async () => {
+  it('the requester cannot approve their own refund; a non-approver can decline but not activate an agreement', async () => {
     const { svc } = setup({ refunds: [refund('r1', { requestedBy: 'u-me' })], agreements: [agreement('a1')] }, ['Accountant']);
     const out = await svc.waiting(SCHOOL, ctx({ userId: 'u-me' }));
-    expect(out.items.map((i) => [i.kind, i.canDecide])).toEqual([['agreement', false], ['refund', false]]);
+    expect(out.items.map((i) => [i.kind, i.canApprove, i.canDecline])).toEqual([['agreement', false, true], ['refund', false, true]]);
+  });
+
+  it('finance staff without billing:approve or billing:manage can neither approve nor decline', async () => {
+    const { svc, identity } = setup({ refunds: [refund('r1')], agreements: [agreement('a1')] }, ['Principal'], ['view', 'create', 'edit']);
+    const out = await svc.waiting(SCHOOL, ctx({ role: 'VicePrincipal' }));
+    expect(out.items.map((i) => [i.kind, i.canApprove, i.canDecline])).toEqual([['agreement', false, false], ['refund', false, false]]);
+    expect(identity.checkPermission).toHaveBeenCalledWith('u-approver', 'billing', 'approve', SCHOOL, expect.anything());
+    expect(identity.checkPermission).toHaveBeenCalledWith('u-approver', 'billing', 'manage', SCHOOL, expect.anything());
+  });
+
+  it('an identity failure on the school roles reads as not approvable, never fails the read', async () => {
+    const { svc, identity } = setup({ agreements: [agreement('a1')] });
+    identity.getSchoolRoles.mockRejectedValue(new Error('identity down'));
+    const out = await svc.waiting(SCHOOL, ctx());
+    expect(out.items[0]).toMatchObject({ canApprove: false, canDecline: true });
+  });
+
+  it('makes no permission calls when nothing waits', async () => {
+    const { svc, identity } = setup({});
+    expect((await svc.waiting(SCHOOL, ctx())).items).toEqual([]);
+    expect(identity.checkPermission).not.toHaveBeenCalled();
+    expect(identity.getSchoolRoles).not.toHaveBeenCalled();
   });
 
   it('a TenantAdmin decides agreements without a role lookup', async () => {
     const { svc, identity } = setup({ agreements: [agreement('a1')] });
     const out = await svc.waiting(SCHOOL, ctx({ role: 'TenantAdmin' }));
-    expect(out.items[0].canDecide).toBe(true);
+    expect(out.items[0].canApprove).toBe(true);
     expect(identity.getSchoolRoles).not.toHaveBeenCalled();
   });
 
