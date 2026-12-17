@@ -1,25 +1,30 @@
 /**
  * Correlation ID Middleware
- * 
- * Generates or propagates correlation IDs for distributed tracing across services.
- * Essential for tracing requests through Identity -> Academics service calls.
- * 
- * Uses AsyncLocalStorage to automatically propagate request context through
- * all async operations within the request lifecycle - no manual parameter passing needed.
+ *
+ * Runs every HTTP request inside an AsyncLocalStorage log context and writes
+ * one summary line when the response finishes.
+ *
+ * - `correlationId`: the caller's `x-correlation-id` / `x-request-id` when it
+ *   is a plain token, else the API Gateway request id of this invocation, else
+ *   a fresh uuid. The API Gateway id is also kept as `apiRequestId`, the same
+ *   value as `requestId` in the stage access log, so a service line joins to
+ *   its access-log line.
+ * - `tenantId` / `userId` are never read from request headers (the client
+ *   sets those). The JWT strategy adds the verified values after sign-in.
+ * - `requestPath` carries no query string (queries hold search text and
+ *   names) and no path secret (`safeRequestPath`).
  */
 
-import { Injectable, NestMiddleware } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuid } from 'uuid';
 import { asyncLocalStorage, LogContext } from './async-context';
+import { safeRequestPath } from './mask';
 
-// Extend Express Request to include correlation context
 declare global {
   namespace Express {
     interface Request {
       correlationId: string;
-      tenantId?: string;
-      userId?: string;
       requestStartTime: number;
     }
   }
@@ -27,91 +32,73 @@ declare global {
 
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const REQUEST_ID_HEADER = 'x-request-id';
-export const TENANT_ID_HEADER = 'x-tenant-id';
-export const USER_ID_HEADER = 'x-user-id';
 
-@Injectable()
-export class CorrelationMiddleware implements NestMiddleware {
-  use(req: Request, res: Response, next: NextFunction): void {
-    // Generate or extract correlation ID
-    const correlationId = 
-      (req.headers[CORRELATION_ID_HEADER] as string) ||
-      (req.headers[REQUEST_ID_HEADER] as string) ||
-      uuid();
+const SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
-    const requestStartTime = Date.now();
-
-    // Extract tenant and user context from headers (set by API Gateway/Lambda Authorizer)
-    const tenantId = req.headers[TENANT_ID_HEADER] as string;
-    const userId = req.headers[USER_ID_HEADER] as string;
-
-    // Attach to request object (for backward compatibility)
-    req.correlationId = correlationId;
-    req.requestStartTime = requestStartTime;
-    req.tenantId = tenantId;
-    req.userId = userId;
-
-    // Set correlation ID in response headers for client tracing
-    res.setHeader(CORRELATION_ID_HEADER, correlationId);
-
-    // Create log context for AsyncLocalStorage
-    const logContext: LogContext = {
-      correlationId,
-      tenantId,
-      userId,
-      requestMethod: req.method,
-      requestPath: req.originalUrl || req.url,
-      requestStartTime,
-    };
-
-    // Run the rest of the request within the AsyncLocalStorage context
-    // This ensures all async operations have access to the log context
-    asyncLocalStorage.run(logContext, () => {
-      next();
-    });
-  }
-}
+let invocationRequestId: string | undefined;
 
 /**
- * Functional middleware for use with app.use()
- * 
- * This version wraps the next() call in AsyncLocalStorage.run() so that
- * all downstream middleware, guards, interceptors, and handlers have
- * access to the log context automatically.
+ * Called by each Lambda entry before it hands the event to Express; one
+ * execution environment serves one invocation at a time.
  */
+export function setInvocationRequestId(event: unknown): void {
+  const id = (event as { requestContext?: { requestId?: unknown } } | undefined)?.requestContext?.requestId;
+  invocationRequestId = typeof id === 'string' && SAFE_ID.test(id) ? id : undefined;
+}
+
+function headerId(value: string | string[] | undefined): string | undefined {
+  const v = Array.isArray(value) ? value[0] : value;
+  return typeof v === 'string' && SAFE_ID.test(v) ? v : undefined;
+}
+
+const httpLogger = new Logger('HTTP');
+
 export function correlationMiddleware(req: Request, res: Response, next: NextFunction): void {
-  // Generate or extract correlation ID
-  const correlationId = 
-    (req.headers[CORRELATION_ID_HEADER] as string) ||
-    (req.headers[REQUEST_ID_HEADER] as string) ||
+  const apiRequestId = invocationRequestId;
+  const correlationId =
+    headerId(req.headers[CORRELATION_ID_HEADER]) ??
+    headerId(req.headers[REQUEST_ID_HEADER]) ??
+    apiRequestId ??
     uuid();
 
   const requestStartTime = Date.now();
-
-  // Extract tenant and user context from headers
-  const tenantId = req.headers[TENANT_ID_HEADER] as string;
-  const userId = req.headers[USER_ID_HEADER] as string;
-
-  // Attach to request object (for backward compatibility)
   req.correlationId = correlationId;
   req.requestStartTime = requestStartTime;
-  req.tenantId = tenantId;
-  req.userId = userId;
 
-  // Set correlation ID in response headers
   res.setHeader(CORRELATION_ID_HEADER, correlationId);
 
-  // Create log context for AsyncLocalStorage
   const logContext: LogContext = {
     correlationId,
-    tenantId,
-    userId,
+    apiRequestId,
     requestMethod: req.method,
-    requestPath: req.originalUrl || req.url,
+    requestPath: safeRequestPath(req.originalUrl || req.url || ''),
     requestStartTime,
   };
 
-  // Run the rest of the request within the AsyncLocalStorage context
+  let written = false;
+  const writeSummary = (aborted: boolean) => {
+    if (written) return;
+    written = true;
+    const line = {
+      action: 'request',
+      status: res.statusCode,
+      durationMs: Date.now() - requestStartTime,
+      correlationId: logContext.correlationId,
+      tenantId: logContext.tenantId,
+      userId: logContext.userId,
+      apiRequestId: logContext.apiRequestId,
+      method: logContext.requestMethod,
+      path: logContext.requestPath,
+      ...(aborted && { aborted: true }),
+    };
+    if (res.statusCode >= 500) httpLogger.error(line);
+    else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
+    else httpLogger.log(line);
+  };
+  res.on('finish', () => writeSummary(false));
+  // 'close' without 'finish': the connection ended before the response was sent.
+  res.on('close', () => writeSummary(true));
+
   asyncLocalStorage.run(logContext, () => {
     next();
   });
