@@ -54,6 +54,15 @@ describe('#519 — StructuredLogger normalizes structured input', () => {
     expect(out[0]).not.toContain('[object Object]');
   });
 
+  it("drops Nest's start-up info lines in production but keeps their warnings and other contexts", () => {
+    const l = prodLogger();
+    l.log('Mapped {/students, GET} route', 'RouterExplorer');
+    l.log('AcademicsModule dependencies initialized', 'InstanceLoader');
+    l.log('Student created: s-1', 'StudentsService');
+    l.warn('Duplicate route', 'RouterExplorer');
+    expect(out.map((o) => JSON.parse(o).context)).toEqual(['StudentsService', 'RouterExplorer']);
+  });
+
   it('promotes `action` to the human-readable message', () => {
     prodLogger().log({ action: 'payment.manual_recorded', schoolId: 's1' });
     expect(JSON.parse(out[0]).message).toBe('payment.manual_recorded');
@@ -134,8 +143,8 @@ describe('#519 — StructuredLogger normalizes structured input', () => {
   });
 });
 
-function fakeReq(headers: Record<string, string> = {}, url = '/students?name=Asha') {
-  return { headers, method: 'GET', originalUrl: url, url } as any;
+function fakeReq(headers: Record<string, string> = {}, url = '/students?name=Asha', method = 'GET') {
+  return { headers, method, originalUrl: url, url } as any;
 }
 
 function fakeRes() {
@@ -152,9 +161,9 @@ describe('correlationMiddleware (#1942)', () => {
   beforeEach(() => {
     lines = [];
     setInvocationRequestId(undefined);
-    jest.spyOn(Logger.prototype, 'log').mockImplementation(function (m: any) { lines.push({ level: 'log', entry: m }); });
-    jest.spyOn(Logger.prototype, 'warn').mockImplementation(function (m: any) { lines.push({ level: 'warn', entry: m }); });
-    jest.spyOn(Logger.prototype, 'error').mockImplementation(function (m: any) { lines.push({ level: 'error', entry: m }); });
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(function (m: any) { lines.push({ level: 'log', entry: { ...getLogContext(), ...m } }); });
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(function (m: any) { lines.push({ level: 'warn', entry: { ...getLogContext(), ...m } }); });
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(function (m: any) { lines.push({ level: 'error', entry: { ...getLogContext(), ...m } }); });
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -214,19 +223,64 @@ describe('correlationMiddleware (#1942)', () => {
     expect(lines[0].level).toBe('warn');
     expect(lines[0].entry).toMatchObject({
       action: 'request', status: 404, correlationId: 'apigw-9', apiRequestId: 'apigw-9',
-      tenantId: 't-1', userId: 'u-1', method: 'GET', path: '/students',
+      tenantId: 't-1', userId: 'u-1', requestMethod: 'GET', requestPath: '/students',
     });
     expect(typeof lines[0].entry.durationMs).toBe('number');
   });
 
-  it('logs 5xx at error and 2xx at info', () => {
+  it('writes the summary line through the logger with the request context, not as duplicate fields', () => {
+    const out: string[] = [];
+    jest.restoreAllMocks();
+    jest.spyOn(console, 'log').mockImplementation((m: string) => { out.push(m); });
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const logger = new StructuredLogger('svc');
+      Logger.overrideLogger(logger);
+      setInvocationRequestId({ requestContext: { requestId: 'apigw-7' } });
+      const res = fakeRes();
+      correlationMiddleware(fakeReq(), res, () => { updateLogContext({ tenantId: 't-2', userId: 'u-2' }); });
+      res.emit('finish');
+    } finally {
+      process.env.NODE_ENV = prev;
+      Logger.overrideLogger(false as any);
+    }
+    const entry = JSON.parse(out.find((l) => l.includes('"request"'))!);
+    expect(entry).toMatchObject({
+      message: 'request', context: 'HTTP', tenantId: 't-2', userId: 'u-2', apiRequestId: 'apigw-7',
+      requestMethod: 'GET', requestPath: '/students', metadata: { status: 200 },
+    });
+    expect(entry.metadata.path).toBeUndefined();
+    expect(entry.metadata.method).toBeUndefined();
+  });
+
+  it('logs 5xx at error and a successful write at info', () => {
     const a = fakeRes();
     correlationMiddleware(fakeReq(), a, () => undefined);
     a.statusCode = 502;
     a.emit('finish');
     const b = fakeRes();
-    correlationMiddleware(fakeReq(), b, () => undefined);
+    correlationMiddleware(fakeReq({}, '/students', 'POST'), b, () => undefined);
     b.emit('finish');
     expect(lines.map((l) => l.level)).toEqual(['error', 'log']);
+  });
+
+  it('writes one warn line marked aborted when the connection closes before the response finishes', () => {
+    const res = fakeRes();
+    correlationMiddleware(fakeReq(), res, () => undefined);
+    res.emit('close');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].level).toBe('warn');
+    expect(lines[0].entry).toMatchObject({ action: 'request', aborted: true, requestPath: '/students' });
+  });
+
+  it('writes only the finish line when close follows a finished response', () => {
+    const res = fakeRes();
+    correlationMiddleware(fakeReq({}, '/students', 'POST'), res, () => undefined);
+    res.emit('finish');
+    res.emit('close');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].level).toBe('log');
+    expect(lines[0].entry.aborted).toBeUndefined();
   });
 });
