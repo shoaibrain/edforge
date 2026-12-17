@@ -30,6 +30,9 @@ export type SystemMessageChannel = (typeof SYSTEM_MESSAGE_CHANNELS)[number];
 export const SYSTEM_TITLE_MAX = 120;
 export const SYSTEM_BODY_MAX = 1000;
 export const SYSTEM_INBOX_PAGE = 50;
+/** Message and inbox rows expire this long after they are written (DynamoDB TTL). */
+export const SYSTEM_MESSAGE_RETENTION_DAYS = 400;
+const expiresAt = (iso: string) => Math.floor(Date.parse(iso) / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400;
 
 export interface SystemMessageInput {
   schoolId: string;
@@ -67,6 +70,7 @@ export interface SystemMessageEntity {
   recipientCount: number;
   createdAt: string;
   notBefore?: string;
+  ttl: number;
 }
 
 export interface SystemInboxEntity {
@@ -78,6 +82,7 @@ export interface SystemInboxEntity {
   sendId: string;
   deliveredAt: string;
   readAt?: string;
+  ttl: number;
 }
 
 export interface SystemInboxItem {
@@ -173,6 +178,7 @@ export class SystemMessagesService {
       recipientCount: recipients.length,
       createdAt: now.toISOString(),
       ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
+      ttl: expiresAt(now.toISOString()),
     };
     const item = fanoutItem(tenantId, { schoolId: input.schoolId, sendRef: `send:${sendId}`, recipients, channels }, now, notBefore);
     const table = this.ddb.getTableName();
@@ -249,6 +255,7 @@ export class SystemInboxAdapter implements ChannelAdapter {
       schoolId: target.schoolId,
       sendId,
       deliveredAt,
+      ttl: expiresAt(deliveredAt),
     };
     // The person's marker is already claimed, so a chunk retry would skip
     // them: retry the inbox write here before recording a failure.

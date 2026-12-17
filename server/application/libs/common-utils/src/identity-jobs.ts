@@ -93,6 +93,8 @@ export interface PortalAccessChangedDetail extends Record<string, unknown> {
   role: 'Parent' | 'Student';
   fromSchoolId: string;
   toSchoolId?: string;
+  /** A grant-only change (same school both sides): when the link it grants was made. */
+  linkedAt?: string;
   /** For `Parent`: the user's link rows still at `fromSchoolId` after the change. */
   remainingLinkedStudentsAtFromSchool: number;
   signature: string;

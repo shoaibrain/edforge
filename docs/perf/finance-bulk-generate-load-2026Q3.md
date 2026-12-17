@@ -3,7 +3,7 @@
 **Test run:** 2026-06-29 04:54-04:58 UTC
 **Build under test:** `ffdc1ce` + `6d86676` (PR #341 + #245 merged; PR #341 review fix-ups F1-F6 applied)
 **Tenant:** `dev-pabson-primary` (`21aea5da-...`)
-**School:** Espresso English Academy (`4209e3d8-d2e2-4e0e-9961-790341c264f4`)
+**School:** Espresso English Academy (`11111111-1111-4111-8111-000000000009`)
 **Worker concurrency:** **8** (default — `BULK_INVOICE_GENERATE_CONCURRENCY` env var not set on task def, confirmed via `aws ecs describe-task-definition`)
 
 ## Acceptance gate (Sprint E §5 risk #1)
@@ -27,7 +27,7 @@ POST /finance/schools/{schoolId}/invoices/bulk-generate
           billingPeriod:"loadtest-2026-06-29",
           dueDate:"2026-09-30" }
   Idempotency-Key: 548A736C-D1EC-4366-94EA-C5A4AF9E8DCB
-→ 202 { jobId: "876de8a4-bf3d-449e-9076-f5314c56abde",
+→ 202 { jobId: "11111111-1111-4111-8111-000000000011",
         status: "queued", requested: 284 }
 
 # Poll: GET /finance/jobs/876de8a4-... every 3s until terminal

@@ -168,9 +168,27 @@ export const tripLocationsSchema = z.object({
   fixes: z.array(locationFixSchema).min(1).max(20),
 }).strict();
 
+/** One card scanned on the bus: `boarded` when the child gets on, `dropped` when they get off. */
+export const boardingScanSchema = z.object({
+  /** The student ID card's QR text (`edforge:student:<id>`), as at the gate. */
+  code: z.string().trim().min(1).max(200),
+  event: z.enum(['boarded', 'dropped']),
+  at: z.string().datetime({ offset: true }),
+  /** One per scan, sent again with every retry of the queued scan. */
+  mutationId: uuid,
+}).strict();
+
+export const BOARDING_SCAN_MAX = 50;
+
+export const boardingScansSchema = z.object({
+  schoolId: uuid,
+  scans: z.array(boardingScanSchema).min(1).max(BOARDING_SCAN_MAX),
+}).strict();
+
 export type GrantBusConsentDto = z.infer<typeof grantBusConsentSchema>;
 export type StartTripDto = z.infer<typeof startTripSchema>;
 export type TripLocationsDto = z.infer<typeof tripLocationsSchema>;
+export type BoardingScansDto = z.infer<typeof boardingScansSchema>;
 
 export const busConsentSchema = z.object({
   schoolId: z.string(),
@@ -224,5 +242,7 @@ export const studentBusViewSchema = z.object({
   dropStopId: z.string(),
   stops: z.array(routeStopSchema),
   trip: tripViewSchema.nullable(),
+  /** On the running trip: when the child got on and off, from the driver's card scans. */
+  ride: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional() }).nullable(),
 });
 export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
