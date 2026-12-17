@@ -40,8 +40,12 @@ export const ACADEMIC_FLAGS = {
   acadImportReturningMatch: 'academics',
   acadStaffMessages: 'academics',
   acadAbsenceTexts: 'academics',
+  acadSmsWallet: 'academics',
   acadDayState: 'academics',
+  acadQrScan: 'academics',
+  acadLibrary: 'academics',
   acadGradeBandOverlap: 'identity',
+  acadSchoolPaper: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

@@ -27,7 +27,7 @@ import { guardianUnlinkedItem } from './guardian-unlinked';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
-import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentDocumentType, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -82,11 +82,12 @@ import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
+import { documentTypesByStudent, type DocumentPresenceRow } from './student-document-types';
 import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCounts, returningMatch, type ClassifiedRow } from './generic-import';
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames,
   queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
@@ -1095,7 +1096,7 @@ export class StudentsService {
     const pageStudentIds = pageResult.items.map((s) => s.studentId);
     const pageStudentSet = new Set(pageStudentIds);
 
-    const [sectionsByStudent, attendanceResult] = await Promise.all([
+    const [sectionsByStudent, attendanceResult, documentsByStudent] = await Promise.all([
       opts.includes.has('sections')
         ? this.loadSectionsByStudent(client, schoolId, pageStudentSet, scope, context, opts.academicYearId)
         : Promise.resolve(undefined),
@@ -1113,12 +1114,18 @@ export class StudentsService {
             context,
           )
         : Promise.resolve(undefined),
+      opts.includes.has('documents')
+        ? this.loadDocumentTypes(client, schoolId, pageStudentSet, scope, context)
+        : Promise.resolve(undefined),
     ]);
 
     const enrichedItems = pageResult.items.map((item) => {
       const next: StudentListItemDto = { ...item };
       if (sectionsByStudent) {
         next.sections = sectionsByStudent.get(item.studentId) ?? [];
+      }
+      if (documentsByStudent) {
+        next.documentTypes = documentsByStudent.get(item.studentId) ?? [];
       }
       if (attendanceResult) {
         next.attendanceRate = attendanceResult.rates.get(item.studentId) ?? {
@@ -1136,6 +1143,31 @@ export class StudentsService {
       items: enrichedItems,
       ...(pageResult.partial || attendanceResult?.partial ? { partial: true } : {}),
     };
+  }
+
+  /** #1846 — one read of `STUDENT_DOCUMENT#<id>#` per student on the page, ten at a time; empty kinds when documents are off for the tenant. */
+  private async loadDocumentTypes(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    pageStudentIds: ReadonlySet<string>,
+    scope: DataScope,
+    context: RequestContext,
+  ): Promise<Map<string, StudentDocumentType[]>> {
+    if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) return documentTypesByStudent([], schoolId, pageStudentIds, undefined);
+    const ids = [...pageStudentIds];
+    const rows: DocumentPresenceRow[] = [];
+    for (let i = 0; i < ids.length; i += 10) {
+      const batches = await Promise.all(ids.slice(i, i + 10).map((studentId) =>
+        queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
+            client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        })));
+      for (const b of batches) rows.push(...b);
+    }
+    const role = context.role === 'TenantAdmin' ? 'TenantAdmin' : scope.role;
+    return documentTypesByStudent(rows, schoolId, pageStudentIds, role);
   }
 
   /**
@@ -2102,20 +2134,23 @@ export class StudentsService {
   ): Promise<void> {
     const gsi1pk = GSIKeyBuilder.schoolScope(tenantId, schoolId);
 
-    // Do NOT add limit: N here. DynamoDB applies Limit BEFORE FilterExpression.
-    // A limit of 1 reads 1 item from the index, filters it, and may return 0
-    // even if matching items exist — producing a false "unique" result.
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      'entityType = :entityType AND studentNumber = :studentNumber',
-      { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
-    );
+    // Every page: DynamoDB stops a Query at 1 MB before the filter runs, and
+    // applies Limit before it too, so one page can miss a match.
+    let taken = false;
+    await forEachQueryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with',
+        'entityType = :entityType AND studentNumber = :studentNumber',
+        { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, (items) => {
+      if (items.length > 0) taken = true;
+      return !taken;
+    });
 
-    if (result.items.length > 0) {
+    if (taken) {
       throw new ConflictException(
         `Student number "${studentNumber}" is already in use at this school`,
       );

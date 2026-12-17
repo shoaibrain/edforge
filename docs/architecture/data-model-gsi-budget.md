@@ -57,6 +57,7 @@ Recommendation:
 - The spec checks **new and changed builders** against an explicit allowlist of the rows above, grouped as "cross-tenant by design" and "bare globally unique id, grandfathered".
 - **Do not migrate** academics GSI2 in V1. It is a backfill of every enrollment row for a defence that the unique ids already give. Revisit after the isolation suite (#1969) runs on non-prod.
 - Every key introduced by this design is `TENANT#{tid}`-prefixed, except the cross-tenant sweep keys in section 5.
+- Enforced by `server/application/test/gsi-tenant-prefix.spec.ts` (writes, across the services, the Lambdas under `server/lib` and `scripts/`) and `gsi-reads-tenant-bound.spec.ts` (reads on tenant-less keys). Both run as a named step of `scripts/ci/pr-gates.sh` on any change under `server/` or `scripts/`. A new tenant-less key fails CI until it is put behind the tenant id or added to the spec's baseline with a category and a reviewer's sign-off.
 - The ABAC policy cannot constrain GSI queries (`ecs-dynamodb.ts`, the `index/*` statement has no `LeadingKeys`). Tenant safety on GSI reads is application-level, which is why #1969 and #1970 carry the weight.
 
 ## 5. Sign-up, billing and metering (#1958, #1859, #1860, #1977)

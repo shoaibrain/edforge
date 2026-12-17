@@ -23,7 +23,7 @@ import { TENANT_UUID_PATTERN } from './plan-clock';
 
 /** #1981 sibling — identity's event when a TenantAdmin asks for a copy of the school's data. */
 export const DATA_EXPORT_REQUESTED = { source: 'edforge.identity-service', detailType: 'TenantDataExportRequested' } as const;
-/** Platform-table access by the lifecycle functions stay in tenant partitions (bare tenant UUIDs). */
+/** Platform-table access by the lifecycle functions stays in tenant partitions (bare tenant UUIDs). */
 const tenantPartitions = { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } };
 
 /** SNS topic the CodeBuild alarm used and the functions now publish refusals and failures to (core-appplane owns it). */
@@ -289,7 +289,7 @@ export class TenantLifecycleLambdas extends Construct {
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
       logRetention: logs.RetentionDays.ONE_MONTH,
-      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
+      description: 'Registers a tenant through POST /tenant-registrations for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
       environment: {
         PLATFORM_TABLE_NAME: signup.platformTableName,
         EVENT_BUS_NAME: bus.eventBusName,
@@ -323,6 +323,18 @@ export class TenantLifecycleLambdas extends Construct {
         actions: ['dynamodb:GetItem'],
         resources: [signup.platformTableArn],
         conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } },
+      }),
+    );
+    // The provisioning claim only: two attributes on SIGNUP# rows.
+    fn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:UpdateItem'],
+        resources: [signup.platformTableArn],
+        conditions: {
+          'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] },
+          'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['pk', 'sk', 'provisionClaim', 'provisionClaimedAt'] },
+          StringEqualsIfExists: { 'dynamodb:ReturnValues': 'NONE' },
+        },
       }),
     );
     fn.addToRolePolicy(
