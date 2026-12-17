@@ -46,6 +46,7 @@ export const ACADEMIC_FLAGS = {
   acadQrScan: 'academics',
   acadLibrary: 'academics',
   acadGradeBandOverlap: 'identity',
+  acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
 } as const;
 
