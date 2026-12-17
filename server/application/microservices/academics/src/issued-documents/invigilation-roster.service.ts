@@ -181,7 +181,7 @@ export class InvigilationRosterService {
       (staffId, date) => (leave.get(staffId) ?? []).some((l) => l.startDate <= date && date <= l.endDate));
 
     await this.audit.commit(client, context, [], [{
-      schoolId, action: 'exam.invigilation_roster_printed', target: { type: 'exam', id: examId },
+      schoolId, action: 'EXAM_INVIGILATION_ROSTER_PRINTED', target: { type: 'exam', id: examId },
       after: { roomIds, staffIds: people.map((p) => p.staffId), perRoom: query.perRoom, sittings: sittings.length, staffOnLeave: leave.size, ...(query.from && { from: query.from }), ...(query.to && { to: query.to }) },
     }]);
 

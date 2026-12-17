@@ -120,7 +120,7 @@ describe('AdmitCardsService', () => {
     expect(out.buffer.subarray(0, 5).toString()).toBe('%PDF-');
     expect(out.fileName).toBe('Class-5-A_Third-Term-Exam_admit-cards.pdf');
     expect(audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({
-      action: 'student.admit_cards_printed', target: { type: 'section', id: SECTION }, after: { examId: EXAM, studentIds: [S1, S2] },
+      action: 'STUDENT_ADMIT_CARDS_PRINTED', target: { type: 'section', id: SECTION }, after: { examId: EXAM, studentIds: [S1, S2] },
     })]);
     expect(order[0]).toBe('audit');
     expect(await code(build().svc.render(EXAM, q({ students: 'cccccccc-0000-4000-8000-000000000009' }), ctx))).toBe('STUDENT_NOT_IN_SECTION');

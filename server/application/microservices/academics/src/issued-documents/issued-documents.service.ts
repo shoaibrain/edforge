@@ -183,7 +183,7 @@ export class IssuedDocumentsService {
       ];
       try {
         await this.audit.commit(client, context, items, [{
-          schoolId, action: 'issued_document.issued', target: { type: 'issued_document', id: doc.issuedDocumentId },
+          schoolId, action: 'ISSUED_DOCUMENT_ISSUED', target: { type: 'issued_document', id: doc.issuedDocumentId },
           after: { studentId, documentType: body.documentType, serialNumber, issuedOn, sha256: doc.sha256 },
         }]);
       } catch (error) {
@@ -226,7 +226,7 @@ export class IssuedDocumentsService {
           },
         },
       ], [{
-        schoolId, action: 'issued_document.reissued', target: { type: 'issued_document', id: original.issuedDocumentId },
+        schoolId, action: 'ISSUED_DOCUMENT_REISSUED', target: { type: 'issued_document', id: original.issuedDocumentId },
         after: { studentId, duplicateId: doc.issuedDocumentId, duplicateNumber, serialNumber: original.serialNumber, reason: body.reason, sha256: doc.sha256 },
       }]);
     } catch (error) {
@@ -273,7 +273,7 @@ export class IssuedDocumentsService {
     ];
     try {
       await this.audit.commit(client, context, items, [{
-        schoolId, action: 'issued_document.revoked', target: { type: 'issued_document', id: original.issuedDocumentId },
+        schoolId, action: 'ISSUED_DOCUMENT_REVOKED', target: { type: 'issued_document', id: original.issuedDocumentId },
         before: { studentId, serialNumber: original.serialNumber }, after: { reason: body.reason, duplicatesRevoked: copies.length },
       }]);
     } catch (error) {
@@ -294,7 +294,7 @@ export class IssuedDocumentsService {
     }
     // The audit row is written before the link exists: no row, no link.
     await this.audit.commit(client, context, [], [{
-      schoolId, action: 'issued_document.viewed', target: { type: 'issued_document', id: issuedDocumentId }, after: { studentId, serialNumber: doc.serialNumber },
+      schoolId, action: 'ISSUED_DOCUMENT_VIEWED', target: { type: 'issued_document', id: issuedDocumentId }, after: { studentId, serialNumber: doc.serialNumber },
     }]);
     const fileName = `${doc.serialNumber}${doc.duplicateNumber ? `-duplicate-${doc.duplicateNumber}` : ''}.pdf`;
     return { downloadUrl: await this.storage.downloadUrl(context.jwtToken, doc.storageKey, fileName), expiresIn: DOWNLOAD_URL_SECONDS };

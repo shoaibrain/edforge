@@ -91,7 +91,7 @@ export class IdCardsService {
       .map((s) => [s.studentId, s]));
 
     await this.audit.commit(client, context, [], [{
-      schoolId, action: 'student.id_cards_printed', target: { type: 'section', id: sectionId },
+      schoolId, action: 'STUDENT_ID_CARDS_PRINTED', target: { type: 'section', id: sectionId },
       after: { studentIds: members.map((m) => m.studentId), layout: query.layout },
     }]);
 

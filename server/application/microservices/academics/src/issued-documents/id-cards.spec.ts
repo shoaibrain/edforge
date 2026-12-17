@@ -104,7 +104,7 @@ describe('IdCardsService', () => {
     expect(storage.read).toHaveBeenCalledWith('j', 'photo-s1', ID_CARD_PHOTO_MAX_BYTES);
     const [, , items, events] = audit.commit.mock.calls[0];
     expect(items).toEqual([]);
-    expect(events[0]).toMatchObject({ schoolId: SCHOOL, action: 'student.id_cards_printed', target: { type: 'section', id: SECTION }, after: { studentIds: [S1, S2], layout: 'sheet' } });
+    expect(events[0]).toMatchObject({ schoolId: SCHOOL, action: 'STUDENT_ID_CARDS_PRINTED', target: { type: 'section', id: SECTION }, after: { studentIds: [S1, S2], layout: 'sheet' } });
   }, 30_000);
 
   it('prints only the chosen students, and refuses one who is not in the classroom', async () => {

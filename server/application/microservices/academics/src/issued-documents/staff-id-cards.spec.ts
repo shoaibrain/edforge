@@ -85,7 +85,7 @@ describe('StaffIdCardsService', () => {
     expect(identity.getSchoolStaff).toHaveBeenCalledTimes(2);
     expect(order).toEqual(['audit', 'photo']);
     expect(identity.getStaffPhoto).toHaveBeenCalledWith(T2, 'v1', ctx);
-    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'staff.id_cards_printed', target: { type: 'school', id: SCHOOL }, after: { staffIds: [T1, T2], layout: 'sheet' } });
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'STAFF_ID_CARDS_PRINTED', target: { type: 'school', id: SCHOOL }, after: { staffIds: [T1, T2], layout: 'sheet' } });
   }, 30_000);
 
   it('prints only the chosen staff, refuses one not active at the school, and a refused or non-image photo prints the box', async () => {
