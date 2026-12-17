@@ -2206,7 +2206,7 @@ export class InvoicesService {
     }
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
-    const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, context) : undefined;
+    const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
 
     // 1a. Opt-in fees (#1589) bill only a student assigned on the billing
     // date. Checked whether or not the grade is named: the grade override
@@ -2571,23 +2571,35 @@ export class InvoicesService {
   private async periodRangeResolver(
     schoolId: string,
     academicYear: string | undefined,
+    fees: ReadonlyArray<{ frequency?: string }>,
     context: RequestContext,
   ): Promise<PeriodRangeOf | undefined> {
     if (!academicYear) return undefined;
+    const fallBack = (reason: string): undefined => {
+      this.logger.warn({ action: 'invoice.period_range_fallback', schoolId, academicYear, reason });
+      return undefined;
+    };
+    // Only a fee billed per term reads an ordinal label as one of the school's
+    // terms; for any other fee "Q1" stays the first quarter of the year.
+    const termly = fees.some(f => f.frequency === 'term');
     try {
       const years = await this.identityClient.getAcademicYears(schoolId, context);
+      if (!years) return fallBack('academic_years_unavailable');
       const wanted = academicYear.trim().toLowerCase();
-      const year = years?.find(y => y.yearId === academicYear || y.name.trim().toLowerCase() === wanted);
-      if (!year?.startDate || !year.endDate) return undefined;
+      const year = years.find(y => y.yearId === academicYear || y.name.trim().toLowerCase() === wanted);
+      if (!year) return fallBack('academic_year_unknown');
+      if (!year.startDate || !year.endDate) return fallBack('academic_year_dates_missing');
+      const dates = { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) };
+      if (!termly) return (label) => periodRangeOf(label, dates);
       // Without the terms a term label would read as a quarter and miss a term billed before.
       const terms = await this.identityClient.getTermsForYear(schoolId, year.yearId, context);
-      if (!terms) return undefined;
-      const resolved = { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10), terms };
-      return (label) => periodRangeOf(label, resolved);
-    } catch {
-      return undefined;
+      if (!terms) return fallBack('terms_unavailable');
+      return (label) => periodRangeOf(label, { ...dates, terms });
+    } catch (err) {
+      return fallBack(err instanceof Error ? err.message : String(err));
     }
   }
+
 
   /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
   private async proRateOrRefuse(
@@ -2957,7 +2969,7 @@ export class InvoicesService {
     const labelKey = normaliseBillingPeriod(billingPeriod);
     const claimed = new Set<string>();
     if (!labelKey || feeStructures.length === 0) return claimed;
-    const range = (await this.periodRangeResolver(schoolId, claim.academicYear, context))?.(billingPeriod);
+    const range = (await this.periodRangeResolver(schoolId, claim.academicYear, feeStructures, context))?.(billingPeriod);
     const periodKey = range ? `@${range}` : labelKey;
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -3051,7 +3063,15 @@ export class InvoicesService {
 
     const invoices = await this.scanStudentInvoices(studentId, context);
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, fees, context);
-    const rangeOf = query.billingPeriod ? await this.periodRangeResolver(schoolId, query.academicYear, context) : undefined;
+    // A termly fee reads ordinals as the school's terms, any other fee as quarters.
+    const [rangeOf, termRangeOf] = query.billingPeriod
+      ? await Promise.all([
+          this.periodRangeResolver(schoolId, query.academicYear, [], context),
+          fees.some(fs => fs.frequency === 'term')
+            ? this.periodRangeResolver(schoolId, query.academicYear, [{ frequency: 'term' }], context)
+            : undefined,
+        ])
+      : [undefined, undefined];
     const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
     const yearId = idsOf('one_time').length + idsOf('annual').length > 0
       ? await this.academicYearIdOf(schoolId, query.academicYear, context)
@@ -3072,7 +3092,7 @@ export class InvoicesService {
         const billed =
           oneTimeBilled.get(fs.feeStructureId) ??
           annualBilled.get(fs.feeStructureId) ??
-          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod, undefined, families, rangeOf);
+          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod, undefined, families, fs.frequency === 'term' ? termRangeOf : rangeOf);
         return {
           feeStructureId: fs.feeStructureId,
           applies: !reason,
@@ -6440,7 +6460,7 @@ export class InvoicesService {
       },
       context,
       families,
-      dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, context) : undefined,
+      dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, applicableFees, context) : undefined,
     );
     if (duplicate) {
       return {
@@ -6739,7 +6759,7 @@ export class InvoicesService {
         throw agreementActiveConflict(priced.agreementId, priced.coveredFeeTypes, priced);
       }
     }
-    const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, context) : undefined;
+    const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
     const agreementInvoices = this.agreementResolver && dto.academicYear
       ? otherChainAgreementInvoices(await this.scanStudentInvoices(dto.studentId, context), agreementPlan)
       : [];
