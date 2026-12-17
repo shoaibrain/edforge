@@ -46,15 +46,19 @@ export class TenantsController {
    * Unlike the admin endpoint below, this does not require TenantAdmin role.
    * Used by MFEs (Finance, Academics, etc.) to resolve regional settings
    * (currency, calendar, locale) for display purposes.
+   * `?include=switches` adds `featureSwitches`: each `acad*` switch on/off
+   * for the caller's tenant (#2200 decision 5); academics' half is fail-soft.
    */
   @Get('my/settings')
   @UseGuards(JwtAuthGuard)
   async getMyWorkspaceSettings(
     @TenantCredentials() tenant: TenantContext,
-    @Req() req: Request
+    @Req() req: Request,
+    @Query('include') include?: string,
   ): Promise<WorkspaceSettingsResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.tenantsService.getMyWorkspaceSettings(tenant.tenantId, context);
+    const includeSwitches = typeof include === 'string' && include.split(',').map((s) => s.trim()).includes('switches');
+    return this.tenantsService.getMyWorkspaceSettings(tenant.tenantId, context, includeSwitches);
   }
 
   /**

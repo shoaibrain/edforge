@@ -42,6 +42,7 @@ import { LibraryModule } from './library/library.module';
 import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
+import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
 import { AcademicsEventsService } from './common/services/academics-events.service';
@@ -79,6 +80,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
+    FeatureSwitchesModule,
   ],
   providers: [
     DynamoDBClientService,
