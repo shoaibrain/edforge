@@ -11,6 +11,7 @@ import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
+import { MarksLeftService } from './marks-left.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -23,6 +24,7 @@ import { AttendanceModule } from '../attendance/attendance.module';
   controllers: [DashboardController],
   providers: [
     DashboardService,
+    MarksLeftService,
     DynamoDBClientService,
     IdentityClientService,
     DataScopeService,
