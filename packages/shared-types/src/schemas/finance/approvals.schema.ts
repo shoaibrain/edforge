@@ -32,8 +32,15 @@ export const financeApprovalItemSchema = z.object({
   currency: z.string().optional(),
   requestedBy: z.string(),
   requestedAt: z.string(),
-  /** Whether the caller may decide it: not their own refund request; an agreement needs a Principal or a tenant administrator. */
-  canDecide: z.boolean(),
+  /**
+   * Whether the caller may use `approve` / `decline`, by the same rules those
+   * routes apply. Refund: `billing:approve` for both, and never your own
+   * request for approve. Agreement: `billing:manage` for both, and approve
+   * (activate) also needs a Principal at the school or a tenant administrator.
+   * Display only: the routes still enforce their rules.
+   */
+  canApprove: z.boolean(),
+  canDecline: z.boolean(),
   approve: financeApprovalActionSchema,
   decline: financeApprovalActionSchema,
 });
