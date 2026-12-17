@@ -13,6 +13,7 @@ import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
+import { HttpClientService } from '@app/http-client';
 import { AttendanceService } from '../attendance/attendance.service';
 import { addDaysUTC } from '../common/school-calendar';
 import { readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
@@ -21,7 +22,11 @@ import {
   RequestContext,
 } from '../common/entities/base.entity';
 import { CourseSection } from '../common/entities/course.entity';
+import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
 import {
+  SETUP_STEPS,
+  DashboardSetup,
+  SetupStepKey,
   DashboardOverviewDto,
   DashboardEnrollmentSummary,
   DashboardAttendanceSummary,
@@ -69,6 +74,7 @@ export class DashboardService {
     private readonly dataScopeService: DataScopeService,
     private readonly identityClient?: IdentityClientService,
     private readonly attendanceService?: AttendanceService,
+    private readonly http?: HttpClientService,
   ) {}
 
   /** CORE-12.B01 — the school's current academic year, when the caller names none. */
@@ -99,7 +105,10 @@ export class DashboardService {
     context: RequestContext,
     includes: ReadonlySet<DashboardInclude> = new Set(),
   ): Promise<DashboardOverviewDto> {
-    if (includes.size) await this.assertAttendanceView(schoolId, context);
+    if (includes.has('trend') || includes.has('alerts')) await this.assertAttendanceView(schoolId, context);
+    if (includes.has('setup') && (await this.scopeCacheKey(schoolId, context)) !== 'school') {
+      throw new ForbiddenException('The setup steps are for school-wide staff');
+    }
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
     // The overview is computed within the caller's data scope (a Teacher's
@@ -133,7 +142,7 @@ export class DashboardService {
       this.queryEnrollmentSummary(client, context, schoolId, academicYearId),
       this.queryActiveSectionsCount(client, context, schoolId, academicYearId),
       this.queryAttendanceSummary(client, context, schoolId, date, academicYearId),
-      includes.has('trend') ? this.attendanceTrend(schoolId, windowEnd, context) : undefined,
+      includes.has('trend') || includes.has('setup') ? this.attendanceTrend(schoolId, windowEnd, context) : undefined,
       includes.has('alerts') ? this.alertCount(schoolId, academicYearId, windowEnd, context) : undefined,
     ]);
 
@@ -144,8 +153,11 @@ export class DashboardService {
       enrollment: enrollmentData,
       activeSectionsCount: sectionsData,
       attendance: attendanceData,
-      ...(attendanceTrend && { attendanceTrend }),
+      ...(includes.has('trend') && attendanceTrend && { attendanceTrend }),
       ...(alertCount !== undefined && { alertCount }),
+      ...(includes.has('setup') && {
+        setup: await this.setup(schoolId, enrollmentData.totalEnrolled, sectionsData, attendanceData, attendanceTrend, context),
+      }),
       _cached: false,
     };
 
@@ -201,6 +213,79 @@ export class DashboardService {
     } catch (error) {
       this.logger.warn(`dashboard alert count unavailable for ${schoolId}: ${(error as Error).message}`);
       return undefined;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // First-day setup steps (include=setup, #1859)
+  // --------------------------------------------------------------------------
+
+  /**
+   * Each step a new school takes before its first day, read from what the
+   * school already has. A read that fails or stops early leaves its step
+   * null (unknown), never false. Students and sections are the current
+   * year's own figures; attendance counts any saved in the last 30 days.
+   */
+  private async setup(
+    schoolId: string,
+    totalEnrolled: number,
+    activeSections: number,
+    today: DashboardAttendanceSummary | null,
+    trend: DailyAttendanceSummaryDto[] | undefined,
+    context: RequestContext,
+  ): Promise<DashboardSetup> {
+    const [school, year, staff] = await Promise.all([
+      this.identityClient?.getSchool(schoolId, context).catch(() => null) ?? null,
+      this.identityClient?.getAcademicYears(schoolId, context)
+        .then((years) => years?.find((y) => y.isCurrent) ?? false)
+        .catch(() => null) ?? null,
+      this.teachersAdded(schoolId, context),
+    ]);
+    const attendance = (today?.totalRecorded ?? 0) > 0 ? true : trend ? trend.some((d) => recordedOn(d) > 0) : null;
+    const fees = year === null ? null : year === false ? false : await this.feesSet(schoolId, year.name, context);
+    const done: Record<SetupStepKey, boolean | null> = {
+      schoolProfile: school ? !!(school.name && school.address && (school.phone || school.contactInfo?.primaryPhone)) : null,
+      gradeLevels: school ? (school.enabledGradeLevels?.length ?? 0) > 0 : null,
+      academicYear: year === null ? null : year !== false,
+      sections: activeSections > 0,
+      staff,
+      students: totalEnrolled > 0,
+      fees,
+      attendance,
+    };
+    const steps = SETUP_STEPS.map((key) => ({ key, done: done[key] }));
+    const doneCount = steps.filter((s) => s.done === true).length;
+    return { steps, doneCount, complete: doneCount === steps.length };
+  }
+
+  /** At least one teacher at the school; an empty page with more to read is unknown. */
+  private async teachersAdded(schoolId: string, context: RequestContext): Promise<boolean | null> {
+    try {
+      const page = await this.identityClient?.getSchoolStaff(schoolId, context, { role: 'Teacher', limit: 50 });
+      if (!page || !Array.isArray(page.items)) return null;
+      if (page.items.length > 0) return true;
+      return page.hasMore ? null : false;
+    } catch (error) {
+      this.logger.warn(`dashboard setup: staff unavailable for ${schoolId}: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Any fee for the year in finance, asked with the caller's own token; any failure is unknown. */
+  private async feesSet(schoolId: string, yearName: string, context: RequestContext): Promise<boolean | null> {
+    if (!this.http) return null;
+    const base = `${process.env.FINANCE_SERVICE_URL || 'http://finance-api.default.sc:3010'}/finance/schools/${encodeURIComponent(schoolId)}`;
+    const ctx = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
+    try {
+      const res = await this.http.get<{ items?: unknown[]; hasMore?: boolean }>(
+        `${base}/fee-structures?academicYear=${encodeURIComponent(yearName)}&limit=50`, {}, ctx,
+      );
+      if (!Array.isArray(res.data?.items)) return null;
+      if (res.data.items.length > 0) return true;
+      return res.data.hasMore ? null : false;
+    } catch (error) {
+      this.logger.warn(`dashboard setup: fees unavailable for ${schoolId}: ${(error as Error).message}`);
+      return null;
     }
   }
 
@@ -305,4 +390,9 @@ export class DashboardService {
       return null;
     }
   }
+}
+
+/** Students marked on a day of the trend. */
+function recordedOn(d: DailyAttendanceSummaryDto): number {
+  return d.totalRecorded ?? d.present + d.absent + d.late + d.excused + d.halfDay + (d.remote ?? 0);
 }
