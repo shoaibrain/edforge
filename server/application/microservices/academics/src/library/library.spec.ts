@@ -2,7 +2,7 @@
  * #1936 (C5.1–C5.3) — library rules and the service's writes against a mocked table.
  */
 import { addDaysIso, lateFine, LibraryKeys, normaliseBarcode, normaliseIsbn } from './library-rules';
-import { createLibraryTitleSchema, issueLibraryLoanSchema, librarySettingsSchema } from './library.dto';
+import { createLibraryTitleSchema, issueLibraryLoanSchema, librarySettingsSchema, returnLibraryLoanSchema } from './library.dto';
 import { LibraryService, failedAt } from './library.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -10,6 +10,8 @@ const TITLE = 'bbbbbbbb-0000-4000-8000-000000000001';
 const COPY = 'cccccccc-0000-4000-8000-000000000001';
 const STUDENT = 'dddddddd-0000-4000-8000-000000000001';
 const LOAN = 'eeeeeeee-0000-4000-8000-000000000001';
+const STAFF = 'ffffffff-0000-4000-8000-0000000000aa';
+const INVOICE = 'ffffffff-0000-4000-8000-000000000001';
 const ctx = { tenantId: 't', userId: 'librarian-1', jwtToken: 'j', role: 'User', email: '' } as any;
 const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code ?? e.message);
 const flags = (f: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: f }); };
@@ -65,19 +67,24 @@ describe('rules', () => {
 describe('LibraryService', () => {
   const copyRow = (status: string, loanId?: string) => ({ tenantId: 't', entityKey: LibraryKeys.copy(SCHOOL, TITLE, COPY), entityType: 'LIBRARY_COPY', schoolId: SCHOOL, titleId: TITLE, copyId: COPY, barcode: 'B1', status, ...(loanId && { loanId }), version: 3 });
   const titleRow = { tenantId: 't', entityKey: LibraryKeys.title(SCHOOL, TITLE), entityType: 'LIBRARY_TITLE', schoolId: SCHOOL, titleId: TITLE, title: 'Muna Madan', authors: ['Laxmi Prasad Devkota'], subjects: [], copiesTotal: 1, version: 1 };
-  const loanRow = (dueOn: string) => ({ tenantId: 't', entityKey: LibraryKeys.loan(SCHOOL, LOAN), entityType: 'LIBRARY_LOAN', schoolId: SCHOOL, loanId: LOAN, titleId: TITLE, copyId: COPY, barcode: 'B1', title: 'Muna Madan', borrowerType: 'student', borrowerId: STUDENT, issuedOn: '2026-12-01', dueOn, status: 'open', version: 1 });
+  const holdsRow = (n: number) => ({ [LibraryKeys.holds(SCHOOL, STUDENT)]: { openLoans: n } });
+  const loanRow = (dueOn: string, terms?: object) => ({ ...(terms && { terms }), tenantId: 't', entityKey: LibraryKeys.loan(SCHOOL, LOAN), entityType: 'LIBRARY_LOAN', schoolId: SCHOOL, loanId: LOAN, titleId: TITLE, copyId: COPY, barcode: 'B1', title: 'Muna Madan', borrowerType: 'student', borrowerId: STUDENT, issuedOn: '2026-12-01', dueOn, status: 'open', version: 1 });
 
-  function build(rows: Record<string, unknown>, opts: { inScope?: boolean; commitError?: Error; queryItems?: unknown[]; timeZone?: string } = {}) {
+  function build(rows: Record<string, unknown>, opts: { inScope?: boolean; commitError?: Error; queryItems?: unknown[]; timeZone?: string | null; scope?: any; staff?: boolean; invoice?: any } = {}) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
       getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
       query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
     };
-    const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Staff' }), checkStudentInScope: jest.fn().mockResolvedValue(opts.inScope ?? true) };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'school', schoolId: SCHOOL, role: 'Staff' }), checkStudentInScope: jest.fn().mockResolvedValue(opts.inScope ?? true) };
     const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
-    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(opts.timeZone ?? 'Asia/Kathmandu') };
-    return { service: new LibraryService(ddb, scope, audit, identity), ddb, scope, audit };
+    const identity: any = {
+      getTenantTimezone: jest.fn().mockResolvedValue(opts.timeZone === undefined ? 'Asia/Kathmandu' : opts.timeZone),
+      getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : { staffId: STAFF }),
+    };
+    const finance: any = { invoice: jest.fn().mockResolvedValue(opts.invoice ?? null) };
+    return { service: new LibraryService(ddb, scope, audit, identity, finance), ddb, scope, audit, identity, finance };
   }
   const settingsRow = { [LibraryKeys.settings(SCHOOL)]: { loanDays: 7, graceDays: 1, finePerDayNpr: 5, maxOpenLoans: 2, maxFineNpr: 0 } };
   const barcodeRow = { [LibraryKeys.barcode(SCHOOL, 'B1')]: { titleId: TITLE, copyId: COPY } };
@@ -122,7 +129,7 @@ describe('LibraryService', () => {
     at('2026-12-16T20:00:00Z'); // already 17 Dec in Kathmandu
     const { service, audit } = build({ ...settingsRow, ...barcodeRow, [copyRow('available').entityKey]: copyRow('available'), [titleRow.entityKey]: titleRow });
     const loan = await service.issue({ schoolId: SCHOOL, barcode: 'b1', borrowerType: 'student', borrowerId: STUDENT }, ctx);
-    expect(loan).toMatchObject({ issuedOn: '2026-12-17', dueOn: '2026-12-24', status: 'open', title: 'Muna Madan' });
+    expect(loan).toMatchObject({ issuedOn: '2026-12-17', dueOn: '2026-12-24', status: 'open', title: 'Muna Madan', terms: { graceDays: 1, finePerDayNpr: 5, maxFineNpr: 0 } });
     const items = audit.commit.mock.calls[0][2];
     expect(items[0].Update.ConditionExpression).toBe('#s = :available AND #v = :v');
     expect(items[1].Update.ExpressionAttributeValues[':max']).toBe(2);
@@ -144,28 +151,31 @@ describe('LibraryService', () => {
     expect(await code(build(ok, { commitError: cancelled(0) }).service.issue(body, ctx))).toBe('LIBRARY_COPY_NOT_AVAILABLE');
     expect(await code(build(ok).service.issue({ ...body, barcode: 'NOPE' }, ctx))).toBe('LIBRARY_BARCODE_NOT_FOUND');
     const staff = build(ok);
-    await staff.service.issue({ ...body, borrowerType: 'staff' }, ctx);
+    await staff.service.issue({ ...body, borrowerType: 'staff', borrowerId: STAFF }, ctx);
     expect(staff.scope.checkStudentInScope).not.toHaveBeenCalled();
+    expect(staff.identity.getStaffIfExists).toHaveBeenCalledWith(STAFF, ctx);
+    expect(await code(build(ok, { staff: false }).service.issue({ ...body, borrowerType: 'staff', borrowerId: STAFF }, ctx))).toBe('LIBRARY_BORROWER_NOT_FOUND');
+    expect(await code(build(ok, { timeZone: null }).service.issue(body, ctx))).toBe('LIBRARY_TIMEZONE_UNAVAILABLE');
   });
 
   it('a late return closes the loan, frees the copy and records a pending fine with its invoice line', async () => {
     flags({ acadLibrary: 'on' });
     at('2026-12-16T06:00:00Z');
-    const rows = { ...settingsRow, ...barcodeRow, [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-10') };
+    const rows = { ...settingsRow, ...barcodeRow, ...holdsRow(1), [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-10') };
     const { service, audit } = build(rows);
     const { loan, fine } = await service.returnCopy(SCHOOL, 'B1', ctx);
     expect(loan).toMatchObject({ status: 'returned', returnedOn: '2026-12-16', daysLate: 6, fineNpr: 25 });
-    expect(fine).toMatchObject({ status: 'pending', amountNpr: 25, chargeableDays: 5, invoiceLine: { feeType: 'library', name: 'Library fine: Muna Madan', amount: 25 } });
+    expect(fine).toMatchObject({ status: 'pending', amountNpr: 25, lateFineNpr: 25, replacementNpr: 0, chargeableDays: 5, invoiceLine: { feeType: 'library', name: 'Library fine: Muna Madan', amount: 25 } });
     const items = audit.commit.mock.calls[0][2];
-    expect(items.map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put', 'Delete', 'Delete', 'Update', 'Put']);
+    expect(items.map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put', 'Delete', 'Delete', 'Put', 'Update']);
     expect(items[2].Delete.Key.entityKey).toBe(LibraryKeys.due(SCHOOL, '2026-12-10', LOAN));
-    expect(items[4].Update.UpdateExpression).toBe('ADD openLoans :minus');
+    expect(items[5].Update.UpdateExpression).toBe('ADD openLoans :minus');
   });
 
   it('an on-time return has no fine; a copy not on loan cannot be returned', async () => {
     flags({ acadLibrary: 'on' });
     at('2026-12-16T06:00:00Z');
-    const rows = { ...settingsRow, ...barcodeRow, [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-16') };
+    const rows = { ...settingsRow, ...barcodeRow, ...holdsRow(1), [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-16') };
     const { service, audit } = build(rows);
     const r = await service.returnCopy(SCHOOL, 'B1', ctx);
     expect(r.fine).toBeUndefined();
@@ -187,14 +197,65 @@ describe('LibraryService', () => {
 
   it('a pending fine is billed or waived once', async () => {
     flags({ acadLibrary: 'on' });
-    const fine = { entityKey: LibraryKeys.fine(SCHOOL, LOAN), loanId: LOAN, status: 'pending', amountNpr: 25, version: 1 };
-    const { service, audit } = build({ [fine.entityKey]: fine });
-    const billed = await service.billFine(SCHOOL, LOAN, 'ffffffff-0000-4000-8000-000000000001', ctx);
-    expect(billed).toMatchObject({ status: 'billed', invoiceId: 'ffffffff-0000-4000-8000-000000000001' });
+    const fine = { entityKey: LibraryKeys.fine(SCHOOL, LOAN), loanId: LOAN, status: 'pending', amountNpr: 25, borrowerType: 'student', borrowerId: STUDENT, version: 1 };
+    const invoice = { id: INVOICE, studentId: STUDENT, status: 'issued', lineItems: [{ id: 'line-1', feeType: 'tuition', description: 'Tuition', total: 25 }, { id: 'line-2', feeType: 'library', description: 'Library fine: Muna Madan', total: 25 }] };
+    const { service, audit } = build({ [fine.entityKey]: fine }, { invoice });
+    const billed = await service.billFine(SCHOOL, LOAN, INVOICE, ctx);
+    expect(billed).toMatchObject({ status: 'billed', invoiceId: INVOICE, invoiceLineId: 'line-2' });
     expect(audit.commit.mock.calls[0][3][0].action).toBe('library.fine_billed');
-    expect(await code(build({ [fine.entityKey]: { ...fine, status: 'waived' } }).service.billFine(SCHOOL, LOAN, 'ffffffff-0000-4000-8000-000000000001', ctx))).toBe('LIBRARY_FINE_SETTLED');
+    expect(audit.commit.mock.calls[0][2][1].Put).toMatchObject({ ConditionExpression: 'attribute_not_exists(entityKey)', Item: { entityKey: LibraryKeys.invoiceLine(SCHOOL, INVOICE, 'line-2') } });
+    const bill = (o: object, f: object = fine) => code(build({ [fine.entityKey]: f }, o).service.billFine(SCHOOL, LOAN, INVOICE, ctx));
+    expect(await bill({ invoice: null })).toBe('LIBRARY_INVOICE_NOT_FOUND');
+    expect(await bill({ invoice: { ...invoice, studentId: 'other' } })).toBe('LIBRARY_INVOICE_NOT_FOUND');
+    expect(await bill({ invoice: { ...invoice, status: 'cancelled' } })).toBe('LIBRARY_INVOICE_CLOSED');
+    expect(await bill({ invoice: { ...invoice, lineItems: [{ id: 'l', feeType: 'library', description: 'x', total: 20 }] } })).toBe('LIBRARY_INVOICE_LINE_MISSING');
+    expect(await bill({ invoice, commitError: cancelled(1) })).toBe('LIBRARY_INVOICE_LINE_USED');
+    expect(await bill({ invoice }, { ...fine, borrowerType: 'staff' })).toBe('LIBRARY_FINE_NOT_INVOICEABLE');
+    expect(await bill({ invoice }, { ...fine, status: 'waived' })).toBe('LIBRARY_FINE_SETTLED');
     expect(await code(build({ [fine.entityKey]: fine }, { commitError: cancelled(0) }).service.waiveFine(SCHOOL, LOAN, 'Hardship', ctx))).toBe('LIBRARY_FINE_SETTLED');
     expect(await code(build({}).service.waiveFine(SCHOOL, LOAN, 'x', ctx))).toBe('LIBRARY_FINE_NOT_FOUND');
+  });
+
+  it('a fine uses the terms the loan was issued under, not today\'s settings', async () => {
+    flags({ acadLibrary: 'on' });
+    at('2026-12-16T06:00:00Z');
+    const rows = { ...settingsRow, ...barcodeRow, ...holdsRow(1), [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-10', { graceDays: 0, finePerDayNpr: 2, maxFineNpr: 0 }) };
+    expect((await build(rows).service.returnCopy(SCHOOL, 'B1', ctx)).fine).toMatchObject({ amountNpr: 12, chargeableDays: 6 });
+  });
+
+  it('a lost copy closes the loan, marks the copy lost and charges late fine plus replacement', async () => {
+    flags({ acadLibrary: 'on' });
+    at('2026-12-16T06:00:00Z');
+    const rows = { ...settingsRow, ...barcodeRow, ...holdsRow(1), [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-10') };
+    const { service, audit } = build(rows);
+    const { loan, fine } = await service.returnCopy(SCHOOL, 'B1', ctx, { replacementNpr: 400 });
+    expect(loan.status).toBe('lost');
+    expect(fine).toMatchObject({ lateFineNpr: 25, replacementNpr: 400, amountNpr: 425, invoiceLine: { name: 'Library book lost: Muna Madan', amount: 425 } });
+    expect(audit.commit.mock.calls[0][2][0].Update.ExpressionAttributeValues[':next']).toBe('lost');
+    expect(audit.commit.mock.calls[0][3][0].action).toBe('library.loan_lost');
+    expect(returnLibraryLoanSchema.safeParse({ schoolId: SCHOOL, barcode: 'B1', replacementNpr: 5 }).success).toBe(false);
+    expect(returnLibraryLoanSchema.safeParse({ schoolId: SCHOOL, barcode: 'B1', lost: true, replacementNpr: 5 }).success).toBe(true);
+  });
+
+  it('a missing or zero loan counter never blocks a return; a counter race maps to a retry', async () => {
+    flags({ acadLibrary: 'on' });
+    at('2026-12-16T06:00:00Z');
+    const rows = { ...settingsRow, ...barcodeRow, [copyRow('on_loan', LOAN).entityKey]: copyRow('on_loan', LOAN), [LibraryKeys.loan(SCHOOL, LOAN)]: loanRow('2026-12-16') };
+    const { service, audit } = build(rows);
+    await service.returnCopy(SCHOOL, 'B1', ctx);
+    expect(audit.commit.mock.calls[0][2].some((i: any) => i.Update?.UpdateExpression === 'ADD openLoans :minus')).toBe(false);
+    expect(await code(build({ ...rows, ...holdsRow(1) }, { commitError: cancelled(4) }).service.returnCopy(SCHOOL, 'B1', ctx))).toBe('LIBRARY_LOAN_CHANGED');
+  });
+
+  it('a teacher lists only their own students\' loans and fines; no staff borrowers', async () => {
+    flags({ acadLibrary: 'on' });
+    at('2026-12-16T06:00:00Z');
+    const mine = { loanId: LOAN, dueOn: '2026-12-13', barcode: 'B1', title: 'T', borrowerType: 'student', borrowerId: STUDENT, issuedOn: '2026-12-01' };
+    const items = [mine, { ...mine, loanId: 'x', borrowerId: 'other-student' }, { ...mine, loanId: 'y', borrowerType: 'staff', borrowerId: STAFF }];
+    const teacher = { type: 'section', schoolId: SCHOOL, role: 'Teacher', studentIds: [STUDENT] };
+    expect((await build({}, { queryItems: items, scope: teacher }).service.overdue(SCHOOL, ctx)).items.map((i) => i.loanId)).toEqual([LOAN]);
+    expect((await build({}, { queryItems: items, scope: teacher }).service.fines(SCHOOL, undefined, ctx)).items).toHaveLength(1);
+    expect((await build({}, { queryItems: items }).service.overdue(SCHOOL, ctx)).items).toHaveLength(3);
   });
 
   it('a copy on loan cannot be marked lost or withdrawn', async () => {

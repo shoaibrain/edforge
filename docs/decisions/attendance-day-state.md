@@ -54,8 +54,23 @@ Weights (#1655): present, late, tardy, remote, early departure 1; half day 0.5; 
 ## Legacy and backfill
 
 - Direct school-day writes (`POST /academics/attendance`, bulk, school-day resolution) are retired on the day-state path (#1660); the day is derived only from section marks.
-- Pre-cutover student-days are seeded on first touch (read-repair); no bulk rewrite. Records whose student or date has no valid membership are reported as anomalies by the monthly projection (#1670), never rewritten.
+- Pre-cutover student-days are seeded on first touch (read-repair); no bulk rewrite. The parity run (#1661) only deletes stale day-states. Records whose student or date has no valid membership are reported as anomalies by the monthly projection (#1670), never rewritten.
 - Classification for reports: direct-only rows (no section mark) count as recorded days as stored; inconsistent derived rows and multi-attending history are counted from the stored school-day row; no section owner is fabricated.
+
+## Cutover runbook (#1661)
+
+`acadDayState` takes effect for a tenant only when the flag is `on` and the tenant's cutover gate (`ATTEND_CUTOVER`, `attendance-day/cutover-gate.ts`) is recorded. With the flag on and no gate, roll call stays on the legacy path and the service logs an error once per tenant.
+
+While a tenant is on the legacy path, every save drops that student-day's day-state (conditioned on its version), so a day-state written during an earlier spell on the day-state path is never trusted after marks change; the next day-state save re-seeds it from the marks. Switching the flag off is therefore always a safe rollback, and partial progress is just day-states that are re-seeded when touched.
+
+Order, test tenant first; a pilot tenant only with the owner's approval:
+
+1. Dry run: `scripts/operations/attendance-day-state-parity.ts --tenant … --region … --policy …`. Counts only. `DAY_STATE_STALE` and `DRIFT` are unexplained; the legacy buckets (direct-only, direct with sections, resolved, sections with no day row, orphan derived, multi-attending) are kept as they are and listed for the record.
+2. `DAY_STATE_STALE` > 0: run again with `--apply --confirm <tenant name>` (resumable with `--checkpoint`, throttled by `--max-writes-per-sec`). It deletes only stale day-states.
+3. `DRIFT` > 0: investigate before going on (a policy change, a missed derivation). It is never auto-repaired.
+4. A clean dry run: `--record-gate --confirm <tenant name>` reads every month fresh and records the gate only if both unexplained buckets are zero.
+5. Set `acadDayState@tenant:<id>` to `on`. It takes effect within 30 seconds of the gate being recorded.
+6. Rollback: set the flag `off` (or delete the gate record). Re-enabling later needs no new parity run, because legacy saves dropped every day-state they made stale; run one anyway if a save failed during that time.
 
 ## Consequences
 
