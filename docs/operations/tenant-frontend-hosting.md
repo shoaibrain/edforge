@@ -34,7 +34,7 @@ below.
 2. Because the rewrite happens before the cache lookup, a new release is a new
    set of cache keys: no invalidation, and no window where an old `index.html`
    points at deleted chunks.
-3. Real missing files stay 404. The older construct used for AdminWeb turns
+3. Real missing files stay an error (S3 answers 403 for a missing key behind origin access control). The older construct used for AdminWeb turns
    every 403/404 into `index.html`; the tenant site does not copy that, so a
    broken asset link is visible and `/api` errors keep their status.
 
@@ -103,3 +103,14 @@ Sources: [CloudFront flat-rate plans (AWS docs)](https://docs.aws.amazon.com/Ama
 - The preview domain name and whether previews use a wildcard certificate;
   until then previews can be checked on the CloudFront domain with a header.
 - WAF: off. Revisit with the Pro plan if abuse shows up.
+
+## Stack switches (built in `server/lib/tenant-web`)
+
+The stack is created only when `CDK_PARAM_TENANT_WEB_ENABLED=true`. It then needs
+`CDK_PARAM_TENANT_WEB_API_DOMAIN` and `CDK_PARAM_TENANT_WEB_API_STAGE` (plain
+values, so there is no cross-stack import or export). Optional:
+`CDK_PARAM_TENANT_WEB_DOMAINS` with `CDK_PARAM_TENANT_WEB_CERTIFICATE_ARN` (both or
+neither), `CDK_PARAM_TENANT_WEB_PREVIEW_SUFFIX` (turns previews on),
+`CDK_PARAM_TENANT_WEB_AVATAR_DIR` (a directory with `index.mjs` exporting
+`handler` for a function URL event; unset means `/avatar/*` is not served and
+the frontend project builds that directory from its DiceBear handler).
