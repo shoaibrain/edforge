@@ -113,6 +113,20 @@ export const attentionItemSchema = z.discriminatedUnion('kind', [
 ]);
 export type AttentionItemDto = z.infer<typeof attentionItemSchema>;
 
+/** At most this many teachers are named; `count` is always the full number. */
+export const READINESS_NAMED_LIMIT = 50;
+
+export const attentionReadinessSchema = z.object({
+  /** Active students at the school (test records left out) with no guardian on their record. */
+  studentsWithoutGuardian: z.number().int().nonnegative().nullable(),
+  /** Active staff with the Teacher role at the school who are on no open classroom of the year. */
+  teachersWithoutClasses: z.object({
+    count: z.number().int().nonnegative(),
+    staff: z.array(z.object({ staffId: z.string(), name: z.string().nullable() })),
+  }).nullable(),
+});
+export type AttentionReadinessDto = z.infer<typeof attentionReadinessSchema>;
+
 export const sectionAttentionResponseSchema = z.object({
   schoolId: z.string(),
   academicYearId: z.string().nullable(),
@@ -121,5 +135,11 @@ export const sectionAttentionResponseSchema = z.object({
   items: z.array(attentionItemSchema),
   /** Checks that could not run because a read failed. */
   unchecked: z.array(z.enum(ATTENTION_KINDS)),
+  /**
+   * #1892 — school readiness counts for the admin Today. A count is null when
+   * its read failed. Staff sign-in states come from `GET /staff/summary`
+   * (`byAccessStatus`); timetable blockers are the `items` above.
+   */
+  readiness: attentionReadinessSchema.optional(),
 });
 export type SectionAttentionResponseDto = z.infer<typeof sectionAttentionResponseSchema>;

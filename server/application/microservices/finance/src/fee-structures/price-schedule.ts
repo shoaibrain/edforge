@@ -1,4 +1,4 @@
-import { billedPeriodOf, type ProRateYear } from '../common/services/pro-rate.service';
+import { billedPeriodOf, termOfLabel, type ProRateYear } from '../common/services/pro-rate.service';
 import type { TaxType } from '@aibrains/shared-types';
 
 /**
@@ -48,8 +48,9 @@ export function pendingPrice(fee: Pick<PricedFee, 'priceSchedule'>, today: strin
  */
 export function billDateOf(billingPeriod: string | undefined, billDate: string, year: ProRateYear | undefined): string | null {
   if (!billingPeriod?.trim()) return billDate.slice(0, 10);
-  const period = year ? billedPeriodOf(billingPeriod, year) : undefined;
-  return period ? period.range.start : null;
+  if (!year) return null;
+  const term = year.terms?.length ? termOfLabel(billingPeriod, year.terms, year) : undefined;
+  return term?.start ?? billedPeriodOf(billingPeriod, year)?.range.start ?? null;
 }
 
 /**
