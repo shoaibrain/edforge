@@ -17,25 +17,29 @@
  * Request budget: one year read, one school-week read, the year's calendar,
  * the classrooms (every page), one batch get of their courses, the class
  * periods, the school's staff (every page), the branding, two grading-policy
- * gets, the year's exams and exam papers, and one shift profile per weekday
- * checked. A read that fails names its check in `unchecked`.
+ * gets, the year's exams and exam papers, one shift profile per weekday
+ * checked, and the school's active students (#1892 readiness counts). A read
+ * that fails names its check in `unchecked`; a failed readiness read leaves
+ * that count null.
  */
 import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import type {
   AttentionItemDto,
+  AttentionReadinessDto,
   AttentionKind,
   AttentionSectionDto,
   SchoolCalendarDay,
   SectionAttentionQueryDto,
   SectionAttentionResponseDto,
 } from '@aibrains/shared-types';
-import { sectionMeetings } from '@aibrains/shared-types';
+import { READINESS_NAMED_LIMIT, sectionMeetings } from '@aibrains/shared-types';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService, type ShiftDay } from '../common/services/identity-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
-import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import type { Student } from '../common/entities/student.entity';
 import type { Course, CourseSection } from '../common/entities/course.entity';
 import type { Exam } from '../common/entities/exam.entity';
 import type { ExamCourse } from '../common/entities/exam-course.entity';
@@ -49,6 +53,8 @@ import { currentStaff } from './section-staff';
 export interface StaffFacts {
   name: string | null;
   employmentStatus: string;
+  /** The role at this school (the school assignment's, else the staff record's). */
+  role?: string;
 }
 
 export interface AttentionInputs {
@@ -304,6 +310,28 @@ export function findAttention(input: AttentionInputs): AttentionItemDto[] {
   ].sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
 }
 
+/**
+ * #1892 — teachers on no classroom: active staff whose role at the school is
+ * Teacher and who are on no open classroom of the year (current staff, any
+ * position). Named up to READINESS_NAMED_LIMIT, by name.
+ */
+export function teachersWithoutClasses(
+  sections: readonly CourseSection[],
+  staff: ReadonlyMap<string, StaffFacts>,
+): NonNullable<AttentionReadinessDto['teachersWithoutClasses']> {
+  const onClasses = new Set(sections.filter(isOpen).flatMap((s) => currentStaff(s).map((a) => a.staffId)));
+  const idle = [...staff]
+    .filter(([id, f]) => f.role === 'Teacher' && f.employmentStatus === 'active' && !onClasses.has(id))
+    .map(([staffId, f]) => ({ staffId, name: f.name }))
+    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || a.staffId.localeCompare(b.staffId));
+  return { count: idle.length, staff: idle.slice(0, READINESS_NAMED_LIMIT) };
+}
+
+/** #1892 — active, non-test students with no guardian on their record. */
+export function studentsWithoutGuardian(students: readonly Pick<Student, 'status' | 'isTestRecord' | 'guardians' | 'mergedIntoStudentId'>[]): number {
+  return students.filter((s) => s.status === 'active' && !s.isTestRecord && !s.mergedIntoStudentId && !(s.guardians ?? []).length).length;
+}
+
 /** The next school day of each school weekday from `from`, within the year (at most two weeks ahead). */
 export function datesToCheck(yearDays: readonly SchoolCalendarDay[], from: string, schoolWeek: readonly number[]): string[] {
   const picked = new Map<number, string>();
@@ -356,7 +384,7 @@ export class SectionAttentionService {
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const schoolWeek = await this.schoolCalendar.schoolWeek(schoolId, context.tenantId, context);
-    const [sections, yearDays, periods, staff, taxIds, grading, exams] = await Promise.all([
+    const [sections, yearDays, periods, staff, taxIds, grading, exams, students] = await Promise.all([
       this.sectionRules.yearSections(client, context, schoolId, year.yearId),
       this.schoolCalendar
         .days(schoolId, year.yearId, year.startDate, year.endDate, { system: 'gregorian', schoolWeek, year }, context)
@@ -366,6 +394,7 @@ export class SectionAttentionService {
       this.identityClient.getBranding(schoolId, context).then((b) => (b.branding ?? {}) as { panNumber?: string; vatNumber?: string }).catch(warn('branding', ['tax_ids'])),
       this.grading(client, context, schoolId).catch(warn('grading policy', ['grading_unconfirmed'])),
       this.exams(client, context, schoolId, year.yearId).catch(warn('exams', ['exam_not_ready'])),
+      this.activeStudents(client, context, schoolId).catch(warn('students', [])),
     ]);
     const live = sections.filter((s) => !!s.courseId && s.isActive !== false);
     const start = from < year.startDate ? year.startDate : from;
@@ -392,8 +421,12 @@ export class SectionAttentionService {
       exams,
       today: from,
     });
+    const readiness: AttentionReadinessDto = {
+      studentsWithoutGuardian: students === undefined ? null : studentsWithoutGuardian(students),
+      teachersWithoutClasses: staff === undefined ? null : teachersWithoutClasses(sections.filter((s) => s.isActive !== false), staff),
+    };
     this.logger.log(`attention: sections=${live.length} items=${items.length} days=${dates.length} unchecked=${[...unchecked].join(',') || 'none'}`);
-    return { schoolId, academicYearId: year.yearId, checkedDates: days ? dates : [], items, unchecked: [...unchecked] };
+    return { schoolId, academicYearId: year.yearId, checkedDates: days ? dates : [], items, unchecked: [...unchecked], readiness };
   }
 
   private async schoolStaff(schoolId: string, context: RequestContext): Promise<Map<string, StaffFacts>> {
@@ -403,12 +436,29 @@ export class SectionAttentionService {
       const res = await this.identityClient.getSchoolStaff(schoolId, context, { limit: STAFF_PAGE, ...(cursor && { cursor }) });
       for (const s of res.items ?? []) {
         const name = [s.firstName, s.lastSurname].filter(Boolean).join(' ').trim();
-        out.set(s.staffId, { name: name || null, employmentStatus: s.employmentStatus ?? 'active' });
+        const role = s.schoolAssignments?.find((a) => a.schoolId === schoolId)?.role ?? s.role;
+        out.set(s.staffId, { name: name || null, employmentStatus: s.employmentStatus ?? 'active', ...(role && { role }) });
       }
       cursor = res.hasMore ? res.lastEvaluatedKey : undefined;
       if (!cursor) return out;
     }
     throw new Error('staff list longer than the read budget');
+  }
+
+  /** #1892 — the school's active students (GSI1 school roster), only the fields the count needs. */
+  private async activeStudents(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    context: RequestContext,
+    schoolId: string,
+  ): Promise<Student[]> {
+    return queryEveryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'STUDENT#', 'begins_with',
+        'entityType = :entityType AND #status = :active', { ':entityType': 'STUDENT', ':active': 'active' }, { '#status': 'status' },
+        pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, 1000);
   }
 
   /** The default policy in use: the selected one, else the seed row; `none` when the school never saved one. */
