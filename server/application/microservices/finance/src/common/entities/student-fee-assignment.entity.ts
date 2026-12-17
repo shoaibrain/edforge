@@ -25,6 +25,8 @@ export interface StudentFeeAssignmentEntity extends BaseEntity {
   effectiveFrom: string;
   effectiveTo?: string;
   status: StudentFeeAssignmentStatus;
+  /** #1947 — the residential stay whose period this is, when academics wrote it. */
+  residencyId?: string;
   /** Soft-delete axis, orthogonal to `status` (P1d — never in response DTOs). */
   isActive: boolean;
   gsi2pk: string;

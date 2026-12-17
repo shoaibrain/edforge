@@ -141,6 +141,7 @@ export const FinanceErrors = {
   // An invoice names an opt-in fee the student is not assigned on the billing date.
   FEE_NOT_ASSIGNED: 'FEE_NOT_ASSIGNED',
   FEE_ASSIGNMENT_NOT_FOUND: 'FEE_ASSIGNMENT_NOT_FOUND',
+  HOSTEL_FEE_INVALID: 'HOSTEL_FEE_INVALID',
   // The fee is retired or replaced, or changed since it was read, so it can't
   // take a price change or be made active again.
   FEE_STRUCTURE_NOT_CURRENT: 'FEE_STRUCTURE_NOT_CURRENT',

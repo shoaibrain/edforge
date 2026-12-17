@@ -117,6 +117,17 @@ export class ResidentialController {
     return this.residential.end(schoolId, residencyId, dto, contextOf(tenant, req));
   }
 
+  /** Resends the stay's hostel-fee period to finance when an earlier send failed. */
+  @Post('residencies/:residencyId/fee-sync')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  resendFee(
+    @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('residencyId', ParseUUIDPipe) residencyId: string,
+    @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+  ): Promise<ResidencyResponseDto> {
+    return this.residential.resendFee(schoolId, residencyId, contextOf(tenant, req));
+  }
+
   @Get('residential-leaves')
   @RequirePermission({ resource: 'students', action: 'view' })
   listLeaves(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Query() query: ListResidentialLeavesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidentialLeaveResponseDto[]> {
