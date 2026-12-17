@@ -358,3 +358,37 @@ describe('review follow-ups on #2051', () => {
     expect(r.notFound).toEqual([S1]);
   });
 });
+
+describe('tag name claims', () => {
+  it('a create writes the name claim in the same transaction, and a lost race is a name-taken 409', async () => {
+    const { tags, audit } = build({ tags: [] });
+    await tags.createTag(SCHOOL, { name: ' Boarder ' } as any, ctx);
+    const claim = audit.commit.mock.calls[0][2][1].Put;
+    expect(claim.Item).toMatchObject({ entityKey: `TAG_NAME#${SCHOOL}#boarder`, entityType: 'PEOPLE_TAG_NAME' });
+    expect(claim.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+
+    audit.commit.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+    expect(await code(tags.createTag(SCHOOL, { name: 'Boarder' } as any, ctx))).toBe('PEOPLE_TAG_NAME_TAKEN');
+  });
+
+  it('a rename moves the claim; a rename that only changes case keeps it', async () => {
+    const { tags, audit } = build({ tags: [tag(TAG)] });
+    await tags.updateTag(SCHOOL, TAG, { name: 'Hostel' } as any, ctx);
+    const tx = audit.commit.mock.calls[0][2];
+    expect(tx[1].Delete.Key.entityKey).toBe(`TAG_NAME#${SCHOOL}#boarder`);
+    expect(tx[2].Put.Item.entityKey).toBe(`TAG_NAME#${SCHOOL}#hostel`);
+    audit.commit.mockClear();
+    await tags.updateTag(SCHOOL, TAG, { name: 'BOARDER' } as any, ctx);
+    expect(audit.commit.mock.calls[0][2]).toHaveLength(1);
+  });
+
+  it('a cancelled rename is name-taken when another tag holds the new name, else a version conflict', async () => {
+    const { tags, audit, ddb } = build({ tags: [tag(TAG)] });
+    audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+    const getItem = ddb.getItem.getMockImplementation();
+    ddb.getItem.mockImplementation(async (c: unknown, t: string, key: string) => (key.startsWith('TAG_NAME#') ? { tagId: 'other' } : getItem(c, t, key)));
+    expect(await code(tags.updateTag(SCHOOL, TAG, { name: 'Hostel' } as any, ctx))).toBe('PEOPLE_TAG_NAME_TAKEN');
+    ddb.getItem.mockImplementation(getItem);
+    expect(await code(tags.updateTag(SCHOOL, TAG, { name: 'Hostel' } as any, ctx))).toBe('PEOPLE_TAG_VERSION_CONFLICT');
+  });
+});
