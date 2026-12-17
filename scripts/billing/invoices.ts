@@ -5,6 +5,7 @@
  *   npx tsx scripts/billing/invoices.ts upgrade <tenantId> --actor <name>
  *   npx tsx scripts/billing/invoices.ts issue <tenantId> <invoiceKey> --actor <name> [--due-days 30] [--accept-incomplete-coverage yes]
  *   npx tsx scripts/billing/invoices.ts mark-paid <tenantId> <invoiceKey> --actor <name> --method cash|bank|cheque|other --paid-on YYYY-MM-DD [--reference "<text>"]
+ *   npx tsx scripts/billing/invoices.ts amend <tenantId> <invoiceKey> --actor <name> --peak N --reason "<why>"
  *   npx tsx scripts/billing/invoices.ts void <tenantId> <invoiceKey> --actor <name> --reason "<why>"
  *
  * `upgrade` moves a school to the paid plan (no student cap) and starts its
@@ -13,7 +14,9 @@
  * it is issued here. `<invoiceKey>` is the row's sort key as `list` prints it
  * (`INVOICE#2026-12-17`). A draft whose year is missing more than a week of
  * daily counts (`coverageComplete: false` in `list`) is refused by `issue`
- * unless `--accept-incomplete-coverage yes` says the count was checked. Every action writes an audit row; `--actor` is a
+ * unless `--accept-incomplete-coverage yes` says the count was checked;
+ * `amend --peak N` instead states the year's real peak after checking it
+ * (never below the counted one), recomputes the amount and clears the flag. Every action writes an audit row; `--actor` is a
  * short name, never an e-mail address. Needs read and write on the platform
  * table (an operator profile).
  */
@@ -21,7 +24,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'crypto';
 import {
-  fiscalYearLabel, issueInvoice, listInvoices, markPaid, PAYMENT_METHODS, upgradeToPaid, voidInvoice,
+  amendInvoice, fiscalYearLabel, issueInvoice, listInvoices, markPaid, PAYMENT_METHODS, upgradeToPaid, voidInvoice,
   type BillingDeps, type PaymentMethod,
 } from '../../server/lib/bootstrap-template/lambda/plan-billing';
 import { nepalDay } from '../../server/lib/bootstrap-template/lambda/plan-rows';
@@ -34,6 +37,7 @@ export type BillingCommand =
   | { action: 'upgrade'; tenantId: string; actor: string }
   | { action: 'issue'; tenantId: string; invoiceKey: string; actor: string; dueDays?: number; acceptIncompleteCoverage?: boolean }
   | { action: 'mark-paid'; tenantId: string; invoiceKey: string; actor: string; method: PaymentMethod; paidOn: string; reference?: string }
+  | { action: 'amend'; tenantId: string; invoiceKey: string; actor: string; peak: number; reason: string }
   | { action: 'void'; tenantId: string; invoiceKey: string; actor: string; reason: string };
 
 const USAGE = [
@@ -41,6 +45,7 @@ const USAGE = [
   '     | upgrade <tenantId> --actor <name>',
   '     | issue <tenantId> <invoiceKey> --actor <name> [--due-days N] [--accept-incomplete-coverage yes]',
   '     | mark-paid <tenantId> <invoiceKey> --actor <name> --method cash|bank|cheque|other --paid-on YYYY-MM-DD [--reference "<text>"]',
+  '     | amend <tenantId> <invoiceKey> --actor <name> --peak N --reason "<why>"',
   '     | void <tenantId> <invoiceKey> --actor <name> --reason "<why>"',
 ].join('\n');
 
@@ -80,6 +85,11 @@ export function parseArgs(argv: string[]): BillingCommand {
       ...(flags.reference ? { reference: flags.reference } : {}),
     };
   }
+  if (action === 'amend') {
+    const peak = need('peak');
+    if (!/^\d+$/.test(peak)) throw new Error(USAGE);
+    return { action, tenantId, invoiceKey, actor: need('actor'), peak: Number(peak), reason: need('reason') };
+  }
   if (action === 'void') return { action, tenantId, invoiceKey, actor: need('actor'), reason: need('reason') };
   throw new Error(USAGE);
 }
@@ -105,6 +115,8 @@ export async function run(deps: BillingDeps, cmd: BillingCommand): Promise<unkno
     case 'mark-paid':
       await markPaid(deps, cmd.tenantId, cmd.invoiceKey, cmd.actor, { method: cmd.method, paidOn: cmd.paidOn, reference: cmd.reference });
       return { paid: cmd.invoiceKey };
+    case 'amend':
+      return { amended: cmd.invoiceKey, ...(await amendInvoice(deps, cmd.tenantId, cmd.invoiceKey, cmd.actor, cmd.peak, cmd.reason)) };
     case 'void':
       await voidInvoice(deps, cmd.tenantId, cmd.invoiceKey, cmd.actor, cmd.reason);
       return { voided: cmd.invoiceKey };

@@ -31,6 +31,7 @@ import { HolidaySeedModule } from './holiday-seeds/holiday-seed.module';
 import { CalendarBlockModule } from './calendar-blocks/calendar-block.module';
 import { ArchetypeDefaultsModule } from './archetype-defaults/archetype-defaults.module';
 import { ReportingSnapshotModule } from './external-reporting/reporting-snapshot.module';
+import { DataExportsModule } from './data-exports/data-exports.module';
 import { BrandingModule } from './branding/branding.module';
 import { PdfTemplatesModule } from './pdf-templates/pdf-templates.module';
 import { CalendarFeedsModule } from './calendar-feeds/calendar-feeds.module';
@@ -80,6 +81,7 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     BrandingModule,          // Sprint C.0.7 — Per-school PDF branding read/update/upload-url
     PdfTemplatesModule,      // Sprint C.1.3 — Per-school per-docType PDF template (read-only + lazy-default)
     CalendarFeedsModule,     // R4B-9 — read-only ICS subscription feeds
+    DataExportsModule,       // #1981 — a school downloads all of its data
     ProfilePhotosModule,     // R4B-6 — user and staff profile photos
   ],
   providers: [
