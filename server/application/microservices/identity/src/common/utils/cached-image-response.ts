@@ -8,6 +8,8 @@ export interface CachedImage {
   contentType: string;
   /** The image's current version; the `?v=` a client sends to cache it for good. */
   version: string;
+  /** A smaller copy of the same version (`w96`); it gets its own ETag. */
+  variant?: string;
 }
 
 /**
@@ -15,10 +17,10 @@ export interface CachedImage {
  * current version may be cached for a year (a new image gets a new version,
  * so a new URL); any other request must revalidate against the ETag.
  */
-export function cachedImageHeaders(currentVersion: string, requestedVersion?: string): Record<string, string> {
+export function cachedImageHeaders(currentVersion: string, requestedVersion?: string, variant?: string): Record<string, string> {
   return {
     'Cache-Control': requestedVersion === currentVersion ? IMMUTABLE_IMAGE_CACHE : REVALIDATE_IMAGE_CACHE,
-    ETag: `"${currentVersion}"`,
+    ETag: variant ? `"${currentVersion}-${variant}"` : `"${currentVersion}"`,
     'X-Content-Type-Options': 'nosniff',
   };
 }
@@ -36,7 +38,7 @@ function matchesEtag(ifNoneMatch: string | undefined, etag: string): boolean {
  * a binary media type the REST API lists.
  */
 export function sendCachedImage(req: Pick<Request, 'headers'>, res: Response, image: CachedImage, requestedVersion?: string): void {
-  const headers = cachedImageHeaders(image.version, requestedVersion);
+  const headers = cachedImageHeaders(image.version, requestedVersion, image.variant);
   res.set(headers);
   if (matchesEtag(req.headers['if-none-match'] as string | undefined, headers.ETag)) {
     res.status(304).end();
