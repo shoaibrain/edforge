@@ -246,4 +246,7 @@ describe('core-iam-reconcile args and Cognito mapping', () => {
     expect(cognitoMember({ Username: 'x', Enabled: false, Attributes: [{ Name: 'sub', Value: 's1' }] })).toEqual({ sub: 's1', enabled: false });
     expect(cognitoMember({ Username: 'x' })).toEqual({ sub: 'x', enabled: true });
   });
+  it('#1785: a user moved to a tenant pool is matched by its stable id, not its new sub', () => {
+    expect(cognitoMember({ Username: 'x', Attributes: [{ Name: 'sub', Value: 'new' }, { Name: 'custom:edforgeUserId', Value: 'old' }] })).toEqual({ sub: 'old', enabled: true });
+  });
 });
