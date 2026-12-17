@@ -14,6 +14,7 @@ import { MessagingModule } from '../messaging/messaging.module';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
+import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule, MessagingModule],
@@ -26,6 +27,7 @@ import { StudentLeaveService } from '../student-leave/student-leave.service';
     DataScopeService,
     AcademicAuditService,
     StudentLeaveService,
+    GuardianFormsService,
     DynamoDBClientService,
     IdentityClientService,
     PermissionGuard,

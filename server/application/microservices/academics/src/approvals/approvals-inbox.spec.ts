@@ -20,7 +20,7 @@ const exam = (id: string, over: Record<string, unknown> = {}) => ({
   examId: id, schoolId: S, examName: `Exam ${id}`, academicYearId: 'ay-1', endDate: '2026-12-10', status: 'closed', isActive: true, updatedAt: `2026-12-1${id}T00:00:00Z`, ...over,
 });
 
-function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[] } = {}) {
+function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[]; forms?: unknown[] | Error } = {}) {
   const queryGSI = jest.fn(async (_c: unknown, _i: string, pk: string) => {
     if (opts.exams instanceof Error) throw opts.exams;
     return { items: pk === `tenant#${T}#school#${S}` ? opts.exams ?? [] : [], hasMore: false };
@@ -43,8 +43,14 @@ function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Erro
       return { items: opts.studentLeave ?? [] };
     }),
   };
-  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never, dataScope as never, studentLeaves as never);
-  return { svc, ddb, identity, reader, queryGSI, dataScope, studentLeaves };
+  const forms = {
+    list: jest.fn(async () => {
+      if (opts.forms instanceof Error) throw opts.forms;
+      return { items: opts.forms ?? [] };
+    }),
+  };
+  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never, dataScope as never, studentLeaves as never, forms as never);
+  return { svc, ddb, identity, reader, queryGSI, dataScope, studentLeaves, forms };
 }
 
 describe('ApprovalsInboxService', () => {
@@ -71,7 +77,7 @@ describe('ApprovalsInboxService', () => {
     const { svc } = make({ leave: [leave('3'), leave('1')], exams: [exam('2'), exam('9', { status: 'published' }), exam('8', { status: 'in_progress' }), exam('7', { isActive: false })] });
     const out = await svc.inbox(S, ctx());
     expect(out.items.map((i) => [i.kind, i.id])).toEqual([['staff_leave', '1'], ['results_publish', '2'], ['staff_leave', '3']]);
-    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1, student_leave: 0 });
+    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1, student_leave: 0, guardian_form: 0 });
     expect(out.total).toBe(3);
     expect(out.unavailable).toEqual([]);
     expect(out.items[0]).toMatchObject({
@@ -132,7 +138,7 @@ describe('ApprovalsInboxService', () => {
     const { svc } = make({ leave: new Error('identity down'), exams: [exam('2')] });
     const out = await svc.inbox(S, ctx());
     expect(out.unavailable).toEqual(['staff_leave']);
-    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1, student_leave: 0 });
+    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1, student_leave: 0, guardian_form: 0 });
   });
 });
 
@@ -225,6 +231,56 @@ describe('ApprovalsController', () => {
       const { svc } = make({ studentLeave: new Error('boom') });
       const out = await svc.inbox(S, ctx());
       expect(out.unavailable).toEqual(['student_leave']);
+    });
+  });
+
+  describe('guardian forms (#1778)', () => {
+    const form = (id: string, over: Record<string, unknown> = {}) => ({
+      formId: `f-${id}`, schoolId: S, title: `Trip ${id}`, dueDate: '2000-01-0' + id, questions: [], requiresSignature: true,
+      status: 'published', createdBy: 'u-9', createdAt: '1999-12-01T00:00:00Z', updatedAt: '1999-12-01T00:00:00Z', version: 2, ...over,
+    });
+    const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on', acadGuardianForms: 'on' } }); };
+
+    it('forms off: nothing read, count 0', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on' } });
+      const { svc, forms } = make({ forms: [form('1')] });
+      const out = await svc.inbox(S, ctx());
+      expect(forms.list).not.toHaveBeenCalled();
+      expect(out.counts.guardian_form).toBe(0);
+    });
+
+    it('lists published forms past their due date with the close PATCH and the answers route', async () => {
+      on();
+      const { svc, forms } = make({ forms: [form('1'), form('2', { status: 'closed' }), form('3', { status: 'draft' }), form('4', { dueDate: '2999-01-01' }), form('5', { schoolId: 'school-2' })] });
+      const out = await svc.inbox(S, ctx());
+      const call = (forms.list.mock.calls[0] as unknown as [{ schoolId: string; from: string }])[0];
+      expect(call.schoolId).toBe(S);
+      expect(call.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(out.items.filter((i) => i.kind === 'guardian_form')).toEqual([{
+        kind: 'guardian_form', id: 'f-1', title: 'Review and close: Trip 1', since: '2000-01-01',
+        approve: { method: 'PATCH', path: `/academics/forms/f-1?schoolId=${S}`, body: { action: 'close', version: 2 } },
+        guardianForm: { title: 'Trip 1', dueDate: '2000-01-01', responsesPath: `/academics/forms/f-1/responses?schoolId=${S}` },
+      }]);
+    });
+
+    it.each(['Teacher', 'Accountant', 'Parent'])('a caller who cannot close forms (%s) gets none', async (role) => {
+      on();
+      const { svc, forms } = make({ role, forms: [form('1')] });
+      const out = await svc.inbox(S, ctx({ role }));
+      expect(forms.list).not.toHaveBeenCalled();
+      expect(out.counts.guardian_form).toBe(0);
+    });
+
+    it('office Staff may close forms, so they see them', async () => {
+      on();
+      const { svc } = make({ role: 'Staff', forms: [form('1')] });
+      expect((await svc.inbox(S, ctx({ role: 'Staff' }))).counts.guardian_form).toBe(1);
+    });
+
+    it('a failed forms read marks guardian_form unavailable', async () => {
+      on();
+      const { svc } = make({ forms: new Error('boom') });
+      expect((await svc.inbox(S, ctx())).unavailable).toEqual(['guardian_form']);
     });
   });
 });
