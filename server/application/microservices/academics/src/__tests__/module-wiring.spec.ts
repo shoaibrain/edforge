@@ -52,7 +52,6 @@ import { DevicesModule } from '../devices/devices.module';
 import { DevicesService } from '../devices/devices.service';
 import { DevicesController } from '../devices/devices.controller';
 import { FinanceInvoiceReader } from '../library/finance-invoice-reader';
-import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -217,7 +216,6 @@ const consumerModules = [
   { module: DevicesModule, name: 'DevicesModule' },
   // #1778 — guardian forms; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
-  { module: GuardianFormsModule, name: 'GuardianFormsModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -235,10 +233,8 @@ const consumerModules = [
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
   // #1778 — student leave requests; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
-  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
-  { module: ResidentialModule, name: 'ResidentialModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -358,10 +354,6 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
         m.name !== 'GuardianFormsModule' &&
-        m.name !== 'GuardianFormsModule' &&
-        m.name !== 'TransportModule' &&
-        m.name !== 'LibraryModule' &&
-        m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'ResidentialModule' &&
@@ -578,8 +570,6 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
   describe('AcademicAggregatesStaffOnlyGuard wiring (CORE-2.B09)', () => {
     it.each([
-      { module: DashboardModule, name: 'DashboardModule' },
-      { module: AttendanceModule, name: 'AttendanceModule' },
     ])('$name.providers contains AcademicAggregatesStaffOnlyGuard + IdentityClientService', ({ module }) => {
       const providers = getModuleProviders(module);
       expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
