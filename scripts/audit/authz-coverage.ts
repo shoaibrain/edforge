@@ -21,7 +21,7 @@
  *   DECORATOR, not the guard.
  * - AuthZ (global role): `@RequireGlobalRole(...)` read by `GlobalRoleGuard`.
  * - Self-enforcing guards (no decorator needed): `IemisPermissionGuard`,
- *   `InternalApiKeyGuard`, `StaffReadGuard` (denies portal accounts on staff
+ *   `InternalApiKeyGuard`, `StaffWriteScopeGuard` (#2038), `StaffReadGuard` (denies portal accounts on staff
  *   HR reads).
  *
  * Classification
@@ -57,7 +57,7 @@ const BASELINE_PATH = path.join(__dirname, 'authz-baseline.txt');
 
 const HTTP_DECORATORS = new Set(['Get', 'Post', 'Put', 'Patch', 'Delete', 'Options', 'Head', 'All']);
 const AUTHN_GUARDS = new Set(['JwtAuthGuard']);
-const SELF_ENFORCING_AUTHZ_GUARDS = new Set(['IemisPermissionGuard', 'InternalApiKeyGuard', 'StaffReadGuard']);
+const SELF_ENFORCING_AUTHZ_GUARDS = new Set(['IemisPermissionGuard', 'InternalApiKeyGuard', 'StaffReadGuard', 'StaffWriteScopeGuard']);
 const AUTHZ_DECORATORS = new Set(['RequirePermission', 'RequireGlobalRole', 'RequireIemisPermission']);
 
 type Classification = 'authz' | 'internal' | 'authn-only' | 'public';

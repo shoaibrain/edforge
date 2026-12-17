@@ -559,6 +559,23 @@ export class AttendanceService {
    * SK format: SCH_ATTEND#{date}#{studentId}
    * then filter by studentId. This reduces DynamoDB scanned items from O(all_attendance) to O(date_range).
    */
+  /**
+   * #1891 — whether the caller may read this student's attendance: the
+   * caller's scope at `schoolId`, or at the student's own school when no
+   * school was given. An unknown student is not readable.
+   */
+  private async studentReadable(studentId: string, schoolId: string | undefined, context: RequestContext): Promise<boolean> {
+    let school = schoolId || undefined;
+    if (!school) {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const student = await this.dynamoDBClient.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+      school = student?.primarySchoolId || undefined;
+      if (!school) return false;
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, school, context);
+    return this.dataScopeService.checkStudentInScope(scope, studentId, context);
+  }
+
   async getStudentAttendance(
     studentId: string,
     startDate: string | undefined,
@@ -567,12 +584,9 @@ export class AttendanceService {
     schoolId?: string,
   ): Promise<AttendanceResponseDto[]> {
     this.logger.debug(`getStudentAttendance: entry, studentId=${studentId}, startDate=${startDate}, endDate=${endDate}, schoolId=${schoolId || 'not provided'}`);
-    // Row-level security: if schoolId is available, check scope
-    if (schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
-        return []; // Out of scope — return empty for graceful degradation
-      }
+    // Row-level security, always: without a schoolId the student's own school is the scope (#1891).
+    if (!(await this.studentReadable(studentId, schoolId, context))) {
+      return []; // Out of scope — return empty for graceful degradation
     }
 
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -864,24 +878,22 @@ export class AttendanceService {
     studentName: string = ''
   ): Promise<StudentAttendanceSummaryDto> {
     this.logger.debug(`getStudentAttendanceSummary: entry, studentId=${studentId}, schoolId=${schoolId}, academicYearId=${academicYearId}`);
-    // Row-level security: check scope (schoolId is always available here)
-    if (schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
-        // Return empty summary for out-of-scope students (graceful degradation)
-        return {
-          studentId, studentName, schoolId, academicYearId,
-          totalDays: 0, present: 0, absent: 0, late: 0, excused: 0, halfDay: 0,
-          attendanceRate: null, dateRange: { start: startDate ?? '', end: endDate ?? '' },
-        };
-      }
+    // Row-level security, always: without a schoolId the student's own school is the scope (#1891).
+    if (!(await this.studentReadable(studentId, schoolId, context))) {
+      // Return empty summary for out-of-scope students (graceful degradation)
+      return {
+        studentId, studentName, schoolId, academicYearId,
+        totalDays: 0, present: 0, absent: 0, late: 0, excused: 0, halfDay: 0,
+        attendanceRate: null, dateRange: { start: startDate ?? '', end: endDate ?? '' },
+      };
     }
 
     const attendanceRecords = await this.getStudentAttendance(
       studentId,
       startDate,
       endDate,
-      context
+      context,
+      schoolId || undefined,
     );
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -893,6 +905,7 @@ export class AttendanceService {
     const lateDates = new Set<string>();
     const halfDayDates = new Set<string>();
     const remoteDates = new Set<string>();
+    const absentDates = new Set<string>();
 
     for (const record of attendanceRecords) {
       switch (record.status) {
@@ -901,6 +914,7 @@ export class AttendanceService {
           break;
         case 'absent':
           absent++;
+          absentDates.add(record.date);
           break;
         case 'late':
         case 'tardy':  // Task 1.2: tardy normalizes to late
@@ -953,7 +967,10 @@ export class AttendanceService {
           present++;
           attending++;
         } else if (statuses.includes('excused') && !statuses.includes('absent')) excused++;
-        else absent++;
+        else {
+          absent++;
+          absentDates.add(date);
+        }
       }
     } catch (err) {
       this.logger.warn(`getStudentAttendanceSummary: section overlay read failed for student=${studentId}; using direct-only: ${(err as Error).message}`);
@@ -982,6 +999,7 @@ export class AttendanceService {
       excused,
       halfDay: halfDayDates.size,
       attendanceRate,
+      absentDates: [...absentDates].sort(),
       ...expectedFields,
       dateRange: { start: startDate ?? '', end: endDate ?? '' },
     };
