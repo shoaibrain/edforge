@@ -51,7 +51,7 @@ export type CredentialView = Pick<CredentialRow, 'kind' | 'value' | 'personType'
 /**
  * #1934 follow-up — the school's attendance devices and the cards and
  * enrolment numbers they read. Behind `acadDevices`. Registering a device or
- * changing its key needs `settings:school`; mapping a card needs
+ * changing its key needs `students:manage`; mapping a card needs
  * `students:edit`, and for staff also `staff:edit`. Rules in devices-rules.ts.
  */
 @Injectable()
