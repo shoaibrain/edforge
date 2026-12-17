@@ -1476,7 +1476,15 @@ export class AgreementsService {
               .flatMap((inv) => (inv.lineItems ?? []).map((li) => li.feeStructureId))));
           }));
         }
-        return computeStandard({ ...input, fees, families, students, billedFeeIds, calendarSystem });
+        const termly = fees.some((f) => input.coveredFeeTypes.includes(f.feeType) && f.frequency === 'term');
+        const schoolTerms = termly
+          ? (await Promise.all(overlapping.map((y) => once(`terms:${y.yearId}`, async () => {
+              const terms = await this.identityClient.getTermsForYear(schoolId, y.yearId, context);
+              if (!terms) throw new Error('the school\'s terms could not be read');
+              return terms;
+            })))).flat()
+          : undefined;
+        return computeStandard({ ...input, fees, families, students, billedFeeIds, calendarSystem, schoolTerms });
       } catch (err) {
         this.logger.warn(`standard fees unavailable for the agreement view: ${(err as Error)?.message}`);
         return undefined;

@@ -58,7 +58,7 @@ import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
-import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
+import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal, type ProRateTerm } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -2594,12 +2594,26 @@ export class InvoicesService {
       schoolId, year.yearId, dto.studentId, context,
     );
     if (!enrollment) return none;
+    const terms = await this.termsIfTermly(schoolId, year.yearId, feeStructures, context);
     return planProRate(
       feeStructures,
-      { startDate: year.startDate, endDate: year.endDate },
+      { startDate: year.startDate, endDate: year.endDate, ...(terms && { terms }) },
       { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
       { kind: 'label', label: dto.billingPeriod },
     );
+  }
+
+  /** #1515 — the year's terms, read only when a pro-rated termly fee is billed; a failed read is a 503. */
+  private async termsIfTermly(
+    schoolId: string,
+    yearId: string,
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateTerm[] | undefined> {
+    if (!feeStructures.some(f => f.proRateOnMidTermEntry && f.frequency === 'term')) return undefined;
+    const terms = await this.identityClient.getTermsForYear(schoolId, yearId, context);
+    if (!terms) throw proRateLookupUnavailable('the school\'s terms');
+    return terms;
   }
 
   /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
@@ -3580,7 +3594,7 @@ export class InvoicesService {
       this.readStaffList(schoolId, context, { academicYear: year.name }),
     ]);
     const recurring = catalog.filter((fee) =>
-      (fee.frequency === 'monthly' || fee.frequency === 'quarterly')
+      (fee.frequency === 'monthly' || fee.frequency === 'quarterly' || fee.frequency === 'term')
       && !fee.deletedAt && !fee.isOverride
       && (!month || (fee.effectiveFrom.slice(0, 10) <= month.endDate && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= month.startDate))));
     const active = [...directory].filter(([, d]) => d.status === 'active');
