@@ -28,7 +28,7 @@ The CI lint `scripts/lint/check-no-country-branch.sh` blocks `country === 'NPL'`
 | Holidays | **PABSON only.** Seeds exist for `pabson-npl-2083/2084` | `locale/holiday-seeds/` | Lane F item D2: archetype-first fallback with an empty seed for GENERIC (no guessing US holidays) |
 | Compliance reporting | **Seam works for monthly attendance** (`archetype/reporting-templates.ts` maps PABSON to IEMIS and GENERIC to a generic return). IEMIS routes in identity have no archetype check on the server | `identity/src/iemis/` | Hide IEMIS for non-PABSON in the UI and return 404 `IEMIS_NOT_FOR_ARCHETYPE` on the server (one guard) |
 | Payments | **Nepal adapters only** (eSewa, Khalti) behind a registry interface | `finance/src/payment-gateways/adapters/gateway-adapter.interface.ts` | Parked by owner decision (schools bring their own merchant). The registry is the seam; nothing to build now |
-| Third-party payer (US ESA) | **Not modelled.** An invoice has one payer (the family) | finance agreements | Real gap for the US case (38% of families). Design later as an agreement "split payer"; out of scope until a US school is real |
+| Third-party payer (US ESA) | **Not modelled.** An invoice has one payer (the family) | finance agreements | Real gap for the US case: #1799 plans about 38% of its test families as funded by a state school-choice account, a share taken from the 2026 microschooling report that #1799 links (The 74 / National Microschooling Center). Design later as an agreement "split payer"; out of scope until a US school is real |
 | Privacy and notices | Notice and terms versions are Nepal-first whitelists (`GUARDIAN_CONSENT_NOTICE_VERSIONS`, sign-up `termsVersion`) | shared-types | Becomes the privacy slot in section 4 (see `privacy-compliance-pack.md`) |
 
 ## 3. What #1799 will catch, ranked
@@ -59,4 +59,4 @@ The #1799 tenant runs on Floci (Lane H item 3) with the persona e2e suite, and e
 
 ## 6. Review
 
-R3 verdict: pending.
+R3 verdict at 6ec8ac8: not safe to merge, one unsourced number. Fixed in this commit: the 38% figure now cites #1799 and the report it links.
