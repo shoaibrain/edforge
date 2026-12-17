@@ -8,7 +8,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { FinanceFeeReader } from './finance-fee-reader';
-import { TransportKeys, checkStops, failedAt, normaliseRegistration, type RouteStop } from './transport-rules';
+import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration, type RouteStop } from './transport-rules';
 import type { AssignTransportBody, CreateRouteBody, CreateVehicleBody, UpdateRouteBody, UpdateVehicleBody } from './transport.dto';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -267,6 +267,7 @@ export class TransportService {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
       if (joining && failedAt(error, 2)) throw new ConflictException({ code: 'TRANSPORT_ROUTE_FULL', message: seats === undefined ? 'This route is retired' : `This route's vehicle has ${seats} seats and they are taken`, meta: { routeId, seats } });
       if (failedAt(error, studentAt)) throw this.studentGone(studentId);
+      if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
       throw error;
     }
     return row;
@@ -287,6 +288,7 @@ export class TransportService {
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
       if (failedAt(error, studentAt)) throw this.studentGone(studentId);
+      if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
       throw error;
     }
   }
@@ -305,6 +307,11 @@ export class TransportService {
       ConditionExpression: 'attribute_exists(entityKey)',
       ...(routeId && { ExpressionAttributeValues: { ':route': routeId } }),
     } };
+  }
+
+  /** The old route's count, read before the write, dropped to 0 meanwhile: retry reads it again. */
+  private assignmentChanged(studentId: string): ConflictException {
+    return new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
   }
 
   private studentGone(studentId: string): NotFoundException {

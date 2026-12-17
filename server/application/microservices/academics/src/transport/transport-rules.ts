@@ -46,6 +46,12 @@ export function checkStops(stops: RouteStop[]): string | null {
 }
 
 /** True when the transaction was cancelled by the condition on item `index`. */
+/** Any item's condition failed: something read before the write changed meanwhile. */
+export function anyConditionFailed(error: unknown): boolean {
+  const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  return e?.name === 'TransactionCanceledException' && !!e.CancellationReasons?.some((r) => r.Code === 'ConditionalCheckFailed');
+}
+
 export function failedAt(error: unknown, index: number): boolean {
   const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
   return e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
