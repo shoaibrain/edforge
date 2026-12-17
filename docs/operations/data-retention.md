@@ -21,6 +21,7 @@ past what the school agreed to.
 | Other audit rows (identity, academics) | Kept | Kept 2 years | Enough to answer "who changed this" questions; matches the table TTL comment |
 | Sessions, login history | TTL: session expiry; login history 180 days | Same | Already bounded |
 | Idempotency keys, job rows, locks | TTL (hours to days) | Same | Already bounded |
+| Messaging: system messages (`SYS_MSG#`), in-app inbox rows (`SYS_INBOX#`), delivery markers (`MSG_DELIVERY#`) (#1798) | TTL 400 days from writing | Same | A school year plus a term covers "what did we tell this family"; nudges and bus alerts are written daily and must not pile up |
 
 ## Files (S3)
 

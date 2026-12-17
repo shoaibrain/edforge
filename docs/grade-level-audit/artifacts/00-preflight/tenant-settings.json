@@ -1,11 +1,11 @@
 {
   "_capture_meta": {
-    "endpoint": "GET https://edforge.app/api/tenants/21aea5da-511f-4dfa-a6f2-6971f63a719f/settings",
+    "endpoint": "GET https://edforge.app/api/tenants/11111111-1111-4111-8111-000000000003/settings",
     "captured_at": "2026-05-08",
     "purpose": "Workspace Settings on tenant — should reflect PABSON archetype defaults",
     "verdict": "PASS — every regional field is the PABSON archetype default (NPR, Asia/Kathmandu, bikram_sambat, ne-NP, DD/MM/YYYY, 24h, sunday week-start, south_asian numbers)"
   },
-  "tenantId": "21aea5da-511f-4dfa-a6f2-6971f63a719f",
+  "tenantId": "11111111-1111-4111-8111-000000000003",
   "regional": {
     "defaultCurrency": "NPR",
     "defaultTimezone": "Asia/Kathmandu",

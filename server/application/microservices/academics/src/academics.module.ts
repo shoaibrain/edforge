@@ -40,11 +40,13 @@ import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { TransportModule } from './transport/transport.module';
 import { LibraryModule } from './library/library.module';
+import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview.module';
 import { DevicesModule } from './devices/devices.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
 import { AcademicsEventsService } from './common/services/academics-events.service';
@@ -80,11 +82,13 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     MessagingModule,
     TransportModule,
     LibraryModule,
+    ExamSetupPreviewModule,
     DevicesModule,
     GuardianFormsModule,
     AcademicAuditModule,
     AcademicRepairsModule,
     StudentLeaveModule,
+    FeatureSwitchesModule,
   ],
   providers: [
     DynamoDBClientService,

@@ -41,7 +41,8 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  *
  * #1777 — on complete the bytes must sniff as the named type; the photo is
  * saved under a fresh key (rewritten without location-capable metadata when it
- * has any), never the key the upload URL signs, and a 96px copy is written beside it (`<uuid>.w96.jpg`), served at `?size=96` with the same
+ * has any), never the key the upload URL signs (that one lives under
+ * `photo-upload/` and expires in a day), and a 96px copy is written beside it (`<uuid>.w96.jpg`), served at `?size=96` with the same
  * access check, falling back to the full photo.
  */
 @Injectable()
@@ -55,13 +56,22 @@ export class ProfilePhotoService {
     return `tenants/${tenantId}/${subject.kind}/${subject.id}/photo/`;
   }
 
+  /**
+   * Where an upload lands. A bucket lifecycle rule expires this prefix after a
+   * day (the role cannot delete, and a rule can only match from the start of a
+   * key), so the original bytes, with any location data, do not stay.
+   */
+  static uploadPrefix(tenantId: string, subject: PhotoSubject): string {
+    return `photo-upload/${tenantId}/${subject.kind}/${subject.id}/`;
+  }
+
   async presign(subject: PhotoSubject, dto: ProfilePhotoUploadRequestDto, context: RequestContext): Promise<ProfilePhotoUploadResponseDto> {
     const ext = this.assertType(dto.contentType);
     this.assertSize(dto.size);
     const record = await this.load(subject, context);
     this.assertCanManage(subject, record, context);
 
-    const key = `${ProfilePhotoService.prefix(context.tenantId, subject)}${uuid()}.${ext}`;
+    const key = `${ProfilePhotoService.uploadPrefix(context.tenantId, subject)}${uuid()}.${ext}`;
     const uploadUrl = await this.storage.presignPut(context.jwtToken, key, dto.contentType, dto.size, PHOTO_UPLOAD_SECONDS);
     return { uploadUrl, key, headers: { 'Content-Type': dto.contentType }, expiresIn: PHOTO_UPLOAD_SECONDS };
   }
@@ -70,7 +80,7 @@ export class ProfilePhotoService {
     const record = await this.load(subject, context);
     this.assertCanManage(subject, record, context);
 
-    const match = new RegExp(`^${escapeRegExp(ProfilePhotoService.prefix(context.tenantId, subject))}(${UUID})\\.(jpg|png|webp)$`).exec(dto.key);
+    const match = new RegExp(`^${escapeRegExp(ProfilePhotoService.uploadPrefix(context.tenantId, subject))}(${UUID})\\.(jpg|png|webp)$`).exec(dto.key);
     if (!match) {
       throw new BadRequestException({ code: 'PHOTO_KEY_INVALID', message: 'The key is not a photo upload for this record' });
     }

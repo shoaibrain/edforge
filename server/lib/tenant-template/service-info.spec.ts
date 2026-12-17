@@ -31,12 +31,16 @@ describe('service-info.txt', () => {
     }
   });
 
-  it('leaves zero <API_B_URL> sentinels after withApiBServiceUrls and keeps identity free of sibling URLs', () => {
+  it('leaves zero <API_B_URL> sentinels after withApiBServiceUrls; identity reaches academics only', () => {
     const apiBUrl = 'https://example.execute-api.ap-south-1.amazonaws.com/prod';
-    for (const key of SERVICE_URL_KEYS) {
-      expect(env('identity')[key]).toBeUndefined();
-    }
-    for (const name of ['academics', 'finance'] as const) {
+    // #2200 decision 5: identity reads GET /academics/flags/my with the
+    // caller's token for my/settings?include=switches. That route never calls
+    // identity back, so no request cycle; identity still has no finance URL
+    // and calls itself never.
+    expect(env('identity').IDENTITY_SERVICE_URL).toBeUndefined();
+    expect(env('identity').FINANCE_SERVICE_URL).toBeUndefined();
+    expect(env('identity').ACADEMICS_SERVICE_URL).toBe('<API_B_URL>');
+    for (const name of ['identity', 'academics', 'finance'] as const) {
       const resolved = withApiBServiceUrls(env(name), apiBUrl);
       for (const [k, v] of Object.entries(resolved)) {
         expect(v).not.toBe('<API_B_URL>');
