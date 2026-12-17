@@ -8,11 +8,12 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { LibraryController } from './library.controller';
 import { LibraryService } from './library.service';
+import { FinanceInvoiceReader } from './finance-invoice-reader';
 
 /** #1936 (C5) — the school library. */
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [LibraryController],
-  providers: [LibraryService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard],
+  providers: [LibraryService, FinanceInvoiceReader, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard],
 })
 export class LibraryModule {}

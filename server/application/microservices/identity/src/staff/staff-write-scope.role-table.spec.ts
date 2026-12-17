@@ -85,4 +85,22 @@ describe('staff and leave writes role table (#2038)', () => {
     expect(await h.call(principal, route(ROUTES[3]), noop)).toEqual({ allowed: true });
     expect(await h.call(principal, route(ROUTES[6]), noop)).toEqual({ allowed: true });
   });
+
+  it('principal and vice principal records stay with the tenant admin; their leave does not', async () => {
+    const h = harness();
+    const principal = await h.persona('Principal');
+    const LEAD = 'STAFF_LEADERSHIP_ADMIN_ONLY';
+    for (const role of ['principal', 'vice_principal']) {
+      expect(await h.call(principal, route(ROUTES[0], { primarySchoolId: SCHOOL, role }), noop)).toMatchObject({ allowed: false, code: LEAD });
+      expect(await h.call(principal, route(ROUTES[1], { role }), noop)).toMatchObject({ allowed: false, code: LEAD });
+      expect(await h.call(principal, route(ROUTES[2], { role }), noop)).toMatchObject({ allowed: false, code: LEAD });
+      expect(await h.call(h.tenantAdmin(), route(ROUTES[0], { primarySchoolId: SCHOOL, role }), noop)).toEqual({ allowed: true });
+    }
+    expect(await h.call(principal, route(ROUTES[0], { primarySchoolId: SCHOOL, role: 'teacher' }), noop)).toEqual({ allowed: true });
+
+    h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.role = 'vice_principal';
+    expect(await h.call(principal, route(ROUTES[2], { phone: '9800000000' }), noop)).toMatchObject({ allowed: false, code: LEAD });
+    expect(await h.call(h.tenantAdmin(), route(ROUTES[2], { phone: '9800000000' }), noop)).toEqual({ allowed: true });
+    expect(await h.call(principal, route(ROUTES[4]), noop)).toEqual({ allowed: true });
+  });
 });

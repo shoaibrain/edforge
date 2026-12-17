@@ -55,7 +55,13 @@ export const issueLibraryLoanSchema = z.object({
   dueOn: isoDate.optional(),
 }).strict();
 
-export const returnLibraryLoanSchema = z.object({ schoolId: uuid, barcode: z.string().min(1).max(64) }).strict();
+/** `lost: true` closes the loan without the book; `replacementNpr` is what the desk charges for it (whole rupees). */
+export const returnLibraryLoanSchema = z.object({
+  schoolId: uuid,
+  barcode: z.string().min(1).max(64),
+  lost: z.boolean().optional(),
+  replacementNpr: whole(100_000).optional(),
+}).strict().refine((b) => b.replacementNpr === undefined || b.lost === true, { message: 'replacementNpr is only for a lost copy', path: ['replacementNpr'] });
 export const waiveLibraryFineSchema = z.object({ schoolId: uuid, reason: z.string().trim().min(1).max(300) }).strict();
 /** The finance invoice that now carries the fine as a `library` line. */
 export const billLibraryFineSchema = z.object({ schoolId: uuid, invoiceId: uuid }).strict();
