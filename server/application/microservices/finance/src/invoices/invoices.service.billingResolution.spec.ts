@@ -250,6 +250,25 @@ describe('duplicate guards', () => {
     expect(findPeriodDuplicate(invs, ['a'], undefined)).toBeUndefined();
   });
 
+  it('#1515 follow-up: two spellings of one period are one period when the year resolves them', () => {
+    const ranges: Record<string, string> = {
+      'first term': '2026-04-14..2026-08-15',
+      t1: '2026-04-14..2026-08-15',
+      'second term': '2026-08-16..2026-12-15',
+      shrawan: '2026-07-17..2026-08-16',
+    };
+    const rangeOf = (label: string | undefined) => (label ? ranges[label.trim().toLowerCase()] : undefined);
+    expect(findPeriodDuplicate(invs, ['a'], 'T1', undefined, undefined, rangeOf)?.invoiceId).toBe('paid');
+    // Without the year the labels are compared as text, as before.
+    expect(findPeriodDuplicate(invs, ['a'], 'T1')).toBeUndefined();
+    // A month inside the billed term is the same days billed again.
+    expect(findPeriodDuplicate(invs, ['a'], 'Shrawan', undefined, undefined, rangeOf)?.invoiceId).toBe('paid');
+    expect(findPeriodDuplicate(invs, ['a'], 'Second Term', undefined, undefined, rangeOf)).toBeUndefined();
+    // A stored range wins over resolving the label again.
+    const stored = [{ ...invs[0], billingPeriod: 'Exam round', billingPeriodRange: '2026-04-14..2026-08-15' }];
+    expect(findPeriodDuplicate(stored, ['a'], 'T1', undefined, undefined, rangeOf)?.invoiceId).toBe('paid');
+  });
+
   it('any requested fee already billed in the period is a duplicate, not only the whole set', () => {
     const dup = findPeriodDuplicate(invs, ['a', 'c'], 'First Term');
     expect(dup?.invoiceId).toBe('paid');
