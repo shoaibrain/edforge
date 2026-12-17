@@ -125,4 +125,16 @@ describe('sendPhoto', () => {
     expect(r.headers['Cache-Control']).toBe('no-store');
     expect(r.redirect).toHaveBeenCalledWith(302, 'https://x.test/s');
   });
+
+  it('a Parent is refused with the guardian kill switch off, in either form; staff are not', async () => {
+    for (const off of [{ acadGuardianDocuments: 'off' }, { 'acadGuardianDocuments@tenant:t': 'false' }]) {
+      flags({ acadStudentDocuments: 'on', ...off });
+      const parent = build([doc()], { role: 'Parent', scopeType: 'own_children' });
+      expect(await code(parent.service.read(SCHOOL, STUDENT, '96', ctx))).toBe('GUARDIAN_DOCUMENTS_DISABLED');
+      expect(parent.audit.commit).not.toHaveBeenCalled();
+      expect(await code(build([doc()]).service.read(SCHOOL, STUDENT, '96', ctx))).toBe('ok');
+    }
+    flags({ acadStudentDocuments: 'on' });
+    expect(await code(build([doc()], { role: 'Parent', scopeType: 'own_children' }).service.read(SCHOOL, STUDENT, '96', ctx))).toBe('ok');
+  });
 });

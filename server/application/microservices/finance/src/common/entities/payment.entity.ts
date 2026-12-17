@@ -110,6 +110,8 @@ export interface PaymentEntity extends BaseEntity {
   receiptNumber: string | null;
   metadata: Record<string, unknown>;
   refunds: RefundData[];
+  /** #536 — the amounts of refund requests closed against this payment, in paisa; moved with each close. Absent before the first close. */
+  refundRequestsClosedPaisa?: number;
   idempotencyKey?: string;
 
   /**

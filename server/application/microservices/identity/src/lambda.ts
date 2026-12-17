@@ -9,7 +9,7 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import * as express from 'express';
 import { StructuredLogger, setInvocationRequestId } from '@app/logger';
-import { flushPendingWork } from '@app/common-utils';
+import { flushPendingWork, withFullRequestPath } from '@app/common-utils';
 import { IdentityModule } from './identity.module';
 import { configureApp } from './app-setup';
 
@@ -49,7 +49,7 @@ export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
   setInvocationRequestId(event);
   try {
-    return await cached(event, context, callback);
+    return await cached(withFullRequestPath(event), context, callback);
   } finally {
     await flushPendingWork();
   }
