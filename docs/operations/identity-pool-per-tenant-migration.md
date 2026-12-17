@@ -42,7 +42,7 @@ npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/identi
 
 - `--apply` creates each user who has not moved with the same username, attributes and `custom:edforgeUserId`, and a random password nobody knows. **No email is sent.** Those users sign in with "Forgot password" (the reset code goes to their verified email). Whether and how to tell them is the owner's call; the tool never messages anyone.
 - `--apply` also creates the tenant group in the tenant pool and adds every user to it. The lazy trigger cannot add groups, and the nightly reconcile reads group members, so run `--apply` before the first reconcile that matters.
-- `--retire-shared` runs only once nobody is left to move. Until then, a moved user's shared-pool account still works with their old password, and the shared pool's tokens are still trusted.
+- `--retire-shared` runs only once nobody is left to move. The API already refuses the tenant's shared-pool tokens from publish on; disabling the old accounts also stops the old password from signing in at Cognito at all, and keeps them from coming back if the pool is ever withdrawn by mistake.
 - The state file is `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/identity-finish-tenant-pool-move-<tenantId>.json` (0600). Every change is recorded as it happens, so a re-run resumes. Exit codes are the same as the migration script's.
 
 Undo:
