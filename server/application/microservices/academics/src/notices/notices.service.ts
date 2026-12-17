@@ -18,6 +18,8 @@ import { DataScopeService, type DataScope } from '../common/services/data-scope.
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { PeopleTagsService } from '../people-tags/people-tags.service';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 
 export interface NoticeEntity extends BaseEntity {
   entityType: 'NOTICE';
@@ -31,6 +33,10 @@ export interface NoticeEntity extends BaseEntity {
   audience: NoticeAudience;
   gradeLevels?: string[];
   sectionIds?: string[];
+  tagIds?: string[];
+  groupIds?: string[];
+  /** The students the tag and group filters reached when the notice was last published or retargeted. */
+  audienceStudentIds?: string[];
   status: NoticeStatus;
   publishAt?: string;
   expiresAt?: string;
@@ -53,6 +59,8 @@ const MANAGER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Sta
 /** A reader's list reaches this far back; older notices stay readable by id. */
 const READER_WINDOW_DAYS = 90;
 const MAX_PAGES = 10;
+/** A notice item stays far under the 400 KB item limit at this many 36-character ids. */
+const MAX_AUDIENCE_STUDENTS = 3000;
 
 type Caller =
   | { kind: 'manager' | 'staff'; scope: DataScope; role?: string }
@@ -75,6 +83,8 @@ export class NoticesService {
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
+    private readonly peopleTags: PeopleTagsService,
+    private readonly peopleGroups: PeopleGroupsService,
   ) {}
 
   async create(schoolId: string, dto: CreateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
@@ -98,6 +108,8 @@ export class NoticesService {
       audience: dto.audience,
       ...(dto.gradeLevels && { gradeLevels: dto.gradeLevels }),
       ...(dto.sectionIds && { sectionIds: dto.sectionIds }),
+      ...(dto.tagIds && { tagIds: dto.tagIds }),
+      ...(dto.groupIds && { groupIds: dto.groupIds }),
       status,
       ...(publishAt && { publishAt }),
       ...(dto.expiresAt && { expiresAt: dto.expiresAt }),
@@ -112,11 +124,12 @@ export class NoticesService {
     if (row.expiresAt && row.expiresAt <= (row.publishAt ?? now)) {
       throw new BadRequestException({ code: 'NOTICE_EXPIRES_BEFORE_PUBLISH', message: 'A notice must expire after it is published' });
     }
+    await this.resolveAudience(row, context);
     await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }], [{
       schoolId, action: status === 'published' ? 'NOTICE_PUBLISHED' : 'NOTICE_CREATED', target: { type: 'notice', id: noticeId },
       after: auditView(row),
     }]);
-    return toDto(row);
+    return toDto(row, undefined, true);
   }
 
   async update(schoolId: string, noticeId: string, dto: UpdateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
@@ -142,18 +155,22 @@ export class NoticesService {
     if (dto.requiresAck !== undefined) next.requiresAck = dto.requiresAck;
     if (dto.gradeLevels !== undefined) setOrDrop(next, 'gradeLevels', dto.gradeLevels);
     if (dto.sectionIds !== undefined) setOrDrop(next, 'sectionIds', dto.sectionIds);
+    if (dto.tagIds !== undefined) setOrDrop(next, 'tagIds', dto.tagIds);
+    if (dto.groupIds !== undefined) setOrDrop(next, 'groupIds', dto.groupIds);
     if (dto.expiresAt !== undefined) setOrDrop(next, 'expiresAt', dto.expiresAt);
     if (dto.publishAt !== undefined) next.publishAt = dto.publishAt;
     // Publishing a draft that has no time of its own makes it visible now.
     if (dto.action === 'publish' && !next.publishAt) next.publishAt = now;
     next.gsi1sk = sortKey(next.publishAt ?? notice.createdAt, noticeId);
 
-    if (next.audience === 'staff' && (next.gradeLevels || next.sectionIds)) {
+    if (next.audience === 'staff' && (next.gradeLevels || next.sectionIds || next.tagIds || next.groupIds)) {
       throw new BadRequestException({ code: 'NOTICE_STAFF_NOT_NARROWED', message: 'A staff notice has no grade or classroom filter' });
     }
     if (next.expiresAt && next.expiresAt <= (next.publishAt ?? now)) {
       throw new BadRequestException({ code: 'NOTICE_EXPIRES_BEFORE_PUBLISH', message: 'A notice must expire after it is published' });
     }
+    // Tag and group members are taken again when the notice is published or its filters change.
+    if (dto.action === 'publish' || dto.tagIds !== undefined || dto.groupIds !== undefined) await this.resolveAudience(next, context);
 
     const action = dto.action === 'publish' ? 'NOTICE_PUBLISHED' : dto.action === 'withdraw' ? 'NOTICE_WITHDRAWN' : 'NOTICE_UPDATED';
     try {
@@ -173,7 +190,7 @@ export class NoticesService {
       }
       throw error;
     }
-    return toDto(next);
+    return toDto(next, undefined, true);
   }
 
   /**
@@ -192,7 +209,7 @@ export class NoticesService {
         throw new ForbiddenException({ code: 'NOTICE_MANAGERS_ONLY', message: 'Only notice managers see drafts and withdrawn notices' });
       }
       const { rows, partial } = await this.range(client, query.schoolId, context.tenantId, GSIKeyBuilder.entitySort('NOTICE', ''), GSIKeyBuilder.entitySort('NOTICE', '~'));
-      return { items: rows.map((n) => toDto(n)), ...(partial && { partial: true }) };
+      return { items: rows.map((n) => toDto(n, undefined, true)), ...(partial && { partial: true }) };
     }
 
     // The range ends at now, so a notice scheduled for later is not read at all.
@@ -216,9 +233,10 @@ export class NoticesService {
     const notice = await this.load(client, schoolId, noticeId, context);
     const now = new Date().toISOString();
     await this.assertReadable(client, caller, notice, context, now);
-    if (!isPublishedBy(notice, now)) return toDto(notice);
+    const manager = caller.kind === 'manager';
+    if (!isPublishedBy(notice, now)) return toDto(notice, undefined, manager);
     const receipt = await this.recordReceipt(client, notice, caller, context, now, false);
-    return toDto(notice, receipt);
+    return toDto(notice, receipt, manager);
   }
 
   /** Acknowledges a notice that asks for it. A repeat answers the first acknowledgement. */
@@ -252,6 +270,27 @@ export class NoticesService {
       .sort((a, b) => a.readAt.localeCompare(b.readAt))
       .map((r) => ({ userId: r.userId, ...(r.role && { role: r.role }), readAt: r.readAt, ...(r.acknowledgedAt && { acknowledgedAt: r.acknowledgedAt }) }));
     return { noticeId, readCount: items.length, acknowledgedCount: items.filter((r) => r.acknowledgedAt).length, items };
+  }
+
+  /**
+   * Stores the students the tag and group filters reach now, resolved as the
+   * manager who saves the notice: a tag or group they cannot see is 404, and a
+   * group's rule is read on this day. Families are matched against this list,
+   * so they never need to read tags or groups themselves.
+   */
+  private async resolveAudience(n: NoticeEntity, context: RequestContext): Promise<void> {
+    if (!n.tagIds && !n.groupIds) {
+      delete n.audienceStudentIds;
+      return;
+    }
+    const ids = n.tagIds ? await this.peopleTags.tagStudentIds(n.schoolId, n.tagIds, context) : new Set<string>();
+    for (const groupId of n.groupIds ?? []) {
+      for (const id of await this.peopleGroups.resolveGroupStudentIds(n.schoolId, groupId, context)) ids.add(id);
+    }
+    if (ids.size > MAX_AUDIENCE_STUDENTS) {
+      throw new BadRequestException({ code: 'NOTICE_AUDIENCE_TOO_LARGE', message: `Tag and group filters can reach at most ${MAX_AUDIENCE_STUDENTS} students; send to the whole school instead`, meta: { students: ids.size } });
+    }
+    n.audienceStudentIds = [...ids].sort();
   }
 
   private async assertOn(context: RequestContext): Promise<void> {
@@ -402,12 +441,13 @@ function isLive(n: NoticeEntity, now: string): boolean {
 function canRead(caller: Caller, n: NoticeEntity, reach: FamilyReach | undefined): boolean {
   if (caller.kind !== 'family') return true;
   if (n.audience === 'staff') return false;
-  if (!n.gradeLevels && !n.sectionIds) return caller.studentIds.length > 0;
+  if (!n.gradeLevels && !n.sectionIds && !n.tagIds && !n.groupIds) return caller.studentIds.length > 0;
+  if ((n.tagIds || n.groupIds) && caller.studentIds.some((id) => n.audienceStudentIds?.includes(id))) return true;
   if (!reach) return false;
   return (n.gradeLevels ?? []).some((g) => reach.gradeLevels.has(g)) || (n.sectionIds ?? []).some((s) => reach.sectionIds.has(s));
 }
 
-function setOrDrop<K extends 'gradeLevels' | 'sectionIds' | 'expiresAt'>(n: NoticeEntity, key: K, value: NoticeEntity[K] | null): void {
+function setOrDrop<K extends 'gradeLevels' | 'sectionIds' | 'tagIds' | 'groupIds' | 'expiresAt'>(n: NoticeEntity, key: K, value: NoticeEntity[K] | null): void {
   if (value === null) delete n[key];
   else n[key] = value;
 }
@@ -425,12 +465,15 @@ function auditView(n: NoticeEntity) {
     title: n.title, audience: n.audience, status: n.status, requiresAck: n.requiresAck,
     ...(n.gradeLevels && { gradeLevels: n.gradeLevels }),
     ...(n.sectionIds && { sectionIds: n.sectionIds }),
+    ...(n.tagIds && { tagIds: n.tagIds }),
+    ...(n.groupIds && { groupIds: n.groupIds }),
+    ...(n.audienceStudentIds && { audienceStudentCount: n.audienceStudentIds.length }),
     ...(n.publishAt && { publishAt: n.publishAt }),
     ...(n.expiresAt && { expiresAt: n.expiresAt }),
   };
 }
 
-function toDto(n: NoticeEntity, receipt?: Pick<NoticeReadEntity, 'readAt' | 'acknowledgedAt'>): NoticeResponseDto {
+function toDto(n: NoticeEntity, receipt?: Pick<NoticeReadEntity, 'readAt' | 'acknowledgedAt'>, manager = false): NoticeResponseDto {
   return {
     noticeId: n.noticeId,
     schoolId: n.schoolId,
@@ -439,6 +482,9 @@ function toDto(n: NoticeEntity, receipt?: Pick<NoticeReadEntity, 'readAt' | 'ack
     audience: n.audience,
     ...(n.gradeLevels && { gradeLevels: n.gradeLevels }),
     ...(n.sectionIds && { sectionIds: n.sectionIds }),
+    ...(manager && n.tagIds && { tagIds: n.tagIds }),
+    ...(manager && n.groupIds && { groupIds: n.groupIds }),
+    ...(manager && n.audienceStudentIds && { audienceStudentCount: n.audienceStudentIds.length }),
     status: n.status,
     ...(n.publishAt && { publishAt: n.publishAt }),
     ...(n.expiresAt && { expiresAt: n.expiresAt }),
