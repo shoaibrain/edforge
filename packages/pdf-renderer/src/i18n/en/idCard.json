@@ -7,5 +7,9 @@
   "noPhoto": "Photo",
   "guardian": "Parent / guardian",
   "ifFound": "If found, please return to",
-  "principal": "Principal"
+  "principal": "Principal",
+  "staffCard": "Staff Identity Card",
+  "staffNumber": "Staff ID",
+  "designation": "Designation",
+  "department": "Department"
 }

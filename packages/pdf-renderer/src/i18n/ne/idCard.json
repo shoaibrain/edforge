@@ -7,5 +7,9 @@
   "noPhoto": "फोटो",
   "guardian": "अभिभावक",
   "ifFound": "भेटिएमा कृपया यहाँ फिर्ता गर्नुहोस्",
-  "principal": "प्रधानाध्यापक"
+  "principal": "प्रधानाध्यापक",
+  "staffCard": "कर्मचारी परिचयपत्र",
+  "staffNumber": "कर्मचारी नं.",
+  "designation": "पद",
+  "department": "विभाग"
 }

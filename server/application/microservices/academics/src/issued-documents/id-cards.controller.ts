@@ -3,9 +3,10 @@ import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { IdCardsQueryDtoZ } from '../common/dto/zod-dtos';
+import { IdCardsQueryDtoZ, StaffIdCardsQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
+import { StaffIdCardsService } from './staff-id-cards.service';
 
 /**
  * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
@@ -35,12 +36,44 @@ export class IdCardsController {
   ): Promise<void> {
     this.logger.log(`GET /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
     const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req));
-    res.set({
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
-      'Content-Length': String(buffer.length),
-      'Cache-Control': 'private, no-store',
-    });
-    res.send(buffer);
+    sendPdf(res, buffer, fileName);
   }
+}
+
+/**
+ * #1777 — a school's staff ID cards as a PDF. The guard asks for the teachers
+ * permission; the service then allows TenantAdmin, Principal and
+ * VicePrincipal at the school only, and identity's own staff reads decide
+ * which records and photos come back.
+ */
+@Controller('academics')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class StaffIdCardsController {
+  private readonly logger = new Logger(StaffIdCardsController.name);
+
+  constructor(private readonly cards: StaffIdCardsService) {}
+
+  /** GET /academics/staff-id-cards.pdf?schoolId&role&staff=<ids>&layout=sheet|single&validUntil= (send `Accept: application/pdf`). */
+  @Get('staff-id-cards.pdf')
+  @RequirePermission({ resource: 'teachers', action: 'view' })
+  async getStaffIdCards(
+    @Query() query: StaffIdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/staff-id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+    'Content-Length': String(buffer.length),
+    'Cache-Control': 'private, no-store',
+  });
+  res.send(buffer);
 }

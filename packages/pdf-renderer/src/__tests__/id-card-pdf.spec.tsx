@@ -38,6 +38,13 @@ describe('IdCardPdf', () => {
     expect(pdf.toString('latin1')).toMatch(/MediaBox \[0 0 153\.0\d* 242\.6\d*\]/);
   }, 30_000);
 
+  it('a staff card prints its own title and rows', async () => {
+    const pdf = await render({ kind: 'staff', cards: [{ name: 'Sita Sharma', staffNumber: 'EMP-7', designation: 'Teacher', department: 'Science', photoSrc: PNG }] });
+    expect(pages(pdf)).toBe(2);
+    const ne = await render({ kind: 'staff', layout: 'single', cards: [{ name: 'सीता शर्मा', staffNumber: 'EMP-7' }] }, { labelLanguages: ['ne'] });
+    expect(pages(ne)).toBe(2);
+  }, 30_000);
+
   it('prints Nepali labels and gregorian dates when the template asks', async () => {
     const ne = await render({}, { labelLanguages: ['ne'] });
     const ad = await render({}, { dateFormat: 'gregorian' });

@@ -1,5 +1,5 @@
 /**
- * `<IdCardPdf>` — student ID cards (#1858 B6, #1777) in the CR80 size
+ * `<IdCardPdf>` — student and staff ID cards (#1858 B6, #1777) in the CR80 size
  * (54 x 85.6 mm, portrait), front and back. `sheet` lays nine cards on an A4
  * page with crop gaps, fronts on one page and backs on the next, the backs
  * mirrored left to right so a long-edge duplex print lines up; `single`
@@ -29,6 +29,10 @@ export interface IdCardData {
   studentNumber?: string;
   className?: string;
   rollNumber?: string;
+  /** Staff cards. */
+  staffNumber?: string;
+  designation?: string;
+  department?: string;
   guardianName?: string;
   guardianPhone?: string;
   /** JPEG or PNG bytes, or a URL; a placeholder box when absent. */
@@ -36,6 +40,8 @@ export interface IdCardData {
 }
 
 export interface IdCardDocumentData {
+  /** Default `student`. */
+  kind?: 'student' | 'staff';
   cards: IdCardData[];
   layout: 'sheet' | 'single';
   /** YYYY-MM-DD; printed as "Valid until". */
@@ -71,6 +77,7 @@ const styles = StyleSheet.create({
 });
 
 const label = (key: string, lang: Lang) => t('idCard', key, lang);
+const cardTitle = (data: IdCardDocumentData, lang: Lang) => label(data.kind === 'staff' ? 'staffCard' : 'studentCard', lang);
 const font = (text: string) => ({ fontFamily: pickFontFamily(text) });
 
 type Props = DocumentComponentProps<IdCardDocumentData, PdfTemplateConfig>;
@@ -80,9 +87,9 @@ function Front({ card, data, template, branding, lang, fill }: { card: IdCardDat
   const logo = template.brandingOverrides?.logoSrc ?? branding.logoSrc;
   const school = branding.schoolName ?? '';
   const rows: Array<[string, string | undefined]> = [
-    [label('studentNumber', lang), card.studentNumber],
-    [label('class', lang), card.className],
-    [label('roll', lang), card.rollNumber],
+    ...(data.kind === 'staff'
+      ? [[label('staffNumber', lang), card.staffNumber], [label('designation', lang), card.designation], [label('department', lang), card.department]] as Array<[string, string | undefined]>
+      : [[label('studentNumber', lang), card.studentNumber], [label('class', lang), card.className], [label('roll', lang), card.rollNumber]] as Array<[string, string | undefined]>),
     [label('validUntil', lang), data.validUntil && formatDate(data.validUntil, template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat')],
   ];
   return (
@@ -90,7 +97,7 @@ function Front({ card, data, template, branding, lang, fill }: { card: IdCardDat
       <View style={[styles.band, { backgroundColor: color }]}>
         {logo && <Image style={styles.logo} src={logo} />}
         {school && <Text style={[styles.school, font(school)]}>{toPrintable(school)}</Text>}
-        <Text style={[styles.kind, font(label('studentCard', lang))]}>{label('studentCard', lang)}</Text>
+        <Text style={[styles.kind, font(cardTitle(data, lang))]}>{cardTitle(data, lang)}</Text>
       </View>
       <View style={styles.photoBox}>
         {card.photoSrc ? <Image style={styles.photo} src={card.photoSrc} /> : <Text style={[styles.noPhoto, font(label('noPhoto', lang))]}>{label('noPhoto', lang)}</Text>}
@@ -148,7 +155,7 @@ const padRow = (row: IdCardData[]): Array<IdCardData | undefined> => [...row, ..
 export const IdCardPdf: React.FC<Props> = (props) => {
   const { data, template } = props;
   const lang = resolveLabelLanguages(template.labelLanguages)[0];
-  const title = label('studentCard', lang);
+  const title = cardTitle(data, lang);
   if (data.layout === 'single') {
     return (
       <Document title={title} subject={title}>
