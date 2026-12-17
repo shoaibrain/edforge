@@ -485,10 +485,11 @@ export class ProRateService {
 /**
  * The days a billing-period label covers, as "YYYY-MM-DD..YYYY-MM-DD", so the
  * duplicate guard compares periods rather than spellings: "First Terminal",
- * "Term 1" and "T1" are one term, "Shrawan" and "2082-04" one month. With the
- * school's terms a term or ordinal label is that term (never the term holding
- * a month, which would make every month of a term the same period); without
- * them, a quarter of the year. Undefined when the label names no period.
+ * "Term 1" and "T1" are one term, "Shrawan" and "2082-04" one month. With
+ * `year.terms` (pass them only for a fee billed per term) a term or ordinal
+ * label is that term (never the term holding a month, which would make every
+ * month of a term the same period); without them, a quarter of the year.
+ * Undefined when the label names no period.
  */
 export function periodRangeOf(label: string | undefined, year: ProRateYear): string | undefined {
   const text = label ? normaliseBillingPeriod(label) : '';

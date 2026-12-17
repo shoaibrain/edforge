@@ -9,6 +9,7 @@ import { Logger } from '@nestjs/common';
 import { InvoicesService, createSiblingDiscountMemo } from './invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { proRateRefusalSkip } from './bulk-generate-result';
+import { quartersOf } from '../common/services/pro-rate.service';
 
 const TENANT_ID = 'tenant-uuid';
 const SCHOOL_ID = 'school-uuid';
@@ -279,6 +280,23 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     expect(entity.billingPeriodRange).toBe('2026-01-01..2026-04-30');
     expect(entity.periodClaimKeys?.[0]).toContain('#@2026-01-01..2026-04-30');
     delete ALL_FS['fs-term-flat'];
+  });
+
+  it('#2066 review: only a fee billed per term reads an ordinal as a term; a quarterly "Q1" keeps the quarter\'s dates', async () => {
+    const quarterly = { ...FS_FLAT, feeStructureId: 'fs-q-flat', name: 'Lab', frequency: 'quarterly' };
+    ALL_FS['fs-q-flat'] = quarterly;
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-q-flat'], billingPeriod: 'Q1' }), ctx);
+    const q1 = quartersOf({ startDate: YEAR.startDate, endDate: YEAR.endDate })[0];
+    expect(putEntity().billingPeriodRange).toBe(`${q1.start}..${q1.end}`);
+    expect(identityClient.getTermsForYear).not.toHaveBeenCalled();
+    delete ALL_FS['fs-q-flat'];
+  });
+
+  it('#2066 review: falling back to label text is logged', async () => {
+    identityClient.getAcademicYears.mockResolvedValue([]);
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-flat'], billingPeriod: 'Q1' }), ctx);
+    expect(putEntity().billingPeriodRange).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.period_range_fallback', reason: 'academic_year_unknown' }));
   });
 
   it('fees that are not termly do not need the terms: an unreadable terms read still bills', async () => {
