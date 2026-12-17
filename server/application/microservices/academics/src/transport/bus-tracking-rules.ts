@@ -17,6 +17,9 @@
  *   Readers also treat an older trip as ended, since TTL deletes late.
  * - A guardian sees only the bus of their own child's assigned route, only
  *   while it is on a trip; school-scope staff see the school's buses.
+ *   A teacher (classroom scope) sees the child's route and stops but never
+ *   the live position: a class teacher has no task that needs where the bus
+ *   (and so its driver) is right now, and fewer readers is less exposure.
  *
  * Rows in the tenant's partition of the academics table; no index:
  * - `TRANSPORT_LOC_CONSENT#{schoolId}#{staffId}`: the driver's current answer;

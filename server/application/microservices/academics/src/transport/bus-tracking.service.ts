@@ -266,7 +266,8 @@ export class BusTrackingService {
     return {
       studentId, routeId: route.routeId, routeName: route.name,
       pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
-      trip: trip && !tripOver(trip.startedAt, now) ? view(trip, now) : null,
+      // Classroom scope (teachers) gets the route but not the live position; see bus-tracking-rules.
+      trip: scope.type !== 'section' && trip && !tripOver(trip.startedAt, now) ? view(trip, now) : null,
     };
   }
 
