@@ -1,0 +1,165 @@
+/**
+ * #1601 — "Needs you": GET /academics/approvals/inbox?schoolId=.
+ */
+import { Logger } from '@nestjs/common';
+import { ApprovalsInboxService } from './approvals-inbox.service';
+import { ApprovalsController } from './approvals.controller';
+import { IdentityLeaveReader } from './identity-leave-reader';
+
+const T = 'tenant-1';
+const S = 'school-1';
+const OTHER = 'school-2';
+
+const ctx = (over: Record<string, unknown> = {}) => ({ tenantId: T, userId: 'u-1', jwtToken: 'jwt', role: 'TenantUser', ...over }) as never;
+const leave = (id: string, over: Record<string, unknown> = {}) => ({
+  leaveId: id, staffId: `staff-${id}`, staffName: `Teacher ${id}`, tenantId: T, schoolId: S, leaveType: 'sick',
+  startDate: '2026-12-20', endDate: '2026-12-21', totalDays: 2, status: 'pending', reason: 'private detail',
+  emergencyContact: { name: 'x', phone: '9800000000' }, createdAt: `2026-12-1${id}T00:00:00Z`, ...over,
+});
+const exam = (id: string, over: Record<string, unknown> = {}) => ({
+  examId: id, schoolId: S, examName: `Exam ${id}`, academicYearId: 'ay-1', endDate: '2026-12-10', status: 'closed', isActive: true, updatedAt: `2026-12-1${id}T00:00:00Z`, ...over,
+});
+
+function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean } = {}) {
+  const queryGSI = jest.fn(async (_c: unknown, _i: string, pk: string) => {
+    if (opts.exams instanceof Error) throw opts.exams;
+    return { items: pk === `tenant#${T}#school#${S}` ? opts.exams ?? [] : [], hasMore: false };
+  });
+  const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI };
+  const identity = {
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    checkPermission: jest.fn().mockResolvedValue({ allowed: opts.canTransition ?? true }),
+  };
+  const reader = {
+    pending: jest.fn(async () => {
+      if (opts.leave instanceof Error) throw opts.leave;
+      return opts.leave === undefined ? [] : opts.leave;
+    }),
+  };
+  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never);
+  return { svc, ddb, identity, reader, queryGSI };
+}
+
+describe('ApprovalsInboxService', () => {
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on' } }); jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); });
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.restoreAllMocks(); });
+
+  it('flag off: 404 APPROVALS_INBOX_DISABLED before any read', async () => {
+    delete process.env.CORE_FLAGS_JSON;
+    const { svc, reader, queryGSI, identity } = make();
+    await expect(svc.inbox(S, ctx())).rejects.toMatchObject({ status: 404, response: { code: 'APPROVALS_INBOX_DISABLED' } });
+    expect(reader.pending).not.toHaveBeenCalled();
+    expect(queryGSI).not.toHaveBeenCalled();
+    expect(identity.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('per-tenant override turns it on for that tenant only', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadApprovalsInbox@tenant:${T}`]: 'on' } });
+    const { svc } = make();
+    await expect(svc.inbox(S, ctx())).resolves.toMatchObject({ total: 0 });
+    await expect(svc.inbox(S, ctx({ tenantId: 'tenant-2' }))).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('lists pending leave and closed exams, oldest first, each with the existing route that decides it', async () => {
+    const { svc } = make({ leave: [leave('3'), leave('1')], exams: [exam('2'), exam('9', { status: 'published' }), exam('8', { status: 'in_progress' }), exam('7', { isActive: false })] });
+    const out = await svc.inbox(S, ctx());
+    expect(out.items.map((i) => [i.kind, i.id])).toEqual([['staff_leave', '1'], ['results_publish', '2'], ['staff_leave', '3']]);
+    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1 });
+    expect(out.total).toBe(3);
+    expect(out.unavailable).toEqual([]);
+    expect(out.items[0]).toMatchObject({
+      approve: { method: 'POST', path: '/staff/staff-1/leave/1/approve' },
+      reject: { method: 'POST', path: '/staff/staff-1/leave/1/reject' },
+      staffLeave: { staffId: 'staff-1', staffName: 'Teacher 1', leaveType: 'sick', startDate: '2026-12-20', endDate: '2026-12-21', totalDays: 2 },
+    });
+    expect(out.items[1]).toMatchObject({ approve: { method: 'PATCH', path: `/academics/exams/2/status?schoolId=${S}`, body: { targetStatus: 'published' } } });
+  });
+
+  it('never carries the leave reason or emergency contact', async () => {
+    const { svc } = make({ leave: [leave('1')] });
+    const text = JSON.stringify(await svc.inbox(S, ctx()));
+    expect(text).not.toContain('private detail');
+    expect(text).not.toContain('9800000000');
+  });
+
+  it('reads leave for the requested school with the caller\'s own context, and drops rows of another school or not pending', async () => {
+    const { svc, reader } = make({ leave: [leave('1', { schoolId: OTHER }), leave('2', { status: 'approved' }), leave('3')] });
+    const out = await svc.inbox(S, ctx());
+    expect(out.items.map((i) => i.id)).toEqual(['3']);
+    const [school, from, to, passed] = reader.pending.mock.calls[0] as unknown as [string, string, string, { tenantId: string; jwtToken: string }];
+    expect(school).toBe(S);
+    expect(from < to).toBe(true);
+    expect(passed).toMatchObject({ tenantId: T, jwtToken: 'jwt' });
+  });
+
+  it('identity refusing the caller leaves leave out without marking it unavailable', async () => {
+    const { svc } = make({ leave: null, exams: [exam('2')] });
+    const out = await svc.inbox(S, ctx());
+    expect(out.counts.staff_leave).toBe(0);
+    expect(out.unavailable).toEqual([]);
+  });
+
+  it('without exams:transition at the school there are no results items and no exam read', async () => {
+    const { svc, identity, queryGSI } = make({ exams: [exam('2')], canTransition: false });
+    const out = await svc.inbox(S, ctx());
+    expect(out.counts.results_publish).toBe(0);
+    expect(identity.checkPermission).toHaveBeenCalledWith('u-1', 'exams', 'transition', S, expect.objectContaining({ tenantId: T }));
+    expect(queryGSI).not.toHaveBeenCalled();
+  });
+
+  it('TenantAdmin skips the permission call, as PermissionGuard does', async () => {
+    const { svc, identity } = make({ exams: [exam('2')] });
+    const out = await svc.inbox(S, ctx({ role: 'TenantAdmin' }));
+    expect(out.counts.results_publish).toBe(1);
+    expect(identity.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('exams are read only from the caller tenant and requested school partition', async () => {
+    const { svc, queryGSI } = make({ exams: [exam('2'), exam('3', { schoolId: OTHER })] });
+    const out = await svc.inbox(S, ctx());
+    expect(queryGSI.mock.calls.every((c) => c[2] === `tenant#${T}#school#${S}`)).toBe(true);
+    expect(out.items.map((i) => i.id)).toEqual(['2']);
+  });
+
+  it('a failed source is named in unavailable; the other still answers', async () => {
+    const { svc } = make({ leave: new Error('identity down'), exams: [exam('2')] });
+    const out = await svc.inbox(S, ctx());
+    expect(out.unavailable).toEqual(['staff_leave']);
+    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1 });
+  });
+});
+
+describe('IdentityLeaveReader', () => {
+  it('asks identity for pending leave in the range, with the caller\'s token', async () => {
+    const http = { get: jest.fn().mockResolvedValue({ data: { items: [leave('1')] } }) };
+    const out = await new IdentityLeaveReader(http as never).pending(S, '2026-10-01', '2026-12-31', { tenantId: T, userId: 'u', jwtToken: 'jwt', role: 'Principal' } as never);
+    expect(out).toHaveLength(1);
+    expect(http.get).toHaveBeenCalledWith(expect.stringMatching(/\/schools\/school-1\/leave$/), { params: { status: 'pending', from: '2026-10-01', to: '2026-12-31' } }, expect.objectContaining({ tenantId: T, jwtToken: 'jwt', userRole: 'Principal' }));
+  });
+
+  it.each([403, 404])('identity %s means the caller may not see it: null', async (status) => {
+    const http = { get: jest.fn().mockRejectedValue({ response: { status } }) };
+    await expect(new IdentityLeaveReader(http as never).pending(S, 'a', 'b', ctx())).resolves.toBeNull();
+  });
+
+  it('any other failure throws, so the inbox marks leave unavailable', async () => {
+    const http = { get: jest.fn().mockRejectedValue({ response: { status: 503 } }) };
+    await expect(new IdentityLeaveReader(http as never).pending(S, 'a', 'b', ctx())).rejects.toBeDefined();
+  });
+});
+
+describe('ApprovalsController', () => {
+  it('needs a schoolId, and passes the caller\'s verified tenant and token', async () => {
+    const service = { inbox: jest.fn().mockResolvedValue({ total: 0 }) };
+    const c = new ApprovalsController(service as never);
+    const tenant = { tenantId: T, userId: 'u-1', globalRole: 'TenantUser' } as never;
+    await expect(c.inbox('', tenant, { headers: {} } as never)).rejects.toMatchObject({ status: 400 });
+    await c.inbox(S, tenant, { headers: { authorization: 'Bearer tok' } } as never);
+    expect(service.inbox).toHaveBeenCalledWith(S, expect.objectContaining({ tenantId: T, userId: 'u-1', jwtToken: 'tok', role: 'TenantUser' }));
+  });
+
+  it('carries the staff-only guard', () => {
+    const guards = Reflect.getMetadata('__guards__', ApprovalsController.prototype.inbox) ?? [];
+    expect(guards.map((g: { name: string }) => g.name)).toContain('AcademicAggregatesStaffOnlyGuard');
+  });
+});

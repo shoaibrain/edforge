@@ -1,0 +1,56 @@
+import { z } from 'zod';
+
+/**
+ * #1601 — the "Needs you" approvals inbox: `GET /academics/approvals/inbox?schoolId=`
+ * (flag `acadApprovalsInbox`). A read across what waits for the caller's
+ * decision at one school. Each item names the existing route that decides it;
+ * the inbox decides nothing itself.
+ */
+export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish'] as const;
+export const approvalInboxKindSchema = z.enum(APPROVAL_INBOX_KINDS);
+export type ApprovalInboxKind = z.infer<typeof approvalInboxKindSchema>;
+
+export const approvalInboxActionSchema = z.object({
+  method: z.enum(['POST', 'PATCH']),
+  /** The existing route, relative to the API root. */
+  path: z.string(),
+  /** The body that decides it, when the route takes one. */
+  body: z.record(z.unknown()).optional(),
+});
+export type ApprovalInboxActionDto = z.infer<typeof approvalInboxActionSchema>;
+
+export const approvalInboxItemSchema = z.object({
+  kind: approvalInboxKindSchema,
+  /** The waiting record's own id (leave id, exam id). */
+  id: z.string(),
+  title: z.string(),
+  /** When it started waiting, when known (ISO). */
+  since: z.string().optional(),
+  approve: approvalInboxActionSchema,
+  reject: approvalInboxActionSchema.optional(),
+  staffLeave: z.object({
+    staffId: z.string(),
+    staffName: z.string(),
+    leaveType: z.string(),
+    startDate: z.string(),
+    endDate: z.string(),
+    totalDays: z.number(),
+  }).optional(),
+  results: z.object({
+    examName: z.string(),
+    academicYearId: z.string(),
+    endDate: z.string(),
+  }).optional(),
+});
+export type ApprovalInboxItemDto = z.infer<typeof approvalInboxItemSchema>;
+
+export const approvalInboxResponseSchema = z.object({
+  schoolId: z.string(),
+  total: z.number().int().min(0),
+  counts: z.record(approvalInboxKindSchema, z.number().int().min(0)),
+  /** Oldest first. */
+  items: z.array(approvalInboxItemSchema),
+  /** Kinds whose read failed: their count is unknown, not zero. */
+  unavailable: z.array(approvalInboxKindSchema),
+});
+export type ApprovalInboxResponseDto = z.infer<typeof approvalInboxResponseSchema>;
