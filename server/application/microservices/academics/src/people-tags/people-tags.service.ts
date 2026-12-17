@@ -182,9 +182,15 @@ export class PeopleTagsService {
       updatedBy: context.userId,
       version: 1,
     };
-    await this.audit.commit(client, context, [
-      { Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-    ], [{ schoolId, action: 'people_tag.create', target: { type: 'PEOPLE_TAG', id: tagId }, after: { name: entity.name, sensitive: entity.sensitive, category: entity.category } }]);
+    try {
+      await this.audit.commit(client, context, [
+        { Put: { TableName: this.dynamoDBClient.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        this.nameClaim(context, schoolId, entity.name, tagId, now),
+      ], [{ schoolId, action: 'people_tag.create', target: { type: 'PEOPLE_TAG', id: tagId }, after: { name: entity.name, sensitive: entity.sensitive, category: entity.category } }]);
+    } catch (err) {
+      if (cancelled(err)) throw this.nameTaken(schoolId, entity.name);
+      throw err;
+    }
     this.logger.log(`tag created: schoolId=${schoolId} tagId=${tagId} by=${context.userId}`);
     return tagToDto(entity);
   }
@@ -199,8 +205,9 @@ export class PeopleTagsService {
     if (dto.sensitive !== undefined && dto.sensitive !== tag.sensitive && !viewer.seesSensitive) {
       throw new BadRequestException({ code: 'PEOPLE_TAG_SENSITIVE_FORBIDDEN', message: 'Only school leaders and counselors can change whether a tag is sensitive', meta: { tagId } });
     }
-    if (dto.name !== undefined && nameKey(dto.name) !== nameKey(tag.name)) {
-      this.assertNameFree((await this.allTags(client, schoolId, context.tenantId)).filter((t) => t.tagId !== tagId), dto.name, schoolId);
+    const renamed = dto.name !== undefined && dto.name !== null && nameKey(dto.name) !== nameKey(tag.name);
+    if (renamed) {
+      this.assertNameFree((await this.allTags(client, schoolId, context.tenantId)).filter((t) => t.tagId !== tagId), dto.name!, schoolId);
     }
 
     const sets: string[] = ['updatedAt = :now', 'updatedBy = :by', 'version = version + :one'];
@@ -235,9 +242,20 @@ export class PeopleTagsService {
           ExpressionAttributeNames: { ...names, '#version': 'version' },
           ConditionExpression: '#version = :v',
         },
-      }], [{ schoolId, action: 'people_tag.update', target: { type: 'PEOPLE_TAG', id: tagId }, before, after }]);
+      },
+      // A tag made before name claims existed has no old claim row; deleting a missing row is a no-op.
+      ...(renamed ? [
+        { Delete: { TableName: this.dynamoDBClient.getTableName(), Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.peopleTagName(schoolId, nameKey(tag.name)) } } },
+        this.nameClaim(context, schoolId, dto.name!, tagId, values[':now'] as string),
+      ] : [])], [{ schoolId, action: 'people_tag.update', target: { type: 'PEOPLE_TAG', id: tagId }, before, after }]);
     } catch (err) {
-      if (cancelled(err)) throw new ConflictException({ code: 'PEOPLE_TAG_VERSION_CONFLICT', message: 'The tag was changed by someone else; refresh and retry', meta: { tagId } });
+      if (cancelled(err)) {
+        if (renamed) {
+          const claim = await this.dynamoDBClient.getItem<{ tagId: string }>(client, context.tenantId, EntityKeyBuilder.peopleTagName(schoolId, nameKey(dto.name!)), true);
+          if (claim && claim.tagId !== tagId) throw this.nameTaken(schoolId, dto.name!);
+        }
+        throw new ConflictException({ code: 'PEOPLE_TAG_VERSION_CONFLICT', message: 'The tag was changed by someone else; refresh and retry', meta: { tagId } });
+      }
       throw err;
     }
     const written = await this.dynamoDBClient.getItem<PeopleTagEntity>(client, context.tenantId, tag.entityKey, true);
@@ -450,6 +468,21 @@ export class PeopleTagsService {
     if (studentIds.length === 0) return new Set();
     const found = await this.dynamoDBClient.batchGetItems<Student>(client, studentIds.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.student(id) })));
     return new Set(found.filter((s) => s.primarySchoolId === schoolId && !s.mergedIntoStudentId && s.status !== 'inactive').map((s) => s.studentId));
+  }
+
+  /** The name claim row, written in the same transaction as the tag; a taken name cancels it. */
+  private nameClaim(context: RequestContext, schoolId: string, name: string, tagId: string, now: string) {
+    return {
+      Put: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Item: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.peopleTagName(schoolId, nameKey(name)), entityType: 'PEOPLE_TAG_NAME', schoolId, tagId, createdAt: now, createdBy: context.userId },
+        ConditionExpression: 'attribute_not_exists(entityKey)',
+      },
+    };
+  }
+
+  private nameTaken(schoolId: string, name: string): ConflictException {
+    return new ConflictException({ code: 'PEOPLE_TAG_NAME_TAKEN', message: `This school already has a tag named "${name.trim()}"`, meta: { schoolId } });
   }
 
   private assertNameFree(tags: PeopleTagEntity[], name: string, schoolId: string): void {

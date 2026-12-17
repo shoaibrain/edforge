@@ -123,6 +123,7 @@ export type EntityType =
   // #1948 — a school's tag, one person's hold of it, and a saved group
   | 'PEOPLE_TAG'
   | 'PEOPLE_TAG_ASSIGN'
+  | 'PEOPLE_TAG_NAME'
   | 'PEOPLE_GROUP';
 
 /**
@@ -424,6 +425,12 @@ export const EntityKeyBuilder = {
   peopleTagAssignment: (schoolId: string, personType: string, personId: string, tagId: string): string => {
     warnIfMissing('peopleTagAssignment', { schoolId, personType, personId, tagId });
     return `TAG_ASSIGN#${schoolId}#${personType}#${personId}#${tagId}`;
+  },
+
+  /** #1948 — claims a tag name (trimmed, lower-cased) at a school, so two creates cannot both take it. */
+  peopleTagName: (schoolId: string, nameKey: string): string => {
+    warnIfMissing('peopleTagName', { schoolId, nameKey });
+    return `TAG_NAME#${schoolId}#${nameKey}`;
   },
 
   /** #1948 — a saved group (static list or rule). */

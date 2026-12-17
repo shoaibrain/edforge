@@ -147,6 +147,7 @@ No new GSI. Three base-table prefixes and one GSI1 sort-key prefix:
 
 ```
 Tag (PK tenantId, SK TAG#{schoolId}#{tagId})                         no GSI
+Name claim (PK tenantId, SK TAG_NAME#{schoolId}#{lower-cased name})  no GSI
 Hold (PK tenantId, SK TAG_ASSIGN#{schoolId}#{personType}#{personId}#{tagId})
   gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
   gsi1sk = TAG_ASSIGN#{tagId}#{personId}                              (a tag's holders)
