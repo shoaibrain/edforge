@@ -9,15 +9,16 @@
  * prefix → lambda stage variable | vpclink) and tenant-api-additions.json
  * (API-B-only paths with explicit targets).
  *
- * For a `lambda` prefix every non-OPTIONS operation's integration becomes
- * `aws_proxy` / `POST` against `${stageVariables.<fn>}` — the same stage-variable
- * slot the authorizer already uses — with no connection, no request-parameter
- * mappings and no `tenantPath` header (the services derive the tenant from the
- * JWT). `vpclink` prefixes are copied verbatim, OPTIONS mocks are copied
- * verbatim everywhere, and `security` never changes. Additions get a full
- * operation plus the standard OPTIONS mock. The root gains the binary media
- * types serverless-express base64-encodes. Output is deterministic, so the
- * committed file is diffable and `--check` is a CI gate.
+ * Every non-OPTIONS operation becomes `aws_proxy` / `POST` against
+ * `${stageVariables.<fn>}`, with no connection, request-parameter mappings or
+ * `tenantPath` header (the services derive the tenant from the JWT). Then each
+ * prefix served by one function whose operations all use the authorizer
+ * collapses to a catch-all (see generateLambdaSpec), which keeps API Gateway's
+ * resource count near one pair per prefix instead of one node per path segment
+ * (quota L-01C8A9E0). Other prefixes keep their explicit paths and OPTIONS
+ * mocks. The root gains the binary media types serverless-express
+ * base64-encodes. Output is deterministic, so the committed file is diffable
+ * and `--check` is a CI gate.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -92,23 +93,84 @@ function additionOperation(p: string, fn: string): Operation {
   };
 }
 
+/** The greedy child every collapsed prefix gets. */
+export const GREEDY = '{proxy+}';
+const ANY_METHOD = 'x-amazon-apigateway-any-method';
+const ALLOW_METHODS = "'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD'";
+const ALLOW_HEADERS_KEY = 'method.response.header.Access-Control-Allow-Headers';
+const ALLOW_METHODS_KEY = 'method.response.header.Access-Control-Allow-Methods';
+
+type Group = { fns: Set<string>; paths: Record<string, PathItem>; public: boolean };
+
+const hasAuthorizer = (op: Operation) =>
+  Array.isArray(op.security) && (op.security as Json[]).some((s) => 'sharedApigatewayTenantApiAuthorizer' in s);
+
+const mockResponseParameters = (op: Operation | undefined) =>
+  (op?.['x-amazon-apigateway-integration'] as { responses?: { default?: { responseParameters?: Record<string, string> } } } | undefined)
+    ?.responses?.default?.responseParameters;
+
+/** Every header any source preflight allows, in order of first appearance. */
+export function unionAllowHeaders(source: Spec): string[] {
+  const seen = new Map<string, string>();
+  for (const item of Object.values(source.paths)) {
+    const raw = mockResponseParameters(item.options)?.[ALLOW_HEADERS_KEY];
+    if (!raw) continue;
+    for (const h of raw.replace(/'/g, '').split(',').map((x) => x.trim()).filter(Boolean)) {
+      if (!seen.has(h.toLowerCase())) seen.set(h.toLowerCase(), h);
+    }
+  }
+  return [...seen.values()];
+}
+
+function greedyItem(source: Spec, fn: string, proxy: boolean, allowHeaders: string[]): PathItem {
+  const params = proxy ? [{ name: 'proxy', in: 'path', required: true, type: 'string' }] : [];
+  const options = optionsMockFor(source, proxy ? `/x/{proxy}` : '/x', []);
+  if (proxy) options.parameters = params;
+  const rp = mockResponseParameters(options)!;
+  rp[ALLOW_METHODS_KEY] = ALLOW_METHODS;
+  rp[ALLOW_HEADERS_KEY] = `'${allowHeaders.join(',')}'`;
+  return {
+    [ANY_METHOD]: {
+      produces: ['application/json'],
+      ...(params.length ? { parameters: params } : {}),
+      responses: {},
+      security: AUTHORIZER_SECURITY,
+      'x-amazon-apigateway-integration': lambdaIntegration(fn),
+    },
+    options,
+  };
+}
+
+/**
+ * A prefix collapses to `/{prefix}` + `/{prefix}/{proxy+}` (ANY behind the
+ * authorizer, plus an OPTIONS mock) when one function serves it and every
+ * operation under it uses the authorizer. Otherwise its paths stay explicit,
+ * so a public route keeps its own resource, method settings and no authorizer.
+ * The root stays explicit. The services route by `event.path`, so nothing
+ * downstream sees the difference; `tenant-api-prod.json` stays the contract.
+ */
 export function generateLambdaSpec(source: Spec, routeMap: RouteMap, additions: Additions): Spec {
-  const paths: Record<string, PathItem> = {};
+  const groups = new Map<string, Group>();
+  const group = (prefix: string) => {
+    if (!groups.has(prefix)) groups.set(prefix, { fns: new Set(), paths: {}, public: false });
+    return groups.get(prefix)!;
+  };
   for (const [p, item] of Object.entries(source.paths)) {
     const entry = routeMap.prefixes[prefixOf(p)];
     if (!entry) throw new Error(`route-map.json has no entry for prefix "${prefixOf(p)}" (path ${p})`);
-    if (entry.target === 'vpclink') {
-      paths[p] = item;
-      continue;
-    }
+    if (entry.target === 'vpclink') throw new Error(`route-map.json: prefix "${prefixOf(p)}" targets the VPC link, which API-B no longer supports`);
     if (!STAGE_VARIABLE_FUNCTIONS.includes(entry.fn as (typeof STAGE_VARIABLE_FUNCTIONS)[number])) {
       throw new Error(`route-map.json: unknown function "${entry.fn}" for prefix "${prefixOf(p)}"`);
     }
+    const g = group(prefixOf(p));
+    g.fns.add(entry.fn);
     const converted: PathItem = {};
     for (const [method, op] of Object.entries(item)) {
-      converted[method] = method === 'options' || !HTTP_METHODS.has(method) ? op : convertOperation(op, entry.fn);
+      if (method === 'options' || !HTTP_METHODS.has(method)) { converted[method] = op; continue; }
+      converted[method] = convertOperation(op, entry.fn);
+      if (!hasAuthorizer(op)) g.public = true;
     }
-    paths[p] = converted;
+    g.paths[p] = converted;
   }
   for (const p of Object.keys(additions.paths).sort()) {
     const a = additions.paths[p];
@@ -122,7 +184,26 @@ export function generateLambdaSpec(source: Spec, routeMap: RouteMap, additions: 
       item[m] = additionOperation(p, a.fn);
     }
     item.options = optionsMockFor(source, p, a.methods);
-    paths[p] = item;
+    const g = group(prefixOf(p));
+    g.fns.add(a.fn);
+    g.paths[p] = item;
+  }
+
+  const allowHeaders = unionAllowHeaders(source);
+  const paths: Record<string, PathItem> = {};
+  for (const prefix of [...groups.keys()].sort()) {
+    const g = groups.get(prefix)!;
+    if (prefix === '' || g.public || g.fns.size > 1) {
+      for (const p of Object.keys(g.paths)) paths[p] = g.paths[p];
+      continue;
+    }
+    const [fn] = [...g.fns];
+    paths[`/${prefix}`] = greedyItem(source, fn, false, allowHeaders);
+    paths[`/${prefix}/${GREEDY}`] = greedyItem(source, fn, true, allowHeaders);
+  }
+  for (const p of Object.keys(paths)) {
+    const [, prefix, ...rest] = p.split('/');
+    if (rest.length && rest[0] !== GREEDY && `/${prefix}/${GREEDY}` in paths) throw new Error(`${p}: explicit path under the catch-all prefix /${prefix}`);
   }
   const { paths: _omit, ...root } = source;
   return { ...root, 'x-amazon-apigateway-binary-media-types': BINARY_MEDIA_TYPES, paths };

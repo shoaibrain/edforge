@@ -38,6 +38,9 @@ export type EntityType =
   | 'STUDENT'
   // CORE-5.B03 — a guardian's portal account linked to a student
   | 'GUARDIAN_LINK'
+  // #1976 — a guardian's consent in force, and each change to it
+  | 'GUARDIAN_CONSENT'
+  | 'GUARDIAN_CONSENT_EVENT'
   | 'ENROLLMENT'
   | 'ATTENDANCE'
   | 'SCHOOL_ATTENDANCE'
@@ -83,6 +86,9 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  // #1778 — a guardian form and one student's response to it
+  | 'GUARDIAN_FORM'
+  | 'FORM_RESPONSE'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -478,6 +484,24 @@ export const EntityKeyBuilder = {
     warnIfMissing('studentLeaveDay', { schoolId, studentId, date });
     return `STUDENT_LEAVE_DAY#${schoolId}#${studentId}#${date}`;
   },
+  /** #1976 — the consent in force for one guardian of a student at one school (each school is its own controller) and one consent type. */
+  guardianConsent: (studentId: string, schoolId: string, guardianId: string, consentType: string): string => {
+    warnIfMissing('guardianConsent', { studentId, schoolId, guardianId, consentType });
+    return `GUARDIAN_CONSENT#${studentId}#${schoolId}#${guardianId}#${consentType}`;
+  },
+  guardianConsentPrefix: (studentId: string): string => {
+    warnIfMissing('guardianConsentPrefix', { studentId });
+    return `GUARDIAN_CONSENT#${studentId}#`;
+  },
+  /** #1976 — one change to a guardian's consent, never rewritten; sorted by time within the student. */
+  guardianConsentEvent: (studentId: string, schoolId: string, guardianId: string, consentType: string, at: string, eventId: string): string => {
+    warnIfMissing('guardianConsentEvent', { studentId, schoolId, guardianId, consentType, at, eventId });
+    return `GUARDIAN_CONSENT_EVENT#${studentId}#${schoolId}#${guardianId}#${consentType}#${at}#${eventId}`;
+  },
+  guardianConsentEventPrefix: (studentId: string): string => {
+    warnIfMissing('guardianConsentEventPrefix', { studentId });
+    return `GUARDIAN_CONSENT_EVENT#${studentId}#`;
+  },
 
   messageSend: (schoolId: string, sendId: string): string => {
     warnIfMissing('messageSend', { schoolId, sendId });
@@ -496,6 +520,25 @@ export const EntityKeyBuilder = {
     warnIfMissing('reminderMarker', { schoolId, reason, sectionId, date });
     return `MESSAGE_REMINDER#${schoolId}#${reason}#${sectionId}#${date}`;
   },
+  /** #1798 — a system message to families or staff (nudge, alert, reminder). */
+  systemMessage: (schoolId: string, sendId: string): string => {
+    warnIfMissing('systemMessage', { schoolId, sendId });
+    return `SYS_MSG#${schoolId}#${sendId}`;
+  },
+  /** One person's in-app copy of a system message, newest first. */
+  systemInbox: (party: string, schoolId: string, at: string, sendId: string): string => {
+    warnIfMissing('systemInbox', { party, schoolId, at, sendId });
+    return `SYS_INBOX#${party}#${schoolId}#${String(9_999_999_999_999 - Date.parse(at)).padStart(13, '0')}#${sendId}`;
+  },
+  systemInboxPrefix: (party: string, schoolId: string): string => {
+    warnIfMissing('systemInboxPrefix', { party, schoolId });
+    return `SYS_INBOX#${party}#${schoolId}#`;
+  },
+  /** One person's delivery marker for one send; written with attribute_not_exists before any channel step. */
+  messageDelivery: (schoolId: string, sendRef: string, party: string): string => {
+    warnIfMissing('messageDelivery', { schoolId, sendRef, party });
+    return `MSG_DELIVERY#${schoolId}#${sendRef}#${party}`;
+  },
   messagingSettings: (schoolId: string): string => {
     warnIfMissing('messagingSettings', { schoolId });
     return `MESSAGING_SETTINGS#${schoolId}`;
@@ -511,6 +554,18 @@ export const EntityKeyBuilder = {
   messageConsentPrefix: (studentId: string): string => {
     warnIfMissing('messageConsentPrefix', { studentId });
     return `MESSAGE_CONSENT#${studentId}#`;
+  },
+  guardianForm: (schoolId: string, formId: string): string => {
+    warnIfMissing('guardianForm', { schoolId, formId });
+    return `FORM#${schoolId}#${formId}`;
+  },
+  formResponse: (schoolId: string, formId: string, studentId: string): string => {
+    warnIfMissing('formResponse', { schoolId, formId, studentId });
+    return `FORM_RESPONSE#${schoolId}#${formId}#${studentId}`;
+  },
+  formResponsePrefix: (schoolId: string, formId: string): string => {
+    warnIfMissing('formResponsePrefix', { schoolId, formId });
+    return `FORM_RESPONSE#${schoolId}#${formId}#`;
   },
 };
 
