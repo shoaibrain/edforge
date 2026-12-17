@@ -152,6 +152,15 @@ export const FinanceErrors = {
   // #1518 — no due date typed and none of the billed fees has a dueDateRule (400).
   DUE_DATE_REQUIRED: 'DUE_DATE_REQUIRED',
   BILLING_HISTORY_TOO_LARGE: 'BILLING_HISTORY_TOO_LARGE',
+  // #1512 — a price change from a future date while another is still waiting
+  // for its date; cancel that one first (409).
+  FEE_PRICE_CHANGE_PENDING: 'FEE_PRICE_CHANGE_PENDING',
+  // #1512 — the fee was already billed for a period on or after the new
+  // price's date, so that bill would keep the old price (409).
+  FEE_PRICE_CHANGE_BILLED: 'FEE_PRICE_CHANGE_BILLED',
+  // #1512 — the fee's price changes on a date and the billing period does not
+  // name a month or term of the year, so the price in force is unknown (400).
+  FEE_PRICE_PERIOD_UNKNOWN: 'FEE_PRICE_PERIOD_UNKNOWN',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
