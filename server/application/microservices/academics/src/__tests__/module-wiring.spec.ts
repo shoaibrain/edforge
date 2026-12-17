@@ -32,6 +32,9 @@ import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
+import { MessagePrefsController } from '../messaging/prefs/message-prefs.controller';
+import { MessagePrefsService } from '../messaging/prefs/message-prefs.service';
+import { MessagePrefsFlagGuard } from '../messaging/prefs/message-prefs-flag.guard';
 import { SystemInboxController } from '../messaging/system/system-inbox.controller';
 import { SystemMessagesFlagGuard } from '../messaging/system/system-messages-flag.guard';
 import { TransportModule } from '../transport/transport.module';
@@ -705,6 +708,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toContain(SystemMessagesService);
       expect(Reflect.getMetadata('exports', MessagingModule)).toContain(SystemMessagesService);
       expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
+    });
+
+    it('MessagingModule registers the preference and push routes with the store they need (#1798)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagePrefsController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([MessagePrefsService, MessagePrefsFlagGuard, DynamoDBClientService]));
+      expect(Reflect.getMetadata('design:paramtypes', MessagePrefsService)).toEqual([DynamoDBClientService]);
     });
 
     it('MessagingModule registers the system inbox routes with the readers they need (#1798)', () => {
