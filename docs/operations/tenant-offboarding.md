@@ -82,6 +82,14 @@ deployed, `start` still exports and the deletion gate still holds, but the
 school is not yet read-only. Deploy `tenant-template-stack-basic` with or
 before the first real offboarding.
 
+Nonprod check after the controlplane deploy (not yet verified): the
+deprovisioner's service-table `BatchWriteItem` grant may name only the key
+attributes. Confirm on the deployed role with `aws iam
+simulate-principal-policy` and a test tenant that a delete with only
+`tenantId` and `entityKey` is allowed, a put carrying any other attribute is
+refused, and a full deprovision of the test tenant still empties its
+partition.
+
 ## A school's own copy (no offboarding)
 
 A school's TenantAdmin can take a copy of all its data at any time, also
