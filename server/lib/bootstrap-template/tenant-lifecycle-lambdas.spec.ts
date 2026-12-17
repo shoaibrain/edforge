@@ -133,7 +133,13 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     const writes = statements.filter((st: any) => ([] as string[]).concat(st.Action).includes('dynamodb:BatchWriteItem')
       && JSON.stringify(st.Resource).includes('edforge-identity'));
     expect(writes).toHaveLength(1);
+    expect(writes[0].Action).toBe('dynamodb:BatchWriteItem');
     expect(writes[0].Condition).toEqual({ 'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['tenantId', 'entityKey'] } });
+    // Query projects other attributes, so it must never share the attributes condition.
+    const queries = statements.filter((st: any) => ([] as string[]).concat(st.Action).includes('dynamodb:Query')
+      && JSON.stringify(st.Resource).includes('edforge-identity'));
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) expect(JSON.stringify(q.Condition ?? {})).not.toContain('dynamodb:Attributes');
   });
 
   it('#1981: the offboarding function is triggered only by the school data-export rule, with the tenant id from the event', () => {
