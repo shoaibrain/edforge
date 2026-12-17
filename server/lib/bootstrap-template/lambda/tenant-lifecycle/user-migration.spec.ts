@@ -3,7 +3,7 @@ import { migrateUser, migratedAttributes, type UserMigrationEvent } from './user
 const TENANT = 'tenant-a';
 type Cmd = { constructor: { name: string }; input: Record<string, any> };
 
-function cognitoWith(opts: { tag?: string; user?: Record<string, string> | null; enabled?: boolean; auth?: 'ok' | 'challenge' | 'wrong' }) {
+function cognitoWith(opts: { tag?: string; user?: Record<string, string> | null; enabled?: boolean; auth?: 'ok' | 'wrong'; challenge?: string }) {
   const calls: Cmd[] = [];
   return {
     calls,
@@ -21,7 +21,7 @@ function cognitoWith(opts: { tag?: string; user?: Record<string, string> | null;
           };
         case 'InitiateAuthCommand':
           if (opts.auth === 'wrong') throw Object.assign(new Error('x'), { name: 'NotAuthorizedException' });
-          return opts.auth === 'challenge' ? { ChallengeName: 'SOFTWARE_TOKEN_MFA' } : { AuthenticationResult: { IdToken: 't' } };
+          return opts.challenge ? { ChallengeName: opts.challenge } : { AuthenticationResult: { IdToken: 't' } };
         default:
           return {};
       }
@@ -52,10 +52,19 @@ describe('#1785 user-migration trigger', () => {
     expect(c.calls.find((x) => x.constructor.name === 'AdminGetUserCommand')!.input.UserPoolId).toBe('shared-pool');
   });
 
-  it('counts an MFA challenge as a correct password', async () => {
-    const out = await migrateUser(event('UserMigration_Authentication', 'pw'), deps(cognitoWith({ auth: 'challenge' })));
+  it('counts a new-password challenge as a correct password', async () => {
+    const out = await migrateUser(event('UserMigration_Authentication', 'pw'), deps(cognitoWith({ challenge: 'NEW_PASSWORD_REQUIRED' })));
     expect(out.response.finalUserStatus).toBe('CONFIRMED');
   });
+
+  it.each(['SOFTWARE_TOKEN_MFA', 'SMS_MFA', 'EMAIL_OTP', 'SELECT_MFA_TYPE', 'MFA_SETUP'])(
+    'refuses a sign-in that needs a second factor (%s): the user moves through forgot-password instead',
+    async (challenge) => {
+      await expect(migrateUser(event('UserMigration_Authentication', 'pw'), deps(cognitoWith({ challenge })))).rejects.toThrow('User does not exist.');
+      const out = await migrateUser(event('UserMigration_ForgotPassword'), deps(cognitoWith({ challenge })));
+      expect(out.response.userAttributes?.email).toBe('a@example.test');
+    },
+  );
 
   it('keeps an existing stable id rather than the old sub', () => {
     expect(migratedAttributes({ sub: 's', 'custom:edforgeUserId': 'first-sub' })['custom:edforgeUserId']).toBe('first-sub');

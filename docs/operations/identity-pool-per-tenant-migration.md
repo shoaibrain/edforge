@@ -27,7 +27,7 @@ npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/identi
 
 Each step is recorded in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/identity-migrate-tenant-pool-<tenantId>.json` (mode 0600, never committed). A re-run resumes where the last one stopped. Exit codes: 0 done or nothing to do, 2 dry run with steps planned, 3 a precondition failed, 1 error.
 
-Publish only together with the frontend cutover for that tenant.
+Publish only together with the frontend cutover for that tenant. From publish on, the authorizer and the services refuse any token that claims this tenant but comes from another pool, so the tenant's old shared-pool logins stop working at once (within the 5-minute registry cache). Users who have not moved can still move: the trigger checks their password against the shared pool directly.
 
 ## Finishing the move: users who never sign in
 
@@ -59,7 +59,7 @@ This re-enables the shared accounts the tool disabled. It also deletes the tenan
 ... --rollback --confirm-tenant <tenantId>
 ```
 
-This withdraws the pool from `/edforge/tenant-idp/`. The authorizer and the services stop accepting its tokens (within the authorizer's 5-minute set cache plus its 30-second result cache), and identity manages the tenant in the shared pool again. Point the frontend back at the shared pool at the same time. The new pool is kept; delete it by hand once nothing needs it.
+This withdraws the pool from `/edforge/tenant-idp/`, which also lifts the refusal of the tenant's shared-pool logins. The authorizer and the services stop accepting its tokens (within the authorizer's 5-minute set cache plus its 30-second result cache), and identity manages the tenant in the shared pool again. Point the frontend back at the shared pool at the same time. The new pool is kept; delete it by hand once nothing needs it.
 
 What rollback cannot undo:
 
@@ -99,7 +99,7 @@ Floci limits to keep in mind (from `scripts/floci/FIDELITY.md`): token issuers u
 ## Known gaps before the pilot cutover
 
 - The tenant sign-in config read and the frontend change above are not built.
-- TOTP secrets cannot be moved. A user with MFA sets it up again after moving.
+- TOTP secrets cannot be moved. A user whose sign-in needs a second factor is not moved on sign-in (the password alone would get them in); they move through "Forgot password" and set MFA up again.
 - Between publish and `--apply` of the finishing step, identity admin actions on a user who has not moved fail with "user not found". Keep that window short.
 - The nightly reconcile looks guardian ids up in the pool by `sub` (`lookUpInPool`). A moved guardian has a new `sub`, so that informational check can report them until it looks them up by `custom:edforgeUserId` (Cognito cannot filter on a custom attribute; it needs a scan of the pool). Group members are already matched by their stable id.
 - Production tenant pools have deletion protection copied from the shared pool, so deprovisioning a production tenant keeps its pool and emails the operator, who turns protection off and deletes it.
