@@ -15,6 +15,15 @@
  *   HOSTEL_YEAR_ID     its current academic year id
  *   HOSTEL_YEAR_LABEL  that year's label (the fee structure carries it)
  *
+ * This script always writes (there is no read-only mode); the guard checks
+ * the tenant, and that the driver, parent and student tokens belong to it and
+ * are not TenantAdmin tokens, before any write. A feature flag that is off
+ * answers `*_DISABLED` and is reported as a skip.
+ *
+ * Side effects that stay on the test tenant: clean-up removes the child's
+ * existing bus assignment and the driver's bus consent, and one hostel charge
+ * stays on the test boarder's account (a stay's fee line cannot be deleted).
+ *
  * Every record is named `qa-<runId>`. Clean-up ends the trip, withdraws the
  * driver's consent, clears the assignment, ends the stay and deactivates the
  * route, vehicle, residence and fee structure. Output is route templates,
@@ -22,7 +31,7 @@
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { Api, assertTestTenant, FetchLike, flagOf, itemsOf, newRunId, ok, Recorder, renderChecks, statusText, tenantOfToken } from './lib/qa-harness';
+import { Api, assertRoleToken, assertTestTenant, FetchLike, flagOf, itemsOf, newRunId, ok, Recorder, renderChecks, statusText, tenantOfToken } from './lib/qa-harness';
 
 export interface BusHostelInput {
   fetchImpl: FetchLike;
@@ -47,6 +56,8 @@ export async function runBusHostel(input: BusHostelInput): Promise<Recorder> {
   const admin = new Api(input.fetchImpl, input.base, input.tokens.admin);
   const tenant = await admin.get<{ name?: string; tenantTag?: string }>(`/tenants/${tenantOfToken(input.tokens.admin)}`);
   assertTestTenant(ok(tenant) ? tenant.body : undefined, input.confirm);
+  const tenantId = tenantOfToken(input.tokens.admin);
+  for (const p of ['driver', 'parent', 'student'] as const) assertRoleToken(input.tokens[p], tenantId, p);
 
   await bus(rec, input, admin, name);
   await hostel(rec, input, admin, name, today);
@@ -63,6 +74,7 @@ async function bus(rec: Recorder, i: BusHostelInput, admin: Api, name: string): 
   const t = '/academics/transport';
 
   const vehicle = await admin.post<{ vehicleId: string; version?: number }>(`${t}/vehicles`, { schoolId: sid, registrationNumber: name.toUpperCase(), label: name, seats: 20, driverStaffId: i.driverStaffId });
+  if (/_DISABLED$/.test(vehicle.code ?? '')) { rec.skip('bus trip', `flag off (${vehicle.code})`); return; }
   if (!rec.status('POST /transport/vehicles (create)', vehicle, [200, 201]) || !vehicle.body?.vehicleId) return;
   const vehicleId = vehicle.body.vehicleId;
   const route = await admin.post<{ routeId: string; version?: number }>(`${t}/routes`, {
@@ -137,6 +149,11 @@ async function hostel(rec: Recorder, i: BusHostelInput, admin: Api, name: string
   rec.status('POST /residences linking a non-hostel fee is refused', wrong, 400);
 
   const made = await admin.post<{ residenceId: string }>(`${s}/residences`, { name, notes: 'Post-deploy QA, safe to deactivate', hostelFeeStructureId: feeId });
+  if (/_DISABLED$/.test(made.code ?? '')) {
+    rec.skip('hostel fee', `flag off (${made.code})`);
+    await admin.patch(`/finance/schools/${sid}/fee-structures/${feeId}`, { isActive: false });
+    return;
+  }
   if (rec.status('POST /residences (with hostelFeeStructureId)', made, [200, 201]) && made.body?.residenceId) {
     const residenceId = made.body.residenceId;
     const roomId = '00000000-0000-4000-8000-' + name.replace(/\D/g, '').padEnd(12, '0').slice(0, 12);
