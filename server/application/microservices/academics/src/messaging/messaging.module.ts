@@ -9,6 +9,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { MessagesController } from './messages.controller';
 import { StaffMessagesService } from './staff-messages.service';
+import { AbsenceTextsFlagGuard } from './absence-texts-flag.guard';
 import { GuardianMessagesController } from './guardian-messages.controller';
 import { AbsenceTextsService } from './absence-texts.service';
 import { SmsWalletService } from './sms-wallet.service';
@@ -17,6 +18,6 @@ import { SmsWalletService } from './sms-wallet.service';
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [MessagesController, GuardianMessagesController],
-  providers: [StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard],
+  providers: [StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
 })
 export class MessagingModule {}

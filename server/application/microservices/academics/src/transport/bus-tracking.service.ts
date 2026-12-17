@@ -1,0 +1,341 @@
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import type { RequestContext } from '../common/entities/base.entity';
+import { TransportKeys, failedAt } from './transport-rules';
+import type { TransportAssignment, TransportRoute, TransportVehicle } from './transport.service';
+import { BUS_LOCATION_CONSENT_VERSION, BusKeys, fixStale, newestUsableFix, tripExpiry, tripOver, type LocationFix } from './bus-tracking-rules';
+import type { GrantBusConsentBody, StartTripBody, TripLocationsBody } from './bus-tracking.dto';
+
+export interface BusConsent {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'TRANSPORT_LOC_CONSENT';
+  schoolId: string;
+  staffId: string;
+  userId: string;
+  consentVersion: string;
+  status: 'granted' | 'withdrawn';
+  grantedAt?: string;
+  withdrawnAt?: string;
+  updatedAt: string;
+}
+
+export interface LiveTrip {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'TRANSPORT_LIVE';
+  schoolId: string;
+  routeId: string;
+  tripId: string;
+  direction: 'to_school' | 'from_school';
+  driverStaffId: string;
+  driverUserId: string;
+  vehicleId?: string;
+  startedAt: string;
+  latitude?: number;
+  longitude?: number;
+  accuracyM?: number;
+  headingDeg?: number;
+  speedKmh?: number;
+  recordedAt?: string;
+  ttl: number;
+}
+
+export interface TripView {
+  routeId: string;
+  tripId: string;
+  direction: LiveTrip['direction'];
+  startedAt: string;
+  vehicleId?: string;
+  position?: { latitude: number; longitude: number; accuracyM?: number; headingDeg?: number; speedKmh?: number; recordedAt: string };
+  stale: boolean;
+}
+
+export interface StudentBusView {
+  studentId: string;
+  routeId: string;
+  routeName: string;
+  pickupStopId: string;
+  dropStopId: string;
+  stops: TransportRoute['stops'];
+  trip: TripView | null;
+}
+
+/**
+ * #1935 (C4.8) — the live position of a school bus, shared by its driver's
+ * phone with the driver's own consent. The privacy rules are in
+ * bus-tracking-rules.ts. Behind `acadBusTracking` (and `acadTransport`).
+ * A location write costs one conditional update and keeps no history.
+ */
+@Injectable()
+export class BusTrackingService {
+  constructor(
+    private readonly dynamoDb: DynamoDBClientService,
+    private readonly dataScope: DataScopeService,
+    private readonly audit: AcademicAuditService,
+    private readonly identityClient: IdentityClientService,
+  ) {}
+
+  // ── the driver's consent ────────────────────────────────────────────────
+
+  async consent(schoolId: string, context: RequestContext): Promise<{ consentVersion: string; consent: BusConsent | null }> {
+    const client = await this.open(context);
+    const staffId = await this.ownStaffId(schoolId, context);
+    const row = await this.dynamoDb.getItem<BusConsent>(client, context.tenantId, BusKeys.consent(schoolId, staffId), true);
+    return { consentVersion: BUS_LOCATION_CONSENT_VERSION, consent: row };
+  }
+
+  async grantConsent(body: GrantBusConsentBody, context: RequestContext): Promise<BusConsent> {
+    const client = await this.open(context);
+    const staffId = await this.ownStaffId(body.schoolId, context);
+    const now = new Date().toISOString();
+    const row: BusConsent = {
+      tenantId: context.tenantId, entityKey: BusKeys.consent(body.schoolId, staffId), entityType: 'TRANSPORT_LOC_CONSENT',
+      schoolId: body.schoolId, staffId, userId: context.userId, consentVersion: body.consentVersion, status: 'granted', grantedAt: now, updatedAt: now,
+    };
+    await this.audit.commit(client, context, [{ Put: { TableName: this.table(), Item: row } }], [{
+      schoolId: body.schoolId, action: 'TRANSPORT_LOCATION_CONSENT_GRANTED', target: { type: 'transport_location_consent', id: staffId }, after: { consentVersion: body.consentVersion },
+    }]);
+    return row;
+  }
+
+  /** Withdrawing ends every trip this driver is on at the school and deletes its position in the same write. */
+  async withdrawConsent(schoolId: string, context: RequestContext): Promise<BusConsent> {
+    const client = await this.open(context);
+    const staffId = await this.ownStaffId(schoolId, context);
+    const current = await this.dynamoDb.getItem<BusConsent>(client, context.tenantId, BusKeys.consent(schoolId, staffId), true);
+    if (!current || current.status !== 'granted') {
+      throw new NotFoundException({ code: 'TRANSPORT_CONSENT_NOT_GIVEN', message: 'You have not agreed to share your location', meta: {} });
+    }
+    const now = new Date().toISOString();
+    const row: BusConsent = { ...current, status: 'withdrawn', withdrawnAt: now, updatedAt: now };
+    const trips = (await this.liveTrips(client, schoolId, context)).filter((t) => t.driverStaffId === staffId);
+    await this.audit.commit(client, context, [
+      { Put: { TableName: this.table(), Item: row } },
+      ...trips.map((t) => ({ Delete: { TableName: this.table(), Key: this.key(context, t.entityKey) } })),
+    ], [{
+      schoolId, action: 'TRANSPORT_LOCATION_CONSENT_WITHDRAWN', target: { type: 'transport_location_consent', id: staffId },
+      before: { consentVersion: current.consentVersion }, after: { tripsEnded: trips.map((t) => t.tripId) },
+    }]);
+    return row;
+  }
+
+  // ── trips ───────────────────────────────────────────────────────────────
+
+  /**
+   * The route's driver starts a trip. Only the route's driver (or, when the
+   * route names none, its vehicle's driver) with consent given may start one;
+   * a trip still running on the route is refused unless it is past its length.
+   */
+  async startTrip(routeId: string, body: StartTripBody, context: RequestContext): Promise<TripView> {
+    const { schoolId } = body;
+    const client = await this.open(context);
+    const staffId = await this.ownStaffId(schoolId, context);
+    const route = await this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(schoolId, routeId), true);
+    if (!route || !route.isActive) throw new NotFoundException({ code: 'TRANSPORT_ROUTE_NOT_FOUND', message: 'No such route at this school', meta: { routeId } });
+    const vehicle = route.vehicleId
+      ? await this.dynamoDb.getItem<TransportVehicle>(client, context.tenantId, TransportKeys.vehicle(schoolId, route.vehicleId), true)
+      : null;
+    const driver = route.driverStaffId ?? vehicle?.driverStaffId;
+    if (driver !== staffId) {
+      throw new ForbiddenException({ code: 'TRANSPORT_NOT_ROUTE_DRIVER', message: 'Only the driver of this route can share its location', meta: { routeId } });
+    }
+    const consent = await this.dynamoDb.getItem<BusConsent>(client, context.tenantId, BusKeys.consent(schoolId, staffId), true);
+    if (consent?.status !== 'granted' || consent.consentVersion !== BUS_LOCATION_CONSENT_VERSION) {
+      throw new ConflictException({ code: 'TRANSPORT_CONSENT_NEEDED', message: 'Agree to share your location before starting a trip', meta: { consentVersion: BUS_LOCATION_CONSENT_VERSION } });
+    }
+    const startedAt = new Date().toISOString();
+    const trip: LiveTrip = {
+      tenantId: context.tenantId, entityKey: BusKeys.live(schoolId, routeId), entityType: 'TRANSPORT_LIVE', schoolId, routeId,
+      tripId: randomUUID(), direction: body.direction, driverStaffId: staffId, driverUserId: context.userId,
+      ...(route.vehicleId && { vehicleId: route.vehicleId }), startedAt, ttl: tripExpiry(startedAt),
+    };
+    // A trip still running under someone who is no longer the route's driver is handed over:
+    // the route's current driver replaces it, and the old phone's fixes stop matching.
+    const running = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, trip.entityKey, true);
+    const handover = running && !tripOver(running.startedAt, new Date(startedAt)) && running.driverStaffId !== staffId ? running : null;
+    try {
+      await this.audit.commit(client, context, [{ Put: handover
+        ? {
+          TableName: this.table(), Item: trip,
+          ConditionExpression: 'tripId = :old',
+          ExpressionAttributeValues: { ':old': handover.tripId },
+        }
+        : {
+          TableName: this.table(), Item: trip,
+          ConditionExpression: 'attribute_not_exists(entityKey) OR #ttl <= :now',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) },
+        } }], [handover
+        ? { schoolId, action: 'TRANSPORT_TRIP_HANDED_OVER', target: { type: 'transport_route', id: routeId }, before: { tripId: handover.tripId, driverStaffId: handover.driverStaffId }, after: { tripId: trip.tripId, direction: trip.direction } }
+        : { schoolId, action: 'TRANSPORT_TRIP_STARTED', target: { type: 'transport_route', id: routeId }, after: { tripId: trip.tripId, direction: trip.direction } }]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_TRIP_RUNNING', message: 'A trip is already running on this route; end it first', meta: { routeId } });
+      throw error;
+    }
+    return view(trip, new Date());
+  }
+
+  /**
+   * Keeps the newest usable fix of the batch, only on the trip this driver
+   * started and only when newer than the fix held. No audit row per fix: the
+   * position is not a record, and the write is the only cost of a ping.
+   */
+  async recordLocations(routeId: string, tripId: string, body: TripLocationsBody, context: RequestContext): Promise<{ kept: boolean }> {
+    const { schoolId } = body;
+    const client = await this.open(context);
+    const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);
+    const now = new Date();
+    if (!trip || trip.tripId !== tripId || tripOver(trip.startedAt, now)) throw tripEnded(routeId, tripId);
+    if (trip.driverUserId !== context.userId) {
+      throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip can send its location', meta: { tripId } });
+    }
+    const fix = newestUsableFix(body.fixes as LocationFix[], trip.startedAt, now);
+    if (!fix) return { kept: false };
+    const recordedAt = new Date(fix.recordedAt).toISOString();
+    const values: Record<string, unknown> = { ':trip': tripId, ':me': context.userId, ':at': recordedAt, ':lat': fix.latitude, ':lng': fix.longitude };
+    const sets = ['latitude = :lat', 'longitude = :lng', 'recordedAt = :at'];
+    const removes: string[] = [];
+    for (const field of ['accuracyM', 'headingDeg', 'speedKmh'] as const) {
+      if (fix[field] === undefined) removes.push(field);
+      else {
+        sets.push(`${field} = :${field}`);
+        values[`:${field}`] = fix[field];
+      }
+    }
+    try {
+      await client.send(new UpdateCommand({
+        TableName: this.table(),
+        Key: this.key(context, trip.entityKey),
+        UpdateExpression: `SET ${sets.join(', ')}${removes.length ? ` REMOVE ${removes.join(', ')}` : ''}`,
+        ConditionExpression: 'tripId = :trip AND driverUserId = :me AND (attribute_not_exists(recordedAt) OR recordedAt < :at)',
+        ExpressionAttributeValues: values,
+      }));
+    } catch (error) {
+      if ((error as { name?: string }).name === 'ConditionalCheckFailedException') return { kept: false };
+      throw error;
+    }
+    return { kept: true };
+  }
+
+  /** The driver ends the trip, or a transport manager ends a trip left running; the position is deleted. */
+  async endTrip(schoolId: string, routeId: string, tripId: string, context: RequestContext): Promise<void> {
+    const client = await this.open(context);
+    const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);
+    if (!trip || trip.tripId !== tripId) throw tripEnded(routeId, tripId);
+    if (trip.driverUserId !== context.userId && !(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context)).allowed) {
+      throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the transport office, can end it', meta: { tripId } });
+    }
+    try {
+      await this.audit.commit(client, context, [{ Delete: {
+        TableName: this.table(), Key: this.key(context, trip.entityKey),
+        ConditionExpression: 'tripId = :trip', ExpressionAttributeValues: { ':trip': tripId },
+      } }], [{ schoolId, action: 'TRANSPORT_TRIP_ENDED', target: { type: 'transport_route', id: routeId }, after: { tripId, endedBy: trip.driverUserId === context.userId ? 'driver' : 'office' } }]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw tripEnded(routeId, tripId);
+      throw error;
+    }
+  }
+
+  // ── reading ─────────────────────────────────────────────────────────────
+
+  /** Every bus on a trip at the school, for staff who see the whole school. */
+  async liveForSchool(schoolId: string, context: RequestContext): Promise<{ items: TripView[] }> {
+    const client = await this.open(context);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'TRANSPORT_LIVE_SCHOOL_ONLY', message: 'Only school-wide staff see every bus; guardians see their child\'s bus', meta: {} });
+    }
+    const now = new Date();
+    return { items: (await this.liveTrips(client, schoolId, context)).filter((t) => !tripOver(t.startedAt, now)).map((t) => view(t, now)) };
+  }
+
+  /**
+   * The bus of one student's route: its stops, the student's stops, and the
+   * trip with its latest position while one is running. A guardian reaches
+   * only their own children, a teacher only their own students.
+   */
+  async forStudent(schoolId: string, studentId: string, context: RequestContext): Promise<StudentBusView | null> {
+    const client = await this.open(context);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
+      throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student at this school', meta: { studentId } });
+    }
+    const assignment = await this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true);
+    if (!assignment) return null;
+    const [route, trip] = await Promise.all([
+      this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(schoolId, assignment.routeId), true),
+      this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, assignment.routeId), true),
+    ]);
+    if (!route) return null;
+    const now = new Date();
+    return {
+      studentId, routeId: route.routeId, routeName: route.name,
+      pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
+      // Classroom scope (teachers) gets the route but not the live position; see bus-tracking-rules.
+      trip: scope.type !== 'section' && trip && !tripOver(trip.startedAt, now) ? view(trip, now) : null,
+    };
+  }
+
+  // ── helpers ─────────────────────────────────────────────────────────────
+
+  private async open(context: RequestContext): Promise<DynamoDBDocumentClient> {
+    const [transport, tracking] = await Promise.all([academicFlagOn('acadTransport', context.tenantId), academicFlagOn('acadBusTracking', context.tenantId)]);
+    if (!transport || !tracking) {
+      throw new NotFoundException({ code: 'BUS_TRACKING_DISABLED', message: 'Live bus location is not turned on for this school', meta: { flag: 'acadBusTracking' } });
+    }
+    return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /** The caller's own staff record at the school: consent and trips belong to a person, never to whoever asks. */
+  private async ownStaffId(schoolId: string, context: RequestContext): Promise<string> {
+    const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
+    const held = await this.identityClient.getUserRole(context.userId, schoolId, httpContext as never, context.email, context.emailVerified);
+    const staffId = held?.staffId ?? (await this.identityClient.getOwnStaffId(context.userId, context)).staffId;
+    if (!held || !staffId) {
+      throw new ForbiddenException({ code: 'TRANSPORT_NOT_STAFF', message: 'Only a staff member of this school can share a bus location', meta: {} });
+    }
+    return staffId;
+  }
+
+  private liveTrips(client: DynamoDBDocumentClient, schoolId: string, context: RequestContext): Promise<LiveTrip[]> {
+    return queryEveryPage<LiveTrip>(async (startKey, pageSize) => {
+      const r = await this.dynamoDb.query<LiveTrip>(client, context.tenantId, BusKeys.livePrefix(schoolId), undefined, undefined, undefined, pageSize, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, 200);
+  }
+
+  private key(context: RequestContext, entityKey: string) {
+    return { tenantId: context.tenantId, entityKey };
+  }
+
+  private table(): string {
+    return this.dynamoDb.getTableName();
+  }
+}
+
+function tripEnded(routeId: string, tripId: string): ConflictException {
+  return new ConflictException({ code: 'TRANSPORT_TRIP_ENDED', message: 'This trip has ended; stop sending its location', meta: { routeId, tripId } });
+}
+
+function view(t: LiveTrip, now: Date): TripView {
+  return {
+    routeId: t.routeId, tripId: t.tripId, direction: t.direction, startedAt: t.startedAt,
+    ...(t.vehicleId && { vehicleId: t.vehicleId }),
+    ...(t.recordedAt && t.latitude !== undefined && t.longitude !== undefined && {
+      position: {
+        latitude: t.latitude, longitude: t.longitude, recordedAt: t.recordedAt,
+        ...(t.accuracyM !== undefined && { accuracyM: t.accuracyM }),
+        ...(t.headingDeg !== undefined && { headingDeg: t.headingDeg }),
+        ...(t.speedKmh !== undefined && { speedKmh: t.speedKmh }),
+      },
+    }),
+    stale: fixStale(t.recordedAt, now),
+  };
+}
