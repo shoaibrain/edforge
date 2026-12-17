@@ -33,6 +33,8 @@ import enClassList from '../i18n/en/classList.json';
 import neClassList from '../i18n/ne/classList.json';
 import enCertificate from '../i18n/en/certificate.json';
 import neCertificate from '../i18n/ne/certificate.json';
+import enGradeSheet from '../i18n/en/gradeSheet.json';
+import neGradeSheet from '../i18n/ne/gradeSheet.json';
 import enIdCard from '../i18n/en/idCard.json';
 import neIdCard from '../i18n/ne/idCard.json';
 import enAdmitCard from '../i18n/en/admitCard.json';
@@ -61,14 +63,14 @@ export function resolveLabelLanguages(langs: readonly Lang[] | undefined): reado
  * Supported translation namespaces in V1. New doc types append here AND
  * add a bundle entry to BUNDLES below; the loader is otherwise additive.
  */
-export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'idCard' | 'admitCard' | 'seatPlan' | 'invigilation';
+export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'gradeSheet' | 'idCard' | 'admitCard' | 'seatPlan' | 'invigilation';
 
 type Bundle = Record<string, string>;
 type LangBundles = Record<Namespace, Bundle>;
 
 const BUNDLES: Record<Lang, LangBundles> = {
-  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, idCard: enIdCard, admitCard: enAdmitCard, seatPlan: enSeatPlan, invigilation: enInvigilation },
-  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, idCard: neIdCard, admitCard: neAdmitCard, seatPlan: neSeatPlan, invigilation: neInvigilation },
+  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, gradeSheet: enGradeSheet, idCard: enIdCard, admitCard: enAdmitCard, seatPlan: enSeatPlan, invigilation: enInvigilation },
+  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, gradeSheet: neGradeSheet, idCard: neIdCard, admitCard: neAdmitCard, seatPlan: neSeatPlan, invigilation: neInvigilation },
 };
 
 /** Default fallback language when target language is missing a key. */

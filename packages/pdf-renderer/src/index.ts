@@ -75,6 +75,8 @@ export { ClassListPdf, renderClassListPdf } from './documents/ClassListPdf';
 export type { ClassListTemplateConfig, ClassListDocumentData, ClassListRow } from './documents/ClassListPdf';
 export { CertificatePdf, renderCertificatePdf } from './documents/CertificatePdf';
 export type { CertificateDocumentData, CertificateKind } from './documents/CertificatePdf';
+export { GradeSheetPdf, TranscriptPdf, renderGradeSheetPdf, renderTranscriptPdf } from './documents/GradeSheetPdf';
+export type { GradeSheetDocumentData, GradeSheetFormat, GradeSheetStudent, GradeSheetSubject, GradeSheetSubjectPart, GradeSheetTerm, TranscriptDocumentData } from './documents/GradeSheetPdf';
 export { IdCardPdf, renderIdCardPdf, CARD_WIDTH_PT, CARD_HEIGHT_PT, CARDS_PER_SHEET } from './documents/IdCardPdf';
 export type { IdCardData, IdCardDocumentData } from './documents/IdCardPdf';
 export { AdmitCardPdf, renderAdmitCardPdf, ADMIT_CARD_PAPERS_PER_HALF_PAGE } from './documents/AdmitCardPdf';

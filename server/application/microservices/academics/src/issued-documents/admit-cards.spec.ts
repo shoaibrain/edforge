@@ -85,7 +85,7 @@ describe('AdmitCardsService', () => {
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       getAcademicYears: jest.fn().mockResolvedValue([]),
     };
-    const issued = new IssuedDocumentsService(ddb, scope, storage, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any);
+    const issued = new IssuedDocumentsService(ddb, scope, storage, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any, {} as any);
     const idCards = new IdCardsService(ddb, scope, storage, audit, identity, issued);
     const exams: any = { timetable: jest.fn().mockResolvedValue(opts.timetable ?? TIMETABLE) };
     return { svc: new AdmitCardsService(ddb, scope, audit, idCards, issued, exams), ddb, audit, order, exams };

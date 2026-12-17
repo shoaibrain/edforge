@@ -28,6 +28,13 @@ describe('bodies', () => {
     expect(issueDocumentSchema.safeParse({ documentType: 'character_certificate', leavingDate: '2026-12-10' }).success).toBe(false);
     expect(issueDocumentSchema.safeParse({ documentType: 'bonafide_certificate', purpose: 'Bank account' }).success).toBe(true);
     expect(issueDocumentSchema.safeParse({ documentType: 'bonafide_certificate', conduct: 'Good' }).success).toBe(false);
+    const rc = 'eeeeeeee-0000-4000-8000-000000000001';
+    expect(issueDocumentSchema.safeParse({ documentType: 'grade_sheet', resultCardId: rc }).success).toBe(true);
+    expect(issueDocumentSchema.safeParse({ documentType: 'grade_sheet' }).success).toBe(false);
+    expect(issueDocumentSchema.safeParse({ documentType: 'transcript', resultCardId: rc }).success).toBe(false);
+    expect(issueDocumentSchema.safeParse({ documentType: 'transcript', remarks: 'With distinction' }).success).toBe(true);
+    expect(issueDocumentSchema.safeParse({ documentType: 'transcript', conduct: 'Good' }).success).toBe(false);
+    expect(issueDocumentSchema.safeParse({ documentType: 'grade_sheet', resultCardId: rc, lastGradeLevel: '10' }).success).toBe(false);
     expect(issueDocumentSchema.safeParse({ documentType: 'character_certificate', purpose: 'x' }).success).toBe(false);
     expect(issueDocumentSchema.safeParse({ documentType: 'character_certificate', extra: 1 }).success).toBe(false);
   });
@@ -72,7 +79,7 @@ describe('IssuedDocumentsService', () => {
     createdAt: '2026-12-17T00:00:00.000Z', createdBy: 'u-1', ...patch,
   });
 
-  function build(opts: { role?: string; items?: Record<string, any>; rows?: any[]; inScope?: boolean; verify?: any } = {}) {
+  function build(opts: { role?: string; items?: Record<string, any>; rows?: any[]; inScope?: boolean; verify?: any; results?: any } = {}) {
     const items: Record<string, any> = { 'STUDENT#': student, ...opts.items };
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
@@ -101,7 +108,11 @@ describe('IssuedDocumentsService', () => {
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     };
     const verify = opts.verify ?? { docVerifyOn: async () => false, setStatus: async () => undefined };
-    return { svc: new IssuedDocumentsService(ddb, scope, storage, audit, identity, verify), ddb, scope, storage, audit, verify };
+    const results = opts.results ?? {
+      gradeSheet: jest.fn().mockResolvedValue({ format: 'see', term: { academicYear: '2083', gradeLevel: '10', subjects: [{ name: 'Science', creditHours: 4, grade: 'A', gradePoint: 3.6 }], gpa: 3.6, finalGrade: 'A' } }),
+      transcript: jest.fn().mockResolvedValue({ years: [{ academicYear: '2082', subjects: [] }, { academicYear: '2083', subjects: [] }], cumulativeGpa: 3.4 }),
+    };
+    return { svc: new IssuedDocumentsService(ddb, scope, storage, audit, identity, verify, results), ddb, scope, storage, audit, verify, results, identity };
   }
 
   it('is refused while acadIssuedDocuments is off, and for roles outside the school administration', async () => {
@@ -267,5 +278,47 @@ describe('IssuedDocumentsService', () => {
     flags({ acadIssuedDocuments: 'enforce' });
     const { svc } = build({ items: { [issuedDocumentKey(STUDENT, DOC)]: row({ schoolId: 'aaaaaaaa-0000-4000-8000-000000000009' }) } });
     expect(await code(svc.download(SCHOOL, STUDENT, DOC, ctx))).toBe('ISSUED_DOCUMENT_NOT_FOUND');
+  });
+
+  describe('grade-sheets and transcripts (#1858 B7)', () => {
+    const RC = 'eeeeeeee-0000-4000-8000-000000000001';
+    it('are refused while acadResultPapers is off, and read nothing', async () => {
+      flags({ acadIssuedDocuments: 'enforce' });
+      const { svc, results } = build();
+      expect(await code(svc.issue(SCHOOL, STUDENT, { documentType: 'grade_sheet', resultCardId: RC }, ctx))).toBe('RESULT_PAPERS_DISABLED');
+      expect(results.gradeSheet).not.toHaveBeenCalled();
+    });
+
+    it('a grade-sheet prints the published card on its layout template, with a GS serial', async () => {
+      flags({ acadIssuedDocuments: 'enforce', acadResultPapers: 'enforce' });
+      const { svc, results, identity, audit } = build();
+      const out = await svc.issue(SCHOOL, STUDENT, { documentType: 'grade_sheet', resultCardId: RC, issuedOn: '2026-12-17' }, ctx);
+      expect(results.gradeSheet).toHaveBeenCalledWith(expect.anything(), SCHOOL, STUDENT, RC, ctx);
+      expect(identity.getCurrentTemplate).toHaveBeenCalledWith(SCHOOL, 'SEE_GRADE_SHEET', ctx);
+      expect(out.serialNumber).toBe('GS-2083-0001');
+      const doc = audit.commit.mock.calls[0][2][1].Put.Item;
+      expect(doc.content).toMatchObject({ kind: 'grade_sheet', format: 'see', gradeLevel: '10', gpa: 3.6, student: { name: 'Asha Rai', studentNumber: 'S-1' } });
+      expect(doc.content.student.admissionDate).toBeUndefined();
+      expect(doc.look.docType).toBe('SEE_GRADE_SHEET');
+    });
+
+    it('a transcript prints every year with the cumulative GPA on the TRANSCRIPT template', async () => {
+      flags({ acadIssuedDocuments: 'enforce', acadResultPapers: 'enforce' });
+      const { svc, audit, identity } = build();
+      const out = await svc.issue(SCHOOL, STUDENT, { documentType: 'transcript', issuedOn: '2026-12-17' }, ctx);
+      expect(out.serialNumber).toBe('TR-2083-0001');
+      const doc = audit.commit.mock.calls[0][2][1].Put.Item;
+      expect(doc.content).toMatchObject({ kind: 'transcript', cumulativeGpa: 3.4 });
+      expect(doc.content.years).toHaveLength(2);
+      expect(identity.getCurrentTemplate).toHaveBeenCalledWith(SCHOOL, 'TRANSCRIPT', ctx);
+    });
+
+    it('the results service errors pass through unchanged', async () => {
+      flags({ acadIssuedDocuments: 'enforce', acadResultPapers: 'enforce' });
+      const err = Object.assign(new Error('x'), { response: { code: 'RESULT_CARD_NOT_PUBLISHED' } });
+      const { svc, storage } = build({ results: { gradeSheet: jest.fn().mockRejectedValue(err), transcript: jest.fn() } });
+      expect(await code(svc.issue(SCHOOL, STUDENT, { documentType: 'grade_sheet', resultCardId: RC }, ctx))).toBe('RESULT_CARD_NOT_PUBLISHED');
+      expect(storage.put).not.toHaveBeenCalled();
+    });
   });
 });
