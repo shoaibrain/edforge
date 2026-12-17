@@ -88,6 +88,12 @@ export class PortalAccessChangedConsumer {
           return { granted: false, ended: 'none' as const };
         }
         await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
+        // Looked at again once the grant is written: a record that appeared in between settles it.
+        if (d.linkedAt && await roleSync.guardianEndedSince(d.userId, d.toSchoolId, d.studentId, d.linkedAt, context)) {
+          const ended = await roleSync.revokeGuardianGrant(d.userId, d.toSchoolId, d.studentId, context);
+          this.logger.log({ action: 'portal_access_changed.stale_grant_revoked', ended });
+          return { granted: false, ended };
+        }
         return { granted: true, ended: 'none' as const };
       }
       if (d.toSchoolId) await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
