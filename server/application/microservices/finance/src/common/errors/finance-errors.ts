@@ -35,6 +35,10 @@ export const FinanceErrors = {
   PAYMENT_EXCEEDS_ALLOCATABLE: 'PAYMENT_EXCEEDS_ALLOCATABLE',
   PAYMENT_CURRENCY_MISMATCH: 'PAYMENT_CURRENCY_MISMATCH',
   PAYMENT_VOID_NOT_COMPLETED: 'PAYMENT_VOID_NOT_COMPLETED',
+  // #1505 — clearance applies to a completed cheque payment only.
+  PAYMENT_NOT_A_CHEQUE: 'PAYMENT_NOT_A_CHEQUE',
+  // #1505 — a cleared or bounced cheque is settled; the bank's answer is not reopened here.
+  CHEQUE_ALREADY_SETTLED: 'CHEQUE_ALREADY_SETTLED',
   /** A receipt was asked for a payment that never completed (pending, failed, or cancelled unpaid). */
   RECEIPT_NOT_AVAILABLE: 'RECEIPT_NOT_AVAILABLE',
   PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
@@ -302,6 +306,8 @@ export const FinanceErrors = {
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
+  // A route behind a finance runtime switch that is off for the tenant (404).
+  FEATURE_DISABLED: 'FEATURE_DISABLED',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];
