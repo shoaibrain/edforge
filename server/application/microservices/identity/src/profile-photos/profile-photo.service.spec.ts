@@ -90,14 +90,26 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
 });
 
 describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
-  it('stores the key and its uuid as the version, and returns the versioned URL', async () => {
+  it('stores a fresh key and its uuid as the version, and returns the versioned URL', async () => {
     const { service, db } = setup();
     const out = await service.complete(user, { key: userKey }, self);
-    expect(out).toEqual({ photoVersion: V, photoUrl: `/users/user-1/photo?v=${V}` });
+    expect(out.photoVersion).toMatch(/^[0-9a-f-]{36}$/);
+    expect(out.photoVersion).not.toBe(V);
+    expect(out.photoUrl).toBe(`/users/user-1/photo?v=${out.photoVersion}`);
     const [, tenantId, entityKey, expr, values, cond] = db.updateItem.mock.calls[0];
     expect([tenantId, entityKey, cond]).toEqual([T, 'USER#user-1', 'attribute_exists(entityKey)']);
     expect(expr).toContain('SET photoKey = :photoKey, photoVersion = :photoVersion');
-    expect(values).toMatchObject({ ':photoKey': userKey, ':photoVersion': V });
+    expect(values[':photoKey']).toBe(`tenants/${T}/users/user-1/photo/${out.photoVersion}.png`);
+    expect(values[':photoVersion']).toBe(out.photoVersion);
+  });
+
+  it('the key the upload URL signs is never stored or served: the checked bytes go to a new key', async () => {
+    const { service, storage, db } = setup();
+    await service.complete(user, { key: userKey }, self);
+    const written = storage.put.mock.calls.map((c: unknown[]) => c[1]);
+    expect(written).not.toContain(userKey);
+    expect(db.updateItem.mock.calls[0][4][':photoKey']).not.toBe(userKey);
+    expect(written[0]).toBe(db.updateItem.mock.calls[0][4][':photoKey']);
   });
 
   it.each([
@@ -135,12 +147,14 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     expect(db.updateItem).not.toHaveBeenCalled();
   });
 
-  it('#1777: a clean photo gets a 96px square copy beside it and is not rewritten', async () => {
-    const { service, storage } = setup();
+  it('#1777: a clean photo is copied as is to the new key and gets a 96px square copy beside it', async () => {
+    const { service, storage, db } = setup();
     await service.complete(user, { key: userKey }, self);
-    expect(storage.put).toHaveBeenCalledTimes(1);
-    const [jwt, key, body, type] = storage.put.mock.calls[0];
-    expect([jwt, key, type]).toEqual(['jwt', thumbKey, 'image/jpeg']);
+    expect(storage.put).toHaveBeenCalledTimes(2);
+    const newKey = db.updateItem.mock.calls[0][4][':photoKey'];
+    expect(storage.put.mock.calls[0]).toEqual(['jwt', newKey, png, 'image/png']);
+    const [jwt, key, body, type] = storage.put.mock.calls[1];
+    expect([jwt, key, type]).toEqual(['jwt', newKey.replace(/\.png$/, '.w96.jpg'), 'image/jpeg']);
     const meta = await sharp(body).metadata();
     expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 96, 96]);
   });
@@ -152,12 +166,14 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     storage.get.mockResolvedValue({ bytes: gpsJpeg, contentType: 'image/jpeg' });
     await service.complete(user, { key }, self);
     const [, rewrittenKey, body, type] = storage.put.mock.calls[0];
-    expect([rewrittenKey, type]).toEqual([key, 'image/jpeg']);
+    expect(rewrittenKey).toBe(db.updateItem.mock.calls[0][4][':photoKey']);
+    expect(rewrittenKey).not.toBe(key);
+    expect(type).toBe('image/jpeg');
     const meta = await sharp(body).metadata();
     expect(meta.exif).toBeUndefined();
     expect([meta.width, meta.height]).toEqual([240, 320]);
     expect((body as Buffer).includes(Buffer.from('PhoneCo'))).toBe(false);
-    expect(storage.put.mock.calls[1][1]).toBe(`tenants/${T}/users/user-1/photo/${V}.w96.jpg`);
+    expect(storage.put.mock.calls[1][1]).toBe((rewrittenKey as string).replace(/\.jpg$/, '.w96.jpg'));
     expect(storage.put.mock.invocationCallOrder[0]).toBeLessThan(db.updateItem.mock.invocationCallOrder[0]);
   });
 
@@ -171,10 +187,12 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     expect(db.updateItem).not.toHaveBeenCalled();
   });
 
-  it('#1777: a failed 96px write still stores the photo; a failed rewrite does not', async () => {
+  it('#1777: a failed 96px write still stores the photo; a failed save of the photo does not', async () => {
     const ok = setup();
-    ok.storage.put.mockRejectedValue(Object.assign(new Error('slow'), { name: 'SlowDown' }));
-    await expect(ok.service.complete(user, { key: userKey }, self)).resolves.toMatchObject({ photoVersion: V });
+    ok.storage.put.mockImplementation(async (_j: string, key: string) => {
+      if (key.endsWith('.w96.jpg')) throw Object.assign(new Error('slow'), { name: 'SlowDown' });
+    });
+    await expect(ok.service.complete(user, { key: userKey }, self)).resolves.toHaveProperty('photoVersion');
     expect(ok.db.updateItem).toHaveBeenCalled();
 
     const bad = setup();
