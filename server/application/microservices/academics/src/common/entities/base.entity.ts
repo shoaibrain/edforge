@@ -534,6 +534,20 @@ export const EntityKeyBuilder = {
     warnIfMissing('systemInboxPrefix', { party, schoolId });
     return `SYS_INBOX#${party}#${schoolId}#`;
   },
+  /** #1798 — one party's message preferences (`guardian:{userId}`, `student:{id}` or `staff:{id}`, per tenant). */
+  messagePrefs: (party: string): string => {
+    warnIfMissing('messagePrefs', { party });
+    return `MSG_PREFS#${party}`;
+  },
+  /** One browser push subscription of one party; `endpointHash` is the sha256 of the endpoint. */
+  pushSubscription: (party: string, endpointHash: string): string => {
+    warnIfMissing('pushSubscription', { party, endpointHash });
+    return `PUSH_SUB#${party}#${endpointHash}`;
+  },
+  pushSubscriptionPrefix: (party: string): string => {
+    warnIfMissing('pushSubscriptionPrefix', { party });
+    return `PUSH_SUB#${party}#`;
+  },
   /** One person's delivery marker for one send; written with attribute_not_exists before any channel step. */
   messageDelivery: (schoolId: string, sendRef: string, party: string): string => {
     warnIfMissing('messageDelivery', { schoolId, sendRef, party });

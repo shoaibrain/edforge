@@ -256,3 +256,44 @@ export const markSystemMessageReadSchema = z.object({
   deliveredAt: isoDateSchema,
 });
 export type MarkSystemMessageReadDto = z.infer<typeof markSystemMessageReadSchema>;
+
+/** #1798 — one person's message preferences (per user, not per school). */
+const quietTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24 hour');
+export const messagePrefsSchema = z.object({
+  /** Whether this person's devices get push notifications at all. */
+  push: z.boolean(),
+  /** No pushes in this window (school time zone); the message still lands in the inbox. Null = always allowed. */
+  quietHours: z.object({ start: quietTimeSchema, end: quietTimeSchema }).nullable(),
+  /** System message categories this person does not want pushed. */
+  mutedCategories: z.array(systemMessageCategorySchema).max(SYSTEM_MESSAGE_CATEGORY_VALUES.length),
+});
+export type MessagePrefsDto = z.infer<typeof messagePrefsSchema>;
+
+/**
+ * Preferences and push devices belong to the person in the role the request acts in at the
+ * school (a parent, a student or a staff member), so the school names which role that is.
+ */
+export const messagePrefsQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type MessagePrefsQueryDto = z.infer<typeof messagePrefsQuerySchema>;
+export const updateMessagePrefsSchema = messagePrefsSchema.extend({ schoolId: z.string().uuid() });
+export type UpdateMessagePrefsDto = z.infer<typeof updateMessagePrefsSchema>;
+
+/** A browser's push subscription (RFC 8030/8291): the endpoint plus the two keys it hands out. */
+export const pushSubscribeSchema = z.object({
+  schoolId: z.string().uuid(),
+  endpoint: z.string().url().max(600).startsWith('https://'),
+  keys: z.object({
+    p256dh: z.string().regex(/^[A-Za-z0-9_-]{80,100}$/),
+    auth: z.string().regex(/^[A-Za-z0-9_-]{20,30}$/),
+  }),
+});
+export type PushSubscribeDto = z.infer<typeof pushSubscribeSchema>;
+
+export const pushUnsubscribeSchema = z.object({
+  schoolId: z.string().uuid(),
+  endpoint: z.string().url().max(600),
+});
+export type PushUnsubscribeDto = z.infer<typeof pushUnsubscribeSchema>;
+
+export const pushKeySchema = z.object({ publicKey: z.string() });
+export type PushKeyDto = z.infer<typeof pushKeySchema>;

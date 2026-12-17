@@ -199,3 +199,16 @@ GET /academics/audit                   # AcademicAuditAccessGuard delegates to P
 # request names whose inbox it is. Flag acadSystemMessages hides both (404).
 GET /messages/system/inbox
 POST /messages/system/read
+
+# ── The caller's own message settings and push devices (#1798) ─────────────────
+# The party is resolved from the verified token and the role the request acts
+# in at the school (SystemInboxService.party: 403 without a role there, 404
+# without a messaging profile), never from a request field: a person reads and
+# changes only their own preferences and their own browser subscriptions, at
+# most five. The push key route returns a public key. Flag
+# acadMessagePrefs hides all five (404).
+GET /messages/preferences
+PUT /messages/preferences
+GET /messages/push/key
+POST /messages/push/subscriptions
+POST /messages/push/unsubscribe
