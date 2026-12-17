@@ -13,6 +13,10 @@
  *   RES_STUDENT#{student}                      the student's live stay, tenant-wide
  *   RES_LEAVE#{school}#{leave}                 a leave of absence (residential-leave.service.ts)
  *   RES_LEAVE_OPEN#{school}#{student}          only while the student has an open leave
+ *
+ * Hostel fees (residential-fees.service.ts): a residence may link a hostel fee;
+ * each stay there stores the fee and its billed period, with `feeSync` pending
+ * until finance has the period.
  */
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -34,6 +38,7 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { ResidentialFeesService, dayBefore, feePeriods, type StayFee } from './residential-fees.service';
 import type { Student } from '../common/entities/student.entity';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -53,6 +58,7 @@ export interface ResidenceRow {
   restrictedTo?: string[];
   notes?: string;
   isActive: boolean;
+  hostelFeeStructureId?: string;
   /** Counts stays placed here, so a closure racing a placement sees it. */
   placements?: number;
   createdAt: string;
@@ -92,6 +98,8 @@ export interface ResidencyRow {
   endReason?: string;
   movedToResidencyId?: string;
   movedFromResidencyId?: string;
+  fee?: StayFee;
+  feeSync?: 'pending' | 'done';
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -131,6 +139,13 @@ function toResidency(r: ResidencyRow): ResidencyResponseDto {
     ...(r.endReason && { endReason: r.endReason }),
     ...(r.movedToResidencyId && { movedToResidencyId: r.movedToResidencyId }),
     ...(r.movedFromResidencyId && { movedFromResidencyId: r.movedFromResidencyId }),
+    ...(r.fee && {
+      fee: {
+        feeStructureId: r.fee.feeStructureId, from: r.fee.from, sync: r.feeSync ?? 'pending',
+        ...(r.fee.to && { to: r.fee.to }),
+        ...(r.fee.handedOn && { handedOn: true }),
+      },
+    }),
   };
 }
 
@@ -142,6 +157,7 @@ export class ResidentialService {
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
+    private readonly fees: ResidentialFeesService,
   ) {}
 
   // ── residences and rooms ────────────────────────────────────────────
@@ -160,6 +176,7 @@ export class ResidentialService {
 
   async createResidence(schoolId: string, dto: CreateResidenceDto, context: RequestContext): Promise<ResidenceResponseDto> {
     const client = await this.gate(schoolId, context);
+    if (dto.hostelFeeStructureId) await this.checkFee(schoolId, dto.hostelFeeStructureId, context);
     const now = new Date().toISOString();
     const residenceId = randomUUID();
     const row: ResidenceRow = {
@@ -167,10 +184,14 @@ export class ResidentialService {
       residenceId, schoolId, name: dto.name, isActive: true, createdAt: now, updatedAt: now, createdBy: context.userId, updatedBy: context.userId,
       ...(dto.restrictedTo && { restrictedTo: [...new Set(dto.restrictedTo)] }),
       ...(dto.notes && { notes: dto.notes }),
+      ...(dto.hostelFeeStructureId && { hostelFeeStructureId: dto.hostelFeeStructureId }),
     };
     await this.audit.commit(client, context, [
       { Put: { TableName: this.table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-    ], [{ schoolId, action: 'RESIDENCE_CREATED', target: { type: 'residence', id: residenceId }, after: { name: row.name, restrictedTo: row.restrictedTo } }]);
+    ], [{
+      schoolId, action: 'RESIDENCE_CREATED', target: { type: 'residence', id: residenceId },
+      after: { name: row.name, restrictedTo: row.restrictedTo, hostelFeeStructureId: row.hostelFeeStructureId },
+    }]);
     return this.toResidence(row, [], []);
   }
 
@@ -193,6 +214,11 @@ export class ResidentialService {
       if (dto.restrictedTo.length) next.restrictedTo = [...new Set(dto.restrictedTo)];
       else delete next.restrictedTo;
     }
+    if (dto.hostelFeeStructureId === null) delete next.hostelFeeStructureId;
+    else if (dto.hostelFeeStructureId !== undefined && dto.hostelFeeStructureId !== current.hostelFeeStructureId) {
+      await this.checkFee(schoolId, dto.hostelFeeStructureId, context);
+      next.hostelFeeStructureId = dto.hostelFeeStructureId;
+    }
     const placed = current.placements === undefined
       ? { ConditionExpression: 'updatedAt = :was AND attribute_not_exists(#p)', ExpressionAttributeValues: { ':was': current.updatedAt } }
       : { ConditionExpression: 'updatedAt = :was AND #p = :seen', ExpressionAttributeValues: { ':was': current.updatedAt, ':seen': current.placements } };
@@ -200,8 +226,8 @@ export class ResidentialService {
       { Put: { TableName: this.table, Item: next, ...placed, ExpressionAttributeNames: { '#p': 'placements' } } },
     ], [{
       schoolId, action: 'RESIDENCE_UPDATED', target: { type: 'residence', id: residenceId },
-      before: { name: current.name, restrictedTo: current.restrictedTo, isActive: current.isActive },
-      after: { name: next.name, restrictedTo: next.restrictedTo, isActive: next.isActive },
+      before: { name: current.name, restrictedTo: current.restrictedTo, isActive: current.isActive, hostelFeeStructureId: current.hostelFeeStructureId },
+      after: { name: next.name, restrictedTo: next.restrictedTo, isActive: next.isActive, hostelFeeStructureId: next.hostelFeeStructureId },
     }]).catch((e) => { throw failedAt(e).includes(0) ? this.changedMeanwhile() : e; });
     const rooms = await this.all<ResidenceRoomRow>(client, ResidentialKeys.roomPrefix(schoolId, residenceId), context);
     return this.toResidence(next, rooms, holds);
@@ -277,7 +303,8 @@ export class ResidentialService {
     return (await this.all<ResidencyRow>(client, ResidentialKeys.residencyPrefix(schoolId), context))
       .filter((r) => (query.status === 'all' || r.status === query.status)
         && (!query.studentId || r.studentId === query.studentId)
-        && (!query.residenceId || r.residenceId === query.residenceId))
+        && (!query.residenceId || r.residenceId === query.residenceId)
+        && (!query.feeSync || (!!r.fee && r.feeSync === 'pending')))
       .sort((a, b) => b.startDate.localeCompare(a.startDate) || b.createdAt.localeCompare(a.createdAt))
       .map(toResidency);
   }
@@ -288,9 +315,10 @@ export class ResidentialService {
     if (!student || student.gsi1pk !== GSIKeyBuilder.schoolScope(context.tenantId, schoolId) || student.mergedIntoStudentId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${dto.studentId} not found at the school` });
     }
-    const { bed, unchanged } = await this.checkBed(client, schoolId, dto, student, context);
+    const { bed, unchanged, residence } = await this.checkBed(client, schoolId, dto, student, context);
     const now = new Date().toISOString();
     const row = this.newStay(schoolId, dto.studentId, { ...dto, bed }, dto.startDate, now, context, { reason: dto.reason });
+    if (residence.hostelFeeStructureId) Object.assign(row, { fee: { feeStructureId: residence.hostelFeeStructureId, from: dto.startDate }, feeSync: 'pending' });
     try {
       await this.audit.commit(client, context, [
         { Put: { TableName: this.table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -300,7 +328,7 @@ export class ResidentialService {
         this.markStudent(dto.studentId, 'boarder', now, context),
       ], [{
         schoolId, action: 'RESIDENCY_STARTED', target: { type: 'student', id: dto.studentId },
-        after: { residencyId: row.residencyId, residenceId: row.residenceId, roomId: row.roomId, bed: row.bed, startDate: row.startDate },
+        after: { residencyId: row.residencyId, residenceId: row.residenceId, roomId: row.roomId, bed: row.bed, startDate: row.startDate, fee: row.fee },
       }]);
     } catch (e) {
       const at = failedAt(e);
@@ -309,7 +337,8 @@ export class ResidentialService {
       if (at.length) throw this.changedMeanwhile();
       throw e;
     }
-    return toResidency(row);
+    const [sent] = await this.pushFees(client, schoolId, [row], context);
+    return toResidency(sent);
   }
 
   /** Ends the stay on `date` and starts one in the new bed from `date`, in one transaction. */
@@ -320,16 +349,25 @@ export class ResidentialService {
       throw new BadRequestException({ code: 'MOVE_BEFORE_START', message: 'A move cannot be dated before the stay began', meta: { startDate: current.startDate } });
     }
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(current.studentId));
-    const { bed, unchanged } = await this.checkBed(client, schoolId, dto, student ?? undefined, context);
+    const { bed, unchanged, residence } = await this.checkBed(client, schoolId, dto, student ?? undefined, context);
     if (dto.residenceId === current.residenceId && dto.roomId === current.roomId && bed.toUpperCase() === current.bed.toUpperCase()) {
       throw new BadRequestException({ code: 'SAME_BED', message: 'The student is already in this bed' });
     }
     const now = new Date().toISOString();
     const next = this.newStay(schoolId, current.studentId, { ...dto, bed }, dto.date, now, context, { reason: dto.reason, movedFromResidencyId: current.residencyId });
+    const nextFee = residence.hostelFeeStructureId;
+    let endedFee: { fee: StayFee; feeSync: 'pending' | 'done' } | undefined;
+    if (current.fee && nextFee === current.fee.feeStructureId) {
+      endedFee = { fee: { ...current.fee, handedOn: true }, feeSync: 'done' };
+      Object.assign(next, { fee: { feeStructureId: nextFee, from: current.fee.from }, feeSync: current.feeSync ?? 'pending' });
+    } else {
+      if (current.fee) endedFee = { fee: { ...current.fee, to: dayBefore(dto.date) }, feeSync: 'pending' };
+      if (nextFee) Object.assign(next, { fee: { feeStructureId: nextFee, from: dto.date }, feeSync: 'pending' });
+    }
     const openLeave = await this.dynamoDb.getItem<{ leaveId: string }>(client, context.tenantId, ResidentialKeys.openLeave(schoolId, current.studentId));
     try {
       await this.audit.commit(client, context, [
-        this.endUpdate(current, dto.date, 'moved', now, context, next.residencyId),
+        this.endUpdate(current, dto.date, 'moved', now, context, next.residencyId, endedFee),
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.bedHold(schoolId, current.residenceId, current.roomId, current.bed) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
         { Put: { TableName: this.table, Item: next, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         this.holdPut(next),
@@ -354,7 +392,7 @@ export class ResidentialService {
       ], [{
         schoolId, action: 'RESIDENCY_MOVED', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
-        after: { residencyId: next.residencyId, residenceId: next.residenceId, roomId: next.roomId, bed: next.bed, date: dto.date },
+        after: { residencyId: next.residencyId, residenceId: next.residenceId, roomId: next.roomId, bed: next.bed, date: dto.date, fee: next.fee },
         ...(dto.reason && { reason: dto.reason }),
       }]);
     } catch (e) {
@@ -363,7 +401,11 @@ export class ResidentialService {
       if (at.length) throw this.changedMeanwhile();
       throw e;
     }
-    return toResidency(next);
+    const ended: ResidencyRow = {
+      ...current, status: 'ended', endDate: dto.date, endReason: 'moved', movedToResidencyId: next.residencyId, updatedAt: now, updatedBy: context.userId, ...endedFee,
+    };
+    const [, moved] = await this.pushFees(client, schoolId, [ended, next], context);
+    return toResidency(moved);
   }
 
   async end(schoolId: string, residencyId: string, dto: EndResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {
@@ -373,9 +415,10 @@ export class ResidentialService {
       throw new BadRequestException({ code: 'END_BEFORE_START', message: 'A stay cannot end before it began', meta: { startDate: current.startDate } });
     }
     const now = new Date().toISOString();
+    const endedFee = current.fee ? { fee: { ...current.fee, to: dto.endDate }, feeSync: 'pending' as const } : undefined;
     try {
       await this.audit.commit(client, context, [
-        this.endUpdate(current, dto.endDate, dto.reason ?? 'ended', now, context),
+        this.endUpdate(current, dto.endDate, dto.reason ?? 'ended', now, context, undefined, endedFee),
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.bedHold(schoolId, current.residenceId, current.roomId, current.bed) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.studentStay(current.studentId) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
         { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.openLeave(schoolId, current.studentId) }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -392,7 +435,19 @@ export class ResidentialService {
       if (at.length) throw this.changedMeanwhile();
       throw e;
     }
-    return toResidency({ ...current, status: 'ended', endDate: dto.endDate, endReason: dto.reason ?? 'ended', updatedAt: now, updatedBy: context.userId });
+    const [ended] = await this.pushFees(client, schoolId, [{
+      ...current, status: 'ended', endDate: dto.endDate, endReason: dto.reason ?? 'ended', updatedAt: now, updatedBy: context.userId, ...endedFee,
+    }], context);
+    return toResidency(ended);
+  }
+
+  /** Resends a stay's billing period that has not reached finance. */
+  async resendFee(schoolId: string, residencyId: string, context: RequestContext): Promise<ResidencyResponseDto> {
+    const client = await this.gate(schoolId, context);
+    const row = await this.dynamoDb.getItem<ResidencyRow>(client, context.tenantId, ResidentialKeys.residency(schoolId, residencyId));
+    if (!row) throw new NotFoundException({ code: 'RESIDENCY_NOT_FOUND', message: `Residency ${residencyId} not found at the school` });
+    const [sent] = await this.pushFees(client, schoolId, [row], context);
+    return toResidency(sent);
   }
 
   // ── helpers ─────────────────────────────────────────────────────────
@@ -437,7 +492,7 @@ export class ResidentialService {
    */
   private async checkBed(
     client: Client, schoolId: string, place: { residenceId: string; roomId: string; bed: string }, student: Student | undefined, context: RequestContext,
-  ): Promise<{ bed: string; unchanged: TransactItem[] }> {
+  ): Promise<{ bed: string; unchanged: TransactItem[]; residence: ResidenceRow }> {
     const residence = await this.residence(client, schoolId, place.residenceId, context);
     if (residence.restrictedTo?.length && !(student?.gender && residence.restrictedTo.includes(student.gender))) {
       throw new ConflictException({ code: 'RESIDENCE_RESTRICTED', message: 'This residence does not admit this student', meta: { restrictedTo: residence.restrictedTo } });
@@ -449,6 +504,7 @@ export class ResidentialService {
     if (!bed) throw new NotFoundException({ code: 'BED_NOT_FOUND', message: `Bed ${place.bed} is not in room ${room.name}`, meta: { beds: room.beds } });
     return {
       bed,
+      residence,
       unchanged: [
         { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: room.entityKey }, ConditionExpression: 'updatedAt = :was', ExpressionAttributeValues: { ':was': room.updatedAt } } },
         {
@@ -520,20 +576,52 @@ export class ResidentialService {
     };
   }
 
-  private endUpdate(current: ResidencyRow, endDate: string, endReason: string, now: string, context: RequestContext, movedTo?: string) {
+  private endUpdate(
+    current: ResidencyRow, endDate: string, endReason: string, now: string, context: RequestContext, movedTo?: string,
+    fee?: { fee: StayFee; feeSync: 'pending' | 'done' },
+  ) {
     return {
       Update: {
         TableName: this.table,
         Key: { tenantId: context.tenantId, entityKey: current.entityKey },
-        UpdateExpression: `SET #s = :ended, endDate = :end, endReason = :why, updatedAt = :now, updatedBy = :by${movedTo ? ', movedToResidencyId = :to' : ''}`,
+        UpdateExpression: `SET #s = :ended, endDate = :end, endReason = :why, updatedAt = :now, updatedBy = :by${movedTo ? ', movedToResidencyId = :to' : ''}${fee ? ', fee = :fee, feeSync = :sync' : ''}`,
         ConditionExpression: '#s = :active',
         ExpressionAttributeNames: { '#s': 'status' },
         ExpressionAttributeValues: {
           ':ended': 'ended', ':active': 'active', ':end': endDate, ':why': endReason, ':now': now, ':by': context.userId,
           ...(movedTo && { ':to': movedTo }),
+          ...(fee && { ':fee': fee.fee, ':sync': fee.feeSync }),
         },
       },
     };
+  }
+
+  /** The residence may link a hostel fee only with acadHostelFees on, and only one finance confirms. */
+  private async checkFee(schoolId: string, feeStructureId: string, context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadHostelFees', context.tenantId))) {
+      throw new ConflictException({ code: 'HOSTEL_FEES_DISABLED', message: 'Hostel fees are not turned on for this tenant', meta: { flag: 'acadHostelFees' } });
+    }
+    await this.fees.check(schoolId, feeStructureId, context);
+  }
+
+  /**
+   * Sends the billing period of every pending stay given and marks each sent one done,
+   * unless the stay changed since it was read (then it stays pending for the next send).
+   */
+  private async pushFees(client: Client, schoolId: string, rows: ResidencyRow[], context: RequestContext): Promise<ResidencyRow[]> {
+    const pending = rows.filter((r) => r.fee && r.feeSync === 'pending');
+    if (!pending.length) return rows;
+    if (!(await this.fees.send(schoolId, pending.flatMap(feePeriods), context))) return rows;
+    const done = new Set<string>();
+    await Promise.all(pending.map(async (r) => {
+      try {
+        await this.dynamoDb.updateItem(client, context.tenantId, r.entityKey, 'SET feeSync = :done', { ':done': 'done', ':was': r.updatedAt }, 'updatedAt = :was');
+        done.add(r.residencyId);
+      } catch (e) {
+        if ((e as { name?: string })?.name !== 'ConditionalCheckFailedException') throw e;
+      }
+    }));
+    return rows.map((r) => (done.has(r.residencyId) ? { ...r, feeSync: 'done' as const } : r));
   }
 
   private async studentNames(client: Client, ids: string[], context: RequestContext): Promise<Map<string, string>> {
@@ -559,6 +647,7 @@ export class ResidentialService {
       residenceId: r.residenceId, schoolId: r.schoolId, name: r.name, isActive: r.isActive,
       rooms: rooms.length, beds: rooms.reduce((n, m) => n + m.beds.length, 0), occupied: holds.length,
       createdAt: r.createdAt, updatedAt: r.updatedAt,
+      ...(r.hostelFeeStructureId && { hostelFeeStructureId: r.hostelFeeStructureId }),
       ...(r.restrictedTo?.length && { restrictedTo: r.restrictedTo as ResidenceResponseDto['restrictedTo'] }),
       ...(r.notes && { notes: r.notes }),
     };

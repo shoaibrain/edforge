@@ -22,6 +22,9 @@ const BUS = { feeStructureId: 'fs-bus', schoolId: SCHOOL_ID, name: 'Bus Route A'
 const BUS_V2 = { ...BUS, feeStructureId: 'fs-bus-v2', versionParentId: 'fs-bus' };
 const TUITION = { feeStructureId: 'fs-tuition', schoolId: SCHOOL_ID, name: 'Tuition', isActive: true };
 const DELETED = { ...BUS, feeStructureId: 'fs-gone', deletedAt: '2026-01-01T00:00:00.000Z' };
+const HOSTEL = { feeStructureId: 'fs-hostel', schoolId: SCHOOL_ID, name: 'Hostel', feeType: 'hostel', assignmentMode: 'opt_in', isActive: true };
+const HOSTEL_RETIRED = { ...HOSTEL, feeStructureId: 'fs-hostel-old', isActive: false };
+const HOSTEL_BY_GRADE = { ...HOSTEL, feeStructureId: 'fs-hostel-grade', assignmentMode: 'grade' };
 
 const RESERVED = new Set(['status', 'version']);
 
@@ -40,7 +43,7 @@ function applyUpdate(item: Record<string, any>, expr: string, values: Record<str
 
 function harness(opts: { students?: Record<string, string | null>; today?: string } = {}) {
   const table = new Map<string, Record<string, any>>();
-  for (const f of [BUS, BUS_V2, TUITION, DELETED]) table.set(EntityKeyBuilder.feeStructure(SCHOOL_ID, f.feeStructureId), { ...f });
+  for (const f of [BUS, BUS_V2, TUITION, DELETED, HOSTEL, HOSTEL_RETIRED, HOSTEL_BY_GRADE]) table.set(EntityKeyBuilder.feeStructure(SCHOOL_ID, f.feeStructureId), { ...f });
   const audits: any[] = [];
 
   const dynamoDBClient = {
@@ -276,5 +279,64 @@ describe('lists', () => {
       {}, 'GSI2', `TENANT#${TENANT_ID}#STUDENT#s-1`, `FEE_ASSIGNMENT#${SCHOOL_ID}#`, 'begins_with',
       undefined, undefined, undefined, undefined, true, undefined,
     );
+  });
+});
+
+describe('#1947 residential stay periods', () => {
+  const R1 = 'r-1';
+  const R2 = 'r-2';
+  const open = (studentId: string, feeStructureId: string, effectiveFrom: string, residencyId = R1) => ({ residencyId, studentId, feeStructureId, effectiveFrom });
+  const reason = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.reason ?? e.response?.code ?? e.message);
+
+  it('accepts only the school\'s opt-in hostel fee, live when it is checked or opened', async () => {
+    const { service, table } = harness();
+    const apply = (dto: any) => service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [], ...dto }, ctx);
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-hostel'] }))).toBe('ok');
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-bus'] }))).toBe('not_hostel');
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-hostel-grade'] }))).toBe('not_opt_in');
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-missing'] }))).toBe('not_found');
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-hostel-old'] }))).toBe('inactive');
+    expect(await reason(apply({ periods: [open('s-1', 'fs-hostel-old', '2026-04-01')] }))).toBe('inactive');
+    // A retired fee can still close a period it was billing.
+    expect(await reason(apply({ periods: [{ ...open('s-1', 'fs-hostel-old', '2026-04-01'), effectiveTo: '2026-06-30' }] }))).toBe('ok');
+    expect([...table.keys()].filter(k => k.startsWith('FEE_ASSIGNMENT#')).length).toBe(1);
+  });
+
+  it('refuses to open a period for a student the school does not have, writing nothing', async () => {
+    const { service, row } = harness();
+    await expect(service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [open('s-1', 'fs-hostel', '2026-04-01'), open('s-other', 'fs-hostel', '2026-04-01', R2)] }, ctx))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(row('s-1', 'fs-hostel')).toBeUndefined();
+  });
+
+  it('writes each period as given, ends an ended stay, and a resend changes nothing', async () => {
+    const { service, row, audits } = harness();
+    expect(await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [open('s-1', 'fs-hostel', '2026-04-01')] }, ctx)).toEqual({ changed: 1, unchanged: 0 });
+    expect(row('s-1', 'fs-hostel')).toMatchObject({ status: 'active', effectiveFrom: '2026-04-01', residencyId: R1 });
+    expect(assignmentCovers(row('s-1', 'fs-hostel') as any, '2026-05-01')).toBe(true);
+    const closed = { ...open('s-1', 'fs-hostel', '2026-04-01'), effectiveTo: '2026-06-15' };
+    await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [closed] }, ctx);
+    expect(row('s-1', 'fs-hostel')).toMatchObject({ status: 'ended', effectiveTo: '2026-06-15' });
+    expect(assignmentCovers(row('s-1', 'fs-hostel') as any, '2026-07-01')).toBe(false);
+    const before = audits.length;
+    expect(await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [closed] }, ctx)).toEqual({ changed: 0, unchanged: 1 });
+    expect(audits.length).toBe(before);
+    expect(audits.at(-1)).toMatchObject({ action: 'fee_assignment.ended' });
+  });
+
+  it('a late resend for an earlier stay never replaces a later stay\'s period', async () => {
+    const { service, row } = harness();
+    await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [open('s-1', 'fs-hostel', '2026-09-01', R2)] }, ctx);
+    const late = { ...open('s-1', 'fs-hostel', '2026-04-01', R1), effectiveTo: '2026-06-15' };
+    expect(await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [late] }, ctx)).toEqual({ changed: 0, unchanged: 1 });
+    expect(row('s-1', 'fs-hostel')).toMatchObject({ status: 'active', effectiveFrom: '2026-09-01', residencyId: R2 });
+  });
+
+  it('a hand assignment takes the row back from the stay', async () => {
+    const { service, row } = harness();
+    await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [open('s-1', 'fs-hostel', '2026-04-01')] }, ctx);
+    await service.bulk(SCHOOL_ID, 'fs-hostel', { action: 'assign', studentIds: ['s-1'], effectiveFrom: '2026-05-01' } as any, ctx);
+    expect(row('s-1', 'fs-hostel')).toMatchObject({ effectiveFrom: '2026-05-01' });
+    expect(row('s-1', 'fs-hostel')!.residencyId).toBeUndefined();
   });
 });
