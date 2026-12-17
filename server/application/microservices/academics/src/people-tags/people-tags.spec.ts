@@ -44,6 +44,7 @@ function ddbWith(opts: { tags?: any[]; holds?: Record<string, any[]>; students?:
   return {
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: jest.fn().mockReturnValue('tbl'),
+    putItem: jest.fn().mockResolvedValue(undefined),
     getItem: jest.fn().mockImplementation(async (_c: unknown, _t: string, key: string) => {
       if (opts.item && opts.item.entityKey === key) return opts.item;
       return (opts.tags ?? []).find((t) => t.entityKey === key) ?? null;
@@ -390,5 +391,35 @@ describe('tag name claims', () => {
     expect(await code(tags.updateTag(SCHOOL, TAG, { name: 'Hostel' } as any, ctx))).toBe('PEOPLE_TAG_NAME_TAKEN');
     ddb.getItem.mockImplementation(getItem);
     expect(await code(tags.updateTag(SCHOOL, TAG, { name: 'Hostel' } as any, ctx))).toBe('PEOPLE_TAG_VERSION_CONFLICT');
+  });
+});
+
+describe('legacy tag name claims', () => {
+  it('a create first writes the missing claims of existing tags, conditioned', async () => {
+    const { tags, ddb, audit } = build({ tags: [tag(TAG), tag(SECRET)] });
+    ddb.batchGetItems.mockResolvedValue([{ entityKey: `TAG_NAME#${SCHOOL}#welfare` }]);
+    await tags.createTag(SCHOOL, { name: 'Hostel' } as any, ctx);
+    expect(ddb.putItem).toHaveBeenCalledTimes(1);
+    const [, item, condition] = ddb.putItem.mock.calls[0];
+    expect(item).toMatchObject({ entityKey: `TAG_NAME#${SCHOOL}#boarder`, entityType: 'PEOPLE_TAG_NAME', tagId: TAG });
+    expect(condition).toBe('attribute_not_exists(entityKey)');
+    expect(audit.commit).toHaveBeenCalled();
+  });
+
+  it('a claim another request wrote first is ignored; other errors fail the create', async () => {
+    const { tags, ddb } = build({ tags: [tag(TAG)] });
+    ddb.batchGetItems.mockResolvedValue([]);
+    ddb.putItem.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'ConditionalCheckFailedException' }));
+    expect(await code(tags.createTag(SCHOOL, { name: 'Hostel' } as any, ctx))).toBe('ok');
+    ddb.putItem.mockRejectedValueOnce(new Error('boom'));
+    expect(await code(tags.createTag(SCHOOL, { name: 'Day' } as any, ctx))).toBe('boom');
+  });
+
+  it('a rename backfills the other tags\' claims, not its own', async () => {
+    const OTHER = 'bbbbbbbb-0000-4000-8000-000000000009';
+    const { tags, ddb } = build({ tags: [tag(TAG), tag(OTHER, { name: 'Day' })] });
+    ddb.batchGetItems.mockResolvedValue([]);
+    await tags.updateTag(SCHOOL, TAG, { name: 'Hostel' } as any, ctx);
+    expect(ddb.putItem.mock.calls.map((c: any[]) => c[1].entityKey)).toEqual([`TAG_NAME#${SCHOOL}#day`]);
   });
 });
