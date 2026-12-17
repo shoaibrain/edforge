@@ -180,6 +180,8 @@ export const FinanceErrors = {
   // A credit note applies only to its own student's invoices.
   CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
   // A credit note applies only in the invoice's currency.
+  // A bulk issue named more invoices than one request may carry; split the list.
+  BULK_ISSUE_TOO_MANY: 'BULK_ISSUE_TOO_MANY',
   CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
   // Before its effectiveDate, in the school's time zone.
   CREDIT_NOTE_NOT_EFFECTIVE: 'CREDIT_NOTE_NOT_EFFECTIVE',
