@@ -3,8 +3,9 @@ import { mkdir, rm, writeFile, readFile, stat, readdir } from 'node:fs/promises'
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, PutObjectTaggingCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, GetObjectTaggingCommand, HeadObjectCommand, PutObjectCommand, PutObjectTaggingCommand, S3Client } from '@aws-sdk/client-s3';
 import { processClean } from './process';
+import { scannerWritten } from './process-core';
 import {
   DEFINITIONS_PREFIX, DEFINITION_FILES, MAX_SCAN_BYTES, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
 } from './scan-core';
@@ -44,18 +45,19 @@ async function ensureDefinitions(bucket: string): Promise<void> {
 }
 
 interface ScannedObject {
-  verdict: ScanVerdict;
+  verdict: ScanVerdict | 'own_write';
   bytes?: Buffer;
   contentType?: string;
   etag?: string;
   versionId?: string;
-  metadata?: Record<string, string>;
 }
 
 /** Scans the version the HEAD saw; a clean result keeps its bytes for the post-scan steps. */
 export async function scanOne(bucket: string, key: string): Promise<ScannedObject> {
   const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-  const facts = { contentType: head.ContentType, etag: head.ETag, versionId: head.VersionId, metadata: head.Metadata };
+  const facts = { contentType: head.ContentType, etag: head.ETag, versionId: head.VersionId };
+  const tags = await s3.send(new GetObjectTaggingCommand({ Bucket: bucket, Key: key, VersionId: head.VersionId }));
+  if (scannerWritten(tags.TagSet)) return { verdict: 'own_write', ...facts };
   if ((head.ContentLength ?? 0) > MAX_SCAN_BYTES) return { verdict: 'rejected', ...facts };
   await ensureDefinitions(bucket);
   const work = `/tmp/scan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -85,10 +87,11 @@ export async function handler(event: S3Event): Promise<void> {
     if (!isScannable(key)) continue;
     const scanned = await scanOne(bucket, key);
     if (scanned.verdict === 'error') throw new Error(`scan failed for an object in ${bucket}`);
+    if (scanned.verdict === 'own_write') continue;
     let verdict: string = scanned.verdict;
     let detail: Record<string, unknown> = {};
     if (scanned.verdict === 'clean' && scanned.bytes) {
-      const outcome = await processClean(s3, { bucket, key, bytes: scanned.bytes, contentType: scanned.contentType, etag: scanned.etag, versionId: scanned.versionId, metadata: scanned.metadata });
+      const outcome = await processClean(s3, { bucket, key, bytes: scanned.bytes, contentType: scanned.contentType, etag: scanned.etag, versionId: scanned.versionId });
       verdict = outcome.verdict;
       detail = outcome.verdict === 'clean' ? { rewritten: outcome.rewritten, thumbnail: outcome.thumbnail } : outcome.verdict === 'rejected' ? { reason: outcome.reason } : {};
       if (outcome.verdict === 'rejected') await tag(bucket, key, scanned.versionId, 'rejected');

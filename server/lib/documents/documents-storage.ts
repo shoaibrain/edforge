@@ -100,7 +100,7 @@ export class DocumentsStorage extends Construct {
     // its location metadata (in place, If-Match) and writes the 96px copy under .../derived/.
     // Still no delete and no list.
     this.scanFunction.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject', 's3:PutObjectTagging', 's3:PutObjectVersionTagging'],
+      actions: ['s3:GetObject', 's3:GetObjectVersion', 's3:GetObjectTagging', 's3:GetObjectVersionTagging', 's3:PutObject', 's3:PutObjectTagging', 's3:PutObjectVersionTagging'],
       resources: [`${this.bucket.bucketArn}/tenants/*/documents/*`],
     }));
     this.scanFunction.addToRolePolicy(new iam.PolicyStatement({
