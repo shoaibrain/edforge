@@ -24,6 +24,7 @@ import { PlatformStudentCapReader, StudentCapGate } from '@app/auth';
 import { guardianLinkTransaction } from './guardian-link-transaction';
 import { contactLoginClears } from './contacts/contact-login';
 import { guardianUnlinkedItem } from './guardian-unlinked';
+import { guardianGrantItem } from './portal-access-lifecycle';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
@@ -3060,8 +3061,13 @@ export class StudentsService {
       now: new Date().toISOString(),
     });
     const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, [staleUserId]) : [];
-    await this.dynamoDBClient.transactWrite(client, [...items, ...unlinked.map((item) => this.outbox.transactPut(item))]);
-    await Promise.all(unlinked.map((item) => this.outbox.dispatch(item)));
+    // The Parent grant for this child lands with the link (identity, via the outbox).
+    const grant = (await academicFlagOn('acadGuardianLinkGrant', context.tenantId))
+      ? [guardianGrantItem(context.tenantId, userId, studentId, student.primarySchoolId)]
+      : [];
+    const outboxItems = [...unlinked, ...grant];
+    await this.dynamoDBClient.transactWrite(client, [...items, ...outboxItems.map((item) => this.outbox.transactPut(item))]);
+    await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
     this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
     if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, student.primarySchoolId);
 
