@@ -145,6 +145,22 @@ describe('IssuedDocumentsService', () => {
     expect(events[0]).toMatchObject({ action: 'ISSUED_DOCUMENT_ISSUED', after: { serialNumber: 'TC-2083-0001', sha256: out.sha256 } });
   }, 30_000);
 
+  it('skips past a TC number another student already holds, and says so when every try is held', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const counter = serialCounterKey(SCHOOL, 'transfer_certificate', 2083);
+    const held = Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }] });
+    const { svc, audit } = build({ items: { [counter]: { last: 6 } } });
+    audit.commit.mockRejectedValueOnce(held);
+    const out = await svc.issue(SCHOOL, STUDENT, tc, ctx);
+    expect(out.serialNumber).toBe('TC-2083-0008');
+    expect(audit.commit.mock.calls[1][2][0].Update.ExpressionAttributeValues).toMatchObject({ ':last': 6, ':next': 8 });
+
+    const stuck = build({ items: { [counter]: { last: 6 } } });
+    stuck.audit.commit.mockRejectedValue(held);
+    expect(await code(stuck.svc.issue(SCHOOL, STUDENT, tc, ctx))).toBe('TRANSFER_CERTIFICATE_NUMBER_TAKEN');
+    expect(stuck.audit.commit).toHaveBeenCalledTimes(5);
+  });
+
   it('takes the next serial under a condition on the last one, and retries when another issue took it', async () => {
     flags({ acadIssuedDocuments: 'enforce' });
     const counter = serialCounterKey(SCHOOL, 'character_certificate', 2083);
