@@ -7,6 +7,7 @@ const cognitoSend = jest.fn();
 const snsSend = jest.fn();
 const eventsSend = jest.fn();
 const cfnSend = jest.fn();
+const ssmSend = jest.fn();
 
 jest.mock('@aws-sdk/client-cognito-identity-provider', () => {
   const actual = jest.requireActual('@aws-sdk/client-cognito-identity-provider');
@@ -19,6 +20,10 @@ jest.mock('@aws-sdk/client-sns', () => {
 jest.mock('@aws-sdk/client-eventbridge', () => {
   const actual = jest.requireActual('@aws-sdk/client-eventbridge');
   return { ...actual, EventBridgeClient: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => eventsSend(...a) })) };
+});
+jest.mock('@aws-sdk/client-ssm', () => {
+  const actual = jest.requireActual('@aws-sdk/client-ssm');
+  return { ...actual, SSMClient: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => ssmSend(...a) })) };
 });
 jest.mock('@aws-sdk/client-cloudformation', () => {
   const actual = jest.requireActual('@aws-sdk/client-cloudformation');
@@ -69,6 +74,7 @@ function onboarding(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   cognitoSend.mockReset().mockResolvedValue({});
+  ssmSend.mockReset();
   snsSend.mockReset().mockImplementation(async (cmd: Cmd) =>
     name(cmd) === 'CreateTopicCommand' ? { TopicArn: `arn:aws:sns:ap-south-1:111111111111:${cmd.input.Name}` } : {},
   );
@@ -80,7 +86,10 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+  delete process.env.POOL_PER_TENANT;
+});
 
 describe('tenant provisioner', () => {
   it('creates the admin user, group, membership and alert topic, then emits provisionSuccess in the script job envelope', async () => {
@@ -128,6 +137,29 @@ describe('tenant provisioner', () => {
       apiGatewayUrl: 'https://api.example.com/prod',
     });
     expect(calls(snsSend, 'PublishCommand')).toHaveLength(0);
+  });
+
+  it('#1785: with POOL_PER_TENANT on, the admin lands in the tenant\'s own pool and tenantConfig names it', async () => {
+    process.env.POOL_PER_TENANT = 'true';
+    ssmSend.mockImplementation(async (cmd: Cmd) =>
+      name(cmd) === 'GetParameterCommand' ? { Parameter: { Value: JSON.stringify({ userPoolId: 'own-pool', appClientId: 'own-client', tenantId: 'tenant-1' }) } } : {},
+    );
+    const handler = freshHandler();
+    await handler(onboarding());
+
+    const create = calls(cognitoSend, 'AdminCreateUserCommand');
+    expect(create[0].input.UserPoolId).toBe('own-pool');
+    expect(calls(cognitoSend, 'CreateGroupCommand')[0].input.UserPoolId).toBe('own-pool');
+    const detail = JSON.parse(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].Detail);
+    expect(JSON.stringify(detail)).toContain('own-client');
+    expect(JSON.stringify(detail)).not.toContain('client-1');
+  });
+
+  it('#1785: with POOL_PER_TENANT off, the shared pool is used and no parameter is read', async () => {
+    const handler = freshHandler();
+    await handler(onboarding());
+    expect(ssmSend).not.toHaveBeenCalled();
+    expect(calls(cognitoSend, 'AdminCreateUserCommand')[0].input.UserPoolId).toBe('ap-south-1_pool');
   });
 
   it('is idempotent: an existing user and group are not errors, and a retry converges', async () => {

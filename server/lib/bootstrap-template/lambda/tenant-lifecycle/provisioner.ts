@@ -23,6 +23,7 @@ import {
 import { SNSClient, CreateTopicCommand, SubscribeCommand, PublishCommand } from '@aws-sdk/client-sns';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import {
   PermanentFailure,
   PROVISION_FAILURE_STATUS,
@@ -34,6 +35,7 @@ import {
   usernameFor,
   type OnboardingDetail,
 } from './sbt-lifecycle';
+import { ensureTenantPool, poolPerTenant } from './tenant-pool';
 
 const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME ?? '';
 const EVENT_SOURCE = process.env.EVENT_SOURCE ?? 'sbt.application.plane';
@@ -45,6 +47,7 @@ const PROVISIONING_ALERT_TOPIC_ARN = process.env.PROVISIONING_ALERT_TOPIC_ARN ??
 const TENANT_ALERT_TOPIC_PREFIX = process.env.TENANT_ALERT_TOPIC_PREFIX ?? 'edforge-alerts-tenant-';
 
 const cognito = new CognitoIdentityProviderClient({});
+const ssm = new SSMClient({});
 const sns = new SNSClient({});
 const eventBridge = new EventBridgeClient({});
 const cloudFormation = new CloudFormationClient({});
@@ -182,7 +185,8 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
       log('warn', `unknown tenantTag '${detail.tenantTag}' — using production`, ctx);
     }
 
-    const { userPoolId, appClientId } = await tenantStackOutputs();
+    const shared = await tenantStackOutputs();
+    const { userPoolId, appClientId } = poolPerTenant() ? await ensureTenantPool(cognito, ssm, tenantId, shared) : shared;
     const username = usernameFor(email);
     const user = await ensureUser(userPoolId, username, { tenantId, tenantName, email });
     const group = await ensureGroup(userPoolId, tenantId);
@@ -206,7 +210,7 @@ export async function handler(event: EventBridgeEvent<string, OnboardingDetail>)
         tenantConfig: { userPoolId, appClientId, apiGatewayUrl: TENANT_API_URL },
       }),
     );
-    log('info', 'tenant provisioned', { ...ctx, user, group, archetype, tenantTag, alertTopicArn });
+    log('info', 'tenant provisioned', { ...ctx, userPoolId, user, group, archetype, tenantTag, alertTopicArn });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const permanent = err instanceof PermanentFailure;

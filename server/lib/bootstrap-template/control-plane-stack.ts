@@ -185,6 +185,7 @@ export class ControlPlaneStack extends cdk.Stack {
         academics: 'edforge-academics-basic',
         finance: 'edforge-finance-basic',
       },
+      poolPerTenant: process.env.CDK_PARAM_POOL_PER_TENANT === 'true',
       signup: this.auth.createTenantScope
         ? {
             platformTableName: this.platformTable.table.tableName,

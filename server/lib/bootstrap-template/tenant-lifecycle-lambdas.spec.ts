@@ -84,11 +84,26 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     // The CDK log-retention helper legitimately holds logs:* on '*'; none of the lifecycle grants may.
     const lifecycleStatements = statements.filter((s) => !(Array.isArray(s.Action) ? s.Action : [s.Action]).some((a) => a.startsWith('logs:')));
     expect(lifecycleStatements.length).toBeGreaterThan(5);
-    expect(lifecycleStatements.some((s) => s.Resource === '*')).toBe(false);
+    const wildcard = lifecycleStatements.filter((s) => s.Resource === '*');
+    expect(wildcard.map((s) => s.Action).sort()).toEqual(['cognito-idp:CreateUserPool', 'cognito-idp:ListUserPools']);
+    expect(JSON.stringify(wildcard)).toContain('aws:RequestTag/edforge:tenantId');
     const json = JSON.stringify(statements);
     expect(json).toContain('edforge-alerts-tenant-*');
     expect(json).toContain('edforge-provisioning-alerts');
     expect(json).toContain('stack/tenant-template-stack-basic/*');
+  });
+
+  it('#1785: a pool per tenant is off by default and its grants stay on the tenant-idp parameters and user pools', () => {
+    expect(named('edforge-tenant-provisioner').Properties.Environment.Variables.POOL_PER_TENANT).toBe('false');
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown }> } } }>;
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    const grants = (action: string) => statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes(action));
+    for (const action of ['ssm:PutParameter', 'ssm:DeleteParameter']) {
+      expect(grants(action)).toHaveLength(1);
+      expect(JSON.stringify(grants(action)[0].Resource)).toContain('parameter/edforge/tenant-idp/tenant-*');
+    }
+    expect(grants('cognito-idp:DeleteUserPool')).toHaveLength(1);
+    expect(JSON.stringify(grants('cognito-idp:DeleteUserPool')[0].Resource)).toContain('userpool/*');
   });
 
   it('CORE-13.B06: the deprovisioner may clear residue — claim users, analytics rows and tenant objects only', () => {
