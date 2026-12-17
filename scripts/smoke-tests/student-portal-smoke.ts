@@ -17,6 +17,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv } from './lib/require-env';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -27,7 +28,7 @@ import * as path from 'path';
 
 const ID_TOKEN = process.env.ID_TOKEN || '';
 const BASE_URL = requireApiBase('API_BASE_URL');
-const SCHOOL_ID = process.env.SCHOOL_ID || 'd88860fe-306a-4a2e-b76a-b5eee861ff08';
+const SCHOOL_ID = requireEnv('SCHOOL_ID');
 
 if (!ID_TOKEN) {
   console.error('\x1b[31mERROR: ID_TOKEN environment variable is required (must be a Student user JWT).\x1b[0m');

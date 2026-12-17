@@ -3,6 +3,7 @@
  * IEMIS Sprints 0-3 smoke — UAT.
  *
  * Usage:
+ *   IEMIS_SCHOOL_ID=<school-id> API_BASE_URL=<invoke url> \
  *   npx ts-node scripts/smoke-tests/iemis-sprints-0-3.ts
  *   mkdir -p "${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}"
  *   npx ts-node scripts/smoke-tests/iemis-sprints-0-3.ts 2>&1 | tee "${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/smoke-sprint0-3-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD).log"
@@ -11,6 +12,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv } from './lib/require-env';
 import axios from 'axios';
 
 // ── config ─────────────────────────────────────────────────────────────────
@@ -24,11 +26,9 @@ const USER_TOKEN: string = '';
 
 const BASE_URL = requireApiBase('API_BASE_URL');
 
-// UAT tenant: testtenant007 (PABSON/NPL)
-// RAS (emisSchoolCode=170840012) | HPS (emisSchoolCode=170840012) | MES (no code)
-const IEMIS_SCHOOL_ID = '7031d447-313c-4624-a218-00a0d2a793cc'; // RAS
+const IEMIS_SCHOOL_ID = requireEnv('IEMIS_SCHOOL_ID');
 
-/** Optional: a real student UUID in testtenant007. Leave '' to skip S3 PATCH/SSA tests. */
+/** Optional: a real student UUID in the tenant under test. Leave '' to skip S3 PATCH/SSA tests. */
 const STUDENT_ID = '';
 
 // ── helpers ────────────────────────────────────────────────────────────────
