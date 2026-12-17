@@ -300,7 +300,9 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     // Past-due DRAFT is never overdue exposure.
     expect(summary.overdue).toBe(0);
     expect(summary.invoicesByStatus.draft).toBe(2);
-    expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
+    expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
+    expect(summary.draftTotals.byRun.reduce((n, r) => n + r.count, 0)).toBe(2);
+    expect(summary.draftTotals.byRun.reduce((n, r) => n + r.amount, 0)).toBe(1500);
   });
 
   it('excludeDrafts=true explicitly → identical to the default', async () => {
@@ -308,7 +310,7 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
 
     expect(summary.totalInvoiced).toBe(2700);
     expect(summary.outstanding).toBe(2000);
-    expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
+    expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
   });
 
   it('excludeDrafts=false → drafts fold back into totalInvoiced + outstanding (draft-inclusive view)', async () => {
@@ -318,7 +320,7 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     expect(summary.outstanding).toBe(2000 + 1500);
     expect(summary.overdue).toBe(0);          // still never overdue exposure
     expect(summary.invoicesByStatus.draft).toBe(2);
-    expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
+    expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
   });
 
   it('the two excludeDrafts states are cached independently', async () => {

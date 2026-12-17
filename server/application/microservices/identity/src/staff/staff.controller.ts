@@ -249,10 +249,13 @@ export class StaffController {
   @Get('by-email')
   @UseGuards(StaffReadGuard)
   async getStaffByEmail(
-    @Query('email') email: string,
+    @Query('email') email: unknown,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
+    if (typeof email !== 'string' || !email.trim()) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'email is required' });
+    }
     const context = this.buildContext(tenant, req);
     const staff = await this.staffService.getStaffByEmail(email, context);
     if (!staff) {

@@ -44,7 +44,7 @@ export function createRefundRequestEntity(
     invoiceId: string;
     studentId: string;
     amount: number;
-    currency?: string;
+    currency: string;
     reason: string;
   },
   userId: string,
@@ -62,7 +62,7 @@ export function createRefundRequestEntity(
     studentId: data.studentId,
     schoolId,
     amount: data.amount,
-    currency: data.currency || 'NPR',
+    currency: data.currency,
     reason: data.reason,
     requestedBy: userId,
     requestedAt: now,
