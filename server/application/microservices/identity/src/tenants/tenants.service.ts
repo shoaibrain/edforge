@@ -247,8 +247,10 @@ export class TenantsService {
     includeSwitches = false,
   ): Promise<WorkspaceSettingsResponseDto> {
     // #2200 decision 5: opt-in, so finance's own settings reads never wait on academics.
-    const switches = includeSwitches ? resolvedSwitches(context.tenantId, context.jwtToken) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const switches = includeSwitches ? resolvedSwitches(context.tenantId, context.jwtToken) : undefined;
+    // Started after the client exists; if a read below throws first, the unread promise must not reject unhandled.
+    switches?.catch(() => undefined);
     const [found, tenant] = await Promise.all([
       this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings()),
       this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()).then(
