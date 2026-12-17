@@ -11,6 +11,8 @@
  *   RESIDENCY#{school}#{residency}             a dated stay
  *   RES_BED_HOLD#{school}#{residence}#{room}#{BED}   only while a stay is active
  *   RES_STUDENT#{student}                      the student's live stay, tenant-wide
+ *   RES_LEAVE#{school}#{leave}                 a leave of absence (residential-leave.service.ts)
+ *   RES_LEAVE_OPEN#{school}#{student}          only while the student has an open leave
  */
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -39,7 +41,7 @@ type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[numb
 /** Who runs residential life until residence-scoped staff roles exist. */
 export const RESIDENTIAL_MANAGERS: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 
-type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
+export type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 
 export interface ResidenceRow {
   tenantId: string;
@@ -104,11 +106,15 @@ export const ResidentialKeys = {
   bedHold: (schoolId: string, residenceId: string, roomId: string, bed: string) => `RES_BED_HOLD#${schoolId}#${residenceId}#${roomId}#${bed.toUpperCase()}`,
   bedHoldPrefix: (schoolId: string, residenceId?: string) => `RES_BED_HOLD#${schoolId}#${residenceId ? `${residenceId}#` : ''}`,
   studentStay: (studentId: string) => `RES_STUDENT#${studentId}`,
+  leave: (schoolId: string, leaveId: string) => `RES_LEAVE#${schoolId}#${leaveId}`,
+  leavePrefix: (schoolId: string) => `RES_LEAVE#${schoolId}#`,
+  openLeave: (schoolId: string, studentId: string) => `RES_LEAVE_OPEN#${schoolId}#${studentId}`,
+  openLeavePrefix: (schoolId: string) => `RES_LEAVE_OPEN#${schoolId}#`,
 };
 
 interface BedHoldRow { roomId: string; residenceId: string; bed: string; residencyId: string; studentId: string }
 
-const failedAt = (error: unknown): number[] => {
+export const failedAt = (error: unknown): number[] => {
   const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
   if (e?.name !== 'TransactionCanceledException') return [];
   return (e.CancellationReasons ?? []).flatMap((r, i) => (r?.Code === 'ConditionalCheckFailed' ? [i] : []));
@@ -343,6 +349,7 @@ export class ResidentialService {
         this.endUpdate(current, dto.endDate, dto.reason ?? 'ended', now, context),
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.bedHold(schoolId, current.residenceId, current.roomId, current.bed) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.studentStay(current.studentId) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
+        { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.openLeave(schoolId, current.studentId) }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       ], [{
         schoolId, action: 'residency.ended', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
@@ -350,7 +357,9 @@ export class ResidentialService {
         ...(dto.reason && { reason: dto.reason }),
       }]);
     } catch (e) {
-      if (failedAt(e).length) throw this.changedMeanwhile();
+      const at = failedAt(e);
+      if (at.includes(3)) throw new ConflictException({ code: 'RESIDENTIAL_LEAVE_OPEN', message: 'The student has an open leave of absence; close it before ending the stay' });
+      if (at.length) throw this.changedMeanwhile();
       throw e;
     }
     return toResidency({ ...current, status: 'ended', endDate: dto.endDate, endReason: dto.reason ?? 'ended', updatedAt: now, updatedBy: context.userId });
@@ -363,7 +372,7 @@ export class ResidentialService {
   }
 
   /** Flag, then a residential manager with whole-school access. */
-  private async gate(schoolId: string, context: RequestContext): Promise<Client> {
+  async gate(schoolId: string, context: RequestContext): Promise<Client> {
     if (!(await academicFlagOn('acadResidential', context.tenantId))) {
       throw new ConflictException({ code: 'RESIDENTIAL_DISABLED', message: 'Residential life is not turned on for this tenant', meta: { flag: 'acadResidential' } });
     }
