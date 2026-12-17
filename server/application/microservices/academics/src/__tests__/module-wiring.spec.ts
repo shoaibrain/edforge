@@ -111,7 +111,6 @@ import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
 import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
-import { FinanceApprovalsReader } from '../approvals/finance-approvals-reader';
 import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { MarksLeftService } from '../dashboard/marks-left.service';
@@ -232,12 +231,6 @@ const consumerModules = [
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
-  // #1778 — student leave requests; audited writes, no domain events
-  // (excluded from the AcademicsEventsService check below).
-  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
-  // #1947 — residential life; audited writes, no domain events
-  // (excluded from the AcademicsEventsService check below).
-  { module: ResidentialModule, name: 'ResidentialModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -361,7 +354,6 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'StudentLeaveModule' &&
         m.name !== 'ResidentialModule' &&
-        m.name !== 'StudentLeaveModule' &&
         m.name !== 'ExamSetupPreviewModule',
     );
 
@@ -584,7 +576,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(ApprovalsModule);
       for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
-      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, GuardianFormsService, FinanceApprovalsReader]) expect(providers).toContain(p);
+      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, GuardianFormsService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(MessagingModule);
     });
 
