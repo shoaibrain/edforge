@@ -72,7 +72,7 @@ describe('IssuedDocumentsService', () => {
     createdAt: '2026-12-17T00:00:00.000Z', createdBy: 'u-1', ...patch,
   });
 
-  function build(opts: { role?: string; items?: Record<string, any>; rows?: any[]; inScope?: boolean } = {}) {
+  function build(opts: { role?: string; items?: Record<string, any>; rows?: any[]; inScope?: boolean; verify?: any } = {}) {
     const items: Record<string, any> = { 'STUDENT#': student, ...opts.items };
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
@@ -100,7 +100,8 @@ describe('IssuedDocumentsService', () => {
       getSchool: jest.fn().mockResolvedValue({ name: 'Sample School' }),
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     };
-    return { svc: new IssuedDocumentsService(ddb, scope, storage, audit, identity), ddb, scope, storage, audit };
+    const verify = opts.verify ?? { docVerifyOn: async () => false, setStatus: async () => undefined };
+    return { svc: new IssuedDocumentsService(ddb, scope, storage, audit, identity, verify), ddb, scope, storage, audit, verify };
   }
 
   it('is refused while acadIssuedDocuments is off, and for roles outside the school administration', async () => {
@@ -192,6 +193,58 @@ describe('IssuedDocumentsService', () => {
     expect(items[1].Update.Key.entityKey).toBe(copy.entityKey);
     expect(items[2].Delete).toMatchObject({ Key: { entityKey: activeTransferCertificateKey(STUDENT) }, ConditionExpression: 'issuedDocumentId = :id' });
     expect(events[0]).toMatchObject({ action: 'ISSUED_DOCUMENT_REVOKED', after: { duplicatesRevoked: 1 } });
+  });
+
+  const verifyMock = (order: string[] = []): any => ({
+    docVerifyOn: jest.fn(async () => true),
+    mark: jest.fn(async (id: string) => ({ url: `https://verify.example.test/verify/${id}`, contentHash: 'f'.repeat(64) })),
+    put: jest.fn(async () => { order.push('put'); }),
+    setStatus: jest.fn(async (_ids: string[], _t: string, s: string) => { order.push(`status:${s}`); }),
+    discard: jest.fn(async () => { order.push('discard'); }),
+  });
+
+  it('with verification on, prints the verify code, indexes the paper before the commit and keeps the content hash', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const order: string[] = [];
+    const v = verifyMock(order);
+    const { svc, audit } = build({ verify: v });
+    audit.commit.mockImplementation(async () => { order.push('commit'); return 'committed'; });
+    const out = await svc.issue(SCHOOL, STUDENT, tc, ctx);
+    expect(order).toEqual(['put', 'commit']);
+    expect(v.mark).toHaveBeenCalledWith(out.issuedDocumentId, expect.objectContaining({ serialNumber: 'TC-2083-0001' }));
+    expect(v.mark.mock.calls[0][1]).not.toHaveProperty('verifyUrl');
+    expect(v.put).toHaveBeenCalledWith(out.issuedDocumentId, 't', { schoolName: 'Sample School', documentType: 'transfer_certificate', issuedOn: '2026-12-17', contentHash: 'f'.repeat(64) });
+    const stored = audit.commit.mock.calls[0][2][1].Put.Item;
+    expect(stored.contentHash).toBe('f'.repeat(64));
+    expect(stored.content).not.toHaveProperty('verifyUrl');
+  }, 30_000);
+
+  it('removes the index row when the issue does not commit', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const v = verifyMock();
+    const { svc, audit } = build({ verify: v });
+    audit.commit.mockRejectedValueOnce(new Error('boom'));
+    await expect(svc.issue(SCHOOL, STUDENT, tc, ctx)).rejects.toThrow('boom');
+    expect(v.discard).toHaveBeenCalledWith(v.put.mock.calls[0][0], 't');
+  }, 30_000);
+
+  it('marks the original and its duplicates revoked before the commit, and restores them when it fails', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const copyId = 'dddddddd-0000-4000-8000-000000000002';
+    const copy = row({ issuedDocumentId: copyId, entityKey: issuedDocumentKey(STUDENT, copyId), duplicateOf: DOC, duplicateNumber: 1 });
+    const order: string[] = [];
+    const v = verifyMock(order);
+    const ok = build({ items: { [issuedDocumentKey(STUDENT, DOC)]: row(), [copy.entityKey]: copy }, rows: [row(), copy], verify: v });
+    ok.audit.commit.mockImplementation(async () => { order.push('commit'); return 'committed'; });
+    await ok.svc.revoke(SCHOOL, STUDENT, DOC, { reason: 'Wrong' }, ctx);
+    expect(order).toEqual(['status:revoked', 'commit']);
+    expect(v.setStatus).toHaveBeenCalledWith([DOC, copyId], 't', 'revoked');
+
+    const v2 = verifyMock();
+    const bad = build({ items: { [issuedDocumentKey(STUDENT, DOC)]: row() }, rows: [row()], verify: v2 });
+    bad.audit.commit.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+    expect(await code(bad.svc.revoke(SCHOOL, STUDENT, DOC, { reason: 'Wrong' }, ctx))).toBe('DOCUMENT_CHANGED');
+    expect(v2.setStatus.mock.calls.map((c: any[]) => c[2])).toEqual(['revoked', 'valid']);
   });
 
   it('a download writes the audit row before it signs the link, and waits for the scan', async () => {

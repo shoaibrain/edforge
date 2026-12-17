@@ -45,6 +45,7 @@ import { AcademicAuditReaderService } from '../audit/academic-audit-reader.servi
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
 import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
 import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
+import { DocVerifyIndexService } from '../issued-documents/doc-verify-index.service';
 import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
 import { IdCardsService } from '../issued-documents/id-cards.service';
 import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
@@ -688,7 +689,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService]);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService]);
       for (const dep of deps) {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);

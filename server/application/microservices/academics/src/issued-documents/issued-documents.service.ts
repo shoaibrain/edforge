@@ -18,6 +18,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
+import { DocVerifyIndexService } from './doc-verify-index.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Status = IssuedDocumentResponseDto['status'];
@@ -45,6 +46,8 @@ export interface IssuedDocumentEntity extends BaseEntity {
   revokeReason?: string;
   /** Which branding and template version printed this paper. */
   look?: LookStamp;
+  /** SHA-256 of `content` as printed under the verify code; set when the paper carries one. */
+  contentHash?: string;
   isActive: boolean;
 }
 
@@ -150,6 +153,7 @@ export class IssuedDocumentsService {
     private readonly storage: DocumentObjectStorage,
     private readonly audit: AcademicAuditService,
     private readonly identity: IdentityClientService,
+    private readonly verify: DocVerifyIndexService,
   ) {}
 
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<IssuedDocumentListDto> {
@@ -189,12 +193,20 @@ export class IssuedDocumentsService {
 
     // One id for every attempt: a retry re-renders over the same object key, so a clash leaves no extra file.
     const issuedDocumentId = randomUUID();
+    const verifiable = await this.verify.docVerifyOn(context.tenantId);
+    let indexed = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
       const last = counter?.last ?? 0;
       const serialNumber = formatSerial(body.documentType, year, last + 1, look.template.numbering);
       const content = this.content(student, body, serialNumber, issuedOn);
-      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId);
+      const mark = verifiable ? await this.verify.mark(issuedDocumentId, content) : undefined;
+      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId, mark);
+      if (mark) {
+        // Indexed before the commit, so a paper that exists always verifies; an issue that fails removes it again.
+        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash });
+        indexed = true;
+      }
       const isTc = body.documentType === 'transfer_certificate';
       const items: TransactItem[] = [
         counter
@@ -213,6 +225,7 @@ export class IssuedDocumentsService {
         }]);
       } catch (error) {
         if (cancelledAt(error, 0)) continue;
+        if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
         if (isTc && cancelledAt(error, 2)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first' });
         if (isTc && cancelledAt(error, 3)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Another student at this school holds this transfer certificate number', meta: { transferCertificateNumber: serialNumber } });
         throw error;
@@ -220,6 +233,7 @@ export class IssuedDocumentsService {
       this.logger.log(`issued document: type=${body.documentType} schoolId=${schoolId} serial=${serialNumber}`);
       return dto(doc);
     }
+    if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
     throw new ConflictException({ code: 'SERIAL_BUSY', message: 'Another certificate was being issued at the same time; try again' });
   }
 
@@ -233,9 +247,14 @@ export class IssuedDocumentsService {
     const duplicateNumber = (original.duplicates ?? 0) + 1;
     const look = await this.look(schoolId, context, CERTIFICATE_DOC_TYPE[original.documentType]);
     const content: CertificateDocumentData = { ...original.content, duplicateNumber };
+    const duplicateId = randomUUID();
+    const mark = (await this.verify.docVerifyOn(context.tenantId)) ? await this.verify.mark(duplicateId, content) : undefined;
     const doc = await this.store(schoolId, studentId, original.documentType, content, look, context, {
       serialNumber: original.serialNumber, issuedOn: original.issuedOn, duplicateOf: original.issuedDocumentId, duplicateNumber, reissueReason: body.reason,
-    });
+    }, duplicateId, mark);
+    if (mark) {
+      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash });
+    }
     const table = this.dynamoDb.getTableName();
     try {
       await this.audit.commit(client, context, [
@@ -255,6 +274,7 @@ export class IssuedDocumentsService {
         after: { studentId, duplicateId: doc.issuedDocumentId, duplicateNumber, serialNumber: original.serialNumber, reason: body.reason, sha256: doc.sha256 },
       }]);
     } catch (error) {
+      if (mark) await this.verify.discard(duplicateId, context.tenantId);
       if ((error as { name?: string }).name === 'TransactionCanceledException') {
         throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The certificate changed meanwhile; read it again and retry', meta: { issuedDocumentId: original.issuedDocumentId } });
       }
@@ -296,12 +316,16 @@ export class IssuedDocumentsService {
         },
       } as TransactItem] : []),
     ];
+    // Marked revoked before the commit, so a revoked paper never verifies as valid; a failed revoke restores it.
+    const verifyIds = [original.issuedDocumentId, ...copies.map((c) => c.issuedDocumentId)];
+    await this.verify.setStatus(verifyIds, context.tenantId, 'revoked');
     try {
       await this.audit.commit(client, context, items, [{
         schoolId, action: 'ISSUED_DOCUMENT_REVOKED', target: { type: 'issued_document', id: original.issuedDocumentId },
         before: { studentId, serialNumber: original.serialNumber }, after: { reason: body.reason, duplicatesRevoked: copies.length },
       }]);
     } catch (error) {
+      await this.verify.setStatus(verifyIds, context.tenantId, 'valid').catch(() => undefined);
       if ((error as { name?: string }).name === 'TransactionCanceledException') {
         throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The certificate changed meanwhile; read it again and retry', meta: { issuedDocumentId: original.issuedDocumentId } });
       }
@@ -355,8 +379,9 @@ export class IssuedDocumentsService {
     schoolId: string, studentId: string, documentType: IssuedDocumentType, content: CertificateDocumentData, look: Look, context: RequestContext,
     fields: { serialNumber: string; issuedOn: string; duplicateOf?: string; duplicateNumber?: number; reissueReason?: string },
     issuedDocumentId: string = randomUUID(),
+    mark?: { url: string; contentHash: string },
   ): Promise<IssuedDocumentEntity> {
-    const buffer = await renderCertificatePdf({ data: content, template: look.template, branding: look.branding, settings: look.settings });
+    const buffer = await renderCertificatePdf({ data: mark ? { ...content, verifyUrl: mark.url } : content, template: look.template, branding: look.branding, settings: look.settings });
     const storageKey = documentKey({ tenantId: context.tenantId, schoolId, ownerType: 'issued', ownerId: studentId, documentId: issuedDocumentId, version: 1 });
     await this.storage.put(context.jwtToken, storageKey, buffer, 'application/pdf');
     const now = new Date().toISOString();
@@ -371,6 +396,7 @@ export class IssuedDocumentsService {
       storageKey,
       sha256: createHash('sha256').update(buffer).digest('hex'),
       look: look.stamp,
+      ...(mark && { contentHash: mark.contentHash }),
       isActive: true,
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };

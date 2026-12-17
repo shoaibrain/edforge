@@ -9,6 +9,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { IssuedDocumentsService } from './issued-documents.service';
+import { DocVerifyIndexService } from './doc-verify-index.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from './id-cards.controller';
@@ -24,6 +25,7 @@ import { StaffIdCardsService } from './staff-id-cards.service';
   controllers: [IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController],
   providers: [
     IssuedDocumentsService,
+    DocVerifyIndexService,
     IdCardsService,
     StaffIdCardsService,
     AdmitCardsService,
