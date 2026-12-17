@@ -102,9 +102,10 @@ server/application/libs/x.ts' "ALL"
   scope "lockfile runs all jest" "package-lock.json" "ALL"
   scope "jest config runs all jest" "server/application/jest.config.js" "ALL"
   scope "unknown base runs all jest" "ALL" "ALL"
-  if jest_always | grep -qx 'microservices/identity/src/common/services/audited-write.coverage.spec.ts' \
-     && jest_always | grep -qx 'test/cross-tenant-routes.spec.ts' \
-     && ! jest_always | grep -q 'gsi-tenant-prefix'; then
+  always="$(jest_always)"
+  if grep -qx 'microservices/identity/src/common/services/audited-write.coverage.spec.ts' <<<"$always" \
+     && grep -qx 'test/cross-tenant-routes.spec.ts' <<<"$always" \
+     && ! grep -q 'gsi-tenant-prefix' <<<"$always"; then
     echo "ok: source-scanning specs always run"
   else
     echo "FAIL: source-scanning spec list is missing a coverage gate" >&2; fail=1
@@ -251,7 +252,8 @@ if [[ "$F_SERVICES" == 1 ]]; then
     JEST_PATHS=()
   else
     # Guard: the import graph must reach across services (identity role defaults -> academics matrix parity).
-    if ! (cd server/application && npx jest --listTests --findRelatedTests microservices/identity/src/common/entities/role-assignment.entity.ts) | grep -q 'academics/src/common/guards/permission-matrix.spec.ts'; then
+    related="$(cd server/application && npx jest --listTests --findRelatedTests microservices/identity/src/common/entities/role-assignment.entity.ts)"
+    if ! grep -q 'academics/src/common/guards/permission-matrix.spec.ts' <<<"$related"; then
       echo "FAIL: jest --findRelatedTests no longer follows cross-service imports; run the full suite and fix the selection" >&2
       exit 1
     fi
