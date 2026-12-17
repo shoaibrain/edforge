@@ -268,3 +268,21 @@ def test_a_successful_reload_clears_the_backoff():
     ssm.fail = False
     clock.t += 16
     assert a.trusted_clients(PATH) == {POOL: {CLIENT}}
+
+
+def test_issuer_is_the_aws_cognito_url_when_no_base_url_is_set(monkeypatch):
+    monkeypatch.delenv('COGNITO_ISSUER_BASE_URL', raising=False)
+    assert issuer_for('pool-1').startswith('https://cognito-idp.')
+    assert issuer_for('pool-1').endswith('.amazonaws.com/pool-1')
+
+
+def test_issuer_follows_a_local_emulator_base_url(monkeypatch):
+    monkeypatch.setenv('COGNITO_ISSUER_BASE_URL', 'https://floci:4566/')
+    assert issuer_for('pool-1') == 'https://floci:4566/pool-1'
+
+
+def test_a_non_emulator_base_url_is_ignored(monkeypatch):
+    for value in ('https://evil.example.com', 'https://floci.example.com', 'https://localhost.evil.com', 'not a url'):
+        monkeypatch.setenv('COGNITO_ISSUER_BASE_URL', value)
+        assert issuer_for('pool-1').startswith('https://cognito-idp.')
+        assert issuer_for('pool-1').endswith('.amazonaws.com/pool-1')
