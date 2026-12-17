@@ -31,6 +31,7 @@ export * from './grading-policy.schema';
 export * from './classwork.schema';
 export * from './learning-standard.schema';
 export * from './student-document.schema';
+export * from './student-leave.schema';
 export * from './residential.schema';
 export * from './guardian-consent.schema';
 export * from './student-leave.schema';
