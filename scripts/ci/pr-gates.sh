@@ -63,8 +63,14 @@ jest_scope() {
   done <<< "$files"
   echo "${out:-ALL}"
 }
-# Specs that read service folders instead of importing them, so the import graph never selects them.
-JEST_ALWAYS=(test/cross-tenant-routes.spec.ts test/access-harness.spec.ts libs/common-utils/src/academic-flags.spec.ts)
+# Specs that scan source files instead of importing them (coverage gates such as audited-write or the
+# finance event registry), so the import graph misses them. Found at run time, so a new gate is covered
+# without editing this list; relative to server/application. Integration/e2e and the GSI specs (F_GSI) excluded.
+jest_always() {
+  (cd server/application && grep -rlE 'readdirSync|readFileSync|\bglob\b' --include='*.spec.ts' microservices libs test 2>/dev/null) \
+    | grep -vE '(^|/)node_modules/|integration|e2e|gsi-tenant-prefix\.spec|gsi-reads-tenant-bound\.spec' | sort
+  echo test/access-harness.spec.ts
+}
 
 if [[ "$MODE" == "self-test" ]]; then
   fail=0
@@ -96,6 +102,13 @@ server/application/libs/x.ts' "ALL"
   scope "lockfile runs all jest" "package-lock.json" "ALL"
   scope "jest config runs all jest" "server/application/jest.config.js" "ALL"
   scope "unknown base runs all jest" "ALL" "ALL"
+  if jest_always | grep -qx 'microservices/identity/src/common/services/audited-write.coverage.spec.ts' \
+     && jest_always | grep -qx 'test/cross-tenant-routes.spec.ts' \
+     && ! jest_always | grep -q 'gsi-tenant-prefix'; then
+    echo "ok: source-scanning specs always run"
+  else
+    echo "FAIL: source-scanning spec list is missing a coverage gate" >&2; fail=1
+  fi
   exit "$fail"
 fi
 
@@ -243,7 +256,8 @@ if [[ "$F_SERVICES" == 1 ]]; then
       exit 1
     fi
     read -ra JEST_PATHS <<< "$JEST_SCOPE"
-    echo "== service Jest (specs related to ${#JEST_PATHS[@]} changed files, plus ${JEST_ALWAYS[*]}) =="
+    mapfile -t JEST_ALWAYS < <(jest_always)
+    echo "== service Jest (specs related to ${#JEST_PATHS[@]} changed files, plus ${#JEST_ALWAYS[@]} source-scanning specs) =="
     JEST_PATHS=(--findRelatedTests "${JEST_PATHS[@]}" "${JEST_ALWAYS[@]}")
   fi
   (cd server/application && NODE_OPTIONS=--max-old-space-size="${JEST_HEAP_MB:-6144}" npx jest --ci --maxWorkers="${JEST_WORKERS:-4}" "${JEST_PATHS[@]}")
