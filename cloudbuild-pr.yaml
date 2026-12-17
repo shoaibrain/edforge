@@ -3,7 +3,8 @@
 # while the account's Actions billing is blocked.
 #
 # One trigger (Shoaib creates it): GitHub app, event "Pull request", base branch
-# ^main$, config file cloudbuild-pr.yaml, comment control external-contributors-only. Its status check
+# ^main$, config file cloudbuild-pr.yaml, comment control COMMENTS_ENABLED (Shoaib 2026-12-17: a build starts only on a
+# `/gcbrun` PR comment from a writer, to keep within the free build minutes). Its status check
 # is what branch protection should require. Heavy/nightly suites stay in
 # cloudbuild.yaml.
 #
@@ -23,10 +24,27 @@ substitutions:
   _BASE_BRANCH: main
 
 steps:
+  # Stops the build within a minute when its commit is no longer the open PR's head (a newer push,
+  # or the PR closed), so a backlog of queued builds drains fast. Any doubt keeps building.
+  - name: 'python:3.12'
+    id: 'superseded'
+    entrypoint: 'bash'
+    env:
+      - 'REPO=shoaibrain/edforge'
+      - 'PR_NUMBER=$_PR_NUMBER'
+      - 'HEAD_BRANCH=$_HEAD_BRANCH'
+      - 'PROJECT_ID=$PROJECT_ID'
+      - 'COMMIT_SHA=$COMMIT_SHA'
+    args:
+      - '-c'
+      - |
+        python3 -I scripts/ci/failure_report.py --superseded
+
   # The trigger's clone uses git's credential-gcloud.sh helper, which only this image ships
   # (on python:3.12: "'credential-gcloud.sh' is not a git command", build 81e8faeb).
   - name: 'gcr.io/cloud-builders/git'
     id: 'resolve-base'
+    waitFor: ['superseded']
     entrypoint: 'bash'
     env:
       - 'GATE_TIMEOUT=300'
