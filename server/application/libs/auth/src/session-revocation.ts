@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { Logger, UnauthorizedException } from '@nestjs/common';
 import { v5 as uuidv5 } from 'uuid';
+import { stableUserId } from './stable-user-id';
 
 const SESSION_ORIGIN_NAMESPACE = '6f1c2b5e-8d4a-4f3e-9b7a-2c1d0e9f8a7b';
 
@@ -27,9 +28,10 @@ export function revocationClaims(bearer: string): RevocationClaims | null {
     const seg = bearer.split('.')[1];
     if (!seg) return null;
     const payload = JSON.parse(Buffer.from(seg, 'base64').toString('utf8'));
-    if (!payload?.sub || !payload['custom:tenantId']) return null;
+    const userId = payload ? stableUserId(payload) : undefined;
+    if (!userId || !payload['custom:tenantId']) return null;
     return {
-      userId: payload.sub,
+      userId,
       tenantId: payload['custom:tenantId'],
       ...(typeof payload.origin_jti === 'string' && { originJti: payload.origin_jti }),
       tokenHash: createHash('sha256').update(bearer).digest('hex'),
