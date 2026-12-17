@@ -51,7 +51,7 @@ describe('dashboard overview include=setup', () => {
     expect(out.setup!.steps.map((s) => s.key)).toEqual(['schoolProfile', 'gradeLevels', 'academicYear', 'sections', 'staff', 'students', 'fees', 'attendance']);
     expect(out.setup).toMatchObject({ doneCount: 8, complete: true });
     expect(out.setup!.steps.every((s) => s.done === true)).toBe(true);
-    expect(http.get.mock.calls[0][0]).toMatch(/\/finance\/schools\/school-1\/fee-structures\?academicYear=2083&limit=50$/);
+    expect(http.get.mock.calls[0][0]).toMatch(/\/finance\/schools\/school-1\/fee-structures\?academicYear=2083&isActive=true&limit=50$/);
     expect(identity.getSchoolStaff).toHaveBeenCalledWith(SCHOOL, expect.anything(), { role: 'Teacher', limit: 50 });
     expect(out).not.toHaveProperty('attendanceTrend');
   });
