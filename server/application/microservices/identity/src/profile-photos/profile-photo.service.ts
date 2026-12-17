@@ -39,9 +39,9 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  * checked with HeadObject and its key stored on the record with a new
  * version. Reads stream the bytes, cacheable for good at the current `?v=`.
  *
- * #1777 — on complete the bytes must sniff as the named type; a photo with
- * location-capable metadata is rewritten without it, and a 96px copy is
- * written beside it (`<uuid>.w96.jpg`), served at `?size=96` with the same
+ * #1777 — on complete the bytes must sniff as the named type; the photo is
+ * saved under a fresh key (rewritten without location-capable metadata when it
+ * has any), never the key the upload URL signs, and a 96px copy is written beside it (`<uuid>.w96.jpg`), served at `?size=96` with the same
  * access check, falling back to the full photo.
  */
 @Injectable()
@@ -74,7 +74,7 @@ export class ProfilePhotoService {
     if (!match) {
       throw new BadRequestException({ code: 'PHOTO_KEY_INVALID', message: 'The key is not a photo upload for this record' });
     }
-    const [, photoVersion, ext] = match;
+    const ext = match[2];
 
     const head = await this.storage.head(context.jwtToken, dto.key);
     if (!head) {
@@ -88,15 +88,15 @@ export class ProfilePhotoService {
       throw new PayloadTooLargeException({ code: 'PHOTO_TOO_LARGE', message: `A photo may be at most ${PROFILE_PHOTO_MAX_BYTES} bytes` });
     }
 
-    await this.process(dto.key, contentType as PhotoType, context);
+    const served = await this.process(subject, dto.key, ext, contentType as PhotoType, context);
 
     await this.update(
       subject,
       'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by',
-      { ':photoKey': dto.key, ':photoVersion': photoVersion, ':now': new Date().toISOString(), ':by': context.userId },
+      { ':photoKey': served.key, ':photoVersion': served.version, ':now': new Date().toISOString(), ':by': context.userId },
       context,
     );
-    return { photoVersion, photoUrl: photoUrlOf(subject, photoVersion) };
+    return { photoVersion: served.version, photoUrl: photoUrlOf(subject, served.version) };
   }
 
   /** Unlinks the photo; the object stays (the role has no s3:DeleteObject). */
@@ -135,12 +135,15 @@ export class ProfilePhotoService {
   }
 
   /**
-   * Checks the bytes and does the image work before the key is stored. A
-   * rewrite that fails to save fails the request (the location must not stay);
-   * a 96px copy that fails to save is only logged (reads fall back).
+   * Checks the bytes and does the image work, then writes the result under a
+   * fresh key. The upload URL stays valid for its lifetime and points at the
+   * upload key, so that key is never served: whatever is PUT there after this
+   * point is never read. A save that fails fails the request (the location
+   * must not stay); a 96px copy that fails to save is only logged (reads fall
+   * back).
    */
-  private async process(key: string, type: PhotoType, context: RequestContext): Promise<void> {
-    const object = await this.storage.get(context.jwtToken, key);
+  private async process(subject: PhotoSubject, uploadKey: string, ext: string, type: PhotoType, context: RequestContext): Promise<{ key: string; version: string }> {
+    const object = await this.storage.get(context.jwtToken, uploadKey);
     if (!object) {
       throw new BadRequestException({ code: 'PHOTO_NOT_UPLOADED', message: 'Nothing was uploaded under this key' });
     }
@@ -156,12 +159,15 @@ export class ProfilePhotoService {
       }
       throw error;
     }
-    if (prepared.rewritten) await this.storage.put(context.jwtToken, key, prepared.rewritten, type);
+    const version = uuid();
+    const key = `${ProfilePhotoService.prefix(context.tenantId, subject)}${version}.${ext}`;
+    await this.storage.put(context.jwtToken, key, prepared.rewritten ?? object.bytes, type);
     if (prepared.thumbnail) {
       await this.storage.put(context.jwtToken, thumbnailKeyOf(key), prepared.thumbnail, 'image/jpeg').catch((error: Error) => {
         logger.warn(`96px photo copy not saved; reads fall back to the full photo: ${error.name}`);
       });
     }
+    return { key, version };
   }
 
   private assertType(contentType: string): string {
