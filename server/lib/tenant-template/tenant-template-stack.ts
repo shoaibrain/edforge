@@ -877,6 +877,7 @@ export class TenantTemplateStack extends cdk.Stack {
           ],
         })
       );
+      TenantTemplateStack.grantPhotoUploadAccess(abacRole, pdfAssetsBucketName);
       info.environment = info.environment || {};
       info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
       TenantTemplateStack.grantDocumentsAccess(abacRole, info, stack.account, stack.region);
@@ -955,6 +956,24 @@ export class TenantTemplateStack extends cdk.Stack {
   /** The HTTP functions that get the sharp layer: finance (logo optimiser) and identity (#1777 profile photos). */
   static usesSharp(serviceName: string): boolean {
     return serviceName === "finance" || serviceName === "identity";
+  }
+
+  /**
+   * #1777 — profile photos are uploaded under `photo-upload/<tenant>/` on the
+   * PDF-assets bucket, then checked and saved under `tenants/<tenant>/` by
+   * identity. A bucket lifecycle rule expires the upload prefix after a day
+   * (the role cannot delete, so the original bytes do not stay). Tag-scoped
+   * to the caller's tenant, like every other grant on this bucket; no delete,
+   * no list, no tagging.
+   */
+  static grantPhotoUploadAccess(abacRole: iam.Role, pdfAssetsBucketName: string): void {
+    abacRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['s3:PutObject', 's3:GetObject'],
+        resources: [`arn:aws:s3:::${pdfAssetsBucketName}/photo-upload/\${aws:PrincipalTag/tenant}/*`],
+      }),
+    );
   }
 
   /**
