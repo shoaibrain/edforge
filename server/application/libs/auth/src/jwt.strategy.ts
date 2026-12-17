@@ -145,6 +145,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: CognitoJwtPayload): Promise<TenantContext> {
     const pool = await this.pools.resolve(payload.iss);
     this.assertIssuedFor(pool, payload);
+    const ownPool = await this.pools.ownPoolIssuerOf(payload['custom:tenantId']);
+    if (ownPool && ownPool !== payload.iss) {
+      this.logger.warn(`Token for a tenant with its own pool came from another pool, user ${payload.sub}`);
+      throw new UnauthorizedException('Token tenant signs in through its own user pool');
+    }
 
     // Extract User Pool ID from issuer URL
     // Format: https://cognito-idp.{region}.amazonaws.com/{userPoolId}

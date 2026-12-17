@@ -42,6 +42,13 @@ describe('#1785 trusted pools (services)', () => {
     expect(ssm.send).toHaveBeenCalledTimes(2);
   });
 
+  it('names the own pool of a tenant that has one, and nothing for others', async () => {
+    const pools = new TrustedPools(SHARED, REGION, ssmWith([entry('pool-a', 'client-a', 'tenant-a')]));
+    expect(await pools.ownPoolIssuerOf('tenant-a')).toBe(issuerOf(REGION, 'pool-a'));
+    expect(await pools.ownPoolIssuerOf('tenant-b')).toBeUndefined();
+    expect(await pools.ownPoolIssuerOf(undefined)).toBeUndefined();
+  });
+
   it('never lets a parameter re-point the shared pool to a tenant', async () => {
     const pools = new TrustedPools(SHARED, REGION, ssmWith([entry('shared-pool', 'shared-client', 'tenant-a')]));
     expect(await pools.resolve(issuerOf(REGION, 'other'))).toBeUndefined();
