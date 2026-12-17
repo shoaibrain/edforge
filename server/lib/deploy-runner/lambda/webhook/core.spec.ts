@@ -366,6 +366,8 @@ describe('approve and inspect commands', () => {
 
   it('parses only the allowlisted inspect checks', () => {
     expect(parseCommand('/deploy inspect tables')).toEqual({ kind: 'inspect', check: 'tables' });
+    expect(parseCommand('/deploy inspect cost')).toEqual({ kind: 'inspect', check: 'cost' });
+    expect(parseCommand('/deploy inspect logs')).toEqual({ kind: 'inspect', check: 'logs' });
     expect(() => parseCommand('/deploy inspect items')).toThrow(CommandError);
   });
 
