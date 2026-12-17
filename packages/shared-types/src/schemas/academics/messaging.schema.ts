@@ -218,3 +218,41 @@ export const absenceTextSendSchema = z.object({
   sentBy: z.string().optional(),
 });
 export type AbsenceTextSendDto = z.infer<typeof absenceTextSendSchema>;
+
+/** #1798 — the caller's in-app system messages (nudges, alerts, reminders). One-way: nobody replies to them. */
+export const SYSTEM_MESSAGE_CATEGORY_VALUES = ['attendance', 'transport', 'reminder', 'notice', 'billing', 'general'] as const;
+export const systemMessageCategorySchema = z.enum(SYSTEM_MESSAGE_CATEGORY_VALUES);
+export type SystemMessageCategoryDto = z.infer<typeof systemMessageCategorySchema>;
+
+export const systemInboxQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  cursor: z.string().optional(),
+});
+export type SystemInboxQueryDto = z.infer<typeof systemInboxQuerySchema>;
+
+export const systemInboxItemSchema = z.object({
+  sendId: z.string().regex(/^[0-9a-f]{32}$/),
+  category: systemMessageCategorySchema,
+  title: z.string(),
+  body: z.string(),
+  /** An in-app path such as `/transport/routes/{id}`. */
+  link: z.string().optional(),
+  deliveredAt: isoDateSchema,
+  readAt: isoDateSchema.optional(),
+});
+export type SystemInboxItemDto = z.infer<typeof systemInboxItemSchema>;
+
+export const systemInboxSchema = z.object({
+  items: z.array(systemInboxItemSchema),
+  /** Pass back as `cursor` for the next page; absent on the last page. */
+  cursor: z.string().optional(),
+});
+export type SystemInboxDto = z.infer<typeof systemInboxSchema>;
+
+/** A message is named by its `sendId` and the `deliveredAt` the inbox returned for it. */
+export const markSystemMessageReadSchema = z.object({
+  schoolId: z.string().uuid(),
+  sendId: z.string().regex(/^[0-9a-f]{32}$/),
+  deliveredAt: isoDateSchema,
+});
+export type MarkSystemMessageReadDto = z.infer<typeof markSystemMessageReadSchema>;
