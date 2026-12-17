@@ -45,6 +45,7 @@ import {
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
 import { staffOnDate } from '../sections/section-staff';
@@ -122,9 +123,17 @@ export class SectionAttendanceService {
 
   private writer?: AttendanceDayWriter;
 
-  /** ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes through the day-state protocol. */
-  private dayStateOn(context: RequestContext): Promise<boolean> {
-    return academicFlagOn('acadDayState', context.tenantId);
+  private gate?: CutoverGate;
+
+  /**
+   * ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes
+   * through the day-state protocol; #1661: only once the tenant's cutover gate
+   * is recorded, so enforcement cannot start before the parity run passes.
+   */
+  private async dayStateOn(context: RequestContext): Promise<boolean> {
+    if (!(await academicFlagOn('acadDayState', context.tenantId))) return false;
+    this.gate ??= new CutoverGate(this.dynamoDBClient);
+    return this.gate.isOpen(await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), context.tenantId);
   }
 
   private async writeDay(
