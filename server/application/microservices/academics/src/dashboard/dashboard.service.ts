@@ -278,7 +278,7 @@ export class DashboardService {
     const ctx = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
     try {
       const res = await this.http.get<{ items?: unknown[]; hasMore?: boolean }>(
-        `${base}/fee-structures?academicYear=${encodeURIComponent(yearName)}&limit=50`, {}, ctx,
+        `${base}/fee-structures?academicYear=${encodeURIComponent(yearName)}&isActive=true&limit=50`, {}, ctx,
       );
       if (!Array.isArray(res.data?.items)) return null;
       if (res.data.items.length > 0) return true;
