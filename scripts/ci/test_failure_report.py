@@ -30,7 +30,7 @@ class Redact(unittest.TestCase):
     def test_strips_tenant_and_service_identifiers(self):
         text = "\n".join([
             "tenant 3f2b9c1e-8a4d-4c1b-9e2f-0a1b2c3d4e5f failed",
-            "GET https://abc123def4.execute-api.ap-south-1.amazonaws.com/prod/x",
+            "GET https://example.execute-api.ap-south-1.amazonaws.com/prod/x",
             "login https://pilot.auth.ap-south-1.amazoncognito.com/oauth2",
             "pool ap-south-1_AbCdEf123",
             "jwt eyJhbGciOiJI.eyJzdWIiOiIx.sig",

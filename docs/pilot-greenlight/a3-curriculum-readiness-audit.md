@@ -24,7 +24,7 @@ Per closeout entry in [`sprint-closeouts.md`](./sprint-closeouts.md):
 - **A.2.2** — `createCourse` + `updateCourse` in `courses.service.ts` pass through the 3 new fields. Zod pipe enforces enum membership.
 - **A.2.3** — `subject-area-mapper.ts` provides one-way `AcademicSubjectDescriptor → SubjectArea` (Ed-Fi V6 rollup) for the 15 descriptor values.
 - **A.2.4** — `PABSON_COURSE_CATALOG` (21 templates, Grades 4-10) lives in `@aibrains/shared-types/archetype/pabson-courses`.
-- **A.2.5** — Backfill executed on `dev-pabson-primary` school `4209e3d8-d2e2-4e0e-9961-790341c264f4`: **17 CREATE + 4 PATCH all OK; idempotency proven on re-run (19 SKIP + 2 documented WARN, 0 spurious writes)**.
+- **A.2.5** — Backfill executed on `dev-pabson-primary` school `11111111-1111-4111-8111-000000000009`: **17 CREATE + 4 PATCH all OK; idempotency proven on re-run (19 SKIP + 2 documented WARN, 0 spurious writes)**.
 
 ### Verification
 

@@ -94,12 +94,12 @@ describe('finance-job-janitor handler', () => {
       .mockResolvedValueOnce({
         Items: [
           {
-            tenantId: '21aea5da-511f-4dfa-a6f2-6971f63a719f',
+            tenantId: '11111111-1111-4111-8111-000000000003',
             entityKey: 'FINANCE_JOB#f238181f-ec65-4b8c-a655-4ef9ffc06453',
             jobId: 'f238181f-ec65-4b8c-a655-4ef9ffc06453',
             jobType: 'bulk_receipt_pdf_export',
-            schoolId: '4209e3d8-d2e2-4e0e-9961-790341c264f4',
-            operatorId: 'b1736dfa-80d1-70fb-dd92-ca30cbf9a0ca',
+            schoolId: '11111111-1111-4111-8111-000000000009',
+            operatorId: '11111111-1111-4111-8111-000000000014',
             createdAt: '2026-05-12T10:00:00.000Z',
             startedAt: '2026-05-12T10:00:01.000Z',
           },
