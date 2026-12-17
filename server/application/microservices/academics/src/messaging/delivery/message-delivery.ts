@@ -24,7 +24,7 @@ export const DELIVERY_CHUNK_SIZE = 25;
 /** Keeps the outbox item well under DynamoDB's 400 KB item limit. */
 export const MAX_FANOUT_RECIPIENTS = 3000;
 
-export const DELIVERY_CHANNELS = ['push', 'whatsapp', 'sms'] as const;
+export const DELIVERY_CHANNELS = ['in_app', 'push', 'whatsapp', 'sms'] as const;
 export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
 
 /** A party key: `staff:{staffId}`, `guardian:{userId}`, `student:{studentId}` or `office:{schoolId}`. */
