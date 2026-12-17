@@ -158,6 +158,19 @@ Readers query `gsi1sk BETWEEN NOTICE#{now-90d} AND NOTICE#{now}~`, so a notice s
 The read receipt `NOTICE_READ#{schoolId}#{noticeId}#{userId}` populates **no GSI**: a notice's receipts are one base-table prefix query, and a reader's own receipt is a get by key.
 
 Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `NOTICE#` matches.
+### **GSI1 overload — tags and saved groups (#1948, academics table)**
+
+No new GSI. Three base-table prefixes and one GSI1 sort-key prefix:
+
+```
+Tag (PK tenantId, SK TAG#{schoolId}#{tagId})                         no GSI
+Hold (PK tenantId, SK TAG_ASSIGN#{schoolId}#{personType}#{personId}#{tagId})
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = TAG_ASSIGN#{tagId}#{personId}                              (a tag's holders)
+Group (PK tenantId, SK GROUP#{schoolId}#{groupId})                   no GSI
+```
+
+A person's tags are a base-table `begins_with` on `TAG_ASSIGN#{schoolId}#{personType}#{personId}#`; a tag's holders are GSI1 `begins_with 'TAG_ASSIGN#{tagId}#'`. `TAG#` is not a prefix of `TAG_ASSIGN#`, and no existing GSI1 sort key starts with `TAG`. Rule groups are resolved on read (the school's `STUDENT#` rows on GSI1, plus the named tags' holders and `SEC_ENROLL#` rosters), so membership is never fanned out into rows. A static group keeps at most 2,000 member ids in its own row (about 80 KB). Key builders: `EntityKeyBuilder.peopleTag` / `peopleTagAssignment` / `peopleGroup` in `academics/src/common/entities/base.entity.ts`; key strings pinned by `people-tags/people-tags.spec.ts`.
 
 ## Next free slot after Sprint D.3 Phase 2
 
