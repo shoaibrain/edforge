@@ -55,11 +55,18 @@ describe('DocumentObjectStorage.inspect', () => {
     expect(seen).not.toContain('HeadObjectCommand');
   });
 
-  it('a clean image the scanner rewrote reports its uploaded length', async () => {
+  it('a clean image the scanner rewrote reports its uploaded length, read from the scanner tag', async () => {
+    const s = new DocumentObjectStorage(async () => clientWith((c) => (c.constructor.name === 'HeadObjectCommand'
+      ? { ContentType: 'image/jpeg', ContentLength: 700 }
+      : { TagSet: [{ Key: 'scan', Value: 'clean' }, { Key: 'edforge-source-length', Value: '1000' }] })) as never);
+    expect(await s.inspect('j', 'k')).toEqual({ contentType: 'image/jpeg', contentLength: 1000, scan: 'clean' });
+  });
+
+  it('object metadata naming a length is never trusted', async () => {
     const s = new DocumentObjectStorage(async () => clientWith((c) => (c.constructor.name === 'HeadObjectCommand'
       ? { ContentType: 'image/jpeg', ContentLength: 700, Metadata: { 'edforge-processed': '1', 'edforge-source-length': '1000' } }
       : { TagSet: [{ Key: 'scan', Value: 'clean' }] })) as never);
-    expect(await s.inspect('j', 'k')).toEqual({ contentType: 'image/jpeg', contentLength: 1000, scan: 'clean' });
+    expect(await s.inspect('j', 'k')).toEqual({ contentType: 'image/jpeg', contentLength: 700, scan: 'clean' });
   });
 
   it('fails when the bucket is not configured', async () => {
@@ -71,13 +78,13 @@ describe('DocumentObjectStorage.inspect', () => {
 
 describe('uploadedLength (#1844 D3)', () => {
   it('a rewritten image reports the length the upload announced', () => {
-    expect(uploadedLength(900, { 'edforge-processed': '1', 'edforge-source-length': '1200' })).toBe(1200);
+    expect(uploadedLength(900, [{ Key: 'scan', Value: 'clean' }, { Key: 'edforge-source-length', Value: '1200' }])).toBe(1200);
   });
 
-  it('without the processed marker, or with a bad value, the stored length stands', () => {
-    expect(uploadedLength(900, { 'edforge-source-length': '1200' })).toBe(900);
-    expect(uploadedLength(900, { 'edforge-processed': '1', 'edforge-source-length': 'abc' })).toBe(900);
-    expect(uploadedLength(900, { 'edforge-processed': '1', 'edforge-source-length': '-4' })).toBe(900);
+  it('without the tag, or with a bad value, the stored length stands', () => {
+    expect(uploadedLength(900, [{ Key: 'scan', Value: 'clean' }])).toBe(900);
+    expect(uploadedLength(900, [{ Key: 'edforge-source-length', Value: 'abc' }])).toBe(900);
+    expect(uploadedLength(900, [{ Key: 'edforge-source-length', Value: '-4' }])).toBe(900);
     expect(uploadedLength(900, undefined)).toBe(900);
   });
 });

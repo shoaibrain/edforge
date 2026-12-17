@@ -96,7 +96,7 @@ export class DocumentObjectStorage {
     const scan: DocumentScanState = value === 'clean' || value === 'infected' || value === 'rejected' ? value : 'pending';
     if (scan !== 'clean') return { scan };
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    return { contentType: head.ContentType, contentLength: uploadedLength(head.ContentLength, head.Metadata), scan };
+    return { contentType: head.ContentType, contentLength: uploadedLength(head.ContentLength, tags.TagSet), scan };
   }
 
   /** The first bytes of a clean object (S3 refuses an unscanned one), for the type check. */
@@ -109,12 +109,12 @@ export class DocumentObjectStorage {
 
 /**
  * #1844 D3: the scanner rewrites an image without its location metadata and
- * records the uploaded length, so the size the upload announced still matches.
- * S3 already held the upload to its signed length.
+ * tags the new version with the uploaded length, so the size the upload
+ * announced still matches. Only the scanner can write tags; object metadata is
+ * never trusted here because an uploader can set it.
  */
-export function uploadedLength(stored: number | undefined, metadata: Record<string, string> | undefined): number | undefined {
-  if (metadata?.['edforge-processed'] !== '1') return stored;
-  const source = Number(metadata['edforge-source-length']);
+export function uploadedLength(stored: number | undefined, tags: ReadonlyArray<{ Key?: string; Value?: string }> | undefined): number | undefined {
+  const source = Number(tags?.find((t) => t.Key === 'edforge-source-length')?.Value);
   return Number.isSafeInteger(source) && source > 0 ? source : stored;
 }
 

@@ -3,8 +3,8 @@ import { PutObjectCommand, PutObjectTaggingCommand, type S3Client } from '@aws-s
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import sharp = require('sharp');
 import {
-  MAX_INPUT_PIXELS, PROCESSED_META, SOURCE_LENGTH_META, SUPERSEDED_TAG_VALUE, THUMB_NAME, THUMB_PX,
-  alreadyProcessed, derivedKey, isImage, needsRewrite, typeDecision, type SniffedType,
+  MAX_INPUT_PIXELS, SOURCE_LENGTH_TAG, SUPERSEDED_TAG_VALUE, THUMB_NAME, THUMB_PX,
+  derivedKey, isImage, needsRewrite, typeDecision, type SniffedType,
 } from './process-core';
 import { SCAN_TAG_KEY } from './scan-core';
 
@@ -18,7 +18,6 @@ export interface CleanObject {
   contentType?: string;
   etag?: string;
   versionId?: string;
-  metadata?: Record<string, string>;
 }
 
 export type ProcessOutcome =
@@ -70,7 +69,7 @@ export async function processClean(s3: Pick<S3Client, 'send'>, obj: CleanObject)
   let current = obj.bytes;
   let rewritten = false;
   try {
-    if (!alreadyProcessed(obj.metadata) && needsRewrite(await sharp(obj.bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' }).metadata())) {
+    if (needsRewrite(await sharp(obj.bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' }).metadata())) {
       current = await stripped(obj.bytes, type);
       rewritten = true;
     }
@@ -96,8 +95,7 @@ export async function processClean(s3: Pick<S3Client, 'send'>, obj: CleanObject)
         Body: current,
         ContentType: type,
         IfMatch: obj.etag,
-        Tagging: CLEAN_TAGGING,
-        Metadata: { [PROCESSED_META]: '1', [SOURCE_LENGTH_META]: String(obj.bytes.length) },
+        Tagging: `${CLEAN_TAGGING}&${SOURCE_LENGTH_TAG}=${obj.bytes.length}`,
       }));
     } catch (error) {
       if (preconditionFailed(error)) return { verdict: 'superseded' };

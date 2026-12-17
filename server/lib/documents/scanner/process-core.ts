@@ -12,8 +12,12 @@ export const THUMB_NAME = `w${THUMB_PX}.jpg`;
 /** A decompression bomb stops here; a 10 MB upload of a real photo is far below it. */
 export const MAX_INPUT_PIXELS = 50_000_000;
 /** Object metadata the processor writes on a rewritten original. */
-export const PROCESSED_META = 'edforge-processed';
-export const SOURCE_LENGTH_META = 'edforge-source-length';
+/**
+ * Tag on a version the scanner rewrote: the uploaded length. Only the scanner
+ * can write tags (uploads and service roles cannot), so unlike object metadata
+ * an uploader cannot set it.
+ */
+export const SOURCE_LENGTH_TAG = 'edforge-source-length';
 /** The old version of a rewritten original still carries location data; this tag value keeps it unreadable until it expires. */
 export const SUPERSEDED_TAG_VALUE = 'superseded';
 
@@ -56,8 +60,10 @@ export function needsRewrite(meta: ImageMetadataFacts): boolean {
 }
 
 /** An object the processor already rewrote is not rewritten again when its own write fires the next event. */
-export function alreadyProcessed(metadata: Record<string, string> | undefined): boolean {
-  return metadata?.[PROCESSED_META] === '1';
+/** True on a version the scanner itself wrote, read from its tags. */
+export function scannerWritten(tags: ReadonlyArray<{ Key?: string; Value?: string }> | undefined): boolean {
+  const value = Number(tags?.find((t) => t.Key === SOURCE_LENGTH_TAG)?.Value);
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 /** `.../<doc>/v<n>/original` -> `.../<doc>/v<n>/derived/<name>`; other keys get no derived copy. */
