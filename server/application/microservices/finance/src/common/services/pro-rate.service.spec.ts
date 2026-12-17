@@ -8,7 +8,7 @@
  */
 
 import { bsToGregorian } from '@aibrains/shared-types';
-import { billedPeriodOf, planProRate, quartersOf, termOfLabel, type ProRateFee, type ProRateJoin } from './pro-rate.service';
+import { billedPeriodOf, planProRate, quartersOf, periodRangeOf, termOfLabel, type ProRateFee, type ProRateJoin } from './pro-rate.service';
 
 const YEAR = { startDate: '2026-01-01', endDate: '2026-12-31' };
 const annual: ProRateFee = { feeStructureId: 'annual', amount: 12000, frequency: 'annual', proRateOnMidTermEntry: true };
@@ -309,5 +309,39 @@ describe('termly fees on the school\'s own terms (#1515)', () => {
   it('termOfLabel names nothing for free text', () => {
     expect(termOfLabel('Dashain fee', terms, year)).toBeUndefined();
     expect(termOfLabel(undefined, terms, year)).toBeUndefined();
+  });
+});
+
+describe('periodRangeOf: the duplicate guard compares periods, not spellings', () => {
+  const terms = [
+    { name: 'First Terminal', shortName: 'T1', startDate: '2026-04-14', endDate: '2026-08-15' },
+    { name: 'Second Terminal', startDate: '2026-08-16', endDate: '2026-12-15' },
+    { name: 'Final Terminal', startDate: '2026-12-16', endDate: '2027-04-13' },
+  ];
+  const year = { startDate: '2026-04-14', endDate: '2027-04-13', terms };
+  const firstTerm = '2026-04-14..2026-08-15';
+
+  it('reads every spelling of a school term as that term', () => {
+    for (const label of ['First Terminal', 'first  terminal', 'T1', 'Term 1', 'Q1', '1st Term']) {
+      expect(periodRangeOf(label, year)).toBe(firstTerm);
+    }
+    expect(periodRangeOf('Second Term', year)).toBe('2026-08-16..2026-12-15');
+  });
+
+  it('reads a month as that month, never the term holding it, so two months stay two periods', () => {
+    expect(periodRangeOf('Shrawan 2083', year)).toBe(periodRangeOf('2083-04', year));
+    expect(periodRangeOf('Shrawan', year)?.startsWith(bsToGregorian(2083, 4, 1))).toBe(true);
+    expect(periodRangeOf('Shrawan', year)).not.toBe(periodRangeOf('Bhadra', year));
+    expect(periodRangeOf('Shrawan', year)).not.toBe(firstTerm);
+  });
+
+  it('without terms an ordinal is a quarter of the year; an ordinal past the last term or an unknown label is undefined', () => {
+    const plain = { startDate: '2026-04-14', endDate: '2027-04-13' };
+    const q1 = quartersOf(plain)[0];
+    expect(periodRangeOf('First Term', plain)).toBe(`${q1.start}..${q1.end}`);
+    expect(periodRangeOf('T1', plain)).toBe(`${q1.start}..${q1.end}`);
+    expect(periodRangeOf('Fourth Term', year)).toBeUndefined();
+    expect(periodRangeOf('Lab fee round', year)).toBeUndefined();
+    expect(periodRangeOf('', year)).toBeUndefined();
   });
 });
