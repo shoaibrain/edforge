@@ -79,3 +79,5 @@ export { IdCardPdf, renderIdCardPdf, CARD_WIDTH_PT, CARD_HEIGHT_PT, CARDS_PER_SH
 export type { IdCardData, IdCardDocumentData } from './documents/IdCardPdf';
 export { AdmitCardPdf, renderAdmitCardPdf, ADMIT_CARD_PAPERS_PER_HALF_PAGE } from './documents/AdmitCardPdf';
 export type { AdmitCardData, AdmitCardDocumentData, AdmitCardPaper } from './documents/AdmitCardPdf';
+export { SeatPlanPdf, renderSeatPlanPdf, roomClasses } from './documents/SeatPlanPdf';
+export type { SeatPlanDocumentData, SeatPlanRoom, SeatPlanSeat } from './documents/SeatPlanPdf';

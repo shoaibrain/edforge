@@ -251,6 +251,9 @@ export interface LocationResponse {
   schoolId: string;
   roomNumber: string;
   locationType: string;
+  buildingName?: string;
+  capacity?: number;
+  isActive?: boolean;
 }
 
 /**

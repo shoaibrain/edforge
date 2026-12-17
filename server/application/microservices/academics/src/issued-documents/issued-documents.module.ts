@@ -11,20 +11,22 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { IssuedDocumentsService } from './issued-documents.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
-import { AdmitCardsController, IdCardsController, StaffIdCardsController } from './id-cards.controller';
+import { AdmitCardsController, IdCardsController, SeatPlanController, StaffIdCardsController } from './id-cards.controller';
+import { SeatPlanService } from './seat-plan.service';
 import { AdmitCardsService } from './admit-cards.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
 
-/** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards; #1777 staff ID cards; #1782 exam admit cards. */
+/** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards; #1777 staff ID cards; #1782 exam admit cards and seat plans. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController],
+  controllers: [IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController],
   providers: [
     IssuedDocumentsService,
     IdCardsService,
     StaffIdCardsService,
     AdmitCardsService,
+    SeatPlanService,
     ExamProgressService,
     DynamoDBClientService,
     IdentityClientService,
