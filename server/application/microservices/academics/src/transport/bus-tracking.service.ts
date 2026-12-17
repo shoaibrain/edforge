@@ -9,8 +9,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import type { RequestContext } from '../common/entities/base.entity';
 import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRoute, TransportVehicle } from './transport.service';
-import { BUS_LOCATION_CONSENT_VERSION, BusKeys, fixStale, newestUsableFix, tripExpiry, tripOver, type LocationFix } from './bus-tracking-rules';
-import type { GrantBusConsentBody, StartTripBody, TripLocationsBody } from './bus-tracking.dto';
+import { BusKeys, fixStale, newestUsableFix, tripExpiry, tripOver } from './bus-tracking-rules';
+import { BUS_LOCATION_CONSENT_VERSION, type GrantBusConsentDto, type LocationFix, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
 
 export interface BusConsent {
   tenantId: string;
@@ -91,7 +91,7 @@ export class BusTrackingService {
     return { consentVersion: BUS_LOCATION_CONSENT_VERSION, consent: row };
   }
 
-  async grantConsent(body: GrantBusConsentBody, context: RequestContext): Promise<BusConsent> {
+  async grantConsent(body: GrantBusConsentDto, context: RequestContext): Promise<BusConsent> {
     const client = await this.open(context);
     const staffId = await this.ownStaffId(body.schoolId, context);
     const now = new Date().toISOString();
@@ -133,7 +133,7 @@ export class BusTrackingService {
    * route names none, its vehicle's driver) with consent given may start one;
    * a trip still running on the route is refused unless it is past its length.
    */
-  async startTrip(routeId: string, body: StartTripBody, context: RequestContext): Promise<TripView> {
+  async startTrip(routeId: string, body: StartTripDto, context: RequestContext): Promise<TripView> {
     const { schoolId } = body;
     const client = await this.open(context);
     const staffId = await this.ownStaffId(schoolId, context);
@@ -175,7 +175,7 @@ export class BusTrackingService {
    * started and only when newer than the fix held. No audit row per fix: the
    * position is not a record, and the write is the only cost of a ping.
    */
-  async recordLocations(routeId: string, tripId: string, body: TripLocationsBody, context: RequestContext): Promise<{ kept: boolean }> {
+  async recordLocations(routeId: string, tripId: string, body: TripLocationsDto, context: RequestContext): Promise<{ kept: boolean }> {
     const { schoolId } = body;
     const client = await this.open(context);
     const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);

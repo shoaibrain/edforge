@@ -10,6 +10,8 @@
  * - `TRANSPORT_RIDER#{schoolId}#{routeId}#{studentId}`: the route's roster, one row per rider.
  */
 
+import type { RouteStop } from '@aibrains/shared-types';
+
 export const TransportKeys = {
   vehicle: (schoolId: string, vehicleId: string) => `TRANSPORT_VEHICLE#${schoolId}#${vehicleId}`,
   vehiclePrefix: (schoolId: string) => `TRANSPORT_VEHICLE#${schoolId}#`,
@@ -27,8 +29,6 @@ export function normaliseRegistration(raw: string): string {
   if (!/^[\p{L}\p{M}\p{N} ]{2,20}$/u.test(reg)) throw new Error('A registration number is 2 to 20 letters, digits and spaces');
   return reg;
 }
-
-export interface RouteStop { stopId: string; name: string; pickupTime?: string; dropTime?: string; latitude?: number; longitude?: number }
 
 /** Stops keep their given order; ids are unique and names are unique on the route (case-insensitive). */
 export function checkStops(stops: RouteStop[]): string | null {
