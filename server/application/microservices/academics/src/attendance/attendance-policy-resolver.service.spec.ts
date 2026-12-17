@@ -97,4 +97,22 @@ describe('AttendancePolicyResolverService.resolveEffectivePolicy', () => {
     expect(r.countingPolicy.excusedTreatment).toBe('absent_for_rate');
     expect(r.countingPolicy.chronicCountsExcused).toBe(true);
   });
+
+  it('#1791: a school counting choice applies over the archetype default and report the school as source', async () => {
+    h.identityClient.getSchoolConfiguration.mockResolvedValue({ attendanceCounting: { excusedTreatment: 'present_for_rate', halfDayWeight: 1 } });
+    h.reader.getArchetype.mockResolvedValue('PABSON');
+    const r = await h.service.resolveEffectivePolicy('sch', ctx);
+    expect(r.countingSource).toBe('school');
+    expect(r.countingPolicy.excusedTreatment).toBe('present_for_rate');
+    expect(r.countingPolicy.partialDayWeights.half_day).toBe(1);
+  });
+
+  it('#1791: no school choice keeps the archetype counting policy', async () => {
+    h.identityClient.getSchoolConfiguration.mockResolvedValue({ attendanceCounting: {} });
+    h.reader.getArchetype.mockResolvedValue('PABSON');
+    const r = await h.service.resolveEffectivePolicy('sch', ctx);
+    expect(r.countingSource).toBe('archetype');
+    expect(r.countingPolicy.excusedTreatment).toBe('absent_for_rate');
+    expect(r.countingPolicy.partialDayWeights.half_day).toBe(0.5);
+  });
 });
