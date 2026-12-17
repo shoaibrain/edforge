@@ -1,6 +1,6 @@
 import sharp = require('sharp');
 import { processClean } from './process';
-import { alreadyProcessed, derivedKey, needsRewrite, sniffType, typeDecision } from './process-core';
+import { derivedKey, scannerWritten, needsRewrite, sniffType, typeDecision } from './process-core';
 
 const KEY = 'tenants/t1/documents/s1/student/st1/d1/v1/original';
 const pdf = Buffer.from('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF', 'latin1');
@@ -54,8 +54,10 @@ describe('post-scan decisions (#1844 D3)', () => {
     expect(needsRewrite({ exif: Buffer.from('x') })).toBe(true);
     expect(needsRewrite({ xmp: Buffer.from('x') })).toBe(true);
     expect(needsRewrite({ iptc: Buffer.from('x') })).toBe(true);
-    expect(alreadyProcessed({ 'edforge-processed': '1' })).toBe(true);
-    expect(alreadyProcessed({})).toBe(false);
+    expect(scannerWritten([{ Key: 'scan', Value: 'clean' }, { Key: 'edforge-source-length', Value: '1200' }])).toBe(true);
+    expect(scannerWritten([{ Key: 'scan', Value: 'clean' }])).toBe(false);
+    expect(scannerWritten([{ Key: 'edforge-source-length', Value: 'x' }])).toBe(false);
+    expect(scannerWritten(undefined)).toBe(false);
   });
 
   it('derived copies sit beside a versioned original only', () => {
@@ -90,7 +92,8 @@ describe('processClean (#1844 D3)', () => {
     expect(sent.map((s) => s.name)).toEqual(['PutObjectCommand', 'PutObjectTaggingCommand', 'PutObjectCommand']);
 
     const put = sent[0].input;
-    expect(put).toMatchObject({ Bucket: 'b', Key: KEY, ContentType: 'image/jpeg', IfMatch: '"e1"', Tagging: 'scan=clean', Metadata: { 'edforge-processed': '1', 'edforge-source-length': String(original.length) } });
+    expect(put).toMatchObject({ Bucket: 'b', Key: KEY, ContentType: 'image/jpeg', IfMatch: '"e1"', Tagging: `scan=clean&edforge-source-length=${original.length}` });
+    expect(put.Metadata).toBeUndefined();
     const meta = await sharp(put.Body as Buffer).metadata();
     expect(meta.exif).toBeUndefined();
     expect(meta.xmp).toBeUndefined();
@@ -115,11 +118,11 @@ describe('processClean (#1844 D3)', () => {
     expect(sent[1].input).toMatchObject({ Key: KEY, VersionId: 'v1' });
   });
 
-  it('its own rewrite firing the next event does not rewrite again', async () => {
+  it('upload metadata cannot skip the location strip: the image is judged on its bytes alone', async () => {
     const { s3, sent } = recorder();
-    const out = await processClean(s3, { bucket: 'b', key: KEY, bytes: await phoneJpeg(), contentType: 'image/jpeg', versionId: 'v2', metadata: { 'edforge-processed': '1', 'edforge-source-length': '1' } });
-    expect(out).toEqual({ verdict: 'clean', rewritten: false, thumbnail: true });
-    expect(sent.map((s) => s.name)).toEqual(['PutObjectCommand', 'PutObjectTaggingCommand']);
+    const out = await processClean(s3, { bucket: 'b', key: KEY, bytes: await phoneJpeg(), contentType: 'image/jpeg', etag: '"e2"', versionId: 'v2', metadata: { 'edforge-processed': '1', 'edforge-source-length': '1' } } as never);
+    expect(out).toEqual({ verdict: 'clean', rewritten: true, thumbnail: true });
+    expect(sent.map((s) => s.name)).toEqual(['PutObjectCommand', 'PutObjectTaggingCommand', 'PutObjectCommand']);
   });
 
   it('a newer upload in between wins: the If-Match write fails and nothing is tagged', async () => {
