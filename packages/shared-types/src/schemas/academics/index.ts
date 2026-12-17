@@ -35,6 +35,7 @@ export * from './residential.schema';
 export * from './guardian-consent.schema';
 export * from './inquiry.schema';
 export * from './transport.schema';
+export * from './device.schema';
 
 // Sprint A.3 — Exam Subsystem (term-end exam + per-course + per-score)
 export * from './exam.schema';
