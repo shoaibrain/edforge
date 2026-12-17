@@ -907,7 +907,6 @@ export class IdentityClientService {
     }
   }
 
-  /** The staff member, or null when there is none (404). Other failures throw. */
   /**
    * #1777 — a staff member's profile photo bytes through identity's own read
    * (`GET /staff/:staffId/photo`, StaffPhotoReadGuard decides on the caller's
@@ -930,6 +929,7 @@ export class IdentityClientService {
     }
   }
 
+  /** The staff member, or null when there is none (404). Other failures throw. */
   async getStaffIfExists(staffId: string, context: RequestContext): Promise<StaffResponse | null> {
     try {
       return await this.getStaff(staffId, context);

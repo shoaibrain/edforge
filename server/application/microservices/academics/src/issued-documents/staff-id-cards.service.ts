@@ -95,7 +95,7 @@ export class StaffIdCardsService {
     return { buffer, fileName: 'staff_id-cards.pdf' };
   }
 
-  /** Active staff of the school through identity's list (its own read rules apply), every page. */
+  /** Active staff of the school through identity's list (its own read rules apply), every page; refuses past LIST_PAGES_MAX pages rather than print a partial list. */
   async activeStaff(schoolId: string, role: string | undefined, context: RequestContext): Promise<StaffResponse[]> {
     const out: StaffResponse[] = [];
     let cursor: string | undefined;
@@ -105,7 +105,10 @@ export class StaffIdCardsService {
       if (!res.hasMore || !res.lastEvaluatedKey) return out;
       cursor = res.lastEvaluatedKey;
     }
-    return out;
+    throw new ConflictException({
+      code: 'STAFF_LIST_TOO_LONG', message: `The school has more than ${LIST_PAGES_MAX * 100} staff to list; choose the staff or a role`,
+      meta: { max: LIST_PAGES_MAX * 100 },
+    });
   }
 
   /** JPEG or PNG photos only; anything else (or a refused read) prints the empty box. */
