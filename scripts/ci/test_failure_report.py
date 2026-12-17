@@ -129,6 +129,33 @@ class Report(unittest.TestCase):
             self.assertEqual(fr.find_pr("o/r", "../x", "t"), "")
             gh.assert_not_called()
 
+    def run_superseded(self, pull, env=None, error=None):
+        base = {"REPO": "o/r", "PR_NUMBER": "5", "COMMIT_SHA": "a" * 40, "GH_TOKEN": "t"}
+        base.update(env or {})
+        fake = mock.Mock(side_effect=error) if error else mock.Mock(return_value=pull)
+        with mock.patch.dict(os.environ, base, clear=True), mock.patch.object(fr, "github", fake):
+            return fr.superseded(), fake
+
+    def test_superseded_stops_an_old_commit(self):
+        rc, gh = self.run_superseded({"state": "open", "head": {"sha": "b" * 40}})
+        self.assertEqual(rc, 3)
+        gh.assert_called_once_with("GET", "/repos/o/r/pulls/5", "t")
+
+    def test_superseded_stops_a_closed_pr(self):
+        self.assertEqual(self.run_superseded({"state": "closed", "head": {"sha": "a" * 40}})[0], 3)
+
+    def test_superseded_builds_the_current_head(self):
+        self.assertEqual(self.run_superseded({"state": "open", "head": {"sha": "a" * 40}})[0], 0)
+
+    def test_superseded_builds_when_in_doubt(self):
+        self.assertEqual(self.run_superseded(None, error=RuntimeError("down"))[0], 0)
+        self.assertEqual(self.run_superseded({}, env={"COMMIT_SHA": ""})[0], 0)
+        self.assertEqual(self.run_superseded({}, env={"REPO": "o/r;x"})[0], 0)
+        with mock.patch.dict(os.environ, {"REPO": "o/r", "PR_NUMBER": "5", "COMMIT_SHA": "a" * 40}, clear=True), \
+                mock.patch.object(fr, "app_token", return_value=None), mock.patch.object(fr, "github") as gh:
+            self.assertEqual(fr.superseded(), 0)
+            gh.assert_not_called()
+
     def test_write_token_only_mints_read_permissions(self):
         with mock.patch.dict(os.environ, {"REPO": "o/r"}, clear=True), mock.patch.object(fr, "app_token") as at:
             self.assertEqual(fr.write_token(os.path.join(self.dir, "t"), "o/r", "contents:write"), 2)

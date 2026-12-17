@@ -11,6 +11,10 @@ describe('parseArgs', () => {
       .toEqual({ action: 'issue', tenantId: 't1', invoiceKey: 'INVOICE#x', actor: 'shoaib', acceptIncompleteCoverage: true });
     expect(parseArgs(['mark-paid', 't1', 'INVOICE#2026-12-17', '--actor', 'shoaib', '--method', 'bank', '--paid-on', '2027-01-05', '--reference', 'txn 9']))
       .toEqual({ action: 'mark-paid', tenantId: 't1', invoiceKey: 'INVOICE#2026-12-17', actor: 'shoaib', method: 'bank', paidOn: '2027-01-05', reference: 'txn 9' });
+    expect(parseArgs(['amend', 't1', 'INVOICE#2026-12-17', '--actor', 'shoaib', '--peak', '140', '--reason', 'register count']))
+      .toEqual({ action: 'amend', tenantId: 't1', invoiceKey: 'INVOICE#2026-12-17', actor: 'shoaib', peak: 140, reason: 'register count' });
+    expect(() => parseArgs(['amend', 't1', 'INVOICE#x', '--actor', 'shoaib', '--peak', '1.5', '--reason', 'x'])).toThrow('usage');
+    expect(() => parseArgs(['amend', 't1', 'INVOICE#x', '--actor', 'shoaib', '--peak', '10'])).toThrow('usage');
     expect(parseArgs(['void', 't1', 'INVOICE#2026-12-17', '--actor', 'shoaib', '--reason', 'duplicate']))
       .toEqual({ action: 'void', tenantId: 't1', invoiceKey: 'INVOICE#2026-12-17', actor: 'shoaib', reason: 'duplicate' });
   });
