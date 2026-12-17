@@ -146,6 +146,13 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: [`arn:${partition}:dynamodb:*:${account}:table/edforge-*`],
             }),
             new iam.PolicyStatement({
+              // MODE=inspect cost and logs: the bill by service and usage type, and log-group sizes.
+              // Neither returns request, log-line or tenant data.
+              sid: 'ReadCostAndLogSizesForInspect',
+              actions: ['ce:GetCostAndUsage', 'logs:DescribeLogGroups'],
+              resources: ['*'],
+            }),
+            new iam.PolicyStatement({
               sid: 'ReadOwnBuildsForDiffFirstGate',
               actions: ['codebuild:BatchGetBuilds'],
               resources: [projectArn],
@@ -252,6 +259,7 @@ export class DeployRunnerStack extends cdk.Stack {
           RUNNER_PROJECT_NAME: { value: DEPLOY_RUNNER_PROJECT_NAME },
         },
       },
+      cache: codebuild.Cache.local(codebuild.LocalCacheMode.CUSTOM, codebuild.LocalCacheMode.DOCKER_LAYER),
       concurrentBuildLimit: 1,
       timeout: cdk.Duration.minutes(45),
       queuedTimeout: cdk.Duration.minutes(30),

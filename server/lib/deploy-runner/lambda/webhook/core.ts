@@ -73,6 +73,50 @@ export interface BuildInfo {
 export interface StartBuildInput {
   sourceVersion: string;
   env: Record<string, string>;
+  /** CodeBuild compute override; unset keeps the project's MEDIUM. */
+  computeType?: string;
+}
+
+/** Inspect builds only run the AWS CLI and python, so they use the cheapest machine. */
+export const INSPECT_COMPUTE_TYPE = 'BUILD_GENERAL1_SMALL';
+/** An inspect of the same check that succeeded this recently is reused instead of re-run. */
+export const INSPECT_REUSE_MS = 10 * 60_000;
+
+const isQueued = (b: BuildInfo): boolean =>
+  b.status === 'IN_PROGRESS'
+  && (b.phases ?? []).length > 0
+  && (b.phases ?? []).every((p) => p.phaseType === 'SUBMITTED' || p.phaseType === 'QUEUED');
+
+/** A build that already answers this inspect: same check, running, or succeeded within INSPECT_REUSE_MS. */
+export function inspectTwin(recent: BuildInfo[], check: string, nowMs: number): BuildInfo | undefined {
+  return recent.find(
+    (b) =>
+      b.env.MODE === 'inspect'
+      && b.env.INSPECT_CHECK === check
+      && (b.status === 'IN_PROGRESS' || (b.status === 'SUCCEEDED' && (b.startTimeMs ?? 0) > nowMs - INSPECT_REUSE_MS)),
+  );
+}
+
+/**
+ * A diff build that already answers this diff: same stacks, ref and allow flags, and either still queued (it
+ * resolves the ref when it starts, so a second one diffs the same commit) or, for a pinned commit, still running.
+ * A finished diff is never reused: it compares against what was deployed then, and a deploy may have run since.
+ */
+export function diffTwin(
+  recent: BuildInfo[],
+  command: { ref: string; stacks: string; allowIam: boolean; allowDdb: boolean },
+): BuildInfo | undefined {
+  const pinned = /^[0-9a-f]{40}$/.test(command.ref);
+  const stacks = normalizeStacks(command.stacks).join(',');
+  return recent.find(
+    (b) =>
+      b.env.MODE === 'diff'
+      && b.env.GIT_REF === command.ref
+      && normalizeStacks(b.env.STACKS ?? '').join(',') === stacks
+      && b.env.ALLOW_IAM_CHANGES === String(command.allowIam)
+      && b.env.ALLOW_DDB_CHANGES === String(command.allowDdb)
+      && (isQueued(b) || (pinned && b.status === 'IN_PROGRESS')),
+  );
 }
 
 export interface Deps {
@@ -112,8 +156,8 @@ const DIFF_RE =
   /^\/deploy diff (?<stacks>[a-z0-9,-]+)(?: (?<ref>[A-Za-z0-9._/][A-Za-z0-9._/-]*))?(?<flags>(?: --allow-(?:iam|ddb)-changes)*)$/;
 const RUN_RE = /^\/deploy run (?<stacks>[a-z0-9,-]+) (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)$/;
 const APPROVE_RE = /^\/deploy approve (?<id>[A-Za-z0-9._-]+:[A-Za-z0-9-]+)(?: (?<minutes>[1-9][0-9]{0,2}))?$/;
-const INSPECT_RE = /^\/deploy inspect (?<check>dlq|tables|alarms|errors|dlq-history)$/;
-export const INSPECT_CHECKS = ['dlq', 'tables', 'alarms', 'errors', 'dlq-history'] as const;
+const INSPECT_RE = /^\/deploy inspect (?<check>dlq|tables|alarms|errors|dlq-history|cost|logs)$/;
+export const INSPECT_CHECKS = ['dlq', 'tables', 'alarms', 'errors', 'dlq-history', 'cost', 'logs'] as const;
 export const APPROVAL_DEFAULT_MINUTES = 60;
 export const APPROVAL_MAX_MINUTES = 240;
 const USAGE = [
@@ -296,8 +340,18 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
   }
 
   if (command.kind === 'inspect') {
+    const twin = inspectTwin(recent, command.check, deps.now());
+    if (twin) {
+      await reply(
+        `Not started: inspect build #${twin.number ?? '?'} \`${twin.id}\` for \`${command.check}\` `
+          + (twin.status === 'IN_PROGRESS' ? 'is still running' : 'succeeded less than 10 minutes ago')
+          + '; its result is on this issue.',
+      );
+      return respond(200, 'duplicate inspect');
+    }
     const build = await deps.startBuild({
       sourceVersion: 'main',
+      computeType: INSPECT_COMPUTE_TYPE,
       env: {
         PROFILE: cfg.profile,
         STACKS: 'all-basic-ordered',
@@ -315,6 +369,19 @@ async function executeCommand(command: Command, ctx: ExecContext, cfg: Config, d
   }
 
   if (command.kind === 'diff') {
+    const twin = diffTwin(recent, command);
+    if (twin) {
+      await reply(
+        [
+          `Not started: diff build #${twin.number ?? '?'} \`${twin.id}\` already covers \`${command.stacks}\` at \`${command.ref}\` `
+            + `(${isQueued(twin) ? 'queued' : (twin.status ?? 'unknown').toLowerCase()}).`,
+          '',
+          'When it succeeds and you have reviewed the diff, deploy exactly that commit with:',
+          `\`/deploy run ${command.stacks} ${twin.id}\``,
+        ].join('\n'),
+      );
+      return respond(200, 'duplicate diff');
+    }
     const build = await deps.startBuild({
       sourceVersion: command.ref,
       env: {

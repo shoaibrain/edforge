@@ -272,7 +272,7 @@ export function formatCompletionComment(
   }
 
   if (mode === 'inspect') {
-    const check = /^(dlq|tables|alarms|errors|dlq-history)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
+    const check = /^(dlq|tables|alarms|errors|dlq-history|cost|logs)$/.test(build.env.INSPECT_CHECK ?? '') ? build.env.INSPECT_CHECK : 'unknown';
     const result = parseInspectResult(build.exportedEnv?.INSPECT_RESULT);
     lines.push('', `Check: \`${check}\` (read-only, no item data)`);
     lines.push(...(status === 'SUCCEEDED' && result.length > 0 ? ['```', ...result, '```'] : ['No result: the inspect build did not finish.']));

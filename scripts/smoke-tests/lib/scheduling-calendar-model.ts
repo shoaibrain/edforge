@@ -13,6 +13,8 @@
  * elsewhere.
  */
 
+import { isGradeInList } from '../../../packages/shared-types/src/schemas/academics/course-rules.schema';
+
 // ---------------------------------------------------------------------------
 // Known gaps
 // ---------------------------------------------------------------------------
@@ -316,3 +318,27 @@ export function snapshotDiff(before: Snapshot, after: Snapshot): string[] {
 
 /** A run-prefixed name: `SCE-<runId> …`. */
 export const runLabel = (runId: string) => `SCE-${runId}`;
+
+// ---------------------------------------------------------------------------
+// Grades the run may use
+// ---------------------------------------------------------------------------
+
+export interface GradeBell {
+  isActive?: boolean;
+  dayType?: string;
+  effectiveDate?: string;
+  endDate?: string;
+  gradeLevels?: string[];
+}
+
+/**
+ * The enabled grades no live regular graded bell times on `today`. A classroom
+ * of a grade with its own bell may only meet in that bell's periods
+ * (SECTION_PERIOD_OUTSIDE_BELL), and a second graded bell for it is refused
+ * (BELL_GRADE_CONFLICT), so the run's courses and its grade bell use these.
+ */
+export function gradesWithoutOwnBell(enabled: readonly string[], bells: readonly GradeBell[], today: string): string[] {
+  const graded = bells.filter((b) => b.isActive !== false && (b.dayType ?? 'regular') === 'regular'
+    && (!b.effectiveDate || b.effectiveDate <= today) && (!b.endDate || b.endDate >= today) && b.gradeLevels?.length);
+  return enabled.filter((g) => !graded.some((b) => isGradeInList(g, b.gradeLevels ?? [])));
+}
