@@ -264,21 +264,18 @@ export const EntityKeyBuilder = {
     `SCHOOL#${schoolId}#PDF_TEMPLATE#${docType}#CURRENT`,
 
   /**
-   * PDF Template (historical version):
-   *   SCHOOL#{schoolId}#PDF_TEMPLATE#{docType}#VERSION#{version}#{templateId}
+   * PDF Template version: SCHOOL#{schoolId}#PDF_TEMPLATE#{docType}#VERSION#{000001}
    *
-   * Sprint C.1.3 — schema reserved for V1.5 audit/rollback. Each save in the
-   * editor (C.2.x) snapshots the prior `CURRENT` config to a VERSION row
-   * with monotonically-increasing `version`. Not written in V1; key shape
-   * declared now so the resource doesn't need a re-key migration later.
+   * #1858 B1 — every save writes one immutable row, so a school's history
+   * of a document's look can be listed newest first and restored. The
+   * number is zero-padded so the rows sort by version.
    */
-  pdfTemplateVersion: (
-    schoolId: string,
-    docType: string,
-    version: number,
-    templateId: string,
-  ): string =>
-    `SCHOOL#${schoolId}#PDF_TEMPLATE#${docType}#VERSION#${version}#${templateId}`,
+  pdfTemplateVersion: (schoolId: string, docType: string, version: number): string =>
+    `SCHOOL#${schoolId}#PDF_TEMPLATE#${docType}#VERSION#${String(version).padStart(6, '0')}`,
+
+  /** Prefix of every version row of one (school, docType). */
+  pdfTemplateVersionPrefix: (schoolId: string, docType: string): string =>
+    `SCHOOL#${schoolId}#PDF_TEMPLATE#${docType}#VERSION#`,
 };
 
 /**
