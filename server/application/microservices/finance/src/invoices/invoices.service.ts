@@ -203,6 +203,15 @@ interface AgreementAlreadyPriced {
   invoiceNumber: string;
 }
 
+const TRANSACTION_CONFLICT_ATTEMPTS = 3;
+
+/** A cancelled transaction whose every failed item is a TransactionConflict (nothing was written). */
+function onlyTransactionConflicts(error: { name?: string; CancellationReasons?: Array<{ Code?: string }> } | undefined): boolean {
+  if (error?.name !== 'TransactionCanceledException') return false;
+  const failed = (error.CancellationReasons ?? []).filter((r) => r?.Code && r.Code !== 'None');
+  return failed.length > 0 && failed.every((r) => r.Code === 'TransactionConflict');
+}
+
 interface AgreementDecision {
   plan: AgreementPricingPlan | null;
   bypass: AgreementBypassMarker | null;
@@ -1913,6 +1922,28 @@ export class InvoicesService {
    * as is, so the bulk worker's retry applies and a retry writes everything
    * or nothing again.
    */
+  /**
+   * Siblings billed under one family agreement share its row (the agreement
+   * ConditionCheck), so two of their transactions in one bulk batch can
+   * cancel each other with TransactionConflict. A cancellation whose reasons
+   * are only conflicts wrote nothing and is retried, up to 3 attempts with
+   * jitter; any other cancellation is thrown at once.
+   */
+  private async transactWriteRetryingConflicts(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    items: NonNullable<TransactWriteCommandInput['TransactItems']>,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.dynamoDBClient.transactWrite(client, items);
+        return;
+      } catch (error) {
+        if (attempt >= TRANSACTION_CONFLICT_ATTEMPTS || !onlyTransactionConflicts(error as Parameters<typeof onlyTransactionConflicts>[0])) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.floor(Math.random() * 100)));
+      }
+    }
+  }
+
   private async persistInvoice(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
@@ -2095,7 +2126,7 @@ export class InvoicesService {
     }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, items);
+      await this.transactWriteRetryingConflicts(client, items);
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
