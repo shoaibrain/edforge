@@ -41,6 +41,8 @@ export function sendPhoto(req: Pick<Request, 'headers'>, res: Response, answer: 
     res.redirect(302, answer.url);
     return;
   }
+  // Closed on both kinds: anything else (the cross-tenant probe's stand-in answer) has nothing to send and must not throw.
+  if (answer.kind !== 'bytes') return;
   const etag = `"${answer.version}-w96"`;
   res.set({
     'Cache-Control': requestedVersion === answer.version ? 'private, max-age=31536000, immutable' : 'private, no-cache',
