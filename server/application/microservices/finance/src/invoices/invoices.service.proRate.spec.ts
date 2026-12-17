@@ -239,6 +239,31 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     delete ALL_FS['fs-q'];
   });
 
+  it('#1512: a fee whose price changes on a date bills the price in force on the bill\'s period', async () => {
+    ALL_FS['fs-priced'] = {
+      ...FS_FLAT, feeStructureId: 'fs-priced', name: 'Bus', frequency: 'monthly',
+      priceSchedule: [{ feeStructureId: 'fs-priced-v2', effectiveFrom: '2026-08-01', amount: 3000, taxRate: 0, taxType: 'none' }],
+    };
+    const bill = async (billingPeriod: string | undefined, issuedDate = '2026-07-10') => {
+      dynamoDBClient.putItem.mockClear();
+      dynamoDBClient.transactWrite.mockClear();
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-priced'], billingPeriod, issuedDate }), ctx);
+      return lineByFs(putEntity(), 'fs-priced');
+    };
+    // Asar 2083 is before the change, Bhadra 2083 after it; the line keeps the fee's own id.
+    expect(await bill('2083-03')).toMatchObject({ feeStructureId: 'fs-priced', amount: 1000 });
+    expect(await bill('2083-05')).toMatchObject({ feeStructureId: 'fs-priced', amount: 3000 });
+    // Billed early for a later month: the period decides, not the day of billing.
+    expect(await bill('Bhadra', '2026-07-01')).toMatchObject({ amount: 3000 });
+
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-priced'], billingPeriod: 'Bus round' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'FEE_PRICE_PERIOD_UNKNOWN' } });
+    identityClient.getAcademicYears.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-priced'], billingPeriod: '2083-05' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    delete ALL_FS['fs-priced'];
+  });
+
   it('a period that names no month cannot price a joiner: refused in generate, a blocker in preview', async () => {
     const dto = makeDto({ feeStructureIds: ['fs-monthly'], billingPeriod: 'Lab top-up' });
     await expect(service.generate(SCHOOL_ID, dto, ctx)).rejects.toMatchObject({ response: { code: 'BILLING_PERIOD_NOT_MAPPED' } });
