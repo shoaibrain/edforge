@@ -45,6 +45,7 @@ export const ACADEMIC_FLAGS = {
   acadResidential: 'academics',
   acadHostelFees: 'academics',
   acadRollCall: 'academics',
+  acadDining: 'academics',
   acadGradeBandOverlap: 'identity',
 } as const;
 

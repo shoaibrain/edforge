@@ -521,3 +521,10 @@ export class CancelResidentialLeaveDtoZ extends createZodDto(sharedTypes.cancelR
 export class ListResidentialLeavesQueryDtoZ extends createZodDto(sharedTypes.listResidentialLeavesQuerySchema) {}
 export class SaveRollCallDtoZ extends createZodDto(sharedTypes.saveRollCallSchema) {}
 export class RollCallAlertsQueryDtoZ extends createZodDto(sharedTypes.rollCallAlertsQuerySchema) {}
+export class CreateMealPlanDtoZ extends createZodDto(sharedTypes.createMealPlanSchema) {}
+export class UpdateMealPlanDtoZ extends createZodDto(sharedTypes.updateMealPlanSchema) {}
+export class SetMealSubscriptionDtoZ extends createZodDto(sharedTypes.setMealSubscriptionSchema) {}
+export class EndMealSubscriptionDtoZ extends createZodDto(sharedTypes.endMealSubscriptionSchema) {}
+export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.listMealSubscriptionsQuerySchema) {}
+export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
+export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}

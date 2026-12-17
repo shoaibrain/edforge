@@ -307,3 +307,133 @@ export const rollCallAlertsResponseSchema = z.object({
   notTaken: z.array(z.object({ residenceId: z.string(), residenceName: z.string(), residents: z.number().int() })),
 });
 export type RollCallAlertsResponseDto = z.infer<typeof rollCallAlertsResponseSchema>;
+
+// ── Dining (meal plans, diets, meals served) ────────────────────────────────
+
+/** Meal keys; the school's own words for them are display labels. */
+export const MEALS = ['breakfast', 'lunch', 'snacks', 'dinner'] as const;
+export const DIETS = ['vegetarian', 'non_vegetarian', 'eggetarian', 'vegan', 'jain', 'other'] as const;
+export const MEAL_SERVE_MAX = 400;
+
+const meals = z
+  .array(z.enum(MEALS))
+  .min(1)
+  .refine((m) => new Set(m).size === m.length, { message: 'Each meal is listed once' });
+
+export const createMealPlanSchema = z.object({
+  name,
+  meals,
+  notes: z.string().trim().max(500).optional(),
+});
+export type CreateMealPlanDto = z.infer<typeof createMealPlanSchema>;
+
+export const updateMealPlanSchema = createMealPlanSchema
+  .extend({ isActive: z.boolean() })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to change' });
+export type UpdateMealPlanDto = z.infer<typeof updateMealPlanSchema>;
+
+export const mealPlanResponseSchema = z.object({
+  mealPlanId: z.string(),
+  schoolId: z.string(),
+  name: z.string(),
+  meals: z.array(z.enum(MEALS)),
+  notes: z.string().optional(),
+  isActive: z.boolean(),
+  /** Students whose subscription to the plan has not ended. */
+  members: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type MealPlanResponseDto = z.infer<typeof mealPlanResponseSchema>;
+
+/** Puts a student on a plan (replacing any current one) with their diet. Any student of the school may eat, boarder or not. */
+export const setMealSubscriptionSchema = z.object({
+  mealPlanId: z.string().uuid(),
+  from: dateSchema,
+  diet: z.enum(DIETS).optional(),
+  /** Allergies or foods to avoid, as the kitchen should read them. */
+  allergies: z.string().trim().max(300).optional(),
+});
+export type SetMealSubscriptionDto = z.infer<typeof setMealSubscriptionSchema>;
+
+export const endMealSubscriptionSchema = z.object({ to: dateSchema });
+export type EndMealSubscriptionDto = z.infer<typeof endMealSubscriptionSchema>;
+
+export const listMealSubscriptionsQuerySchema = z.object({
+  mealPlanId: z.string().uuid().optional(),
+  /** Ended subscriptions too. */
+  all: z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()).default(false),
+});
+export type ListMealSubscriptionsQueryDto = z.infer<typeof listMealSubscriptionsQuerySchema>;
+
+export const mealSubscriptionResponseSchema = z.object({
+  studentId: z.string(),
+  studentName: z.string().optional(),
+  mealPlanId: z.string(),
+  from: z.string(),
+  to: z.string().optional(),
+  diet: z.enum(DIETS).optional(),
+  allergies: z.string().optional(),
+  updatedAt: z.string(),
+});
+export type MealSubscriptionResponseDto = z.infer<typeof mealSubscriptionResponseSchema>;
+
+/** Path parameters of a meal sitting: the school's local date and the meal. */
+export const mealKeySchema = z.object({ date: dateSchema, meal: z.enum(MEALS) });
+export type MealKeyDto = z.infer<typeof mealKeySchema>;
+
+const studentIds = z.array(z.string().uuid()).max(MEAL_SERVE_MAX);
+
+export const saveMealServiceSchema = z
+  .object({
+    /** The version the sheet was read at (0 before the first save); a stale version is refused. */
+    version: z.number().int().min(0),
+    served: studentIds.default([]),
+    /** Taken back off the sheet (marked by mistake). */
+    unserved: studentIds.default([]),
+    /** Meals given to people with no subscription (visitors, staff). */
+    guests: z.number().int().min(0).max(1000).optional(),
+  })
+  .refine((v) => !v.served.some((id) => v.unserved.includes(id)), { message: 'A student cannot be served and unserved at once' });
+export type SaveMealServiceDto = z.infer<typeof saveMealServiceSchema>;
+
+const dietCounts = z.record(z.enum([...DIETS, 'unspecified']), z.number().int());
+
+export const mealSheetResponseSchema = z.object({
+  schoolId: z.string(),
+  date: z.string(),
+  meal: z.enum(MEALS),
+  version: z.number().int(),
+  guests: z.number().int(),
+  diners: z.array(z.object({
+    studentId: z.string(),
+    studentName: z.string().optional(),
+    mealPlanId: z.string(),
+    diet: z.enum(DIETS).optional(),
+    allergies: z.string().optional(),
+    /** Away on a residential leave that day: not expected. */
+    onLeave: z.boolean(),
+    served: z.boolean(),
+  })),
+  counts: z.object({ expected: z.number().int(), onLeave: z.number().int(), served: z.number().int(), byDiet: dietCounts }),
+});
+export type MealSheetResponseDto = z.infer<typeof mealSheetResponseSchema>;
+
+export const mealHeadcountQuerySchema = z.object({ date: dateSchema });
+export type MealHeadcountQueryDto = z.infer<typeof mealHeadcountQuerySchema>;
+
+/** What the kitchen should cook for a day: expected diners per meal, by diet, without students away on leave. */
+export const mealHeadcountResponseSchema = z.object({
+  date: z.string(),
+  meals: z.array(z.object({
+    meal: z.enum(MEALS),
+    expected: z.number().int(),
+    onLeave: z.number().int(),
+    byDiet: dietCounts,
+    allergies: z.number().int(),
+    served: z.number().int(),
+    guests: z.number().int(),
+  })),
+});
+export type MealHeadcountResponseDto = z.infer<typeof mealHeadcountResponseSchema>;
