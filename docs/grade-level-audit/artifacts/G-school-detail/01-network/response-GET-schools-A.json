@@ -1,11 +1,11 @@
 {
   "_capture_meta": {
-    "endpoint": "GET https://edforge.app/api/schools/4209e3d8-d2e2-4e0e-9961-790341c264f4",
+    "endpoint": "GET https://edforge.app/api/schools/11111111-1111-4111-8111-000000000009",
     "captured_at": "2026-05-08",
     "purpose": "School A view-details response — confirms what the school entity actually stores vs the /configuration sub-resource",
     "verdict": "Same shape as POST response. School-root regional fields (timezone/locale/calendarSystem) hold the wizard's PABSON-shaped values."
   },
-  "schoolId": "4209e3d8-d2e2-4e0e-9961-790341c264f4",
+  "schoolId": "11111111-1111-4111-8111-000000000009",
   "schoolCode": "DPPSW",
   "emisSchoolCode": "888888888",
   "name": "dev-pabson-primary-school-A-wide",
