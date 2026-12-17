@@ -6,7 +6,7 @@
 import { addStudentDocumentSchema, studentDocumentLegalHoldSchema, transferStudentSchema, withdrawStudentSchema } from '@aibrains/shared-types';
 import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { StudentDocumentsController } from './student-documents.controller';
-import { StudentDocumentsService } from './student-documents.service';
+import { REPLACEMENT_CLAIM_MS, StudentDocumentsService, replacementPending } from './student-documents.service';
 import { transferCertificateClaimKey, transferCertificateConflict, transferCertificateWrite } from '../enrollment/transfer-certificate';
 
 const STUDENT = 'cccccccc-0000-4000-8000-000000000001';
@@ -207,9 +207,11 @@ describe('StudentDocumentsService', () => {
     expect(res.document.documentId).not.toBe('d1');
     const [, , items, events] = b.audit.commit.mock.calls[0];
     expect(items[0].Put).toMatchObject({ TableName: 'tbl', ConditionExpression: 'attribute_not_exists(entityKey)', Item: expect.objectContaining({ replacesDocumentId: 'd1' }) });
-    expect(items[1].ConditionCheck.Key).toEqual({ tenantId: 't', entityKey: 'STUDENT_DOCUMENT#x' });
-    expect(items[1].ConditionCheck.ConditionExpression).toContain('#version = :v AND isActive = :on');
-    expect(items[1].Update).toBeUndefined();
+    expect(items[1].Update.Key).toEqual({ tenantId: 't', entityKey: 'STUDENT_DOCUMENT#x' });
+    expect(items[1].Update.ConditionExpression).toContain('#version = :v AND isActive = :on');
+    expect(items[1].Update.ConditionExpression).toContain('(attribute_not_exists(pendingReplacementId) OR pendingReplacementAt < :stale)');
+    expect(items[1].Update.UpdateExpression).toContain('SET pendingReplacementId = :new, pendingReplacementAt = :at');
+    expect(items[1].Update.ExpressionAttributeValues[':new']).toBe(res.document.documentId);
     expect(events).toEqual([expect.objectContaining({ action: 'student_document.replacement_added', target: { type: 'student_document', id: 'd1' } })]);
     expect(b.ddb.putItem).not.toHaveBeenCalled();
   });
@@ -226,7 +228,8 @@ describe('StudentDocumentsService', () => {
     expect(items[0].Update.ExpressionAttributeValues).toMatchObject({ ':ready': 'ready', ':v': 2 });
     expect(items[1].Update.Key.entityKey).toContain('d1');
     expect(items[1].Update.UpdateExpression).toContain('isActive = :off, removedAt = :now, replacedBy = :new');
-    expect(items[1].Update.ConditionExpression).toContain('attribute_not_exists(replacedBy)');
+    expect(items[1].Update.ConditionExpression).toContain('attribute_not_exists(replacedBy) AND pendingReplacementId = :new');
+    expect(items[1].Update.UpdateExpression).toContain('REMOVE pendingReplacementId, pendingReplacementAt');
     expect(items[1].Update.ExpressionAttributeValues[':new']).toBe('d2');
     expect(events).toEqual([expect.objectContaining({ action: 'student_document.replaced', target: { type: 'student_document', id: 'd1' } })]);
     expect(b.ddb.updateItem).not.toHaveBeenCalled();
@@ -256,6 +259,42 @@ describe('StudentDocumentsService', () => {
     raced.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
     expect(await code(raced.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_CHANGED');
     expect(await code(build({ ...stored, isActive: false }).svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_NOT_FOUND');
+  });
+
+  it('only one replacement of a document is under way at a time; a claim older than 24 hours no longer blocks (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const fresh = build({ ...stored, status: 'ready', pendingReplacementId: 'd9', pendingReplacementAt: new Date(Date.now() - 60_000).toISOString() });
+    expect(await code(fresh.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('REPLACEMENT_PENDING');
+    expect(fresh.audit.commit).not.toHaveBeenCalled();
+    const stale = build({ ...stored, status: 'ready', pendingReplacementId: 'd9', pendingReplacementAt: new Date(Date.now() - REPLACEMENT_CLAIM_MS - 60_000).toISOString() });
+    stale.ddb.getTableName = jest.fn(() => 'tbl');
+    expect(await code(stale.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('ok');
+    expect(replacementPending({ pendingReplacementId: 'd9', pendingReplacementAt: new Date().toISOString() })).toBe(true);
+    expect(replacementPending({})).toBe(false);
+  });
+
+  it('a stale replacement that finishes after a newer one took over is set aside, never live beside it (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const pendingNew = { ...stored, documentId: 'd2', entityKey: 'STUDENT_DOCUMENT#y', replacesDocumentId: 'd1', status: 'scanning', version: 2 };
+    const b = build(pendingNew);
+    b.ddb.getTableName = jest.fn(() => 'tbl');
+    b.ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.endsWith('#d1') ? { ...stored, status: 'ready', pendingReplacementId: 'd3' } : pendingNew));
+    b.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] }));
+    expect(await code(b.svc.complete(SCHOOL, STUDENT, 'd2', ctx))).toBe('REPLACEMENT_SUPERSEDED');
+    expect(b.ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':status': 'ready', ':isActive': false });
+  });
+
+  it('a refused replacement frees the document for another, only if it still holds the claim (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const pendingNew = { ...stored, documentId: 'd2', entityKey: 'STUDENT_DOCUMENT#y', replacesDocumentId: 'd1', status: 'scanning', version: 2 };
+    const b = build(pendingNew);
+    b.storage.inspect.mockResolvedValue({ scan: 'infected' });
+    expect((await b.svc.complete(SCHOOL, STUDENT, 'd2', ctx)).status).toBe('quarantined');
+    const release = b.ddb.updateItem.mock.calls[1];
+    expect(release[2]).toContain('d1');
+    expect(release[3]).toBe('REMOVE pendingReplacementId, pendingReplacementAt');
+    expect(release[4]).toEqual({ ':me': 'd2' });
+    expect(release[5]).toBe('pendingReplacementId = :me');
   });
 
   it('restore is refused while the replacement is live (#1845)', async () => {
