@@ -224,3 +224,86 @@ export const residentialLeaveResponseSchema = z.object({
   updatedAt: z.string(),
 });
 export type ResidentialLeaveResponseDto = z.infer<typeof residentialLeaveResponseSchema>;
+
+// ── Roll call (a residence's head count at set times of day) ────────────────
+
+export const ROLL_CALL_SESSIONS = ['morning', 'evening', 'night'] as const;
+export const ROLL_CALL_MARKS = ['present', 'absent', 'late', 'excused'] as const;
+export const ROLL_CALL_MAX_MARKS = 400;
+
+/** Path parameters of a roll call: the school's local date and the session. */
+export const rollCallKeySchema = z.object({
+  date: dateSchema,
+  session: z.enum(ROLL_CALL_SESSIONS),
+});
+export type RollCallKeyDto = z.infer<typeof rollCallKeySchema>;
+
+export const saveRollCallSchema = z.object({
+  /** The version the sheet was read at (0 for a roll call not yet taken); a stale version is refused. */
+  version: z.number().int().min(0),
+  marks: z
+    .array(z.object({
+      studentId: z.string().uuid(),
+      mark: z.enum(ROLL_CALL_MARKS),
+      note: z.string().trim().max(200).optional(),
+    }))
+    .min(1)
+    .max(ROLL_CALL_MAX_MARKS)
+    .refine((m) => new Set(m.map((x) => x.studentId)).size === m.length, { message: 'Each student is marked once' }),
+});
+export type SaveRollCallDto = z.infer<typeof saveRollCallSchema>;
+
+export const rollCallSheetResponseSchema = z.object({
+  schoolId: z.string(),
+  residenceId: z.string(),
+  date: z.string(),
+  session: z.enum(ROLL_CALL_SESSIONS),
+  /** 0 until the roll call is first saved. */
+  version: z.number().int(),
+  takenBy: z.string().optional(),
+  takenAt: z.string().optional(),
+  residents: z.array(z.object({
+    studentId: z.string(),
+    studentName: z.string().optional(),
+    residencyId: z.string(),
+    roomId: z.string(),
+    roomName: z.string().optional(),
+    bed: z.string(),
+    /** Set when a leave of absence covers this date: the student is accounted for and raises no alert. */
+    leave: z.object({ leaveId: z.string(), status: z.enum(RESIDENTIAL_LEAVE_STATUSES) }).optional(),
+    mark: z.enum(ROLL_CALL_MARKS).optional(),
+    note: z.string().optional(),
+  })),
+  counts: z.object({
+    residents: z.number().int(),
+    onLeave: z.number().int(),
+    present: z.number().int(),
+    late: z.number().int(),
+    excused: z.number().int(),
+    absent: z.number().int(),
+    unmarked: z.number().int(),
+  }),
+});
+export type RollCallSheetResponseDto = z.infer<typeof rollCallSheetResponseSchema>;
+
+export const rollCallAlertsQuerySchema = z.object({
+  date: dateSchema,
+  session: z.enum(ROLL_CALL_SESSIONS).default('night'),
+});
+export type RollCallAlertsQueryDto = z.infer<typeof rollCallAlertsQuerySchema>;
+
+/** Who needs following up for one session across the school's open residences. */
+export const rollCallAlertsResponseSchema = z.object({
+  date: z.string(),
+  session: z.enum(ROLL_CALL_SESSIONS),
+  absent: z.array(z.object({
+    studentId: z.string(),
+    studentName: z.string().optional(),
+    residenceId: z.string(),
+    residenceName: z.string(),
+    note: z.string().optional(),
+  })),
+  /** Open residences with residents whose roll call for this session has not been saved. */
+  notTaken: z.array(z.object({ residenceId: z.string(), residenceName: z.string(), residents: z.number().int() })),
+});
+export type RollCallAlertsResponseDto = z.infer<typeof rollCallAlertsResponseSchema>;
