@@ -87,7 +87,7 @@ import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCou
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames,
   queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
@@ -2128,20 +2128,23 @@ export class StudentsService {
   ): Promise<void> {
     const gsi1pk = GSIKeyBuilder.schoolScope(tenantId, schoolId);
 
-    // Do NOT add limit: N here. DynamoDB applies Limit BEFORE FilterExpression.
-    // A limit of 1 reads 1 item from the index, filters it, and may return 0
-    // even if matching items exist — producing a false "unique" result.
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      'entityType = :entityType AND studentNumber = :studentNumber',
-      { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
-    );
+    // Every page: DynamoDB stops a Query at 1 MB before the filter runs, and
+    // applies Limit before it too, so one page can miss a match.
+    let taken = false;
+    await forEachQueryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with',
+        'entityType = :entityType AND studentNumber = :studentNumber',
+        { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, (items) => {
+      if (items.length > 0) taken = true;
+      return !taken;
+    });
 
-    if (result.items.length > 0) {
+    if (taken) {
       throw new ConflictException(
         `Student number "${studentNumber}" is already in use at this school`,
       );
