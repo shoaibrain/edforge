@@ -6,7 +6,7 @@ import { z } from 'zod';
  * decision at one school. Each item names the existing route that decides it;
  * the inbox decides nothing itself.
  */
-export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish'] as const;
+export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish', 'student_leave'] as const;
 export const approvalInboxKindSchema = z.enum(APPROVAL_INBOX_KINDS);
 export type ApprovalInboxKind = z.infer<typeof approvalInboxKindSchema>;
 
@@ -35,6 +35,16 @@ export const approvalInboxItemSchema = z.object({
     startDate: z.string(),
     endDate: z.string(),
     totalDays: z.number(),
+  }).optional(),
+  /** A guardian's leave request; the free-text reason stays on the request itself. */
+  studentLeave: z.object({
+    studentId: z.string(),
+    studentName: z.string().optional(),
+    category: z.string(),
+    fromDate: z.string(),
+    toDate: z.string(),
+    days: z.number(),
+    requestedVia: z.enum(['guardian', 'school']),
   }).optional(),
   results: z.object({
     examName: z.string(),

@@ -20,12 +20,12 @@ const exam = (id: string, over: Record<string, unknown> = {}) => ({
   examId: id, schoolId: S, examName: `Exam ${id}`, academicYearId: 'ay-1', endDate: '2026-12-10', status: 'closed', isActive: true, updatedAt: `2026-12-1${id}T00:00:00Z`, ...over,
 });
 
-function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean } = {}) {
+function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[] } = {}) {
   const queryGSI = jest.fn(async (_c: unknown, _i: string, pk: string) => {
     if (opts.exams instanceof Error) throw opts.exams;
     return { items: pk === `tenant#${T}#school#${S}` ? opts.exams ?? [] : [], hasMore: false };
   });
-  const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI };
+  const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI, batchGetItems: jest.fn().mockResolvedValue(opts.students ?? []) };
   const identity = {
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     checkPermission: jest.fn().mockResolvedValue({ allowed: opts.canTransition ?? true }),
@@ -36,8 +36,15 @@ function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Erro
       return opts.leave === undefined ? [] : opts.leave;
     }),
   };
-  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never);
-  return { svc, ddb, identity, reader, queryGSI };
+  const dataScope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', role: opts.role ?? 'Principal' }) };
+  const studentLeaves = {
+    queue: jest.fn(async () => {
+      if (opts.studentLeave instanceof Error) throw opts.studentLeave;
+      return { items: opts.studentLeave ?? [] };
+    }),
+  };
+  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never, dataScope as never, studentLeaves as never);
+  return { svc, ddb, identity, reader, queryGSI, dataScope, studentLeaves };
 }
 
 describe('ApprovalsInboxService', () => {
@@ -64,7 +71,7 @@ describe('ApprovalsInboxService', () => {
     const { svc } = make({ leave: [leave('3'), leave('1')], exams: [exam('2'), exam('9', { status: 'published' }), exam('8', { status: 'in_progress' }), exam('7', { isActive: false })] });
     const out = await svc.inbox(S, ctx());
     expect(out.items.map((i) => [i.kind, i.id])).toEqual([['staff_leave', '1'], ['results_publish', '2'], ['staff_leave', '3']]);
-    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1 });
+    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1, student_leave: 0 });
     expect(out.total).toBe(3);
     expect(out.unavailable).toEqual([]);
     expect(out.items[0]).toMatchObject({
@@ -125,7 +132,7 @@ describe('ApprovalsInboxService', () => {
     const { svc } = make({ leave: new Error('identity down'), exams: [exam('2')] });
     const out = await svc.inbox(S, ctx());
     expect(out.unavailable).toEqual(['staff_leave']);
-    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1 });
+    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1, student_leave: 0 });
   });
 });
 
@@ -161,5 +168,63 @@ describe('ApprovalsController', () => {
   it('carries the staff-only guard', () => {
     const guards = Reflect.getMetadata('__guards__', ApprovalsController.prototype.inbox) ?? [];
     expect(guards.map((g: { name: string }) => g.name)).toContain('AcademicAggregatesStaffOnlyGuard');
+  });
+
+  describe('student leave (#1778)', () => {
+    const SL = (id: string, over: Record<string, unknown> = {}) => ({
+      leaveId: `l-${id}`, schoolId: S, studentId: `st-${id}`, fromDate: '2026-12-20', toDate: '2026-12-21', days: 2, category: 'sick',
+      reason: 'fever, private', status: 'pending', requestedVia: 'guardian', requestedBy: 'g-1', requestedAt: `2026-12-1${id}T00:00:00Z`, version: 3, ...over,
+    });
+    const flagsOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on', acadStudentLeave: 'on' } }); };
+
+    it('student leave off: nothing read, count 0, not unavailable', async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on' } });
+      const { svc, studentLeaves } = make({ studentLeave: [SL('1')] });
+      const out = await svc.inbox(S, ctx());
+      expect(studentLeaves.queue).not.toHaveBeenCalled();
+      expect(out.counts.student_leave).toBe(0);
+      expect(out.unavailable).toEqual([]);
+    });
+
+    it('lists pending requests with the student name and the PATCH that decides them; the reason stays out', async () => {
+      flagsOn();
+      const { svc, studentLeaves, ddb } = make({ studentLeave: [SL('1'), SL('2', { status: 'approved' }), SL('3', { schoolId: 'school-2' })], students: [{ studentId: 'st-1', firstName: 'Asha', lastName: 'Rai', preferredName: 'Ashu' }] });
+      const out = await svc.inbox(S, ctx());
+      expect(studentLeaves.queue).toHaveBeenCalledWith({ schoolId: S, status: 'pending' }, expect.anything());
+      expect(ddb.batchGetItems.mock.calls[0][1]).toEqual([{ tenantId: T, entityKey: 'STUDENT#st-1' }]);
+      const item = out.items.find((i) => i.kind === 'student_leave');
+      expect(out.counts.student_leave).toBe(1);
+      expect(item).toEqual({
+        kind: 'student_leave', id: 'l-1', title: 'Ashu Rai: sick leave', since: '2026-12-11T00:00:00Z',
+        approve: { method: 'PATCH', path: `/academics/students/st-1/leave-requests/l-1?schoolId=${S}`, body: { action: 'approve', version: 3 } },
+        reject: { method: 'PATCH', path: `/academics/students/st-1/leave-requests/l-1?schoolId=${S}`, body: { action: 'reject', version: 3 } },
+        studentLeave: { studentId: 'st-1', studentName: 'Ashu Rai', category: 'sick', fromDate: '2026-12-20', toDate: '2026-12-21', days: 2, requestedVia: 'guardian' },
+      });
+      expect(JSON.stringify(out)).not.toContain('fever');
+    });
+
+    it.each(['Staff', 'Accountant', 'Parent'])('a caller who cannot decide (%s) gets no student leave', async (role) => {
+      flagsOn();
+      const { svc, studentLeaves } = make({ role, studentLeave: [SL('1')] });
+      const out = await svc.inbox(S, ctx({ role }));
+      expect(studentLeaves.queue).not.toHaveBeenCalled();
+      expect(out.counts.student_leave).toBe(0);
+    });
+
+    it('a teacher gets the queue scoped by the leave service (their own students)', async () => {
+      flagsOn();
+      const { svc, studentLeaves, dataScope } = make({ role: 'Teacher', studentLeave: [SL('1')] });
+      const out = await svc.inbox(S, ctx());
+      expect(dataScope.resolveScope).toHaveBeenCalledWith('u-1', S, expect.anything());
+      expect(studentLeaves.queue).toHaveBeenCalledTimes(1);
+      expect(out.items.find((i) => i.kind === 'student_leave')?.title).toBe('Student: sick leave');
+    });
+
+    it('a failed queue read marks student leave unavailable', async () => {
+      flagsOn();
+      const { svc } = make({ studentLeave: new Error('boom') });
+      const out = await svc.inbox(S, ctx());
+      expect(out.unavailable).toEqual(['student_leave']);
+    });
   });
 });

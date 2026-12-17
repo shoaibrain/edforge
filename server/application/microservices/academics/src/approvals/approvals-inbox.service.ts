@@ -6,7 +6,9 @@
  * a source whose read fails is listed in `unavailable` (count unknown, not 0).
  *
  * Sources: pending staff leave (identity, over API-B with the caller's token);
- * closed exams whose results wait to be published (needs `exams:transition`).
+ * closed exams whose results wait to be published (needs `exams:transition`);
+ * pending student leave for a leader, or a teacher for their own students
+ * (`acadStudentLeave`, the leave queue's own scope).
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -18,11 +20,17 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import type { Exam } from '../common/entities/exam.entity';
+import { EntityKeyBuilder } from '../common/entities/base.entity';
+import type { Student } from '../common/entities/student.entity';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { IdentityLeaveReader } from './identity-leave-reader';
 
 /** Pending leave that ended this long ago is stale; identity caps a range at 400 days. */
 const LEAVE_LOOKBACK_DAYS = 60;
 const LEAVE_LOOKAHEAD_DAYS = 330;
+/** The roles the student-leave route lets decide (student-leave.service DECIDER_ROLES). */
+const STUDENT_LEAVE_DECIDERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher']);
 
 type SourceResult = { kind: ApprovalInboxKind; items: ApprovalInboxItemDto[] | null };
 
@@ -34,6 +42,8 @@ export class ApprovalsInboxService {
     private readonly ddb: DynamoDBClientService,
     private readonly identity: IdentityClientService,
     private readonly leave: IdentityLeaveReader,
+    private readonly dataScope: DataScopeService,
+    private readonly studentLeaves: StudentLeaveService,
   ) {}
 
   async inbox(schoolId: string, context: RequestContext): Promise<ApprovalInboxResponseDto> {
@@ -43,6 +53,7 @@ export class ApprovalsInboxService {
     const results = await Promise.all([
       this.run('staff_leave', () => this.staffLeave(schoolId, context)),
       this.run('results_publish', () => this.resultsToPublish(schoolId, context)),
+      this.run('student_leave', () => this.studentLeave(schoolId, context)),
     ]);
     const items = results.flatMap((r) => r.items ?? []).sort((a, b) => (a.since ?? '').localeCompare(b.since ?? '') || a.id.localeCompare(b.id));
     const counts = Object.fromEntries(APPROVAL_INBOX_KINDS.map((k) => [k, 0])) as Record<ApprovalInboxKind, number>;
@@ -104,6 +115,41 @@ export class ApprovalsInboxService {
         approve: { method: 'PATCH' as const, path: `/academics/exams/${encodeURIComponent(e.examId)}/status?schoolId=${encodeURIComponent(schoolId)}`, body: { targetStatus: 'published' } },
         results: { examName: e.examName, academicYearId: e.academicYearId, endDate: e.endDate },
       }));
+  }
+
+  private async studentLeave(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+    if (!(await academicFlagOn('acadStudentLeave', context.tenantId))) return [];
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const role = scope.role ?? context.role;
+    if (!role || !STUDENT_LEAVE_DECIDERS.has(role)) return [];
+    const { items } = await this.studentLeaves.queue({ schoolId, status: 'pending' }, context);
+    const pending = items.filter((l) => l.status === 'pending' && l.schoolId === schoolId);
+    if (pending.length === 0) return [];
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const ids = [...new Set(pending.map((l) => l.studentId))];
+    const students = await this.ddb.batchGetItems<Student>(client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
+    const names = new Map(students.map((s) => [s.studentId, [s.preferredName || s.firstName, s.lastName].filter(Boolean).join(' ')]));
+    return pending.map((l) => {
+      const path = `/academics/students/${encodeURIComponent(l.studentId)}/leave-requests/${encodeURIComponent(l.leaveId)}?schoolId=${encodeURIComponent(schoolId)}`;
+      const studentName = names.get(l.studentId) || undefined;
+      return {
+        kind: 'student_leave' as const,
+        id: l.leaveId,
+        title: `${studentName ?? 'Student'}: ${l.category} leave`,
+        since: l.requestedAt,
+        approve: { method: 'PATCH' as const, path, body: { action: 'approve', version: l.version } },
+        reject: { method: 'PATCH' as const, path, body: { action: 'reject', version: l.version } },
+        studentLeave: {
+          studentId: l.studentId,
+          ...(studentName && { studentName }),
+          category: l.category,
+          fromDate: l.fromDate,
+          toDate: l.toDate,
+          days: l.days,
+          requestedVia: l.requestedVia,
+        },
+      };
+    });
   }
 
   private every<T>(client: DynamoDBDocumentClient, pk: string, skPrefix: string): Promise<T[]> {
