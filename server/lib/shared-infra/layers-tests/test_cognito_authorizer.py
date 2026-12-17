@@ -309,3 +309,12 @@ def test_an_untrusted_pool_in_warn_is_not_pinned_by_another_pools_tenant():
     ssm = _tenant_pool_ssm({'userPoolId': OTHER_POOL, 'appClientId': 'c-o', 'tenantId': 'tenant-9'})
     claims = authorizer(ssm=ssm).validateJWT(event(token(), mode='warn'))
     assert claims and claims[ISSUER_TRUSTED_KEY] is False
+
+
+def test_a_tenant_pool_token_for_an_unexpected_client_is_still_pinned_in_warn(capsys):
+    ssm = _tenant_pool_ssm({'userPoolId': POOL, 'appClientId': 'another-client', 'tenantId': 'tenant-1'})
+    assert authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': 'tenant-2'}), mode='warn')) is False
+    out = capsys.readouterr().out
+    assert 'unexpected audience' in out and 'tenant not of this pool' in out
+    claims = authorizer(ssm=ssm).validateJWT(event(token(), mode='warn'))
+    assert claims and claims[ISSUER_TRUSTED_KEY] is False

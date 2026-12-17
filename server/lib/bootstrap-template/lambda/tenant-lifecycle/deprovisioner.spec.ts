@@ -154,7 +154,26 @@ describe('tenant deprovisioner', () => {
 
     expect(calls(cfnSend, 'DescribeStacksCommand')).toHaveLength(0);
     expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input.UserPoolId).toBe('own-pool');
-    expect(calls(ssmSend, 'DeleteParameterCommand')[0].input.Name).toBe('/edforge/tenant-idp/tenant-tenant-1');
+    expect(calls(ssmSend, 'DeleteParameterCommand')[0].input.Name).toBe('/edforge/tenant-idp/pool-tenant-1');
+    expect(calls(cognitoSend, 'DeleteUserPoolCommand')[0].input).toEqual({ UserPoolId: 'own-pool' });
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('#1785: a retry after the parameter was withdrawn finds the tenant pool by name and deletes it', async () => {
+    ddbWith('internal-dev');
+    ssmSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'GetParameterCommand') throw Object.assign(new Error('nf'), { name: 'ParameterNotFound' });
+      return {};
+    });
+    cognitoSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'ListUserPoolsCommand') return { UserPools: [{ Id: 'other', Name: 'edforge-tenant-tenant-2' }, { Id: 'own-pool', Name: 'edforge-tenant-tenant-1' }] };
+      if (name(cmd) === 'DescribeUserPoolCommand') return { UserPool: { Id: 'own-pool', DeletionProtection: 'INACTIVE', UserPoolTags: { 'edforge:tenantId': 'tenant-1' } } };
+      return {};
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+
+    expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input.UserPoolId).toBe('ap-south-1_pool');
     expect(calls(cognitoSend, 'DeleteUserPoolCommand')[0].input).toEqual({ UserPoolId: 'own-pool' });
     expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
   });
