@@ -261,7 +261,7 @@ export class DashboardService {
   /** At least one teacher at the school; an empty page with more to read is unknown. */
   private async teachersAdded(schoolId: string, context: RequestContext): Promise<boolean | null> {
     try {
-      const page = await this.identityClient?.getSchoolStaff(schoolId, context, { role: 'Teacher', limit: 50 });
+      const page = await this.identityClient?.getSchoolStaff(schoolId, context, { role: 'teacher', limit: 50 });
       if (!page || !Array.isArray(page.items)) return null;
       if (page.items.length > 0) return true;
       return page.hasMore ? null : false;

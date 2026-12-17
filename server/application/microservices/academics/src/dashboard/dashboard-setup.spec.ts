@@ -3,6 +3,7 @@
  * what a new school has done, read from what it already has.
  */
 import { Logger } from '@nestjs/common';
+import { staffRoleSchema } from '@aibrains/shared-types';
 import { DashboardService } from './dashboard.service';
 
 const SCHOOL = 'school-1';
@@ -52,7 +53,9 @@ describe('dashboard overview include=setup', () => {
     expect(out.setup).toMatchObject({ doneCount: 8, complete: true });
     expect(out.setup!.steps.every((s) => s.done === true)).toBe(true);
     expect(http.get.mock.calls[0][0]).toMatch(/\/finance\/schools\/school-1\/fee-structures\?academicYear=2083&isActive=true&limit=50$/);
-    expect(identity.getSchoolStaff).toHaveBeenCalledWith(SCHOOL, expect.anything(), { role: 'Teacher', limit: 50 });
+    expect(identity.getSchoolStaff).toHaveBeenCalledWith(SCHOOL, expect.anything(), { role: 'teacher', limit: 50 });
+    // Identity filters on its stored role exactly, so the value must be one of its roles.
+    expect(staffRoleSchema.options).toContain(identity.getSchoolStaff.mock.calls[0][2].role);
     expect(out).not.toHaveProperty('attendanceTrend');
   });
 
