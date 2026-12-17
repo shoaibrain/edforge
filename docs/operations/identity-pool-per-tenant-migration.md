@@ -27,7 +27,7 @@ npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/identi
 
 Each step is recorded in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/identity-migrate-tenant-pool-<tenantId>.json` (mode 0600, never committed). A re-run resumes where the last one stopped. Exit codes: 0 done or nothing to do, 2 dry run with steps planned, 3 a precondition failed, 1 error.
 
-Publish only together with the frontend cutover for that tenant.
+Publish only together with the frontend cutover for that tenant. From publish on, the authorizer and the services refuse any token that claims this tenant but comes from another pool, so the tenant's old shared-pool logins stop working at once (within the 5-minute registry cache). Users who have not moved can still move: the trigger checks their password against the shared pool directly.
 
 ## Rollback
 
@@ -35,7 +35,7 @@ Publish only together with the frontend cutover for that tenant.
 ... --rollback --confirm-tenant <tenantId>
 ```
 
-This withdraws the pool from `/edforge/tenant-idp/`. The authorizer and the services stop accepting its tokens (within the authorizer's 5-minute set cache plus its 30-second result cache), and identity manages the tenant in the shared pool again. Point the frontend back at the shared pool at the same time. The new pool is kept; delete it by hand once nothing needs it.
+This withdraws the pool from `/edforge/tenant-idp/`, which also lifts the refusal of the tenant's shared-pool logins. The authorizer and the services stop accepting its tokens (within the authorizer's 5-minute set cache plus its 30-second result cache), and identity manages the tenant in the shared pool again. Point the frontend back at the shared pool at the same time. The new pool is kept; delete it by hand once nothing needs it.
 
 What rollback cannot undo:
 
@@ -45,6 +45,6 @@ What rollback cannot undo:
 ## Known gaps before the pilot cutover
 
 - After publish, identity manages the tenant's users in the new pool only. An admin action (disable, resend invitation, change email) on a user who has not moved yet fails with "user not found" until that user signs in once. Close this before the pilot cutover: either a migration-aware fallback in identity, or a final forced move of the stragglers.
-- TOTP secrets cannot be moved. A user with MFA sets it up again after moving.
+- TOTP secrets cannot be moved. A user whose sign-in needs a second factor is not moved on sign-in (the password alone would get them in); they move through "Forgot password" and set MFA up again.
 - The stragglers' forced reset (the last step in #1785) is not built.
 - Not rehearsed on Floci yet, and nothing here has run against AWS.

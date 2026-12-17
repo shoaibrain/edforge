@@ -6,8 +6,11 @@
  * tenant, returns their attributes so Cognito creates them in the new pool.
  *
  * - Sign-in: the password is checked against the shared pool (USER_PASSWORD_AUTH
- *   on the shared app client); a correct password that leads to an MFA or
+ *   on the shared app client); a correct password that leads to a
  *   new-password challenge counts as correct. The user is created CONFIRMED.
+ *   A user whose sign-in needs a second factor is refused here: the new pool
+ *   could not ask for it, so the password alone would get in. They move
+ *   through "Forgot password", which proves they own the email.
  * - Forgot password: the user is created in RESET_REQUIRED and Cognito sends
  *   the reset code.
  * - `custom:edforgeUserId` carries the user's existing stable id (or their old
@@ -84,13 +87,13 @@ async function sharedUser(deps: MigrationDeps, userName: string): Promise<Record
   }
 }
 
-/** Whether the password is the user's shared-pool password. A challenge after it means it was. */
+/** Whether the password alone signs the user in to the shared pool (a new-password challenge still proves it). */
 async function passwordMatches(deps: MigrationDeps, userName: string, password: string): Promise<boolean> {
   try {
     const out = await deps.cognito.send(
       new InitiateAuthCommand({ AuthFlow: 'USER_PASSWORD_AUTH', ClientId: deps.sharedAppClientId, AuthParameters: { USERNAME: userName, PASSWORD: password } }),
     );
-    return Boolean(out.AuthenticationResult || out.ChallengeName);
+    return Boolean(out.AuthenticationResult) || out.ChallengeName === 'NEW_PASSWORD_REQUIRED';
   } catch (err) {
     const name = (err as { name?: string })?.name ?? '';
     if (name === 'NotAuthorizedException' || name === 'UserNotFoundException' || name === 'PasswordResetRequiredException' || name === 'UserNotConfirmedException') {
