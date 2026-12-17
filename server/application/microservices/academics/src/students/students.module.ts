@@ -39,6 +39,8 @@ import { GuardianDirectoryService } from './guardian-directory';
 import { GuardianDirectoryController } from './guardian-directory.controller';
 import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
+import { InquiriesController } from '../inquiries/inquiries.controller';
+import { InquiriesService } from '../inquiries/inquiries.service';
 import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { ContactsService } from './contacts/contacts.service';
@@ -56,7 +58,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, InquiriesController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -78,6 +80,8 @@ import { ImportMappingsController } from './import-mappings.controller';
     GuardianDirectoryService,
     // ACAD-5.B08 — one-call admission.
     AdmissionsService,
+    // #1938 (C7) — admissions inquiries; admits through AdmissionsService.
+    InquiriesService,
     AcademicAuditService,
     // ACAD-5.B06 — merge two records of one child.
     StudentMergeService,
