@@ -7,6 +7,9 @@
  * defaults.
  */
 import {
+  applySchoolAttendanceCounting,
+  hasSchoolAttendanceCounting,
+  schoolAttendanceCountingSchema,
   attendanceRateWeight,
   attendanceCountingPolicySchema,
   PLATFORM_ATTENDANCE_COUNTING_POLICY,
@@ -50,5 +53,21 @@ describe('attendanceRateWeight (excusedTreatment override)', () => {
 
   it('counts excused as a full day when excusedTreatment=present_for_rate', () => {
     expect(attendanceRateWeight('excused', presentForRate)).toBe(1);
+  });
+});
+
+describe('#1791 school attendance counting choices', () => {
+  const base = PLATFORM_ATTENDANCE_COUNTING_POLICY;
+  it('unset keeps the default; each choice changes only its own field', () => {
+    expect(applySchoolAttendanceCounting(base, undefined)).toEqual(base);
+    expect(applySchoolAttendanceCounting(base, { excusedTreatment: 'present_for_rate' })).toEqual({ ...base, excusedTreatment: 'present_for_rate' });
+    expect(applySchoolAttendanceCounting(base, { halfDayWeight: 1 }).partialDayWeights).toEqual({ ...base.partialDayWeights, half_day: 1 });
+    expect(hasSchoolAttendanceCounting({})).toBe(false);
+    expect(hasSchoolAttendanceCounting({ halfDayWeight: 0 })).toBe(true);
+  });
+  it('accepts only the listed values and no other keys', () => {
+    expect(schoolAttendanceCountingSchema.safeParse({ halfDayWeight: 0.3 }).success).toBe(false);
+    expect(schoolAttendanceCountingSchema.safeParse({ chronicThresholdPct: 5 }).success).toBe(false);
+    expect(applySchoolAttendanceCounting(base, { halfDayWeight: 0.3 })).toEqual(base);
   });
 });

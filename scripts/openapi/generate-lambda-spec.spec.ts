@@ -1,5 +1,6 @@
-import { generateLambdaSpec, render, BINARY_MEDIA_TYPES, type Spec, type RouteMap, type Additions } from './generate-lambda-spec';
+import { generateLambdaSpec, render, unionAllowHeaders, BINARY_MEDIA_TYPES, GREEDY, type Spec, type RouteMap, type Additions } from './generate-lambda-spec';
 
+const ANY = 'x-amazon-apigateway-any-method';
 const httpProxy = (uri: string, extra: Record<string, unknown> = {}) => ({
   type: 'http_proxy',
   connectionId: '{{connection_id}}',
@@ -10,11 +11,26 @@ const httpProxy = (uri: string, extra: Record<string, unknown> = {}) => ({
   passthroughBehavior: 'when_no_match',
 });
 const security = [{ sharedApigatewayTenantApiAuthorizer: [] }];
-const options = (params?: string[]) => ({
+const STD_HEADERS = "'Content-Type,Authorization,X-Request-Id'";
+const options = (params?: string[], headers = STD_HEADERS) => ({
   consumes: ['application/json'],
   ...(params ? { parameters: params.map((name) => ({ name, in: 'path', required: true, type: 'string' })) } : {}),
   responses: { '204': { description: '204 response' } },
-  'x-amazon-apigateway-integration': { type: 'mock', responses: { default: { statusCode: '204', responseParameters: { 'method.response.header.Access-Control-Allow-Methods': "'GET,PATCH,OPTIONS'" } } }, passthroughBehavior: 'when_no_match' },
+  'x-amazon-apigateway-integration': {
+    type: 'mock',
+    responses: { default: { statusCode: '204', responseParameters: {
+      'method.response.header.Access-Control-Allow-Methods': "'GET,PATCH,OPTIONS'",
+      'method.response.header.Access-Control-Allow-Headers': headers,
+    } } },
+    passthroughBehavior: 'when_no_match',
+  },
+});
+const tenantPath = { name: 'tenantPath', in: 'header', required: true, type: 'string' };
+const op = (p: string, params: string[] = [], authorized = true) => ({
+  parameters: [tenantPath, ...params.map((name) => ({ name, in: 'path', required: true, type: 'string' }))],
+  responses: {},
+  ...(authorized ? { security } : {}),
+  'x-amazon-apigateway-integration': httpProxy(p),
 });
 
 const fixture = (): Spec => ({
@@ -23,81 +39,79 @@ const fixture = (): Spec => ({
   basePath: '/{{stage}}',
   paths: {
     '/': { options: options() },
-    '/schools/{schoolId}': {
-      get: {
-        parameters: [
-          { name: 'tenantPath', in: 'header', required: true, type: 'string' },
-          { name: 'schoolId', in: 'path', required: true, type: 'string' },
-        ],
-        responses: {},
-        security,
-        'x-amazon-apigateway-integration': httpProxy('/schools/{schoolId}', { 'integration.request.path.schoolId': 'method.request.path.schoolId' }),
-      },
-      options: options(['schoolId']),
-    },
-    '/auth/login': {
-      post: { consumes: ['application/json'], produces: ['application/json'], responses: {}, 'x-amazon-apigateway-integration': httpProxy('/auth/login') },
-      options: options(),
-    },
-    '/finance/schools/{schoolId}/invoices': {
-      get: {
-        parameters: [{ name: 'tenantPath', in: 'header', required: true, type: 'string' }, { name: 'schoolId', in: 'path', required: true, type: 'string' }],
-        responses: {},
-        security,
-        'x-amazon-apigateway-integration': httpProxy('/finance/schools/{schoolId}/invoices', { 'integration.request.path.schoolId': 'method.request.path.schoolId' }),
-      },
-      options: options(['schoolId']),
-    },
+    '/schools/{schoolId}': { get: op('/schools/{schoolId}', ['schoolId']), options: options(['schoolId']) },
+    '/schools/{schoolId}/roles': { get: op('/schools/{schoolId}/roles', ['schoolId']), options: options(['schoolId'], "'Content-Type,Authorization,X-Request-Id,X-Role-Context'") },
+    '/auth/login': { post: op('/auth/login', [], false), options: options() },
+    '/auth/me': { get: op('/auth/me'), options: options() },
+    '/finance/schools/{schoolId}/invoices': { get: op('/finance/schools/{schoolId}/invoices', ['schoolId']), options: options(['schoolId'], "'content-type,Authorization,Idempotency-Key'") },
   },
 });
-const routeMap: RouteMap = { prefixes: { '': { target: 'lambda', fn: 'identityFn' }, schools: { target: 'lambda', fn: 'identityFn' }, auth: { target: 'lambda', fn: 'identityFn' }, finance: { target: 'vpclink' } } };
-const additions: Additions = { paths: { '/analytics/tenants/{tenantId}': { fn: 'analyticsFn', methods: ['get'] }, '/internal/webhooks/enrollment-completed': { fn: 'financeFn', methods: ['post'] } } };
+const routeMap: RouteMap = { prefixes: {
+  '': { target: 'lambda', fn: 'identityFn' },
+  schools: { target: 'lambda', fn: 'identityFn' },
+  auth: { target: 'lambda', fn: 'identityFn' },
+  finance: { target: 'lambda', fn: 'financeFn' },
+} };
+const additions: Additions = { paths: {
+  '/analytics/tenants/{tenantId}': { fn: 'analyticsFn', methods: ['get'] },
+  '/internal/webhooks/enrollment-completed': { fn: 'financeFn', methods: ['post'] },
+  '/internal/academic-years/{yearId}/enrollments-closed': { fn: 'identityFn', methods: ['post'] },
+} };
+const integ = (o: Record<string, unknown>) => o['x-amazon-apigateway-integration'] as { type: string; uri: string; responses?: { default: { responseParameters: Record<string, string> } } };
+const header = (o: Record<string, unknown>, h: string) => integ(o).responses!.default.responseParameters[`method.response.header.Access-Control-Allow-${h}`];
 
-describe('generateLambdaSpec (C2.2)', () => {
+describe('generateLambdaSpec: catch-all per prefix (quota L-01C8A9E0)', () => {
   const out = generateLambdaSpec(fixture(), routeMap, additions);
 
-  it('converts lambda-prefix operations to aws_proxy on the stage variable, with no residue', () => {
-    const get = out.paths['/schools/{schoolId}'].get;
-    expect(get['x-amazon-apigateway-integration']).toEqual({
-      type: 'aws_proxy',
-      httpMethod: 'POST',
-      uri: 'arn:aws:apigateway:{{region}}:lambda:path/2015-03-31/functions/arn:aws:lambda:{{region}}:{{account_id}}:function:${stageVariables.identityFn}/invocations',
-      passthroughBehavior: 'when_no_match',
-    });
-    expect(JSON.stringify(get)).not.toMatch(/VPC_LINK|connectionId|tenantPath|requestParameters|integration_uri/);
-    expect(get.parameters).toEqual([{ name: 'schoolId', in: 'path', required: true, type: 'string' }]);
-    expect(get.security).toEqual(security);
+  it('collapses an all-authorized, one-function prefix to /{prefix} and /{prefix}/{proxy+}', () => {
+    expect(Object.keys(out.paths).filter((p) => p.startsWith('/schools'))).toEqual(['/schools', `/schools/${GREEDY}`]);
+    expect(Object.keys(out.paths).filter((p) => p.startsWith('/finance'))).toEqual(['/finance', `/finance/${GREEDY}`]);
+    expect(Object.keys(out.paths).filter((p) => p.startsWith('/analytics'))).toEqual(['/analytics', `/analytics/${GREEDY}`]);
+    for (const p of ['/schools', `/schools/${GREEDY}`]) {
+      const any = out.paths[p][ANY];
+      expect(any.security).toEqual(security);
+      expect(integ(any)).toEqual({
+        type: 'aws_proxy',
+        httpMethod: 'POST',
+        uri: 'arn:aws:apigateway:{{region}}:lambda:path/2015-03-31/functions/arn:aws:lambda:{{region}}:{{account_id}}:function:${stageVariables.identityFn}/invocations',
+        passthroughBehavior: 'when_no_match',
+      });
+      expect(Object.keys(out.paths[p]).sort()).toEqual(['options', ANY].sort());
+    }
+    expect(out.paths[`/schools/${GREEDY}`][ANY].parameters).toEqual([{ name: 'proxy', in: 'path', required: true, type: 'string' }]);
+    expect(out.paths['/schools'][ANY].parameters).toBeUndefined();
+    expect(integ(out.paths[`/finance/${GREEDY}`][ANY]).uri).toContain('${stageVariables.financeFn}');
   });
 
-  it('leaves the unauthenticated operation unauthenticated and strips only the integration', () => {
+  it('keeps a prefix with a public operation explicit, the public operation without the authorizer', () => {
+    expect(Object.keys(out.paths).filter((p) => p.startsWith('/auth'))).toEqual(['/auth/login', '/auth/me']);
     const post = out.paths['/auth/login'].post;
     expect(post.security).toBeUndefined();
-    expect(post.consumes).toEqual(['application/json']);
-    expect((post['x-amazon-apigateway-integration'] as { type: string }).type).toBe('aws_proxy');
+    expect(integ(post).type).toBe('aws_proxy');
+    expect(JSON.stringify(post)).not.toMatch(/VPC_LINK|connectionId|tenantPath|requestParameters|integration_uri/);
+    expect(out.paths['/auth/me'].get.security).toEqual(security);
+    expect(out.paths['/auth/login'].options).toEqual(fixture().paths['/auth/login'].options);
   });
 
-  it('copies vpclink prefixes and every OPTIONS mock verbatim', () => {
-    expect(out.paths['/finance/schools/{schoolId}/invoices']).toEqual(fixture().paths['/finance/schools/{schoolId}/invoices']);
-    expect(out.paths['/schools/{schoolId}'].options).toEqual(fixture().paths['/schools/{schoolId}'].options);
+  it('keeps a prefix served by two functions explicit, and the root explicit', () => {
+    expect(Object.keys(out.paths).filter((p) => p.startsWith('/internal')).sort()).toEqual([
+      '/internal/academic-years/{yearId}/enrollments-closed', '/internal/webhooks/enrollment-completed',
+    ]);
+    const hook = out.paths['/internal/webhooks/enrollment-completed'];
+    expect(hook.post.security).toEqual(security);
+    expect(integ(hook.post).uri).toContain('${stageVariables.financeFn}');
+    expect(header(hook.options, 'Methods')).toBe("'POST,OPTIONS'");
     expect(out.paths['/'].options).toEqual(fixture().paths['/'].options);
   });
 
-  it('adds the additions with a full operation, the authorizer, path parameters and a cloned OPTIONS mock', () => {
-    const item = out.paths['/analytics/tenants/{tenantId}'];
-    expect(item.get.security).toEqual(security);
-    expect(item.get.parameters).toEqual([{ name: 'tenantId', in: 'path', required: true, type: 'string' }]);
-    expect((item.get['x-amazon-apigateway-integration'] as { uri: string }).uri).toContain('${stageVariables.analyticsFn}');
-    expect(item.options.parameters).toEqual([{ name: 'tenantId', in: 'path', required: true, type: 'string' }]);
-    expect((item.options['x-amazon-apigateway-integration'] as { type: string }).type).toBe('mock');
-    const hook = out.paths['/internal/webhooks/enrollment-completed'];
-    expect(Object.keys(hook).sort()).toEqual(['options', 'post']);
-    expect((hook.post['x-amazon-apigateway-integration'] as { uri: string }).uri).toContain('${stageVariables.financeFn}');
-    expect(hook.options.parameters).toBeUndefined();
-    const allow = (op: Record<string, unknown>) => (op['x-amazon-apigateway-integration'] as { responses: { default: { responseParameters: Record<string, string> } } }).responses.default.responseParameters['method.response.header.Access-Control-Allow-Methods'];
-    expect(allow(item.options)).toBe("'GET,OPTIONS'");
-    expect(allow(hook.options)).toBe("'POST,OPTIONS'");
-    // source OPTIONS mocks are untouched
-    expect(allow(out.paths['/schools/{schoolId}'].options)).toBe("'GET,PATCH,OPTIONS'");
+  it('answers preflight on the catch-all with every method and the union of every source preflight header', () => {
+    const preflight = out.paths[`/schools/${GREEDY}`].options;
+    expect(integ(preflight).type).toBe('mock');
+    expect(preflight.security).toBeUndefined();
+    expect(preflight.parameters).toEqual([{ name: 'proxy', in: 'path', required: true, type: 'string' }]);
+    expect(header(preflight, 'Methods')).toBe("'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD'");
+    expect(header(preflight, 'Headers')).toBe("'Content-Type,Authorization,X-Request-Id,X-Role-Context,Idempotency-Key'");
+    expect(unionAllowHeaders(fixture())).toEqual(['Content-Type', 'Authorization', 'X-Request-Id', 'X-Role-Context', 'Idempotency-Key']);
   });
 
   it('declares the binary media types at the root and keeps the placeholders', () => {
@@ -106,15 +120,11 @@ describe('generateLambdaSpec (C2.2)', () => {
     expect(out.basePath).toBe('/{{stage}}');
   });
 
-  it('counts: every source path present, additions appended, no source op left with http_proxy under a lambda prefix', () => {
-    expect(Object.keys(out.paths).length).toBe(Object.keys(fixture().paths).length + 2);
-    for (const [p, item] of Object.entries(out.paths)) {
-      const prefix = p.split('/')[1] ?? '';
-      for (const [m, op] of Object.entries(item)) {
-        const t = (op['x-amazon-apigateway-integration'] as { type: string }).type;
-        if (m === 'options') expect(t).toBe('mock');
-        else if (prefix === 'finance') expect(t).toBe('http_proxy');
-        else expect(t).toBe('aws_proxy');
+  it('leaves no http_proxy and no operation outside a known stage variable', () => {
+    for (const item of Object.values(out.paths)) {
+      for (const [m, o] of Object.entries(item)) {
+        if (m === 'options') expect(integ(o).type).toBe('mock');
+        else expect(integ(o).uri).toMatch(/\$\{stageVariables\.(identityFn|academicsFn|financeFn|analyticsFn)\}/);
       }
     }
   });
@@ -123,11 +133,12 @@ describe('generateLambdaSpec (C2.2)', () => {
     expect(render(generateLambdaSpec(fixture(), routeMap, additions))).toBe(render(out));
   });
 
-  it('fails on an unmapped prefix, an unknown function, an overlapping addition, a bad method', () => {
+  it('fails on an unmapped prefix, an unknown function, the VPC link, an overlapping addition, a bad method', () => {
     const noMap: RouteMap = { prefixes: { ...routeMap.prefixes } };
     delete noMap.prefixes['schools'];
     expect(() => generateLambdaSpec(fixture(), noMap, additions)).toThrow(/no entry for prefix "schools"/);
     expect(() => generateLambdaSpec(fixture(), { prefixes: { ...routeMap.prefixes, schools: { target: 'lambda', fn: 'nopeFn' } } }, additions)).toThrow(/unknown function "nopeFn"/);
+    expect(() => generateLambdaSpec(fixture(), { prefixes: { ...routeMap.prefixes, finance: { target: 'vpclink' } } }, additions)).toThrow(/VPC link/);
     expect(() => generateLambdaSpec(fixture(), routeMap, { paths: { '/auth/login': { fn: 'identityFn', methods: ['post'] } } })).toThrow(/already exists/);
     expect(() => generateLambdaSpec(fixture(), routeMap, { paths: { '/x': { fn: 'identityFn', methods: ['fetch'] } } })).toThrow(/invalid method/);
   });

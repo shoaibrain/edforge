@@ -1,6 +1,6 @@
 {
   "_capture_meta": {
-    "endpoint": "GET https://edforge.app/api/schools/4209e3d8-d2e2-4e0e-9961-790341c264f4/configuration",
+    "endpoint": "GET https://edforge.app/api/schools/11111111-1111-4111-8111-000000000009/configuration",
     "captured_at": "2026-05-08",
     "verdict": "🚨 CRITICAL DIVERGENCE — every regional field is a hardcoded US default, ignoring (a) the PABSON tenant Workspace Settings and (b) the school root entity's own Asia/Kathmandu / ne-NP / bikram_sambat values. This endpoint is a separate keyspace from both, and it is not Ed-Fi-aligned (Ed-Fi v6 has no such 'school configuration' construct — regional concerns belong on EducationOrganization or the LEA).",
     "violations": [
@@ -16,7 +16,7 @@
     ],
     "claudemd_rule_violation": "Per CLAUDE.md § Archetype model: 'Regional settings (currency, timezone, calendar, locale, number format, week start) live ONLY on WorkspaceSettings at the tenant level. School entities MUST NOT override them.' This sub-resource is overriding all of them with US defaults."
   },
-  "schoolId": "4209e3d8-d2e2-4e0e-9961-790341c264f4",
+  "schoolId": "11111111-1111-4111-8111-000000000009",
   "timezone": "America/New_York",
   "locale": "en-US",
   "dateFormat": "MM/DD/YYYY",

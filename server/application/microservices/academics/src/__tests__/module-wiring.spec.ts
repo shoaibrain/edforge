@@ -31,6 +31,27 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
+import { SystemMessagesService } from '../messaging/system/system-messages.service';
+import { SystemInboxService } from '../messaging/system/system-inbox.service';
+import { SystemInboxController } from '../messaging/system/system-inbox.controller';
+import { SystemMessagesFlagGuard } from '../messaging/system/system-messages-flag.guard';
+import { TransportModule } from '../transport/transport.module';
+import { BusAlertsService } from '../transport/bus-alerts.service';
+import { TransportService } from '../transport/transport.service';
+import { TransportController } from '../transport/transport.controller';
+import { FinanceFeeReader } from '../transport/finance-fee-reader';
+import { BusTrackingService } from '../transport/bus-tracking.service';
+import { BusTrackingController } from '../transport/bus-tracking.controller';
+import { LibraryModule } from '../library/library.module';
+import { ExamSetupPreviewModule } from '../exams/setup-preview/exam-setup-preview.module';
+import { ExamSetupPreviewService } from '../exams/setup-preview/exam-setup-preview.service';
+import { ExamSetupPreviewController } from '../exams/setup-preview/exam-setup-preview.controller';
+import { LibraryService } from '../library/library.service';
+import { LibraryController } from '../library/library.controller';
+import { DevicesModule } from '../devices/devices.module';
+import { DevicesService } from '../devices/devices.service';
+import { DevicesController } from '../devices/devices.controller';
+import { FinanceInvoiceReader } from '../library/finance-invoice-reader';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -64,6 +85,8 @@ import { ClassworkAttachmentsController } from '../classwork/classwork-attachmen
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { DocumentObjectStorage } from '@app/common-utils';
 import { StudentDocumentsService } from '../students/student-documents.service';
+import { GuardianConsentService } from '../students/guardian-consent.service';
+import { GuardianConsentController } from '../students/guardian-consent.controller';
 import { StudentDocumentsController } from '../students/student-documents.controller';
 import { ExamsModule } from '../exams/exams.module';
 import { ExamScoresService } from '../exams/exam-scores.service';
@@ -80,6 +103,7 @@ import { SectionAttendanceModule } from '../section-attendance/section-attendanc
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { MarksLeftService } from '../dashboard/marks-left.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentsModule } from '../students/students.module';
 import { PromotionRulesModule } from '../promotion-rules/promotion-rules.module';
@@ -87,6 +111,7 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { ResidentialModule } from '../residential/residential.module';
 import { FamiliesService } from '../families/families.service';
 import { FamilySearchService } from '../families/family-search';
 import { SiblingDismissalsService } from '../families/sibling-dismissals';
@@ -112,6 +137,8 @@ import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
 import { ImportMappingsController } from '../students/import-mappings.controller';
+import { InquiriesController } from '../inquiries/inquiries.controller';
+import { InquiriesService } from '../inquiries/inquiries.service';
 import { StudentMergeService } from '../students/student-merge.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
@@ -168,12 +195,27 @@ const consumerModules = [
   // #1778 — guardian forms; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: GuardianFormsModule, name: 'GuardianFormsModule' },
+  // #1935 — transport; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: TransportModule, name: 'TransportModule' },
+  // #1936 — the library; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: LibraryModule, name: 'LibraryModule' },
+  // #1934 follow-up — attendance devices; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: DevicesModule, name: 'DevicesModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
   // ACAD-S10 — owner-approved repairs; audited, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
+  // #1947 — residential life; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: ResidentialModule, name: 'ResidentialModule' },
+  // #1865 — exam setup preview; read-only
+  // (excluded from the AcademicsEventsService check below).
+  { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -289,8 +331,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'GuardianFormsModule' &&
+        m.name !== 'TransportModule' &&
+        m.name !== 'LibraryModule' &&
+        m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
-        m.name !== 'AcademicRepairsModule',
+        m.name !== 'AcademicRepairsModule' &&
+        m.name !== 'ResidentialModule' &&
+        m.name !== 'ExamSetupPreviewModule',
     );
 
     it.each(writePathModules)(
@@ -513,6 +560,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('exports', AttendanceModule)).toContain(AttendanceService);
       expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(AttendanceService);
     });
+
+    it('DashboardModule provides the MarksLeftService its include=marksLeft uses (#1612)', () => {
+      expect(getModuleProviders(DashboardModule)).toContain(MarksLeftService);
+      expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(MarksLeftService);
+      expect(Reflect.getMetadata('design:paramtypes', MarksLeftService)).toEqual([DynamoDBClientService]);
+    });
   });
 
   describe('StudentWriteSchoolGuard wiring (CORE-3.B01)', () => {
@@ -558,6 +611,19 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('FamiliesModule provides ContactsService and every dependency it injects (#1625)', () => {
       const providers = getModuleProviders(FamiliesModule);
       for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+    });
+  });
+
+  describe('InquiriesService wiring (#1938)', () => {
+    it('StudentsModule provides InquiriesService beside AdmissionsService and registers its controller', () => {
+      const providers = getModuleProviders(StudentsModule);
+      for (const dep of [InquiriesService, AdmissionsService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) {
+        expect(providers).toContain(dep);
+      }
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(InquiriesController);
+      expect(Reflect.getMetadata('design:paramtypes', InquiriesService)).toEqual(
+        [DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AdmissionsService],
+      );
     });
   });
 
@@ -640,6 +706,58 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
     });
 
+    it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {
+      expect(getModuleProviders(MessagingModule)).toContain(SystemMessagesService);
+      expect(Reflect.getMetadata('exports', MessagingModule)).toContain(SystemMessagesService);
+      expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
+    });
+
+    it('MessagingModule registers the system inbox routes with the readers they need (#1798)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(SystemInboxController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([SystemInboxService, SystemMessagesFlagGuard]));
+      expect(Reflect.getMetadata('design:paramtypes', SystemInboxService)).toEqual([SystemMessagesService, DataScopeService, IdentityClientService]);
+    });
+
+    it('TransportModule provides the transport service with its scope, audit, identity and finance readers (#1935)', () => {
+      const providers = getModuleProviders(TransportModule);
+      for (const dep of [TransportService, FinanceFeeReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(TransportController);
+      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader]);
+    });
+
+    it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
+      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService]);
+    });
+
+    it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(BusAlertsService);
+      expect(Reflect.getMetadata('imports', TransportModule)).toContain(MessagingModule);
+      expect(Reflect.getMetadata('design:paramtypes', BusAlertsService)).toEqual([DynamoDBClientService, IdentityClientService, SystemMessagesService]);
+    });
+
+    it('LibraryModule provides the library service with its scope, audit and identity readers (#1936)', () => {
+      const providers = getModuleProviders(LibraryModule);
+      for (const dep of [LibraryService, FinanceInvoiceReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
+      expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceInvoiceReader]);
+    });
+
+    it('ExamSetupPreviewModule provides the read-only preview with its table and identity readers (#1865)', () => {
+      const providers = getModuleProviders(ExamSetupPreviewModule);
+      for (const dep of [ExamSetupPreviewService, DynamoDBClientService, IdentityClientService, PermissionGuard]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', ExamSetupPreviewModule)).toContain(ExamSetupPreviewController);
+      expect(Reflect.getMetadata('design:paramtypes', ExamSetupPreviewService)).toEqual([DynamoDBClientService, IdentityClientService]);
+    });
+
+    it('DevicesModule provides the devices service with its scope, audit and identity readers (#1934 follow-up)', () => {
+      const providers = getModuleProviders(DevicesModule);
+      for (const dep of [DevicesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', DevicesModule)).toContain(DevicesController);
+      expect(Reflect.getMetadata('design:paramtypes', DevicesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+    });
+
     it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {
       const providers = getModuleProviders(AcademicAuditModule);
       for (const dep of [AcademicAuditReaderService, DynamoDBClientService, DataScopeService, IdentityClientService]) expect(providers).toContain(dep);
@@ -666,6 +784,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(AcademicAuditService);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(StudentDocumentsController);
       expect(Reflect.getMetadata('design:paramtypes', StudentDocumentsService)).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService]);
+    });
+
+    it('StudentsModule provides the guardian consent service and its controller (#1976)', () => {
+      expect(getModuleProviders(StudentsModule)).toContain(GuardianConsentService);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(GuardianConsentController);
+      expect(Reflect.getMetadata('design:paramtypes', GuardianConsentService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
     });
 
     it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {
