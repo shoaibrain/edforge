@@ -12,6 +12,7 @@ import {
   ARCHETYPE_SCHOOL_DAYS,
   PLATFORM_ATTENDANCE_COUNTING_POLICY,
   expectedDatesFor,
+  applySchoolAttendanceCounting,
   getArchetypeAttendanceDefaults,
   getArchetypeDefaults,
   gregorianToBs,
@@ -34,7 +35,8 @@ export interface AttendanceRules {
   schoolWeek: readonly number[];
 }
 
-export function rulesFor(archetype: string | undefined, configuredSchoolDays: unknown): AttendanceRules {
+/** `schoolCounting` (#1791): the school's own counting choices, as the monthly return applies them. */
+export function rulesFor(archetype: string | undefined, configuredSchoolDays: unknown, schoolCounting?: unknown): AttendanceRules {
   const configured = Array.isArray(configuredSchoolDays)
     ? [...new Set(configuredSchoolDays.filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
     : [];
@@ -47,7 +49,7 @@ export function rulesFor(archetype: string | undefined, configuredSchoolDays: un
   }
   return {
     calendarSystem,
-    policy: archetype ? getArchetypeAttendanceDefaults(archetype).countingPolicy : PLATFORM_ATTENDANCE_COUNTING_POLICY,
+    policy: applySchoolAttendanceCounting(archetype ? getArchetypeAttendanceDefaults(archetype).countingPolicy : PLATFORM_ATTENDANCE_COUNTING_POLICY, schoolCounting),
     schoolWeek: configured.length ? configured : [...((key && ARCHETYPE_SCHOOL_DAYS[key]) || FALLBACK_SCHOOL_WEEK)],
   };
 }

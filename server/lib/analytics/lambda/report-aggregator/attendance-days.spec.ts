@@ -88,4 +88,18 @@ describe('#1791 Flash II attendance days', () => {
     expect(schoolToday(undefined, new Date('2026-12-14T19:00:00Z'))).toBe('2026-12-14');
     expect(schoolToday('Not/AZone', new Date('2026-12-14T19:00:00Z'))).toBe('2026-12-14');
   });
+
+  it('#1791: school-level counting choices apply to Flash II; an invalid stored value is ignored', () => {
+    const days = ['2026-05-04', '2026-05-05', '2026-05-06', '2026-05-07'];
+    const records = [
+      { date: '2026-05-04', status: 'present' }, { date: '2026-05-05', status: 'excused' },
+      { date: '2026-05-06', status: 'half_day' }, { date: '2026-05-07', status: 'half_day' },
+    ];
+    const run = (counting?: unknown) => flashIIAttendance(enrolled(), days, records, rulesFor('PABSON', undefined, counting)).presentDays;
+    expect(run()).toBe(2); // 1 + 0 + 0.5 + 0.5
+    expect(run({ excusedTreatment: 'present_for_rate' })).toBe(3);
+    expect(run({ halfDayWeight: 1 })).toBe(3);
+    expect(run({ halfDayWeight: 0 })).toBe(1);
+    expect(run({ halfDayWeight: 0.3 })).toBe(2);
+  });
 });

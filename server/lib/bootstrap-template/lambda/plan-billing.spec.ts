@@ -1,5 +1,5 @@
 import {
-  addYear, billingConfigFromEnv, billingRow, draftDueInvoices, fiscalYearLabel, invoiceAmount, invoiceNumber, issueInvoice,
+  addYear, billingConfigFromEnv, billingRow, draftDueInvoices, fiscalYearLabel, invoiceAmount, invoiceNumber, amendInvoice, issueInvoice,
   listInvoices, markPaid, upgradeToPaid, voidInvoice, type BillingDeps, type BillingSummary,
 } from './plan-billing';
 import { runPlanClock } from './plan-clock';
@@ -231,6 +231,30 @@ describe('draftDueInvoices', () => {
     expect(table.all().find((r) => r.kind === 'BILLING_YEAR_CLOSED')).toMatchObject({ invoiceSk: sk });
     expect(logs.some((l) => l.includes('within the free allowance'))).toBe(true);
     await expect(issueInvoice(deps(table), T, sk, 'shoaib', '2083-84', 30, { acceptIncompleteCoverage: true })).rejects.toThrow('charges 0');
+  });
+
+  it('the owner amends a flagged draft with the checked peak: recomputed, audited, issuable; never below the counted peak', async () => {
+    const start = addDays(TODAY, -365);
+    const table = fakeTable(paidSchool(start, { [addDays(start, 5)]: 45 }));
+    await draftDueInvoices(deps(table), { pricePerStudentNpr: 150, freeStudents: 50 }, emptySummary());
+    const sk = `INVOICE#${start}`;
+    await expect(amendInvoice(deps(table), T, sk, 'shoaib', 44, 'register count')).rejects.toThrow('below the counted peak 45');
+    await expect(amendInvoice(deps(table), T, sk, 'shoaib', 80, ' ')).rejects.toThrow('reason');
+    await expect(amendInvoice(deps(table), T, sk, 'shoaib', 80.5, 'x')).rejects.toThrow('whole number');
+    expect(await amendInvoice(deps(table), T, sk, 'shoaib', 80, 'admission register peak in Baisakh')).toEqual({ amountNpr: 4500, billableStudents: 30 });
+    expect(table.row(T, sk)).toMatchObject({
+      status: 'draft', peakActiveStudents: 80, billableStudents: 30, amountNpr: 4500, coverageComplete: true,
+      countedPeakActiveStudents: 45, peakStatedBy: 'owner:shoaib', version: 2,
+    });
+    expect(table.all().find((r) => r.kind === 'PLAN_INVOICE_AMENDED')).toMatchObject({
+      by: 'owner:shoaib', before: { peakActiveStudents: 45, amountNpr: 0, coverageComplete: false }, after: { peakActiveStudents: 80, amountNpr: 4500 }, snapshotDays: 1,
+    });
+    // A second amendment still checks against the clock's count, not the first amendment.
+    await amendInvoice(deps(table), T, sk, 'shoaib', 60, 'recount');
+    expect(table.row(T, sk)).toMatchObject({ peakActiveStudents: 60, countedPeakActiveStudents: 45, amountNpr: 1500 });
+    await issueInvoice(deps(table), T, sk, 'shoaib', '2083-84');
+    expect(table.row(T, sk)!.status).toBe('issued');
+    await expect(amendInvoice(deps(table), T, sk, 'shoaib', 90, 'late')).rejects.toThrow('only a draft can be amended');
   });
 
   it('a year with no snapshot is a failure (the count job did not run) and stays due', async () => {
