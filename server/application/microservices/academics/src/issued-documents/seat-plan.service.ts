@@ -108,16 +108,16 @@ export class SeatPlanService {
       throw new ConflictException({ code: 'EXAM_NOT_SCHEDULED', message: 'Schedule the exam before printing a seat plan; a draft timetable can still change' });
     }
 
-    let grades = exam.gradeLevels ?? [];
+    if (!exam.gradeLevels?.length) {
+      throw new ConflictException({ code: 'EXAM_GRADES_UNKNOWN', message: 'Set the exam\'s grades before printing a seat plan' });
+    }
+    let grades = exam.gradeLevels;
     if (date) {
       const timetable = await this.exams.timetable(examId, schoolId, context);
       grades = [...new Set((timetable.days.find((d) => d.date === date)?.papers ?? []).flatMap((p) => p.gradeLevels))];
       if (!grades.length) {
         throw new ConflictException({ code: 'NO_PAPERS_ON_DATE', message: `The exam has no paper on ${date}`, meta: { date } });
       }
-    }
-    if (!grades.length) {
-      throw new ConflictException({ code: 'EXAM_GRADES_UNKNOWN', message: 'Set the exam\'s grades, or pick a day of its timetable' });
     }
 
     const rooms = await Promise.all(roomIds.map(async (id) => {
