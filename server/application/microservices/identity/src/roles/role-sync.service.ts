@@ -206,6 +206,28 @@ export class RoleSyncService {
   }
 
   /**
+   * Left behind by every guardian unlink, even when there was no grant to end, so link
+   * and unlink events handled out of order settle to the later one.
+   */
+  private async markGuardianEnded(client: any, userId: string, schoolId: string, studentId: string, unlinkedAt: string, context: RequestContext): Promise<void> {
+    const at = Date.parse(unlinkedAt);
+    await this.dynamoDBClient.putItem(client, {
+      tenantId: context.tenantId,
+      entityKey: `GUARDIAN_END#${userId}#${schoolId}#${studentId}`,
+      entityType: 'GUARDIAN_END',
+      userId, schoolId, studentId, unlinkedAt,
+      ttl: Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000) + 7 * 86_400,
+    });
+  }
+
+  /** True when an unlink of this child was processed at or after `linkedAt`. */
+  async guardianEndedSince(userId: string, schoolId: string, studentId: string, linkedAt: string, context: RequestContext): Promise<boolean> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const row = await this.dynamoDBClient.getItem<{ unlinkedAt?: string }>(client, context.tenantId, `GUARDIAN_END#${userId}#${schoolId}#${studentId}`);
+    return !!row?.unlinkedAt && Date.parse(row.unlinkedAt) >= Date.parse(linkedAt);
+  }
+
+  /**
    * Deactivate a RoleAssignment for a user at a specific school.
    * No-op if no active assignment exists.
    */
@@ -296,6 +318,7 @@ export class RoleSyncService {
     context: RequestContext,
   ): Promise<'removed' | 'kept' | 'none'> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.markGuardianEnded(client, userId, schoolId, studentId, unlinkedAt, context);
     const existing = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
     if (!existing || !existing.isActive) return 'none';
     const dropAll = remainingAtSchool === 0;
