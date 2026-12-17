@@ -181,6 +181,7 @@ describe('academic flags: every read passes the verified tenant', () => {
   const TENANT_ARG: Record<string, number> = {
     academicFlag: 1,
     academicFlagOn: 1,
+    assertSchoolPaperOn: 0,
     sectionLockEnforced: 0,
     lockMode: 0,
     assertCourseOpen: 2,
