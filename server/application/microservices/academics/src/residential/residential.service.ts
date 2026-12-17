@@ -217,6 +217,7 @@ export class ResidentialService {
     if (taken.length) {
       throw new ConflictException({ code: 'BED_OCCUPIED', message: 'Move or end the stays in these beds before removing them', meta: { beds: taken.map((h) => h.bed) } });
     }
+    const removed = (current?.beds ?? []).filter((b) => !kept.has(b.toUpperCase()));
     const now = new Date().toISOString();
     const row: ResidenceRoomRow = {
       tenantId: context.tenantId, entityKey: key, entityType: 'RESIDENCE_ROOM', roomId, residenceId, schoolId,
@@ -231,11 +232,22 @@ export class ResidentialService {
             : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
         },
       },
+      ...removed.map((bed) => ({
+        ConditionCheck: {
+          TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.bedHold(schoolId, residenceId, roomId, bed) },
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      })),
     ], [{
       schoolId, action: 'residence.room_saved', target: { type: 'residence', id: residenceId },
       before: current ? { roomId, name: current.name, beds: current.beds, status: current.status } : undefined,
       after: { roomId, name: row.name, beds: row.beds, status: row.status },
-    }]).catch((e) => { throw failedAt(e).includes(0) ? this.changedMeanwhile() : e; });
+    }]).catch((e) => {
+      const at = failedAt(e);
+      const held = at.filter((i) => i > 0 && i <= removed.length).map((i) => removed[i - 1]);
+      if (held.length) throw new ConflictException({ code: 'BED_OCCUPIED', message: 'Someone was just placed in a bed being removed; reload and try again', meta: { beds: held } });
+      throw at.includes(0) ? this.changedMeanwhile() : e;
+    });
     return this.roomView(row, holds, new Map());
   }
 

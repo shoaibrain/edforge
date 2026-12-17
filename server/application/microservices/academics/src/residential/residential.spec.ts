@@ -185,6 +185,19 @@ describe('ResidentialService', () => {
     expect(await code(svc.saveRoom(SCHOOL, residenceId, ROOM_A, saveResidenceRoomSchema.parse({ name: '101', beds: ['A', 'B', 'C'] }), ctx))).toBe('RESIDENTIAL_CHANGED');
   });
 
+  it('a bed taken after the room was read cannot be removed', async () => {
+    flags({ acadResidential: 'enforce' });
+    const { svc, ddb } = build();
+    const residenceId = await setUp(svc);
+    const realQuery = ddb.query.getMockImplementation();
+    await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'B', startDate: '2026-12-17' }, ctx);
+    ddb.query.mockImplementation(async (c: unknown, t: string, prefix: string, ...rest: unknown[]) =>
+      (prefix.startsWith('RES_BED_HOLD#') ? { items: [], hasMore: false } : realQuery(c, t, prefix, ...rest)));
+    expect(await code(svc.saveRoom(SCHOOL, residenceId, ROOM_A, saveResidenceRoomSchema.parse({ name: '101', beds: ['A'] }), ctx))).toBe('BED_OCCUPIED');
+    ddb.query.mockImplementation(realQuery);
+    expect(ddb.rows.get(ResidentialKeys.room(SCHOOL, residenceId, ROOM_A)).beds).toEqual(['A', 'B']);
+  });
+
   it('a stay is refused when its room or residence changed after the bed check', async () => {
     flags({ acadResidential: 'enforce' });
     const { svc, ddb } = build();
