@@ -10,6 +10,7 @@ import { randomUUID } from 'crypto';
 import { Logger } from '@nestjs/common';
 import { PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { AbsenceTextsService } from '../../microservices/academics/src/messaging/absence-texts.service';
+import { SmsWalletService } from '../../microservices/academics/src/messaging/sms-wallet.service';
 import { DynamoDBClientService } from '../../microservices/academics/src/common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../../microservices/academics/src/common/services/academic-audit.service';
 import { EntityKeyBuilder } from '../../microservices/academics/src/common/entities/base.entity';
@@ -37,7 +38,7 @@ describe('absence texts (DynamoDB Local, ACAD-9.B02)', () => {
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', schoolId }), checkStudentInScope: async () => true };
-    svc = new AbsenceTextsService(ddb, dataScope, new AcademicAuditService(ddb));
+    svc = new AbsenceTextsService(ddb, dataScope, new AcademicAuditService(ddb), new SmsWalletService(ddb));
     for (const [studentId, phone] of [[asha, '9801234567'], [bikash, '9807654321'], [chandra, undefined]] as const) {
       await client.send(new PutCommand({ TableName: table, Item: { tenantId, entityKey: EntityKeyBuilder.student(studentId), entityType: 'STUDENT', studentId, firstName: 'S', guardians: [guardian(phone)] } }));
       await client.send(new PutCommand({ TableName: table, Item: { tenantId, entityKey: EntityKeyBuilder.schoolAttendance(date, studentId), entityType: 'SCHOOL_ATTENDANCE', studentId, schoolId, date, status: 'absent' } }));
