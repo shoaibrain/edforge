@@ -37,6 +37,7 @@ import { staffSummary } from './staff-summary';
 import { StaffAttendanceTodayService } from './staff-attendance-today.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
+import { StaffRecordWrite, StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
 import { RequireGlobalRole } from '../common/decorators/require-global-role.decorator';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
@@ -94,8 +95,8 @@ export class StaffController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffRecordWrite()
   async createStaff(
     @Body() createDto: CreateStaffDtoZ,
     @TenantCredentials() tenant: TenantContext,
@@ -298,8 +299,8 @@ export class StaffController {
   // ============================================
 
   @Patch(':staffId')
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffRecordWrite()
   async updateStaff(
     @Param('staffId') staffId: string,
     @Body() updateDto: UpdateStaffDtoZ,
@@ -441,8 +442,8 @@ export class SchoolStaffController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @RequireGlobalRole('TenantAdmin')
-  @UseGuards(GlobalRoleGuard)
+  @UseGuards(StaffWriteScopeGuard)
+  @StaffRecordWrite()
   async createStaff(
     @Param('schoolId') schoolId: string,
     @Body() createDto: CreateStaffDtoZ,

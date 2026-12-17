@@ -62,6 +62,7 @@ const EXPECTED = {
   section: {
     'POST / recordSectionAttendance': WRITE,
     'POST bulk recordBulkSectionAttendance': WRITE,
+    'POST scans recordScans': WRITE,
     'GET / getSectionAttendanceByDate': READ,
     'GET student/:studentId getStudentSectionAttendance': READ,
     'PATCH :date/:sectionId/:studentId updateSectionAttendance': WRITE,

@@ -157,6 +157,7 @@ export class SchoolAttendancDerivationService {
     // school-day record is always derived from per-section attendance.
     const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
     const now = new Date().toISOString();
+    await this.dropDayState(client, tenantId, studentId, date);
 
     // 1. Every section attendance record of this student on this date, from
     //    the student's own GSI2 partition (SEC_ATTEND#{date}#…), all pages.
@@ -472,6 +473,32 @@ export class SchoolAttendancDerivationService {
     // absence and at least one approved (excused) absence; otherwise absent.
     if (excused > 0 && absent === 0) return 'excused';
     return 'absent';
+  }
+
+  /**
+   * #1661: this path runs when the roll call is on the legacy path, so a
+   * day-state left from a time `acadDayState` was on no longer describes the
+   * marks. Dropping it makes the next day-state save re-seed from the marks
+   * instead of trusting it. Conditioned on the version read, so a day-state
+   * save that lands meanwhile is kept.
+   */
+  private async dropDayState(client: any, tenantId: string, studentId: string, date: string): Promise<void> {
+    const key = DayStateKeys.entityKey(date, studentId);
+    const day = await this.dynamoDBClient.getItem<DayState & { entityType?: string }>(client, tenantId, key);
+    if (day?.entityType !== 'ATTEND_DAY') return;
+    try {
+      await this.dynamoDBClient.transactWrite(client, [{
+        Delete: {
+          TableName: this.dynamoDBClient.getTableName(), Key: { tenantId, entityKey: key },
+          ConditionExpression: '#version = :v', ExpressionAttributeNames: { '#version': 'version' }, ExpressionAttributeValues: { ':v': day.version },
+        },
+      }]);
+      this.logger.warn(`Dropped a day-state written before the roll call left the day-state path: ${studentId} on ${date}`);
+    } catch (error) {
+      const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      const lost = e?.name === 'TransactionCanceledException' && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+      if (!lost) throw error;
+    }
   }
 
   /**
