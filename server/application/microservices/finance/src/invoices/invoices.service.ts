@@ -58,7 +58,7 @@ import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
-import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
+import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal, type ProRateTerm } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -157,6 +157,9 @@ interface AgreementPricingPlan {
    * re-hydrating the agreement.
    */
   agreementEffectiveTo: string;
+  /** The resolved row's status and `pricesUntil` (#1489), checked again when the invoice commits. */
+  agreementStatus: string;
+  agreementPricesUntil?: string;
   /** Requested fee structures with feeType ∈ coveredFeeTypes — produce NO standard lines. */
   suppressedFeeStructureIds: string[];
   /** The covered feeTypes actually present in the request (partition result). */
@@ -198,6 +201,15 @@ interface AgreementAlreadyPriced {
   coveredFeeTypes: string[];
   invoiceId: string;
   invoiceNumber: string;
+}
+
+const TRANSACTION_CONFLICT_ATTEMPTS = 3;
+
+/** A cancelled transaction whose every failed item is a TransactionConflict (nothing was written). */
+function onlyTransactionConflicts(error: { name?: string; CancellationReasons?: Array<{ Code?: string }> } | undefined): boolean {
+  if (error?.name !== 'TransactionCanceledException') return false;
+  const failed = (error.CancellationReasons ?? []).filter((r) => r?.Code && r.Code !== 'None');
+  return failed.length > 0 && failed.every((r) => r.Code === 'TransactionConflict');
 }
 
 interface AgreementDecision {
@@ -1432,6 +1444,8 @@ export class InvoicesService {
         agreementVersion: agreement.version,
         agreementChainId,
         agreementEffectiveTo: agreement.effectiveTo,
+        agreementStatus: agreement.status,
+        ...(agreement.pricesUntil ? { agreementPricesUntil: agreement.pricesUntil } : {}),
         suppressedFeeStructureIds,
         coveredFeeTypes,
         agreementLines,
@@ -1908,6 +1922,28 @@ export class InvoicesService {
    * as is, so the bulk worker's retry applies and a retry writes everything
    * or nothing again.
    */
+  /**
+   * Siblings billed under one family agreement share its row (the agreement
+   * ConditionCheck), so two of their transactions in one bulk batch can
+   * cancel each other with TransactionConflict. A cancellation whose reasons
+   * are only conflicts wrote nothing and is retried, up to 3 attempts with
+   * jitter; any other cancellation is thrown at once.
+   */
+  private async transactWriteRetryingConflicts(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    items: NonNullable<TransactWriteCommandInput['TransactItems']>,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.dynamoDBClient.transactWrite(client, items);
+        return;
+      } catch (error) {
+        if (attempt >= TRANSACTION_CONFLICT_ATTEMPTS || !onlyTransactionConflicts(error as Parameters<typeof onlyTransactionConflicts>[0])) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.floor(Math.random() * 100)));
+      }
+    }
+  }
+
   private async persistInvoice(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
@@ -1994,6 +2030,27 @@ export class InvoicesService {
       }
       lockCount = items.length;
     }
+    // The agreement row must still be the one that priced this invoice: an
+    // edit, re-version, end or cancel committed since the read changes its
+    // version, status, end date or pricesUntil, and the bill is refused.
+    const agreementCheckIndex = agreementPlan ? items.length : -1;
+    if (agreementPlan) {
+      items.push({
+        ConditionCheck: {
+          TableName: table,
+          Key: { tenantId: entity.tenantId, entityKey: EntityKeyBuilder.agreement(entity.schoolId, agreementPlan.agreementId) },
+          ConditionExpression: 'version = :agreementVersion AND #agreementStatus = :agreementStatus AND effectiveTo = :agreementEffectiveTo'
+            + (agreementPlan.agreementPricesUntil ? ' AND pricesUntil = :agreementPricesUntil' : ' AND attribute_not_exists(pricesUntil)'),
+          ExpressionAttributeNames: { '#agreementStatus': 'status' },
+          ExpressionAttributeValues: {
+            ':agreementVersion': agreementPlan.agreementVersion,
+            ':agreementStatus': agreementPlan.agreementStatus,
+            ':agreementEffectiveTo': agreementPlan.agreementEffectiveTo,
+            ...(agreementPlan.agreementPricesUntil ? { ':agreementPricesUntil': agreementPlan.agreementPricesUntil } : {}),
+          },
+        },
+      });
+    }
     const claimIndex = items.length;
     items.push({
       Put: {
@@ -2069,7 +2126,7 @@ export class InvoicesService {
     }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, items);
+      await this.transactWriteRetryingConflicts(client, items);
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
@@ -2081,6 +2138,13 @@ export class InvoicesService {
             'Pass overrideAgreement to bill standard fees anyway.',
           agreementId: agreementPlan.agreementId,
           coveredFeeTypes: agreementPlan.coveredFeeTypes,
+        });
+      }
+      if (agreementCheckIndex >= 0 && reasons[agreementCheckIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: FinanceErrors.AGREEMENT_CHANGED_DURING_BILLING,
+          message: 'The agreement that priced this bill changed while it was being written; nothing was written. Try again to bill at its current terms.',
+          agreementId: agreementPlan!.agreementId,
         });
       }
       if (idempotencyIndex >= 0 && reasons[idempotencyIndex]?.Code === 'ConditionalCheckFailed') {
@@ -2530,12 +2594,26 @@ export class InvoicesService {
       schoolId, year.yearId, dto.studentId, context,
     );
     if (!enrollment) return none;
+    const terms = await this.termsIfTermly(schoolId, year.yearId, feeStructures, context);
     return planProRate(
       feeStructures,
-      { startDate: year.startDate, endDate: year.endDate },
+      { startDate: year.startDate, endDate: year.endDate, ...(terms && { terms }) },
       { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
       { kind: 'label', label: dto.billingPeriod },
     );
+  }
+
+  /** #1515 — the year's terms, read only when a pro-rated termly fee is billed; a failed read is a 503. */
+  private async termsIfTermly(
+    schoolId: string,
+    yearId: string,
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateTerm[] | undefined> {
+    if (!feeStructures.some(f => f.proRateOnMidTermEntry && f.frequency === 'term')) return undefined;
+    const terms = await this.identityClient.getTermsForYear(schoolId, yearId, context);
+    if (!terms) throw proRateLookupUnavailable('the school\'s terms');
+    return terms;
   }
 
   /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
@@ -3516,7 +3594,7 @@ export class InvoicesService {
       this.readStaffList(schoolId, context, { academicYear: year.name }),
     ]);
     const recurring = catalog.filter((fee) =>
-      (fee.frequency === 'monthly' || fee.frequency === 'quarterly')
+      (fee.frequency === 'monthly' || fee.frequency === 'quarterly' || fee.frequency === 'term')
       && !fee.deletedAt && !fee.isOverride
       && (!month || (fee.effectiveFrom.slice(0, 10) <= month.endDate && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= month.startDate))));
     const active = [...directory].filter(([, d]) => d.status === 'active');

@@ -279,6 +279,14 @@ describe('GlobalExceptionFilter', () => {
       expect(context).toBe('GlobalExceptionFilter');
     });
 
+    it('logs the path without its query string or the calendar feed token', () => {
+      runFilter(new NotFoundException('Feed not found'), { url: '/calendar-feeds/s3cr3t?name=Asha', method: 'GET' });
+      const [logMessage] = warnSpy().mock.calls[0];
+      expect(logMessage).toContain('[GET] /calendar-feeds/*** - 404');
+      expect(logMessage).not.toContain('s3cr3t');
+      expect(logMessage).not.toContain('Asha');
+    });
+
     it('logs a 400 validation failure at WARN', () => {
       const parsed = z.object({ title: z.string() }).safeParse({});
       if (parsed.success) throw new Error('fixture must fail validation');

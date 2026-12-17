@@ -5,7 +5,7 @@
  * Section attendance is the primary entry point for teachers.
  */
 
-import { bulkSectionAttendanceSchema, clearSectionAttendanceQuerySchema, createSectionAttendanceSchema, updateSectionAttendanceSchema } from '@aibrains/shared-types';
+import { attendanceScanBatchSchema, bulkSectionAttendanceSchema, clearSectionAttendanceQuerySchema, createSectionAttendanceSchema, updateSectionAttendanceSchema } from '@aibrains/shared-types';
 import { StrictBody } from '../common/dto/strict-body';
 import { BulkSectionAttendanceDtoZ, CreateSectionAttendanceDtoZ, UpdateSectionAttendanceDtoZ } from '../common/dto/zod-dtos';
 import {
@@ -34,7 +34,10 @@ import {
   SectionAttendanceResponseDto,
   BulkSectionAttendanceResponseDto,
   SectionAttendanceRangeResponseDto,
+  type AttendanceScanBatchDto,
+  type AttendanceScanBatchResponseDto,
 } from '@aibrains/shared-types';
+import { ZodValidationPipe } from 'nestjs-zod';
 import { RequestContext } from '../common/entities';
 
 interface SectionAttendanceListResponseDto {
@@ -92,6 +95,25 @@ export class SectionAttendanceController {
     // #1806: some rows were not saved. 207 says so in the status line; `outcomes` says which and why.
     if (!result.success) res?.status(207);
     return result;
+  }
+
+  /**
+   * #1934 — a scan station's queued scans, behind `acadQrScan`.
+   * POST /academics/section-attendance/scans
+   * Each scan marks the student present in their register classroom for the day; one result per scan.
+   */
+  @Post('scans')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'attendance', action: 'create' })
+  @StrictBody(attendanceScanBatchSchema, 'sectionAttendance.scans')
+  async recordScans(
+    @Body(new ZodValidationPipe(attendanceScanBatchSchema)) dto: AttendanceScanBatchDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AttendanceScanBatchResponseDto> {
+    this.logger.log(`POST /academics/section-attendance/scans — schoolId=${dto.schoolId} scans=${dto.scans.length}`);
+    return this.sectionAttendanceService.recordScans(dto, this.buildContext(tenant, req));
   }
 
   /**
