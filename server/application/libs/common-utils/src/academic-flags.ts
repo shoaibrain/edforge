@@ -47,6 +47,7 @@ export const ACADEMIC_FLAGS = {
   acadRollCall: 'academics',
   acadDining: 'academics',
   acadWardens: 'academics',
+  acadRollCallAlerts: 'academics',
   acadInquiries: 'academics',
   acadTransport: 'academics',
   acadBusTracking: 'academics',
