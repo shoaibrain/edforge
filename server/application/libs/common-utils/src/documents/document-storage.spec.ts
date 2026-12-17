@@ -61,3 +61,21 @@ describe('DocumentObjectStorage.inspect', () => {
     process.env.DOCUMENTS_BUCKET = 'docs-test';
   });
 });
+
+describe('DocumentObjectStorage.read (#1858 B6)', () => {
+  const OLD = process.env.DOCUMENTS_BUCKET;
+  beforeAll(() => { process.env.DOCUMENTS_BUCKET = 'docs-test'; });
+  afterAll(() => { process.env.DOCUMENTS_BUCKET = OLD; });
+  const body = (bytes: Uint8Array) => ({ transformToByteArray: jest.fn(async () => bytes), destroy: jest.fn() });
+
+  it('returns the bytes within the limit, and null (dropping the stream) above it', async () => {
+    const small = body(png);
+    const s1 = new DocumentObjectStorage(async () => ({ send: jest.fn(async () => ({ Body: small, ContentLength: png.length })) }) as never);
+    expect(await s1.read('j', 'k', 100)).toEqual(png);
+    const big = body(png);
+    const s2 = new DocumentObjectStorage(async () => ({ send: jest.fn(async () => ({ Body: big, ContentLength: 101 })) }) as never);
+    expect(await s2.read('j', 'k', 100)).toBeNull();
+    expect(big.transformToByteArray).not.toHaveBeenCalled();
+    expect(big.destroy).toHaveBeenCalled();
+  });
+});

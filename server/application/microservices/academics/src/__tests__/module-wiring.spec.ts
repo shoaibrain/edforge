@@ -42,6 +42,8 @@ import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
 import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
 import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
 import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
+import { IdCardsService } from '../issued-documents/id-cards.service';
+import { IdCardsController } from '../issued-documents/id-cards.controller';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -670,7 +672,17 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         else expect(providers).toContain(dep);
       }
       expect(providers).toContain(PermissionGuard);
-      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController]);
+      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController]);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the ID cards service (#1858 B6)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IdCardsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, IssuedDocumentsService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {

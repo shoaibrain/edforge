@@ -10,13 +10,16 @@ import { AcademicFileStorageService } from '../common/services/academic-file-sto
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { IssuedDocumentsService } from './issued-documents.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
+import { IdCardsService } from './id-cards.service';
+import { IdCardsController } from './id-cards.controller';
 
-/** #1858 B3 + B5 — certificates the school issues for a student. */
+/** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [IssuedDocumentsController],
+  controllers: [IssuedDocumentsController, IdCardsController],
   providers: [
     IssuedDocumentsService,
+    IdCardsService,
     DynamoDBClientService,
     IdentityClientService,
     DataScopeService,

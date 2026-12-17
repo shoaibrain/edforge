@@ -33,6 +33,8 @@ import enClassList from '../i18n/en/classList.json';
 import neClassList from '../i18n/ne/classList.json';
 import enCertificate from '../i18n/en/certificate.json';
 import neCertificate from '../i18n/ne/certificate.json';
+import enIdCard from '../i18n/en/idCard.json';
+import neIdCard from '../i18n/ne/idCard.json';
 
 /** Supported document languages in V1. */
 export type Lang = 'en' | 'ne';
@@ -53,14 +55,14 @@ export function resolveLabelLanguages(langs: readonly Lang[] | undefined): reado
  * Supported translation namespaces in V1. New doc types append here AND
  * add a bundle entry to BUNDLES below; the loader is otherwise additive.
  */
-export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate';
+export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'idCard';
 
 type Bundle = Record<string, string>;
 type LangBundles = Record<Namespace, Bundle>;
 
 const BUNDLES: Record<Lang, LangBundles> = {
-  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate },
-  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate },
+  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, idCard: enIdCard },
+  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, idCard: neIdCard },
 };
 
 /** Default fallback language when target language is missing a key. */

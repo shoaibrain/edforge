@@ -1,0 +1,46 @@
+import { Controller, Get, Logger, Param, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Request, Response } from 'express';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { IdCardsQueryDtoZ } from '../common/dto/zod-dtos';
+import { contextOf } from './issued-documents.controller';
+import { IdCardsService } from './id-cards.service';
+
+/**
+ * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
+ * students permission; the service then allows TenantAdmin, Principal and
+ * VicePrincipal at the school only.
+ */
+@Controller('academics/sections')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class IdCardsController {
+  private readonly logger = new Logger(IdCardsController.name);
+
+  constructor(private readonly cards: IdCardsService) {}
+
+  /**
+   * GET /academics/sections/:id/id-cards.pdf?schoolId&layout=sheet|single&students=<ids>&validUntil=
+   * The client sends `Accept: application/pdf`: API Gateway decodes a Lambda
+   * proxy's base64 body only for a binary media type the request accepts.
+   */
+  @Get(':id/id-cards.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getIdCards(
+    @Param('id') sectionId: string,
+    @Query() query: IdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req));
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+      'Content-Length': String(buffer.length),
+      'Cache-Control': 'private, no-store',
+    });
+    res.send(buffer);
+  }
+}

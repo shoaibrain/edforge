@@ -106,6 +106,17 @@ export class DocumentObjectStorage {
     return { contentType: head.ContentType, contentLength: head.ContentLength, scan };
   }
 
+  /** A clean object's bytes, or null when it is larger than `maxBytes` (S3 refuses an unscanned one). */
+  async read(jwtToken: string, key: string, maxBytes: number): Promise<Uint8Array | null> {
+    const client = await this.clientFactory(jwtToken);
+    const out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key }));
+    if (!out.Body || (out.ContentLength ?? 0) > maxBytes) {
+      (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
+      return null;
+    }
+    return out.Body.transformToByteArray();
+  }
+
   /** The first bytes of a clean object (S3 refuses an unscanned one), for the type check. */
   async firstBytes(jwtToken: string, key: string, count = 16): Promise<Uint8Array> {
     const client = await this.clientFactory(jwtToken);

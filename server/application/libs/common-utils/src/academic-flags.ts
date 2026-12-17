@@ -36,6 +36,7 @@ export const ACADEMIC_FLAGS = {
   acadSharedContacts: 'academics',
   acadStudentDocuments: 'academics',
   acadIssuedDocuments: 'academics',
+  acadIdCards: 'academics',
   acadStudentMerge: 'academics',
   acadTestRecords: 'academics',
   acadImportReturningMatch: 'academics',
