@@ -181,6 +181,10 @@ export const FinanceErrors = {
   CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
   // A credit note applies only in the invoice's currency.
   CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
+  // #2212 — the school's currency could not be read; nothing is written in a guessed one.
+  TENANT_CURRENCY_UNKNOWN: 'TENANT_CURRENCY_UNKNOWN',
+  // A request named a currency other than the school's.
+  TENANT_CURRENCY_MISMATCH: 'TENANT_CURRENCY_MISMATCH',
   // Before its effectiveDate, in the school's time zone.
   CREDIT_NOTE_NOT_EFFECTIVE: 'CREDIT_NOTE_NOT_EFFECTIVE',
   // After its expiryDate, in the school's time zone.
