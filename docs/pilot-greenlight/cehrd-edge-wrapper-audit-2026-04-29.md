@@ -126,7 +126,7 @@ The repo has one canonical source for grade codes:
 
 ### 3.3 What Saraswati's actual file contains (verified 2026-04-29)
 
-Operator uploaded `chunk1.xlsx` (200 rows) for `Shree Saraswati Secondary English Boarding School` (`schoolId 61a247a4-44d6-4fc0-a414-062fd4d7e694`, tenant `34f49822-ae1d-4188-95f0-04e14bc6c662`):
+Operator uploaded `chunk1.xlsx` (200 rows) for `Shree Saraswati Secondary English Boarding School` (`schoolId 11111111-1111-4111-8111-00000000000c`, tenant `11111111-1111-4111-8111-000000000006`):
 
 - **15 rows** (rows 10, 20, 40, 44, 49, 52, 58, 74, 81, 93, 95, 98, 100, …) blocked with `"Grade level is required"`.
 - **All 15 errors are on rows where `CurrentClass = "ECD/PPC"`** — the literal combined-band token (slash and all). Not `"Nursery"`, `"LKG"`, or `"UKG"` — those don't appear in the file at all. Earlier speculation about needing those aliases was wrong.
@@ -136,8 +136,8 @@ Operator uploaded `chunk1.xlsx` (200 rows) for `Shree Saraswati Secondary Englis
 ### 3.4 Saraswati school's current state in DDB
 
 ```
-schoolId       : 61a247a4-44d6-4fc0-a414-062fd4d7e694
-tenantId       : 34f49822-ae1d-4188-95f0-04e14bc6c662
+schoolId       : 11111111-1111-4111-8111-00000000000c
+tenantId       : 11111111-1111-4111-8111-000000000006
 emisSchoolCode : 170840012
 gradeRange     : { start: "PK", end: "10" }
 gradeLevels    : ["Prekindergarten", "Kindergarten", "FirstGrade", ..., "TenthGrade"]

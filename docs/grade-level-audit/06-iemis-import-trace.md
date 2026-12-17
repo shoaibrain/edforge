@@ -162,8 +162,8 @@ The dedup loop does N batch lookups against GSI7 in serial (per the agent's read
 
 ## Verification checks (pending DDB read access)
 
-1. `aws dynamodb query --table-name edforge-academics-basic --key-condition-expression "PK = :p" --expression-attribute-values '{":p":{"S":"TENANT#21aea5da-511f-4dfa-a6f2-6971f63a719f"}}' --filter-expression "begins_with(SK, :s)" --expression-attribute-values-add '{":s":{"S":"STUDENT#"}}'` — count should be 200.
-2. Same query with `:s = "ENROLLMENT#4209e3d8-d2e2-4e0e-9961-790341c264f4"` — count should be 200, every row's `gradeLevel` field should be one of `'1'..'12'`, `'ECD'`. **Specifically zero `PPC` if Sprint C3 normalize is correct.**
+1. `aws dynamodb query --table-name edforge-academics-basic --key-condition-expression "PK = :p" --expression-attribute-values '{":p":{"S":"TENANT#11111111-1111-4111-8111-000000000003"}}' --filter-expression "begins_with(SK, :s)" --expression-attribute-values-add '{":s":{"S":"STUDENT#"}}'` — count should be 200.
+2. Same query with `:s = "ENROLLMENT#11111111-1111-4111-8111-000000000009"` — count should be 200, every row's `gradeLevel` field should be one of `'1'..'12'`, `'ECD'`. **Specifically zero `PPC` if Sprint C3 normalize is correct.**
 3. CloudWatch `academics-service` log group, filter `"normalizeGradeLevel"` for the import window. Should show ~6 ECD/PPC warnings.
 4. Download the findings CSV from the UI and inventory the 28 entries by category.
 

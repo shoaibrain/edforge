@@ -249,6 +249,34 @@ describe('InvoicesService.generateBulk — Sprint C Phase 1 skipZeroTotal', () =
     expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
   });
 
+  it('a fee listed at 0 whose price from a date is non-zero is not skipped for a period after that date', async () => {
+    const priced = { ...makeFeeStructure({ amount: 0 }), academicYear: '2025-2026', priceSchedule: [
+      { feeStructureId: 'fs-1-v2', effectiveFrom: '2026-04-14', amount: 1500, taxRate: 0, taxType: 'none' },
+    ] };
+    const { service } = buildService({
+      feeStructuresService: {
+        getFeeFamilies: jest.fn().mockResolvedValue(new Map()),
+        getByIds: jest.fn().mockResolvedValue([priced]),
+      },
+      identityClient: {
+        getStudentInfo: jest.fn(),
+        getStudentIdsByGrade: jest.fn(),
+        getStudentGradesBySchool: jest.fn().mockResolvedValue(new Map()),
+        getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-1', name: '2025-2026', startDate: '2026-04-14', endDate: '2027-04-13' }]),
+      },
+    });
+    const generateSpy = jest.spyOn(service, 'generate').mockResolvedValue({} as any);
+
+    const result = await service.generateBulk(
+      SCHOOL_ID,
+      { selectionMode: 'students', studentIds: [STUDENT_ID], feeStructureIds: ['fs-1'], academicYear: '2025-2026', dueDate: '2026-08-15', billingPeriod: '2083-06', skipZeroTotal: true },
+      ctx,
+    );
+
+    expect(generateSpy).toHaveBeenCalledTimes(1);
+    expect(result.skipped).toBe(0);
+  });
+
   it('projected gross > 0 (custom lines push it positive) → normal flow proceeds', async () => {
     const { service, feeStructuresService } = buildService({
       feeStructuresService: {

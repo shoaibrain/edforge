@@ -21,6 +21,7 @@ import {
   initiatePaymentSchema,
   recordManualPaymentSchema,
   voidPaymentSchema,
+  setChequeClearanceSchema,
   createRefundWithModeSchema,
   saveGatewayConfigSchema,
   createRefundRequestSchema,
@@ -64,6 +65,7 @@ export class CreateChargeAdjustmentDtoZ extends createZodDto(createChargeAdjustm
 export class InitiatePaymentDtoZ extends createZodDto(initiatePaymentSchema) {}
 export class RecordManualPaymentDtoZ extends createZodDto(recordManualPaymentSchema) {}
 export class VoidPaymentDtoZ extends createZodDto(voidPaymentSchema) {}
+export class SetChequeClearanceDtoZ extends createZodDto(setChequeClearanceSchema) {}
 export class CreateRefundDtoZ extends createZodDto(createRefundWithModeSchema) {}
 
 // Collection note DTOs (#1875)
