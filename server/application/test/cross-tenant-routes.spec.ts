@@ -184,8 +184,12 @@ describe('cross-tenant routes (#1969)', () => {
 
   it('few handlers throw under the stand-ins, so the probe still sees what they pass on', () => {
     console.log(`cross-tenant probe: ${stats.routes} routes, ${stats.threw} threw, ${stats.threwAfterServiceCall} threw after a service call`);
-    expect(stats.threw).toBeLessThanOrEqual(90);
-    expect(stats.threwAfterServiceCall).toBeLessThanOrEqual(35);
+    // Seven handlers added in the 2026-12-17 batch throw under the stand-ins: PersonTagsController.personTags and
+    // PeopleGroupsController.members refuse before any service call; IdCardsController.getIdCards,
+    // StaffIdCardsController.getStaffIdCards, AdmitCardsController.getAdmitCards, SeatPlanController.getSeatPlan and
+    // InvigilationRosterController.getInvigilationRoster throw only after it (the stand-in returns no PDF buffer).
+    expect(stats.threw).toBeLessThanOrEqual(93);
+    expect(stats.threwAfterServiceCall).toBeLessThanOrEqual(36);
   });
 
   it('the known list holds no stale entries', () => {
