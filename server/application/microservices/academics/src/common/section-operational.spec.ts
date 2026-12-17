@@ -23,6 +23,14 @@ describe('section-operational (#1664)', () => {
     expect(sectionOpenOn({ ...open, courseId: undefined }, '2026-12-01')).toBe(false);
   });
 
+  it('an archived parent course leaves its existing classrooms operational: archive only stops new classrooms (COURSE_ARCHIVED)', () => {
+    // Decision #1664: archiving a course is for next year's offerings; this year's open classrooms keep roll call.
+    const ofArchivedCourse = { ...open, courseId: 'archived-course' };
+    expect(sectionOperational(ofArchivedCourse)).toBe(true);
+    expect(sectionsDueOn([{ ...ofArchivedCourse, sectionId: 's' }], '2026-12-13', { schoolWeek: [0, 1, 2, 3, 4, 5], registerFlagOn: false, mode: 'per_section_granular' }))
+      .toHaveLength(1);
+  });
+
   it('reads only true and the string true as live', () => {
     expect([true, 'true', false, 'false', undefined, 1].map(isLive)).toEqual([true, true, false, false, false, false]);
   });
