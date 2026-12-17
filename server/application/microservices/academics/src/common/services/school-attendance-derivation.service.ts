@@ -32,7 +32,6 @@ import {
 } from '../entities/base.entity';
 import { v4 as uuid } from 'uuid';
 import {
-  PLATFORM_ATTENDANCE_COUNTING_POLICY,
   type AttendancePolicy,
   type AttendanceCountingPolicy,
 } from '@aibrains/shared-types';
@@ -57,7 +56,7 @@ export class SchoolAttendancDerivationService {
   // Single-flight dedup: a bulk section-attendance save derives N students for
   // one school/date concurrently; without this they all miss the cache and fire
   // N identical resolver calls (identity HTTP) at once (thundering herd).
-  private readonly pendingPolicy = new Map<string, Promise<ResolvedPolicy>>();
+  private readonly pendingPolicy = new Map<string, Promise<ResolvedPolicy | undefined>>();
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -73,7 +72,7 @@ export class SchoolAttendancDerivationService {
     const cached = this.policyCache.get(`${tenantId}#${schoolId}`);
     if (cached && Date.now() - cached.at < SchoolAttendancDerivationService.POLICY_TTL_MS) return cached.value.policy;
     try {
-      const resolved = await this.policyResolver.resolveEffectivePolicy(schoolId, { tenantId, userId, jwtToken } as any);
+      const resolved = await this.policyResolver.resolveEffectivePolicy(schoolId, { tenantId, userId, jwtToken } as any, { strict: true });
       return resolved.effectiveMode;
     } catch (err) {
       this.logger.warn(`requiredPolicy: failed for ${schoolId}: ${(err as Error).message}`);
@@ -86,11 +85,9 @@ export class SchoolAttendancDerivationService {
 
   /**
    * Resolve a school's effective aggregation policy + counting policy (cached).
-   * Degrades to the platform default (per_section_granular + platform counting)
-   * on any resolver failure so derivation never throws — but does NOT cache the
-   * degraded value, so a transient identity blip can't pin a PABSON school to
-   * the wrong policy for the whole TTL (mirrors TenantMetadataReader: cache only
-   * successful reads). Concurrent callers for the same school share one in-flight
+   * The read is strict: on any failure it returns undefined and the derive
+   * leaves the school-day row for the next save rather than writing it under a
+   * default policy (#1661). Only successful reads are cached. Concurrent callers for the same school share one in-flight
    * resolution (single-flight) to avoid a thundering herd on bulk saves.
    */
   private async resolvePolicy(
@@ -98,7 +95,7 @@ export class SchoolAttendancDerivationService {
     tenantId: string,
     userId: string,
     jwtToken: string,
-  ): Promise<ResolvedPolicy> {
+  ): Promise<ResolvedPolicy | undefined> {
     const cacheKey = `${tenantId}#${schoolId}`;
     const cached = this.policyCache.get(cacheKey);
     if (cached && Date.now() - cached.at < SchoolAttendancDerivationService.POLICY_TTL_MS) {
@@ -107,18 +104,19 @@ export class SchoolAttendancDerivationService {
     const inFlight = this.pendingPolicy.get(cacheKey);
     if (inFlight) return inFlight;
 
-    const fetchPromise = (async (): Promise<ResolvedPolicy> => {
+    const fetchPromise = (async (): Promise<ResolvedPolicy | undefined> => {
       try {
         const resolved = await this.policyResolver.resolveEffectivePolicy(
           schoolId,
           { tenantId, userId, jwtToken } as any,
+          { strict: true },
         );
         const value: ResolvedPolicy = { policy: resolved.effectiveMode, counting: resolved.countingPolicy };
         this.policyCache.set(cacheKey, { value, at: Date.now() }); // cache successes only
         return value;
       } catch (err) {
-        this.logger.warn(`resolvePolicy: failed for ${schoolId}; degrading to per_section_granular for THIS call only (not cached): ${(err as Error).message}`);
-        return { policy: 'per_section_granular', counting: PLATFORM_ATTENDANCE_COUNTING_POLICY };
+        this.logger.error(`resolvePolicy: failed for ${schoolId}; the school-day row is left for the next save (not derived under a default): ${(err as Error).message}`);
+        return undefined;
       }
     })();
 
@@ -189,7 +187,9 @@ export class SchoolAttendancDerivationService {
     }
 
     // 2. Derive the school-day status per the school's aggregation policy.
-    const { policy, counting } = await this.resolvePolicy(schoolId, tenantId, userId, jwtToken);
+    const resolved = await this.resolvePolicy(schoolId, tenantId, userId, jwtToken);
+    if (!resolved) return null;
+    const { policy, counting } = resolved;
     const derivedStatus = this.deriveStatus(records, policy, counting);
 
     // 3. Check if school attendance already exists
