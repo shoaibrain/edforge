@@ -479,6 +479,11 @@ export const EntityKeyBuilder = {
     warnIfMissing('reminderMarker', { schoolId, reason, sectionId, date });
     return `MESSAGE_REMINDER#${schoolId}#${reason}#${sectionId}#${date}`;
   },
+  /** One person's delivery marker for one send; written with attribute_not_exists before any channel step. */
+  messageDelivery: (schoolId: string, sendRef: string, party: string): string => {
+    warnIfMissing('messageDelivery', { schoolId, sendRef, party });
+    return `MSG_DELIVERY#${schoolId}#${sendRef}#${party}`;
+  },
   messagingSettings: (schoolId: string): string => {
     warnIfMissing('messagingSettings', { schoolId });
     return `MESSAGING_SETTINGS#${schoolId}`;
