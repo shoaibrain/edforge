@@ -30,10 +30,14 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { LibraryModule } from '../library/library.module';
+import { LibraryService } from '../library/library.service';
+import { LibraryController } from '../library/library.controller';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
 import { AbsenceTextsService } from '../messaging/absence-texts.service';
+import { SmsWalletService } from '../messaging/sms-wallet.service';
 import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
@@ -165,6 +169,9 @@ const consumerModules = [
   // ACAD-S9 — messaging; audited sends, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: MessagingModule, name: 'MessagingModule' },
+  // #1936 — the library; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: LibraryModule, name: 'LibraryModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -285,6 +292,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
+        m.name !== 'LibraryModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule',
     );
@@ -630,8 +638,17 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('MessagingModule provides the absence texts service and registers its controller (ACAD-9.B02)', () => {
       expect(getModuleProviders(MessagingModule)).toContain(AbsenceTextsService);
+      // #1933: the absence send is charged through the SMS wallet, which it injects.
+      expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
-      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+    });
+
+    it('LibraryModule provides the library service with its scope, audit and identity readers (#1936)', () => {
+      const providers = getModuleProviders(LibraryModule);
+      for (const dep of [LibraryService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
+      expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
     it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {
