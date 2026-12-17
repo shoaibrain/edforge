@@ -2,6 +2,7 @@
 import { GSIKeyBuilder } from '../common/entities/base.entity';
 import { saveResidenceRoomSchema } from '@aibrains/shared-types';
 import { ResidentialService } from './residential.service';
+import { ResidentialWardensService } from './residential-wardens.service';
 import { ResidentialLeaveService } from './residential-leave.service';
 
 export const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -109,8 +110,15 @@ export function build(opts: { role?: string; scopeType?: string } = {}) {
   const events: any[] = [];
   const audit: any = { commit: jest.fn(async (_c: unknown, _ctx: unknown, items: any[], ev: any[]) => { await ddb.transactWrite({}, items); events.push(...ev); return 'committed'; }) };
   const fees = feesDouble();
-  const svc = new ResidentialService(ddb, scope, audit, fees as any);
-  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc), ddb, events, student, fees, audit };
+  // Nobody is a warden until a test says so; staff at SCHOOL by default.
+  const identity: any = {
+    getUserRole: jest.fn().mockResolvedValue(null),
+    getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
+    getStaffIfExists: jest.fn(async (staffId: string) => (staffId.startsWith('stranger') ? null : { staffId, primarySchoolId: SCHOOL })),
+  };
+  const wardens = new ResidentialWardensService(ddb, identity);
+  const svc = new ResidentialService(ddb, scope, audit, fees as any, wardens);
+  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc), ddb, events, student, fees, audit, scope, identity, wardens };
 }
 
 export async function setUp(svc: ResidentialService, restrictedTo?: Array<'female' | 'male'>) {

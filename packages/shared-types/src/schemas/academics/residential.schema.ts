@@ -16,6 +16,12 @@ export const RESIDENCY_FEE_SYNC_STATES = ['pending', 'done'] as const;
 const name = z.string().trim().min(1).max(80);
 const bedLabel = z.string().trim().min(1).max(20);
 
+export const RESIDENCE_MAX_WARDENS = 10;
+const wardenStaffIds = z
+  .array(z.string().trim().min(1).max(64))
+  .max(RESIDENCE_MAX_WARDENS)
+  .refine((ids) => new Set(ids).size === ids.length, { message: 'A warden is listed once' });
+
 export const createResidenceSchema = z.object({
   name,
   /** Who may live here, as data (for example only girls); absent means anyone. */
@@ -23,6 +29,8 @@ export const createResidenceSchema = z.object({
   notes: z.string().trim().max(500).optional(),
   /** The school's opt-in hostel fee that each stay here is billed for (finance fee structure). */
   hostelFeeStructureId: z.string().uuid().optional(),
+  /** Staff (identity staff ids) who keep this residence: roll call, leave exits and returns, its rooms and boarders. */
+  wardenStaffIds: wardenStaffIds.optional(),
 });
 export type CreateResidenceDto = z.infer<typeof createResidenceSchema>;
 
@@ -94,6 +102,7 @@ export const residenceResponseSchema = z.object({
   notes: z.string().optional(),
   isActive: z.boolean(),
   hostelFeeStructureId: z.string().optional(),
+  wardenStaffIds: z.array(z.string()).optional(),
   rooms: z.number().int(),
   beds: z.number().int(),
   occupied: z.number().int(),

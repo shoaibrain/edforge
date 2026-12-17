@@ -70,7 +70,7 @@ export class ResidentialLeaveService {
 
   /** Open leaves by default (one guard row per student); history and other statuses need a student. */
   async list(schoolId: string, query: ListResidentialLeavesQueryDto, context: RequestContext): Promise<ResidentialLeaveResponseDto[]> {
-    const client = await this.residential.gate(schoolId, context);
+    const { client, wardenOf } = await this.residential.access(schoolId, context);
     let rows: ResidentialLeaveRow[];
     if (query.status === 'open') {
       const open = await this.all<OpenLeaveRow>(client, ResidentialKeys.openLeavePrefix(schoolId), context);
@@ -87,6 +87,7 @@ export class ResidentialLeaveService {
     }
     const now = Date.now();
     const views = rows
+      .filter((r) => !wardenOf || wardenOf.has(r.residenceId))
       .filter((r) => query.overdue === undefined || isOverdue(r, now) === query.overdue)
       .sort((a, b) => b.expectedOut.localeCompare(a.expectedOut) || b.createdAt.localeCompare(a.createdAt));
     const names = await this.studentNames(client, views.map((r) => r.studentId), context);
@@ -154,8 +155,9 @@ export class ResidentialLeaveService {
   }
 
   async markOut(schoolId: string, leaveId: string, dto: ResidentialLeaveMovementDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
-    const client = await this.residential.gate(schoolId, context);
-    const leave = await this.leave(client, schoolId, leaveId, context);
+    const access = await this.residential.access(schoolId, context);
+    const leave = await this.leave(access.client, schoolId, leaveId, context);
+    const client = this.residential.keeps(access, leave.residenceId);
     this.expect(leave, ['approved']);
     const at = this.when(dto.at);
     const now = new Date().toISOString();
@@ -165,8 +167,9 @@ export class ResidentialLeaveService {
   }
 
   async markReturned(schoolId: string, leaveId: string, dto: ResidentialLeaveMovementDto, context: RequestContext): Promise<ResidentialLeaveResponseDto> {
-    const client = await this.residential.gate(schoolId, context);
-    const leave = await this.leave(client, schoolId, leaveId, context);
+    const access = await this.residential.access(schoolId, context);
+    const leave = await this.leave(access.client, schoolId, leaveId, context);
+    const client = this.residential.keeps(access, leave.residenceId);
     this.expect(leave, ['out']);
     const at = this.when(dto.at);
     if (leave.actualOut && Date.parse(at) < Date.parse(leave.actualOut)) {
