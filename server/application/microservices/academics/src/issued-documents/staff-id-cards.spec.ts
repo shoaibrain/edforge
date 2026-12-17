@@ -57,7 +57,7 @@ describe('StaffIdCardsService', () => {
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'y1', isCurrent: true, endDate: '2027-04-13' }]),
     };
-    const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity);
+    const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any);
     return { svc: new StaffIdCardsService(ddb, scope, audit, identity, issued), identity, audit };
   }
   const q = (over: Record<string, unknown> = {}) => staffIdCardsQuerySchema.parse({ schoolId: SCHOOL, ...over });

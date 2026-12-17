@@ -36,5 +36,6 @@
   "role_accountant": "Accountant",
   "role_chairperson": "Chairperson",
   "role_other": "Authorised Signatory",
-  "seal": "School Seal"
+  "seal": "School Seal",
+  "scanToVerify": "Scan to verify"
 }

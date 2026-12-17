@@ -14,6 +14,7 @@ import { RolesModule } from './roles/roles.module';
 import { SessionsModule } from './sessions/sessions.module';
 import { SchoolsModule } from './schools/schools.module';
 import { TenantsModule } from './tenants/tenants.module';
+import { DocVerifyModule } from './doc-verify/doc-verify.module';
 import { AcademicYearsModule } from './academic-years/academic-years.module';
 import { SchoolYearsModule } from './school-years/school-years.module';
 import { SecurityModule } from './security/security.module';
@@ -60,6 +61,7 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     SessionsModule,
     SchoolsModule,
     EducationOrganizationsModule, // EdOrg hierarchy: SEA, LEA, ESC
+    DocVerifyModule,    // #1858 B4: public paper verify; before TenantsModule so its route registers first
     TenantsModule,
     AcademicYearsModule,
     SchoolYearsModule,  // Tenant-wide school year aggregation for Shell context

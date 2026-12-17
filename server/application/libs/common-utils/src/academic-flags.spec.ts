@@ -182,6 +182,7 @@ describe('academic flags: every read passes the verified tenant', () => {
     academicFlag: 1,
     academicFlagOn: 1,
     assertSchoolPaperOn: 0,
+    docVerifyOn: 0,
     sectionLockEnforced: 0,
     lockMode: 0,
     assertCourseOpen: 2,

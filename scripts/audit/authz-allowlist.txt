@@ -15,6 +15,7 @@
 # ── Pre-login / unauthenticated by necessity ──────────────────────────────
 GET /auth/health              # liveness probe
 GET /tenants/lookup           # subdomain -> tenant resolution, used before login
+GET /tenants/verify/:token     # #1858 B4: public paper check from a QR code; signed token, answers school/type/date/status only
 
 # ── Authenticated-only by design (acts only on the caller, no resource to authz) ─
 POST /auth/logout             # ends the caller's own session

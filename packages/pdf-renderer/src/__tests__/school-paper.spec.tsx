@@ -191,3 +191,22 @@ describe('certificate signatories', () => {
     expect(signatoriesFor(base, { signatories: ['exam'] } as any).map((s: any) => s.id)).toEqual(['exam']);
   });
 });
+
+describe('verify QR', () => {
+  const { qrPath } = require('../components/VerifyQr');
+  it('draws the code as squares on a square grid', () => {
+    const { d, modules } = qrPath('https://example.test/verify/abc');
+    expect(modules).toBeGreaterThanOrEqual(21);
+    expect(d).toMatch(/^M\d+ \d+h1v1h-1z/);
+  });
+  it('renders a certificate with a verify code', async () => {
+    const { renderCertificatePdf } = require('../documents/CertificatePdf');
+    const buf: Buffer = await renderCertificatePdf({
+      data: { kind: 'character_certificate', serialNumber: 'CC-2083-0001', issuedOn: '2026-12-17', student: { name: 'Test Student' }, verifyUrl: `https://example.test/verify/${'a'.repeat(131)}` },
+      template: { pageSize: 'A4', orientation: 'portrait', margins: { top: 15, right: 15, bottom: 15, left: 15 }, header: { showLogo: false, showSchoolName: true, showSchoolAddress: false, showContact: false }, footer: { showPageNumbers: false }, dateFormat: 'gregorian', numberFormat: 'western', currencyDisplay: 'symbol', labelLanguages: ['en'] },
+      branding: { schoolName: 'Scoggins Middle School' },
+      settings: { defaultLocale: 'en-US', defaultCurrency: '', defaultCalendarSystem: 'gregorian' },
+    });
+    expect(buf.subarray(0, 4).toString()).toBe('%PDF');
+  });
+});

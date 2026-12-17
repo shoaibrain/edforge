@@ -22,6 +22,7 @@ import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
 import { footerTextOf, letterheadOf, pickSignatories } from '../core/school-paper';
 import { SignatureBlock } from '../components/SignatureBlock';
+import { VerifyQr } from '../components/VerifyQr';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
 import type { DocumentComponentProps, PdfBranding, PdfSignatory, PdfTemplateConfig } from '../descriptors/types';
@@ -55,6 +56,8 @@ export interface CertificateDocumentData {
   statement?: string;
   remarks?: string;
   signatoryName?: string;
+  /** The public verify address the paper's QR code opens. */
+  verifyUrl?: string;
 }
 
 const styles = StyleSheet.create({
@@ -67,6 +70,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', borderBottomWidth: 0.5, borderColor: DEFAULT_COLORS.border, paddingVertical: 4 },
   label: { width: 170, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.textMuted },
   value: { flex: 1, fontSize: DEFAULT_FONT_SIZE.sm, color: DEFAULT_COLORS.text },
+  verify: { marginTop: DEFAULT_SPACING.md, alignItems: 'flex-start' },
   statement: { marginTop: DEFAULT_SPACING.md, fontSize: DEFAULT_FONT_SIZE.md, lineHeight: 1.5, color: DEFAULT_COLORS.text },
 });
 
@@ -161,6 +165,7 @@ export const CertificatePdf: React.FC<DocumentComponentProps<CertificateDocument
         <Text style={[styles.statement, font(statement)]}>{toPrintable(statement)}</Text>
 
         <SignatureBlock signatories={signatories} sealSrc={sealSrc} script={letterhead.config.script} typeface={typeface} />
+        {data.verifyUrl && <View style={styles.verify}><VerifyQr url={data.verifyUrl} lang={lang} /></View>}
 
         <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>

@@ -127,7 +127,7 @@ describe('InvigilationRosterService', () => {
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       getAcademicYears: jest.fn().mockResolvedValue([]),
     };
-    const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity);
+    const issued = new IssuedDocumentsService(ddb, scope, {} as any, audit, identity, { docVerifyOn: async () => false, setStatus: async () => undefined } as any);
     const staffList = new StaffIdCardsService(ddb, scope, audit, identity, issued);
     const exams: any = { timetable: jest.fn().mockResolvedValue(TIMETABLE) };
     return { svc: new InvigilationRosterService(ddb, scope, audit, identity, issued, exams, staffList), audit, identity };

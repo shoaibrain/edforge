@@ -84,7 +84,7 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
         else if (i.type === 'http_proxy') { http++; }
       }
     }
-    expect({ aws, http, mock }).toEqual({ aws: 579, http: 0, mock: 414 });
+    expect({ aws, http, mock }).toEqual({ aws: 580, http: 0, mock: 415 });
     expect(body).toContain("'https://app.example.test'");
   });
 
@@ -106,8 +106,9 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
     expect(stage.MethodSettings).toEqual(expect.arrayContaining([
       expect.objectContaining({ ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false }),
       { ResourcePath: '/~1calendar-feeds~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
+      { ResourcePath: '/~1tenants~1verify~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
     ]));
-    expect(stage.MethodSettings).toHaveLength(2);
+    expect(stage.MethodSettings).toHaveLength(3);
   });
 
   it('refuses to synthesize without a bound environment (region/account must be literal)', () => {
