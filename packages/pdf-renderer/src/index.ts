@@ -73,3 +73,5 @@ export type { MergePdfBuffersOptions } from './merge-pdfs';
 // directly by the academics service (no stored template of its own).
 export { ClassListPdf, renderClassListPdf } from './documents/ClassListPdf';
 export type { ClassListTemplateConfig, ClassListDocumentData, ClassListRow } from './documents/ClassListPdf';
+export { CertificatePdf, renderCertificatePdf } from './documents/CertificatePdf';
+export type { CertificateDocumentData, CertificateKind } from './documents/CertificatePdf';

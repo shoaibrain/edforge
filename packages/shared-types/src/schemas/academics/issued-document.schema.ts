@@ -1,0 +1,87 @@
+/**
+ * #1858 B3 + B5 — certificates the school issues for a student: the transfer
+ * certificate, the character certificate and the bonafide (study)
+ * certificate. Each issue gets the school's next serial number for that kind
+ * and Bikram Sambat year (`TC-2083-0001`), and its PDF is stored once and
+ * never changed. A lost paper is reissued as a numbered duplicate of the same
+ * serial; a wrong one is revoked with a reason, and the row stays.
+ */
+import { z } from 'zod';
+import { dateSchema, isoDateSchema } from '../common';
+
+export const ISSUED_DOCUMENT_TYPES = ['transfer_certificate', 'character_certificate', 'bonafide_certificate'] as const;
+export const issuedDocumentTypeSchema = z.enum(ISSUED_DOCUMENT_TYPES);
+export type IssuedDocumentType = z.infer<typeof issuedDocumentTypeSchema>;
+
+/** The serial prefix per kind: `TC-2083-0001`. */
+export const ISSUED_DOCUMENT_SERIAL_PREFIX: Record<IssuedDocumentType, string> = {
+  transfer_certificate: 'TC',
+  character_certificate: 'CC',
+  bonafide_certificate: 'BC',
+};
+
+export const issuedDocumentQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type IssuedDocumentQueryDto = z.infer<typeof issuedDocumentQuerySchema>;
+
+const line = (max: number) => z.string().trim().min(1).max(max);
+
+export const issueDocumentSchema = z.object({
+  documentType: issuedDocumentTypeSchema,
+  /** The date printed on the paper; defaults to today in the school's time zone. */
+  issuedOn: dateSchema.optional(),
+  /** TC: the student's last day at the school. */
+  leavingDate: dateSchema.optional(),
+  /** TC: why the student left, in the school's words. */
+  leavingReason: line(200).optional(),
+  /** TC and character certificate: the grade the student last attended; defaults to the current grade. */
+  lastGradeLevel: line(40).optional(),
+  /** TC and character certificate: conduct, in the school's words ("Good"). */
+  conduct: line(100).optional(),
+  /** Bonafide certificate: what the paper is for ("bank account", "scholarship"). */
+  purpose: line(200).optional(),
+  /** Replaces the default statement with the school's own wording. */
+  statement: line(1000).optional(),
+  remarks: line(500).optional(),
+}).strict()
+  .refine((v) => v.documentType !== 'transfer_certificate' || (v.leavingDate !== undefined && v.leavingReason !== undefined),
+    { message: 'A transfer certificate needs the leaving date and reason', path: ['leavingDate'] })
+  .refine((v) => v.documentType === 'transfer_certificate' || (v.leavingDate === undefined && v.leavingReason === undefined),
+    { message: 'Only a transfer certificate has a leaving date and reason', path: ['leavingDate'] })
+  .refine((v) => v.documentType !== 'bonafide_certificate' || v.conduct === undefined,
+    { message: 'A bonafide certificate has no conduct line', path: ['conduct'] })
+  .refine((v) => v.documentType === 'bonafide_certificate' || v.purpose === undefined,
+    { message: 'Only a bonafide certificate has a purpose', path: ['purpose'] });
+export type IssueDocumentDto = z.infer<typeof issueDocumentSchema>;
+
+export const reissueDocumentSchema = z.object({ reason: line(300) }).strict();
+export type ReissueDocumentDto = z.infer<typeof reissueDocumentSchema>;
+
+export const revokeDocumentSchema = z.object({ reason: line(300) }).strict();
+export type RevokeDocumentDto = z.infer<typeof revokeDocumentSchema>;
+
+export const issuedDocumentResponseSchema = z.object({
+  issuedDocumentId: z.string().uuid(),
+  studentId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  documentType: issuedDocumentTypeSchema,
+  serialNumber: z.string(),
+  issuedOn: dateSchema,
+  /** The original's id and the duplicate's number (1, 2, ...) on a reissue. */
+  duplicateOf: z.string().uuid().optional(),
+  duplicateNumber: z.number().int().positive().optional(),
+  reissueReason: z.string().optional(),
+  /** scanning: stored, virus scan not finished; ready: downloadable; quarantined: the scan refused it. */
+  status: z.enum(['scanning', 'ready', 'quarantined']),
+  /** SHA-256 of the stored PDF, hex. */
+  sha256: z.string(),
+  revoked: z.object({ at: isoDateSchema, by: z.string(), reason: z.string() }).optional(),
+  issuedAt: isoDateSchema,
+  issuedBy: z.string(),
+});
+export type IssuedDocumentResponseDto = z.infer<typeof issuedDocumentResponseSchema>;
+
+export const issuedDocumentListSchema = z.object({ items: z.array(issuedDocumentResponseSchema) });
+export type IssuedDocumentListDto = z.infer<typeof issuedDocumentListSchema>;
+
+export const issuedDocumentDownloadSchema = z.object({ downloadUrl: z.string(), expiresIn: z.number().int() });
+export type IssuedDocumentDownloadDto = z.infer<typeof issuedDocumentDownloadSchema>;

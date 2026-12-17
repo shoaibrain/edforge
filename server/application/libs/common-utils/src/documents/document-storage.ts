@@ -69,6 +69,12 @@ export class DocumentObjectStorage {
     return getSignedUrl(client, new PutObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, ContentType: contentType, ContentLength: contentLength }), { expiresIn: UPLOAD_URL_SECONDS });
   }
 
+  /** Stores a file the service made itself (an issued certificate); the scanner tags it like any upload. */
+  async put(jwtToken: string, key: string, body: Uint8Array, contentType: string): Promise<void> {
+    const client = await this.clientFactory(jwtToken);
+    await client.send(new PutObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, Body: body, ContentType: contentType, ContentLength: body.length }));
+  }
+
   async downloadUrl(jwtToken: string, key: string, fileName: string, inline = false): Promise<string> {
     const client = await this.clientFactory(jwtToken);
     const disposition = `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(fileName)}`;

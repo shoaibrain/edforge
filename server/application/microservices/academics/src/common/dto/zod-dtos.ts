@@ -128,6 +128,10 @@ import {
   addClassworkAttachmentSchema,
   studentDocumentQuerySchema,
   addStudentDocumentSchema,
+  issueDocumentSchema,
+  issuedDocumentQuerySchema,
+  reissueDocumentSchema,
+  revokeDocumentSchema,
   updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
@@ -359,6 +363,10 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
+export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
+export class ReissueDocumentDtoZ extends createZodDto(reissueDocumentSchema) {}
+export class RevokeDocumentDtoZ extends createZodDto(revokeDocumentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
