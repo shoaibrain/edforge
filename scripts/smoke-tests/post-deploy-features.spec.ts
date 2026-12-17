@@ -1,4 +1,4 @@
-import { FEATURES, parseArgs, runFeatures, selected } from './post-deploy-features';
+import { FEATURES, parseArgs, QA_TAG, runFeatures, selected } from './post-deploy-features';
 import { checkedOutput } from './post-deploy-readonly';
 
 const SCHOOL = '0b3c7d9e-1f2a-4b5c-8d6e-7f8091a2b3c4';
@@ -97,6 +97,16 @@ describe('post-deploy feature pack', () => {
     expect(notice).toMatchObject({ publish: true, publishAt: '2027-12-17T00:00:00.000Z' });
     expect(out.checks.find((c) => c.name === 'GET /groups/{groupId}/members')).toMatchObject({ verdict: 'fail' });
     expect(calls.some((c) => c.url.endsWith('/data-exports') && c.method === 'POST')).toBe(false);
+  });
+
+  it('reuses the one archived QA tag instead of creating a new one each run', async () => {
+    const { calls, fetchImpl } = fakeApi({
+      route: (c) => (c.method === 'GET' && c.url.includes('/tags?includeArchived=true') ? { status: 200, body: { items: [{ tagId: NEW_ID, name: QA_TAG, status: 'archived' }] } } : undefined),
+    });
+    await run(fetchImpl, { writes: true, only: ['tags-groups'] });
+    expect(calls.some((c) => c.method === 'POST' && /\/tags$/.test(c.url))).toBe(false);
+    const patches = calls.filter((c) => c.method === 'PATCH' && c.url.includes('/tags/')).map((c) => (c.body as { status: string }).status);
+    expect(patches).toEqual(['active', 'archived']);
   });
 
   it('runs no writes for a feature whose reads did not pass', async () => {

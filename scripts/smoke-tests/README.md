@@ -250,7 +250,7 @@ every time.
 | 4 | `onboarding` | #2047 | none | overview `include=setup` (8 steps); undo of an unknown job is 404 | none |
 | 5 | `consent` | #2048 | none | a student's consents | none |
 | 6 | `qr-scan` | #2056 | `acadQrScan` | an empty scan batch is 400 | none |
-| 7 | `tags-groups` | #2051, #2072 | none | tags, groups, a student's tags | tag created then archived; rule group previewed, created, read, deleted |
+| 7 | `tags-groups` | #2051, #2072 | none | tags, groups, a student's tags | the one `QA post-deploy` tag created (or reactivated) then archived; rule group previewed, created, read, deleted |
 | 9 | `student-leave` | #2098 | `acadStudentLeave` | the school queue, a student's requests | none |
 | 9a | `notices` | #2102, #2104 | `acadNotices` | manage and reader lists | staff notice scheduled a year ahead, checked hidden, withdrawn |
 | 11 | `student-documents` | #2074, #2088, #2103 | none | restore of an unknown document is 404 | none |
