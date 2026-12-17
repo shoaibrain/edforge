@@ -9,6 +9,20 @@ import { passportJwtSecret } from 'jwks-rsa';
 import { AuthConfig } from './auth-config';
 import { TenantContext, TenantTier, GlobalRole } from './tenant-context.interface';
 import { stableUserId } from './stable-user-id';
+import { TrustedPools, type TrustedPool } from './trusted-pools';
+
+type KeyCallback = (err: unknown, key?: string | Buffer) => void;
+type KeyProvider = (request: unknown, rawJwtToken: string, done: KeyCallback) => void;
+
+/** The `iss` of a token before its signature is checked; only used to choose which pool's keys verify it. */
+export function unverifiedIssuer(rawJwtToken: string): string | undefined {
+  try {
+    const payload = JSON.parse(Buffer.from(rawJwtToken.split('.')[1] ?? '', 'base64url').toString('utf8'));
+    return typeof payload?.iss === 'string' ? payload.iss : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * JWT Cognito Payload Interface
@@ -87,20 +101,37 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   private readonly logger = new Logger(JwtStrategy.name);
 
-  constructor(private readonly authConfig: AuthConfig) {
-    super({
-      secretOrKeyProvider: passportJwtSecret({
-        cache: true,
-        rateLimit: true,
-        jwksRequestsPerMinute: 5,
-        jwksUri: `${authConfig.authority}/.well-known/jwks.json`
-      }),
+  /** Builds the trusted pool set; replaced in tests. */
+  static trustedPoolsFor: (authConfig: AuthConfig) => TrustedPools = (authConfig) =>
+    new TrustedPools({ issuer: authConfig.authority, appClientId: authConfig.clientId }, authConfig.region);
 
+  private readonly pools: TrustedPools;
+
+  constructor(private readonly authConfig: AuthConfig) {
+    const pools = JwtStrategy.trustedPoolsFor(authConfig);
+    const keyProviders = new Map<string, KeyProvider>();
+    const keyFor: KeyProvider = (request, rawJwtToken, done) => {
+      pools
+        .resolve(unverifiedIssuer(rawJwtToken))
+        .then((pool) => {
+          if (!pool) return done(new UnauthorizedException('Token issuer is not a trusted user pool'));
+          let provider = keyProviders.get(pool.issuer);
+          if (!provider) {
+            provider = passportJwtSecret({ cache: true, rateLimit: true, jwksRequestsPerMinute: 5, jwksUri: `${pool.issuer}/.well-known/jwks.json` }) as KeyProvider;
+            keyProviders.set(pool.issuer, provider);
+          }
+          provider(request, rawJwtToken, done);
+        })
+        .catch((err) => done(err));
+    };
+
+    // The pool's issuer and app client are checked in validate(): one strategy serves every trusted pool.
+    super({
+      secretOrKeyProvider: keyFor,
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      audience: authConfig.clientId,
-      issuer: authConfig.authority,
       algorithms: ['RS256']
     });
+    this.pools = pools;
 
     this.logger.log(`JWT Strategy initialized with authority: ${authConfig.authority}`);
   }
@@ -112,6 +143,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * @returns Type-safe TenantContext
    */
   async validate(payload: CognitoJwtPayload): Promise<TenantContext> {
+    const pool = await this.pools.resolve(payload.iss);
+    this.assertIssuedFor(pool, payload);
+
     // Extract User Pool ID from issuer URL
     // Format: https://cognito-idp.{region}.amazonaws.com/{userPoolId}
     const match = payload.iss.match(/([a-z\d_-]+)(\/*|)$/gi);
@@ -155,6 +189,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     this.logger.debug(`JWT validated for user ${context.userId} in tenant ${context.tenantId}`);
     
     return context;
+  }
+
+  /** The token must come from a trusted pool, for that pool's app client, and (for a tenant's own pool) for that tenant. */
+  private assertIssuedFor(pool: TrustedPool | undefined, payload: CognitoJwtPayload): void {
+    if (!pool) throw new UnauthorizedException('Token issuer is not a trusted user pool');
+    if (payload.aud !== pool.appClientId) throw new UnauthorizedException('Token is not for this app client');
+    if (pool.tenantId !== undefined && payload['custom:tenantId'] !== pool.tenantId) {
+      this.logger.warn(`Token tenant does not match its pool for user ${payload.sub}`);
+      throw new UnauthorizedException('Token tenant does not match its user pool');
+    }
   }
 
   /**

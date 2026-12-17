@@ -6,6 +6,8 @@ import {
   AUTH_CLAIM_MISMATCH_METRIC,
 } from './jwt.strategy';
 import { AuthConfig } from './auth-config';
+import { TrustedPools, issuerOf } from './trusted-pools';
+import { unverifiedIssuer } from './jwt.strategy';
 import { UnauthorizedException } from '@nestjs/common';
 
 /**
@@ -209,5 +211,43 @@ describe('JwtStrategy.validate — tenant-claim check, enforce (FIN-1.8)', () =>
     await expect(strategy.validate({ ...basePayload, 'cognito:groups': groups })).rejects.toBeInstanceOf(UnauthorizedException);
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toMatchObject({ Mode: 'enforce', [AUTH_CLAIM_MISMATCH_METRIC]: 1 });
+  });
+});
+
+describe('JwtStrategy — #1785 tokens from a tenant\'s own pool', () => {
+  const TENANT_ISS = issuerOf('us-east-1', 'us-east-1_TENANTPOOL');
+  const original = JwtStrategy.trustedPoolsFor;
+  let strategy: JwtStrategy;
+  beforeAll(() => {
+    JwtStrategy.trustedPoolsFor = (cfg) =>
+      new TrustedPools({ issuer: cfg.authority, appClientId: cfg.clientId }, 'us-east-1', {
+        send: async () => ({ Parameters: [{ Value: JSON.stringify({ userPoolId: 'us-east-1_TENANTPOOL', appClientId: 'tenant-client', tenantId: 'tenant-uuid' }) }] }),
+      });
+    strategy = new JwtStrategy(authConfig);
+  });
+  afterAll(() => (JwtStrategy.trustedPoolsFor = original));
+
+  it('accepts a token of its own tenant from its own pool and client', async () => {
+    const ctx = await strategy.validate({ ...basePayload, iss: TENANT_ISS, aud: 'tenant-client' });
+    expect(ctx).toMatchObject({ tenantId: 'tenant-uuid', userPoolId: 'us-east-1_TENANTPOOL', appClientId: 'tenant-client' });
+  });
+
+  it('refuses another tenant\'s claim from that pool', async () => {
+    await expect(strategy.validate({ ...basePayload, iss: TENANT_ISS, aud: 'tenant-client', 'custom:tenantId': 'other', 'cognito:groups': ['other'] })).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
+  });
+
+  it('refuses the wrong app client and an untrusted issuer', async () => {
+    await expect(strategy.validate({ ...basePayload, iss: TENANT_ISS, aud: 'test-client-id' })).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(strategy.validate({ ...basePayload, aud: 'tenant-client' })).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(strategy.validate({ ...basePayload, iss: issuerOf('us-east-1', 'us-east-1_EVIL') })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('reads the issuer of an unverified token, and nothing from garbage', () => {
+    const body = Buffer.from(JSON.stringify({ iss: TENANT_ISS })).toString('base64url');
+    expect(unverifiedIssuer(`h.${body}.s`)).toBe(TENANT_ISS);
+    expect(unverifiedIssuer('garbage')).toBeUndefined();
+    expect(unverifiedIssuer('a.!!!.c')).toBeUndefined();
   });
 });
