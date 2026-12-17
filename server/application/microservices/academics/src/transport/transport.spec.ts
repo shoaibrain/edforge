@@ -101,6 +101,7 @@ describe('TransportService', () => {
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[1].Put.Item.entityKey).toBe(TransportKeys.rider(SCHOOL, ROUTE, STUDENT));
     expect(items[2].Update).toMatchObject({ ConditionExpression: 'isActive = :yes AND riderCount < :seats', ExpressionAttributeValues: { ':seats': 30 } });
+    expect(items[3].Update).toMatchObject({ Key: { entityKey: `STUDENT#${STUDENT}` }, UpdateExpression: 'SET transportRouteId = :route', ExpressionAttributeValues: { ':route': ROUTE } });
     expect(audit.commit.mock.calls[0][3][0].action).toBe('transport.rider_assigned');
   });
 
@@ -114,6 +115,7 @@ describe('TransportService', () => {
     expect(await code(build({ ...rows, [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ isActive: false }) }).service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_ROUTE_RETIRED');
     expect(await code(build(rows, { inScope: false }).service.assign(STUDENT, body, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
     expect(await code(build(rows, { timeZone: null }).service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_TIMEZONE_UNAVAILABLE');
+    expect(await code(build(rows, { commitError: cancelled(3) }).service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_STUDENT_NOT_FOUND');
   });
 
   it('moving routes leaves the old roster and lowers its count in the same write; a stop change on the same route does not count twice', async () => {
@@ -134,7 +136,7 @@ describe('TransportService', () => {
 
     const same = build({ ...rows, [TransportKeys.assignment(SCHOOL, STUDENT)]: { ...current, routeId: ROUTE } });
     await same.service.assign(STUDENT, { schoolId: SCHOOL, routeId: ROUTE, pickupStopId: 'chowk' }, ctx);
-    expect(same.audit.commit.mock.calls[0][2]).toHaveLength(2);
+    expect(same.audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Put', 'Put', 'Update']);
     expect(same.audit.commit.mock.calls[0][3][0].action).toBe('transport.rider_stops_changed');
   });
 
@@ -143,7 +145,8 @@ describe('TransportService', () => {
     const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', version: 2 };
     const { service, audit } = build({ [TransportKeys.assignment(SCHOOL, STUDENT)]: current, [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ riderCount: 0 }) });
     await service.unassign(SCHOOL, STUDENT, ctx);
-    expect(audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Delete', 'Delete']);
+    expect(audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Delete', 'Delete', 'Update']);
+    expect(audit.commit.mock.calls[0][2][2].Update).toMatchObject({ UpdateExpression: 'REMOVE transportRouteId', ConditionExpression: 'attribute_exists(entityKey)' });
     expect(await code(build({}).service.unassign(SCHOOL, STUDENT, ctx))).toBe('TRANSPORT_ASSIGNMENT_NOT_FOUND');
   });
 
