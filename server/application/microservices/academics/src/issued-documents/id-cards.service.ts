@@ -21,7 +21,9 @@ import type { CourseSection } from '../common/entities/course.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { IssuedDocumentsService } from './issued-documents.service';
 
-const PRINTERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+type DdbClient = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
+
+export const PRINTERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 /** A larger photo prints as the empty photo box; the card shows it at about 25 x 34 mm. */
 export const ID_CARD_PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 const PHOTO_READS_AT_ONCE = 10;
@@ -83,22 +85,7 @@ export class IdCardsService {
       throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
     }
 
-    const only = query.students ? new Set(query.students) : undefined;
-    const members = (await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
-      const page = await this.dynamoDb.queryGSI<SectionEnrollment>(
-        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
-        'isActive = :isActive', { ':isActive': true }, undefined, limit, true, startKey,
-      );
-      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-    })).filter((m) => !only || only.has(m.studentId));
-    if (only && members.length !== only.size) {
-      const here = new Set(members.map((m) => m.studentId));
-      throw new NotFoundException({ code: 'STUDENT_NOT_IN_SECTION', message: 'Some students are not in this classroom', meta: { studentIds: [...only].filter((id) => !here.has(id)) } });
-    }
-    if (members.length > ID_CARDS_MAX) {
-      throw new ConflictException({ code: 'ID_CARDS_TOO_MANY', message: `Print at most ${ID_CARDS_MAX} cards at a time; choose the students`, meta: { count: members.length, max: ID_CARDS_MAX } });
-    }
-    members.sort((a, b) => (a.rollNumber ?? '').localeCompare(b.rollNumber ?? '', undefined, { numeric: true }) || (a.studentName ?? '').localeCompare(b.studentName ?? ''));
+    const members = await this.members(client, schoolId, sectionId, query.students, context);
 
     const students = new Map((await this.dynamoDb.batchGetItems<Student>(client, members.map((m) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(m.studentId) }))))
       .map((s) => [s.studentId, s]));
@@ -139,8 +126,31 @@ export class IdCardsService {
     return { buffer, fileName: `${slug}_id-cards.pdf` };
   }
 
+  /**
+   * The classroom's live members by roll number, or only the chosen ones; a
+   * chosen student outside the classroom, or more than ID_CARDS_MAX, is refused.
+   */
+  async members(client: DdbClient, schoolId: string, sectionId: string, chosen: string[] | undefined, context: RequestContext): Promise<SectionEnrollment[]> {
+    const only = chosen ? new Set(chosen) : undefined;
+    const members = (await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDb.queryGSI<SectionEnrollment>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+        'isActive = :isActive', { ':isActive': true }, undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    })).filter((m) => !only || only.has(m.studentId));
+    if (only && members.length !== only.size) {
+      const here = new Set(members.map((m) => m.studentId));
+      throw new NotFoundException({ code: 'STUDENT_NOT_IN_SECTION', message: 'Some students are not in this classroom', meta: { studentIds: [...only].filter((id) => !here.has(id)) } });
+    }
+    if (members.length > ID_CARDS_MAX) {
+      throw new ConflictException({ code: 'ID_CARDS_TOO_MANY', message: `Print at most ${ID_CARDS_MAX} cards at a time; choose the students`, meta: { count: members.length, max: ID_CARDS_MAX } });
+    }
+    return members.sort((a, b) => (a.rollNumber ?? '').localeCompare(b.rollNumber ?? '', undefined, { numeric: true }) || (a.studentName ?? '').localeCompare(b.studentName ?? ''));
+  }
+
   /** Each student's newest photo as JPEG or PNG bytes; a photo that cannot be read is left out. */
-  private async photos(client: Awaited<ReturnType<DynamoDBClientService['getClient']>>, studentIds: string[], schoolId: string, context: RequestContext): Promise<Map<string, Buffer>> {
+  async photos(client: DdbClient, studentIds: string[], schoolId: string, context: RequestContext): Promise<Map<string, Buffer>> {
     const out = new Map<string, Buffer>();
     for (let i = 0; i < studentIds.length; i += PHOTO_READS_AT_ONCE) {
       await Promise.all(studentIds.slice(i, i + PHOTO_READS_AT_ONCE).map(async (studentId) => {

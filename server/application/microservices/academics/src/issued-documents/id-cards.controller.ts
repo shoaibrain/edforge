@@ -3,10 +3,11 @@ import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { IdCardsQueryDtoZ, StaffIdCardsQueryDtoZ } from '../common/dto/zod-dtos';
+import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, StaffIdCardsQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
+import { AdmitCardsService } from './admit-cards.service';
 
 /**
  * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
@@ -68,7 +69,7 @@ export class StaffIdCardsController {
   }
 }
 
-function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
+export function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
   res.set({
     'Content-Type': 'application/pdf',
     'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
@@ -76,4 +77,32 @@ function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
     'Cache-Control': 'private, no-store',
   });
   res.send(buffer);
+}
+
+/**
+ * #1782 — admit cards for a classroom sitting a school exam, as a PDF. The
+ * guard asks for the students permission; the service then allows
+ * TenantAdmin, Principal and VicePrincipal at the school only.
+ */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class AdmitCardsController {
+  private readonly logger = new Logger(AdmitCardsController.name);
+
+  constructor(private readonly cards: AdmitCardsService) {}
+
+  /** GET /academics/exams/:examId/admit-cards.pdf?schoolId&sectionId&students=<ids> (send `Accept: application/pdf`). */
+  @Get(':examId/admit-cards.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getAdmitCards(
+    @Param('examId') examId: string,
+    @Query() query: AdmitCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
+    const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
 }
