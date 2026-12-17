@@ -1,7 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import type { AdmissionDto, AdmissionResponseDto } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -9,8 +8,20 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import { AdmissionsService } from '../students/admissions.service';
-import { INQUIRY_SOURCES, INQUIRY_STAGES, InquiryKeys, OPEN_STAGES, failedAt, likelyDuplicates, normalisePhone, stageChangeProblem, type InquiryStage } from './inquiry-rules';
-import type { AddActivityBody, AdmitInquiryBody, CreateInquiryBody, InquiryListQuery, UpdateInquiryBody } from './inquiry.dto';
+import { InquiryKeys, failedAt, likelyDuplicates, normalisePhone, stageChangeProblem } from './inquiry-rules';
+import {
+  INQUIRY_OPEN_STAGES,
+  INQUIRY_SOURCES,
+  INQUIRY_STAGES,
+  type AddInquiryActivityDto,
+  type AdmissionDto,
+  type AdmissionResponseDto,
+  type AdmitInquiryDto,
+  type CreateInquiryDto,
+  type InquiryListQueryDto,
+  type InquiryStage,
+  type UpdateInquiryDto,
+} from '@aibrains/shared-types';
 
 export interface Inquiry {
   tenantId: string;
@@ -85,13 +96,13 @@ export class InquiriesService {
     private readonly admissions: AdmissionsService,
   ) {}
 
-  async list(query: InquiryListQuery, context: RequestContext): Promise<{ items: Inquiry[] }> {
+  async list(query: InquiryListQueryDto, context: RequestContext): Promise<{ items: Inquiry[] }> {
     const client = await this.open(query.schoolId, context);
     const today = query.due ? await this.today(context) : undefined;
     const items = (await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(query.schoolId)))
       .filter((i) => !query.stage || i.stage === query.stage)
       .filter((i) => !query.assignedStaffId || i.assignedStaffId === query.assignedStaffId)
-      .filter((i) => !today || (OPEN_STAGES.includes(i.stage) && !!i.nextFollowUpOn && i.nextFollowUpOn <= today));
+      .filter((i) => !today || (INQUIRY_OPEN_STAGES.includes(i.stage) && !!i.nextFollowUpOn && i.nextFollowUpOn <= today));
     items.sort(today
       ? (a, b) => (a.nextFollowUpOn ?? '').localeCompare(b.nextFollowUpOn ?? '') || a.createdAt.localeCompare(b.createdAt)
       : (a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -108,7 +119,7 @@ export class InquiriesService {
     for (const i of items) {
       byStage[i.stage] = (byStage[i.stage] ?? 0) + 1;
       bySource[i.source] = (bySource[i.source] ?? 0) + 1;
-      if (OPEN_STAGES.includes(i.stage) && i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
+      if (INQUIRY_OPEN_STAGES.includes(i.stage) && i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
     }
     const ended = byStage.admitted + byStage.lost;
     return { total: items.length, byStage, bySource, followUpsDue, conversionRate: ended ? Math.round((byStage.admitted / ended) * 1000) / 1000 : null };
@@ -119,7 +130,7 @@ export class InquiriesService {
     return this.load(client, schoolId, inquiryId, context);
   }
 
-  async create(body: CreateInquiryBody, context: RequestContext): Promise<Inquiry> {
+  async create(body: CreateInquiryDto, context: RequestContext): Promise<Inquiry> {
     const client = await this.open(body.schoolId, context);
     const phone = this.phoneOf(body.guardian.phone);
     if (body.assignedStaffId) await this.staffExists(body.assignedStaffId, context);
@@ -164,7 +175,7 @@ export class InquiriesService {
     return inquiry;
   }
 
-  async update(schoolId: string, inquiryId: string, body: UpdateInquiryBody, context: RequestContext): Promise<Inquiry> {
+  async update(schoolId: string, inquiryId: string, body: UpdateInquiryDto, context: RequestContext): Promise<Inquiry> {
     const client = await this.open(schoolId, context);
     const current = await this.load(client, schoolId, inquiryId, context);
     if (body.version !== current.version) throw this.changed();
@@ -219,7 +230,7 @@ export class InquiriesService {
   }
 
   /** The activity row and the inquiry's follow-up and counters change together; the inquiry must still exist. */
-  async addActivity(schoolId: string, inquiryId: string, body: AddActivityBody, context: RequestContext): Promise<InquiryActivity> {
+  async addActivity(schoolId: string, inquiryId: string, body: AddInquiryActivityDto, context: RequestContext): Promise<InquiryActivity> {
     const client = await this.open(schoolId, context);
     const current = await this.load(client, schoolId, inquiryId, context);
     const today = await this.today(context);
@@ -259,7 +270,7 @@ export class InquiriesService {
    * requestId, then the inquiry is marked admitted with the student it made.
    * A retry after either step finishes the job without a second student.
    */
-  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryBody, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto }> {
+  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryDto, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto }> {
     const client = await this.open(schoolId, context);
     const current = await this.load(client, schoolId, inquiryId, context);
     if (current.stage === 'lost') {

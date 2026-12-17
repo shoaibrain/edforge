@@ -1358,8 +1358,7 @@ export class PaymentsService {
     dto: RecordManualPaymentDto,
     context: RequestContext,
   ): Promise<string> {
-    const settings = await this.identityClient.getWorkspaceSettings(context);
-    const currency = settings?.regional?.defaultCurrency ?? dto.currency;
+    const currency = (await this.identityClient.getTenantCurrency(context)) ?? dto.currency;
     if (!currency) {
       throw new BadRequestException({
         code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
