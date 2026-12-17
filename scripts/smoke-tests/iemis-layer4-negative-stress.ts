@@ -22,6 +22,7 @@
  * Exit 0 = all green; exit 1 = failure.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import {
   DynamoDBClient,
@@ -40,7 +41,7 @@ import {
 // ── config ─────────────────────────────────────────────────────────────────
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? '';
-const BASE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('API_BASE_URL');
 const REGION = 'ap-south-1';
 const TENANT_ID = '264ff030-1cd8-4dc3-bdfe-f2728c3e40d0'; // testtenant007
 const STUDENT_ID = '001d6f36-2d38-437f-ab3f-b0c6222d258f'; // Md. Aamir Mansuri

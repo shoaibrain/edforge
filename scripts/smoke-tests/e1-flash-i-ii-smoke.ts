@@ -30,13 +30,13 @@
  *   2  Pre-flight failure (JWT missing, wrong schoolId, network down)
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 
 const BASE_URL =
-  process.env.SMOKE_BASE_URL ||
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('SMOKE_BASE_URL');
 const JWT_PATH = process.env.SMOKE_JWT_PATH || '/tmp/dev-jwt.txt';
 
 const DEFAULT_SCHOOL_ID = '4209e3d8-d2e2-4e0e-9961-790341c264f4';   // internal-dev Saraswati
