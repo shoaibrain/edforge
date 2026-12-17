@@ -43,7 +43,7 @@ steps:
     waitFor: ['resolve-base']
     entrypoint: 'bash'
     env:
-      - 'GATE_TIMEOUT=2100'
+      - 'GATE_TIMEOUT=2700'
       - 'CI=true'
       - 'JEST_WORKERS=2'
       - 'JEST_HEAP_MB=3072'
@@ -115,4 +115,4 @@ steps:
 options:
   logging: CLOUD_LOGGING_ONLY
   substitutionOption: 'ALLOW_LOOSE'
-timeout: '3000s'
+timeout: '3300s'

@@ -185,6 +185,7 @@ export class ControlPlaneStack extends cdk.Stack {
         academics: 'edforge-academics-basic',
         finance: 'edforge-finance-basic',
       },
+      platformTable: { name: this.platformTable.table.tableName, arn: this.platformTable.table.tableArn },
       signup: this.auth.createTenantScope
         ? {
             platformTableName: this.platformTable.table.tableName,
