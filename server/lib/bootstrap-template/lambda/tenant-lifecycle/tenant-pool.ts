@@ -46,9 +46,22 @@ export function tenantPoolName(tenantId: string): string {
   return `${TENANT_POOL_NAME_PREFIX}${tenantId}`;
 }
 
-/** Under the authorizer's trusted path; the shared pool's parameter is named for its stack, so the names cannot collide. */
+export const TENANT_POOL_PARAMETER_PREFIX = 'pool-';
+
+/**
+ * Under the authorizer's trusted path. The shared pool's parameter is named for
+ * its stack (`tenant-template-stack-…`), so the `pool-` prefix keeps the
+ * lifecycle roles' parameter grant off it.
+ */
 export function tenantPoolParameterName(tenantId: string): string {
-  return `${TENANT_IDP_PATH}tenant-${tenantId}`;
+  return `${TENANT_IDP_PATH}${TENANT_POOL_PARAMETER_PREFIX}${tenantId}`;
+}
+
+// The shared stack's tags would mislabel the tenant's pool for cost allocation; `aws:` keys cannot be set.
+const UNCOPIED_TAGS = new Set(['TenantId', 'TenantName']);
+
+function copiedTags(tags: Record<string, string> | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(tags ?? {}).filter(([k]) => !UNCOPIED_TAGS.has(k) && !k.startsWith('aws:')));
 }
 
 /** Whether the pool-per-tenant path is on (`POOL_PER_TENANT=true`); off keeps the shared pool. */
@@ -96,7 +109,7 @@ export function createPoolInput(template: UserPoolType, tenantId: string, option
     UserPoolAddOns: template.UserPoolAddOns,
     UsernameConfiguration: template.UsernameConfiguration,
     AccountRecoverySetting: template.AccountRecoverySetting,
-    UserPoolTags: { ...(template.UserPoolTags ?? {}), [TENANT_POOL_TAG]: tenantId },
+    UserPoolTags: { ...copiedTags(template.UserPoolTags), [TENANT_POOL_TAG]: tenantId },
   };
 }
 
@@ -143,7 +156,7 @@ async function readParameter(ssm: Sender, tenantId: string): Promise<(TenantPool
   }
 }
 
-async function findPoolByName(cognito: Sender, name: string): Promise<string | undefined> {
+export async function findPoolByName(cognito: Sender, name: string): Promise<string | undefined> {
   const found: string[] = [];
   let token: string | undefined;
   do {
@@ -230,6 +243,16 @@ export async function publishTenantPool(ssm: Sender, tenantId: string, pool: Ten
 export async function tenantPoolOf(ssm: Sender, tenantId: string): Promise<TenantPool | undefined> {
   const published = await readParameter(ssm, tenantId);
   return published && published.tenantId === tenantId ? { userPoolId: published.userPoolId, appClientId: published.appClientId } : undefined;
+}
+
+/**
+ * The tenant's pool when it is no longer published: a deprovision that
+ * withdrew the parameter and then failed to delete the pool finds it again by
+ * name on retry. `removeTenantPool` still checks its tag before deleting.
+ */
+export async function unpublishedTenantPool(cognito: Sender, tenantId: string): Promise<TenantPool | undefined> {
+  const userPoolId = await findPoolByName(cognito, tenantPoolName(tenantId));
+  return userPoolId ? { userPoolId, appClientId: '' } : undefined;
 }
 
 export type PoolRemoval = 'deleted' | 'protected';

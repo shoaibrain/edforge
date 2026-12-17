@@ -69,7 +69,8 @@ export class TenantLifecycleLambdas extends Construct {
     const provisioningAlertTopicArn = stack.formatArn({ service: 'sns', resource: PROVISIONING_ALERT_TOPIC_NAME });
     const tenantAlertTopicArns = stack.formatArn({ service: 'sns', resource: `${TENANT_ALERT_TOPIC_PREFIX}*` });
     const userPools = stack.formatArn({ service: 'cognito-idp', resource: 'userpool', resourceName: '*', arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
-    const tenantPoolParameters = stack.formatArn({ service: 'ssm', resource: 'parameter', resourceName: 'edforge/tenant-idp/tenant-*', arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
+    const TENANT_POOL_RESOURCE_TAG = 'aws:ResourceTag/edforge:tenantId';
+    const tenantPoolParameters = stack.formatArn({ service: 'ssm', resource: 'parameter', resourceName: 'edforge/tenant-idp/pool-*', arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
     const tenantStack = stack.formatArn({ service: 'cloudformation', resource: 'stack', resourceName: `${props.tenantStackName}/*`, arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
     const tableArn = (name: string) => stack.formatArn({ service: 'dynamodb', resource: 'table', resourceName: name, arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
 
@@ -178,11 +179,17 @@ export class TenantLifecycleLambdas extends Construct {
           'cognito-idp:DescribeUserPool',
           'cognito-idp:DescribeUserPoolClient',
           'cognito-idp:GetUserPoolMfaConfig',
-          'cognito-idp:SetUserPoolMfaConfig',
           'cognito-idp:ListUserPoolClients',
-          'cognito-idp:CreateUserPoolClient',
         ],
         resources: [userPools],
+      }),
+    );
+    // Changes to a pool reach only tenant pools: the shared BASIC pool and the control-plane pool carry no tenant tag.
+    this.provisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cognito-idp:SetUserPoolMfaConfig', 'cognito-idp:CreateUserPoolClient'],
+        resources: [userPools],
+        conditions: { 'Null': { [TENANT_POOL_RESOURCE_TAG]: 'false' } },
       }),
     );
     this.provisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter', 'ssm:PutParameter'], resources: [tenantPoolParameters] }));
@@ -215,7 +222,11 @@ export class TenantLifecycleLambdas extends Construct {
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
-    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:DescribeUserPool', 'cognito-idp:DeleteUserPool'], resources: [userPools] }));
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:DescribeUserPool'], resources: [userPools] }));
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:ListUserPools'], resources: ['*'] }));
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['cognito-idp:DeleteUserPool'], resources: [userPools], conditions: { 'Null': { [TENANT_POOL_RESOURCE_TAG]: 'false' } } }),
+    );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['ssm:GetParameter', 'ssm:DeleteParameter'], resources: [tenantPoolParameters] }));
 
     if (props.signup) this.signupProvisioner = this.createSignupProvisioner(props.signup, bus, provisioningAlertTopicArn);

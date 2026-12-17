@@ -186,7 +186,9 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
             if claims is False:
                 return False
             claims = dict(claims)
-            pinned = self._tenants.get(user_pool_id) if reason is None else None
+            # The signature was checked against this pool's own keys, so the pool is
+            # proven whatever the issuer check said; its pin applies in warn mode too.
+            pinned = self._tenants.get(user_pool_id)
             if pinned is not None and claims.get('custom:tenantId') != pinned:
                 # A pool of one tenant's own (#1785): its issuer names the tenant,
                 # so a token claiming another tenant is refused in either mode.
