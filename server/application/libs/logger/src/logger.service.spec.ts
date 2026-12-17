@@ -23,7 +23,7 @@
 import { StructuredLogger } from './logger.service';
 import { EventEmitter } from 'events';
 import { Logger } from '@nestjs/common';
-import { correlationMiddleware, setInvocationRequestId, SLOW_REQUEST_MS, summaryWanted } from './correlation.middleware';
+import { correlationMiddleware, setInvocationRequestId } from './correlation.middleware';
 import { safeRequestPath } from './mask';
 import { getLogContext, updateLogContext } from './async-context';
 
@@ -161,9 +161,9 @@ describe('correlationMiddleware (#1942)', () => {
   beforeEach(() => {
     lines = [];
     setInvocationRequestId(undefined);
-    jest.spyOn(Logger.prototype, 'log').mockImplementation(function (m: any) { lines.push({ level: 'log', entry: m }); });
-    jest.spyOn(Logger.prototype, 'warn').mockImplementation(function (m: any) { lines.push({ level: 'warn', entry: m }); });
-    jest.spyOn(Logger.prototype, 'error').mockImplementation(function (m: any) { lines.push({ level: 'error', entry: m }); });
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(function (m: any) { lines.push({ level: 'log', entry: { ...getLogContext(), ...m } }); });
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(function (m: any) { lines.push({ level: 'warn', entry: { ...getLogContext(), ...m } }); });
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(function (m: any) { lines.push({ level: 'error', entry: { ...getLogContext(), ...m } }); });
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -223,9 +223,35 @@ describe('correlationMiddleware (#1942)', () => {
     expect(lines[0].level).toBe('warn');
     expect(lines[0].entry).toMatchObject({
       action: 'request', status: 404, correlationId: 'apigw-9', apiRequestId: 'apigw-9',
-      tenantId: 't-1', userId: 'u-1', method: 'GET', path: '/students',
+      tenantId: 't-1', userId: 'u-1', requestMethod: 'GET', requestPath: '/students',
     });
     expect(typeof lines[0].entry.durationMs).toBe('number');
+  });
+
+  it('writes the summary line through the logger with the request context, not as duplicate fields', () => {
+    const out: string[] = [];
+    jest.restoreAllMocks();
+    jest.spyOn(console, 'log').mockImplementation((m: string) => { out.push(m); });
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const logger = new StructuredLogger('svc');
+      Logger.overrideLogger(logger);
+      setInvocationRequestId({ requestContext: { requestId: 'apigw-7' } });
+      const res = fakeRes();
+      correlationMiddleware(fakeReq(), res, () => { updateLogContext({ tenantId: 't-2', userId: 'u-2' }); });
+      res.emit('finish');
+    } finally {
+      process.env.NODE_ENV = prev;
+      Logger.overrideLogger(false as any);
+    }
+    const entry = JSON.parse(out.find((l) => l.includes('"request"'))!);
+    expect(entry).toMatchObject({
+      message: 'request', context: 'HTTP', tenantId: 't-2', userId: 'u-2', apiRequestId: 'apigw-7',
+      requestMethod: 'GET', requestPath: '/students', metadata: { status: 200 },
+    });
+    expect(entry.metadata.path).toBeUndefined();
+    expect(entry.metadata.method).toBeUndefined();
   });
 
   it('logs 5xx at error and a successful write at info', () => {
@@ -239,40 +265,13 @@ describe('correlationMiddleware (#1942)', () => {
     expect(lines.map((l) => l.level)).toEqual(['error', 'log']);
   });
 
-  it('drops the line for a fast successful read, keeps a slow one, and LOG_REQUEST_SUMMARY=all keeps every one', () => {
-    const fast = fakeRes();
-    correlationMiddleware(fakeReq(), fast, () => undefined);
-    fast.emit('finish');
-    expect(lines).toHaveLength(0);
-
-    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    const slow = fakeRes();
-    correlationMiddleware(fakeReq(), slow, () => undefined);
-    now.mockReturnValue(1_000_000 + SLOW_REQUEST_MS);
-    slow.emit('finish');
-    now.mockRestore();
-    expect(lines.map((l) => l.level)).toEqual(['log']);
-
-    process.env.LOG_REQUEST_SUMMARY = 'all';
-    try {
-      const all = fakeRes();
-      correlationMiddleware(fakeReq(), all, () => undefined);
-      all.emit('finish');
-    } finally {
-      delete process.env.LOG_REQUEST_SUMMARY;
-    }
-    expect(lines).toHaveLength(2);
-    expect(summaryWanted('DELETE', 1)).toBe(true);
-    expect(summaryWanted('HEAD', 1)).toBe(false);
-  });
-
   it('writes one warn line marked aborted when the connection closes before the response finishes', () => {
     const res = fakeRes();
     correlationMiddleware(fakeReq(), res, () => undefined);
     res.emit('close');
     expect(lines).toHaveLength(1);
     expect(lines[0].level).toBe('warn');
-    expect(lines[0].entry).toMatchObject({ action: 'request', aborted: true, path: '/students' });
+    expect(lines[0].entry).toMatchObject({ action: 'request', aborted: true, requestPath: '/students' });
   });
 
   it('writes only the finish line when close follows a finished response', () => {

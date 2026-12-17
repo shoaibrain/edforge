@@ -2,7 +2,8 @@
  * Correlation ID Middleware
  *
  * Runs every HTTP request inside an AsyncLocalStorage log context and writes
- * one summary line when the response finishes.
+ * one summary line when the response finishes. The line is written inside the
+ * request's log context, so it carries tenant, user, ids, method and path.
  *
  * - `correlationId`: the caller's `x-correlation-id` / `x-request-id` when it
  *   is a plain token, else the API Gateway request id of this invocation, else
@@ -53,20 +54,6 @@ function headerId(value: string | string[] | undefined): string | undefined {
 
 const httpLogger = new Logger('HTTP');
 
-/** A successful read at least this slow still gets its summary line. */
-export const SLOW_REQUEST_MS = 1000;
-
-/**
- * Successful fast reads are most of the traffic and carry nothing a reader needs, so their summary
- * line is dropped to keep log ingestion inside the CloudWatch free tier. Writes, slow requests,
- * 4xx, 5xx and aborted requests always log. LOG_REQUEST_SUMMARY=all logs every request again.
- */
-export function summaryWanted(method: string | undefined, durationMs: number): boolean {
-  if (process.env.LOG_REQUEST_SUMMARY === 'all') return true;
-  const read = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
-  return !read || durationMs >= SLOW_REQUEST_MS;
-}
-
 export function correlationMiddleware(req: Request, res: Response, next: NextFunction): void {
   const apiRequestId = invocationRequestId;
   const correlationId =
@@ -93,21 +80,19 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
   const writeSummary = (aborted: boolean) => {
     if (written) return;
     written = true;
+    // Tenant, user, ids, method and path come from the log context the logger adds to every
+    // line, so the summary line carries only what the context does not (#2189).
     const line = {
       action: 'request',
       status: res.statusCode,
       durationMs: Date.now() - requestStartTime,
-      correlationId: logContext.correlationId,
-      tenantId: logContext.tenantId,
-      userId: logContext.userId,
-      apiRequestId: logContext.apiRequestId,
-      method: logContext.requestMethod,
-      path: logContext.requestPath,
       ...(aborted && { aborted: true }),
     };
-    if (res.statusCode >= 500) httpLogger.error(line);
-    else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
-    else if (summaryWanted(logContext.requestMethod, line.durationMs)) httpLogger.log(line);
+    asyncLocalStorage.run(logContext, () => {
+      if (res.statusCode >= 500) httpLogger.error(line);
+      else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
+      else httpLogger.log(line);
+    });
   };
   res.on('finish', () => writeSummary(false));
   // 'close' without 'finish': the connection ended before the response was sent.
