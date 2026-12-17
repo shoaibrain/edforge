@@ -9,7 +9,8 @@ import {
 } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { yearDuesProposal, type YearDuesProposal, type YearDuesQuery } from './year-dues';
+import type { YearDuesProposal, YearDuesQuery } from '@aibrains/shared-types';
+import { yearDuesProposal } from './year-dues';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { IdentityClientService, type StudentDirectoryEntry } from '../common/services/identity-client.service';
 import {

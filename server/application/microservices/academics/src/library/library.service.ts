@@ -11,88 +11,24 @@ import type { DataScope } from '../common/services/data-scope.service';
 import { FinanceInvoiceReader } from './finance-invoice-reader';
 import {
   DEFAULT_LIBRARY_SETTINGS, LibraryKeys, addDaysIso, lateFine, normaliseBarcode, normaliseIsbn,
-  type LibrarySettings,
 } from './library-rules';
 import type {
-  AddLibraryCopyBody as AddLibraryCopyDto, CreateLibraryTitleBody as CreateLibraryTitleDto, IssueLibraryLoanBody as IssueLibraryLoanDto,
-  LibrarySettingsBody as LibrarySettingsDto, SetLibraryCopyStatusBody as SetLibraryCopyStatusDto, UpdateLibraryTitleBody as UpdateLibraryTitleDto,
-} from './library.dto';
+  AddLibraryCopyBody, CreateLibraryTitleBody, IssueLibraryLoanBody, LibraryCopyResponse, LibraryFineResponse, LibraryLoanResponse,
+  LibraryLoanSummary, LibrarySettings, LibrarySettingsBody, LibraryTitleResponse, SetLibraryCopyStatusBody, UpdateLibraryTitleBody,
+} from '@aibrains/shared-types';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 interface Stamp { createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; version: number }
 interface Row extends Stamp { tenantId: string; entityKey: string; entityType: string; schoolId: string }
 
-export interface LibraryTitle extends Row {
-  entityType: 'LIBRARY_TITLE';
-  titleId: string;
-  title: string;
-  authors: string[];
-  isbn?: string;
-  publisher?: string;
-  publishedYear?: number;
-  language?: string;
-  subjects: string[];
-  callNumber?: string;
-  copiesTotal: number;
-}
-
-export type LibraryCopyStatus = 'available' | 'on_loan' | 'lost' | 'withdrawn';
-export interface LibraryCopy extends Row {
-  entityType: 'LIBRARY_COPY';
-  titleId: string;
-  copyId: string;
-  barcode: string;
-  status: LibraryCopyStatus;
-  loanId?: string;
-  shelf?: string;
-  acquiredOn?: string;
-}
-
-export interface LibraryLoan extends Row {
-  entityType: 'LIBRARY_LOAN';
-  loanId: string;
-  titleId: string;
-  copyId: string;
-  barcode: string;
-  title: string;
-  borrowerType: 'student' | 'staff';
-  borrowerId: string;
-  issuedOn: string;
-  dueOn: string;
-  status: 'open' | 'returned' | 'lost';
-  /** The fine terms in force at issue; a later settings change does not reach a loan already out. */
-  terms?: Pick<LibrarySettings, 'graceDays' | 'finePerDayNpr' | 'maxFineNpr'>;
-  returnedOn?: string;
-  daysLate?: number;
-  fineNpr?: number;
-}
-
-export interface LibraryFine extends Row {
-  entityType: 'LIBRARY_FINE';
-  loanId: string;
-  borrowerType: 'student' | 'staff';
-  borrowerId: string;
-  title: string;
-  dueOn: string;
-  returnedOn: string;
-  chargeableDays: number;
-  lateFineNpr: number;
-  /** Charged when the borrower lost the copy (set by the desk at the time). */
-  replacementNpr: number;
-  amountNpr: number;
-  status: 'pending' | 'billed' | 'waived';
-  /** What the office adds to the student's finance invoice (`customLineItems`). */
-  invoiceLine: { feeType: 'library'; name: string; amount: number };
-  invoiceId?: string;
-  invoiceLineId?: string;
-  waivedReason?: string;
-}
+export interface LibraryTitle extends Row, LibraryTitleResponse { entityType: 'LIBRARY_TITLE' }
+export interface LibraryCopy extends Row, LibraryCopyResponse { entityType: 'LIBRARY_COPY' }
+export interface LibraryLoan extends Row, LibraryLoanResponse { entityType: 'LIBRARY_LOAN' }
+export interface LibraryFine extends Row, LibraryFineResponse { entityType: 'LIBRARY_FINE' }
 
 /** Open-loan marker; the due-date and borrower markers carry the same fields. */
 interface LoanMarker { tenantId: string; entityKey: string; entityType: 'LIBRARY_DUE' | 'LIBRARY_BORROWER'; schoolId: string; loanId: string; dueOn: string; barcode: string; title: string; borrowerType: 'student' | 'staff'; borrowerId: string; issuedOn: string }
-
-export interface LibraryLoanSummary { loanId: string; barcode: string; title: string; borrowerType: 'student' | 'staff'; borrowerId: string; issuedOn: string; dueOn: string; daysOverdue?: number }
 
 const PAGE = 500;
 
@@ -124,7 +60,7 @@ export class LibraryService {
     return this.readSettings(client, schoolId, context);
   }
 
-  async saveSettings(schoolId: string, body: LibrarySettingsDto, context: RequestContext): Promise<LibrarySettings> {
+  async saveSettings(schoolId: string, body: LibrarySettingsBody, context: RequestContext): Promise<LibrarySettings> {
     const client = await this.open(context);
     const now = new Date().toISOString();
     const before = await this.readSettings(client, schoolId, context);
@@ -152,7 +88,7 @@ export class LibraryService {
     return { title, copies };
   }
 
-  async createTitle(body: CreateLibraryTitleDto, context: RequestContext): Promise<LibraryTitle> {
+  async createTitle(body: CreateLibraryTitleBody, context: RequestContext): Promise<LibraryTitle> {
     const client = await this.open(context);
     const { schoolId, isbn: rawIsbn, ...fields } = body;
     const isbn = this.isbnOf(rawIsbn);
@@ -166,7 +102,7 @@ export class LibraryService {
     return row;
   }
 
-  async updateTitle(schoolId: string, titleId: string, body: UpdateLibraryTitleDto, context: RequestContext): Promise<LibraryTitle> {
+  async updateTitle(schoolId: string, titleId: string, body: UpdateLibraryTitleBody, context: RequestContext): Promise<LibraryTitle> {
     const client = await this.open(context);
     const current = await this.loadTitle(client, schoolId, titleId, context);
     const { version, ...changes } = body;
@@ -189,7 +125,7 @@ export class LibraryService {
 
   // ── copies ──────────────────────────────────────────────────────────────
 
-  async addCopy(titleId: string, body: AddLibraryCopyDto, context: RequestContext): Promise<LibraryCopy> {
+  async addCopy(titleId: string, body: AddLibraryCopyBody, context: RequestContext): Promise<LibraryCopy> {
     const client = await this.open(context);
     const { schoolId } = body;
     const title = await this.loadTitle(client, schoolId, titleId, context);
@@ -221,7 +157,7 @@ export class LibraryService {
   }
 
   /** Lost or withdrawn takes a copy off the shelf; available puts it back. A copy on loan is returned first. */
-  async setCopyStatus(titleId: string, copyId: string, body: SetLibraryCopyStatusDto, context: RequestContext): Promise<LibraryCopy> {
+  async setCopyStatus(titleId: string, copyId: string, body: SetLibraryCopyStatusBody, context: RequestContext): Promise<LibraryCopy> {
     const client = await this.open(context);
     const { schoolId } = body;
     const copy = await this.dynamoDb.getItem<LibraryCopy>(client, context.tenantId, LibraryKeys.copy(schoolId, titleId, copyId), true);
@@ -241,7 +177,7 @@ export class LibraryService {
 
   // ── circulation ─────────────────────────────────────────────────────────
 
-  async issue(body: IssueLibraryLoanDto, context: RequestContext): Promise<LibraryLoan> {
+  async issue(body: IssueLibraryLoanBody, context: RequestContext): Promise<LibraryLoan> {
     const client = await this.open(context);
     const { schoolId, borrowerType, borrowerId } = body;
     const barcode = this.barcodeOf(body.barcode);
