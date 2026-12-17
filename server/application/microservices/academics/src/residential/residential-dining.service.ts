@@ -9,6 +9,8 @@
  * Rows (academics table, tenant partition):
  *   RES_MEAL_PLAN#{school}#{plan}    the plan; `members` counts open subscriptions
  *   RES_MEAL_SUB#{school}#{student}  the student's current (or last) subscription
+ *   RES_MEAL_SUB#{school}#{student}#{from}  an earlier subscription, kept when a
+ *                                    later one replaced it so past sittings keep their diners
  *   RES_MEAL#{school}#{date}#{meal}  who was served at a sitting
  */
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
@@ -34,6 +36,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import { ResidentialService, failedAt, type Client } from './residential.service';
 import { ResidentialRollCallService } from './residential-roll-call.service';
+import { dayBefore } from './residential-fees.service';
 
 type Meal = (typeof MEALS)[number];
 type Diet = (typeof DIETS)[number];
@@ -43,6 +46,7 @@ export const DiningKeys = {
   planPrefix: (schoolId: string) => `RES_MEAL_PLAN#${schoolId}#`,
   subscription: (schoolId: string, studentId: string) => `RES_MEAL_SUB#${schoolId}#${studentId}`,
   subscriptionPrefix: (schoolId: string) => `RES_MEAL_SUB#${schoolId}#`,
+  earlierSubscription: (schoolId: string, studentId: string, from: string) => `RES_MEAL_SUB#${schoolId}#${studentId}#${from}`,
   sitting: (schoolId: string, date: string, meal: string) => `RES_MEAL#${schoolId}#${date}#${meal}`,
 };
 
@@ -66,7 +70,7 @@ export interface MealPlanRow {
 export interface MealSubscriptionRow {
   tenantId: string;
   entityKey: string;
-  entityType: 'MEAL_SUBSCRIPTION';
+  entityType: 'MEAL_SUBSCRIPTION' | 'MEAL_SUBSCRIPTION_PERIOD';
   schoolId: string;
   studentId: string;
   mealPlanId: string;
@@ -138,8 +142,11 @@ export class ResidentialDiningService {
   async updatePlan(schoolId: string, mealPlanId: string, dto: UpdateMealPlanDto, context: RequestContext): Promise<MealPlanResponseDto> {
     const client = await this.gate(schoolId, context);
     const current = await this.plan(client, schoolId, mealPlanId, context, { includeClosed: true });
-    if (dto.isActive === false && current.isActive && current.members > 0) {
-      throw new ConflictException({ code: 'MEAL_PLAN_IN_USE', message: 'End or move every subscription before closing the plan', meta: { members: current.members } });
+    if (dto.isActive === false && current.isActive) {
+      const stillEating = current.members > 0 ? current.members : await this.eatingFromToday(client, schoolId, mealPlanId, context);
+      if (stillEating > 0) {
+        throw new ConflictException({ code: 'MEAL_PLAN_IN_USE', message: 'End or move every subscription before closing the plan, and wait until ended ones have run out', meta: { members: stillEating } });
+      }
     }
     const next: MealPlanRow = {
       ...current,
@@ -170,6 +177,7 @@ export class ResidentialDiningService {
   async listSubscriptions(schoolId: string, query: ListMealSubscriptionsQueryDto, context: RequestContext): Promise<MealSubscriptionResponseDto[]> {
     const client = await this.gate(schoolId, context);
     const rows = (await this.residential.all<MealSubscriptionRow>(client, DiningKeys.subscriptionPrefix(schoolId), context))
+      .filter((r) => r.entityType !== 'MEAL_SUBSCRIPTION_PERIOD')
       .filter((r) => (query.all || !r.to) && (!query.mealPlanId || r.mealPlanId === query.mealPlanId));
     const names = await this.residential.studentNames(client, rows.map((r) => r.studentId), context);
     return rows.map((r) => toSubscription(r, names.get(r.studentId))).sort((a, b) => (a.studentName ?? '').localeCompare(b.studentName ?? ''));
@@ -187,6 +195,14 @@ export class ResidentialDiningService {
     const current = await this.dynamoDb.getItem<MealSubscriptionRow>(client, context.tenantId, key);
     const wasOpenOn = current && !current.to ? current.mealPlanId : undefined;
     const now = new Date().toISOString();
+    const kept = current && current.from < dto.from ? keepEarlier(current, dto.from, schoolId) : undefined;
+    // Kept subscriptions never overlap the new one: those starting on or after it go, one running into it ends the day before.
+    const earlier = await this.residential.all<MealSubscriptionRow>(client, `${key}#`, context);
+    const reshaped = earlier.flatMap((p): Array<Record<string, unknown>> => {
+      if (p.from >= dto.from) return [{ Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: p.entityKey } } }];
+      if (!p.to || p.to >= dto.from) return [{ Put: { TableName: this.table, Item: { ...p, to: dayBefore(dto.from) } } }];
+      return [];
+    });
     const row: MealSubscriptionRow = {
       tenantId: context.tenantId, entityKey: key, entityType: 'MEAL_SUBSCRIPTION', schoolId, studentId, mealPlanId: plan.mealPlanId,
       from: dto.from, updatedAt: now, updatedBy: context.userId,
@@ -204,10 +220,16 @@ export class ResidentialDiningService {
         ? { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: plan.entityKey }, ConditionExpression: 'isActive = :t', ExpressionAttributeValues: { ':t': true } } }
         : this.count(plan.entityKey, 1, context, true),
       ...(wasOpenOn && wasOpenOn !== plan.mealPlanId ? [this.count(DiningKeys.plan(schoolId, wasOpenOn), -1, context)] : []),
+      ...(kept ? [{ Put: { TableName: this.table, Item: kept } }] : []),
+      ...reshaped,
     ], [{
       schoolId, action: 'MEAL_SUBSCRIPTION_SET', target: { type: 'student', id: studentId },
       before: current ? { mealPlanId: current.mealPlanId, from: current.from, to: current.to, diet: current.diet } : undefined,
-      after: { mealPlanId: row.mealPlanId, from: row.from, diet: row.diet },
+      after: {
+        mealPlanId: row.mealPlanId, from: row.from, diet: row.diet,
+        ...(kept && { keptEarlier: { mealPlanId: kept.mealPlanId, from: kept.from, to: kept.to } }),
+        ...(reshaped.length && { earlierReshaped: reshaped.length }),
+      },
     }]).catch((e) => {
       const at = failedAt(e);
       if (at.includes(1)) throw new ConflictException({ code: 'MEAL_PLAN_INACTIVE', message: 'The plan was closed meanwhile' });
@@ -354,7 +376,14 @@ export class ResidentialDiningService {
       this.residential.all<MealPlanRow>(client, DiningKeys.planPrefix(schoolId), context),
     ]);
     const meals = new Map(plans.map((p) => [p.mealPlanId, p.meals]));
-    const eating = subs.filter((s) => subscriptionCovers(s, date) && meals.has(s.mealPlanId));
+    // A correction can start a newer subscription inside a kept one: the latest start wins the day.
+    const latest = new Map<string, MealSubscriptionRow>();
+    for (const s of subs) {
+      if (!subscriptionCovers(s, date) || !meals.has(s.mealPlanId)) continue;
+      const seen = latest.get(s.studentId);
+      if (!seen || s.from > seen.from) latest.set(s.studentId, s);
+    }
+    const eating = [...latest.values()];
     const away = await this.rollCalls.leavesOn(client, schoolId, date, timeZone, eating.map((s) => s.studentId), context);
     const byMeal = new Map<Meal, Array<MealSubscriptionRow & { onLeave: boolean }>>();
     for (const s of eating) {
@@ -383,9 +412,25 @@ export class ResidentialDiningService {
     };
   }
 
+  /** Subscriptions on the plan (current or kept) still covering today or a later day, in the school's time zone. */
+  private async eatingFromToday(client: Client, schoolId: string, mealPlanId: string, context: RequestContext): Promise<number> {
+    const today = localIsoDate(await this.rollCalls.timeZone(context));
+    const subs = await this.residential.all<MealSubscriptionRow>(client, DiningKeys.subscriptionPrefix(schoolId), context);
+    return subs.filter((s) => s.mealPlanId === mealPlanId && (!s.to || s.to >= today)).length;
+  }
+
   private changedMeanwhile() {
     return new ConflictException({ code: 'DINING_CHANGED', message: 'Someone changed this at the same time; reload and try again' });
   }
+}
+
+/** The replaced subscription as a kept row, ending the day before the new one starts (or earlier, if it had already ended). */
+function keepEarlier(current: MealSubscriptionRow, nextFrom: string, schoolId: string): MealSubscriptionRow {
+  const end = dayBefore(nextFrom);
+  return {
+    ...current, entityKey: DiningKeys.earlierSubscription(schoolId, current.studentId, current.from), entityType: 'MEAL_SUBSCRIPTION_PERIOD',
+    to: current.to && current.to < end ? current.to : end,
+  };
 }
 
 function toPlan(r: MealPlanRow): MealPlanResponseDto {
