@@ -269,8 +269,10 @@ owner deploys from the Mac with `--allow-iam-changes`.
 An inspect build runs on the small build machine and skips `npm ci` (it needs only the
 AWS CLI and python). An inspect of a check that is still running, or that succeeded in the
 last 10 minutes, is not started again: the reply points at that build. A diff with the same
-stacks, ref and allow flags as one still queued is not started either, since the queued one
-diffs the same commit; the reply gives that build's `/deploy run` line.
+stacks, ref and allow flags as one still queued (or, for a pinned commit, still running) is not
+started either, since it diffs the same commit against the same deployed state; the reply gives
+that build's `/deploy run` line. A finished diff is never reused, because a deploy may have run
+since.
 
 [inspect.sh](inspect.sh) runs inside the runner with its existing role plus
 `dynamodb:DescribeTable` on `edforge-*` tables and the read-only

@@ -99,7 +99,8 @@ export function inspectTwin(recent: BuildInfo[], check: string, nowMs: number): 
 
 /**
  * A diff build that already answers this diff: same stacks, ref and allow flags, and either still queued (it
- * resolves the ref when it starts, so a second one diffs the same commit) or, for a pinned commit, running or done.
+ * resolves the ref when it starts, so a second one diffs the same commit) or, for a pinned commit, still running.
+ * A finished diff is never reused: it compares against what was deployed then, and a deploy may have run since.
  */
 export function diffTwin(
   recent: BuildInfo[],
@@ -114,7 +115,7 @@ export function diffTwin(
       && normalizeStacks(b.env.STACKS ?? '').join(',') === stacks
       && b.env.ALLOW_IAM_CHANGES === String(command.allowIam)
       && b.env.ALLOW_DDB_CHANGES === String(command.allowDdb)
-      && (isQueued(b) || (pinned && (b.status === 'IN_PROGRESS' || b.status === 'SUCCEEDED'))),
+      && (isQueued(b) || (pinned && b.status === 'IN_PROGRESS')),
   );
 }
 
