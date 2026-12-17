@@ -40,13 +40,13 @@ export const CONTENT_SECURITY_POLICY = [
 ].join('; ');
 
 export function viewerRequestSource(previewDomainSuffix?: string): string {
-  const body = fs.readFileSync(path.join(HERE, 'viewer-request.js'), 'utf8');
+  const body = fs.readFileSync(path.join(HERE, 'viewer-request.cjs'), 'utf8');
   const importLine = "import cf from 'cloudfront';\n";
   return body.replace(importLine, `${importLine}const PREVIEW_DOMAIN_SUFFIX = ${JSON.stringify(previewDomainSuffix ?? '')};\n`);
 }
 
 export function stripApiPrefixSource(): string {
-  return fs.readFileSync(path.join(HERE, 'strip-api-prefix.js'), 'utf8');
+  return fs.readFileSync(path.join(HERE, 'strip-api-prefix.cjs'), 'utf8');
 }
 
 /**
