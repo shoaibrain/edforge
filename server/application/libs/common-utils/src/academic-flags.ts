@@ -31,6 +31,7 @@ export const ACADEMIC_FLAGS = {
   acadClassworkAttachments: 'academics',
   acadClassworkSchedule: 'academics',
   acadTransferCertificate: 'academics',
+  acadTransferCertificateDues: 'academics',
   acadRollNumbers: 'academics',
   acadStandards: 'academics',
   acadSharedContacts: 'academics',
