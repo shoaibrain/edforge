@@ -106,6 +106,7 @@ describe('AdmitCardsService', () => {
     flags({ acadAdmitCards: 'enforce' });
     expect(await code(build({ exam: { ...EXAM_ROW, status: 'draft' } }).svc.render(EXAM, q(), ctx))).toBe('EXAM_NOT_SCHEDULED');
     expect(await code(build({ exam: { ...EXAM_ROW, gradeLevels: ['8'] } }).svc.render(EXAM, q(), ctx))).toBe('SECTION_NOT_IN_EXAM');
+    expect(await code(build({ exam: { ...EXAM_ROW, gradeLevels: [] } }).svc.render(EXAM, q(), ctx))).toBe('EXAM_GRADES_UNKNOWN');
     const noGrade = { sectionId: SECTION, schoolId: SCHOOL, courseId: 'c5', sectionNumber: 'A' };
     expect(await code(build({ section: noGrade, course: { gradeLevels: ['5', '6'] } }).svc.render(EXAM, q(), ctx))).toBe('SECTION_GRADE_UNKNOWN');
     expect(await code(build({ section: noGrade, course: { gradeLevels: ['5'] } }).svc.render(EXAM, q(), ctx))).toBe('ok');
