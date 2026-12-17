@@ -16,8 +16,9 @@
  * round per feature, every record named `QA <runId>`, run only after the
  * feature's reads passed. Clean-up ends the stay, deactivates the residence,
  * plan and device it created; roll-call and meal-service sheets are saved
- * once and cannot be deleted (they carry the QA name in no field, so the
- * report says so). Hostel-fee linking and the year rollover are not run.
+ * once and cannot be deleted (the roll-call note carries `QA <runId>`; the
+ * meal sheet carries no QA name, so the report says so). Hostel-fee linking
+ * and bus trips are in post-deploy-bus-hostel.ts; the year rollover is not run.
  *
  * Output is route templates, statuses, error codes and counts only.
  */
