@@ -41,6 +41,7 @@ import { MessagingModule } from './messaging/messaging.module';
 import { TransportModule } from './transport/transport.module';
 import { LibraryModule } from './library/library.module';
 import { DevicesModule } from './devices/devices.module';
+import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
@@ -80,6 +81,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     TransportModule,
     LibraryModule,
     DevicesModule,
+    GuardianFormsModule,
     AcademicAuditModule,
     AcademicRepairsModule,
     StudentLeaveModule,
