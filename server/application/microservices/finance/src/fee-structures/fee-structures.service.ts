@@ -993,6 +993,18 @@ export class FeeStructuresService {
       throw err;
     }
 
+    // A bill written between the first check and the transaction kept the old price. Look again now
+    // that the schedule is in place; if one slipped in, take the change back out and say so.
+    try {
+      await this.assertNotBilledFrom(schoolId, existing, from, context);
+    } catch (err) {
+      if (err instanceof ConflictException) {
+        await this.cancelScheduledPrice(schoolId, row, context, true);
+        throw err;
+      }
+      this.logger.warn(`Price change ${newId} kept without the second billed check: ${(err as Error).message}`);
+    }
+
     this.eventsService.publishFeeStructureUpdated(context.tenantId, schoolId, existing.feeStructureId, ['priceSchedule'])
       .catch(err => this.logger.error(`Failed to publish FeeStructureUpdated: ${err.message}`));
     this.auditLogger.log(
@@ -1051,13 +1063,19 @@ export class FeeStructuresService {
   }
 
   /** #1512 — deleting a version that waits for its date cancels that price change. */
-  private async cancelScheduledPrice(schoolId: string, version: FeeStructureEntity, context: RequestContext): Promise<void> {
+  private async cancelScheduledPrice(
+    schoolId: string,
+    version: FeeStructureEntity,
+    context: RequestContext,
+    /** Taking back a change a bill raced past: the bill is the reason, so the billed check would only refuse it. */
+    raced = false,
+  ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const owner = await this.dynamoDBClient.getItem<FeeStructureEntity>(
       client, context.tenantId, EntityKeyBuilder.feeStructure(schoolId, version.scheduledForFeeStructureId!),
     );
     const entry = owner?.priceSchedule?.find((e) => e.feeStructureId === version.feeStructureId);
-    if (owner && entry) {
+    if (owner && entry && !raced) {
       if (entry.effectiveFrom <= await this.schoolToday(context)) {
         throw notCurrent(version.feeStructureId, `This price is in force since ${entry.effectiveFrom}; change the price again instead.`);
       }
