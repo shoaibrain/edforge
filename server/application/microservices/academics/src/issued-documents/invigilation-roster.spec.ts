@@ -55,6 +55,21 @@ describe('sittingsOf', () => {
     expect(sittingsOf(TIMETABLE, '2026-12-21')).toEqual([{ date: '2026-12-22' }]);
     expect(sittingsOf(TIMETABLE, undefined, '2026-12-19')).toEqual([]);
   });
+
+  it('papers whose times overlap on one day become one sitting spanning them', () => {
+    const paper = (id: string, startTime?: string, endTime?: string) =>
+      ({ examCourseId: id, courseId: id, courseName: id, sittingDate: '2026-12-20', startTime, endTime, gradeLevels: ['5'] });
+    const t = buildExamTimetable(EXAM_ROW, [
+      paper('a', '10:00', '12:00'), paper('b', '10:00', '13:00'), paper('c', '12:30', '14:00'),
+      paper('d', '14:00', '15:00'), paper('e', '16:00'), paper('f', '16:00', '17:00'), paper('g'),
+    ]);
+    expect(sittingsOf(t)).toEqual([
+      { date: '2026-12-20' },
+      { date: '2026-12-20', startTime: '10:00', endTime: '14:00' },
+      { date: '2026-12-20', startTime: '14:00', endTime: '15:00' },
+      { date: '2026-12-20', startTime: '16:00', endTime: '17:00' },
+    ]);
+  });
 });
 
 describe('assignInvigilators', () => {
