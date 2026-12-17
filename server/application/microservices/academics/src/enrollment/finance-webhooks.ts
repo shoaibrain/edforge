@@ -20,7 +20,7 @@ import { ACADEMICS_JOBS_QUEUE_URL_ENV } from '../students/academics-jobs-dispatc
  * finance still authenticates the call by it (3.B10). Redeliveries are bounded
  * by that token's life; 5.B00/5.B01 replace it with a signed job context.
  */
-export const FINANCE_WEBHOOKS = ['enrollment-completed', 'student-withdrawn'] as const;
+export const FINANCE_WEBHOOKS = ['enrollment-completed', 'student-withdrawn', 'residential-fees'] as const;
 export type FinanceWebhook = (typeof FINANCE_WEBHOOKS)[number];
 
 export interface FinanceWebhookJobMessage {

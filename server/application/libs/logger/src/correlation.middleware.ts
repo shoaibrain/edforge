@@ -2,7 +2,8 @@
  * Correlation ID Middleware
  *
  * Runs every HTTP request inside an AsyncLocalStorage log context and writes
- * one summary line when the response finishes.
+ * one summary line when the response finishes. The line is written inside the
+ * request's log context, so it carries tenant, user, ids, method and path.
  *
  * - `correlationId`: the caller's `x-correlation-id` / `x-request-id` when it
  *   is a plain token, else the API Gateway request id of this invocation, else
@@ -11,13 +12,15 @@
  *   its access-log line.
  * - `tenantId` / `userId` are never read from request headers (the client
  *   sets those). The JWT strategy adds the verified values after sign-in.
- * - `requestPath` carries no query string: queries hold search text and names.
+ * - `requestPath` carries no query string (queries hold search text and
+ *   names) and no path secret (`safeRequestPath`).
  */
 
 import { Logger } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuid } from 'uuid';
 import { asyncLocalStorage, LogContext } from './async-context';
+import { safeRequestPath } from './mask';
 
 declare global {
   namespace Express {
@@ -49,11 +52,6 @@ function headerId(value: string | string[] | undefined): string | undefined {
   return typeof v === 'string' && SAFE_ID.test(v) ? v : undefined;
 }
 
-export function pathWithoutQuery(url: string): string {
-  const q = url.indexOf('?');
-  return q === -1 ? url : url.slice(0, q);
-}
-
 const httpLogger = new Logger('HTTP');
 
 export function correlationMiddleware(req: Request, res: Response, next: NextFunction): void {
@@ -74,26 +72,31 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
     correlationId,
     apiRequestId,
     requestMethod: req.method,
-    requestPath: pathWithoutQuery(req.originalUrl || req.url || ''),
+    requestPath: safeRequestPath(req.originalUrl || req.url || ''),
     requestStartTime,
   };
 
-  res.on('finish', () => {
+  let written = false;
+  const writeSummary = (aborted: boolean) => {
+    if (written) return;
+    written = true;
+    // Tenant, user, ids, method and path come from the log context the logger adds to every
+    // line, so the summary line carries only what the context does not (#2189).
     const line = {
       action: 'request',
       status: res.statusCode,
       durationMs: Date.now() - requestStartTime,
-      correlationId: logContext.correlationId,
-      tenantId: logContext.tenantId,
-      userId: logContext.userId,
-      apiRequestId: logContext.apiRequestId,
-      method: logContext.requestMethod,
-      path: logContext.requestPath,
+      ...(aborted && { aborted: true }),
     };
-    if (res.statusCode >= 500) httpLogger.error(line);
-    else if (res.statusCode >= 400) httpLogger.warn(line);
-    else httpLogger.log(line);
-  });
+    asyncLocalStorage.run(logContext, () => {
+      if (res.statusCode >= 500) httpLogger.error(line);
+      else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
+      else httpLogger.log(line);
+    });
+  };
+  res.on('finish', () => writeSummary(false));
+  // 'close' without 'finish': the connection ended before the response was sent.
+  res.on('close', () => writeSummary(true));
 
   asyncLocalStorage.run(logContext, () => {
     next();
