@@ -256,6 +256,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:*',
     'exam-scores:*',
     'result-cards:*',
+    'inquiries:*',  // #1938
   ],
   VicePrincipal: [
     'calendar:view,edit',
@@ -290,6 +291,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:view,create,update,transition',  // D2 — no exams:delete
     'exam-scores:enter',
     'result-cards:view,update,publish',
+    'inquiries:view,create,edit',
   ],
   Teacher: [
     'calendar:view',
@@ -320,6 +322,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'scheduling:view',
     'billing:view',
     'gradelevels:view',  // Phase 1 — Staff reads grade levels for filters
+    'inquiries:view,create,edit',  // #1938 — the front office keeps the leads
   ],
   Counselor: [
     'calendar:view',
