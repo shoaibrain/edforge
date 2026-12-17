@@ -18,6 +18,7 @@ import { buildFeeFamilies, type FeeFamilies } from './fee-families';
 import { normalizeFeeName } from './fee-structure-identity';
 import { summarizeFeeUsage } from './fee-usage';
 import { billedThrough, pendingPrice, scheduledPriceOn, type ScheduledPrice } from './price-schedule';
+import type { ProRateYear } from '../common/services/pro-rate.service';
 import { sameYear } from './fee-billable';
 import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -1035,7 +1036,14 @@ export class FeeStructuresService {
       });
     }
     const year = years.find((y) => y.yearId === fee.academicYearId || sameYear(y.name, fee.academicYear));
-    const range = year?.startDate && year.endDate ? { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) } : undefined;
+    const range: ProRateYear | undefined = year?.startDate && year.endDate ? { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) } : undefined;
+    if (range && fee.frequency === 'term') {
+      const terms = await this.identityClient.getTermsForYear(schoolId, year!.yearId, context);
+      if (!terms) {
+        throw new ServiceUnavailableException({ code: FinanceErrors.IDENTITY_UNAVAILABLE, message: 'The school\'s terms could not be looked up; try again' });
+      }
+      range.terms = terms;
+    }
     const family = buildFeeFamilies(catalog, [fee.feeStructureId]).get(fee.feeStructureId)!;
     const billed = invoiceRead.items.filter((inv) => {
       if (inv.status === 'cancelled' || !(inv.lineItems ?? []).some((line) => family.has(line.feeStructureId))) return false;
