@@ -12,7 +12,12 @@
  *                         was switched off). Unexplained until repaired.
  *   DRIFT                 a derived school-day row disagrees with the
  *                         projection of the marks under either policy.
- *                         Unexplained.
+ *                         Unexplained until repaired. On the test tenant these
+ *                         were May-June 2026 rows from the earlier derivation,
+ *                         which copied a mark's own status (late, remote) or
+ *                         kept an absence while another class had the student
+ *                         present; today's rule stores present, excused or
+ *                         absent for the day.
  *   POLICY_HISTORY        a derived school-day row disagrees with --policy but
  *                         matches the other policy: it was derived while the
  *                         school resolved to that policy (before its own policy
@@ -29,9 +34,14 @@
  * Modes (one tenant per run, dry run by default):
  *   --apply         read repair: deletes each stale day-state, conditioned on
  *                   the version read, so the next save re-seeds it from the
- *                   marks. Nothing else is written; marks and school-day rows
- *                   are never touched. Throttled by --max-writes-per-sec. A
- *                   repair run exits 2 when it dropped anything; run again.
+ *                   marks. A DRIFT row is re-derived the way a save would
+ *                   re-derive it, and only when both policies project the
+ *                   same status (so the school's policy cannot matter):
+ *                   status, derivedAt, updatedAt, updatedBy and version, on
+ *                   the condition that its version, status and derivedFrom
+ *                   are still the ones read. Marks are never touched.
+ *                   Throttled by --max-writes-per-sec. A repair run exits 2
+ *                   when it changed anything; run again.
  *   --record-gate   after a full pass (no --school/--from/--to) with zero
  *                   DAY_STATE_STALE and zero DRIFT, writes the tenant's
  *                   ATTEND_CUTOVER record. `acadDayState` takes effect for a
@@ -60,7 +70,7 @@
 
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, DeleteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { AttendancePolicy } from '@aibrains/shared-types';
 import {
   dayStateMatchesMarks,
@@ -72,6 +82,7 @@ import { CUTOVER_GATE_KEY } from '../../server/application/microservices/academi
 
 export const BUCKETS = ['MATCH', 'DAY_STATE_STALE', 'DRIFT', 'POLICY_HISTORY', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'RESOLVED', 'SECTIONS_NO_DAY', 'ORPHAN_DERIVED'] as const;
 export type Bucket = (typeof BUCKETS)[number];
+export const REDERIVE_BY = 'attendance-parity-repair';
 export const UNEXPLAINED: readonly Bucket[] = ['DAY_STATE_STALE', 'DRIFT'];
 export const LEGACY: readonly Bucket[] = ['POLICY_HISTORY', 'DIRECT_ONLY', 'DIRECT_WITH_SECTIONS', 'RESOLVED', 'SECTIONS_NO_DAY', 'ORPHAN_DERIVED'];
 
@@ -90,6 +101,8 @@ export interface Mark {
 }
 
 export interface SchoolDayRow {
+  entityKey?: string;
+  version?: number;
   studentId: string;
   schoolId?: string;
   date: string;
@@ -115,6 +128,8 @@ export interface Classified {
   hasDayState: boolean;
   /** The day-state to drop in read repair. */
   stale?: StoredDayState;
+  /** A DRIFT row to re-derive in read repair: both policies agree on `status`. */
+  rederive?: { entityKey: string; version: number; from: string; status: string };
   /** DRIFT and POLICY_HISTORY only: what --diagnose counts (no ids). */
   detail?: { stored: string; projected: string; marks: number; rowOlderThanMarks: boolean; schoolId: string };
 }
@@ -151,7 +166,13 @@ export function classify(d: StudentDay, policy: AttendancePolicy): Classified {
   const rowAt = school.derivedAt ?? school.updatedAt ?? '';
   const detail = { stored: school.status, projected: projected?.status ?? 'none', marks: marks.length, rowOlderThanMarks: !!rowAt && rowAt < newestMark, schoolId };
   const other: AttendancePolicy = policy === 'daily_presence' ? 'per_section_granular' : 'daily_presence';
-  return { ...base, bucket: !d.day && project(other)?.status === school.status ? 'POLICY_HISTORY' : 'DRIFT', detail };
+  const otherStatus = project(other)?.status;
+  if (!d.day && otherStatus === school.status) return { ...base, bucket: 'POLICY_HISTORY', detail };
+  const agreed = !d.day && projected?.status && otherStatus === projected.status ? projected.status : undefined;
+  const rederive = agreed && school.entityKey && typeof school.version === 'number'
+    ? { entityKey: school.entityKey, version: school.version, from: school.status, status: agreed }
+    : undefined;
+  return { ...base, bucket: 'DRIFT', detail, rederive };
 }
 
 export interface Counts {
@@ -161,19 +182,21 @@ export interface Counts {
   withDayState: number;
   repaired: number;
   repairLost: number;
+  rederived: number;
+  rederiveLost: number;
   /** --diagnose: DRIFT and POLICY_HISTORY counted by shape, ids left out. */
   diagnosis: Record<string, number>;
 }
 
 export function emptyCounts(): Counts {
-  return { studentDays: 0, buckets: Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number>, multiAttending: 0, withDayState: 0, repaired: 0, repairLost: 0, diagnosis: {} };
+  return { studentDays: 0, buckets: Object.fromEntries(BUCKETS.map((b) => [b, 0])) as Record<Bucket, number>, multiAttending: 0, withDayState: 0, repaired: 0, repairLost: 0, rederived: 0, rederiveLost: 0, diagnosis: {} };
 }
 
 /** The --diagnose key of one DRIFT or POLICY_HISTORY day; the school is an ordinal, never its id. */
 export function diagnosisKey(c: Classified, hasDayState: boolean, schoolOrdinal: number, month: string): string | undefined {
   if (!c.detail) return undefined;
   const d = c.detail;
-  return `${c.bucket} stored=${d.stored} projected=${d.projected} marks=${Math.min(d.marks, 3)}${d.marks > 3 ? '+' : ''} day-state=${hasDayState ? 'yes' : 'no'} row-older-than-marks=${d.rowOlderThanMarks ? 'yes' : 'no'} school=#${schoolOrdinal} month=${month}`;
+  return `${c.bucket} stored=${d.stored} projected=${d.projected} marks=${Math.min(d.marks, 3)}${d.marks > 3 ? '+' : ''} day-state=${hasDayState ? 'yes' : 'no'} row-older-than-marks=${d.rowOlderThanMarks ? 'yes' : 'no'} school=#${schoolOrdinal} month=${month}${c.bucket === 'DRIFT' ? ` repairable=${c.rederive ? 'yes' : 'no'}` : ''}`;
 }
 
 export function addCounts(a: Counts, b: Counts): Counts {
@@ -184,6 +207,8 @@ export function addCounts(a: Counts, b: Counts): Counts {
   out.withDayState = a.withDayState + b.withDayState;
   out.repaired = a.repaired + b.repaired;
   out.repairLost = a.repairLost + b.repairLost;
+  out.rederived = (a.rederived ?? 0) + (b.rederived ?? 0);
+  out.rederiveLost = (a.rederiveLost ?? 0) + (b.rederiveLost ?? 0);
   for (const src of [a.diagnosis ?? {}, b.diagnosis ?? {}]) for (const [k, n] of Object.entries(src)) out.diagnosis[k] = (out.diagnosis[k] ?? 0) + n;
   return out;
 }
@@ -201,6 +226,8 @@ export function render(c: Counts): string {
     `with-day-state ${c.withDayState} (the rest are seeded on their next save)`,
     `stale-day-states-dropped ${c.repaired}`,
     `stale-day-states-changed-meanwhile ${c.repairLost}`,
+    `drift-rows-rederived ${c.rederived ?? 0}`,
+    `drift-rows-changed-meanwhile ${c.rederiveLost ?? 0}`,
     `parity ${parityPassed(c) ? 'PASSED' : 'FAILED'}`,
     ...Object.entries(c.diagnosis ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `diagnose ${k}: ${n}`),
   ].join('\n');
@@ -379,6 +406,23 @@ async function runMonth(doc: DynamoDBDocumentClient, args: Args, month: string):
       }
       await sleep(1000 / args.maxWritesPerSec);
     }
+    if (args.apply && c.rederive) {
+      const now = new Date().toISOString();
+      try {
+        await doc.send(new UpdateCommand({
+          TableName: args.table, Key: { tenantId: args.tenant, entityKey: c.rederive.entityKey },
+          UpdateExpression: 'SET #s = :s, derivedAt = :now, updatedAt = :now, updatedBy = :by, #v = #v + :one',
+          ConditionExpression: '#v = :v AND #s = :from AND derivedFrom = :derived',
+          ExpressionAttributeNames: { '#s': 'status', '#v': 'version' },
+          ExpressionAttributeValues: { ':s': c.rederive.status, ':now': now, ':by': REDERIVE_BY, ':one': 1, ':v': c.rederive.version, ':from': c.rederive.from, ':derived': 'section_attendance' },
+        }));
+        counts.rederived++;
+      } catch (e) {
+        if ((e as { name?: string })?.name !== 'ConditionalCheckFailedException') throw e;
+        counts.rederiveLost++;
+      }
+      await sleep(1000 / args.maxWritesPerSec);
+    }
   }
   return counts;
 }
@@ -409,7 +453,7 @@ async function main(): Promise<void> {
   const passed = parityPassed(total);
   if (args.recordGate) {
     if (!passed) {
-      process.stderr.write('[attendance-parity] gate NOT recorded: run --apply to drop stale day-states and resolve DRIFT first\n');
+      process.stderr.write('[attendance-parity] gate NOT recorded: run --apply to drop stale day-states and re-derive DRIFT first\n');
     } else {
       await doc.send(new PutCommand({
         TableName: args.table,
@@ -421,8 +465,8 @@ async function main(): Promise<void> {
       }));
       process.stderr.write('[attendance-parity] gate recorded: acadDayState now takes effect for this tenant when it is on\n');
     }
-  } else if (!args.apply && total.buckets.DAY_STATE_STALE) {
-    process.stderr.write('[attendance-parity] dry run: add --apply --confirm <tenant name> to drop the stale day-states\n');
+  } else if (!args.apply && (total.buckets.DAY_STATE_STALE || total.buckets.DRIFT)) {
+    process.stderr.write('[attendance-parity] dry run: add --apply --confirm <tenant name> to drop the stale day-states and re-derive drift rows both policies agree on\n');
   }
   process.exit(passed ? 0 : 2);
 }

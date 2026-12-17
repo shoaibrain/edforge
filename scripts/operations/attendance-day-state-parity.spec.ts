@@ -41,6 +41,23 @@ describe('attendance day-state parity (#1661)', () => {
     expect(classify({ marks: [mark('a', 'absent'), mark('bb', 'absent')], school: school('present') }, 'per_section_granular').bucket).toBe('DRIFT');
   });
 
+  it('drift both policies project the same way is re-derived in read repair; anything else is not', () => {
+    const row = (status: string) => school(status, { entityKey: `SCH_ATTEND#${D}#s1`, version: 2 });
+    // the earlier derivation copied a mark's own status, or kept an absence while another class had the student present
+    expect(classify({ marks: [mark('a', 'late')], school: row('late') }, 'daily_presence'))
+      .toMatchObject({ bucket: 'DRIFT', rederive: { entityKey: `SCH_ATTEND#${D}#s1`, version: 2, from: 'late', status: 'present' } });
+    expect(classify({ marks: [mark('a', 'absent'), mark('bb', 'present')], school: row('absent') }, 'daily_presence'))
+      .toMatchObject({ bucket: 'DRIFT', rederive: { from: 'absent', status: 'present' } });
+    // policies disagree: one of three attended
+    expect(classify({ marks: [mark('a', 'present'), mark('bb', 'absent'), mark('ccc', 'absent')], school: row('excused') }, 'daily_presence').rederive).toBeUndefined();
+    // a day-state owns the day: never re-derived here
+    expect(classify({ marks: [mark('a', 'present')], day: dayState({ a: { status: 'present' } }), school: row('absent') }, 'daily_presence').rederive).toBeUndefined();
+    // a row read without its key or version is never written
+    expect(classify({ marks: [mark('a', 'late')], school: school('late') }, 'daily_presence').rederive).toBeUndefined();
+    const c = emptyCounts(); c.rederived = 3;
+    expect(render(addCounts(c, emptyCounts()))).toContain('drift-rows-rederived 3');
+  });
+
   it('a row derived under the other policy is policy history, kept', () => {
     // one of three classes attended: present under daily_presence, absent under granular (50% threshold)
     const marks = [mark('a', 'present'), mark('bb', 'absent'), mark('ccc', 'absent')];
@@ -57,7 +74,7 @@ describe('attendance day-state parity (#1661)', () => {
   it('--diagnose counts drift by shape, never by id', () => {
     const c = classify({ marks: [mark('a', 'absent', { updatedAt: '2026-11-03T09:00:00Z' })], school: school('present', { derivedAt: '2026-11-03T08:00:00Z' }) }, 'daily_presence');
     const key = diagnosisKey(c, c.hasDayState, 1, '2026-11');
-    expect(key).toBe('DRIFT stored=present projected=absent marks=1 day-state=no row-older-than-marks=yes school=#1 month=2026-11');
+    expect(key).toBe('DRIFT stored=present projected=absent marks=1 day-state=no row-older-than-marks=yes school=#1 month=2026-11 repairable=no');
     expect(diagnosisKey(classify({ marks: [mark('a', 'present')], school: school('present') }, 'daily_presence'), false, 1, '2026-11')).toBeUndefined();
     const a = emptyCounts(); a.diagnosis[key!] = 2;
     const b = emptyCounts(); b.diagnosis[key!] = 1;
