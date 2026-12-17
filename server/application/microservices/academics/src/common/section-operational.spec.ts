@@ -23,12 +23,15 @@ describe('section-operational (#1664)', () => {
     expect(sectionOpenOn({ ...open, courseId: undefined }, '2026-12-01')).toBe(false);
   });
 
-  it('an archived parent course leaves its existing classrooms operational: archive only stops new classrooms (COURSE_ARCHIVED)', () => {
-    // Decision #1664: archiving a course is for next year's offerings; this year's open classrooms keep roll call.
-    const ofArchivedCourse = { ...open, courseId: 'archived-course' };
-    expect(sectionOperational(ofArchivedCourse)).toBe(true);
-    expect(sectionsDueOn([{ ...ofArchivedCourse, sectionId: 's' }], '2026-12-13', { schoolWeek: [0, 1, 2, 3, 4, 5], registerFlagOn: false, mode: 'per_section_granular' }))
+  it('a classroom does not carry its course archive: a legacy live classroom of an archived course stays operational', () => {
+    // #1664: archiving is refused while the course has an active classroom (COURSE_HAS_ACTIVE_SECTIONS),
+    // so the only live classroom an archived course can have is a legacy row whose isActive is the
+    // string 'true', which that check reads past. Such a row keeps roll call; closing it stops it.
+    const legacyOfArchivedCourse = { courseId: 'archived-course', isActive: 'true' as const };
+    expect(sectionOperational(legacyOfArchivedCourse)).toBe(true);
+    expect(sectionsDueOn([{ ...legacyOfArchivedCourse, sectionId: 's' }], '2026-12-13', { schoolWeek: [0, 1, 2, 3, 4, 5], registerFlagOn: false, mode: 'per_section_granular' }))
       .toHaveLength(1);
+    expect(sectionOperational({ ...legacyOfArchivedCourse, status: 'closed' as const })).toBe(false);
   });
 
   it('reads only true and the string true as live', () => {
