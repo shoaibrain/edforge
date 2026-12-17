@@ -11,7 +11,7 @@ const context = { tenantId: 't1', userId: 'u1', jwtToken: 'jwt' } as never;
 
 type Row = Record<string, any>;
 
-function setup(rows: Row[], opts: { failCreateFor?: string; clockStep?: number } = {}) {
+function setup(rows: Row[], opts: { failCreateFor?: string; clockStep?: number; mayDelete?: boolean } = {}) {
   const created: Row[] = [];
   const updates: Array<{ key: string; condition?: string }> = [];
   let n = 100;
@@ -38,10 +38,12 @@ function setup(rows: Row[], opts: { failCreateFor?: string; clockStep?: number }
       return r;
     }),
   };
-  const svc = new SectionCopyYearService(ddb as never, sections as never);
+  const identity = { checkPermission: jest.fn(async () => ({ allowed: opts.mayDelete ?? true })) };
+  const events = { publishSectionDeleted: jest.fn(async () => undefined) };
+  const svc = new SectionCopyYearService(ddb as never, sections as never, identity as never, events as never);
   let t = 0;
   (svc as unknown as { now: () => number }).now = () => { const v = t; t += opts.clockStep ?? 0; return v; };
-  return { svc, created, updates, sections, ddb };
+  return { svc, created, updates, sections, ddb, identity, events };
 }
 
 const src = (n: number, extra: Row = {}): Row => ({
@@ -147,6 +149,23 @@ describe('SectionCopyYearService', () => {
       ]);
       expect(updates).toHaveLength(1);
       expect(updates[0].condition).toContain('#v = :first');
+    });
+
+    it('needs scheduling:delete at the school, like DELETE /sections/:id, and writes nothing without it', async () => {
+      const rows = [{ ...src(1), sectionId: id(11), academicYearId: NEW, version: 1, currentEnrollment: 0 }];
+      const { svc, identity, ddb } = setup(rows, { mayDelete: false });
+      await expect(svc.undo(copyYearUndoSchema.parse({ schoolId: SCHOOL, toYearId: NEW, sectionIds: [id(11)] }), { ...context as object, role: 'Principal' } as never))
+        .rejects.toMatchObject({ status: 403 });
+      expect(identity.checkPermission).toHaveBeenCalledWith('u1', 'scheduling', 'delete', SCHOOL, expect.anything());
+      expect(ddb.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('a tenant admin needs no extra check, and each retired classroom publishes SectionDeleted', async () => {
+      const rows = [{ ...src(1), sectionId: id(11), academicYearId: NEW, version: 1, currentEnrollment: 0 }];
+      const { svc, identity, events } = setup(rows, { mayDelete: false });
+      await svc.undo(copyYearUndoSchema.parse({ schoolId: SCHOOL, toYearId: NEW, sectionIds: [id(11)] }), { ...context as object, role: 'TenantAdmin' } as never);
+      expect(identity.checkPermission).not.toHaveBeenCalled();
+      expect(events.publishSectionDeleted).toHaveBeenCalledWith('t1', id(11), COURSE, SCHOOL);
     });
 
     it('a classroom changed between the read and the write is refused, not retired', async () => {
