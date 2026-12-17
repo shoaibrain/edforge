@@ -7,57 +7,15 @@
  * source year so two runs never write the same year at once; it goes away when
  * the run is undone. No new table or index (data-model lane, 2026-12-16).
  */
+import {
+  ROLLOVER_SERVER_STEPS,
+  ROLLOVER_STEPS,
+  type RolloverRunOptions,
+  type RolloverRunStatus,
+  type RolloverStep,
+  type RolloverStepState,
+} from '@aibrains/shared-types';
 import type { BaseEntity } from '../../common/entities';
-
-export const ROLLOVER_STEPS = ['year', 'holidays', 'sections', 'fees', 'promotion', 'dues'] as const;
-export type RolloverStep = (typeof ROLLOVER_STEPS)[number];
-
-/** Steps the identity service runs itself, in this order. */
-export const SERVER_STEPS = ['year', 'holidays'] as const satisfies readonly RolloverStep[];
-export type ServerStep = (typeof SERVER_STEPS)[number];
-
-/** Steps another service runs; the Start screen reports their outcome here. */
-export const REPORTED_STEPS = ['sections', 'fees', 'promotion', 'dues'] as const satisfies readonly RolloverStep[];
-export type ReportedStep = (typeof REPORTED_STEPS)[number];
-
-/** Promotion is write-once at the table layer and dues are money: once either ran, the run cannot be undone. */
-export const NOT_UNDOABLE_STEPS: readonly RolloverStep[] = ['promotion', 'dues'];
-
-/** Steps the Start screen undoes through their own service before it asks for the run undo. */
-export const CLIENT_UNDONE_STEPS: readonly ReportedStep[] = ['sections', 'fees'];
-
-export const STEP_OWNER: Record<RolloverStep, 'identity' | 'academics' | 'finance'> = {
-  year: 'identity',
-  holidays: 'identity',
-  sections: 'academics',
-  fees: 'finance',
-  promotion: 'academics',
-  dues: 'finance',
-};
-
-export type RolloverStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'undone';
-export type RolloverRunStatus = 'running' | 'partial' | 'failed' | 'done' | 'undone';
-
-export interface RolloverStepState {
-  status: RolloverStepStatus;
-  startedAt?: string;
-  finishedAt?: string;
-  error?: { code: string; message: string };
-  counts?: Record<string, number>;
-  /** Ids the step reported as created (reported steps only). */
-  created?: string[];
-  note?: string;
-  updatedBy?: string;
-}
-
-export interface RolloverRunOptions {
-  name?: string;
-  shortName?: string;
-  calendarSystem?: 'bikram_sambat' | 'gregorian';
-  copyBellSchedules?: boolean;
-  /** Seed holidays to add to the new year; absent means the holidays step is skipped. */
-  holidays?: { archetype: string; region?: string };
-}
 
 /** What existed in the target year before the run wrote anything; the undo never touches these. */
 export interface RolloverPreexisting {
@@ -126,7 +84,7 @@ export function deriveRunStatus(steps: Record<RolloverStep, RolloverStepState>, 
   if (undone) return 'undone';
   const all = ROLLOVER_STEPS.map((s) => steps[s].status);
   if (all.includes('running')) return 'running';
-  if (SERVER_STEPS.some((s) => steps[s].status === 'failed')) return 'failed';
+  if (ROLLOVER_SERVER_STEPS.some((s) => steps[s].status === 'failed')) return 'failed';
   if (all.every((s) => s === 'done' || s === 'skipped' || s === 'undone')) return 'done';
   return 'partial';
 }

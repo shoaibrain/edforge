@@ -37,6 +37,8 @@
  * - `TRANSPORT_RIDE#{schoolId}#{tripId}#{studentId}`: when a rider got on and off on a trip.
  */
 
+import type { LocationFix } from '@aibrains/shared-types';
+
 export const BusKeys = {
   consent: (schoolId: string, staffId: string) => `TRANSPORT_LOC_CONSENT#${schoolId}#${staffId}`,
   live: (schoolId: string, routeId: string) => `TRANSPORT_LIVE#${schoolId}#${routeId}`,
@@ -61,9 +63,6 @@ export function scanTimeUsable(at: string, tripStartedAt: string, now: Date): bo
   return Number.isFinite(ms) && ms >= Date.parse(tripStartedAt) - FIX_MAX_AHEAD_SECONDS * 1000 && ms <= now.getTime() + FIX_MAX_AHEAD_SECONDS * 1000;
 }
 
-/** The consent text the driver accepted; a new text needs a new yes. */
-export const BUS_LOCATION_CONSENT_VERSION = 'bus-location-v1';
-
 /** A trip longer than this is over, whether or not the phone ended it. */
 export const TRIP_MAX_HOURS = 4;
 
@@ -76,14 +75,6 @@ export const FIX_MAX_AHEAD_SECONDS = 60;
 /** Readers mark the position stale when the newest fix is older than this. */
 export const STALE_AFTER_SECONDS = 120;
 
-export interface LocationFix {
-  latitude: number;
-  longitude: number;
-  accuracyM?: number;
-  headingDeg?: number;
-  speedKmh?: number;
-  recordedAt: string;
-}
 
 /**
  * The newest fix of a batch worth keeping, or undefined: a fix from before the

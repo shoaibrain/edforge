@@ -30,6 +30,7 @@
  */
 
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 import { randomUUID } from 'crypto';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
@@ -44,9 +45,10 @@ const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const STUDENT_ID = process.env.STUDENT_ID ?? '';
 const FEE_STRUCTURE_ID = process.env.FEE_STRUCTURE_ID ?? '';
 const ACADEMIC_YEAR = process.env.ACADEMIC_YEAR ?? '';
-const API_BASE = process.env.API_BASE ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const API_BASE = process.env.API_BASE ?? '';
 
 for (const [name, val] of Object.entries({
+  API_BASE,
   ADMIN_TOKEN: TOKEN,
   SCHOOL_ID,
   STUDENT_ID,
@@ -83,6 +85,7 @@ async function call(method: 'GET' | 'POST', path: string, body?: unknown, header
 const ok2xx = (s: number) => s >= 200 && s < 300;
 
 async function main(): Promise<void> {
+  await requireDevTenant(API_BASE, TOKEN);
   // 1. What does the tenant declare as its default currency?
   const settingsRes = await call('GET', '/tenants/my/settings');
   check('GET /tenants/my/settings returns 2xx', ok2xx(settingsRes.status), settingsRes.status);

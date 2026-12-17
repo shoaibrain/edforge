@@ -390,6 +390,18 @@ describe('DynamoDBClientService — writes with a ledger audit row (FIN-4.6)', (
       service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any),
     ).rejects.toBe(err);
   });
+
+  it('updateItemWithAudit commits the extra writes with it, and a failed condition on one of them is a 409 (#536)', async () => {
+    const extra = { Update: { TableName: 'x', Key: { tenantId: 't', entityKey: 'P' }, UpdateExpression: 'SET b = :b', ExpressionAttributeValues: { ':b': 2 } } };
+    mockClient.send.mockRejectedValueOnce(Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+    }));
+    await expect(
+      service.updateItemWithAudit(mockClient as any, 't', 'K', 'SET a = :a', { ':a': 1 }, undefined, undefined, auditPut as any, [extra as any]),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(sentInputOf(mockClient.send.mock.calls[0][0]).TransactItems).toEqual([expect.anything(), auditPut, extra]);
+  });
 });
 
 describe('DynamoDBClientService.batchGetItems — unprocessed keys', () => {
