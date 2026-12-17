@@ -71,6 +71,7 @@ export type EntityType =
   | 'LEARNING_STANDARD_EQUIVALENCE'
   // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
   | 'STUDENT_DOCUMENT'
+  | 'RECORD_DOCUMENT'
   | 'TRANSFER_CERTIFICATE_NUMBER'
   // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
   | 'MESSAGE_SEND'
