@@ -77,6 +77,7 @@ import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
+import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
@@ -925,7 +926,7 @@ export class PaymentsService {
     }
     const currency = invoiceEntities.length > 0
       ? invoiceEntities[0].currency
-      : await this.resolveCurrencyWithoutInvoice(dto, context);
+      : await this.resolveCurrencyWithoutInvoice(context);
     if (dto.currency && dto.currency !== currency) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_CURRENCY_MISMATCH,
@@ -1369,25 +1370,15 @@ export class PaymentsService {
 
   /**
    * The currency of a payment that names no invoice. A previous balance is
-   * held in the tenant's currency, so that is the answer; the caller's own
-   * declaration is used only when the workspace settings cannot be read.
+   * held in the tenant's currency, so that is the answer; an unreadable
+   * setting refuses with 503.
    * Refuses rather than guesses: a payment row with a wrong currency cannot
    * be corrected afterwards.
    */
   private async resolveCurrencyWithoutInvoice(
-    dto: RecordManualPaymentDto,
     context: RequestContext,
   ): Promise<string> {
-    const currency = (await this.identityClient.getTenantCurrency(context)) ?? dto.currency;
-    if (!currency) {
-      throw new BadRequestException({
-        code: FinanceErrors.INVALID_PAYMENT_APPLICATIONS,
-        message:
-          'The school currency could not be read, and this payment names no invoice to take it from. '
-          + "Send 'currency' with the payment, or retry.",
-      });
-    }
-    return currency;
+    return resolveTenantCurrency(this.identityClient, undefined, context);
   }
 
   /**
