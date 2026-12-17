@@ -23,16 +23,43 @@
  *   the live position: a class teacher has no task that needs where the bus
  *   (and so its driver) is right now, and fewer readers is less exposure.
  *
+ * Boarding (C4.7): the driver scans a rider's student ID card QR (the same
+ * code as the gate scan, #1934) when the child gets on and off. A ride row
+ * holds the trip, the child and two times, never a position. It does not mark
+ * the roll call: the register is still taken at school. The child's guardian
+ * and their teachers see the two times of the running trip (no position). Ride rows go after
+ * `RIDE_RETENTION_DAYS`, long enough to answer a guardian's question about a
+ * term's trips, short enough not to become a travel history.
+ *
  * Rows in the tenant's partition of the academics table; no index:
  * - `TRANSPORT_LOC_CONSENT#{schoolId}#{staffId}`: the driver's current answer;
- * - `TRANSPORT_LIVE#{schoolId}#{routeId}`: the route's trip in progress and its latest fix.
+ * - `TRANSPORT_LIVE#{schoolId}#{routeId}`: the route's trip in progress and its latest fix;
+ * - `TRANSPORT_RIDE#{schoolId}#{tripId}#{studentId}`: when a rider got on and off on a trip.
  */
 
 export const BusKeys = {
   consent: (schoolId: string, staffId: string) => `TRANSPORT_LOC_CONSENT#${schoolId}#${staffId}`,
   live: (schoolId: string, routeId: string) => `TRANSPORT_LIVE#${schoolId}#${routeId}`,
   livePrefix: (schoolId: string) => `TRANSPORT_LIVE#${schoolId}#`,
+  ride: (schoolId: string, tripId: string, studentId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#${studentId}`,
 };
+
+/** A ride row is removed this many days after its trip started. */
+export const RIDE_RETENTION_DAYS = 90;
+
+export function rideExpiry(tripStartedAt: string): number {
+  return Math.floor(Date.parse(tripStartedAt) / 1000) + RIDE_RETENTION_DAYS * 86400;
+}
+
+/**
+ * A boarding scan's time is usable when it falls inside the trip and is not
+ * from a clock running ahead; a phone that was offline sends its queue late,
+ * so there is no maximum age while the trip runs.
+ */
+export function scanTimeUsable(at: string, tripStartedAt: string, now: Date): boolean {
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) && ms >= Date.parse(tripStartedAt) - FIX_MAX_AHEAD_SECONDS * 1000 && ms <= now.getTime() + FIX_MAX_AHEAD_SECONDS * 1000;
+}
 
 /** The consent text the driver accepted; a new text needs a new yes. */
 export const BUS_LOCATION_CONSENT_VERSION = 'bus-location-v1';
