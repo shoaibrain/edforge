@@ -1031,6 +1031,38 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       expect(check.ExpressionAttributeValues).toMatchObject({ ':agreementStatus': 'superseded', ':agreementPricesUntil': '2027-01-14' });
     });
 
+    const conflict = (codes: string[]) => {
+      const err: any = new Error('transaction cancelled');
+      err.name = 'TransactionCanceledException';
+      err.CancellationReasons = codes.map((Code) => ({ Code }));
+      return err;
+    };
+
+    it('a sibling transaction conflict on the shared agreement row is retried and the bill commits', async () => {
+      dynamoDBClient.transactWrite.mockRejectedValueOnce(conflict(['None', 'TransactionConflict', 'None']));
+
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+      expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(2);
+      expect(dynamoDBClient.transactWrite.mock.calls[1][1]).toBe(dynamoDBClient.transactWrite.mock.calls[0][1]);
+    });
+
+    it('conflicts on every attempt stop after 3 and rethrow the cancellation', async () => {
+      dynamoDBClient.transactWrite.mockRejectedValue(conflict(['TransactionConflict', 'None']));
+
+      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({ name: 'TransactionCanceledException' });
+      expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(3);
+    });
+
+    it('a cancellation with a failed condition is not retried', async () => {
+      dynamoDBClient.transactWrite.mockRejectedValue(conflict(['TransactionConflict', 'ConditionalCheckFailed']));
+
+      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_CHANGED_DURING_BILLING' }),
+      });
+      expect(dynamoDBClient.transactWrite).toHaveBeenCalledTimes(1);
+    });
+
     it('an agreement edited between the read and the write → 409 AGREEMENT_CHANGED_DURING_BILLING, nothing written', async () => {
       const cancelErr: any = new Error('transaction cancelled');
       cancelErr.name = 'TransactionCanceledException';
