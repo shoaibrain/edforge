@@ -39,6 +39,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { ResidentialFeesService, dayBefore, feePeriods, type StayFee } from './residential-fees.service';
+import { ResidentialWardensService } from './residential-wardens.service';
 import type { Student } from '../common/entities/student.entity';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -59,6 +60,8 @@ export interface ResidenceRow {
   notes?: string;
   isActive: boolean;
   hostelFeeStructureId?: string;
+  /** Staff who keep this residence (#1947 wardens). */
+  wardenStaffIds?: string[];
   /** Counts stays placed here, so a closure racing a placement sees it. */
   placements?: number;
   createdAt: string;
@@ -158,18 +161,20 @@ export class ResidentialService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly fees: ResidentialFeesService,
+    private readonly wardens: ResidentialWardensService,
   ) {}
 
   // ── residences and rooms ────────────────────────────────────────────
 
   async listResidences(schoolId: string, context: RequestContext): Promise<ResidenceResponseDto[]> {
-    const client = await this.gate(schoolId, context);
+    const { client, wardenOf } = await this.access(schoolId, context);
     const [residences, rooms, holds] = await Promise.all([
       this.all<ResidenceRow>(client, ResidentialKeys.residencePrefix(schoolId), context),
       this.all<ResidenceRoomRow>(client, ResidentialKeys.roomPrefix(schoolId), context),
       this.all<BedHoldRow>(client, ResidentialKeys.bedHoldPrefix(schoolId), context),
     ]);
     return residences
+      .filter((r) => !wardenOf || wardenOf.has(r.residenceId))
       .map((r) => this.toResidence(r, rooms.filter((m) => m.residenceId === r.residenceId), holds.filter((h) => h.residenceId === r.residenceId)))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -177,6 +182,7 @@ export class ResidentialService {
   async createResidence(schoolId: string, dto: CreateResidenceDto, context: RequestContext): Promise<ResidenceResponseDto> {
     const client = await this.gate(schoolId, context);
     if (dto.hostelFeeStructureId) await this.checkFee(schoolId, dto.hostelFeeStructureId, context);
+    if (dto.wardenStaffIds?.length) await this.wardens.checkStaff(schoolId, dto.wardenStaffIds, context);
     const now = new Date().toISOString();
     const residenceId = randomUUID();
     const row: ResidenceRow = {
@@ -185,12 +191,13 @@ export class ResidentialService {
       ...(dto.restrictedTo && { restrictedTo: [...new Set(dto.restrictedTo)] }),
       ...(dto.notes && { notes: dto.notes }),
       ...(dto.hostelFeeStructureId && { hostelFeeStructureId: dto.hostelFeeStructureId }),
+      ...(dto.wardenStaffIds?.length && { wardenStaffIds: dto.wardenStaffIds }),
     };
     await this.audit.commit(client, context, [
       { Put: { TableName: this.table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
     ], [{
       schoolId, action: 'RESIDENCE_CREATED', target: { type: 'residence', id: residenceId },
-      after: { name: row.name, restrictedTo: row.restrictedTo, hostelFeeStructureId: row.hostelFeeStructureId },
+      after: { name: row.name, restrictedTo: row.restrictedTo, hostelFeeStructureId: row.hostelFeeStructureId, wardenStaffIds: row.wardenStaffIds },
     }]);
     return this.toResidence(row, [], []);
   }
@@ -219,6 +226,12 @@ export class ResidentialService {
       await this.checkFee(schoolId, dto.hostelFeeStructureId, context);
       next.hostelFeeStructureId = dto.hostelFeeStructureId;
     }
+    if (dto.wardenStaffIds !== undefined) {
+      const added = dto.wardenStaffIds.filter((id) => !current.wardenStaffIds?.includes(id));
+      if (added.length) await this.wardens.checkStaff(schoolId, added, context);
+      if (dto.wardenStaffIds.length) next.wardenStaffIds = dto.wardenStaffIds;
+      else delete next.wardenStaffIds;
+    }
     const placed = current.placements === undefined
       ? { ConditionExpression: 'updatedAt = :was AND attribute_not_exists(#p)', ExpressionAttributeValues: { ':was': current.updatedAt } }
       : { ConditionExpression: 'updatedAt = :was AND #p = :seen', ExpressionAttributeValues: { ':was': current.updatedAt, ':seen': current.placements } };
@@ -226,8 +239,8 @@ export class ResidentialService {
       { Put: { TableName: this.table, Item: next, ...placed, ExpressionAttributeNames: { '#p': 'placements' } } },
     ], [{
       schoolId, action: 'RESIDENCE_UPDATED', target: { type: 'residence', id: residenceId },
-      before: { name: current.name, restrictedTo: current.restrictedTo, isActive: current.isActive, hostelFeeStructureId: current.hostelFeeStructureId },
-      after: { name: next.name, restrictedTo: next.restrictedTo, isActive: next.isActive, hostelFeeStructureId: next.hostelFeeStructureId },
+      before: { name: current.name, restrictedTo: current.restrictedTo, isActive: current.isActive, hostelFeeStructureId: current.hostelFeeStructureId, wardenStaffIds: current.wardenStaffIds },
+      after: { name: next.name, restrictedTo: next.restrictedTo, isActive: next.isActive, hostelFeeStructureId: next.hostelFeeStructureId, wardenStaffIds: next.wardenStaffIds },
     }]).catch((e) => { throw failedAt(e).includes(0) ? this.changedMeanwhile() : e; });
     const rooms = await this.all<ResidenceRoomRow>(client, ResidentialKeys.roomPrefix(schoolId, residenceId), context);
     return this.toResidence(next, rooms, holds);
@@ -283,7 +296,7 @@ export class ResidentialService {
   }
 
   async occupancy(schoolId: string, residenceId: string, context: RequestContext): Promise<ResidenceOccupancyResponseDto> {
-    const client = await this.gate(schoolId, context);
+    const client = this.keeps(await this.access(schoolId, context), residenceId);
     const residence = await this.residence(client, schoolId, residenceId, context, { includeClosed: true });
     const [rooms, holds] = await Promise.all([
       this.all<ResidenceRoomRow>(client, ResidentialKeys.roomPrefix(schoolId, residenceId), context),
@@ -299,9 +312,9 @@ export class ResidentialService {
   // ── residencies ─────────────────────────────────────────────────────
 
   async listResidencies(schoolId: string, query: ListResidenciesQueryDto, context: RequestContext): Promise<ResidencyResponseDto[]> {
-    const client = await this.gate(schoolId, context);
+    const { client, wardenOf } = await this.access(schoolId, context);
     return (await this.all<ResidencyRow>(client, ResidentialKeys.residencyPrefix(schoolId), context))
-      .filter((r) => (query.status === 'all' || r.status === query.status)
+      .filter((r) => (!wardenOf || wardenOf.has(r.residenceId)) && (query.status === 'all' || r.status === query.status)
         && (!query.studentId || r.studentId === query.studentId)
         && (!query.residenceId || r.residenceId === query.residenceId)
         && (!query.feeSync || (!!r.fee && r.feeSync === 'pending')))
@@ -469,6 +482,29 @@ export class ResidentialService {
       throw new ForbiddenException({ code: 'SCHOOL_SCOPE_REQUIRED', message: 'Residential life needs whole-school access' });
     }
     return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  /**
+   * The gate for what wardens may also do: a residential manager (wardenOf null) or, under `acadWardens`,
+   * a warden with the residences they keep. Anyone else gets the manager gate's refusal.
+   */
+  async access(schoolId: string, context: RequestContext): Promise<{ client: Client; wardenOf: Set<string> | null }> {
+    try {
+      return { client: await this.gate(schoolId, context), wardenOf: null };
+    } catch (e) {
+      if (!(e instanceof ForbiddenException)) throw e;
+      const wardenOf = await this.wardens.wardenOf(context, schoolId);
+      if (!wardenOf.size) throw e;
+      return { client: await this.dynamoDb.getClient(context.tenantId, context.jwtToken), wardenOf };
+    }
+  }
+
+  /** The client, once the caller manages residential life or keeps this residence. */
+  keeps(access: { client: Client; wardenOf: Set<string> | null }, residenceId: string): Client {
+    if (access.wardenOf && !access.wardenOf.has(residenceId)) {
+      throw new ForbiddenException({ code: 'NOT_YOUR_RESIDENCE', message: 'Wardens work only in the residences they keep' });
+    }
+    return access.client;
   }
 
   async all<T>(client: Client, prefix: string, context: RequestContext): Promise<T[]> {
@@ -650,6 +686,7 @@ export class ResidentialService {
       ...(r.hostelFeeStructureId && { hostelFeeStructureId: r.hostelFeeStructureId }),
       ...(r.restrictedTo?.length && { restrictedTo: r.restrictedTo as ResidenceResponseDto['restrictedTo'] }),
       ...(r.notes && { notes: r.notes }),
+      ...(r.wardenStaffIds?.length && { wardenStaffIds: r.wardenStaffIds }),
     };
   }
 
