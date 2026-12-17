@@ -681,7 +681,7 @@ describe('CoursesService', () => {
       it('refuses archiving while active sections exist', async () => {
         archiveOn();
         mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity());
-        mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [{ sectionId: 's-1' }], hasMore: false });
+        mockDynamoDBClient.queryGSI.mockResolvedValue({ items: [{ sectionId: 's-1', isActive: true }], hasMore: false });
         await expect(service.updateCourse('course-001', 'school-001', { archived: true }, mockContext))
           .rejects.toMatchObject({ response: { code: 'COURSE_HAS_ACTIVE_SECTIONS', meta: { sectionCount: 1 } } });
         expect(mockAudit.commit).not.toHaveBeenCalled();
@@ -741,7 +741,7 @@ describe('CoursesService', () => {
     it('refuses removing a grade while an active section has students in it', async () => {
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockCourseEntity({ gradeLevels: ['9', '10'] }));
       mockDynamoDBClient.queryGSI.mockImplementation(async (_c: unknown, _i: string, _pk: string, sk: string) => {
-        if (sk === 'SECTION#course-001#') return { items: [{ sectionId: 'sec-1' }], hasMore: false };
+        if (sk === 'SECTION#course-001#') return { items: [{ sectionId: 'sec-1', isActive: true }], hasMore: false };
         if (sk === 'SEC_ENROLL#sec-1#') return { items: [{ currentGradeLevel: 'Class 10' }], hasMore: false };
         return { items: [], hasMore: false };
       });
@@ -839,7 +839,7 @@ describe('CoursesService', () => {
       const more = Buffer.from(JSON.stringify({ k: 1 })).toString('base64');
       mockDynamoDBClient.queryGSI
         .mockResolvedValueOnce({ items: [], hasMore: true, lastEvaluatedKey: more })
-        .mockResolvedValueOnce({ items: [{ sectionId: 'a' }, { sectionId: 'b' }], hasMore: false });
+        .mockResolvedValueOnce({ items: [{ sectionId: 'a', isActive: true }, { sectionId: 'b', isActive: 'true' }], hasMore: false });
 
       await expect(service.deleteCourse('course-001', 'school-001', mockContext)).rejects.toMatchObject({
         response: { code: 'COURSE_HAS_ACTIVE_SECTIONS', meta: { sectionCount: 2 } },
