@@ -95,7 +95,7 @@ export class LibraryController {
   @HttpCode(200)
   @RequirePermission({ resource: 'library', action: 'edit' })
   returnCopy(@Body() dto: ReturnLibraryLoanDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
-    return this.library.returnCopy(dto.schoolId, dto.barcode, contextOf(t, req));
+    return this.library.returnCopy(dto.schoolId, dto.barcode, contextOf(t, req), dto.lost ? { replacementNpr: dto.replacementNpr ?? 0 } : undefined);
   }
 
   @Get('fines')
