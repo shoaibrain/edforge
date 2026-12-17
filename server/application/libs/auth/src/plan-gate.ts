@@ -6,10 +6,21 @@ export type PlanLifecycleState = 'trial' | 'active' | 'overdue' | 'readonly' | '
 
 const KNOWN_STATES: readonly string[] = ['trial', 'active', 'overdue', 'readonly', 'suspended'];
 
-/** What the gate needs from the tenant's plan row (`{tenantId}/PLAN` in the platform table). */
+/**
+ * What the gate needs from the tenant's plan row (`{tenantId}/PLAN` in the
+ * platform table) and, since #1981, its offboarding record
+ * (`{tenantId}/OFFBOARDING`): `offboarding` is true while the school is being
+ * closed (requested or exported), which makes it read-only.
+ */
 export interface TenantPlan {
-  lifecycleState: PlanLifecycleState;
+  lifecycleState?: PlanLifecycleState;
+  offboarding?: boolean;
+  /** The offboarding read failed: the gate allows, logs and does not cache. */
+  offboardingReadFailed?: boolean;
 }
+
+/** #1981 — offboarding states in which the school is read-only (offboarding-rules.ts in server/lib). */
+export const ACTIVE_OFFBOARDING_STATES: readonly string[] = ['requested', 'exported'];
 
 /** Where a service looks the plan up. Throws on a failed read; the gate fails open. */
 export interface PlanStore {
@@ -50,13 +61,20 @@ export interface PlanRefusal {
   message: string;
 }
 
-/** Pure: null when a request may proceed under a plan state, otherwise why not. */
-export function planRefusal(state: PlanLifecycleState, method: string, path: string): PlanRefusal | null {
+/**
+ * Pure: null when a request may proceed under a plan state, otherwise why not.
+ * An offboarding school (#1981) is read-only with no write exceptions: its
+ * export must be the school's final state.
+ */
+export function planRefusal(state: PlanLifecycleState | null, method: string, path: string, offboarding = false): PlanRefusal | null {
   const m = method.toUpperCase();
   const p = path.split('?')[0].replace(/\/+$/, '') || '/';
   if (SESSION_ALLOWLIST.some((re) => re.test(p))) return null;
   if (state === 'suspended') {
     return { code: 'PLAN_SUSPENDED', message: 'This school account is suspended' };
+  }
+  if (offboarding && !SAFE_METHODS.has(m)) {
+    return { code: 'PLAN_READ_ONLY', message: 'This school account is being closed and is read-only' };
   }
   if (state === 'readonly' && !SAFE_METHODS.has(m) && !READONLY_WRITE_ALLOWLIST.some((re) => re.test(p))) {
     return { code: 'PLAN_READ_ONLY', message: 'This school account is read-only until its plan invoice is paid' };
@@ -74,7 +92,7 @@ export function planRefusal(state: PlanLifecycleState, method: string, path: str
  */
 export class PlanGate {
   private readonly logger: Logger;
-  private readonly cache = new Map<string, { state: PlanLifecycleState | null; exp: number }>();
+  private readonly cache = new Map<string, { state: PlanLifecycleState | null; offboarding: boolean; exp: number }>();
   private lastPrune = 0;
 
   constructor(
@@ -95,22 +113,29 @@ export class PlanGate {
 
     const cached = this.cache.get(claims.tenantId);
     let state: PlanLifecycleState | null;
+    let offboarding = false;
     if (cached && cached.exp > now) {
       state = cached.state;
+      offboarding = cached.offboarding;
     } else {
       try {
         const plan = await this.store.getPlan(claims.tenantId, bearer);
         const raw = plan?.lifecycleState;
         if (raw && !KNOWN_STATES.includes(raw)) this.logger.warn(`unknown plan state '${raw}' (allowing)`);
         state = raw && KNOWN_STATES.includes(raw) ? raw : null;
+        offboarding = plan?.offboarding === true;
+        if (plan?.offboardingReadFailed) {
+          this.logger.warn(`offboarding check failed for tenant ${claims.tenantId} (allowing, not cached)`);
+        } else {
+          this.cache.set(claims.tenantId, { state, offboarding, exp: now + ttl });
+        }
       } catch (err: unknown) {
-        this.logger.warn(`plan check failed (allowing): ${err instanceof Error ? err.message : String(err)}`);
+        this.logger.warn(`plan check failed (allowing, not cached): ${err instanceof Error ? err.message : String(err)}`);
         state = null;
       }
-      this.cache.set(claims.tenantId, { state, exp: now + ttl });
     }
-    if (!state) return;
-    const refusal = planRefusal(state, method, path);
+    if (!state && !offboarding) return;
+    const refusal = planRefusal(state, method, path, offboarding);
     if (refusal) {
       this.logger.warn(`Blocked ${method} ${path.split('?')[0]} for tenant ${claims.tenantId}: ${refusal.code}`);
       throw new ForbiddenException({ code: refusal.code, message: refusal.message });
@@ -133,11 +158,16 @@ export class PlatformPlanReader implements PlanStore {
 
   async getPlan(tenantId: string, bearer: string): Promise<TenantPlan | null> {
     const client = await this.clientFor(tenantId, bearer);
-    const out = await client.send(new GetCommand({
-      TableName: this.env.PLATFORM_TABLE_NAME || 'edforge-platform-basic',
-      Key: { pk: tenantId, sk: 'PLAN' },
-      ProjectionExpression: 'lifecycleState',
-    }));
-    return out.Item ? { lifecycleState: out.Item.lifecycleState as PlanLifecycleState } : null;
+    const TableName = this.env.PLATFORM_TABLE_NAME || 'edforge-platform-basic';
+    const [plan, offboarding] = await Promise.all([
+      client.send(new GetCommand({ TableName, Key: { pk: tenantId, sk: 'PLAN' }, ProjectionExpression: 'lifecycleState' })),
+      // A failed offboarding read must not cost the plan check: it counts as no offboarding, and the gate neither caches nor hides it.
+      client.send(new GetCommand({ TableName, Key: { pk: tenantId, sk: 'OFFBOARDING' }, ProjectionExpression: '#s', ExpressionAttributeNames: { '#s': 'state' } }))
+        .then((r) => ({ Item: r.Item, failed: false }), () => ({ Item: undefined, failed: true })),
+    ]);
+    const offboardingActive = ACTIVE_OFFBOARDING_STATES.includes(String(offboarding.Item?.state ?? ''));
+    if (offboarding.failed) return { lifecycleState: plan.Item?.lifecycleState as PlanLifecycleState | undefined, offboarding: false, offboardingReadFailed: true };
+    if (!plan.Item && !offboardingActive) return null;
+    return { lifecycleState: plan.Item?.lifecycleState as PlanLifecycleState | undefined, offboarding: offboardingActive };
   }
 }
