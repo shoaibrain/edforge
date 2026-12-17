@@ -37,6 +37,7 @@ import { FamiliesModule } from './families/families.module';
 import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
 import { LibraryModule } from './library/library.module';
 import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview.module';
@@ -77,6 +78,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ResidentialModule,
     StandardsModule,
     MessagingModule,
+    GuardianFormsModule,
     TransportModule,
     LibraryModule,
     ExamSetupPreviewModule,

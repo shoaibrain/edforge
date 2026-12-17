@@ -30,6 +30,7 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
 import { SystemInboxController } from '../messaging/system/system-inbox.controller';
@@ -50,6 +51,7 @@ import { LibraryController } from '../library/library.controller';
 import { DevicesModule } from '../devices/devices.module';
 import { DevicesService } from '../devices/devices.service';
 import { DevicesController } from '../devices/devices.controller';
+import { DeviceEventsService } from '../devices/device-events.service';
 import { FinanceInvoiceReader } from '../library/finance-invoice-reader';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
@@ -100,6 +102,7 @@ import { EnrollmentModule } from '../enrollment/enrollment.module';
 import { AttendanceModule } from '../attendance/attendance.module';
 import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
+import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { DashboardService } from '../dashboard/dashboard.service';
@@ -192,6 +195,9 @@ const consumerModules = [
   // ACAD-S9 — messaging; audited sends, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: MessagingModule, name: 'MessagingModule' },
+  // #1778 — guardian forms; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: GuardianFormsModule, name: 'GuardianFormsModule' },
   // #1935 — transport; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: TransportModule, name: 'TransportModule' },
@@ -330,6 +336,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
+        m.name !== 'GuardianFormsModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
@@ -756,6 +763,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [DevicesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', DevicesModule)).toContain(DevicesController);
       expect(Reflect.getMetadata('design:paramtypes', DevicesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+      expect(providers).toContain(DeviceEventsService);
+      expect(Reflect.getMetadata('imports', DevicesModule)).toContain(SectionAttendanceModule);
+      expect(Reflect.getMetadata('design:paramtypes', DeviceEventsService)).toEqual([DynamoDBClientService, IdentityClientService, SectionAttendanceService]);
     });
 
     it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {

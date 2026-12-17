@@ -973,6 +973,15 @@ export class SectionAttendanceService {
     if (!(await academicFlagOn('acadQrScan', context.tenantId))) {
       throw new NotFoundException({ code: 'ATTENDANCE_SCAN_OFF', message: 'Scan attendance is not turned on for this school.' });
     }
+    return this.markScans(dto, context);
+  }
+
+  /**
+   * The scan path without its own flag, shared with attendance devices
+   * (`acadDevices`): a card, enrolment number or QR read becomes the same
+   * present mark, through the same writer, with the same replay rules.
+   */
+  async markScans(dto: AttendanceScanBatchDto, context: RequestContext): Promise<AttendanceScanBatchResponseDto> {
     if (!(await this.dayStateOn(context))) {
       throw new ConflictException({ code: 'ATTENDANCE_SCAN_NEEDS_DAY_STATE', message: 'Scan attendance needs the daily attendance protocol turned on first.' });
     }
