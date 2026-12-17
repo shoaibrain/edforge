@@ -189,7 +189,7 @@ const ORDINALS: Record<string, number> = {
 };
 
 /**
- * A term or quarter label: "Q1", "Quarter 2", "Term III", "Term-1",
+ * A term or quarter label: "Q1", "T1", "Quarter 2", "Term III", "Term-1",
  * "First Term", "1st Terminal", "Third Quarter", optionally followed by a year
  * ("Q1 2082", "First Term 2082/83") or the months it covers ("Q3 (Jul-Sep)").
  */
@@ -198,7 +198,7 @@ function quarterOf(text: string): number | undefined {
   let index: number | undefined;
   let rest: string[] = [];
   const [w0, w1] = words;
-  const q = /^q([1-4])$/.exec(w0 ?? '');
+  const q = /^[qt]([1-4])$/.exec(w0 ?? '');
   if (q) {
     index = Number(q[1]);
     rest = words.slice(1);
@@ -480,4 +480,27 @@ export class ProRateService {
   ): ProRatePlan {
     return planProRate(fees, year, join, period);
   }
+}
+
+/**
+ * The days a billing-period label covers, as "YYYY-MM-DD..YYYY-MM-DD", so the
+ * duplicate guard compares periods rather than spellings: "First Terminal",
+ * "Term 1" and "T1" are one term, "Shrawan" and "2082-04" one month. With the
+ * school's terms a term or ordinal label is that term (never the term holding
+ * a month, which would make every month of a term the same period); without
+ * them, a quarter of the year. Undefined when the label names no period.
+ */
+export function periodRangeOf(label: string | undefined, year: ProRateYear): string | undefined {
+  const text = label ? normaliseBillingPeriod(label) : '';
+  if (!text) return undefined;
+  const terms = year.terms ?? [];
+  if (terms.length > 0) {
+    const named = terms.find(t => [t.name, t.shortName].some(n => n && normaliseBillingPeriod(n) === text));
+    const ordinal = named ? undefined : quarterOf(text);
+    const term = named ?? (ordinal ? terms[ordinal - 1] : undefined);
+    if (term) return `${term.startDate.slice(0, 10)}..${term.endDate.slice(0, 10)}`;
+    if (ordinal) return undefined;
+  }
+  const period = billedPeriodOf(label, year);
+  return period && `${period.range.start}..${period.range.end}`;
 }
