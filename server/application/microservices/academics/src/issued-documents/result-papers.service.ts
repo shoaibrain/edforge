@@ -104,13 +104,13 @@ export class ResultPapersService {
   /** Published, live cards of the student's enrollments at this school, newest year first. */
   private async publishedCards(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<{ cards: ResultCard[] }> {
     const enrollments = (await queryEveryPage<Enrollment>(async (startKey, pageSize) => {
-      const r = await this.dynamoDb.queryGSI<Enrollment>(client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with', undefined, undefined, undefined, pageSize, false, startKey);
+      const r = await this.dynamoDb.queryGSI<Enrollment>(client, 'GSI2', studentId, 'ENROLLMENT#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, pageSize, false, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     })).filter((e) => e.schoolId === schoolId && e.tenantId === context.tenantId);
     const cards: ResultCard[] = [];
     for (const e of enrollments) {
       const rows = await queryEveryPage<ResultCard>(async (startKey, pageSize) => {
-        const r = await this.dynamoDb.queryGSI<ResultCard>(client, 'GSI2', `enrollment#${e.enrollmentId}`, 'result-card#', 'begins_with', undefined, undefined, undefined, pageSize, true, startKey);
+        const r = await this.dynamoDb.queryGSI<ResultCard>(client, 'GSI2', `enrollment#${e.enrollmentId}`, 'result-card#', 'begins_with', 'tenantId = :tenantId', { ':tenantId': context.tenantId }, undefined, pageSize, true, startKey);
         return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
       });
       cards.push(...rows.filter((c) => c.isActive && c.status === 'published' && c.schoolId === schoolId && c.studentId === studentId && c.tenantId === context.tenantId));
