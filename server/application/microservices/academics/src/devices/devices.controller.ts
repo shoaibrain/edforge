@@ -14,13 +14,13 @@ export class DevicesController {
   constructor(private readonly devices: DevicesService) {}
 
   @Get()
-  @RequirePermission({ resource: 'settings', action: 'school' })
+  @RequirePermission({ resource: 'students', action: 'manage' })
   list(@Query() q: DeviceSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.devices.list(q.schoolId, contextOf(t, req));
   }
 
   @Post()
-  @RequirePermission({ resource: 'settings', action: 'school' })
+  @RequirePermission({ resource: 'students', action: 'manage' })
   create(@Body() dto: CreateDeviceDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.devices.create(dto, contextOf(t, req));
   }
@@ -45,14 +45,14 @@ export class DevicesController {
   }
 
   @Patch(':deviceId')
-  @RequirePermission({ resource: 'settings', action: 'school' })
+  @RequirePermission({ resource: 'students', action: 'manage' })
   update(@Param('deviceId', ParseUUIDPipe) deviceId: string, @Body() dto: UpdateDeviceDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.devices.update(deviceId, dto, contextOf(t, req));
   }
 
   @Post(':deviceId/key')
   @HttpCode(200)
-  @RequirePermission({ resource: 'settings', action: 'school' })
+  @RequirePermission({ resource: 'students', action: 'manage' })
   rotateKey(@Param('deviceId', ParseUUIDPipe) deviceId: string, @Body() dto: RotateDeviceKeyDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.devices.rotateKey(deviceId, dto.schoolId, dto.version, contextOf(t, req));
   }
