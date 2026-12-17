@@ -112,6 +112,7 @@ import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
 import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
+import { FinanceApprovalsReader } from '../approvals/finance-approvals-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { MarksLeftService } from '../dashboard/marks-left.service';
 import { AttendanceService } from '../attendance/attendance.service';
@@ -576,7 +577,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(ApprovalsModule);
       for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
-      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, GuardianFormsService]) expect(providers).toContain(p);
+      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService, GuardianFormsService, FinanceApprovalsReader]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(MessagingModule);
     });
 
