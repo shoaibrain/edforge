@@ -2,7 +2,7 @@
  * #1934 follow-up — device reads become present marks through the QR scan path.
  */
 import { studentCardCode } from '@aibrains/shared-types';
-import { DeviceKeys, deviceEventMutationId, localDateTime, newDeviceKey } from './devices-rules';
+import { DeviceKeys, deviceEventMutationId, localDateTime, newDeviceKey, punchExpiry } from './devices-rules';
 import { deviceEventBatchSchema } from './devices.dto';
 import { DeviceEventsService } from './device-events.service';
 
@@ -23,8 +23,17 @@ const card = (value: string, personType: string, personId: string) => ({ [Device
 const AT = '2027-01-05T01:57:00Z';
 const ev = (over: object = {}) => ({ eventId: 'e1', kind: 'rfid_card' as const, value: '04:A2:1B:9F', occurredAt: AT, ...over });
 
-function build(rows: Record<string, any>, opts: { timeZone?: string | null; marked?: (scans: any[]) => any[]; sendError?: Error } = {}) {
-  const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
+const params = (c: any) => c.input ?? c.params;
+const isPunch = (c: any) => String(params(c).Key.entityKey).startsWith('DEVICE_PUNCH#');
+const sentPunches = (send: jest.Mock) => send.mock.calls.map((c: any[]) => c[0]).filter(isPunch).map(params);
+const conditionFailed = () => Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' });
+
+function build(rows: Record<string, any>, opts: { timeZone?: string | null; marked?: (scans: any[]) => any[]; seenError?: Error; punchError?: (p: any) => Error | undefined } = {}) {
+  const send = jest.fn(async (c: any) => {
+    const error = isPunch(c) ? opts.punchError?.(params(c)) : opts.seenError;
+    if (error) throw error;
+    return {};
+  });
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send }),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
@@ -96,9 +105,13 @@ describe('DeviceEventsService', () => {
       schoolId: SCHOOL,
       scans: [{ code: studentCardCode(STUDENT), date: '2027-01-05', checkInTime: '07:42', mutationId: deviceEventMutationId(SCHOOL, DEVICE, 'e1') }],
     }, ctx);
-    expect(res).toEqual({ schoolId: SCHOOL, deviceId: DEVICE, results: [{ eventId: 'e1', personType: 'student', personId: STUDENT, marks: [{ sectionId: 'reg', result: 'created' }] }] });
-    const command = (send.mock.calls[0] as any)[0];
-    expect((command.input ?? command.params).UpdateExpression).toBe('SET lastSeenAt = :now');
+    expect(res).toEqual({ schoolId: SCHOOL, deviceId: DEVICE, results: [{ eventId: 'e1', personType: 'student', personId: STUDENT, punch: 'recorded', marks: [{ sectionId: 'reg', result: 'created' }] }] });
+    const [punch] = sentPunches(send);
+    expect(punch.Key.entityKey).toBe(DeviceKeys.punch(SCHOOL, '2027-01-05', 'student', STUDENT));
+    expect(punch.ConditionExpression).toBe('attribute_not_exists(firstInAt) OR firstInAt > :at');
+    expect(punch.ExpressionAttributeValues).toMatchObject({ ':at': '2027-01-05T01:57:00.000Z', ':clock': '07:42', ':device': DEVICE, ':ttl': punchExpiry('2027-01-05') });
+    const last = (send.mock.calls.at(-1) as any)[0];
+    expect(params(last).UpdateExpression).toBe('SET lastSeenAt = :now');
   });
 
   it('a QR read names its student itself; an enrolment number is looked up like a card', async () => {
@@ -108,23 +121,52 @@ describe('DeviceEventsService', () => {
     expect(attendance.markScans.mock.calls[0][0].scans.map((s: any) => s.code)).toEqual([studentCardCode(STUDENT), studentCardCode(STUDENT2)]);
   });
 
-  it('answers each read in order: kind not read here, exit, clock ahead, unknown card, staff', async () => {
-    const rows = { [DeviceKeys.device(SCHOOL, DEVICE)]: device({ accepts: ['rfid_card'] }), ...card('01', 'staff', STAFF) };
-    const { service, attendance } = build(rows);
+  it('answers each read in order: kind not read here, clock ahead, unknown card; none of them is logged', async () => {
+    const rows = { [DeviceKeys.device(SCHOOL, DEVICE)]: device({ accepts: ['rfid_card'] }) };
+    const { service, attendance, send } = build(rows);
     const res = await service.record(batch([
       ev({ eventId: 'a', kind: 'qr', value: studentCardCode(STUDENT) }),
-      ev({ eventId: 'b', direction: 'out' }),
       ev({ eventId: 'c', occurredAt: '2027-01-05T02:10:00Z' }),
       ev({ eventId: 'd', value: 'FFFF' }),
-      ev({ eventId: 'e', value: '01' }),
       ev({ eventId: 'f', value: '!!' }),
     ]), ctx);
     expect(res.results.map((r) => [r.eventId, r.code])).toEqual([
-      ['a', 'DEVICE_KIND_NOT_ACCEPTED'], ['b', 'DEVICE_EVENT_EXIT_NOT_RECORDED'], ['c', 'DEVICE_EVENT_IN_FUTURE'],
-      ['d', 'DEVICE_CREDENTIAL_UNKNOWN'], ['e', 'DEVICE_EVENT_STAFF_NOT_RECORDED'], ['f', 'DEVICE_CREDENTIAL_UNKNOWN'],
+      ['a', 'DEVICE_KIND_NOT_ACCEPTED'], ['c', 'DEVICE_EVENT_IN_FUTURE'], ['d', 'DEVICE_CREDENTIAL_UNKNOWN'], ['f', 'DEVICE_CREDENTIAL_UNKNOWN'],
     ]);
-    expect(res.results[4]).toMatchObject({ personType: 'staff', personId: STAFF });
+    expect(sentPunches(send)).toEqual([]);
     expect(attendance.markScans).not.toHaveBeenCalled();
+  });
+
+  it('a staff read and a student\'s exit are logged on the day, never sent to the roll call', async () => {
+    const rows = { [DeviceKeys.device(SCHOOL, DEVICE)]: device(), ...card('01', 'staff', STAFF), ...card('04A21B9F', 'student', STUDENT) };
+    const { service, attendance, send } = build(rows);
+    const res = await service.record(batch([
+      ev({ eventId: 's-in', value: '01' }),
+      ev({ eventId: 's-out', value: '01', direction: 'out', occurredAt: '2027-01-05T01:58:00Z' }),
+      ev({ eventId: 'k-out', direction: 'out' }),
+    ]), ctx);
+    expect(res.results).toEqual([
+      { eventId: 's-in', personType: 'staff', personId: STAFF, punch: 'recorded', marks: [] },
+      { eventId: 's-out', personType: 'staff', personId: STAFF, punch: 'recorded', marks: [] },
+      { eventId: 'k-out', personType: 'student', personId: STUDENT, punch: 'recorded', marks: [] },
+    ]);
+    const punches = sentPunches(send);
+    expect(punches.map((p) => [p.Key.entityKey, p.ConditionExpression])).toEqual([
+      [DeviceKeys.punch(SCHOOL, '2027-01-05', 'staff', STAFF), 'attribute_not_exists(firstInAt) OR firstInAt > :at'],
+      [DeviceKeys.punch(SCHOOL, '2027-01-05', 'staff', STAFF), 'attribute_not_exists(lastOutAt) OR lastOutAt < :at'],
+      [DeviceKeys.punch(SCHOOL, '2027-01-05', 'student', STUDENT), 'attribute_not_exists(lastOutAt) OR lastOutAt < :at'],
+    ]);
+    expect(punches[1].UpdateExpression).toContain('lastOut = :clock');
+    expect(punches[1].ExpressionAttributeValues[':clock']).toBe('07:43');
+    expect(attendance.markScans).not.toHaveBeenCalled();
+  });
+
+  it('a resent or older read keeps the earlier arrival and the later exit; a store error fails the batch', async () => {
+    const rows = { [DeviceKeys.device(SCHOOL, DEVICE)]: device(), ...card('01', 'staff', STAFF) };
+    const kept = build(rows, { punchError: () => conditionFailed() });
+    const res = await kept.service.record(batch([ev({ value: '01' })]), ctx);
+    expect(res.results[0]).toMatchObject({ punch: 'kept' });
+    expect(await code(build(rows, { punchError: () => new Error('throttled') }).service.record(batch([ev({ value: '01' })]), ctx))).toBe('throttled');
   });
 
   it('the scan path\'s answer per read comes back on that read; a card read twice is looked up once', async () => {
@@ -132,15 +174,15 @@ describe('DeviceEventsService', () => {
     const { service, ddb } = build(rows, { marked: (scans) => scans.map((s, i) => ({ mutationId: s.mutationId, studentId: STUDENT, ...(i === 1 && { code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM' }), marks: i === 0 ? [{ sectionId: 'reg', result: 'unchanged' }] : [] })) });
     const res = await service.record(batch([ev(), ev({ eventId: 'e2' })]), ctx);
     expect(res.results).toEqual([
-      { eventId: 'e1', personType: 'student', personId: STUDENT, marks: [{ sectionId: 'reg', result: 'unchanged' }] },
-      { eventId: 'e2', personType: 'student', personId: STUDENT, code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM', marks: [] },
+      { eventId: 'e1', personType: 'student', personId: STUDENT, punch: 'recorded', marks: [{ sectionId: 'reg', result: 'unchanged' }] },
+      { eventId: 'e2', personType: 'student', personId: STUDENT, punch: 'recorded', code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM', marks: [] },
     ]);
     expect(ddb.getItem.mock.calls.filter((c: any[]) => String(c[2]).startsWith('DEVICE_CRED#'))).toHaveLength(1);
   });
 
   it('the last-seen stamp failing never fails the batch; a scan path refusal does', async () => {
     const rows = { [DeviceKeys.device(SCHOOL, DEVICE)]: device(), ...card('04A21B9F', 'student', STUDENT) };
-    expect(await code(build(rows, { sendError: new Error('throttled') }).service.record(batch([ev()]), ctx))).toBe('ok');
+    expect(await code(build(rows, { seenError: new Error('throttled') }).service.record(batch([ev()]), ctx))).toBe('ok');
     const off = build(rows);
     off.attendance.markScans.mockRejectedValueOnce(Object.assign(new Error('x'), { response: { code: 'ATTENDANCE_SCAN_NEEDS_DAY_STATE' } }));
     expect(await code(off.service.record(batch([ev()]), ctx))).toBe('ATTENDANCE_SCAN_NEEDS_DAY_STATE');

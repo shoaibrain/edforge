@@ -31,6 +31,30 @@ export interface DeviceRow {
   version: number;
 }
 
+export interface PunchRow {
+  tenantId: string;
+  entityKey: string;
+  schoolId: string;
+  date: string;
+  personType: PersonType;
+  personId: string;
+  firstIn?: string;
+  firstInAt?: string;
+  firstInDeviceId?: string;
+  lastOut?: string;
+  lastOutAt?: string;
+  lastOutDeviceId?: string;
+}
+export type PunchView = Omit<PunchRow, 'tenantId' | 'entityKey'>;
+
+function punchView(r: PunchRow): PunchView {
+  return {
+    schoolId: r.schoolId, date: r.date, personType: r.personType, personId: r.personId,
+    firstIn: r.firstIn, firstInAt: r.firstInAt, firstInDeviceId: r.firstInDeviceId,
+    lastOut: r.lastOut, lastOutAt: r.lastOutAt, lastOutDeviceId: r.lastOutDeviceId,
+  };
+}
+
 export type DeviceView = Omit<DeviceRow, 'tenantId' | 'entityKey' | 'entityType' | 'keyHash'>;
 
 export interface CredentialRow {
@@ -184,6 +208,26 @@ export class DevicesService {
     if (!(await this.identityClient.getStaffIfExists(personId, context))) {
       throw new NotFoundException({ code: 'STAFF_NOT_FOUND', message: 'No staff member has this id', meta: { staffId: personId } });
     }
+  }
+
+  /**
+   * One school day's device log for students or staff: first arrival and last
+   * exit per person. Students: only those in the caller's scope. Staff: needs
+   * permission to edit staff, like mapping a staff card.
+   */
+  async punches(schoolId: string, date: string, personType: PersonType, context: RequestContext): Promise<{ items: PunchView[] }> {
+    const client = await this.open(context);
+    let keep: (row: PunchRow) => boolean = () => true;
+    if (personType === 'staff') {
+      if (!(await this.identityClient.checkPermission(context.userId, 'staff', 'edit', schoolId, context)).allowed) {
+        throw new ForbiddenException({ code: 'DEVICE_STAFF_NOT_ALLOWED', message: 'Reading staff device logs needs permission to edit staff', meta: {} });
+      }
+    } else {
+      const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+      keep = (row) => this.dataScope.isStudentInScope(scope, row.personId);
+    }
+    const rows = await this.every<PunchRow>(client, context, DeviceKeys.punchPrefix(schoolId, date, personType));
+    return { items: rows.filter(keep).map(punchView) };
   }
 
   private valueOf(raw: string): string {

@@ -6,7 +6,7 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { DevicesService } from './devices.service';
 import { DeviceEventsService } from './device-events.service';
-import { CreateDeviceDto, CredentialQueryDto, DeviceEventBatchDto, DeviceSchoolQueryDto, RemoveCredentialQueryDto, RotateDeviceKeyDto, SetCredentialDto, UpdateDeviceDto } from './devices.dto';
+import { CreateDeviceDto, CredentialQueryDto, DeviceEventBatchDto, DeviceSchoolQueryDto, PunchQueryDto, RemoveCredentialQueryDto, RotateDeviceKeyDto, SetCredentialDto, UpdateDeviceDto } from './devices.dto';
 
 /** #1934 follow-up — attendance devices, the cards they read and the reads they send, behind `acadDevices`. */
 @Controller('academics/devices')
@@ -43,6 +43,13 @@ export class DevicesController {
   @RequirePermission({ resource: 'students', action: 'edit' })
   removeCredential(@Query() q: RemoveCredentialQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.devices.removeCredential(q.schoolId, q.kind, q.value, contextOf(t, req));
+  }
+
+  /** A school day's device log (first arrival, last exit) for students in scope, or for staff. */
+  @Get('punches')
+  @RequirePermission({ resource: 'attendance', action: 'view' })
+  punches(@Query() q: PunchQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.devices.punches(q.schoolId, q.date, q.personType, contextOf(t, req));
   }
 
   /**

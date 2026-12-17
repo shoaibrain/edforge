@@ -14,7 +14,13 @@
  * Rows in the tenant's partition of the academics table; no index:
  * - `DEVICE#{schoolId}#{deviceId}`: the device, its accepted credential kinds and key hash;
  * - `DEVICE_CRED#{schoolId}#{kind}#{value}`: who a card or enrolment number belongs to (unique per school);
- * - `DEVICE_CRED_OF#{schoolId}#{personType}#{personId}#{kind}#{value}`: the same, listed by person.
+ * - `DEVICE_CRED_OF#{schoolId}#{personType}#{personId}#{kind}#{value}`: the same, listed by person;
+ * - `DEVICE_PUNCH#{schoolId}#{date}#{personType}#{personId}`: a person's first arrival and last exit
+ *   read on a school day (the school's own date), kept for {@link PUNCH_RETENTION_DAYS} days.
+ *
+ * A punch is the device's raw log, not the attendance record: a student's
+ * arrival also becomes their roll-call mark; a staff member's day (hajiri) is
+ * still confirmed by the principal in identity, who can read the punches.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 
@@ -25,7 +31,16 @@ export const DeviceKeys = {
   credentialOf: (schoolId: string, personType: PersonType, personId: string, kind: CredentialKind, value: string) =>
     `DEVICE_CRED_OF#${schoolId}#${personType}#${personId}#${kind}#${value}`,
   credentialsOfPrefix: (schoolId: string, personType: PersonType, personId: string) => `DEVICE_CRED_OF#${schoolId}#${personType}#${personId}#`,
+  punch: (schoolId: string, date: string, personType: PersonType, personId: string) => `DEVICE_PUNCH#${schoolId}#${date}#${personType}#${personId}`,
+  punchPrefix: (schoolId: string, date: string, personType: PersonType) => `DEVICE_PUNCH#${schoolId}#${date}#${personType}#`,
 };
+
+/** About 13 months: the raw reads outlive the school year they explain, then expire. */
+export const PUNCH_RETENTION_DAYS = 400;
+
+export function punchExpiry(date: string): number {
+  return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000) + PUNCH_RETENTION_DAYS * 86_400;
+}
 
 export const CREDENTIAL_KINDS = ['rfid_card', 'biometric_id', 'qr'] as const;
 export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];

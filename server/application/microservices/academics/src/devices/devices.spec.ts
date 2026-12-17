@@ -28,7 +28,7 @@ function build(rows: Record<string, any>, opts: { inScope?: boolean; staffEdit?:
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
     query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
   };
-  const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Principal' }), checkStudentInScope: jest.fn().mockResolvedValue(opts.inScope ?? true) };
+  const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Principal' }), checkStudentInScope: jest.fn().mockResolvedValue(opts.inScope ?? true), isStudentInScope: jest.fn((_s: unknown, id: string) => id === STUDENT) };
   const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
   const identity: any = {
     checkPermission: jest.fn().mockResolvedValue({ allowed: opts.staffEdit ?? true }),
@@ -159,5 +159,24 @@ describe('DevicesService', () => {
     expect(cards.ddb.query.mock.calls[0][2]).toBe(DeviceKeys.credentialsOfPrefix(SCHOOL, 'student', STUDENT));
     const list = build({}, { queryItems: [device()] });
     expect(JSON.stringify(await list.service.list(SCHOOL, ctx))).not.toContain('keyHash');
+  });
+
+  it('a day\'s device log: students only in the caller\'s scope; staff needs permission to edit staff', async () => {
+    flags({ acadDevices: 'on' });
+    const row = (personType: string, personId: string) => ({ tenantId: 't', entityKey: 'k', entityType: 'DEVICE_PUNCH', schoolId: SCHOOL, date: '2027-01-05', personType, personId, firstIn: '07:42', firstInAt: 'a', firstInDeviceId: DEVICE, ttl: 1 });
+    const students = build({}, { queryItems: [row('student', STUDENT), row('student', OTHER)] });
+    const res = await students.service.punches(SCHOOL, '2027-01-05', 'student', ctx);
+    expect(res.items).toEqual([{ schoolId: SCHOOL, date: '2027-01-05', personType: 'student', personId: STUDENT, firstIn: '07:42', firstInAt: 'a', firstInDeviceId: DEVICE }]);
+    expect(students.ddb.query.mock.calls[0][2]).toBe(DeviceKeys.punchPrefix(SCHOOL, '2027-01-05', 'student'));
+    expect(students.identity.checkPermission).not.toHaveBeenCalled();
+
+    const staff = build({}, { queryItems: [row('staff', STAFF)] });
+    expect((await staff.service.punches(SCHOOL, '2027-01-05', 'staff', ctx)).items).toHaveLength(1);
+    expect(staff.identity.checkPermission).toHaveBeenCalledWith('principal', 'staff', 'edit', SCHOOL, ctx);
+    const refused = build({}, { staffEdit: false, queryItems: [row('staff', STAFF)] });
+    expect(await code(refused.service.punches(SCHOOL, '2027-01-05', 'staff', ctx))).toBe('DEVICE_STAFF_NOT_ALLOWED');
+    expect(refused.ddb.query).not.toHaveBeenCalled();
+    flags({});
+    expect(await code(build({}).service.punches(SCHOOL, '2027-01-05', 'staff', ctx))).toBe('DEVICES_DISABLED');
   });
 });
