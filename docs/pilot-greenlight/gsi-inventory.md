@@ -141,6 +141,24 @@ The fourth FB row shape, `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementC
 
 Key builders: `EntityKeyBuilder.agreement` / `agreementMember` / `agreementActiveLock` + `agreementGsi1sk` / `agreementMemberGsi2sk` in `server/application/microservices/finance/src/common/entities/billing-agreement.entity.ts`; key strings pinned by `billing-agreement.entity.spec.ts` (incl. the TENANT#-prefix invariant on every finance GSI pk).
 
+### **GSI1 overload — Notice (#1779, academics table)**
+
+**No new GSI slot claimed.** The school notice board adds one sort-key prefix on GSI1 under the school partition, and one base-table-only row shape.
+
+Use case: "the school's notices published up to now, newest first" — drives `GET /academics/notices`.
+
+```
+Notice row (PK tenantId, SK NOTICE#{schoolId}#{noticeId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = NOTICE#{publishAt ?? createdAt}#{noticeId}   (re-keyed when publishAt changes)
+```
+
+Readers query `gsi1sk BETWEEN NOTICE#{now-90d} AND NOTICE#{now}~`, so a notice scheduled for later is never read; the manage view queries `BETWEEN NOTICE# AND NOTICE#~`. Both are capped at 10 pages and report `partial`.
+
+The read receipt `NOTICE_READ#{schoolId}#{noticeId}#{userId}` populates **no GSI**: a notice's receipts are one base-table prefix query, and a reader's own receipt is a get by key.
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `NOTICE#` matches.
+
 ## Next free slot after Sprint D.3 Phase 2
 
 **GSI16.** GSI14 (Sprint A.3) and GSI15 (cost-redesign Sprint 8) are taken; GSI11–GSI12 remain reserved (commented) per the table above; new patterns should use GSI16+ unless the access pattern matches the slot's original intent verbatim.

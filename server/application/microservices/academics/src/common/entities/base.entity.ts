@@ -80,6 +80,9 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  // #1779 — a school notice; one reader's read/acknowledge receipt
+  | 'NOTICE'
+  | 'NOTICE_READ'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -494,6 +497,18 @@ export const EntityKeyBuilder = {
   messageConsentPrefix: (studentId: string): string => {
     warnIfMissing('messageConsentPrefix', { studentId });
     return `MESSAGE_CONSENT#${studentId}#`;
+  },
+  notice: (schoolId: string, noticeId: string): string => {
+    warnIfMissing('notice', { schoolId, noticeId });
+    return `NOTICE#${schoolId}#${noticeId}`;
+  },
+  noticeRead: (schoolId: string, noticeId: string, userId: string): string => {
+    warnIfMissing('noticeRead', { schoolId, noticeId, userId });
+    return `NOTICE_READ#${schoolId}#${noticeId}#${userId}`;
+  },
+  noticeReadPrefix: (schoolId: string, noticeId: string): string => {
+    warnIfMissing('noticeReadPrefix', { schoolId, noticeId });
+    return `NOTICE_READ#${schoolId}#${noticeId}#`;
   },
 };
 
