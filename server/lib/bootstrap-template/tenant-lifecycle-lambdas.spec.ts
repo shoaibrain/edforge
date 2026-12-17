@@ -85,7 +85,7 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     const lifecycleStatements = statements.filter((s) => !(Array.isArray(s.Action) ? s.Action : [s.Action]).some((a) => a.startsWith('logs:')));
     expect(lifecycleStatements.length).toBeGreaterThan(5);
     const wildcard = lifecycleStatements.filter((s) => s.Resource === '*');
-    expect(wildcard.map((s) => s.Action).sort()).toEqual(['cognito-idp:CreateUserPool', 'cognito-idp:ListUserPools']);
+    expect(wildcard.map((s) => s.Action).sort()).toEqual(['cognito-idp:CreateUserPool', 'cognito-idp:ListUserPools', 'cognito-idp:ListUserPools']);
     expect(JSON.stringify(wildcard)).toContain('aws:RequestTag/edforge:tenantId');
     const json = JSON.stringify(statements);
     expect(json).toContain('edforge-alerts-tenant-*');
@@ -100,10 +100,17 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     const grants = (action: string) => statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes(action));
     for (const action of ['ssm:PutParameter', 'ssm:DeleteParameter']) {
       expect(grants(action)).toHaveLength(1);
-      expect(JSON.stringify(grants(action)[0].Resource)).toContain('parameter/edforge/tenant-idp/tenant-*');
+      const resource = JSON.stringify(grants(action)[0].Resource);
+      expect(resource).toContain('parameter/edforge/tenant-idp/pool-*');
+      // The shared pool publishes /edforge/tenant-idp/tenant-template-stack-basic; the lifecycle roles must not reach it.
+      expect(resource).not.toContain('tenant-idp/tenant-');
     }
-    expect(grants('cognito-idp:DeleteUserPool')).toHaveLength(1);
-    expect(JSON.stringify(grants('cognito-idp:DeleteUserPool')[0].Resource)).toContain('userpool/*');
+    for (const action of ['cognito-idp:DeleteUserPool', 'cognito-idp:SetUserPoolMfaConfig', 'cognito-idp:CreateUserPoolClient']) {
+      expect(grants(action)).toHaveLength(1);
+      const grant = grants(action)[0] as { Resource: unknown; Condition?: unknown };
+      expect(JSON.stringify(grant.Resource)).toContain('userpool/*');
+      expect(grant.Condition).toEqual({ Null: { 'aws:ResourceTag/edforge:tenantId': 'false' } });
+    }
   });
 
   it('CORE-13.B06: the deprovisioner may clear residue — claim users, analytics rows and tenant objects only', () => {
