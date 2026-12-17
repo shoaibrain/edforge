@@ -5,6 +5,7 @@ import boto3
 import time
 from jose import jwk, jwt
 from jose.utils import base64url_decode
+import urllib.parse
 import urllib.request
 from aws_lambda_powertools import Logger
 
@@ -22,7 +23,29 @@ ISSUER_TRUSTED_KEY = 'edforge:issuerTrusted'
 METRIC_NAMESPACE = 'EdForge/Auth'
 
 
+# Hosts a local emulator serves Cognito from. The override also picks where the
+# signing keys come from, so any other host is ignored.
+EMULATOR_ISSUER_HOSTS = frozenset({'floci', 'localhost', '127.0.0.1', 'host.docker.internal'})
+
+
+def _emulator_issuer_base():
+    base = os.environ.get('COGNITO_ISSUER_BASE_URL')
+    if not base:
+        return None
+    try:
+        host = urllib.parse.urlsplit(base).hostname
+    except ValueError:
+        host = None
+    if host not in EMULATOR_ISSUER_HOSTS:
+        logger.warning('Ignoring COGNITO_ISSUER_BASE_URL: host is not a local emulator')
+        return None
+    return base.rstrip('/')
+
+
 def issuer_for(user_pool_id):
+    base = _emulator_issuer_base()
+    if base:
+        return '{}/{}'.format(base, user_pool_id)
     return 'https://cognito-idp.{}.amazonaws.com/{}'.format(region, user_pool_id)
 
 
