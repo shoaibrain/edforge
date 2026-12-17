@@ -11,13 +11,15 @@
  *   its access-log line.
  * - `tenantId` / `userId` are never read from request headers (the client
  *   sets those). The JWT strategy adds the verified values after sign-in.
- * - `requestPath` carries no query string: queries hold search text and names.
+ * - `requestPath` carries no query string (queries hold search text and
+ *   names) and no path secret (`safeRequestPath`).
  */
 
 import { Logger } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { v4 as uuid } from 'uuid';
 import { asyncLocalStorage, LogContext } from './async-context';
+import { safeRequestPath } from './mask';
 
 declare global {
   namespace Express {
@@ -49,11 +51,6 @@ function headerId(value: string | string[] | undefined): string | undefined {
   return typeof v === 'string' && SAFE_ID.test(v) ? v : undefined;
 }
 
-export function pathWithoutQuery(url: string): string {
-  const q = url.indexOf('?');
-  return q === -1 ? url : url.slice(0, q);
-}
-
 const httpLogger = new Logger('HTTP');
 
 export function correlationMiddleware(req: Request, res: Response, next: NextFunction): void {
@@ -74,7 +71,7 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
     correlationId,
     apiRequestId,
     requestMethod: req.method,
-    requestPath: pathWithoutQuery(req.originalUrl || req.url || ''),
+    requestPath: safeRequestPath(req.originalUrl || req.url || ''),
     requestStartTime,
   };
 
