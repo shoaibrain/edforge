@@ -2,7 +2,7 @@
  * #1858 B7 — grade-sheets and transcripts read only published, live result
  * cards of the student's enrollments at the school.
  */
-import { ResultPapersService, gradeSheetFormat } from './result-papers.service';
+import { ResultPapersService, cumulativeGpaOf, gradeSheetFormat } from './result-papers.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const STUDENT = 'cccccccc-0000-4000-8000-000000000001';
@@ -51,6 +51,19 @@ describe('gradeSheetFormat', () => {
   });
 });
 
+describe('cumulativeGpaOf', () => {
+  it('weights by credit hours when every graded subject has them, else averages the yearly GPAs', () => {
+    const weighted = [
+      { subjects: [{ name: 'A', grade: 'A', gradePoint: 4, creditHours: 4 }, { name: 'B', grade: 'C', gradePoint: 2, creditHours: 1 }, { name: 'C', grade: 'NG', notGraded: true }], gpa: 3 },
+      { subjects: [{ name: 'A', grade: 'B', gradePoint: 3, creditHours: 5 }], gpa: 3 },
+    ];
+    expect(cumulativeGpaOf(weighted)).toBe(3.3);
+    const mixed = [{ subjects: [{ name: 'A', grade: 'A', gradePoint: 4 }], gpa: 4 }, { subjects: [{ name: 'B', grade: 'B', gradePoint: 3, creditHours: 2 }], gpa: 3 }];
+    expect(cumulativeGpaOf(mixed)).toBe(3.5);
+    expect(cumulativeGpaOf([{ subjects: [] }])).toBeUndefined();
+  });
+});
+
 describe('ResultPapersService', () => {
   it('a grade-sheet prints the card: credits from the course, parts, and absent subjects without a grade point', async () => {
     const { svc } = build();
@@ -81,7 +94,7 @@ describe('ResultPapersService', () => {
     expect(out.term.finalGrade).toBeUndefined();
   });
 
-  it('a transcript keeps the latest final result per year, oldest year first, with the mean GPA', async () => {
+  it('a transcript keeps the latest final result per year, oldest year first, with the credit-weighted cumulative GPA', async () => {
     const { svc } = build({
       enrollments: [{ enrollmentId: 'en-1', schoolId: SCHOOL, tenantId: 't' }, { enrollmentId: 'en-0', schoolId: SCHOOL, tenantId: 't' }],
       cards: {
@@ -92,7 +105,7 @@ describe('ResultPapersService', () => {
     const out = await svc.transcript({} as any, SCHOOL, STUDENT, ctx);
     expect(out.years.map((y) => y.academicYear)).toEqual(['2082', '2083']);
     expect(out.years.map((y) => y.gpa)).toEqual([3.0, 3.8]);
-    expect(out.cumulativeGpa).toBe(3.4);
+    expect(out.cumulativeGpa).toBe(3.6);
   });
 
   it('a transcript with no published final result is refused', async () => {
