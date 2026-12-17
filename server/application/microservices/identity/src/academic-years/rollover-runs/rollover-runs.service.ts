@@ -27,7 +27,20 @@ import {
   type CalendarBlockDescriptor,
   type CreateCalendarBlockDto,
   type HolidaySeed,
-  type RolloverAcademicYearResponseDto,
+  ROLLOVER_CLIENT_UNDONE_STEPS,
+  ROLLOVER_NOT_UNDOABLE_STEPS,
+  ROLLOVER_REPORTED_STEPS,
+  ROLLOVER_SERVER_STEPS,
+  ROLLOVER_STEPS,
+  ROLLOVER_STEP_OWNER,
+  type ReportRolloverStepDto,
+  type RolloverPlanResponse,
+  type RolloverReportedStep,
+  type RolloverServerStep,
+  type RolloverStep,
+  type RolloverStepState,
+  type RolloverUndoRefusal,
+  type StartRolloverRunDto,
 } from '@aibrains/shared-types';
 import { AcademicYearsService, rolloverSessionId } from '../academic-years.service';
 import { CalendarBlockService } from '../../calendar-blocks/calendar-block.service';
@@ -45,25 +58,14 @@ import { BellSchedule, BellScheduleKeyBuilder } from '../../common/entities/bell
 import { CalendarBlock, CalendarBlockKeyBuilder } from '../../common/entities/calendar-block.entity';
 import { CalendarDate, CalendarDateKeyBuilder } from '../../common/entities/calendar-date.entity';
 import {
-  CLIENT_UNDONE_STEPS,
-  NOT_UNDOABLE_STEPS,
-  REPORTED_STEPS,
-  ROLLOVER_STEPS,
   RolloverOpenPointer,
   RolloverPreexisting,
   RolloverRun,
   RolloverRunKeys,
-  RolloverStep,
-  RolloverStepState,
-  ReportedStep,
-  SERVER_STEPS,
-  STEP_OWNER,
-  ServerStep,
   deriveRunStatus,
   initialSteps,
   newRunId,
 } from './rollover-run.entity';
-import type { ReportRolloverStepDto, StartRolloverRunDto } from './rollover-run.dto';
 
 /** How long after the run started the undo stays open (plan doc §6.1, agent default). */
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -73,35 +75,6 @@ export const LEASE_MS = 60 * 1000;
 export const STEP_BUDGET_MS = 18 * 1000;
 /** Rows read per check before the undo refuses as "could not confirm". */
 const MAX_ROWS = 2000;
-
-export interface RolloverUndoRefusal {
-  code: string;
-  message: string;
-  ids?: string[];
-}
-
-export interface RolloverPlanResponse {
-  sourceYearId: string;
-  year: RolloverAcademicYearResponseDto;
-  holidays: {
-    requested: boolean;
-    seedFound: boolean;
-    appliedFallback?: string;
-    seedId?: string;
-    seedStatus?: string;
-    inYear: number;
-    alreadyInYear: number;
-    toCreate: number;
-  };
-  openRun: { runId: string; status: string } | null;
-  steps: Array<{
-    step: RolloverStep;
-    owner: 'identity' | 'academics' | 'finance';
-    undoable: boolean;
-    runBy: 'server' | 'client';
-    preview: string | null;
-  }>;
-}
 
 /** A seed holiday as the Start screen writes it (same mapping as the frontend's `seedHolidays`). */
 export interface SeedHolidayBody {
@@ -237,9 +210,9 @@ export class RolloverRunsService {
       openRun,
       steps: ROLLOVER_STEPS.map((step) => ({
         step,
-        owner: STEP_OWNER[step],
-        undoable: !NOT_UNDOABLE_STEPS.includes(step),
-        runBy: (SERVER_STEPS as readonly string[]).includes(step) ? 'server' : 'client',
+        owner: ROLLOVER_STEP_OWNER[step],
+        undoable: !ROLLOVER_NOT_UNDOABLE_STEPS.includes(step),
+        runBy: (ROLLOVER_SERVER_STEPS as readonly string[]).includes(step) ? 'server' : 'client',
         preview: preview[step],
       })),
     };
@@ -386,7 +359,7 @@ export class RolloverRunsService {
     schoolId: string,
     sourceYearId: string,
     runId: string,
-    step: ReportedStep,
+    step: RolloverReportedStep,
     dto: ReportRolloverStepDto,
     context: RequestContext,
   ): Promise<RolloverRun> {
@@ -405,13 +378,13 @@ export class RolloverRunsService {
     }
     const current = run.steps[step];
     if (dto.status === 'undone') {
-      if (!CLIENT_UNDONE_STEPS.includes(step)) {
+      if (!ROLLOVER_CLIENT_UNDONE_STEPS.includes(step)) {
         throw new BadRequestException({ code: 'ROLLOVER_STEP_NOT_UNDOABLE', errorCode: 'ROLLOVER_STEP_NOT_UNDOABLE', message: `The ${step} step cannot be undone.` });
       }
       if (current.status !== 'done' && current.status !== 'failed') {
         throw new ConflictException({ code: 'ROLLOVER_STEP_NOT_WRITTEN', errorCode: 'ROLLOVER_STEP_NOT_WRITTEN', message: `The ${step} step has nothing to undo.` });
       }
-    } else if (NOT_UNDOABLE_STEPS.includes(step) && current.status === 'done') {
+    } else if (ROLLOVER_NOT_UNDOABLE_STEPS.includes(step) && current.status === 'done') {
       throw new ConflictException({ code: 'ROLLOVER_STEP_FINAL', errorCode: 'ROLLOVER_STEP_FINAL', message: `The ${step} step is already done and is final.` });
     }
 
@@ -476,7 +449,7 @@ export class RolloverRunsService {
 
     const nowIso = new Date(this.clock.now()).toISOString();
     const steps = { ...run.steps };
-    for (const s of SERVER_STEPS) {
+    for (const s of ROLLOVER_SERVER_STEPS) {
       if (steps[s].status === 'done' || steps[s].status === 'failed' || steps[s].status === 'running') {
         steps[s] = { ...steps[s], status: 'undone', finishedAt: nowIso };
       }
@@ -516,9 +489,9 @@ export class RolloverRunsService {
     nowMs: number,
   ): Promise<RolloverUndoRefusal[]> {
     const refusals: RolloverUndoRefusal[] = [];
-    for (const step of REPORTED_STEPS) {
+    for (const step of ROLLOVER_REPORTED_STEPS) {
       const status = run.steps[step].status;
-      if (NOT_UNDOABLE_STEPS.includes(step)) {
+      if (ROLLOVER_NOT_UNDOABLE_STEPS.includes(step)) {
         if (status !== 'pending' && status !== 'skipped') {
           refusals.push({ code: step === 'promotion' ? 'PROMOTION_RAN' : 'DUES_RAN', message: `The ${step} step ran (${status}); it cannot be reversed.` });
         }
@@ -670,7 +643,7 @@ export class RolloverRunsService {
     startedMs: number,
   ): Promise<RolloverRun> {
     let run = leased;
-    for (const step of SERVER_STEPS) {
+    for (const step of ROLLOVER_SERVER_STEPS) {
       const state = run.steps[step];
       if (state.status === 'done' || state.status === 'skipped' || state.status === 'undone') continue;
       if (this.clock.now() - startedMs > STEP_BUDGET_MS) break;
@@ -702,7 +675,7 @@ export class RolloverRunsService {
   }
 
   private async runStep(
-    step: ServerStep,
+    step: RolloverServerStep,
     client: DynamoDBDocumentClient,
     context: RequestContext,
     run: RolloverRun,
