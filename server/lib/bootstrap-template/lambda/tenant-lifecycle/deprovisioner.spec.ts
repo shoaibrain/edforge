@@ -127,7 +127,7 @@ describe('tenant deprovisioner', () => {
 
     expect(calls(cognitoSend, 'AdminDeleteUserCommand').map((c) => c.input.Username)).toEqual(['admin@example.com', 'teacher@example.com']);
     expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input).toEqual({ UserPoolId: 'ap-south-1_pool', GroupName: 'tenant-1' });
-    expect(calls(ddbSend, 'QueryCommand').map((c) => c.input.TableName)).toEqual([...SERVICE_TABLES, 'edforge-analytics']);
+    expect(calls(ddbSend, 'QueryCommand').map((c) => c.input.TableName)).toEqual(['edforge-academics-basic', ...SERVICE_TABLES, 'edforge-analytics']);
     const batches = calls(ddbSend, 'BatchWriteItemCommand');
     expect(batches).toHaveLength(3);
     expect(batches[0].input.RequestItems['edforge-identity-basic']).toHaveLength(3);
@@ -143,6 +143,62 @@ describe('tenant deprovisioner', () => {
       jobOutput: { tenantData: {}, tenantRegistrationData: { registrationStatus: 'Deleted' } },
     });
     expect(calls(snsSend, 'PublishCommand')).toHaveLength(0);
+  });
+
+  describe('#1858 B4: public QR verify rows', () => {
+    const DOC_A = '0b6f3c1e-2d4a-4b5c-8d9e-0f1a2b3c4d5e';
+    const DOC_B = '1c7a4d2f-3e5b-4c6d-9e0f-1a2b3c4d5e6f';
+    function withIssued(entityKeys: string[], onDelete: (cmd: Cmd) => unknown = () => ({})) {
+      ddbWith('internal-dev');
+      const base = ddbSend.getMockImplementation()!;
+      ddbSend.mockImplementation(async (cmd: Cmd) => {
+        if (name(cmd) === 'QueryCommand' && cmd.input.KeyConditionExpression?.includes('begins_with')) {
+          return { Items: entityKeys.map((k) => ({ entityKey: { S: k } })) };
+        }
+        if (name(cmd) === 'DeleteItemCommand') return onDelete(cmd);
+        return base(cmd);
+      });
+    }
+
+    it('deletes each issued paper\'s row, only if it names this tenant, before the academics partition goes', async () => {
+      withIssued([`ISSUED_DOCUMENT#stu-1#${DOC_A}`, `ISSUED_DOCUMENT#stu-2#${DOC_B}`]);
+      await freshHandler()(offboarding(), CONTEXT);
+
+      const issuedQuery = calls(ddbSend, 'QueryCommand')[0];
+      expect(issuedQuery.input).toMatchObject({
+        TableName: 'edforge-academics-basic',
+        KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+        ExpressionAttributeValues: { ':t': { S: 'tenant-1' }, ':p': { S: 'ISSUED_DOCUMENT#' } },
+      });
+      const deletes = calls(ddbSend, 'DeleteItemCommand');
+      expect(deletes.map((d) => d.input)).toEqual([DOC_A, DOC_B].map((id) => ({
+        TableName: 'edforge-platform-basic',
+        Key: { pk: { S: `DOC_VERIFY#${id}` }, sk: { S: 'DOC' } },
+        ConditionExpression: 'tenantId = :t',
+        ExpressionAttributeValues: { ':t': { S: 'tenant-1' } },
+      })));
+      const order = ddbSend.mock.calls.map((c) => name(c[0]));
+      expect(order.lastIndexOf('DeleteItemCommand')).toBeLessThan(order.indexOf('BatchWriteItemCommand'));
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+    });
+
+    it('skips serial counters and malformed keys, and leaves a row that is gone or names another tenant', async () => {
+      const conditionFailed = Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+      withIssued([`ISSUED_DOCUMENT#stu-1#${DOC_A}`, `ISSUED_DOCUMENT#stu-1#${DOC_B}`, 'ISSUED_DOCUMENT#stu-1#not-a-uuid'], (cmd) => {
+        if (cmd.input.Key.pk.S === `DOC_VERIFY#${DOC_A}`) throw conditionFailed;
+        return {};
+      });
+      await freshHandler()(offboarding(), CONTEXT);
+      expect(calls(ddbSend, 'DeleteItemCommand').map((d) => d.input.Key.pk.S)).toEqual([`DOC_VERIFY#${DOC_A}`, `DOC_VERIFY#${DOC_B}`]);
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+    });
+
+    it('any other delete error fails the run before the tenant\'s rows are deleted, so a retry can still find the ids', async () => {
+      withIssued([`ISSUED_DOCUMENT#stu-1#${DOC_A}`], () => { throw Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' }); });
+      await expect(freshHandler()(offboarding(), CONTEXT)).rejects.toThrow('throttled');
+      expect(calls(ddbSend, 'BatchWriteItemCommand')).toHaveLength(0);
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionFailure');
+    });
   });
 
   it('never deletes a group member that belongs to another tenant (SEC-04): skips it, counts it, alerts, still succeeds', async () => {

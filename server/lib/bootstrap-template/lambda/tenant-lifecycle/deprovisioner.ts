@@ -32,7 +32,7 @@ import {
   ListUsersInGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { S3Client, DeleteObjectsCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
-import { DynamoDBClient, GetItemCommand, QueryCommand, BatchWriteItemCommand, UpdateItemCommand, type AttributeValue, type QueryCommandInput, type WriteRequest } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, DeleteItemCommand, GetItemCommand, QueryCommand, BatchWriteItemCommand, UpdateItemCommand, type AttributeValue, type QueryCommandInput, type WriteRequest } from '@aws-sdk/client-dynamodb';
 import { SNSClient, DeleteTopicCommand, PublishCommand } from '@aws-sdk/client-sns';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
@@ -55,7 +55,8 @@ const SUCCESS_DETAIL_TYPE = process.env.SUCCESS_DETAIL_TYPE ?? 'sbt_aws_deprovis
 const FAILURE_DETAIL_TYPE = process.env.FAILURE_DETAIL_TYPE ?? 'sbt_aws_deprovisionFailure';
 const TENANT_STACK_NAME = process.env.TENANT_STACK_NAME ?? 'tenant-template-stack-basic';
 const IDENTITY_TABLE = process.env.IDENTITY_TABLE_NAME ?? 'edforge-identity-basic';
-const TABLES = [IDENTITY_TABLE, process.env.ACADEMICS_TABLE_NAME ?? 'edforge-academics-basic', process.env.FINANCE_TABLE_NAME ?? 'edforge-finance-basic'];
+const ACADEMICS_TABLE = process.env.ACADEMICS_TABLE_NAME ?? 'edforge-academics-basic';
+const TABLES = [IDENTITY_TABLE, ACADEMICS_TABLE, process.env.FINANCE_TABLE_NAME ?? 'edforge-finance-basic'];
 const PROVISIONING_ALERT_TOPIC_ARN = process.env.PROVISIONING_ALERT_TOPIC_ARN ?? '';
 const TENANT_ALERT_TOPIC_PREFIX = process.env.TENANT_ALERT_TOPIC_PREFIX ?? 'edforge-alerts-tenant-';
 const ANALYTICS_TABLE = process.env.ANALYTICS_TABLE_NAME ?? 'edforge-analytics';
@@ -283,6 +284,51 @@ function deleteTenantPartition(tableName: string, tenantId: string, userIds?: Se
   );
 }
 
+const ISSUED_DOCUMENT_ID = /^ISSUED_DOCUMENT#[^#]+#([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/**
+ * #1858 B4 — deletes the public QR verify row of each paper the school issued,
+ * found from its ISSUED_DOCUMENT rows. Runs before the academics partition is
+ * deleted so a retry can still find them. A row that is gone or that names
+ * another tenant is left alone.
+ */
+export async function deleteDocVerifyRows(tenantId: string): Promise<number> {
+  let deleted = 0;
+  let lastKey: Record<string, AttributeValue> | undefined;
+  do {
+    let page;
+    try {
+      page = await ddb.send(new QueryCommand({
+        TableName: ACADEMICS_TABLE,
+        KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+        ExpressionAttributeValues: { ':t': { S: tenantId }, ':p': { S: 'ISSUED_DOCUMENT#' } },
+        ProjectionExpression: 'entityKey',
+        ExclusiveStartKey: lastKey,
+      }));
+    } catch (err) {
+      if (errorName(err) === 'ResourceNotFoundException') return deleted;
+      throw err;
+    }
+    for (const item of page.Items ?? []) {
+      const id = ISSUED_DOCUMENT_ID.exec(item.entityKey?.S ?? '')?.[1];
+      if (!id) continue;
+      try {
+        await ddb.send(new DeleteItemCommand({
+          TableName: PLATFORM_TABLE,
+          Key: { pk: { S: `DOC_VERIFY#${id}` }, sk: { S: 'DOC' } },
+          ConditionExpression: 'tenantId = :t',
+          ExpressionAttributeValues: { ':t': { S: tenantId } },
+        }));
+        deleted++;
+      } catch (err) {
+        if (errorName(err) !== 'ConditionalCheckFailedException') throw err;
+      }
+    }
+    lastKey = page.LastEvaluatedKey;
+  } while (lastKey);
+  return deleted;
+}
+
 /** CORE-13.B06 — the tenant's analytics aggregates and its users' session events (IP and device included). */
 async function deleteAnalytics(tenantId: string, userIds: Iterable<string>): Promise<number> {
   const pk = (item: Record<string, AttributeValue>) => ({ PK: item.PK, SK: item.SK });
@@ -395,6 +441,7 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
       }).catch((e) => log('error', `could not publish the operator alert: ${(e as Error).message}`, ctx));
     }
     const itemsDeleted: Record<string, number> = {};
+    itemsDeleted.docVerify = await deleteDocVerifyRows(tenantId);
     for (const table of TABLES) {
       itemsDeleted[table] = await deleteTenantPartition(table, tenantId, table === IDENTITY_TABLE ? userIds : undefined);
     }
