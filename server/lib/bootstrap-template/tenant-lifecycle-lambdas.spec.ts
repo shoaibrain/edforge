@@ -149,7 +149,7 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     t.resourceCountIs('AWS::Events::Rule', 2);
   });
 
-  it('listens for SignupApproved, reads only SIGNUP# rows, and never writes the platform table', () => {
+  it('listens for SignupApproved, reads only SIGNUP# rows, and writes only the provisioning claim', () => {
     const t = synthWithSignup(true);
     t.hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-signup-provisioner',
@@ -158,9 +158,13 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
     const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
     const platformStatements = statements.filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-    expect(platformStatements).toHaveLength(1);
-    expect(platformStatements[0].Action).toBe('dynamodb:GetItem');
+    expect(platformStatements.map((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
     expect(platformStatements[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } });
+    expect(platformStatements[1].Condition).toEqual({
+      'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] },
+      'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['pk', 'sk', 'provisionClaim', 'provisionClaimedAt'] },
+      StringEqualsIfExists: { 'dynamodb:ReturnValues': 'NONE' },
+    });
   });
 
   it('stores no copy of the machine client secret and reads it from its own user pool only', () => {

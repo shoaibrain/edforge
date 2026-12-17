@@ -157,6 +157,9 @@ interface AgreementPricingPlan {
    * re-hydrating the agreement.
    */
   agreementEffectiveTo: string;
+  /** The resolved row's status and `pricesUntil` (#1489), checked again when the invoice commits. */
+  agreementStatus: string;
+  agreementPricesUntil?: string;
   /** Requested fee structures with feeType ∈ coveredFeeTypes — produce NO standard lines. */
   suppressedFeeStructureIds: string[];
   /** The covered feeTypes actually present in the request (partition result). */
@@ -1432,6 +1435,8 @@ export class InvoicesService {
         agreementVersion: agreement.version,
         agreementChainId,
         agreementEffectiveTo: agreement.effectiveTo,
+        agreementStatus: agreement.status,
+        ...(agreement.pricesUntil ? { agreementPricesUntil: agreement.pricesUntil } : {}),
         suppressedFeeStructureIds,
         coveredFeeTypes,
         agreementLines,
@@ -1994,6 +1999,27 @@ export class InvoicesService {
       }
       lockCount = items.length;
     }
+    // The agreement row must still be the one that priced this invoice: an
+    // edit, re-version, end or cancel committed since the read changes its
+    // version, status, end date or pricesUntil, and the bill is refused.
+    const agreementCheckIndex = agreementPlan ? items.length : -1;
+    if (agreementPlan) {
+      items.push({
+        ConditionCheck: {
+          TableName: table,
+          Key: { tenantId: entity.tenantId, entityKey: EntityKeyBuilder.agreement(entity.schoolId, agreementPlan.agreementId) },
+          ConditionExpression: 'version = :agreementVersion AND #agreementStatus = :agreementStatus AND effectiveTo = :agreementEffectiveTo'
+            + (agreementPlan.agreementPricesUntil ? ' AND pricesUntil = :agreementPricesUntil' : ' AND attribute_not_exists(pricesUntil)'),
+          ExpressionAttributeNames: { '#agreementStatus': 'status' },
+          ExpressionAttributeValues: {
+            ':agreementVersion': agreementPlan.agreementVersion,
+            ':agreementStatus': agreementPlan.agreementStatus,
+            ':agreementEffectiveTo': agreementPlan.agreementEffectiveTo,
+            ...(agreementPlan.agreementPricesUntil ? { ':agreementPricesUntil': agreementPlan.agreementPricesUntil } : {}),
+          },
+        },
+      });
+    }
     const claimIndex = items.length;
     items.push({
       Put: {
@@ -2081,6 +2107,13 @@ export class InvoicesService {
             'Pass overrideAgreement to bill standard fees anyway.',
           agreementId: agreementPlan.agreementId,
           coveredFeeTypes: agreementPlan.coveredFeeTypes,
+        });
+      }
+      if (agreementCheckIndex >= 0 && reasons[agreementCheckIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: FinanceErrors.AGREEMENT_CHANGED_DURING_BILLING,
+          message: 'The agreement that priced this bill changed while it was being written; nothing was written. Try again to bill at its current terms.',
+          agreementId: agreementPlan!.agreementId,
         });
       }
       if (idempotencyIndex >= 0 && reasons[idempotencyIndex]?.Code === 'ConditionalCheckFailed') {
