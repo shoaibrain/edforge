@@ -778,11 +778,15 @@ export class SectionAttendanceService {
     );
 
     await this.refreshTaken(client, context, existing.schoolId, sectionId, date);
-    // Re-derive school attendance after status update (fire-and-forget)
-    this.derivationService.deriveSchoolAttendance(
-      context.tenantId, studentId, existing.schoolId,
-      date, context.jwtToken, context.userId,
-    ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
+    // Re-derive school attendance after a mark change (fire-and-forget). Times
+    // and notified flags do not touch the day; deriving then would also drop a
+    // valid day-state on a tenant on the day-state path (#1661).
+    if (dayFields) {
+      this.derivationService.deriveSchoolAttendance(
+        context.tenantId, studentId, existing.schoolId,
+        date, context.jwtToken, context.userId,
+      ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
+    }
 
     return sectionAttendanceEntityToDto(updated || existing);
   }

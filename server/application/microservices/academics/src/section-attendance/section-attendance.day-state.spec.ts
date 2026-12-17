@@ -161,6 +161,22 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
   });
 });
 
+describe('a PATCH of times or notified flags only (#1661 review)', () => {
+  it.each([true, false])('updates the mark without re-deriving the day (day-state path: %s)', async (dayState) => {
+    const h = build(dayState);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { checkOutTime: '14:00', parentNotified: true } as any, context);
+    expect(h.ddb.transactWrite.mock.calls.length + h.ddb.updateItem.mock.calls.length).toBeGreaterThan(0);
+    expect(h.writer.write).not.toHaveBeenCalled();
+    expect(h.derivation.deriveSchoolAttendance).not.toHaveBeenCalled();
+  });
+
+  it('a status change on the legacy path still re-derives the day', async () => {
+    const h = build(false);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', excuseReason: 'sick' } as any, context);
+    expect(h.derivation.deriveSchoolAttendance).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('acadDayState takes effect only behind the cutover gate (#1661)', () => {
   function withFlag(on: boolean, gateRecord: unknown) {
     const spy = (academicFlagOn as jest.Mock).mockResolvedValue(on);
