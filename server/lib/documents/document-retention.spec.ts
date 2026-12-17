@@ -33,6 +33,13 @@ describe('DocumentRetention (#1850)', () => {
     expect(ddb[0].Resource).toBe('arn:aws:dynamodb:ap-south-1:111111111111:table/edforge-academics-basic');
     expect(ddb[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
     const all = JSON.stringify(s);
-    for (const a of ['s3:GetObject', 's3:PutObject', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:Scan']) expect(all).not.toContain(a);
+    for (const a of ['s3:GetObject', 's3:PutObject', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:GetItem']) expect(all).not.toContain(a);
+  });
+
+  it('may Scan only the identity table, to find tenants with no objects yet', () => {
+    const scans = statements(synth()).filter((x) => ([] as string[]).concat(x.Action).includes('dynamodb:Scan'));
+    expect(scans).toHaveLength(1);
+    expect(scans[0].Action).toBe('dynamodb:Scan');
+    expect(scans[0].Resource).toBe('arn:aws:dynamodb:ap-south-1:111111111111:table/edforge-identity-basic');
   });
 });

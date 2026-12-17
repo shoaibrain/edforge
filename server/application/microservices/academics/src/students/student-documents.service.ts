@@ -9,6 +9,7 @@ import {
 import type {
   AddStudentDocumentDto,
   AddStudentDocumentResponseDto,
+  StudentDocumentLegalHoldDto,
   StudentDocumentListDto,
   StudentDocumentResponseDto,
   StudentDocumentType,
@@ -36,9 +37,14 @@ export interface StudentDocumentEntity extends BaseEntity {
   isActive: boolean;
   /** #1850 — when it was removed; the retention sweep deletes it after the recycle window. */
   removedAt?: string;
-  /** #1850 — the retention sweep never deletes a held document. */
+  /** #1850 — the retention sweep never deletes a held document, and it cannot be removed. */
   legalHold?: boolean;
+  legalHoldAt?: string;
+  legalHoldBy?: string;
 }
+
+/** #1850 — only the school's head or the tenant admin places or releases a legal hold. */
+const LEGAL_HOLD_ROLES = new Set<string>(['TenantAdmin', 'Principal']);
 
 function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
   return {
@@ -54,6 +60,7 @@ function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
     status: e.status,
     uploadedAt: e.createdAt,
     uploadedBy: e.createdBy,
+    ...(e.legalHold === true && { legalHold: true as const }),
   };
 }
 
@@ -153,8 +160,33 @@ export class StudentDocumentsService {
     if (!canUploadDocument(studentDocumentCatalogId(doc.documentType), [actor.role])) {
       throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot remove this kind of document', meta: { documentType: doc.documentType } });
     }
+    if (doc.legalHold === true) {
+      throw new ConflictException({ code: 'DOCUMENT_ON_LEGAL_HOLD', message: 'This document is on legal hold and cannot be removed', meta: { documentId } });
+    }
     await this.set(client, doc, { isActive: false, removedAt: new Date().toISOString() }, context);
     await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.removed', target: { type: 'student_document', id: documentId }, before: { studentId, documentType: doc.documentType } }]);
+  }
+
+  /**
+   * #1850 — places or releases a legal hold. It applies to a removed document
+   * too (still in its recycle window), so a hold can stop the sweep deleting it.
+   */
+  async setLegalHold(schoolId: string, studentId: string, documentId: string, body: StudentDocumentLegalHoldDto, context: RequestContext): Promise<StudentDocumentResponseDto> {
+    const { client, actor } = await this.writable(schoolId, studentId, context);
+    if (!LEGAL_HOLD_ROLES.has(actor.role)) {
+      throw new ForbiddenException({ code: 'LEGAL_HOLD_NOT_ALLOWED', message: 'Only the principal or the tenant admin can place or release a legal hold' });
+    }
+    const doc = await this.load(client, schoolId, studentId, documentId, context, true);
+    if ((doc.legalHold === true) === body.legalHold) return dto(doc);
+    const updated = await this.set(client, doc, { legalHold: body.legalHold, legalHoldAt: new Date().toISOString(), legalHoldBy: context.userId }, context);
+    await this.audit.commit(client, context, [], [{
+      schoolId,
+      action: body.legalHold ? 'student_document.legal_hold_placed' : 'student_document.legal_hold_released',
+      target: { type: 'student_document', id: documentId },
+      before: { studentId, documentType: doc.documentType, legalHold: doc.legalHold === true },
+      after: { legalHold: body.legalHold, ...(body.reason && { reason: body.reason }) },
+    }]);
+    return dto(updated);
   }
 
   /**
@@ -192,15 +224,15 @@ export class StudentDocumentsService {
     return { client: await this.dynamoDb.getClient(context.tenantId, context.jwtToken), actor };
   }
 
-  private async load(client: DynamoDBDocumentClient, schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentEntity> {
+  private async load(client: DynamoDBDocumentClient, schoolId: string, studentId: string, documentId: string, context: RequestContext, includeRemoved = false): Promise<StudentDocumentEntity> {
     const doc = await this.dynamoDb.getItem<StudentDocumentEntity>(client, context.tenantId, EntityKeyBuilder.studentDocument(studentId, documentId), true);
-    if (!doc || doc.isActive === false || doc.schoolId !== schoolId) {
+    if (!doc || (doc.isActive === false && !includeRemoved) || doc.schoolId !== schoolId) {
       throw new NotFoundException({ code: 'DOCUMENT_NOT_FOUND', message: 'No such document for this student at the school', meta: { documentId } });
     }
     return doc;
   }
 
-  private async set(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, fields: Partial<Pick<StudentDocumentEntity, 'status' | 'isActive' | 'removedAt'>>, context: RequestContext): Promise<StudentDocumentEntity> {
+  private async set(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, fields: Partial<Pick<StudentDocumentEntity, 'status' | 'isActive' | 'removedAt' | 'legalHold' | 'legalHoldAt' | 'legalHoldBy'>>, context: RequestContext): Promise<StudentDocumentEntity> {
     const names: Record<string, string> = { '#version': 'version' };
     const values: Record<string, unknown> = { ':now': new Date().toISOString(), ':by': context.userId, ':one': 1, ':v': doc.version };
     const sets = Object.entries(fields).map(([k, v]) => {

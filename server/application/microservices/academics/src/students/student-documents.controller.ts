@@ -1,16 +1,17 @@
-import { Body, Controller, Delete, Get, HttpCode, Logger, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Logger, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import {
   addStudentDocumentSchema,
+  studentDocumentLegalHoldSchema,
   type AddStudentDocumentResponseDto,
   type StudentDocumentListDto,
   type StudentDocumentResponseDto,
 } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
-import { AddStudentDocumentDtoZ, StudentDocumentQueryDtoZ } from '../common/dto/zod-dtos';
+import { AddStudentDocumentDtoZ, StudentDocumentLegalHoldDtoZ, StudentDocumentQueryDtoZ } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
 import { StudentDocumentsService } from './student-documents.service';
 
@@ -59,6 +60,23 @@ export class StudentDocumentsController {
     @Req() req: Request,
   ): Promise<StudentDocumentResponseDto> {
     return this.documents.complete(q.schoolId, studentId, documentId, contextOf(tenant, req));
+  }
+
+  /** #1850 — PUT /academics/students/:studentId/documents/:documentId/legal-hold?schoolId= (TenantAdmin or Principal). */
+  @Put(':documentId/legal-hold')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(studentDocumentLegalHoldSchema, 'students.documents.legal_hold')
+  async legalHold(
+    @Param('studentId') studentId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @Body() dto: StudentDocumentLegalHoldDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StudentDocumentResponseDto> {
+    this.logger.log(`PUT /academics/students/${studentId}/documents/${documentId}/legal-hold — schoolId=${q.schoolId} hold=${dto.legalHold}`);
+    return this.documents.setLegalHold(q.schoolId, studentId, documentId, dto, contextOf(tenant, req));
   }
 
   /** DELETE /academics/students/:studentId/documents/:documentId?schoolId= */

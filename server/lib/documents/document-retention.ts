@@ -22,6 +22,7 @@ const TENANT_UUID_PATTERN = '????????-????-????-????-????????????';
 export interface DocumentRetentionProps {
   readonly bucketName: string;
   readonly academicsTableName?: string;
+  readonly identityTableName?: string;
   /** 'delete' turns deletion on; anything else is report-only. */
   readonly mode?: string;
   /** Days a removed document is kept before it goes (at least 30). */
@@ -35,6 +36,7 @@ export class DocumentRetention extends Construct {
     super(scope, id);
     const stack = cdk.Stack.of(this);
     const table = props.academicsTableName ?? 'edforge-academics-basic';
+    const identityTable = props.identityTableName ?? 'edforge-identity-basic';
     const scheduled = new ScheduledLambda(this, 'Fn', {
       // 03:00 Asia/Kathmandu.
       schedule: 'cron(15 21 * * ? *)',
@@ -49,6 +51,7 @@ export class DocumentRetention extends Construct {
         logRetention: logs.RetentionDays.ONE_MONTH,
         environment: {
           ACADEMICS_TABLE_NAME: table,
+          IDENTITY_TABLE_NAME: identityTable,
           DOCUMENTS_BUCKET: props.bucketName,
           DOCUMENT_RETENTION_MODE: props.mode === 'delete' ? 'delete' : 'report',
           ...(props.recycleDays && { DOCUMENT_RECYCLE_DAYS: props.recycleDays }),
@@ -68,6 +71,11 @@ export class DocumentRetention extends Construct {
       actions: ['dynamodb:Query', 'dynamodb:DeleteItem'],
       resources: [`arn:aws:dynamodb:${stack.region}:${stack.account}:table/${table}`],
       conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } },
+    }));
+    // Tenant discovery only: the sweep reads tenantId from METADATA rows, the same scan the analytics rollup runs.
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:Scan'],
+      resources: [`arn:aws:dynamodb:${stack.region}:${stack.account}:table/${identityTable}`],
     }));
   }
 }

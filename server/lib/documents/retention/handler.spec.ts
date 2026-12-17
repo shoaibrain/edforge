@@ -1,4 +1,4 @@
-import { DeleteCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { classify, MAX_DELETIONS_PER_RUN, parseMode, parseRecycleDays, run, type Deps, type DocumentRow } from './handler';
 
@@ -15,18 +15,21 @@ const row = (tenantId: string, id: string, extra: Partial<DocumentRow>): Documen
 });
 
 type Cmd = { input: Record<string, any> };
-function deps(rows: Record<string, DocumentRow[]>, opts: Partial<Deps> = {}, conditionFails = new Set<string>()) {
+function deps(rows: Record<string, DocumentRow[]>, opts: Partial<Deps> = {}, conditionFails = new Set<string>(), identityOnly: string[] = []) {
   const deletes: Cmd[] = [];
   const objectDeletes: Cmd[] = [];
   const queries: Cmd[] = [];
   const d: Deps = {
-    table: 'edforge-academics-basic', bucket: 'docs', mode: 'report', recycleDays: 30, now: () => NOW, log: jest.fn(),
+    table: 'edforge-academics-basic', identityTable: 'edforge-identity-basic', bucket: 'docs', mode: 'report', recycleDays: 30, now: () => NOW, log: jest.fn(),
     s3: { send: jest.fn(async (cmd: Cmd) => {
-      if (cmd instanceof ListObjectsV2Command) return { CommonPrefixes: [...Object.keys(rows), 'not-a-tenant'].map((t) => ({ Prefix: `tenants/${t}/` })) };
+      if (cmd instanceof ListObjectsV2Command) {
+        return { CommonPrefixes: [...Object.keys(rows).filter((t) => !identityOnly.includes(t)), 'not-a-tenant'].map((t) => ({ Prefix: `tenants/${t}/` })) };
+      }
       if (cmd instanceof DeleteObjectCommand) { objectDeletes.push(cmd); return {}; }
       throw new Error('unexpected s3 call');
     }) } as never,
     ddb: { send: jest.fn(async (cmd: Cmd) => {
+      if (cmd instanceof ScanCommand) return { Items: [...Object.keys(rows), 'junk'].map((tenantId) => ({ tenantId })) };
       if (cmd instanceof QueryCommand) { queries.push(cmd); return { Items: rows[cmd.input.ExpressionAttributeValues[':t']] ?? [] }; }
       if (cmd instanceof DeleteCommand) {
         if (conditionFails.has(cmd.input.Key.entityKey)) throw Object.assign(new Error('changed'), { name: 'ConditionalCheckFailedException' });
@@ -96,6 +99,16 @@ describe('document retention run (#1850)', () => {
     await run(d);
     expect(queries.map((q) => q.input.ExpressionAttributeValues)).toEqual([{ ':t': A, ':p': 'STUDENT_DOCUMENT#' }, { ':t': B, ':p': 'STUDENT_DOCUMENT#' }]);
     expect(queries.every((q) => q.input.KeyConditionExpression === 'tenantId = :t AND begins_with(entityKey, :p)')).toBe(true);
+  });
+
+  it('a tenant with no objects in the bucket (only stuck uploads) is found from its identity METADATA row, once', async () => {
+    const rows = { [A]: [row(A, 'p', { status: 'pending', createdAt: hoursAgo(30) })], [B]: [] };
+    const { d, queries } = deps(rows, { mode: 'delete' }, new Set(), [A]);
+    const result = await run(d);
+    expect(queries.map((q) => q.input.ExpressionAttributeValues[':t']).sort()).toEqual([A, B].sort());
+    expect(result.deleted).toBe(1);
+    const scan = (d.ddb.send as jest.Mock).mock.calls.map((c) => c[0]).find((c) => c instanceof ScanCommand).input;
+    expect(scan).toMatchObject({ TableName: 'edforge-identity-basic', FilterExpression: 'entityKey = :m', ProjectionExpression: 'tenantId' });
   });
 
   it('delete mode removes the row on its read version, then the object', async () => {
