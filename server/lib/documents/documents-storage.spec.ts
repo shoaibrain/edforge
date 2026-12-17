@@ -50,7 +50,7 @@ describe('DocumentsStorage (#1842)', () => {
       expect(JSON.stringify(st.Resource)).not.toContain('_system');
     }
     const scan = writes.find((st) => ([] as string[]).concat(st.Action).includes('s3:GetObjectVersion'));
-    expect(([] as string[]).concat(scan!.Action).sort()).toEqual(['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject', 's3:PutObjectTagging', 's3:PutObjectVersionTagging']);
+    expect(([] as string[]).concat(scan!.Action).sort()).toEqual(['s3:GetObject', 's3:GetObjectTagging', 's3:GetObjectVersion', 's3:GetObjectVersionTagging', 's3:PutObject', 's3:PutObjectTagging', 's3:PutObjectVersionTagging']);
   });
 
   it('exposes one failure metric for the stack alarm and adds no alarm of its own', () => {
