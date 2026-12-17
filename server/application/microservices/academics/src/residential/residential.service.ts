@@ -14,6 +14,7 @@
  */
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type {
   CreateResidenceDto,
   EndResidencyDto,
@@ -32,6 +33,8 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 /** Who runs residential life until residence-scoped staff roles exist. */
 export const RESIDENTIAL_MANAGERS: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
@@ -262,7 +265,7 @@ export class ResidentialService {
     if (!student || student.gsi1pk !== GSIKeyBuilder.schoolScope(context.tenantId, schoolId) || student.mergedIntoStudentId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: `Student ${dto.studentId} not found at the school` });
     }
-    const bed = await this.checkBed(client, schoolId, dto, student, context);
+    const { bed, unchanged } = await this.checkBed(client, schoolId, dto, student, context);
     const now = new Date().toISOString();
     const row = this.newStay(schoolId, dto.studentId, { ...dto, bed }, dto.startDate, now, context, { reason: dto.reason });
     try {
@@ -270,6 +273,7 @@ export class ResidentialService {
         { Put: { TableName: this.table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         this.holdPut(row),
         this.stayPut(row),
+        ...unchanged,
       ], [{
         schoolId, action: 'residency.started', target: { type: 'student', id: dto.studentId },
         after: { residencyId: row.residencyId, residenceId: row.residenceId, roomId: row.roomId, bed: row.bed, startDate: row.startDate },
@@ -278,6 +282,7 @@ export class ResidentialService {
       const at = failedAt(e);
       if (at.includes(1)) throw this.bedTaken(bed);
       if (at.includes(2)) throw this.alreadyResident();
+      if (at.length) throw this.changedMeanwhile();
       throw e;
     }
     return toResidency(row);
@@ -291,7 +296,7 @@ export class ResidentialService {
       throw new BadRequestException({ code: 'MOVE_BEFORE_START', message: 'A move cannot be dated before the stay began', meta: { startDate: current.startDate } });
     }
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(current.studentId));
-    const bed = await this.checkBed(client, schoolId, dto, student ?? undefined, context);
+    const { bed, unchanged } = await this.checkBed(client, schoolId, dto, student ?? undefined, context);
     if (dto.residenceId === current.residenceId && dto.roomId === current.roomId && bed.toUpperCase() === current.bed.toUpperCase()) {
       throw new BadRequestException({ code: 'SAME_BED', message: 'The student is already in this bed' });
     }
@@ -310,6 +315,7 @@ export class ResidentialService {
             ExpressionAttributeValues: { ':next': next.residencyId, ':school': schoolId, ':now': now, ':was': current.residencyId },
           },
         },
+        ...unchanged,
       ], [{
         schoolId, action: 'residency.moved', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
@@ -319,7 +325,7 @@ export class ResidentialService {
     } catch (e) {
       const at = failedAt(e);
       if (at.includes(3)) throw this.bedTaken(bed);
-      if (at.some((i) => i === 0 || i === 1 || i === 4)) throw this.changedMeanwhile();
+      if (at.length) throw this.changedMeanwhile();
       throw e;
     }
     return toResidency(next);
@@ -386,8 +392,13 @@ export class ResidentialService {
     return row;
   }
 
-  /** The bed exists in an open room of an open residence that admits the student; returns the bed as the room spells it. */
-  private async checkBed(client: Client, schoolId: string, place: { residenceId: string; roomId: string; bed: string }, student: Student | undefined, context: RequestContext): Promise<string> {
+  /**
+   * The bed exists in an open room of an open residence that admits the student. Returns the bed as the room spells it,
+   * plus condition checks that keep the room and residence as read, so a room edit or a closure racing this write wins cleanly.
+   */
+  private async checkBed(
+    client: Client, schoolId: string, place: { residenceId: string; roomId: string; bed: string }, student: Student | undefined, context: RequestContext,
+  ): Promise<{ bed: string; unchanged: TransactItem[] }> {
     const residence = await this.residence(client, schoolId, place.residenceId, context);
     if (residence.restrictedTo?.length && !(student?.gender && residence.restrictedTo.includes(student.gender))) {
       throw new ConflictException({ code: 'RESIDENCE_RESTRICTED', message: 'This residence does not admit this student', meta: { restrictedTo: residence.restrictedTo } });
@@ -397,7 +408,10 @@ export class ResidentialService {
     if (room.status !== 'available') throw new ConflictException({ code: 'ROOM_UNAVAILABLE', message: 'The room is under maintenance' });
     const bed = room.beds.find((b) => b.toUpperCase() === place.bed.trim().toUpperCase());
     if (!bed) throw new NotFoundException({ code: 'BED_NOT_FOUND', message: `Bed ${place.bed} is not in room ${room.name}`, meta: { beds: room.beds } });
-    return bed;
+    const same = (entityKey: string, updatedAt: string): TransactItem => ({
+      ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey }, ConditionExpression: 'updatedAt = :was', ExpressionAttributeValues: { ':was': updatedAt } },
+    });
+    return { bed, unchanged: [same(room.entityKey, room.updatedAt), same(residence.entityKey, residence.updatedAt)] };
   }
 
   private async activeStay(client: Client, schoolId: string, residencyId: string, context: RequestContext): Promise<ResidencyRow> {

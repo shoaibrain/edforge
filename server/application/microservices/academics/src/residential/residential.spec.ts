@@ -36,7 +36,7 @@ function memoryTable() {
   const cancelled = (reasons: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: reasons.map((Code) => ({ Code })) });
   const transact = async (items: any[]) => {
     const reasons = items.map((it) => {
-      const op = it.Put ?? it.Update ?? it.Delete;
+      const op = it.Put ?? it.Update ?? it.Delete ?? it.ConditionCheck;
       const key = it.Put ? it.Put.Item.entityKey : op.Key.entityKey;
       return conditionHolds(op.ConditionExpression, rows.get(key), op.ExpressionAttributeValues, op.ExpressionAttributeNames) ? 'None' : 'ConditionalCheckFailed';
     });
@@ -180,5 +180,24 @@ describe('ResidentialService', () => {
     const realGet = ddb.getItem.getMockImplementation();
     ddb.getItem.mockImplementation(async (c: unknown, t: string, k: string) => (k === key ? { ...(await realGet(c, t, k)), updatedAt: 'old' } : realGet(c, t, k)));
     expect(await code(svc.saveRoom(SCHOOL, residenceId, ROOM_A, saveResidenceRoomSchema.parse({ name: '101', beds: ['A', 'B', 'C'] }), ctx))).toBe('RESIDENTIAL_CHANGED');
+  });
+
+  it('a stay is refused when its room or residence changed after the bed check', async () => {
+    flags({ acadResidential: 'enforce' });
+    const { svc, ddb } = build();
+    const residenceId = await setUp(svc);
+    const stay = await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'A', startDate: '2026-12-17' }, ctx);
+    const realGet = ddb.getItem.getMockImplementation();
+    const staleRead = (key: string) => ddb.getItem.mockImplementation(async (c: unknown, t: string, k: string) => (k === key ? { ...(await realGet(c, t, k)), updatedAt: 'old' } : realGet(c, t, k)));
+
+    staleRead(ResidentialKeys.room(SCHOOL, residenceId, ROOM_B));
+    expect(await code(svc.start(SCHOOL, { studentId: S2, residenceId, roomId: ROOM_B, bed: 'A', startDate: '2026-12-17' }, ctx))).toBe('RESIDENTIAL_CHANGED');
+    expect(await code(svc.move(SCHOOL, stay.residencyId, { residenceId, roomId: ROOM_B, bed: 'A', date: '2026-12-18' }, ctx))).toBe('RESIDENTIAL_CHANGED');
+    staleRead(ResidentialKeys.residence(SCHOOL, residenceId));
+    expect(await code(svc.start(SCHOOL, { studentId: S2, residenceId, roomId: ROOM_B, bed: 'A', startDate: '2026-12-17' }, ctx))).toBe('RESIDENTIAL_CHANGED');
+    ddb.getItem.mockImplementation(realGet);
+
+    expect(ddb.rows.has(ResidentialKeys.bedHold(SCHOOL, residenceId, ROOM_B, 'A'))).toBe(false);
+    expect((await svc.move(SCHOOL, stay.residencyId, { residenceId, roomId: ROOM_B, bed: 'A', date: '2026-12-18' }, ctx)).bed).toBe('A');
   });
 });
