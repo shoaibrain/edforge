@@ -219,7 +219,7 @@ export class PtmService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const ptm = await this.load(client, schoolId, ptmId, context);
     if (ptm.status === 'closed') throw statusConflict(ptmId, ptm.status, 'given new slots');
-    const { staffId: teacherStaffId } = await this.identityClient.getOwnStaffId(teacherUserId, context);
+    const teacherStaffId = await this.slotStaffLink(schoolId, teacherUserId, dto.teacherStaffId, caller, context);
 
     const starts: Array<[string, string]> = [];
     for (let t = toMinutes(dto.from); t + dto.slotMinutes <= toMinutes(dto.to); t += dto.slotMinutes) starts.push([toTime(t), toTime(t + dto.slotMinutes)]);
@@ -270,7 +270,7 @@ export class PtmService {
       ? await this.childTeachers(client, caller.studentIds, schoolId, context, await this.today(context))
       : undefined;
     const items = rows
-      .filter((s) => s.entityType === 'PTM_SLOT' && (!teachers || !s.teacherStaffId || teachers.has(s.teacherStaffId)))
+      .filter((s) => s.entityType === 'PTM_SLOT' && (!teachers || (!!s.teacherStaffId && teachers.has(s.teacherStaffId))))
       .sort((a, b) => a.teacherUserId.localeCompare(b.teacherUserId) || a.startTime.localeCompare(b.startTime))
       .map((s) => slotDto(s, caller, context));
     return { items };
@@ -301,8 +301,8 @@ export class PtmService {
     if (ptm.date < today) throw new ConflictException({ code: 'PTM_PAST', message: 'This meeting day has passed', meta: { ptmId } });
     const slot = await this.loadSlot(client, schoolId, ptmId, slotId, context);
     if (slot.bookedStudentId) throw new ConflictException({ code: 'PTM_SLOT_TAKEN', message: 'This slot is already booked', meta: { slotId } });
-    if (caller.kind === 'family' && slot.teacherStaffId && (await this.ownTeachersOn(context))
-      && !(await this.childTeachers(client, [dto.studentId], schoolId, context, today)).has(slot.teacherStaffId)) {
+    if (caller.kind === 'family' && (await this.ownTeachersOn(context))
+      && !(slot.teacherStaffId && (await this.childTeachers(client, [dto.studentId], schoolId, context, today)).has(slot.teacherStaffId))) {
       throw new ForbiddenException({ code: 'PTM_NOT_CHILDS_TEACHER', message: 'Families book with a teacher of the child\'s current classrooms', meta: { slotId } });
     }
 
@@ -499,6 +499,30 @@ export class PtmService {
       reach.set(studentId, { grade: student && student.status !== 'inactive' ? student.currentGradeLevel : undefined, sections });
     }
     return reach;
+  }
+
+  /**
+   * The staff record a slot belongs to: the teacher's own login link, or else
+   * one a manager names, checked to be staff at this school. With
+   * `acadPtmOwnTeachers` on a slot needs one, since families book only linked slots.
+   */
+  private async slotStaffLink(schoolId: string, teacherUserId: string, named: string | undefined, caller: Caller, context: RequestContext): Promise<string | undefined> {
+    const { staffId: linked } = await this.identityClient.getOwnStaffId(teacherUserId, context);
+    if (linked) {
+      if (named && named !== linked) throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_MISMATCH', message: 'That staff record is not this teacher\'s' });
+      return linked;
+    }
+    if (named) {
+      if (caller.kind !== 'manager') throw new ForbiddenException({ code: 'PTM_SLOTS_NOT_ALLOWED', message: 'Only school leaders and office staff name a teacher\'s staff record' });
+      const staff = await this.identityClient.getStaffIfExists(named, context);
+      const atSchool = !!staff && (staff.primarySchoolId === schoolId || (staff.schoolAssignments ?? []).some((a) => a.schoolId === schoolId));
+      if (!atSchool) throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_INVALID', message: 'No such staff member at this school' });
+      return named;
+    }
+    if (await this.ownTeachersOn(context)) {
+      throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_REQUIRED', message: 'Name the teacher\'s staff record so families can book these slots' });
+    }
+    return undefined;
   }
 
   private async ownTeachersOn(context: RequestContext): Promise<boolean> {
