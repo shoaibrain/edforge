@@ -61,6 +61,7 @@ export const ACADEMIC_FLAGS = {
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
+  acadFirstYearAdminOnly: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
