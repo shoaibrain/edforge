@@ -17,6 +17,7 @@
  */
 
 import {
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -25,6 +26,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { v4 as uuid } from 'uuid';
+import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { S3PresignerService } from '../common/services/s3-presigner.service';
@@ -48,6 +50,19 @@ import {
 import type { SchoolBrandingDto } from '@aibrains/shared-types';
 
 const PRESIGN_PUT_EXPIRY_SECONDS = 300;
+
+/** Branding fields that only `docSchoolPaper` lets a school set. */
+export const SCHOOL_PAPER_FIELDS = [
+  'formalNameNe',
+  'addressLinesNe',
+  'taglineNe',
+  'headerLines',
+  'sealS3Key',
+  'signatories',
+  'footerText',
+  'footerTextNe',
+  'typeface',
+] as const satisfies ReadonlyArray<keyof UpdateBrandingRequest>;
 const LOGO_TYPE_BY_EXT: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml' };
 
 @Injectable()
@@ -109,6 +124,7 @@ export class BrandingService {
   ): Promise<PresignedUploadResponse> {
     const { assetType, contentType, contentLength } = body;
 
+    if (assetType === 'seal') await this.assertSchoolPaperOn(context.tenantId);
     this.validateMime(assetType, contentType);
     this.validateSize(assetType, contentLength);
     // Existence check: 404 here means the schoolId doesn't exist in this
@@ -147,6 +163,9 @@ export class BrandingService {
     patch: UpdateBrandingRequest,
     context: RequestContext,
   ): Promise<BrandingResponse> {
+    if (SCHOOL_PAPER_FIELDS.some((field) => patch[field] !== undefined)) {
+      await this.assertSchoolPaperOn(context.tenantId);
+    }
     const school = await this.loadSchool(schoolId, context);
     const before: SchoolBrandingDto = school.branding ?? {};
 
@@ -274,6 +293,14 @@ export class BrandingService {
     await this.tryPresignTo(urls, 'logo', branding.logoS3Key, context);
     await this.tryPresignTo(urls, 'principalSignature', branding.principalSignatureS3Key, context);
     await this.tryPresignTo(urls, 'letterheadBackground', branding.letterheadBackgroundS3Key, context);
+    await this.tryPresignTo(urls, 'seal', branding.sealS3Key, context);
+    const signatureUrls: Record<string, string> = {};
+    for (const signatory of branding.signatories ?? []) {
+      if (!signatory.signatureS3Key) continue;
+      const url = await this.tryPresign(`signatory:${signatory.id}`, signatory.signatureS3Key, context);
+      if (url) signatureUrls[signatory.id] = url;
+    }
+    if (Object.keys(signatureUrls).length > 0) urls.signatories = signatureUrls;
     // Only return an object when at least one URL was minted — keeps the
     // response compact when branding has only non-S3 fields like
     // formalName/colorPalette, OR when every per-asset presign failed.
@@ -288,23 +315,39 @@ export class BrandingService {
    */
   private async tryPresignTo(
     urls: BrandingAssetUrls,
-    field: 'logo' | 'principalSignature' | 'letterheadBackground',
+    field: 'logo' | 'principalSignature' | 'letterheadBackground' | 'seal',
     key: string | undefined,
     context: RequestContext,
   ): Promise<void> {
     if (!key) return;
+    const url = await this.tryPresign(field, key, context);
+    if (url) urls[field] = url;
+  }
+
+  /**
+   * Best-effort presign of one asset: a failure is logged at WARN and the
+   * response goes on without that URL. The raw key stays on `branding` for a
+   * later retry.
+   */
+  private async tryPresign(field: string, key: string, context: RequestContext): Promise<string | undefined> {
     try {
-      urls[field] = await this.s3Presigner.presignGet(context.jwtToken, key);
+      return await this.s3Presigner.presignGet(context.jwtToken, key);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(
         `Failed to presign GET URL for branding asset ` +
           `(field=${field}, keyPrefix=${key.slice(0, 80)}…): ${message}`,
       );
-      // Swallow — the response continues without this asset's signed URL;
-      // raw S3 key is still on `branding.<field>S3Key` for the frontend
-      // to fall back on or for a manual presign retry.
+      return undefined;
     }
+  }
+
+  private async assertSchoolPaperOn(tenantId: string): Promise<void> {
+    if (await academicFlagOn('docSchoolPaper', tenantId)) return;
+    throw new ForbiddenException({
+      errorCode: 'SCHOOL_PAPER_DISABLED',
+      message: 'School paper settings (seal, signatories, Nepali letterhead, footer, typeface) are not switched on for this school yet.',
+    });
   }
 
   private assertS3KeysAreTenantScoped(
@@ -313,16 +356,19 @@ export class BrandingService {
     schoolId: string,
   ): void {
     const expectedPrefix = `tenants/${tenantId}/schools/${schoolId}/branding/`;
-    const keyFields: Array<keyof UpdateBrandingRequest> = [
-      'logoS3Key',
-      'principalSignatureS3Key',
-      'letterheadBackgroundS3Key',
+    const keys: Array<[string, string | undefined]> = [
+      ['logoS3Key', patch.logoS3Key],
+      ['principalSignatureS3Key', patch.principalSignatureS3Key],
+      ['letterheadBackgroundS3Key', patch.letterheadBackgroundS3Key],
+      ['sealS3Key', patch.sealS3Key],
+      ...(patch.signatories ?? []).map(
+        (s): [string, string | undefined] => [`signatories.${s.id}.signatureS3Key`, s.signatureS3Key],
+      ),
     ];
-    for (const field of keyFields) {
-      const value = patch[field];
+    for (const [field, value] of keys) {
       if (typeof value === 'string' && !value.startsWith(expectedPrefix)) {
         throw new BadRequestException(
-          `${String(field)} is not scoped to this school's tenant. ` +
+          `${field} is not scoped to this school's tenant. ` +
             `Expected prefix '${expectedPrefix}', got '${value.slice(0, 60)}…'`,
         );
       }
