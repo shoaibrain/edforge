@@ -43,6 +43,7 @@ export const ACADEMIC_FLAGS = {
   acadSmsWallet: 'academics',
   acadDayState: 'academics',
   acadResidential: 'academics',
+  acadHostelFees: 'academics',
   acadInquiries: 'academics',
   acadTransport: 'academics',
   acadQrScan: 'academics',

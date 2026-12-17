@@ -11,6 +11,7 @@ import { genderSchema } from './student.schema';
 export const RESIDENCE_ROOM_STATUSES = ['available', 'maintenance'] as const;
 export const RESIDENCY_STATUSES = ['active', 'ended'] as const;
 export const RESIDENCE_ROOM_MAX_BEDS = 60;
+export const RESIDENCY_FEE_SYNC_STATES = ['pending', 'done'] as const;
 
 const name = z.string().trim().min(1).max(80);
 const bedLabel = z.string().trim().min(1).max(20);
@@ -20,11 +21,18 @@ export const createResidenceSchema = z.object({
   /** Who may live here, as data (for example only girls); absent means anyone. */
   restrictedTo: z.array(genderSchema).min(1).max(4).optional(),
   notes: z.string().trim().max(500).optional(),
+  /** The school's opt-in hostel fee that each stay here is billed for (finance fee structure). */
+  hostelFeeStructureId: z.string().uuid().optional(),
 });
 export type CreateResidenceDto = z.infer<typeof createResidenceSchema>;
 
 export const updateResidenceSchema = createResidenceSchema
-  .extend({ restrictedTo: z.array(genderSchema).max(4).optional(), isActive: z.boolean().optional() })
+  .extend({
+    restrictedTo: z.array(genderSchema).max(4).optional(),
+    isActive: z.boolean().optional(),
+    /** null unlinks; stays already billed keep their fee until they move or end. */
+    hostelFeeStructureId: z.string().uuid().nullable().optional(),
+  })
   .partial()
   .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to change' });
 export type UpdateResidenceDto = z.infer<typeof updateResidenceSchema>;
@@ -73,6 +81,8 @@ export const listResidenciesQuerySchema = z.object({
   status: z.enum([...RESIDENCY_STATUSES, 'all']).default('active'),
   studentId: z.string().uuid().optional(),
   residenceId: z.string().uuid().optional(),
+  /** Only stays whose billing period has not yet reached finance. */
+  feeSync: z.literal('pending').optional(),
 });
 export type ListResidenciesQueryDto = z.infer<typeof listResidenciesQuerySchema>;
 
@@ -83,6 +93,7 @@ export const residenceResponseSchema = z.object({
   restrictedTo: z.array(genderSchema).optional(),
   notes: z.string().optional(),
   isActive: z.boolean(),
+  hostelFeeStructureId: z.string().optional(),
   rooms: z.number().int(),
   beds: z.number().int(),
   occupied: z.number().int(),
@@ -126,6 +137,18 @@ export const residencyResponseSchema = z.object({
   /** Set on a stay that ended because the student moved. */
   movedToResidencyId: z.string().optional(),
   movedFromResidencyId: z.string().optional(),
+  /**
+   * The hostel fee this stay is billed for. `from` is the first billed day (a move
+   * to a residence with the same fee keeps it); `sync` is pending until finance
+   * has the period, and a pending stay is resent with POST .../fee-sync.
+   */
+  fee: z.object({
+    feeStructureId: z.string(),
+    from: z.string(),
+    sync: z.enum(RESIDENCY_FEE_SYNC_STATES),
+    /** The stay ended by a move to a residence with the same fee: the next stay carries it. */
+    handedOn: z.boolean().optional(),
+  }).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
