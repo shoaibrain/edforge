@@ -141,6 +141,10 @@ The fourth FB row shape, `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementC
 
 Key builders: `EntityKeyBuilder.agreement` / `agreementMember` / `agreementActiveLock` + `agreementGsi1sk` / `agreementMemberGsi2sk` in `server/application/microservices/finance/src/common/entities/billing-agreement.entity.ts`; key strings pinned by `billing-agreement.entity.spec.ts` (incl. the TENANT#-prefix invariant on every finance GSI pk).
 
+### **GSI1 overload — StudentLeave (#1778, academics table)**
+
+**No new GSI slot claimed.** A guardian's leave request for a student is base-table `STUDENT_LEAVE#{schoolId}#{studentId}#{leaveId}` and, on GSI1, `gsi1pk = TENANT#{tid}#SCHOOL#{sid}` with `gsi1sk = STUDENT_LEAVE#{fromDate}#{leaveId}`. The school's leave queue reads `gsi1sk BETWEEN STUDENT_LEAVE#{from - 30 days} AND STUDENT_LEAVE#{to}~` (a request lasts at most 31 days) and filters overlap and status after the read. Non-pollution: student rows sort as `STUDENT#…`, so no `begins_with 'STUDENT#'` read matches `STUDENT_LEAVE#`.
+
 ## Next free slot after Sprint D.3 Phase 2
 
 **GSI16.** GSI14 (Sprint A.3) and GSI15 (cost-redesign Sprint 8) are taken; GSI11–GSI12 remain reserved (commented) per the table above; new patterns should use GSI16+ unless the access pattern matches the slot's original intent verbatim.

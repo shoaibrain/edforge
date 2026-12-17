@@ -1,0 +1,164 @@
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { StudentLeaveService, type StudentLeaveEntity } from './student-leave.service';
+import type { DataScope } from '../common/services/data-scope.service';
+import type { RequestContext } from '../common/entities';
+
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const SCHOOL = '22222222-2222-4222-8222-222222222222';
+const CHILD = '33333333-3333-4333-8333-333333333333';
+const OTHER = '44444444-4444-4444-8444-444444444444';
+const LEAVE = '55555555-5555-4555-8555-555555555555';
+
+const ctx = (role: string, userId = 'user-1'): RequestContext => ({ tenantId: TENANT, userId, role, jwtToken: 't', email: 'x@example.com' } as RequestContext);
+const guardianScope: DataScope = { type: 'student', schoolId: SCHOOL, studentIds: [CHILD], role: 'Parent' };
+const teacherScope: DataScope = { type: 'section', schoolId: SCHOOL, sectionIds: ['s1'], studentIds: [CHILD], role: 'Teacher' };
+const principalScope: DataScope = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
+
+function leaveRow(over: Partial<StudentLeaveEntity> = {}): StudentLeaveEntity {
+  return {
+    tenantId: TENANT, entityKey: `STUDENT_LEAVE#${SCHOOL}#${CHILD}#${LEAVE}`, entityType: 'STUDENT_LEAVE',
+    gsi1pk: `TENANT#${TENANT}#SCHOOL#${SCHOOL}`, gsi1sk: `STUDENT_LEAVE#2026-12-20#${LEAVE}`,
+    leaveId: LEAVE, schoolId: SCHOOL, studentId: CHILD, fromDate: '2026-12-20', toDate: '2026-12-21',
+    category: 'family', reason: 'Wedding', status: 'pending', requestedVia: 'guardian', requestedBy: 'parent-1',
+    isActive: true, createdAt: '2026-12-16T00:00:00.000Z', createdBy: 'parent-1', updatedAt: '2026-12-16T00:00:00.000Z', updatedBy: 'parent-1', version: 1,
+    ...over,
+  };
+}
+
+function setup(scope: DataScope, opts: { existing?: StudentLeaveEntity[]; stored?: StudentLeaveEntity; queueItems?: StudentLeaveEntity[] } = {}) {
+  const send = jest.fn().mockResolvedValue({ Items: opts.queueItems ?? [] });
+  const dynamoDb = {
+    getClient: jest.fn().mockResolvedValue({ send }),
+    getTableName: jest.fn().mockReturnValue('academics'),
+    getItem: jest.fn().mockImplementation(async (_c: unknown, _t: string, key: string) => {
+      if (key.startsWith('STUDENT#')) return { studentId: CHILD, status: 'active' };
+      return opts.stored;
+    }),
+    query: jest.fn().mockResolvedValue({ items: opts.existing ?? [] }),
+  };
+  const dataScope = {
+    resolveScope: jest.fn().mockResolvedValue(scope),
+    checkStudentInScope: jest.fn().mockImplementation(async (s: DataScope, id: string) => s.type === 'school' || (s.studentIds ?? []).includes(id)),
+  };
+  const identityClient = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+  const audit = { commit: jest.fn().mockResolvedValue('committed') };
+  const service = new StudentLeaveService(dynamoDb as never, dataScope as never, identityClient as never, audit as never);
+  return { service, dynamoDb, audit, send };
+}
+
+describe('StudentLeaveService (#1778)', () => {
+  beforeEach(() => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentLeave: 'on' } });
+    jest.useFakeTimers({ now: new Date('2026-12-17T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    delete process.env.CORE_FLAGS_JSON;
+    jest.useRealTimers();
+  });
+
+  const ask = { fromDate: '2026-12-20', toDate: '2026-12-21', category: 'family' as const, reason: 'Wedding' };
+
+  it('is 404 while the flag is off', async () => {
+    delete process.env.CORE_FLAGS_JSON;
+    const { service } = setup(guardianScope);
+    await expect(service.create(SCHOOL, CHILD, ask, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'STUDENT_LEAVE_DISABLED' } });
+  });
+
+  it('lets a guardian ask for their own child, written with its audit row', async () => {
+    const { service, audit } = setup(guardianScope);
+    const out = await service.create(SCHOOL, CHILD, ask, ctx('Parent', 'parent-1'));
+    expect(out).toMatchObject({ status: 'pending', requestedVia: 'guardian', requestedBy: 'parent-1', days: 2 });
+    const [, , items, events] = audit.commit.mock.calls[0];
+    expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
+    expect(items[0].Put.Item.gsi1sk).toBe(`STUDENT_LEAVE#2026-12-20#${out.leaveId}`);
+    expect(items[0].Put.Item.entityKey).toBe(`STUDENT_LEAVE#${SCHOOL}#${CHILD}#${out.leaveId}`);
+    expect(events[0].action).toBe('STUDENT_LEAVE_REQUESTED');
+  });
+
+  it('answers 404 for a student who is not the guardian\'s', async () => {
+    const { service, audit } = setup(guardianScope);
+    await expect(service.create(SCHOOL, OTHER, ask, ctx('Parent'))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.listForStudent(SCHOOL, OTHER, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'STUDENT_NOT_FOUND' } });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('refuses overlapping, too long and out-of-range requests', async () => {
+    const { service } = setup(guardianScope, { existing: [leaveRow({ status: 'approved' })] });
+    await expect(service.create(SCHOOL, CHILD, { ...ask, fromDate: '2026-12-21', toDate: '2026-12-22' }, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'LEAVE_OVERLAPS' } });
+    await expect(service.create(SCHOOL, CHILD, { ...ask, fromDate: '2027-01-01', toDate: '2027-02-15' }, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'LEAVE_TOO_LONG' } });
+    await expect(service.create(SCHOOL, CHILD, { ...ask, fromDate: '2026-10-01', toDate: '2026-10-02' }, ctx('Parent'))).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('ignores cancelled and rejected requests when checking overlap', async () => {
+    const { service } = setup(guardianScope, { existing: [leaveRow({ status: 'cancelled' }), leaveRow({ status: 'rejected' })] });
+    await expect(service.create(SCHOOL, CHILD, ask, ctx('Parent'))).resolves.toMatchObject({ status: 'pending' });
+  });
+
+  it('does not let a guardian approve', async () => {
+    const { service } = setup(guardianScope, { stored: leaveRow() });
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Parent'))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('lets the child\'s teacher approve, conditioned on status and version', async () => {
+    const { service, audit } = setup(teacherScope, { stored: leaveRow() });
+    const out = await service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', note: 'Get well', version: 1 }, ctx('Teacher', 'teacher-1'));
+    expect(out).toMatchObject({ status: 'approved', decidedBy: 'teacher-1', decisionNote: 'Get well', version: 2 });
+    const update = audit.commit.mock.calls[0][2][0].Update;
+    expect(update.ConditionExpression).toBe('#version = :v AND #status IN (:from0)');
+    expect(update.ExpressionAttributeValues).toMatchObject({ ':from0': 'pending', ':to': 'approved', ':v': 1 });
+  });
+
+  it('refuses a decision on a request that is no longer pending', async () => {
+    const { service } = setup(principalScope, { stored: leaveRow({ status: 'rejected' }) });
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'LEAVE_STATUS_CONFLICT' } });
+  });
+
+  it('turns a lost race into 409 LEAVE_CHANGED', async () => {
+    const { service, audit } = setup(principalScope, { stored: leaveRow() });
+    audit.commit.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' }));
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'reject', version: 1 }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'LEAVE_CHANGED' } });
+  });
+
+  it('lets a guardian cancel pending or upcoming leave, but not leave already taken', async () => {
+    const pending = setup(guardianScope, { stored: leaveRow() });
+    await expect(pending.service.update(SCHOOL, CHILD, LEAVE, { action: 'cancel', version: 1 }, ctx('Parent'))).resolves.toMatchObject({ status: 'cancelled' });
+    expect(pending.audit.commit.mock.calls[0][2][0].Update.ConditionExpression).toBe('#version = :v AND #status IN (:from0, :from1)');
+
+    const past = setup(guardianScope, { stored: leaveRow({ status: 'approved', fromDate: '2026-12-01', toDate: '2026-12-02' }) });
+    await expect(past.service.update(SCHOOL, CHILD, LEAVE, { action: 'cancel', version: 1 }, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'LEAVE_ALREADY_TAKEN' } });
+  });
+
+  it('reads the queue as a date range on GSI1 and keeps only overlapping, visible requests', async () => {
+    const rows = [
+      leaveRow({ leaveId: 'a', fromDate: '2026-12-10', toDate: '2026-12-18' }),
+      leaveRow({ leaveId: 'b', fromDate: '2026-12-01', toDate: '2026-12-05' }),
+      leaveRow({ leaveId: 'c', studentId: OTHER, fromDate: '2026-12-18', toDate: '2026-12-18' }),
+      leaveRow({ leaveId: 'd', fromDate: '2026-12-19', toDate: '2026-12-19', status: 'approved' }),
+    ];
+    const { service, send } = setup(teacherScope, { queueItems: rows });
+    const out = await service.queue({ schoolId: SCHOOL, from: '2026-12-17', to: '2026-12-19', status: 'pending' }, ctx('Teacher'));
+    expect(out.items.map((i) => i.leaveId)).toEqual(['a']);
+    const input = send.mock.calls[0][0].params;
+    expect(input.IndexName).toBe('GSI1');
+    expect(input.KeyConditionExpression).toBe('gsi1pk = :pk AND gsi1sk BETWEEN :lo AND :hi');
+    expect(input.ExpressionAttributeValues).toMatchObject({ ':lo': 'STUDENT_LEAVE#2026-11-17', ':hi': 'STUDENT_LEAVE#2026-12-19~' });
+  });
+
+  it('keeps guardians out of the school queue', async () => {
+    const { service } = setup(guardianScope);
+    await expect(service.queue({ schoolId: SCHOOL }, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'LEAVE_QUEUE_STAFF_ONLY' } });
+  });
+
+  it('shows a whole-school reader the queue but not the right to decide', async () => {
+    const accountant: DataScope = { type: 'school', schoolId: SCHOOL, role: 'Accountant' };
+    const { service } = setup(accountant, { stored: leaveRow(), queueItems: [leaveRow()] });
+    await expect(service.queue({ schoolId: SCHOOL, from: '2026-12-20', to: '2026-12-20' }, ctx('Accountant'))).resolves.toMatchObject({ items: [{ leaveId: LEAVE }] });
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Accountant'))).rejects.toMatchObject({ response: { code: 'LEAVE_DECISION_NOT_ALLOWED' } });
+    await expect(service.create(SCHOOL, CHILD, ask, ctx('Accountant'))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('maps a stale version in the request to the conflict as well', async () => {
+    const { service } = setup(principalScope, { stored: leaveRow({ status: 'cancelled' }) });
+    await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'cancel', version: 1 }, ctx('Principal'))).rejects.toBeInstanceOf(ConflictException);
+  });
+});

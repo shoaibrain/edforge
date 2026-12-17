@@ -53,6 +53,7 @@ import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { StudentLeaveModule } from '../student-leave/student-leave.module';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -98,6 +99,7 @@ import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
 import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
+import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { MarksLeftService } from '../dashboard/marks-left.service';
@@ -209,6 +211,9 @@ const consumerModules = [
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: ResidentialModule, name: 'ResidentialModule' },
+  // #1778 — student leave requests; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -329,7 +334,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
-        m.name !== 'ResidentialModule',
+        m.name !== 'ResidentialModule' &&
+        m.name !== 'StudentLeaveModule',
     );
 
     it.each(writePathModules)(
@@ -551,7 +557,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(ApprovalsModule);
       for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
-      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService]) expect(providers).toContain(p);
+      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService, StudentLeaveService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(MessagingModule);
     });
 
