@@ -74,6 +74,20 @@ describe('StudentDocumentsService', () => {
     expect(await code(build(undefined, false).svc.list(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
   });
 
+  it('own-photo paths take only a photo: other types are refused before anything is stored or settled', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const { svc, ddb, storage } = build(undefined, true, 'Student');
+    expect(await code(svc.addOwnPhoto(SCHOOL, STUDENT, body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    const photo = { ...body, documentType: 'photo' as const, fileName: 'me.jpg', fileType: 'image/jpeg' as const };
+    expect(await code(svc.addOwnPhoto(SCHOOL, STUDENT, photo, ctx))).toBe('ok');
+    expect(ddb.putItem.mock.calls[0][1]).toMatchObject({ documentType: 'photo', studentId: STUDENT });
+    expect(storage.uploadUrl).toHaveBeenCalledTimes(1);
+    const other = build({ documentId: 'd1', studentId: STUDENT, schoolId: SCHOOL, documentType: 'birth_certificate', status: 'pending', isActive: true, storageKey: 'k' }, true, 'Student');
+    expect(await code(other.svc.completeOwnPhoto(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+    expect(other.storage.inspect).not.toHaveBeenCalled();
+  });
+
   it('add stores the document pending under the tenant\'s documents prefix with a signed upload', async () => {
     flags({ acadStudentDocuments: 'on' });
     const { svc, ddb, storage } = build();

@@ -1,9 +1,12 @@
-import { Controller, Get, Param, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { createZodDto } from 'nestjs-zod';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
-import { studentPhotoQuerySchema } from '@aibrains/shared-types';
+import { addStudentDocumentSchema, studentPhotoQuerySchema, type AddStudentDocumentResponseDto, type StudentDocumentResponseDto } from '@aibrains/shared-types';
+import { StrictBody } from '../common/dto/strict-body';
+import { AddStudentDocumentDtoZ, StudentDocumentQueryDtoZ } from '../common/dto/zod-dtos';
+import { StudentSelfPhotoService } from './student-self-photo.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { StudentDocumentPhotoService, type StudentPhotoAnswer } from './student-document-photo.service';
@@ -14,7 +17,7 @@ export class StudentPhotoQueryDtoZ extends createZodDto(studentPhotoQuerySchema)
 @Controller('academics/students/:studentId/photo')
 @UseGuards(JwtAuthGuard)
 export class StudentDocumentPhotoController {
-  constructor(private readonly photos: StudentDocumentPhotoService) {}
+  constructor(private readonly photos: StudentDocumentPhotoService, private readonly selfPhotos: StudentSelfPhotoService) {}
 
   @Get()
   @UseGuards(PermissionGuard)
@@ -27,6 +30,36 @@ export class StudentDocumentPhotoController {
     @Res() res: Response,
   ): Promise<void> {
     sendPhoto(req, res, await this.photos.read(q.schoolId, studentId, q.size, contextOf(tenant, req)), q.v);
+  }
+
+  /** POST /academics/students/:studentId/photo?schoolId= — the student's own photo (setting + age checked in the service). */
+  @Post()
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  @StrictBody(addStudentDocumentSchema, 'students.photo.selfAdd')
+  async selfAdd(
+    @Param('studentId') studentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @Body() dto: AddStudentDocumentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AddStudentDocumentResponseDto> {
+    return this.selfPhotos.add(q.schoolId, studentId, dto, contextOf(tenant, req));
+  }
+
+  /** POST /academics/students/:studentId/photo/:documentId/complete?schoolId= */
+  @Post(':documentId/complete')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async selfComplete(
+    @Param('studentId') studentId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StudentDocumentResponseDto> {
+    return this.selfPhotos.complete(q.schoolId, studentId, documentId, contextOf(tenant, req));
   }
 }
 

@@ -25,6 +25,7 @@ import { StudentDocumentsController } from './student-documents.controller';
 import { StudentDocumentsService } from './student-documents.service';
 import { StudentDocumentPhotoController } from './student-document-photo.controller';
 import { StudentDocumentPhotoService } from './student-document-photo.service';
+import { StudentSelfPhotoService } from './student-self-photo.service';
 import { GuardianConsentController } from './guardian-consent.controller';
 import { GuardianConsentService } from './guardian-consent.service';
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
@@ -77,6 +78,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     DataScopeService,
     StudentDocumentsService,
     StudentDocumentPhotoService,
+    StudentSelfPhotoService,
     GuardianConsentService,
     { provide: DocumentObjectStorage, useFactory: () => new DocumentObjectStorage(AcademicFileStorageService.vendedClient) },
     PermissionGuard,
