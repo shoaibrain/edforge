@@ -80,6 +80,10 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  // #1779 — a parent-teacher meeting day, a teacher's slot in it, one child's booking lock per teacher
+  | 'PTM'
+  | 'PTM_SLOT'
+  | 'PTM_BOOKING'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -494,6 +498,22 @@ export const EntityKeyBuilder = {
   messageConsentPrefix: (studentId: string): string => {
     warnIfMissing('messageConsentPrefix', { studentId });
     return `MESSAGE_CONSENT#${studentId}#`;
+  },
+  ptm: (schoolId: string, ptmId: string): string => {
+    warnIfMissing('ptm', { schoolId, ptmId });
+    return `PTM#${schoolId}#${ptmId}`;
+  },
+  ptmSlot: (schoolId: string, ptmId: string, teacherUserId: string, startTime: string): string => {
+    warnIfMissing('ptmSlot', { schoolId, ptmId, teacherUserId, startTime });
+    return `PTM_SLOT#${schoolId}#${ptmId}#${teacherUserId}#${startTime}`;
+  },
+  ptmSlotPrefix: (schoolId: string, ptmId: string, teacherUserId?: string): string => {
+    warnIfMissing('ptmSlotPrefix', { schoolId, ptmId });
+    return `PTM_SLOT#${schoolId}#${ptmId}#${teacherUserId ? `${teacherUserId}#` : ''}`;
+  },
+  ptmBooking: (schoolId: string, ptmId: string, teacherUserId: string, studentId: string): string => {
+    warnIfMissing('ptmBooking', { schoolId, ptmId, teacherUserId, studentId });
+    return `PTM_BOOKING#${schoolId}#${ptmId}#${teacherUserId}#${studentId}`;
   },
 };
 
