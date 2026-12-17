@@ -210,10 +210,14 @@ export class IssuedDocumentsService {
     const issuedDocumentId = randomUUID();
     const verifiable = await this.verify.docVerifyOn(context.tenantId);
     let indexed = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // A TC number typed in by hand can hold the next serial: skip past it rather than retrying the same one.
+    let skip = 0;
+    let taken: string | undefined;
+    for (let attempt = 0; attempt < 5; attempt++) {
       const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
       const last = counter?.last ?? 0;
-      const serialNumber = formatSerial(body.documentType, year, last + 1, look.template.numbering);
+      const next = last + 1 + skip;
+      const serialNumber = formatSerial(body.documentType, year, next, look.template.numbering);
       const content = this.content(student, body, serialNumber, issuedOn, printed);
       const mark = verifiable ? await this.verify.mark(issuedDocumentId, content) : undefined;
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId, mark);
@@ -225,8 +229,8 @@ export class IssuedDocumentsService {
       const isTc = body.documentType === 'transfer_certificate';
       const items: TransactItem[] = [
         counter
-          ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': last + 1, ':last': last, ':now': doc.createdAt } } }
-          : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: 1, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+          ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': next, ':last': last, ':now': doc.createdAt } } }
+          : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: next, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         { Put: { TableName: table, Item: doc, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         ...(isTc ? [
           { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId), entityType: 'ISSUED_DOCUMENT_ACTIVE', schoolId, studentId, issuedDocumentId: doc.issuedDocumentId, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -240,15 +244,18 @@ export class IssuedDocumentsService {
         }]);
       } catch (error) {
         if (cancelledAt(error, 0)) continue;
+        if (isTc && cancelledAt(error, 3)) { skip++; taken = serialNumber; continue; }
         if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
         if (isTc && cancelledAt(error, 2)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first' });
-        if (isTc && cancelledAt(error, 3)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Another student at this school holds this transfer certificate number', meta: { transferCertificateNumber: serialNumber } });
         throw error;
       }
       this.logger.log(`issued document: type=${body.documentType} schoolId=${schoolId} serial=${serialNumber}`);
       return dto(doc);
     }
     if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
+    if (taken) {
+      throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Other students hold the next transfer certificate numbers; change the numbering prefix for this school', meta: { transferCertificateNumber: taken } });
+    }
     throw new ConflictException({ code: 'SERIAL_BUSY', message: 'Another certificate was being issued at the same time; try again' });
   }
 
