@@ -25,6 +25,9 @@ afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 
 function conditionHolds(cond: string | undefined, current: any, values: Record<string, unknown> = {}, names: Record<string, string> = {}): boolean {
   if (!cond) return true;
+  if (cond.includes(' AND ')) return cond.split(' AND ').every((c) => conditionHolds(c, current, values, names));
+  const missing = /^attribute_not_exists\((#?\w+)\)$/.exec(cond);
+  if (missing && missing[1] !== 'entityKey') return !current || current[names[missing[1]] ?? missing[1]] === undefined;
   if (cond === 'attribute_not_exists(entityKey)') return !current;
   if (cond === 'attribute_exists(entityKey)') return !!current;
   const m = /^(#?\w+) = (:\w+)$/.exec(cond);
@@ -49,6 +52,13 @@ function memoryTable() {
       if (it.Update) {
         const u = it.Update;
         const row = { ...(rows.get(u.Key.entityKey) ?? { tenantId: 't', entityKey: u.Key.entityKey }) };
+        const add = /^ADD (#?\w+) (:\w+)$/.exec(u.UpdateExpression);
+        if (add) {
+          const f = u.ExpressionAttributeNames?.[add[1]] ?? add[1];
+          row[f] = (row[f] ?? 0) + u.ExpressionAttributeValues[add[2]];
+          rows.set(u.Key.entityKey, row);
+          continue;
+        }
         for (const part of u.UpdateExpression.replace(/^SET /, '').split(/, (?=[#\w]+ = )/)) {
           const [lhs, rhs] = part.split(' = ');
           const field = u.ExpressionAttributeNames?.[lhs] ?? lhs;
@@ -284,5 +294,42 @@ describe('leave of absence', () => {
     ddb.getItem.mockImplementation(realGet);
     expect(ddb.rows.get(ResidentialKeys.openLeave(SCHOOL, S1)).leaveId).toBe(third.leaveId);
     expect(await code(leaves.create(SCHOOL, leaveDto(S2), ctx))).toBe('NOT_RESIDENT');
+  });
+});
+
+describe('review follow-ups', () => {
+  it('a move during an open leave moves the leave with the stay', async () => {
+    flags({ acadResidential: 'enforce' });
+    const { svc, leaves } = build();
+    const residenceId = await setUp(svc);
+    const stay = await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'A', startDate: '2026-12-10' }, ctx);
+    const leave = await leaves.create(SCHOOL, createResidentialLeaveSchema.parse({ studentId: S1, expectedOut: '2026-11-28T09:00:00Z', expectedReturn: '2026-11-30T09:00:00Z', reason: 'Home' }), ctx);
+    const moved = await svc.move(SCHOOL, stay.residencyId, { residenceId, roomId: ROOM_B, bed: 'A', date: '2026-12-12' }, ctx);
+    const [open] = await leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({}), ctx);
+    expect(open).toMatchObject({ leaveId: leave.leaveId, residencyId: moved.residencyId, residenceId });
+  });
+
+  it('closing a residence is refused when a stay was placed after the read', async () => {
+    flags({ acadResidential: 'enforce' });
+    const { svc, ddb } = build();
+    const residenceId = await setUp(svc);
+    const realQuery = ddb.query.getMockImplementation();
+    await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'A', startDate: '2026-12-10' }, ctx);
+    const key = ResidentialKeys.residence(SCHOOL, residenceId);
+    expect(ddb.rows.get(key).placements).toBe(1);
+    const realGet = ddb.getItem.getMockImplementation();
+    ddb.getItem.mockImplementation(async (c: unknown, t: string, k: string) => {
+      const row = await realGet(c, t, k);
+      if (k !== key) return row;
+      const { placements: _drop, ...before } = row;
+      return before;
+    });
+    ddb.query.mockImplementation(async (c: unknown, t: string, prefix: string, ...rest: unknown[]) =>
+      (prefix.startsWith('RES_BED_HOLD#') ? { items: [], hasMore: false } : realQuery(c, t, prefix, ...rest)));
+    expect(await code(svc.updateResidence(SCHOOL, residenceId, { isActive: false }, ctx))).toBe('RESIDENTIAL_CHANGED');
+    ddb.getItem.mockImplementation(realGet);
+    ddb.query.mockImplementation(realQuery);
+    expect(ddb.rows.get(key).isActive).toBe(true);
+    expect(await code(svc.updateResidence(SCHOOL, residenceId, { name: 'Hostel A' }, ctx))).toBe('ok');
   });
 });

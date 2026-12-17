@@ -53,6 +53,8 @@ export interface ResidenceRow {
   restrictedTo?: string[];
   notes?: string;
   isActive: boolean;
+  /** Counts stays placed here, so a closure racing a placement sees it. */
+  placements?: number;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -191,8 +193,11 @@ export class ResidentialService {
       if (dto.restrictedTo.length) next.restrictedTo = [...new Set(dto.restrictedTo)];
       else delete next.restrictedTo;
     }
+    const placed = current.placements === undefined
+      ? { ConditionExpression: 'updatedAt = :was AND attribute_not_exists(#p)', ExpressionAttributeValues: { ':was': current.updatedAt } }
+      : { ConditionExpression: 'updatedAt = :was AND #p = :seen', ExpressionAttributeValues: { ':was': current.updatedAt, ':seen': current.placements } };
     await this.audit.commit(client, context, [
-      { Put: { TableName: this.table, Item: next, ConditionExpression: 'updatedAt = :was', ExpressionAttributeValues: { ':was': current.updatedAt } } },
+      { Put: { TableName: this.table, Item: next, ...placed, ExpressionAttributeNames: { '#p': 'placements' } } },
     ], [{
       schoolId, action: 'residence.updated', target: { type: 'residence', id: residenceId },
       before: { name: current.name, restrictedTo: current.restrictedTo, isActive: current.isActive },
@@ -321,6 +326,7 @@ export class ResidentialService {
     }
     const now = new Date().toISOString();
     const next = this.newStay(schoolId, current.studentId, { ...dto, bed }, dto.date, now, context, { reason: dto.reason, movedFromResidencyId: current.residencyId });
+    const openLeave = await this.dynamoDb.getItem<{ leaveId: string }>(client, context.tenantId, ResidentialKeys.openLeave(schoolId, current.studentId));
     try {
       await this.audit.commit(client, context, [
         this.endUpdate(current, dto.date, 'moved', now, context, next.residencyId),
@@ -335,6 +341,16 @@ export class ResidentialService {
           },
         },
         ...unchanged,
+        openLeave
+          ? {
+            Update: {
+              TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.leave(schoolId, openLeave.leaveId) },
+              UpdateExpression: 'SET residencyId = :next, residenceId = :res, updatedAt = :now',
+              ConditionExpression: 'residencyId = :was',
+              ExpressionAttributeValues: { ':next': next.residencyId, ':res': next.residenceId, ':now': now, ':was': current.residencyId },
+            },
+          }
+          : { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.openLeave(schoolId, current.studentId) }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       ], [{
         schoolId, action: 'residency.moved', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
@@ -431,10 +447,19 @@ export class ResidentialService {
     if (room.status !== 'available') throw new ConflictException({ code: 'ROOM_UNAVAILABLE', message: 'The room is under maintenance' });
     const bed = room.beds.find((b) => b.toUpperCase() === place.bed.trim().toUpperCase());
     if (!bed) throw new NotFoundException({ code: 'BED_NOT_FOUND', message: `Bed ${place.bed} is not in room ${room.name}`, meta: { beds: room.beds } });
-    const same = (entityKey: string, updatedAt: string): TransactItem => ({
-      ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey }, ConditionExpression: 'updatedAt = :was', ExpressionAttributeValues: { ':was': updatedAt } },
-    });
-    return { bed, unchanged: [same(room.entityKey, room.updatedAt), same(residence.entityKey, residence.updatedAt)] };
+    return {
+      bed,
+      unchanged: [
+        { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: room.entityKey }, ConditionExpression: 'updatedAt = :was', ExpressionAttributeValues: { ':was': room.updatedAt } } },
+        {
+          Update: {
+            TableName: this.table, Key: { tenantId: context.tenantId, entityKey: residence.entityKey },
+            UpdateExpression: 'ADD #p :one', ConditionExpression: 'updatedAt = :was',
+            ExpressionAttributeNames: { '#p': 'placements' }, ExpressionAttributeValues: { ':was': residence.updatedAt, ':one': 1 },
+          },
+        },
+      ],
+    };
   }
 
   private async activeStay(client: Client, schoolId: string, residencyId: string, context: RequestContext): Promise<ResidencyRow> {
