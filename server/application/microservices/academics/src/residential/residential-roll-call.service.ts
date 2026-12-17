@@ -77,7 +77,7 @@ export class ResidentialRollCallService {
 
   async sheet(schoolId: string, residenceId: string, rawDate: string, rawSession: string, context: RequestContext): Promise<RollCallSheetResponseDto> {
     const { date, session } = this.key(rawDate, rawSession);
-    const client = await this.gate(schoolId, context);
+    const client = this.residential.keeps(await this.gate(schoolId, context), residenceId);
     const timeZone = await this.timeZone(context);
     await this.residenceOf(client, schoolId, residenceId, context);
     const [roster, row] = await Promise.all([
@@ -90,7 +90,7 @@ export class ResidentialRollCallService {
 
   async save(schoolId: string, residenceId: string, rawDate: string, rawSession: string, dto: SaveRollCallDto, context: RequestContext): Promise<RollCallSheetResponseDto> {
     const { date, session } = this.key(rawDate, rawSession);
-    const client = await this.gate(schoolId, context);
+    const client = this.residential.keeps(await this.gate(schoolId, context), residenceId);
     const timeZone = await this.timeZone(context);
     if (date > localIsoDate(timeZone)) {
       throw new BadRequestException({ code: 'ROLL_CALL_FUTURE', message: 'A roll call cannot be taken for a later date' });
@@ -147,13 +147,13 @@ export class ResidentialRollCallService {
 
   /** Students marked absent with no leave covering the night, and open residences whose roll call is missing. */
   async alerts(schoolId: string, query: RollCallAlertsQueryDto, context: RequestContext): Promise<RollCallAlertsResponseDto> {
-    const client = await this.gate(schoolId, context);
+    const { client, wardenOf } = await this.gate(schoolId, context);
     const timeZone = await this.timeZone(context);
     const [residences, stays] = await Promise.all([
       this.residential.all<ResidenceRow>(client, ResidentialKeys.residencePrefix(schoolId), context),
       this.residential.all<ResidencyRow>(client, ResidentialKeys.residencyPrefix(schoolId), context),
     ]);
-    const open = residences.filter((r) => r.isActive).sort((a, b) => a.name.localeCompare(b.name));
+    const open = residences.filter((r) => r.isActive && (!wardenOf || wardenOf.has(r.residenceId))).sort((a, b) => a.name.localeCompare(b.name));
     const present = stays.filter((s) => stayCovers(s, query.date));
     const residents = (id: string) => present.filter((s) => s.residenceId === id);
     const occupied = open.filter((r) => residents(r.residenceId).length > 0);
@@ -179,11 +179,12 @@ export class ResidentialRollCallService {
 
   // ── helpers ─────────────────────────────────────────────────────────
 
-  private async gate(schoolId: string, context: RequestContext): Promise<Client> {
+  /** Flag, then a residential manager or a warden (who works only in the residences they keep). */
+  private async gate(schoolId: string, context: RequestContext): Promise<{ client: Client; wardenOf: Set<string> | null }> {
     if (!(await academicFlagOn('acadRollCall', context.tenantId))) {
       throw new ConflictException({ code: 'ROLL_CALL_DISABLED', message: 'Roll call is not turned on for this tenant', meta: { flag: 'acadRollCall' } });
     }
-    return this.residential.gate(schoolId, context);
+    return this.residential.access(schoolId, context);
   }
 
   private key(date: string, session: string): { date: string; session: Session } {

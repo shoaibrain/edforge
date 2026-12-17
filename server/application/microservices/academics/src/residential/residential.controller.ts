@@ -10,6 +10,7 @@ import type { ResidenceOccupancyResponseDto, ResidenceResponseDto, ResidencyResp
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { ResidenceWardenAccess } from '../common/decorators/residence-warden-access.decorator';
 import type { RequestContext } from '../common/entities/base.entity';
 import {
   CancelResidentialLeaveDtoZ,
@@ -47,6 +48,7 @@ export class ResidentialController {
 
   @Get('residences')
   @RequirePermission({ resource: 'students', action: 'view' })
+  @ResidenceWardenAccess()
   listResidences(@Param('schoolId', ParseUUIDPipe) schoolId: string, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidenceResponseDto[]> {
     return this.residential.listResidences(schoolId, contextOf(tenant, req));
   }
@@ -78,6 +80,7 @@ export class ResidentialController {
 
   @Get('residences/:residenceId/occupancy')
   @RequirePermission({ resource: 'students', action: 'view' })
+  @ResidenceWardenAccess()
   occupancy(
     @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('residenceId', ParseUUIDPipe) residenceId: string,
     @TenantCredentials() tenant: TenantContext, @Req() req: Request,
@@ -87,6 +90,7 @@ export class ResidentialController {
 
   @Get('residencies')
   @RequirePermission({ resource: 'students', action: 'view' })
+  @ResidenceWardenAccess()
   listResidencies(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Query() query: ListResidenciesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidencyResponseDto[]> {
     return this.residential.listResidencies(schoolId, query, contextOf(tenant, req));
   }
@@ -130,6 +134,7 @@ export class ResidentialController {
 
   @Get('residential-leaves')
   @RequirePermission({ resource: 'students', action: 'view' })
+  @ResidenceWardenAccess()
   listLeaves(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Query() query: ListResidentialLeavesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidentialLeaveResponseDto[]> {
     return this.leaves.list(schoolId, query, contextOf(tenant, req));
   }
@@ -153,6 +158,7 @@ export class ResidentialController {
   @Post('residential-leaves/:leaveId/out')
   @HttpCode(HttpStatus.OK)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @ResidenceWardenAccess()
   leaveOut(
     @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
     @Body() dto: ResidentialLeaveMovementDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
@@ -163,6 +169,7 @@ export class ResidentialController {
   @Post('residential-leaves/:leaveId/return')
   @HttpCode(HttpStatus.OK)
   @RequirePermission({ resource: 'students', action: 'edit' })
+  @ResidenceWardenAccess()
   leaveReturn(
     @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
     @Body() dto: ResidentialLeaveMovementDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
