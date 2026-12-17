@@ -23,6 +23,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentDocumentsController } from './student-documents.controller';
 import { StudentDocumentsService } from './student-documents.service';
+import { StudentDocumentPhotoController } from './student-document-photo.controller';
+import { StudentDocumentPhotoService } from './student-document-photo.service';
 import { GuardianConsentController } from './guardian-consent.controller';
 import { GuardianConsentService } from './guardian-consent.service';
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
@@ -60,7 +62,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, GuardianConsentController, InquiriesController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, StudentDocumentPhotoController, GuardianConsentController, InquiriesController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -74,6 +76,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     IdentityClientService,
     DataScopeService,
     StudentDocumentsService,
+    StudentDocumentPhotoService,
     GuardianConsentService,
     { provide: DocumentObjectStorage, useFactory: () => new DocumentObjectStorage(AcademicFileStorageService.vendedClient) },
     PermissionGuard,
