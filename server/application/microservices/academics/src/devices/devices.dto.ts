@@ -1,3 +1,4 @@
+import { ATTENDANCE_SCAN_MAX } from '@aibrains/shared-types';
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
 import { CREDENTIAL_KINDS, MAPPED_KINDS } from './devices-rules';
@@ -48,7 +49,8 @@ export const removeCredentialQuerySchema = z.object({
   value: z.string().trim().min(1).max(80),
 });
 
-export const DEVICE_EVENT_MAX = 100;
+/** The scan path's own batch cap, so a full cold batch stays inside API Gateway's 29 s. */
+export const DEVICE_EVENT_MAX = ATTENDANCE_SCAN_MAX;
 
 export const deviceEventSchema = z.object({
   /** The device's own id for the read, unique per device and sent again on every retry. */
