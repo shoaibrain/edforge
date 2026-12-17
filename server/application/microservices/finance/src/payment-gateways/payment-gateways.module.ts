@@ -3,6 +3,7 @@ import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
 import { PaymentGatewaysController } from './payment-gateways.controller';
 import { PaymentGatewaysService } from './payment-gateways.service';
+import { GatewaySecretsService } from './gateway-secrets.service';
 import { EsewaAdapter } from './adapters/esewa.adapter';
 import { KhaltiAdapter } from './adapters/khalti.adapter';
 import { GatewayAdapterRegistryService } from './adapters/gateway-adapter-registry.service';
@@ -17,6 +18,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
   controllers: [PaymentGatewaysController],
   providers: [
     PaymentGatewaysService,
+    GatewaySecretsService,
     EsewaAdapter,
     KhaltiAdapter,
     GatewayAdapterRegistryService,
@@ -26,6 +28,6 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
     PermissionGuard,
     FinanceStaffGuard,
   ],
-  exports: [PaymentGatewaysService, GatewayAdapterRegistryService],
+  exports: [PaymentGatewaysService, GatewaySecretsService, GatewayAdapterRegistryService],
 })
 export class PaymentGatewaysModule {}
