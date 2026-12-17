@@ -13,7 +13,6 @@ export const UPLOAD_URL_SECONDS = 300;
 /** A signed read is short because every issue is audited and a leaked link should die fast. */
 export const DOWNLOAD_URL_SECONDS = 120;
 export const SCAN_TAG = 'scan';
-
 export type DocumentScanState = 'clean' | 'infected' | 'rejected' | 'pending';
 export type StoredDocumentStatus = 'pending' | 'scanning' | 'ready' | 'quarantined';
 
@@ -97,7 +96,7 @@ export class DocumentObjectStorage {
     const scan: DocumentScanState = value === 'clean' || value === 'infected' || value === 'rejected' ? value : 'pending';
     if (scan !== 'clean') return { scan };
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    return { contentType: head.ContentType, contentLength: head.ContentLength, scan };
+    return { contentType: head.ContentType, contentLength: uploadedLength(head.ContentLength, head.Metadata), scan };
   }
 
   /** The first bytes of a clean object (S3 refuses an unscanned one), for the type check. */
@@ -106,6 +105,17 @@ export class DocumentObjectStorage {
     const out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, Range: `bytes=0-${count - 1}` }));
     return out.Body ? out.Body.transformToByteArray() : new Uint8Array();
   }
+}
+
+/**
+ * #1844 D3: the scanner rewrites an image without its location metadata and
+ * records the uploaded length, so the size the upload announced still matches.
+ * S3 already held the upload to its signed length.
+ */
+export function uploadedLength(stored: number | undefined, metadata: Record<string, string> | undefined): number | undefined {
+  if (metadata?.['edforge-processed'] !== '1') return stored;
+  const source = Number(metadata['edforge-source-length']);
+  return Number.isSafeInteger(source) && source > 0 ? source : stored;
 }
 
 function isMissing(error: unknown): boolean {

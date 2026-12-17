@@ -94,10 +94,13 @@ export class DocumentsStorage extends Construct {
       code: lambda.DockerImageCode.fromImageAsset(image, { cmd: ['index.handler'] }),
       deadLetterQueue: deadLetters,
       retryAttempts: 2,
-      description: 'ClamAV scan of an uploaded document; tags the object scan=clean|infected|rejected. Untagged objects are unreadable.',
+      description: 'ClamAV scan, byte-type check, image location strip and 96px copy of an uploaded document; tags it scan=clean|infected|rejected. Untagged objects are unreadable.',
     });
+    // #1844 D3: it reads the exact version it scans, tags that version, rewrites an image without
+    // its location metadata (in place, If-Match) and writes the 96px copy under .../derived/.
+    // Still no delete and no list.
     this.scanFunction.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject', 's3:PutObjectTagging'],
+      actions: ['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject', 's3:PutObjectTagging', 's3:PutObjectVersionTagging'],
       resources: [`${this.bucket.bucketArn}/tenants/*/documents/*`],
     }));
     this.scanFunction.addToRolePolicy(new iam.PolicyStatement({

@@ -4,6 +4,7 @@ import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, PutObjectTaggingCommand, S3Client } from '@aws-sdk/client-s3';
+import { processClean } from './process';
 import {
   DEFINITIONS_PREFIX, DEFINITION_FILES, MAX_SCAN_BYTES, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
 } from './scan-core';
@@ -25,8 +26,8 @@ function run(cmd: string, args: string[]): Promise<{ code: number | null; out: s
   });
 }
 
-async function download(bucket: string, key: string, to: string): Promise<string | undefined> {
-  const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+async function download(bucket: string, key: string, to: string, versionId?: string): Promise<string | undefined> {
+  const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: versionId }));
   await pipeline(res.Body as Readable, createWriteStream(to));
   return res.ETag;
 }
@@ -42,35 +43,64 @@ async function ensureDefinitions(bucket: string): Promise<void> {
   }
 }
 
-export async function scanOne(bucket: string, key: string): Promise<ScanVerdict> {
+interface ScannedObject {
+  verdict: ScanVerdict;
+  bytes?: Buffer;
+  contentType?: string;
+  etag?: string;
+  versionId?: string;
+  metadata?: Record<string, string>;
+}
+
+/** Scans the version the HEAD saw; a clean result keeps its bytes for the post-scan steps. */
+export async function scanOne(bucket: string, key: string): Promise<ScannedObject> {
   const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-  if ((head.ContentLength ?? 0) > MAX_SCAN_BYTES) return 'rejected';
+  const facts = { contentType: head.ContentType, etag: head.ETag, versionId: head.VersionId, metadata: head.Metadata };
+  if ((head.ContentLength ?? 0) > MAX_SCAN_BYTES) return { verdict: 'rejected', ...facts };
   await ensureDefinitions(bucket);
   const work = `/tmp/scan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   await mkdir(work, { recursive: true });
   try {
     const file = `${work}/object`;
-    await download(bucket, key, file);
+    await download(bucket, key, file, head.VersionId);
     const { code, out } = await run('clamscan', ['--database', DB_DIR, '--no-summary', '--max-filesize=30M', '--max-scansize=60M', file]);
     const verdict = verdictFromExit(code);
     if (verdict === 'error') console.error(JSON.stringify({ msg: 'clamscan failed', code, out: out.slice(0, 500) }));
-    return verdict;
+    return { verdict, ...facts, ...(verdict === 'clean' && { bytes: await readFile(file) }) };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
 }
 
-/** S3 ObjectCreated: tag the object so the service can tell clean from anything else. Errors throw so Lambda retries and then dead-letters. */
+/**
+ * S3 ObjectCreated: scan, then (clean only) check the bytes and clean up
+ * images (process.ts) before the clean tag. Tags name the scanned version, so
+ * a newer upload that raced this one is never marked by it. Errors throw so
+ * Lambda retries and then dead-letters.
+ */
 export async function handler(event: S3Event): Promise<void> {
   for (const rec of event.Records ?? []) {
     const bucket = rec.s3.bucket.name;
     const key = decodeS3Key(rec.s3.object.key);
     if (!isScannable(key)) continue;
-    const verdict = await scanOne(bucket, key);
-    if (verdict === 'error') throw new Error(`scan failed for an object in ${bucket}`);
-    await s3.send(new PutObjectTaggingCommand({ Bucket: bucket, Key: key, Tagging: { TagSet: [tagFor(verdict)] } }));
-    console.log(JSON.stringify({ msg: 'scanned', verdict, key: key.replace(/^tenants\/[^/]+\//, 'tenants/*/') }));
+    const scanned = await scanOne(bucket, key);
+    if (scanned.verdict === 'error') throw new Error(`scan failed for an object in ${bucket}`);
+    let verdict: string = scanned.verdict;
+    let detail: Record<string, unknown> = {};
+    if (scanned.verdict === 'clean' && scanned.bytes) {
+      const outcome = await processClean(s3, { bucket, key, bytes: scanned.bytes, contentType: scanned.contentType, etag: scanned.etag, versionId: scanned.versionId, metadata: scanned.metadata });
+      verdict = outcome.verdict;
+      detail = outcome.verdict === 'clean' ? { rewritten: outcome.rewritten, thumbnail: outcome.thumbnail } : outcome.verdict === 'rejected' ? { reason: outcome.reason } : {};
+      if (outcome.verdict === 'rejected') await tag(bucket, key, scanned.versionId, 'rejected');
+    } else {
+      await tag(bucket, key, scanned.versionId, scanned.verdict);
+    }
+    console.log(JSON.stringify({ msg: 'scanned', verdict, ...detail, key: key.replace(/^tenants\/[^/]+\//, 'tenants/*/') }));
   }
+}
+
+async function tag(bucket: string, key: string, versionId: string | undefined, verdict: ScanVerdict): Promise<void> {
+  await s3.send(new PutObjectTaggingCommand({ Bucket: bucket, Key: key, VersionId: versionId, Tagging: { TagSet: [tagFor(verdict)] } }));
 }
 
 /** Scheduled: freshclam into /tmp, then store any changed definition file back to S3. */
