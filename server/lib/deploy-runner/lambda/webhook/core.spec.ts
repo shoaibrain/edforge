@@ -30,7 +30,7 @@ const cfg: Config = {
 };
 
 function fakeDeps(builds: BuildInfo[] = []) {
-  const started: Array<{ sourceVersion: string; env: Record<string, string> }> = [];
+  const started: Array<{ sourceVersion: string; env: Record<string, string>; computeType?: string }> = [];
   const replies: string[] = [];
   const records = new Map<string, string>();
   let replyFails = false;
@@ -568,12 +568,80 @@ describe('handleAgentTrigger', () => {
     });
   });
 
-  it('starts a read-only inspect for the agent', async () => {
+  it('starts a read-only inspect for the agent on the small machine', async () => {
     const { deps, started, replies } = fakeDeps();
     const res = await handleAgentTrigger(ev({ ...good, command: '/deploy inspect dlq' }), cfg, deps);
     expect(res.statusCode).toBe(202);
     expect(started[0].env).toMatchObject({ MODE: 'inspect', INSPECT_CHECK: 'dlq', ALLOW_IAM_CHANGES: 'false', ALLOW_DDB_CHANGES: 'false' });
+    expect(started[0].computeType).toBe('BUILD_GENERAL1_SMALL');
     expect(replies.join('\n')).toContain('Started **inspect** build');
+  });
+
+  describe('duplicate builds', () => {
+    const inspect = (over: Partial<BuildInfo>): BuildInfo => ({
+      id: 'edforge-deploy-runner:inspect-1', number: 150, status: 'SUCCEEDED', startTimeMs: NOW - 5 * 60_000,
+      env: { MODE: 'inspect', INSPECT_CHECK: 'cost' }, ...over,
+    });
+    const diff = (over: Partial<BuildInfo>, env: Record<string, string> = {}): BuildInfo => ({
+      id: 'edforge-deploy-runner:diff-q', number: 151, status: 'IN_PROGRESS',
+      phases: [{ phaseType: 'SUBMITTED', phaseStatus: 'SUCCEEDED' }, { phaseType: 'QUEUED' }],
+      env: { MODE: 'diff', STACKS: 'tenant-template-stack-basic', GIT_REF: 'main', ALLOW_IAM_CHANGES: 'false', ALLOW_DDB_CHANGES: 'false', ...env },
+      ...over,
+    });
+
+    it('reuses an inspect of the same check that is running or succeeded in the last 10 minutes', async () => {
+      for (const twin of [inspect({}), inspect({ status: 'IN_PROGRESS', startTimeMs: NOW - 60 * 60_000 })]) {
+        const { deps, started, replies } = fakeDeps([twin]);
+        const res = await handleAgentTrigger(ev({ ...good, command: '/deploy inspect cost' }), cfg, deps);
+        expect(res.statusCode).toBe(200);
+        expect(started).toHaveLength(0);
+        expect(replies.join('\n')).toContain('Not started: inspect build #150');
+      }
+    });
+
+    it('runs an inspect again for another check, after 10 minutes, or after a failure', async () => {
+      for (const other of [
+        inspect({ env: { MODE: 'inspect', INSPECT_CHECK: 'logs' } }),
+        inspect({ startTimeMs: NOW - 11 * 60_000 }),
+        inspect({ status: 'FAILED' }),
+      ]) {
+        const { deps, started } = fakeDeps([other]);
+        expect((await handleAgentTrigger(ev({ ...good, command: '/deploy inspect cost' }), cfg, deps)).statusCode).toBe(202);
+        expect(started).toHaveLength(1);
+      }
+    });
+
+    it('does not queue a second identical diff while one is still queued, and points at it', async () => {
+      const { deps, started, replies } = fakeDeps([diff({})]);
+      const res = await handleAgentTrigger(ev(good), cfg, deps);
+      expect(res.statusCode).toBe(200);
+      expect(started).toHaveLength(0);
+      expect(replies.join('\n')).toContain('/deploy run tenant-template-stack-basic edforge-deploy-runner:diff-q');
+    });
+
+    it('starts a diff of main when the earlier one already started, finished, or differs', async () => {
+      for (const other of [
+        diff({ phases: [{ phaseType: 'SUBMITTED' }, { phaseType: 'QUEUED' }, { phaseType: 'PROVISIONING' }] }),
+        diff({ status: 'SUCCEEDED', phases: [] }),
+        diff({}, { STACKS: 'shared-infra-stack' }),
+        diff({}, { ALLOW_IAM_CHANGES: 'true' }),
+      ]) {
+        const { deps, started } = fakeDeps([other]);
+        expect((await handleAgentTrigger(ev(good), cfg, deps)).statusCode).toBe(202);
+        expect(started).toHaveLength(1);
+      }
+    });
+
+    it('reuses a running diff of the same pinned commit but never a finished one', async () => {
+      const sha = 'e'.repeat(40);
+      const body = `/deploy diff tenant-template-stack-basic ${sha}`;
+      const running = fakeDeps([diff({ status: 'IN_PROGRESS', phases: [{ phaseType: 'BUILD' }] }, { GIT_REF: sha })]);
+      expect((await handleRequest(signed(commentPayload({}, { body })), cfg, running.deps)).statusCode).toBe(200);
+      expect(running.started).toHaveLength(0);
+      const done = fakeDeps([diff({ status: 'SUCCEEDED', phases: [] }, { GIT_REF: sha })]);
+      expect((await handleRequest(signed(commentPayload({}, { body })), cfg, done.deps)).statusCode).toBe(202);
+      expect(done.started).toHaveLength(1);
+    });
   });
 
   it('refuses IAM and DynamoDB allow flags and refs other than main', async () => {
