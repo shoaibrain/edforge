@@ -85,3 +85,22 @@ export type IssuedDocumentListDto = z.infer<typeof issuedDocumentListSchema>;
 
 export const issuedDocumentDownloadSchema = z.object({ downloadUrl: z.string(), expiresIn: z.number().int() });
 export type IssuedDocumentDownloadDto = z.infer<typeof issuedDocumentDownloadSchema>;
+
+/** #1858 B6 — the most cards one request prints (about eleven A4 sheets). */
+export const ID_CARDS_MAX = 100;
+
+/** #1858 B6: student ID cards for a classroom, as a PDF. */
+export const idCardsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Comma-separated student ids: print only these. */
+  students: z
+    .string()
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).min(1).max(ID_CARDS_MAX))
+    .optional(),
+  /** `sheet`: nine cards to an A4 page, backs mirrored for duplex; `single`: one card-sized page per side. */
+  layout: z.enum(['sheet', 'single']).default('sheet'),
+  /** Printed as "Valid until"; default the end of the classroom's academic year. */
+  validUntil: dateSchema.optional(),
+});
+export type IdCardsQueryDto = z.infer<typeof idCardsQuerySchema>;

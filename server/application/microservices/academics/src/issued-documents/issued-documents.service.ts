@@ -350,7 +350,8 @@ export class IssuedDocumentsService {
     };
   }
 
-  private async look(schoolId: string, context: RequestContext): Promise<Look> {
+  /** The school's letterhead pieces for printing; each falls back when identity cannot answer. */
+  async look(schoolId: string, context: RequestContext): Promise<Look> {
     const [branding, template, school, timezone] = await Promise.all([
       this.identity.getBranding(schoolId, context).catch((err: unknown) => {
         this.logger.warn(`issued document: branding unavailable (${err instanceof Error ? err.message : String(err)}); printing without it`);
@@ -420,7 +421,7 @@ export class IssuedDocumentsService {
   }
 }
 
-interface Look {
+export interface Look {
   template: PdfTemplateConfig;
   timezone?: string;
   branding: Parameters<typeof renderCertificatePdf>[0]['branding'];

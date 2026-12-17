@@ -75,3 +75,5 @@ export { ClassListPdf, renderClassListPdf } from './documents/ClassListPdf';
 export type { ClassListTemplateConfig, ClassListDocumentData, ClassListRow } from './documents/ClassListPdf';
 export { CertificatePdf, renderCertificatePdf } from './documents/CertificatePdf';
 export type { CertificateDocumentData, CertificateKind } from './documents/CertificatePdf';
+export { IdCardPdf, renderIdCardPdf, CARD_WIDTH_PT, CARD_HEIGHT_PT, CARDS_PER_SHEET } from './documents/IdCardPdf';
+export type { IdCardData, IdCardDocumentData } from './documents/IdCardPdf';
