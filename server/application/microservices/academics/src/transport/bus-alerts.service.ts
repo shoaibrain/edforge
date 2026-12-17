@@ -8,7 +8,8 @@ import type { Student } from '../common/entities/student.entity';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { TransportKeys } from './transport-rules';
 import type { TransportRider, TransportRoute } from './transport.service';
-import { alertGuardians, stopsNear, type LocationFix } from './bus-tracking-rules';
+import type { LocationFix } from '@aibrains/shared-types';
+import { alertGuardians, stopsNear } from './bus-tracking-rules';
 import type { LiveTrip } from './bus-tracking.service';
 
 const SOURCE = 'transport.bus_alert';
