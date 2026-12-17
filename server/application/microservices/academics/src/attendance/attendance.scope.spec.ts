@@ -9,7 +9,7 @@ import { SectionAttendanceService } from '../section-attendance/section-attendan
 const ctx = { userId: 'u', tenantId: 't', email: '', role: 'TenantUser', jwtToken: 'j' };
 
 function build(inScope: boolean) {
-  const ddb = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn(), queryGSI: jest.fn() };
+  const ddb = { getClient: jest.fn().mockResolvedValue({}), query: jest.fn(), queryGSI: jest.fn(), getItem: jest.fn().mockResolvedValue(null) };
   const dataScope = {
     resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 'school-1', role: 'Principal' }),
     checkStudentInScope: jest.fn().mockResolvedValue(inScope),
@@ -33,6 +33,26 @@ describe('AttendanceService per-student reads — scope (CORE-2.B02b)', () => {
   });
 });
 
+
+describe('per-student reads with no schoolId (#1891)', () => {
+  it('check the scope at the student\'s own school', async () => {
+    const { svc, ddb, dataScope } = build(false);
+    ddb.getItem.mockResolvedValue({ studentId: 'student-1', primarySchoolId: 'school-9' });
+    await expect(svc.getStudentAttendance('student-1', '2026-01-01', '2026-01-31', ctx)).resolves.toEqual([]);
+    expect(dataScope.resolveScope).toHaveBeenCalledWith('u', 'school-9', ctx);
+    expect(ddb.queryGSI).not.toHaveBeenCalled();
+    const summary = await svc.getStudentAttendanceSummary('student-1', '', '', undefined, undefined, ctx);
+    expect(summary).toMatchObject({ totalDays: 0, attendanceRate: null });
+    expect(ddb.query).not.toHaveBeenCalled();
+  });
+
+  it('read nothing for an unknown student', async () => {
+    const { svc, ddb, dataScope } = build(true);
+    await expect(svc.getStudentAttendance('ghost', '2026-01-01', '2026-01-31', ctx)).resolves.toEqual([]);
+    expect(dataScope.resolveScope).not.toHaveBeenCalled();
+    expect(ddb.queryGSI).not.toHaveBeenCalled();
+  });
+});
 
 describe('SectionAttendanceService.getStudentSectionAttendance — scope (CORE-2.B02b)', () => {
   it('out of scope → []', async () => {
