@@ -35,8 +35,22 @@ describe('DocumentsStorage (#1842)', () => {
   it('the scan role can tag documents but cannot delete or list', () => {
     const json = JSON.stringify(t.toJSON());
     expect(json).toContain('s3:PutObjectTagging');
+    expect(json).not.toContain('s3:DeleteObjectVersion');
     expect(json).not.toContain('s3:DeleteObject');
     expect(json).not.toContain('s3:ListBucket');
+  });
+
+  it('#1844 D3: the scan role reads and tags the exact version and writes back under tenant document keys only', () => {
+    const policies = t.findResources('AWS::IAM::Policy');
+    const statements = Object.values(policies).flatMap((p) => (p as { Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown }> } } }).Properties.PolicyDocument.Statement);
+    const writes = statements.filter((st) => ([] as string[]).concat(st.Action).includes('s3:PutObjectTagging'));
+    expect(writes.length).toBeGreaterThan(0);
+    for (const st of writes) {
+      expect(JSON.stringify(st.Resource)).toContain('/tenants/*/documents/*');
+      expect(JSON.stringify(st.Resource)).not.toContain('_system');
+    }
+    const scan = writes.find((st) => ([] as string[]).concat(st.Action).includes('s3:GetObjectVersion'));
+    expect(([] as string[]).concat(scan!.Action).sort()).toEqual(['s3:GetObject', 's3:GetObjectTagging', 's3:GetObjectVersion', 's3:GetObjectVersionTagging', 's3:PutObject', 's3:PutObjectTagging', 's3:PutObjectVersionTagging']);
   });
 
   it('exposes one failure metric for the stack alarm and adds no alarm of its own', () => {

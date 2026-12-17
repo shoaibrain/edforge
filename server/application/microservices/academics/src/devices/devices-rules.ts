@@ -24,15 +24,17 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 
+import type { DeviceCredentialKind, DevicePersonType } from '@aibrains/shared-types';
+
 export const DeviceKeys = {
   device: (schoolId: string, deviceId: string) => `DEVICE#${schoolId}#${deviceId}`,
   devicePrefix: (schoolId: string) => `DEVICE#${schoolId}#`,
-  credential: (schoolId: string, kind: CredentialKind, value: string) => `DEVICE_CRED#${schoolId}#${kind}#${value}`,
-  credentialOf: (schoolId: string, personType: PersonType, personId: string, kind: CredentialKind, value: string) =>
+  credential: (schoolId: string, kind: DeviceCredentialKind, value: string) => `DEVICE_CRED#${schoolId}#${kind}#${value}`,
+  credentialOf: (schoolId: string, personType: DevicePersonType, personId: string, kind: DeviceCredentialKind, value: string) =>
     `DEVICE_CRED_OF#${schoolId}#${personType}#${personId}#${kind}#${value}`,
-  credentialsOfPrefix: (schoolId: string, personType: PersonType, personId: string) => `DEVICE_CRED_OF#${schoolId}#${personType}#${personId}#`,
-  punch: (schoolId: string, date: string, personType: PersonType, personId: string) => `DEVICE_PUNCH#${schoolId}#${date}#${personType}#${personId}`,
-  punchPrefix: (schoolId: string, date: string, personType: PersonType) => `DEVICE_PUNCH#${schoolId}#${date}#${personType}#`,
+  credentialsOfPrefix: (schoolId: string, personType: DevicePersonType, personId: string) => `DEVICE_CRED_OF#${schoolId}#${personType}#${personId}#`,
+  punch: (schoolId: string, date: string, personType: DevicePersonType, personId: string) => `DEVICE_PUNCH#${schoolId}#${date}#${personType}#${personId}`,
+  punchPrefix: (schoolId: string, date: string, personType: DevicePersonType) => `DEVICE_PUNCH#${schoolId}#${date}#${personType}#`,
 };
 
 /** About 13 months: the raw reads outlive the school year they explain, then expire. */
@@ -41,13 +43,6 @@ export const PUNCH_RETENTION_DAYS = 400;
 export function punchExpiry(date: string): number {
   return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000) + PUNCH_RETENTION_DAYS * 86_400;
 }
-
-export const CREDENTIAL_KINDS = ['rfid_card', 'biometric_id', 'qr'] as const;
-export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
-/** Kinds a school maps by hand; a QR code names its student itself (`edforge:student:<id>`). */
-export const MAPPED_KINDS = ['rfid_card', 'biometric_id'] as const;
-export type MappedKind = (typeof MAPPED_KINDS)[number];
-export type PersonType = 'student' | 'staff';
 
 /**
  * A card UID or enrolment number as stored: upper-case, with the spaces,

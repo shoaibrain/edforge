@@ -42,6 +42,7 @@
  *     scripts/smoke-tests/pilot-write-path.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import * as fs from 'fs';
 import axios from 'axios';
 import {
@@ -62,8 +63,7 @@ const RAW_TOKEN = fs.existsSync(JWT_FILE)
 const TOKEN = RAW_TOKEN.startsWith('Bearer ') ? RAW_TOKEN : `Bearer ${RAW_TOKEN}`;
 
 const BASE =
-  process.env.API_BASE ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('API_BASE');
 const TENANT_ID = process.env.TENANT_ID ?? '';
 const STAFF_ID = process.env.STAFF_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';

@@ -2,8 +2,8 @@
  * #1935 (C4.8) — live bus location: consent, trips, location ingest and who reads it.
  */
 import { TransportKeys } from './transport-rules';
-import { BUS_LOCATION_CONSENT_VERSION, BusKeys, TRIP_MAX_HOURS, fixStale, newestUsableFix, tripExpiry, tripOver } from './bus-tracking-rules';
-import { grantBusConsentSchema, tripLocationsSchema } from './bus-tracking.dto';
+import { BusKeys, RIDE_RETENTION_DAYS, TRIP_MAX_HOURS, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
+import { BUS_LOCATION_CONSENT_VERSION, boardingScansSchema, grantBusConsentSchema, tripLocationsSchema } from '@aibrains/shared-types';
 import { BusTrackingService } from './bus-tracking.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -22,6 +22,7 @@ const cancelled = (index: number) => Object.assign(new Error('cancelled'), {
   name: 'TransactionCanceledException',
   CancellationReasons: Array.from({ length: index + 1 }, (_, i) => ({ Code: i === index ? 'ConditionalCheckFailed' : 'None' })),
 });
+const alertsOf = (service: any) => service.alerts;
 const secondsAgo = (s: number) => new Date(Date.parse(NOW) - s * 1000).toISOString();
 
 beforeEach(() => jest.useFakeTimers({ now: new Date(NOW), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }));
@@ -52,7 +53,8 @@ function build(rows: Record<string, any>, opts: { staffId?: string | null; scope
     getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
     checkPermission: jest.fn().mockResolvedValue({ allowed: !!opts.manager }),
   };
-  return { service: new BusTrackingService(ddb, scope, audit, identity), ddb, audit, send, identity, scope };
+  const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {
@@ -192,6 +194,7 @@ describe('BusTrackingService', () => {
     expect(input.ConditionExpression).toBe('tripId = :trip AND driverUserId = :me AND (attribute_not_exists(recordedAt) OR recordedAt < :at)');
     expect(input.ExpressionAttributeValues).toMatchObject({ ':trip': TRIP, ':me': 'driver-user', ':at': secondsAgo(5), ':accuracyM': 12 });
     expect(audit.commit).not.toHaveBeenCalled();
+    expect(alertsOf(service).fixKept).toHaveBeenCalledWith(expect.anything(), ctx, expect.objectContaining({ tripId: TRIP }), expect.objectContaining({ recordedAt: secondsAgo(5) }));
   });
 
   it('a ping that is older than the kept fix, or has nothing usable, keeps nothing', async () => {
@@ -242,6 +245,7 @@ describe('BusTrackingService', () => {
     expect(bus).toMatchObject({ studentId: STUDENT, routeId: ROUTE, routeName: 'Route A', pickupStopId: 'chowk', stops });
     expect(bus!.trip).toEqual({ routeId: ROUTE, tripId: TRIP, direction: 'to_school', startedAt: secondsAgo(1800), position: { latitude: 28.97, longitude: 80.19, accuracyM: 8, recordedAt: secondsAgo(20) }, stale: false });
     expect(JSON.stringify(bus)).not.toContain('driver');
+    expect(bus!.ride).toBeNull();
     expect(scope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), STUDENT, expect.anything());
   });
 
@@ -263,5 +267,99 @@ describe('BusTrackingService', () => {
     expect((await school.service.liveForSchool(SCHOOL, ctx)).items.map((t) => t.tripId)).toEqual([TRIP]);
     expect(await code(build({}, { scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' } }).service.liveForSchool(SCHOOL, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
     expect(await code(build({}).service.liveForSchool(SCHOOL, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+  });
+});
+
+describe('boarding scans (C4.7)', () => {
+  const card = (id = STUDENT) => `edforge:student:${id}`;
+  const M1 = '11111111-0000-4000-8000-000000000001';
+  const M2 = '11111111-0000-4000-8000-000000000002';
+  const riderRows = (over: Record<string, any> = {}) => ({
+    [BusKeys.live(SCHOOL, ROUTE)]: live(),
+    [TransportKeys.rider(SCHOOL, ROUTE, STUDENT)]: { studentId: STUDENT, routeId: ROUTE },
+    ...over,
+  });
+  const scan = (over: object = {}) => ({ code: card(), event: 'boarded' as const, at: secondsAgo(60), mutationId: M1, ...over });
+
+  it('a batch holds 1 to 50 scans of boarded or dropped; a scan time inside the trip is usable', () => {
+    expect(boardingScansSchema.safeParse({ schoolId: SCHOOL, scans: [scan()] }).success).toBe(true);
+    expect(boardingScansSchema.safeParse({ schoolId: SCHOOL, scans: Array(51).fill(scan()) }).success).toBe(false);
+    expect(boardingScansSchema.safeParse({ schoolId: SCHOOL, scans: [scan({ event: 'present' })] }).success).toBe(false);
+    expect(boardingScansSchema.safeParse({ schoolId: SCHOOL, scans: [{ ...scan(), latitude: 1 }] }).success).toBe(false);
+    const now = new Date(NOW);
+    expect(scanTimeUsable(secondsAgo(60), secondsAgo(1800), now)).toBe(true);
+    expect(scanTimeUsable(secondsAgo(3000), secondsAgo(1800), now)).toBe(false);
+    expect(scanTimeUsable(secondsAgo(-300), secondsAgo(1800), now)).toBe(false);
+    expect(rideExpiry(NOW)).toBe(Date.parse(NOW) / 1000 + RIDE_RETENTION_DAYS * 86400);
+  });
+
+  it('the trip\'s driver records a rider boarding: first boarding kept, audited, no position, no roll call', async () => {
+    on();
+    const { service, audit, alerts: alertsOf } = build(riderRows());
+    const out = await service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [scan()] }, ctx);
+    expect(out.results).toEqual([{ mutationId: M1, studentId: STUDENT, result: 'recorded' }]);
+    const [, , items, events] = audit.commit.mock.calls[0];
+    const update = items[0].Update;
+    expect(update.Key).toEqual({ tenantId: 't', entityKey: BusKeys.ride(SCHOOL, TRIP, STUDENT) });
+    expect(update.ExpressionAttributeNames['#f']).toBe('boardedAt');
+    expect(update.ConditionExpression).toBe('attribute_not_exists(#f) OR #f > :at');
+    expect(update.ExpressionAttributeValues[':ttl']).toBe(rideExpiry(live().startedAt));
+    expect(JSON.stringify(items)).not.toMatch(/latitude|longitude/);
+    expect(alertsOf.rideRecorded).toHaveBeenCalledWith(expect.anything(), ctx, expect.objectContaining({ tripId: TRIP }), STUDENT, 'boarded', secondsAgo(60));
+    expect(events[0]).toMatchObject({ action: 'TRANSPORT_STUDENT_BOARDED', mutationId: M1, target: { type: 'student', id: STUDENT }, after: { tripId: TRIP, direction: 'to_school' } });
+  });
+
+  it('a drop keeps the last drop; a scan beaten by the kept time or a replay is kept, not an error', async () => {
+    on();
+    const drop = build(riderRows());
+    await drop.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [scan({ event: 'dropped', mutationId: M2 })] }, ctx);
+    const update = drop.audit.commit.mock.calls[0][2][0].Update;
+    expect(update.ExpressionAttributeNames['#f']).toBe('droppedAt');
+    expect(update.ConditionExpression).toBe('attribute_not_exists(#f) OR #f < :at');
+    expect(drop.audit.commit.mock.calls[0][3][0].action).toBe('TRANSPORT_STUDENT_DROPPED');
+
+    expect((await build(riderRows(), { commitError: cancelled(0) }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [scan()] }, ctx)).results[0].result).toBe('kept');
+    const replay = build(riderRows());
+    replay.audit.commit.mockResolvedValue('already-recorded');
+    expect((await replay.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [scan()] }, ctx)).results[0].result).toBe('kept');
+    expect(replay.alerts.rideRecorded).not.toHaveBeenCalled();
+  });
+
+  it('a bad card, a child not on this route, or a time outside the trip is refused per scan', async () => {
+    on();
+    const OFF = 'dddddddd-0000-4000-8000-000000000002';
+    const { service, audit, ddb } = build(riderRows());
+    const out = await service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [
+      scan({ code: 'hello' }),
+      scan({ code: card(OFF), mutationId: M2 }),
+      scan({ at: secondsAgo(3000) }),
+      scan({ code: card(OFF), event: 'dropped' }),
+    ] }, ctx);
+    expect(out.results.map((r) => r.code)).toEqual(['TRANSPORT_SCAN_CODE_INVALID', 'TRANSPORT_SCAN_NOT_ON_ROUTE', 'TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', 'TRANSPORT_SCAN_NOT_ON_ROUTE']);
+    expect(audit.commit).not.toHaveBeenCalled();
+    expect(ddb.getItem.mock.calls.filter((c: any[]) => c[2] === TransportKeys.rider(SCHOOL, ROUTE, OFF))).toHaveLength(1);
+  });
+
+  it('only the driver of the running trip scans; an ended or replaced trip is refused', async () => {
+    on();
+    const body = { schoolId: SCHOOL, scans: [scan()] };
+    expect(await code(build(riderRows()).service.recordBoarding(ROUTE, TRIP, body, { ...ctx, userId: 'someone' }))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    expect(await code(build(riderRows({ [BusKeys.live(SCHOOL, ROUTE)]: live({ tripId: 'newer' }) })).service.recordBoarding(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+    expect(await code(build(riderRows({ [BusKeys.live(SCHOOL, ROUTE)]: live({ startedAt: secondsAgo(TRIP_MAX_HOURS * 3600 + 5) }) })).service.recordBoarding(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+    expect(await code(build({}).service.recordBoarding(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+  });
+
+  it('the child\'s bus view shows when they got on and off the running trip, teachers included, never the position to teachers', async () => {
+    on();
+    const rows = {
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'chowk', dropStopId: 'gate' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(20) }),
+      [BusKeys.ride(SCHOOL, TRIP, STUDENT)]: { boardedAt: secondsAgo(600), ttl: 1 },
+    };
+    expect((await build(rows).service.forStudent(SCHOOL, STUDENT, ctx))!.ride).toEqual({ boardedAt: secondsAgo(600) });
+    const teacher = await build(rows, { scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' } }).service.forStudent(SCHOOL, STUDENT, ctx);
+    expect(teacher!.trip).toBeNull();
+    expect(teacher!.ride).toEqual({ boardedAt: secondsAgo(600) });
   });
 });
