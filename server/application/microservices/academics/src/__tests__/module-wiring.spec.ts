@@ -233,9 +233,9 @@ describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
   const grantsStaff = (module: any) => (Reflect.getMetadata('controllers', module) ?? []).some((controller: any) =>
     Object.getOwnPropertyNames(controller.prototype).some((name) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, controller.prototype[name])));
 
-  it('the classwork, grades and section-attendance routes carry @SectionStaffWrite()', () => {
+  it('the classwork, diary, grades and section-attendance routes carry @SectionStaffWrite()', () => {
     expect(consumerModules.filter(({ module }) => grantsStaff(module)).map(({ name }) => name).sort())
-      .toEqual(['ClassworkModule', 'GradesModule', 'SectionAttendanceModule']);
+      .toEqual(['ClassworkModule', 'DiaryModule', 'GradesModule', 'SectionAttendanceModule']);
   });
 
   it.each(consumerModules)('$name provides SectionStaffAuthorityService and its deps when a route carries @SectionStaffWrite()', ({ module }) => {
