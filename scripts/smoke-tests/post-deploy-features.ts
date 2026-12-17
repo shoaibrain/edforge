@@ -75,6 +75,7 @@ export interface Feature {
 }
 
 const school = { schoolId: '{schoolId}' };
+export const QA_TAG = 'QA post-deploy';
 
 // ---------------------------------------------------------------------------
 // Writes: every record is named `QA <runId>` and is cleaned up in `finally`
@@ -89,13 +90,18 @@ function check(area: string, name: string, r: ApiResult | boolean, want?: number
 async function tagsWrite(api: Api, c: Ctx): Promise<Check[]> {
   const base = `/academics/schools/${encodeURIComponent(c.schoolId)}`;
   const out: Check[] = [];
-  const tag = await api.post<{ tagId?: string; version?: number }>(`${base}/tags`, { name: `QA ${c.runId}`, color: '#336699' });
-  out.push(check('tags', 'POST /tags (create)', tag));
-  const tagId = tag.body?.tagId;
-  if (tagId) {
+  // One fixed QA tag, reused across runs: archived tags keep their name and count toward the school's 200.
+  const all = await api.get(`${base}/tags`, { includeArchived: 'true' });
+  const existing = itemsOf<{ tagId: string; name: string }>(all.body).find((t) => t.name === QA_TAG);
+  const tag = existing
+    ? await api.patch<{ tagId?: string }>(`${base}/tags/${existing.tagId}`, { status: 'active' })
+    : await api.post<{ tagId?: string }>(`${base}/tags`, { name: QA_TAG, color: '#336699', description: 'Post-deploy QA checks; archived between runs.' });
+  out.push(check('tags', existing ? 'PATCH /tags/{tagId} reactivate the QA tag' : 'POST /tags (create the QA tag)', tag));
+  const tagId = tag.body?.tagId ?? existing?.tagId;
+  if (tagId && ok(tag)) {
     try {
       const list = await api.get(`${base}/tags`);
-      out.push(check('tags', 'GET /tags lists the new tag', itemsOf<{ tagId: string }>(list.body).some((t) => t.tagId === tagId)));
+      out.push(check('tags', 'GET /tags lists the QA tag', itemsOf<{ tagId: string }>(list.body).some((t) => t.tagId === tagId)));
     } finally {
       out.push(check('tags', 'PATCH /tags/{tagId} archive (clean-up)', await api.patch(`${base}/tags/${tagId}`, { status: 'archived' })));
     }
