@@ -3,7 +3,7 @@
  * Cognito; the first sign-in moves a pending account to active (once);
  * JIT self-heal does not make a Cognito-disabled user active.
  */
-import { accountStatusOf, INVITE_VALID_DAYS, PRESENCE_MIN_INTERVAL_MS, recordPresence, recordSignIn } from './account-status';
+import { accountStatusOf, INVITE_VALID_DAYS, PRESENCE_MIN_INTERVAL_MS, recordJoined, recordPresence, recordSignIn } from './account-status';
 import { LifecycleTable } from '../staff/staff-lifecycle-table.fixture';
 
 const NOW = new Date('2026-11-17T10:00:00.000Z');
@@ -62,6 +62,24 @@ describe('recordSignIn (CORE-8.B01)', () => {
     await expect(recordSignIn(table as never, {} as never, T, 'u1', { now: NOW.toISOString() })).resolves.toMatchObject({ status: 'pending' });
   });
 
+  it('#1886: the activation hook runs on the first sign-in only, and not for a lost race', async () => {
+    const table = seed('pending');
+    const onActivated = jest.fn().mockResolvedValue(undefined);
+    await recordSignIn(table as never, {} as never, T, 'u1', { now: NOW.toISOString(), onActivated });
+    await recordSignIn(table as never, {} as never, T, 'u1', { now: daysAgo(-1), onActivated });
+    expect(onActivated).toHaveBeenCalledTimes(1);
+    expect(onActivated.mock.calls[0][0]).toMatchObject({ status: 'active', userId: 'u1' });
+
+    const raced = seed('pending');
+    const real = raced.updateItem.bind(raced);
+    jest.spyOn(raced, 'updateItem')
+      .mockImplementationOnce(real)
+      .mockRejectedValueOnce(Object.assign(new Error('cc'), { name: 'ConditionalCheckFailedException' }));
+    const lost = jest.fn();
+    await recordSignIn(raced as never, {} as never, T, 'u1', { now: NOW.toISOString(), onActivated: lost });
+    expect(lost).not.toHaveBeenCalled();
+  });
+
   it('CORE-8.B07: a user with no USER row gets no stub row; nothing is written', async () => {
     const table = new LifecycleTable();
     await expect(recordSignIn(table as never, {} as never, T, 'ghost', { ipAddress: '203.0.113.9', now: NOW.toISOString() })).resolves.toBeUndefined();
@@ -118,5 +136,26 @@ describe('recordPresence', () => {
     const out = await recordPresence(table as never, {} as never, T, 'ghost', NOW_MS);
     expect(out.recorded).toBe(false);
     expect(table.rows.size).toBe(0);
+  });
+});
+
+describe('recordJoined (#1886)', () => {
+  const T = 't1';
+  const joined = (table: LifecycleTable) => [...table.rows.values()].filter((r) => r.entityType === 'PEOPLE_AUDIT' && r.action === 'USER_JOINED');
+  const role = (schoolId: string, extra: Record<string, unknown> = {}) => ({ tenantId: T, entityKey: `USER#u1#ROLE#${schoolId}`, entityType: 'ROLE_ASSIGNMENT', userId: 'u1', schoolId, role: 'Teacher', isActive: true, ...extra });
+
+  it('writes one row per school where the user holds a live role, so each school\'s principal reads it', async () => {
+    const table = new LifecycleTable();
+    for (const r of [role('s1'), role('s2'), role('s3', { isActive: false }), role('s4', { expiresAt: daysAgo(1) })]) table.rows.set(`${T}|${r.entityKey}`, r);
+    await expect(recordJoined(table as never, {} as never, T, { userId: 'u1' }, NOW)).resolves.toBe(2);
+    const rows = joined(table);
+    expect(rows.map((r) => (r.subject as { schoolId?: string }).schoolId).sort()).toEqual(['s1', 's2']);
+    expect(rows[0]).toMatchObject({ target: { type: 'USER', id: 'u1' }, actor: { userId: 'u1', kind: 'user' }, after: { status: 'active' } });
+  });
+
+  it('writes one row with no school when the user holds no role yet', async () => {
+    const table = new LifecycleTable();
+    await expect(recordJoined(table as never, {} as never, T, { userId: 'u1' }, NOW)).resolves.toBe(1);
+    expect(joined(table)).toEqual([expect.objectContaining({ subject: { userId: 'u1' } })]);
   });
 });
