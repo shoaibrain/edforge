@@ -33,7 +33,7 @@ describe('OverdueDetectionService.runOnce', () => {
 });
 
 describe('PaymentSweepService.runOnce', () => {
-  const svc = (send: jest.Mock) => new PaymentSweepService(ddb(send), {} as never, {} as never);
+  const svc = (send: jest.Mock) => new PaymentSweepService(ddb(send), {} as never, {} as never, {} as never);
 
   it('reports a failed scan', async () => {
     expect(await svc(throttled()).runOnce()).toEqual({ processed: 0, expired: 0, completed: 0, error: 'Rate exceeded' });

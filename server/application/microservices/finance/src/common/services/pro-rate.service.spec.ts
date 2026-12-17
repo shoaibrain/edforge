@@ -8,7 +8,7 @@
  */
 
 import { bsToGregorian } from '@aibrains/shared-types';
-import { billedPeriodOf, planProRate, quartersOf, type ProRateFee, type ProRateJoin } from './pro-rate.service';
+import { billedPeriodOf, planProRate, quartersOf, termOfLabel, type ProRateFee, type ProRateJoin } from './pro-rate.service';
 
 const YEAR = { startDate: '2026-01-01', endDate: '2026-12-31' };
 const annual: ProRateFee = { feeStructureId: 'annual', amount: 12000, frequency: 'annual', proRateOnMidTermEntry: true };
@@ -267,5 +267,47 @@ describe('quartersOf', () => {
         expect.objectContaining({ reason: 'BEFORE_JOINING', feeStructureIds: ['fs-m'] }),
       ]);
     });
+  });
+});
+
+describe('termly fees on the school\'s own terms (#1515)', () => {
+  // A BS 2083 year with three terms, as identity stores them.
+  const terms = [
+    { name: 'First Terminal', shortName: 'T1', startDate: '2026-04-14', endDate: '2026-08-15' },
+    { name: 'Second Terminal', shortName: 'T2', startDate: '2026-08-16', endDate: '2026-12-15' },
+    { name: 'Final Terminal', startDate: '2026-12-16', endDate: '2027-04-13' },
+  ];
+  const year = { startDate: '2026-04-14', endDate: '2027-04-13', terms };
+  const termly: ProRateFee = { feeStructureId: 'exam', amount: 3000, frequency: 'term', proRateOnMidTermEntry: true };
+  // Joined 2026-09-01: 106 of the Second Terminal's 122 days remain; 3000 × 106 / 122 = 2606.56 billed.
+  const secondTermDiscount = [expect.objectContaining({ feeStructureId: 'exam', amount: 393.44, reason: expect.stringContaining('2026-08-16 to 2026-12-15') })];
+
+  it('the join term is pro-rated whichever way the period names it', () => {
+    for (const l of ['Second Terminal', 'second terminal', 'T2', 'Second Term', 'Term 2', 'October 2026']) {
+      expect({ l, ...planProRate([termly], year, joined('2026-09-01'), label(l)) }).toEqual({ l, discounts: secondTermDiscount, refusals: [], notices: [] });
+    }
+    expect(planProRate([termly], year, joined('2026-09-01'), { kind: 'joining' }).discounts).toEqual(secondTermDiscount);
+  });
+
+  it('later terms bill in full and an earlier term is refused', () => {
+    expect(planProRate([termly], year, joined('2026-09-01'), label('Final Terminal'))).toEqual({ discounts: [], refusals: [], notices: [] });
+    const before = planProRate([termly], year, joined('2026-09-01'), label('First Terminal'));
+    expect(before.refusals).toEqual([expect.objectContaining({ reason: 'BEFORE_JOINING', feeStructureIds: ['exam'] })]);
+  });
+
+  it('a period the terms cannot place, or a year with no terms, is refused, never billed in full', () => {
+    expect(planProRate([termly], year, joined('2026-09-01'), label('Q4')).refusals).toEqual([expect.objectContaining({ reason: 'PERIOD_NOT_MAPPED' })]);
+    const none = planProRate([termly], { startDate: year.startDate, endDate: year.endDate }, joined('2026-09-01'), label('Second Terminal'));
+    expect(none.refusals).toEqual([expect.objectContaining({ reason: 'PERIOD_NOT_MAPPED', message: expect.stringContaining('no terms are set') })]);
+  });
+
+  it('a student joining between terms pays the next term in full', () => {
+    const gap = { ...year, terms: [terms[0], { ...terms[1], startDate: '2026-09-10' }, terms[2]] };
+    expect(planProRate([termly], gap, joined('2026-09-01'), { kind: 'joining' }).discounts).toEqual([]);
+  });
+
+  it('termOfLabel names nothing for free text', () => {
+    expect(termOfLabel('Dashain fee', terms, year)).toBeUndefined();
+    expect(termOfLabel(undefined, terms, year)).toBeUndefined();
   });
 });
