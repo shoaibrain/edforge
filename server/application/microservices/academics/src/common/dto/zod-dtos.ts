@@ -510,3 +510,6 @@ export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateCla
 export class DiaryQueryDtoZ extends createZodDto(sharedTypes.diaryQuerySchema) {}
 export class DiarySchoolQueryDtoZ extends createZodDto(sharedTypes.diarySchoolQuerySchema) {}
 export class SaveDiaryEntryDtoZ extends createZodDto(sharedTypes.saveDiaryEntrySchema) {}
+export class LessonSchoolQueryDtoZ extends createZodDto(sharedTypes.lessonSchoolQuerySchema) {}
+export class CreateLessonDtoZ extends createZodDto(sharedTypes.createLessonSchema) {}
+export class UpdateLessonDtoZ extends createZodDto(sharedTypes.updateLessonSchema) {}
