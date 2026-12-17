@@ -51,6 +51,8 @@ export const studentDocumentResponseSchema = z.object({
   downloadUrl: z.string().optional(),
   /** #1850 — present and true while the document is on legal hold: it cannot be removed, and the retention sweep never deletes it. */
   legalHold: z.literal(true).optional(),
+  /** #1845 — the document this one replaced (that one is removed and can be restored within the recycle window). */
+  replacesDocumentId: z.string().uuid().optional(),
 });
 export type StudentDocumentResponseDto = z.infer<typeof studentDocumentResponseSchema>;
 

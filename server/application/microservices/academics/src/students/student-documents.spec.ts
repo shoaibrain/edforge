@@ -193,6 +193,49 @@ describe('StudentDocumentsService', () => {
     expect(await code(build(undefined, true, 'VicePrincipal').svc.add(SCHOOL, STUDENT, { ...body, documentType: 'medical' }, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
     expect(await code(build(undefined, true, 'Parent', 'student').svc.add(SCHOOL, STUDENT, body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
   });
+
+  it('replace adds the new file pending and removes the old one in one transaction with its audit row (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const b = build({ ...stored, status: 'ready' });
+    b.ddb.getTableName = jest.fn(() => 'tbl');
+    const res = await b.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx);
+    expect(res.document).toMatchObject({ status: 'pending', replacesDocumentId: 'd1', documentType: 'birth_certificate' });
+    expect(res.document.documentId).not.toBe('d1');
+    const [, , items, events] = b.audit.commit.mock.calls[0];
+    expect(items[0].Put).toMatchObject({ TableName: 'tbl', ConditionExpression: 'attribute_not_exists(entityKey)', Item: expect.objectContaining({ replacesDocumentId: 'd1' }) });
+    expect(items[1].Update.Key).toEqual({ tenantId: 't', entityKey: 'STUDENT_DOCUMENT#x' });
+    expect(items[1].Update.UpdateExpression).toContain('isActive = :off, removedAt = :now, replacedBy = :new');
+    expect(items[1].Update.ConditionExpression).toContain('#version = :v AND isActive = :on');
+    expect(items[1].Update.ExpressionAttributeValues).toMatchObject({ ':v': 1, ':new': res.document.documentId });
+    expect(events).toEqual([expect.objectContaining({ action: 'student_document.replaced', target: { type: 'student_document', id: 'd1' } })]);
+    expect(b.ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('replace refuses another kind, a held document, a role that cannot upload the kind, and a race (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    expect(await code(build({ ...stored, status: 'ready' }).svc.replace(SCHOOL, STUDENT, 'd1', { ...body, documentType: 'transfer_certificate' }, ctx))).toBe('DOCUMENT_TYPE_MISMATCH');
+    expect(await code(build({ ...stored, legalHold: true }).svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_ON_LEGAL_HOLD');
+    expect(await code(build(stored, true, 'Teacher', 'section').svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+    const raced = build(stored);
+    raced.ddb.getTableName = jest.fn(() => 'tbl');
+    raced.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+    expect(await code(raced.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_CHANGED');
+    expect(await code(build({ ...stored, isActive: false }).svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_NOT_FOUND');
+  });
+
+  it('restore brings back a removed document, drops removedAt and replacedBy, and audits it; a live one is returned as is (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const b = build({ ...stored, status: 'ready', isActive: false, removedAt: '2026-12-01T00:00:00.000Z', replacedBy: 'd2' });
+    await b.svc.restore(SCHOOL, STUDENT, 'd1', ctx);
+    const [, , , expr, values] = b.ddb.updateItem.mock.calls[0];
+    expect(expr).toMatch(/^SET #isActive = :isActive, .* REMOVE removedAt, replacedBy$/);
+    expect(values).toMatchObject({ ':isActive': true, ':v': 1 });
+    expect(b.audit.commit.mock.calls[0][3]).toEqual([expect.objectContaining({ action: 'student_document.restored' })]);
+    const live = build({ ...stored, status: 'ready' });
+    expect((await live.svc.restore(SCHOOL, STUDENT, 'd1', ctx)).documentId).toBe('d1');
+    expect(live.ddb.updateItem).not.toHaveBeenCalled();
+    expect(await code(build({ ...stored, isActive: false }, true, 'Parent', 'student').svc.restore(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
+  });
 });
 
 describe('student documents role table', () => {
@@ -206,5 +249,7 @@ describe('student documents role table', () => {
     expect(allowed(await run(StudentDocumentsController.prototype.add, { body: {} }))).toEqual(writers);
     expect(allowed(await run(StudentDocumentsController.prototype.complete))).toEqual(writers);
     expect(allowed(await run(StudentDocumentsController.prototype.remove))).toEqual(writers);
+    expect(allowed(await run(StudentDocumentsController.prototype.replace, { body: {} }))).toEqual(writers);
+    expect(allowed(await run(StudentDocumentsController.prototype.restore))).toEqual(writers);
   });
 });
