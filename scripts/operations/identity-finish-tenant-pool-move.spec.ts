@@ -94,9 +94,15 @@ describe('#1785 finish a tenant pool move', () => {
           return {};
         }),
       };
-      const ssm = { send: jest.fn(async () => ({ Parameter: { Value: JSON.stringify({ userPoolId: 'own', appClientId: 'c', tenantId: T }) } })) };
+      const parameter = { value: JSON.stringify({ userPoolId: 'own', appClientId: 'c', tenantId: T, migrating: true }) };
+      const ssm = {
+        send: jest.fn(async (cmd: { constructor: { name: string }; input: { Value?: string } }) => {
+          if (cmd.constructor.name === 'PutParameterCommand') parameter.value = cmd.input.Value!;
+          return { Parameter: { Value: parameter.value } };
+        }),
+      };
       const cfn = { send: jest.fn(async () => ({ Stacks: [{ Outputs: [{ OutputKey: 'TenantUserpoolId', OutputValue: 'shared' }] }] })) };
-      return { clients: { cognito, ssm, cfn }, tenantPool, groupMembers, sharedEnabled, sent };
+      return { clients: { cognito, ssm, cfn }, tenantPool, groupMembers, sharedEnabled, sent, parameter };
     }
 
     function unpublish(w: ReturnType<typeof world>) {
@@ -123,14 +129,18 @@ describe('#1785 finish a tenant pool move', () => {
       expect((fs.statSync(statePath(dir, T)).mode & 0o777).toString(8)).toBe('600');
 
       expect(await run(args('dry-run'), w.clients, () => undefined)).toBe(2);
+      expect(JSON.parse(w.parameter.value).migrating).toBe(true);
       expect(await run(args('retire-shared'), w.clients, () => undefined)).toBe(0);
       expect([...w.sharedEnabled.values()]).toEqual([false, false]);
+      expect(JSON.parse(w.parameter.value)).toEqual({ userPoolId: 'own', appClientId: 'c', tenantId: T });
+      expect(await run(args('dry-run'), w.clients, () => undefined)).toBe(0);
 
       const undoOut: string[] = [];
       expect(await run(args('undo'), w.clients, (l) => undoOut.push(l))).toBe(0);
       expect([...w.sharedEnabled.values()]).toEqual([true, true]);
       expect(w.tenantPool.has('never')).toBe(true);
       expect(undoOut.join('\n')).toMatch(/still published/);
+      expect(JSON.parse(w.parameter.value).migrating).toBe(true);
 
       unpublish(w);
       expect(await run(args('undo'), w.clients, () => undefined)).toBe(0);

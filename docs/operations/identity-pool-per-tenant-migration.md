@@ -14,7 +14,7 @@ A refusal looks the same as an unknown user. The trigger never reveals whether a
 
 1. The whole #1785 stack is deployed: #2076, #2077, #2082, #2084, #2085, #2091, #2092, #2094, and the PR that adds the trigger.
 2. Every shared-pool user of the tenant has `custom:edforgeUserId`. Run `scripts/operations/identity-backfill-stable-user-id.ts` (dry run first, then `--apply` with the owner's yes). The migration script refuses to go on until this is true.
-3. The frontend can point this tenant at its own pool and signs in with `USER_PASSWORD_AUTH` while users are moving. See [Frontend sign-in spec](#frontend-sign-in-spec). **Not built yet.**
+3. The frontend can point this tenant at its own pool and signs in with `USER_PASSWORD_AUTH` while users are moving. See [Frontend sign-in spec](#frontend-sign-in-spec). The backend read is built (`GET /tenants/sign-in-config`); the frontend change is not.
 
 ## Steps
 
@@ -71,7 +71,7 @@ What rollback cannot undo:
 
 For the frontend project. Nothing here changes until a tenant is published with its own pool.
 
-1. **Which pool.** Before sign-in the app needs the tenant's `userPoolId` and `appClientId`. The backend does not expose them yet: it needs a public, unauthenticated read of the tenant's sign-in config (by tenant slug or sign-in domain) that returns only `{ userPoolId, appClientId, region, migrating }`, from the same `/edforge/tenant-idp/pool-<tenantId>` parameter, falling back to the shared pool. That is a new route (lane L2's route files) and is **not built**.
+1. **Which pool.** Before sign-in the app needs the tenant's `userPoolId` and `appClientId`. The backend does not expose them yet: it needs a public, unauthenticated read of the tenant's sign-in config (by tenant slug or sign-in domain) that returns only `{ userPoolId, appClientId, region, migrating }`, from the same `/edforge/tenant-idp/pool-<tenantId>` parameter, falling back to the shared pool. The backend serves this at `GET /tenants/sign-in-config?subdomain=<slug>` (public, own stage throttle, five-minute cache). `migrate --publish` writes `migrating: true` on the parameter; `finish --retire-shared` rewrites it without the mark, and `finish --undo` after a retire puts the mark back.
 2. **Sign-in flow.** While `migrating` is true, sign in with `USER_PASSWORD_AUTH` (`signIn` with `authFlowType: 'USER_PASSWORD_AUTH'` in Amplify v6, or `InitiateAuth` with that flow). Cognito does not call the migration trigger on an SRP sign-in, so an SRP attempt fails with "user not found" for a user who has not moved. After the move is finished (`--retire-shared` done), switch back to SRP.
 3. **Errors.** A refused move reads exactly like an unknown user or a wrong password (`NotAuthorizedException` / `UserNotFoundException`). Show the usual "email or password is incorrect" and offer "Forgot password"; never say the account exists elsewhere.
 4. **Forgot password.** Unchanged API. For a user who has not moved, Cognito runs the trigger and then sends the reset code from the tenant's pool. For a user created by `--apply`, this is how they set a password.
@@ -98,7 +98,7 @@ Floci limits to keep in mind (from `scripts/floci/FIDELITY.md`): token issuers u
 
 ## Known gaps before the pilot cutover
 
-- The tenant sign-in config read and the frontend change above are not built.
+- The frontend change above is not built. The sign-in config read is cached for five minutes, so allow that long after `--publish` or `--retire-shared` before the new flow is seen everywhere.
 - TOTP secrets cannot be moved. A user whose sign-in needs a second factor is not moved on sign-in (the password alone would get them in); they move through "Forgot password" and set MFA up again.
 - Between publish and `--apply` of the finishing step, identity admin actions on a user who has not moved fail with "user not found". Keep that window short.
 - The nightly reconcile looks guardian ids up in the pool by `sub` (`lookUpInPool`). A moved guardian has a new `sub`, so that informational check can report them until it looks them up by `custom:edforgeUserId` (Cognito cannot filter on a custom attribute; it needs a scan of the pool). Group members are already matched by their stable id.
