@@ -19,6 +19,8 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { createZodDto } from 'nestjs-zod';
+import { createCredentialSchema, updateCredentialSchema, verifyCredentialSchema } from '@aibrains/shared-types';
 import { CredentialsService } from './credentials.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -28,13 +30,14 @@ import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RequestContext } from '../common/entities/base.entity';
 import type {
-  CreateCredentialDto,
-  UpdateCredentialDto,
   CredentialResponseDto,
   CredentialFilterDto,
-  VerifyCredentialDto,
   CredentialListResponseDto,
 } from '@aibrains/shared-types';
+
+class CreateCredentialDtoZ extends createZodDto(createCredentialSchema) {}
+class UpdateCredentialDtoZ extends createZodDto(updateCredentialSchema) {}
+class VerifyCredentialDtoZ extends createZodDto(verifyCredentialSchema) {}
 
 @Controller('staff/:staffId/credentials')
 @UseGuards(JwtAuthGuard)
@@ -51,7 +54,7 @@ export class CredentialsController {
   @UseGuards(GlobalRoleGuard)
   async createCredential(
     @Param('staffId') staffId: string,
-    @Body() createDto: CreateCredentialDto,
+    @Body() createDto: CreateCredentialDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<CredentialResponseDto> {
@@ -101,7 +104,7 @@ export class CredentialsController {
   async updateCredential(
     @Param('staffId') staffId: string,
     @Param('credentialId') credentialId: string,
-    @Body() updateDto: UpdateCredentialDto,
+    @Body() updateDto: UpdateCredentialDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<CredentialResponseDto> {
@@ -119,7 +122,7 @@ export class CredentialsController {
   async verifyCredential(
     @Param('staffId') staffId: string,
     @Param('credentialId') credentialId: string,
-    @Body() verifyDto: VerifyCredentialDto,
+    @Body() verifyDto: VerifyCredentialDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<CredentialResponseDto> {
