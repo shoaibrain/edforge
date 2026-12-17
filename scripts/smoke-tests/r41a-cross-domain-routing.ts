@@ -40,7 +40,7 @@
  *
  *   # Optional:
  *   export PILOT_ID=dev-pabson-primary
- *   export API_BASE_URL=https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod
+ *   export API_BASE_URL=<api-gateway-invoke-url>
  *
  * Env
  * ===
@@ -57,6 +57,7 @@
  *   2  — config error (missing env)
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios, { AxiosInstance } from 'axios';
 import { randomUUID } from 'crypto';
 
@@ -65,8 +66,7 @@ const TENANT_ID = process.env.TENANT_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const PILOT_ID = process.env.PILOT_ID ?? 'dev-pabson-primary';
 const BASE_URL =
-  process.env.API_BASE_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('API_BASE_URL');
 
 // Routing-success status set. Any status in this set indicates the
 // request reached the backend service. 401/403/5xx mean routing broke.

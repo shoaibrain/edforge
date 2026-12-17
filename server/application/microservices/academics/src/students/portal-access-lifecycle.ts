@@ -43,6 +43,8 @@ export interface PortalAccessChangedPayload extends Record<string, unknown> {
   role: 'Parent' | 'Student';
   fromSchoolId: string;
   toSchoolId?: string;
+  /** Grant-only items: when the link was made, so identity can order it against an unlink. */
+  linkedAt?: string;
 }
 
 export interface AccessExpiryPayload extends Record<string, unknown> {
@@ -100,7 +102,7 @@ export function transferAccessItems(
  */
 export function guardianGrantItem(tenantId: string, userId: string, studentId: string, schoolId: string, now: Date = new Date()): OutboxItem<PortalAccessChangedPayload> {
   return newOutboxItem<PortalAccessChangedPayload>(
-    tenantId, PORTAL_ACCESS_CHANGED, { userId, studentId, role: 'Parent', fromSchoolId: schoolId, toSchoolId: schoolId }, now,
+    tenantId, PORTAL_ACCESS_CHANGED, { userId, studentId, role: 'Parent', fromSchoolId: schoolId, toSchoolId: schoolId, linkedAt: now.toISOString() }, now,
   );
 }
 
@@ -142,7 +144,7 @@ export class PortalAccessChangedPublisher {
     if (!busName) throw new Error('EVENT_BUS_NAME is not set');
     const p = item.payload;
     const grantOnly = p.toSchoolId === p.fromSchoolId;
-    // A grant for a link that was undone before this ran would outlive it.
+    // A grant for a link that no longer exists is not sent.
     if (grantOnly && !(await this.linked(item.tenantId, p.userId, p.studentId))) {
       this.logger.log({ action: 'portal_access_changed.skipped', reason: 'link-gone' });
       return undefined;
@@ -157,6 +159,7 @@ export class PortalAccessChangedPublisher {
         role: p.role,
         fromSchoolId: p.fromSchoolId,
         ...(p.toSchoolId && { toSchoolId: p.toSchoolId }),
+        ...(grantOnly && p.linkedAt && { linkedAt: p.linkedAt }),
         remainingLinkedStudentsAtFromSchool: p.role === 'Parent' && !grantOnly ? await this.remaining(item.tenantId, p.userId, p.fromSchoolId) : 0,
       },
       this.env.JOB_CONTEXT_KEY,

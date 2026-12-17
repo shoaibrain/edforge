@@ -90,4 +90,16 @@ describe('guardian and student grants (CORE-4.B04)', () => {
     jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     await expect(new RoleSyncService(table as never).assignSchoolRole(U, S, 'Parent', ctx, 'student-1')).rejects.toThrow('ddb down');
   });
+
+  it('an unlink leaves a marker even with no grant to end; only a link made after it grants', async () => {
+    const { sync, row } = setup();
+    const linkedAt = '2026-01-01T00:00:00.000Z';
+    const unlinkedAt = '2026-01-01T00:00:05.000Z';
+    await expect(sync.guardianEndedSince(U, S, 'student-1', linkedAt, ctx)).resolves.toBe(false);
+    await expect(sync.endGuardianGrant(U, S, 'student-1', 0, unlinkedAt, ctx)).resolves.toBe('none');
+    expect(row()).toBeUndefined();
+    await expect(sync.guardianEndedSince(U, S, 'student-1', linkedAt, ctx)).resolves.toBe(true);
+    await expect(sync.guardianEndedSince(U, S, 'student-2', linkedAt, ctx)).resolves.toBe(false);
+    await expect(sync.guardianEndedSince(U, S, 'student-1', '2026-01-01T00:00:09.000Z', ctx)).resolves.toBe(false);
+  });
 });
