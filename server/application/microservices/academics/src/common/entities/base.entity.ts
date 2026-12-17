@@ -474,6 +474,7 @@ export const EntityKeyBuilder = {
   studentLeavePrefix: (schoolId: string, studentId: string): string => {
     warnIfMissing('studentLeavePrefix', { schoolId, studentId });
     return `STUDENT_LEAVE#${schoolId}#${studentId}#`;
+  },
   /** #1976 — the consent in force for one guardian of a student at one school (each school is its own controller) and one consent type. */
   guardianConsent: (studentId: string, schoolId: string, guardianId: string, consentType: string): string => {
     warnIfMissing('guardianConsent', { studentId, schoolId, guardianId, consentType });
