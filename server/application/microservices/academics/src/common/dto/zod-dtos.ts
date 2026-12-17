@@ -375,8 +375,6 @@ export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchool
 export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchema) {}
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
-export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
-export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
