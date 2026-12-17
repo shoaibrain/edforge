@@ -16,8 +16,11 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { HttpClientService } from '@app/http-client';
 import { AttendanceService } from '../attendance/attendance.service';
 import { addDaysUTC } from '../common/school-calendar';
-import { readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
+import { isEnrolled, readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
+import { currentStaff } from '../sections/section-staff';
+import type { Student } from '../common/entities/student.entity';
 import {
+  EntityKeyBuilder,
   GSIKeyBuilder,
   RequestContext,
 } from '../common/entities/base.entity';
@@ -25,6 +28,7 @@ import { CourseSection } from '../common/entities/course.entity';
 import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
 import {
   SETUP_STEPS,
+  DashboardReadiness,
   DashboardSetup,
   SetupStepKey,
   DashboardOverviewDto,
@@ -60,6 +64,8 @@ function getCacheKey(
 
 const TREND_WINDOW_DAYS = 30;
 const ALERTS_WINDOW_DAYS = 90;
+const STAFF_PAGE = 100;
+const STAFF_PAGES = 20;
 
 // ============================================================================
 // SERVICE
@@ -106,8 +112,8 @@ export class DashboardService {
     includes: ReadonlySet<DashboardInclude> = new Set(),
   ): Promise<DashboardOverviewDto> {
     if (includes.has('trend') || includes.has('alerts')) await this.assertAttendanceView(schoolId, context);
-    if (includes.has('setup') && (await this.scopeCacheKey(schoolId, context)) !== 'school') {
-      throw new ForbiddenException('The setup steps are for school-wide staff');
+    if ((includes.has('setup') || includes.has('readiness')) && (await this.scopeCacheKey(schoolId, context)) !== 'school') {
+      throw new ForbiddenException('The setup steps and readiness counts are for school-wide staff');
     }
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
@@ -158,6 +164,7 @@ export class DashboardService {
       ...(includes.has('setup') && {
         setup: await this.setup(schoolId, enrollmentData.totalEnrolled, sectionsData, attendanceData, attendanceTrend, context),
       }),
+      ...(includes.has('readiness') && { readiness: await this.readiness(client, schoolId, academicYearId, context) }),
       _cached: false,
     };
 
@@ -256,6 +263,60 @@ export class DashboardService {
     const steps = SETUP_STEPS.map((key) => ({ key, done: done[key] }));
     const doneCount = steps.filter((s) => s.done === true).length;
     return { steps, doneCount, complete: doneCount === steps.length };
+  }
+
+  /** #1892: students with no guardian and teachers with no classes, for the year. */
+  private async readiness(client: any, schoolId: string, academicYearId: string, context: RequestContext): Promise<DashboardReadiness> {
+    if (!academicYearId) return { studentsWithoutGuardian: null, teachersWithoutClasses: null };
+    const [studentsWithoutGuardian, teachersWithoutClasses] = await Promise.all([
+      this.studentsWithoutGuardian(client, schoolId, academicYearId, context).catch((error: Error) => {
+        this.logger.warn(`dashboard readiness: guardians unavailable for ${schoolId}: ${error.message}`);
+        return null;
+      }),
+      this.teachersWithoutClasses(client, schoolId, academicYearId, context).catch((error: Error) => {
+        this.logger.warn(`dashboard readiness: teachers unavailable for ${schoolId}: ${error.message}`);
+        return null;
+      }),
+    ]);
+    return { studentsWithoutGuardian, teachersWithoutClasses };
+  }
+
+  private async studentsWithoutGuardian(client: any, schoolId: string, academicYearId: string, context: RequestContext): Promise<number> {
+    const enrollments = await readYearEnrollments(this.dynamoDBClient, client, context.tenantId, schoolId, academicYearId);
+    const ids = [...new Set(enrollments.filter((e) => isEnrolled(e.status)).map((e) => e.studentId))];
+    const students = await this.dynamoDBClient.batchGetItems<Pick<Student, 'studentId' | 'guardians'>>(
+      client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })),
+    );
+    return students.filter((s) => !(s.guardians?.length)).length;
+  }
+
+  /** Active teachers at the school on the staff of no open classroom of the year. */
+  private async teachersWithoutClasses(client: any, schoolId: string, academicYearId: string, context: RequestContext): Promise<number> {
+    const teaching = new Set<string>();
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND academicYearId = :academicYearId', { ':academicYearId': academicYearId },
+        undefined, 1000, true, startKey,
+      );
+      for (const s of page.items) {
+        if (s.isActive === false || (s.isActive as unknown) === 'false' || s.status === 'closed') continue;
+        for (const m of currentStaff(s)) teaching.add(m.staffId);
+      }
+      startKey = page.lastEvaluatedKey ? JSON.parse(Buffer.from(page.lastEvaluatedKey, 'base64').toString()) : undefined;
+    } while (startKey);
+
+    let idle = 0;
+    let cursor: string | undefined;
+    for (let page = 0; page < STAFF_PAGES; page++) {
+      const res = await this.identityClient!.getSchoolStaff(schoolId, context, { role: 'Teacher', limit: STAFF_PAGE, ...(cursor && { cursor }) });
+      if (!Array.isArray(res?.items)) throw new Error('staff list unreadable');
+      idle += res.items.filter((t) => (t.employmentStatus ?? 'active') === 'active' && !teaching.has(t.staffId)).length;
+      cursor = res.hasMore ? res.lastEvaluatedKey : undefined;
+      if (!cursor) return idle;
+    }
+    throw new Error('staff list longer than the read budget');
   }
 
   /** At least one teacher at the school; an empty page with more to read is unknown. */
