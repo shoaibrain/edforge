@@ -94,7 +94,7 @@ describe('#1785 tenant pool', () => {
         MfaConfiguration: 'OPTIONAL',
         DeletionProtection: 'ACTIVE',
         SchemaAttributes: [{ Name: 'sub', Required: true }, { Name: 'email', Required: true }, { Name: 'phone_number' }, { Name: 'custom:tenantId' }],
-        UserPoolTags: { app: 'edforge' },
+        UserPoolTags: { app: 'edforge', TenantId: 'shared', TenantName: 'shared', 'aws:cloudformation:stack-name': 'x' },
       },
       TENANT,
     );
@@ -131,7 +131,7 @@ describe('#1785 tenant pool', () => {
     const mfa = f.cognitoCalls.find((c) => nameOf(c) === 'SetUserPoolMfaConfigCommand')!.input;
     expect(mfa).toMatchObject({ UserPoolId: 'own-pool', MfaConfiguration: 'OPTIONAL', SoftwareTokenMfaConfiguration: { Enabled: true } });
     const put = f.ssmCalls.find((c) => nameOf(c) === 'PutParameterCommand')!.input;
-    expect(put.Name).toBe('/edforge/tenant-idp/tenant-tenant-a');
+    expect(put.Name).toBe('/edforge/tenant-idp/pool-tenant-a');
     expect(JSON.parse(put.Value)).toEqual({ userPoolId: 'own-pool', appClientId: 'own-client', tenantId: TENANT });
   });
 
