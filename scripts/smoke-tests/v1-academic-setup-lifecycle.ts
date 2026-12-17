@@ -38,6 +38,7 @@
  * Run:  npx ts-node scripts/smoke-tests/v1-academic-setup-lifecycle.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import type { AxiosError } from 'axios';
 import * as fs from 'fs';
@@ -48,8 +49,7 @@ import * as path from 'path';
 // ============================================================================
 
 const BASE_URL =
-  process.env.SMOKE_BASE_URL ||
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('SMOKE_BASE_URL');
 const JWT_PATH = process.env.SMOKE_JWT_PATH || '/tmp/dev-jwt.txt';
 
 const SCHOOL_ID: string = '3c28654f-c623-449b-8211-67c729784d37'; // Sunshine Private Academy
