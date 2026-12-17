@@ -90,6 +90,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadStaffMessages | academics | — (dry run and reads are ungated, ACAD-REVIEW-86) | Send | Parked (POL-A2); keep off |
 | acadAbsenceTexts | academics | — | Send | Parked (POL-A2); keep off |
 | acadBusTracking | academics | — | Live bus location from the driver's phone with the driver's own consent (`/academics/transport/location-consent`, `/routes/{id}/trips`, `/live`, `/students/{id}/bus`, #1935 C4.8). Needs `acadTransport` on. Off = 404 BUS_TRACKING_DISABLED | Yes. Only the latest fix of a running trip is kept; nothing remains after the trip |
+| acadQrScan | academics | — | QR scan station marks (`POST /academics/section-attendance/scans`, #1934). Needs `acadDayState` on | Yes. Scanned marks stay and read like any other |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 
