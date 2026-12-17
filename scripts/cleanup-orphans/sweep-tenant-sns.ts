@@ -14,10 +14,12 @@
  *   - edforge-provisioning-alerts
  *
  * Safety:
- *   - Hardcoded refuse-list (Saraswati's tenantId)
- *   - Hardcoded whitelist (3 test tenant UUIDs)
+ *   - Refuse-list of production tenant ids from EDFORGE_PROTECTED_TENANT_IDS
+ *   - Whitelist of test tenant ids from EDFORGE_CLEANUP_TENANT_IDS
  *   - Dry-run default; --apply required
  *   - Topic ARN must literally contain `edforge-alerts-tenant-<tenantId>` to be considered for deletion
+ *
+ * Requires EDFORGE_PROTECTED_TENANT_IDS and EDFORGE_CLEANUP_TENANT_IDS (comma-separated).
  *
  * Usage:
  *   npx ts-node scripts/cleanup-orphans/sweep-tenant-sns.ts <tenantId>
@@ -31,13 +33,21 @@ import {
   ListSubscriptionsByTopicCommand,
 } from '@aws-sdk/client-sns';
 
-const SARASWATI_TENANT_ID = '34f49822-ae1d-4188-95f0-04e14bc6c662';
+function idsFromEnv(name: string, purpose: string): readonly string[] {
+  const ids = (process.env[name] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (ids.length === 0) {
+    console.error(`${name} is not set. It must list ${purpose}.`);
+    process.exit(2);
+  }
+  return ids;
+}
 
-const ALLOWED_TENANTS: readonly string[] = [
-  '34392ed6-2e51-4fc8-ae2c-242eb5710e40',
-  'fc9ea1c1-1cc2-45b3-b8c4-7e953e8e30d7',
-  '04ce4a00-c39a-4185-afd4-6e764ef44647',
-];
+const PROTECTED_TENANT_IDS = idsFromEnv('EDFORGE_PROTECTED_TENANT_IDS', 'the production tenant ids that must never be touched (comma-separated)');
+const ALLOWED_TENANTS: readonly string[] = idsFromEnv('EDFORGE_CLEANUP_TENANT_IDS', 'the throwaway test tenant ids this script may act on (comma-separated)');
+if (ALLOWED_TENANTS.some((t) => PROTECTED_TENANT_IDS.includes(t))) {
+  console.error('A tenant id is in both EDFORGE_PROTECTED_TENANT_IDS and EDFORGE_CLEANUP_TENANT_IDS. Fix the lists before running.');
+  process.exit(2);
+}
 
 const REGION = process.env.AWS_REGION || 'ap-south-1';
 
@@ -50,8 +60,8 @@ if (!tenantId) {
   process.exit(2);
 }
 
-if (tenantId === SARASWATI_TENANT_ID) {
-  console.error(`REFUSED: tenantId ${tenantId} is Saraswati. Aborting.`);
+if (PROTECTED_TENANT_IDS.includes(tenantId)) {
+  console.error(`REFUSED: tenantId ${tenantId} is a protected production tenant. Aborting.`);
   process.exit(3);
 }
 

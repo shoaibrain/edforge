@@ -1,12 +1,12 @@
 ---
 title: EdForge Infrastructure Sunset & Cost Optimization — Audit Report
 date: 2026-05-01
-scope: us-east-2 (715860911762, profile=uat) teardown + ap-south-1 (257526644020, profile=prod) cost optimization
+scope: us-east-2 (715860911762, profile=uat) teardown + ap-south-1 (000000000000, profile=prod) cost optimization
 ---
 
 # 1. Executive Summary
 
-EdForge currently runs two independent full-stack deployments in two AWS accounts and two regions. The original UAT/dev deployment in `us-east-2` (account `715860911762`, profile `uat`) holds only rehearsal data and is slated for complete teardown. The Nepal pilot production deployment in `ap-south-1` (account `257526644020`, profile `prod`) must be kept live and brought from ~$201/month down to ≤$100/month (stretch ≤$80/month) without impacting pilot tenant data.
+EdForge currently runs two independent full-stack deployments in two AWS accounts and two regions. The original UAT/dev deployment in `us-east-2` (account `715860911762`, profile `uat`) holds only rehearsal data and is slated for complete teardown. The Nepal pilot production deployment in `ap-south-1` (account `000000000000`, profile `prod`) must be kept live and brought from ~$201/month down to ≤$100/month (stretch ≤$80/month) without impacting pilot tenant data.
 
 **Combined current monthly burn:** ~$413 (uat $212 + prod $201).
 **Target steady-state monthly burn:** ≤$100 (single-region prod, optimized).
@@ -39,7 +39,7 @@ This is the teardown target. Structurally identical to ap-south-1 — same CDK s
 
 After teardown is verified by zero daily AWS spend over 7+ days, this account stays as an empty AWS Organizations management account. It cannot be closed while the org exists. It can be left as a near-zero-cost shell.
 
-## 2.2 ap-south-1 (account 257526644020, profile=prod) — keep & optimize
+## 2.2 ap-south-1 (account 000000000000, profile=prod) — keep & optimize
 
 ### 2.2.1 shared-infra-stack
 
@@ -138,7 +138,7 @@ The user's reference number is ~$201/month from Amazon Q. Bottom-up inventory at
 
 Bottom-up total: **~$240/month at list price.** Cost Explorer reads ~$201/month. The $40 delta is consistent with EBS bursting credits, free-tier residue (Cognito MAU under 50k, Lambda invocations under 1M, CloudWatch dashboards under 3), and the fact that VPC Flow Logs ingestion has been spiky.
 
-**Action item before Phase 3:** Pull the last-30-day Cost Explorer breakdown for account `257526644020` filtered to ap-south-1 and reconcile against this inventory. If the realized number is materially different from $201, the savings projections in §7 must be re-anchored.
+**Action item before Phase 3:** Pull the last-30-day Cost Explorer breakdown for account `000000000000` filtered to ap-south-1 and reconcile against this inventory. If the realized number is materially different from $201, the savings projections in §7 must be re-anchored.
 
 The implication is unchanged: even with NAT and LB cost reduced, Fargate is the second-largest line item. The $100 target requires reducing Fargate footprint as well — the execution plan addresses this in Phase 3.2 (drop the identity and rproxy HA pairs at pilot scale) and optionally Phase 3.3 (overnight scale-to-zero).
 
@@ -158,7 +158,7 @@ There are no cross-region resource dependencies in either deployment. Concrete c
 
 ## 3.2 Cross-account
 
-Two distinct AWS accounts (`715860911762`, `257526644020`) under one AWS Organizations parent. There are no cross-account IAM trusts, no shared VPCs (no Resource Access Manager shares), no cross-account CodePipeline source/deploy actions. ECR images are pushed to each account independently by `scripts/build-application.sh`.
+Two distinct AWS accounts (`715860911762`, `000000000000`) under one AWS Organizations parent. There are no cross-account IAM trusts, no shared VPCs (no Resource Access Manager shares), no cross-account CodePipeline source/deploy actions. ECR images are pushed to each account independently by `scripts/build-application.sh`.
 
 **Conclusion:** us-east-2 teardown does not break any ap-south-1 resource and does not affect any other AWS account.
 
@@ -245,7 +245,7 @@ The entries below are ordered by the magnitude of consequence, not by likelihood
 
 | ID | Risk | Likelihood | Consequence | Mitigation |
 |---|---|---|---|---|
-| R1 | Operator runs hardened-but-untested cleanup script with `AWS_PROFILE=prod` and destroys pilot tenant data | Low (after Phase 0) | **Catastrophic** — total data loss; pilot ends | Hardened `cleanup.sh` MUST refuse account `257526644020`, region `ap-south-1`, and profile `prod` via explicit blocklist (defense-in-depth). Cognito and CloudFront cleanups must inherit the same guard. |
+| R1 | Operator runs hardened-but-untested cleanup script with `AWS_PROFILE=prod` and destroys pilot tenant data | Low (after Phase 0) | **Catastrophic** — total data loss; pilot ends | Hardened `cleanup.sh` MUST refuse account `000000000000`, region `ap-south-1`, and profile `prod` via explicit blocklist (defense-in-depth). Cognito and CloudFront cleanups must inherit the same guard. |
 | R2 | NAT Gateway reduction from 3→1 lands in an AZ that later has a regional outage during pilot | Very low | Brief egress outage for ECS tasks until manual NAT recreation in another AZ | Document the recovery procedure; pilot tolerance for ~1 hour outage is high; risk acceptable. |
 | R3 | rproxy elimination misroutes traffic, returns 404 to real tenant traffic | Medium if attempted before pilot launch | API outage until rolled back | Defer to post-pilot. The current dual-LB-plus-NGINX path has a long uptime track record. |
 | R4 | API Gateway REST→HTTP migration breaks Lambda authorizer (payload format changes from v1 to v2) | High if attempted during pilot | API outage until rolled back | Defer to post-pilot entirely. Not in scope of Phase 1–3. |
@@ -286,7 +286,7 @@ These findings carry consequences large enough to drive Phase 0 work in the exec
 ## CF-3 (CRITICAL): Frontend local-dev env files point at deletion-targeted infrastructure
 
 `edforge-saas-frontend/apps/shell/.env.local` and the per-app `.env.local` files in `apps/academics/`, `apps/finance/`, `apps/people/`, etc., hardcode:
-- `VITE_API_URL=https://tw8pfmqsdi.execute-api.us-east-2.amazonaws.com/prod`
+- `VITE_API_URL=https://<api-id>.execute-api.us-east-2.amazonaws.com/prod`
 - `VITE_COGNITO_USER_POOL_ID=us-east-2_CjGEBNa9X`
 - `VITE_COGNITO_REGION=us-east-2`
 - `VITE_COGNITO_DOMAIN=edforge-uat.auth.us-east-2.amazoncognito.com`

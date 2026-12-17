@@ -26,7 +26,7 @@ import type {
   GatewayVerifyInput,
   GatewayVerifyResult,
 } from './gateway-adapter.interface';
-import type { GatewayConfigEntity } from '../../common/entities/gateway-config.entity';
+import type { ResolvedGatewayConfig } from '../../common/entities/gateway-config.entity';
 
 const KHALTI_URLS = {
   test: {
@@ -48,7 +48,7 @@ export class KhaltiAdapter implements GatewayAdapter {
 
   async initiatePayment(
     input: GatewayInitiateInput,
-    config: GatewayConfigEntity,
+    config: ResolvedGatewayConfig,
   ): Promise<GatewayInitiateResult> {
     const urls = config.isTestMode ? KHALTI_URLS.test : KHALTI_URLS.production;
     const secretKey = config.credentials.secretKey;
@@ -104,7 +104,7 @@ export class KhaltiAdapter implements GatewayAdapter {
 
   async verifyPayment(
     input: GatewayVerifyInput,
-    config: GatewayConfigEntity,
+    config: ResolvedGatewayConfig,
   ): Promise<GatewayVerifyResult> {
     const urls = config.isTestMode ? KHALTI_URLS.test : KHALTI_URLS.production;
     const secretKey = config.credentials.secretKey;

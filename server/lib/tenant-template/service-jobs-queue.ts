@@ -4,6 +4,7 @@ import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
+import { ALARM_METRIC_LIMIT } from './finance-schedules';
 
 export interface ServiceJobsQueueProps {
   /** finance | academics */
@@ -85,11 +86,14 @@ export class JobsDlqAlarm extends Construct {
       usingMetrics[m] = queue.metricApproximateAgeOfOldestMessage({ period: cdk.Duration.minutes(5), statistic: 'Maximum' });
       stalled.push(`FILL(${m}, 0) > ${JOBS_QUEUE_STALL_SECONDS}`);
     }
+    if (Object.keys(usingMetrics).length > ALARM_METRIC_LIMIT) {
+      throw new Error(`edforge-jobs-dlq-${props.tier.toLowerCase()}: ${Object.keys(usingMetrics).length} metrics, more than the ${ALARM_METRIC_LIMIT} one alarm can read`);
+    }
     const dlqSum = terms.join(' + ');
     const expression = stalled.length > 0 ? `IF(${dlqSum} > 0 OR ${stalled.join(' OR ')}, 1, 0)` : dlqSum;
     this.alarm = new cloudwatch.Alarm(this, 'Alarm', {
       alarmName: `edforge-jobs-dlq-${props.tier.toLowerCase()}`,
-      alarmDescription: 'A message reached a dead-letter queue: a finance or academics job the worker could not run three times (inspect, re-submit, purge; job messages carry a JWT and expire in one day), or an identity event (GuardianUnlinked) that failed for two hours (redrive it to the identity jobs function). Or a finance or academics jobs queue has held a message for over 30 minutes: check that the worker\'s SQS event source mapping is Enabled and the worker starts (docs/operations/finance-bulk-ops-runbook.md, "Stuck at queued").',
+      alarmDescription: 'A message reached a dead-letter queue: a finance or academics job the worker could not run three times (inspect, re-submit, purge; job messages carry a JWT and expire in one day), or an identity event (GuardianUnlinked) that failed for two hours (redrive it to the identity jobs function), or a message delivery chunk that failed three times (redrive it to the messaging queue: people already reached are skipped). Or a finance, academics or messaging queue has held a message for over 30 minutes: check that the worker\'s SQS event source mapping is Enabled and the worker starts (docs/operations/finance-bulk-ops-runbook.md, "Stuck at queued").',
       metric: new cloudwatch.MathExpression({ expression, usingMetrics, period: cdk.Duration.minutes(5), label: stalled.length > 0 ? 'dlq messages or a stalled jobs queue' : 'dlq messages' }),
       threshold: 0,
       evaluationPeriods: 1,

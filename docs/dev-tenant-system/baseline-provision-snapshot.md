@@ -6,7 +6,7 @@ status: T0.6 complete; T0.1 + T0.4 awaiting operator session
 
 # Baseline Provisioning Snapshot
 
-This document captures static + dynamic evidence about the existing tenant provisioning + deprovisioning flow on prod (account 257526644020, region ap-south-1).
+This document captures static + dynamic evidence about the existing tenant provisioning + deprovisioning flow on prod (account 000000000000, region ap-south-1).
 
 ## T0.6 — CodeBuild Concurrency Inventory ✅
 

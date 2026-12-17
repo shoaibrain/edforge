@@ -40,9 +40,9 @@ So the failure is **specific to two endpoints** (`/attendance/overview`, `/atten
 
 ## Test bed when observed
 
-- Tenant: `dev-pabson-primary` (`21aea5da-511f-4dfa-a6f2-6971f63a719f`)
-- School: `dev-pabson-primary-school-A-wide` (`4209e3d8-d2e2-4e0e-9961-790341c264f4`)
-- Academic year: `0167de00-cc49-476b-9654-ef98a8cf9014` (active, 2083-academic-year)
+- Tenant: `dev-pabson-primary` (`11111111-1111-4111-8111-000000000003`)
+- School: `dev-pabson-primary-school-A-wide` (`11111111-1111-4111-8111-000000000009`)
+- Academic year: `11111111-1111-4111-8111-000000000001` (active, 2083-academic-year)
 - Students: 200 imported via IEMIS (Sprint C3/C4 work)
 - Attendance records: **0** (no attendance has ever been taken for this school)
 
