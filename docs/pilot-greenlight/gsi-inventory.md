@@ -157,6 +157,8 @@ Readers query `gsi1sk BETWEEN NOTICE#{now-90d} AND NOTICE#{now}~`, so a notice s
 
 The read receipt `NOTICE_READ#{schoolId}#{noticeId}#{userId}` populates **no GSI**: a notice's receipts are one base-table prefix query, and a reader's own receipt is a get by key.
 
+A tag or group notice's audience is base-only rows `NOTICE_AUDIENCE#{schoolId}#{noticeId}#{gen}#{studentId}` (no GSI), one per student reached, written (BatchWrite) before the notice row that names `audienceGen` is saved. A family's check is a batch get by key (notice x child) under the notice's current generation; rows of earlier generations are ignored and pruned after the save. The notice row carries only `audienceGen` and `audienceStudentCount`, so list reads stay small.
+
 Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `NOTICE#` matches.
 ### **GSI1 overload — tags and saved groups (#1948, academics table)**
 

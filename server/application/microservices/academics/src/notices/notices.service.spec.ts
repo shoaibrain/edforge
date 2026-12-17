@@ -27,7 +27,7 @@ function notice(over: Partial<NoticeEntity> = {}): NoticeEntity {
   };
 }
 
-function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeEntity[]; grade?: string; sections?: string[]; receipts?: unknown[]; tagStudents?: string[]; groupStudents?: string[] } = {}) {
+function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeEntity[]; grade?: string; sections?: string[]; receipts?: unknown[]; tagStudents?: string[]; groupStudents?: string[]; audience?: Array<{ noticeId: string; gen: string; studentId: string }> } = {}) {
   const send = jest.fn().mockImplementation(async (cmd: { params?: Record<string, unknown> }) => {
     if (cmd.params?.UpdateExpression) return { Attributes: { readAt: NOW, ...(String(cmd.params.UpdateExpression).includes('acknowledgedAt') && { acknowledgedAt: NOW }) } };
     return { Items: opts.listed ?? [] };
@@ -41,7 +41,10 @@ function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeE
     }),
     queryGSI: jest.fn().mockResolvedValue({ items: (opts.sections ?? []).map((sectionId) => ({ sectionId, schoolId: SCHOOL, isActive: true, enrolledAt: '2026-04-01T00:00:00.000Z' })) }),
     query: jest.fn().mockResolvedValue({ items: opts.receipts ?? [] }),
-    batchGetItems: jest.fn().mockResolvedValue([]),
+    batchGetItems: jest.fn().mockImplementation(async (_c: unknown, keys: Array<{ entityKey: string }>) => (opts.audience ?? [])
+      .map((a) => ({ entityType: 'NOTICE_AUDIENCE', ...a, entityKey: `NOTICE_AUDIENCE#${SCHOOL}#${a.noticeId}#${a.gen}#${a.studentId}` }))
+      .filter((row) => keys.some((k) => k.entityKey === row.entityKey))),
+    batchWriteItems: jest.fn().mockResolvedValue(undefined),
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue(scope) };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
@@ -194,13 +197,18 @@ describe('NoticesService (#1779)', () => {
     const TAG = '88888888-8888-4888-8888-888888888888';
     const GROUP = '99999999-9999-4999-8999-999999999999';
 
-    it('stores the students the manager\'s tags and groups reach, and shows managers only the count', async () => {
-      const { service, audit, peopleTags, peopleGroups } = setup(principalScope, { tagStudents: [CHILD, 's-2'], groupStudents: ['s-2', 's-3'] });
+    it('stores the students the manager\'s tags and groups reach in audience rows, not on the notice, and shows managers only the count', async () => {
+      const { service, audit, peopleTags, peopleGroups, dynamoDb } = setup(principalScope, { tagStudents: [CHILD, 's-2'], groupStudents: ['s-2', 's-3'] });
       const out = await service.create(SCHOOL, { ...post, tagIds: [TAG], groupIds: [GROUP] }, ctx('Principal'));
       expect(peopleTags.tagStudentIds).toHaveBeenCalledWith(SCHOOL, [TAG], expect.objectContaining({ role: 'Principal' }));
       expect(peopleGroups.resolveGroupStudentIds).toHaveBeenCalledWith(SCHOOL, GROUP, expect.objectContaining({ role: 'Principal' }));
       const [, , items] = audit.commit.mock.calls[0];
-      expect(items[0].Put.Item.audienceStudentIds).toEqual([CHILD, 's-2', 's-3']);
+      const gen = items[0].Put.Item.audienceGen;
+      expect(items[0].Put.Item).toMatchObject({ audienceStudentCount: 3 });
+      expect(items[0].Put.Item).not.toHaveProperty('audienceStudentIds');
+      const written = dynamoDb.batchWriteItems.mock.calls[0][1].map((w: { PutRequest: { Item: { entityKey: string } } }) => w.PutRequest.Item.entityKey);
+      expect(written).toEqual([CHILD, 's-2', 's-3'].map((id) => `NOTICE_AUDIENCE#${SCHOOL}#${out.noticeId}#${gen}#${id}`));
+      expect(dynamoDb.batchWriteItems.mock.invocationCallOrder[0]).toBeLessThan(audit.commit.mock.invocationCallOrder[0]);
       expect(out).toMatchObject({ tagIds: [TAG], groupIds: [GROUP], audienceStudentCount: 3 });
       expect(out).not.toHaveProperty('audienceStudentIds');
     });
@@ -218,27 +226,43 @@ describe('NoticesService (#1779)', () => {
       await expect(service.create(SCHOOL, { ...post, tagIds: [TAG] }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'NOTICE_AUDIENCE_TOO_LARGE' } });
     });
 
-    it('shows a guardian the notice only when a child is in the stored audience, without the tag ids', async () => {
-      const inIt = notice({ audience: 'families', tagIds: [TAG], audienceStudentIds: [CHILD] });
-      const out = await setup(guardianScope, { stored: inIt }).service.get(SCHOOL, NOTICE, ctx('Parent'));
+    it('shows a guardian the notice only when a child has an audience row of the current generation, without the tag ids', async () => {
+      const inIt = notice({ audience: 'families', tagIds: [TAG], audienceGen: 'g2', audienceStudentCount: 1 });
+      const out = await setup(guardianScope, { stored: inIt, audience: [{ noticeId: NOTICE, gen: 'g2', studentId: CHILD }] }).service.get(SCHOOL, NOTICE, ctx('Parent'));
       expect(out).not.toHaveProperty('tagIds');
       expect(out).not.toHaveProperty('audienceStudentCount');
-      const outside = notice({ audience: 'families', groupIds: [GROUP], audienceStudentIds: ['s-9'] });
-      await expect(setup(guardianScope, { stored: outside }).service.get(SCHOOL, NOTICE, ctx('Parent'))).rejects.toBeInstanceOf(NotFoundException);
-      const listed = [notice({ noticeId: 'n-in', audience: 'families', tagIds: [TAG], audienceStudentIds: [CHILD] }), notice({ noticeId: 'n-out', audience: 'families', tagIds: [TAG], audienceStudentIds: ['s-9'] })];
-      expect((await setup(guardianScope, { listed }).service.list({ schoolId: SCHOOL, view: 'mine' }, ctx('Parent'))).items.map((n) => n.noticeId)).toEqual(['n-in']);
+      // A row left from an earlier generation does not count.
+      await expect(setup(guardianScope, { stored: inIt, audience: [{ noticeId: NOTICE, gen: 'g1', studentId: CHILD }] }).service.get(SCHOOL, NOTICE, ctx('Parent'))).rejects.toBeInstanceOf(NotFoundException);
+      const listed = [notice({ noticeId: 'n-in', audience: 'families', tagIds: [TAG], audienceGen: 'g' }), notice({ noticeId: 'n-out', audience: 'families', tagIds: [TAG], audienceGen: 'g' })];
+      const audience = [{ noticeId: 'n-in', gen: 'g', studentId: CHILD }, { noticeId: 'n-out', gen: 'g', studentId: 's-9' }];
+      expect((await setup(guardianScope, { listed, audience }).service.list({ schoolId: SCHOOL, view: 'mine' }, ctx('Parent'))).items.map((n) => n.noticeId)).toEqual(['n-in']);
+    });
+
+    it('does not read audience rows for staff lists', async () => {
+      const listed = [notice({ noticeId: 'n-in', audience: 'families', tagIds: [TAG], audienceGen: 'g' })];
+      const { service, dynamoDb } = setup(principalScope, { listed });
+      await service.list({ schoolId: SCHOOL, view: 'manage' }, ctx('Principal'));
+      expect(dynamoDb.batchGetItems).not.toHaveBeenCalled();
     });
 
     it('takes the members again on publish, and drops them when the filters are cleared', async () => {
-      const draft = notice({ status: 'draft', publishAt: undefined, audience: 'families', groupIds: [GROUP], audienceStudentIds: ['old'] });
+      const draft = notice({ status: 'draft', publishAt: undefined, audience: 'families', groupIds: [GROUP], audienceGen: 'old', audienceStudentCount: 1 });
       const a = setup(principalScope, { stored: draft, groupStudents: [CHILD] });
+      a.dynamoDb.query.mockResolvedValue({ items: [
+        { entityType: 'NOTICE_AUDIENCE', entityKey: `NOTICE_AUDIENCE#${SCHOOL}#${NOTICE}#old#s-9`, gen: 'old' },
+      ] });
       expect(await a.service.update(SCHOOL, NOTICE, { action: 'publish', version: 1 }, ctx('Principal'))).toMatchObject({ audienceStudentCount: 1 });
-      expect(a.audit.commit.mock.calls[0][2][0].Put.Item.audienceStudentIds).toEqual([CHILD]);
-      const b = setup(principalScope, { stored: notice({ audience: 'families', groupIds: [GROUP], audienceStudentIds: [CHILD] }) });
+      const gen = a.audit.commit.mock.calls[0][2][0].Put.Item.audienceGen;
+      expect(gen).not.toBe('old');
+      expect(a.dynamoDb.batchWriteItems.mock.calls[0][1][0].PutRequest.Item.entityKey).toBe(`NOTICE_AUDIENCE#${SCHOOL}#${NOTICE}#${gen}#${CHILD}`);
+      // The earlier generation's rows are deleted after the save.
+      expect(a.dynamoDb.batchWriteItems.mock.calls[1][1]).toEqual([{ DeleteRequest: { Key: { tenantId: TENANT, entityKey: `NOTICE_AUDIENCE#${SCHOOL}#${NOTICE}#old#s-9` } } }]);
+      const b = setup(principalScope, { stored: notice({ audience: 'families', groupIds: [GROUP], audienceGen: 'g', audienceStudentCount: 1 }) });
       await b.service.update(SCHOOL, NOTICE, { groupIds: null, version: 1 }, ctx('Principal'));
       const item = b.audit.commit.mock.calls[0][2][0].Put.Item;
       expect(item).not.toHaveProperty('groupIds');
-      expect(item).not.toHaveProperty('audienceStudentIds');
+      expect(item).not.toHaveProperty('audienceGen');
+      expect(item).not.toHaveProperty('audienceStudentCount');
     });
   });
 });
