@@ -38,6 +38,9 @@ export type EntityType =
   | 'STUDENT'
   // CORE-5.B03 — a guardian's portal account linked to a student
   | 'GUARDIAN_LINK'
+  // #1976 — a guardian's consent in force, and each change to it
+  | 'GUARDIAN_CONSENT'
+  | 'GUARDIAN_CONSENT_EVENT'
   | 'ENROLLMENT'
   | 'ATTENDANCE'
   | 'SCHOOL_ATTENDANCE'
@@ -464,6 +467,25 @@ export const EntityKeyBuilder = {
   studentDocumentPrefix: (studentId: string): string => {
     warnIfMissing('studentDocumentPrefix', { studentId });
     return `STUDENT_DOCUMENT#${studentId}#`;
+  },
+
+  /** #1976 — the consent in force for one guardian of a student at one school (each school is its own controller) and one consent type. */
+  guardianConsent: (studentId: string, schoolId: string, guardianId: string, consentType: string): string => {
+    warnIfMissing('guardianConsent', { studentId, schoolId, guardianId, consentType });
+    return `GUARDIAN_CONSENT#${studentId}#${schoolId}#${guardianId}#${consentType}`;
+  },
+  guardianConsentPrefix: (studentId: string): string => {
+    warnIfMissing('guardianConsentPrefix', { studentId });
+    return `GUARDIAN_CONSENT#${studentId}#`;
+  },
+  /** #1976 — one change to a guardian's consent, never rewritten; sorted by time within the student. */
+  guardianConsentEvent: (studentId: string, schoolId: string, guardianId: string, consentType: string, at: string, eventId: string): string => {
+    warnIfMissing('guardianConsentEvent', { studentId, schoolId, guardianId, consentType, at, eventId });
+    return `GUARDIAN_CONSENT_EVENT#${studentId}#${schoolId}#${guardianId}#${consentType}#${at}#${eventId}`;
+  },
+  guardianConsentEventPrefix: (studentId: string): string => {
+    warnIfMissing('guardianConsentEventPrefix', { studentId });
+    return `GUARDIAN_CONSENT_EVENT#${studentId}#`;
   },
 
   messageSend: (schoolId: string, sendId: string): string => {

@@ -47,7 +47,9 @@ export const ACADEMIC_FLAGS = {
   acadAbsenceTexts: 'academics',
   acadSmsWallet: 'academics',
   acadDayState: 'academics',
+  acadLibrary: 'academics',
   acadGradeBandOverlap: 'identity',
+  acadSchoolPaper: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

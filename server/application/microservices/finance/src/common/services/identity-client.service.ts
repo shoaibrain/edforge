@@ -115,6 +115,16 @@ export interface AcademicYearRow {
   endDate?: string;
 }
 
+/** #1515 — one of the school's terms (grading periods) in an academic year, as identity stores it. */
+export interface SchoolTermRow {
+  termId: string;
+  name: string;
+  shortName?: string;
+  sequence: number;
+  startDate: string;
+  endDate: string;
+}
+
 /**
  * Identity-side response for `GET /schools/:schoolId/pdf-templates/:docType/current`.
  *
@@ -157,6 +167,23 @@ export interface SchoolBrandingResponse {
   panNumber?: string;
   vatNumber?: string;
   tagline?: string;
+  formalNameNe?: string;
+  addressLinesNe?: string[];
+  taglineNe?: string;
+  headerLines?: Array<{ text: string; textNe?: string }>;
+  sealS3Key?: string;
+  signatories?: Array<{
+    id: string;
+    role: 'principal' | 'vice_principal' | 'exam_controller' | 'class_teacher' | 'accountant' | 'chairperson' | 'other';
+    title?: string;
+    titleNe?: string;
+    name?: string;
+    nameNe?: string;
+    signatureS3Key?: string;
+  }>;
+  footerText?: string;
+  footerTextNe?: string;
+  typeface?: 'sans' | 'serif';
   brandingVersionId?: string;
 }
 
@@ -169,6 +196,8 @@ export interface BrandingAssetUrls {
   logo?: string;
   principalSignature?: string;
   letterheadBackground?: string;
+  seal?: string;
+  signatories?: Record<string, string>;
 }
 
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */
@@ -193,6 +222,8 @@ export class IdentityClientService {
     string,
     { years: AcademicYearRow[]; cachedAt: number }
   >();
+  /** #1515 — `${tenantId}:${schoolId}:${yearId}` → the year's terms. Failures never cached. */
+  private readonly termsCache = new Map<string, { terms: SchoolTermRow[]; cachedAt: number }>();
   /**
    * In-memory cache for per-(tenant,school,docType) PDF template lookups
    * (60s TTL, 100-entry LRU). Sprint C.1.4 — see `getCurrentTemplate`.
@@ -516,6 +547,25 @@ export class IdentityClientService {
       // Return null (NOT []) so the caller distinguishes CALL-FAILED (transient,
       // retry, unscoped degrade) from CALL-SUCCEEDED-EMPTY. Deliberately NOT
       // cached — a transient failure must not poison the 5-min window.
+      return null;
+    }
+  }
+
+  /**
+   * #1515 — the school's live terms of one academic year, in order. Null when
+   * the read failed (the caller refuses rather than bill a term it cannot
+   * place); an empty list when the school has set no terms.
+   */
+  async getTermsForYear(schoolId: string, yearId: string, context: RequestContext): Promise<SchoolTermRow[] | null> {
+    const cacheKey = `${context.tenantId}:${schoolId}:${yearId}`;
+    const cached = this.termsCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < ACADEMIC_YEARS_CACHE_TTL_MS) return cached.terms;
+    try {
+      const terms = await this.directReads.termsForYear(schoolId, yearId, context);
+      this.termsCache.set(cacheKey, { terms, cachedAt: Date.now() });
+      return terms;
+    } catch (error: unknown) {
+      this.logger.warn(`getTermsForYear: failed schoolId=${schoolId} yearId=${yearId}: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }

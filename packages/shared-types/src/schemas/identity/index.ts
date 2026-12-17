@@ -66,3 +66,4 @@ export * from '../../identity/country-config';
 
 // Field Governance
 export * from '../../identity/field-governance';
+export * from './pdf-template.schema';

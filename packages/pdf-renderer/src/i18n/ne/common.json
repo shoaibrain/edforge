@@ -28,5 +28,13 @@
   "grandTotal": "कुल जम्मा",
   "amountPaid": "भुक्तानी रकम",
   "amountDue": "बाँकी रकम",
-  "notes": "कैफियत"
+  "notes": "कैफियत",
+  "role_principal": "प्रधानाध्यापक",
+  "role_vice_principal": "उप-प्रधानाध्यापक",
+  "role_exam_controller": "परीक्षा नियन्त्रक",
+  "role_class_teacher": "कक्षा शिक्षक",
+  "role_accountant": "लेखापाल",
+  "role_chairperson": "अध्यक्ष",
+  "role_other": "अधिकृत हस्ताक्षरकर्ता",
+  "seal": "विद्यालयको छाप"
 }
