@@ -215,8 +215,6 @@ const consumerModules = [
   // #1934 follow-up — attendance devices; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: DevicesModule, name: 'DevicesModule' },
-  // #1778 — guardian forms; audited writes, no domain events
-  // (excluded from the AcademicsEventsService check below).
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -234,8 +232,10 @@ const consumerModules = [
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
   // #1778 — student leave requests; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
+  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
+  { module: ResidentialModule, name: 'ResidentialModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -569,6 +569,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
   describe('AcademicAggregatesStaffOnlyGuard wiring (CORE-2.B09)', () => {
     it.each([
+      { module: DashboardModule, name: 'DashboardModule' },
+      { module: AttendanceModule, name: 'AttendanceModule' },
     ])('$name.providers contains AcademicAggregatesStaffOnlyGuard + IdentityClientService', ({ module }) => {
       const providers = getModuleProviders(module);
       expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
