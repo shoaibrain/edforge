@@ -23,6 +23,10 @@ const TB = env('TB');
 const MARK = env('MARK');
 const SB = env('SB');
 const TENANT_B = env('TENANT_B');
+// The sweep sends every DELETE in the spec, so it never runs against a real stage.
+if (!['localhost', '127.0.0.1', 'floci', 'host.docker.internal'].includes(new URL(BASE).hostname)) {
+  throw new Error(`refusing to sweep ${new URL(BASE).hostname}: only a local Floci emulator is allowed`);
+}
 
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
 type Method = (typeof METHODS)[number];
