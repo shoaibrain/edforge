@@ -28,7 +28,7 @@ import {
 import { ResidentialLeaveService } from './residential-leave.service';
 import { ResidentialService } from './residential.service';
 
-function contextOf(tenant: TenantContext, req: Request): RequestContext {
+export function contextOf(tenant: TenantContext, req: Request): RequestContext {
   return {
     userId: tenant.userId,
     tenantId: tenant.tenantId,
