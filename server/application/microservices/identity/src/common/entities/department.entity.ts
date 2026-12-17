@@ -151,6 +151,8 @@ export interface SchoolFeatures {
   studentPortal: boolean;
   /** Staff attendance (hajiri) in People; absent on rows made before it existed, which reads as off. */
   staffAttendance?: boolean;
+  /** #2200 (Q16): students aged 13–18 upload their own profile photo; absent reads as off. */
+  studentSelfPhotoUpload?: boolean;
 }
 
 /**
