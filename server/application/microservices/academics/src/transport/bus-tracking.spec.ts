@@ -1,0 +1,267 @@
+/**
+ * #1935 (C4.8) — live bus location: consent, trips, location ingest and who reads it.
+ */
+import { TransportKeys } from './transport-rules';
+import { BUS_LOCATION_CONSENT_VERSION, BusKeys, TRIP_MAX_HOURS, fixStale, newestUsableFix, tripExpiry, tripOver } from './bus-tracking-rules';
+import { grantBusConsentSchema, tripLocationsSchema } from './bus-tracking.dto';
+import { BusTrackingService } from './bus-tracking.service';
+
+const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
+const ROUTE = 'bbbbbbbb-0000-4000-8000-000000000001';
+const VEHICLE = 'cccccccc-0000-4000-8000-000000000001';
+const STUDENT = 'dddddddd-0000-4000-8000-000000000001';
+const DRIVER = 'eeeeeeee-0000-4000-8000-000000000001';
+const OTHER = 'eeeeeeee-0000-4000-8000-000000000002';
+const TRIP = '99999999-0000-4000-8000-000000000001';
+const NOW = '2027-01-05T07:00:00.000Z';
+const ctx = { tenantId: 't', userId: 'driver-user', jwtToken: 'j', role: 'User', email: '' } as any;
+const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code ?? e.message);
+const flags = (f: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: f }); };
+const on = () => flags({ acadTransport: 'on', acadBusTracking: 'on' });
+const cancelled = (index: number) => Object.assign(new Error('cancelled'), {
+  name: 'TransactionCanceledException',
+  CancellationReasons: Array.from({ length: index + 1 }, (_, i) => ({ Code: i === index ? 'ConditionalCheckFailed' : 'None' })),
+});
+const secondsAgo = (s: number) => new Date(Date.parse(NOW) - s * 1000).toISOString();
+
+beforeEach(() => jest.useFakeTimers({ now: new Date(NOW), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }));
+afterEach(() => { delete process.env.CORE_FLAGS_JSON; jest.useRealTimers(); });
+
+const stops = [{ stopId: 'gate', name: 'School gate' }, { stopId: 'chowk', name: 'Bhanu Chowk', latitude: 28.96, longitude: 80.18 }];
+const route = (over: object = {}) => ({ tenantId: 't', entityKey: TransportKeys.route(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, name: 'Route A', stops, vehicleId: VEHICLE, driverStaffId: DRIVER, riderCount: 3, isActive: true, version: 1, ...over });
+const consent = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.consent(SCHOOL, DRIVER), staffId: DRIVER, consentVersion: BUS_LOCATION_CONSENT_VERSION, status: 'granted', ...over });
+const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'to_school', driverStaffId: DRIVER, driverUserId: 'driver-user', startedAt: secondsAgo(1800), ttl: 0, ...over });
+const fix = (over: object = {}) => ({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(5), ...over });
+
+function build(rows: Record<string, any>, opts: { staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[] } = {}) {
+  const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
+  const ddb: any = {
+    getClient: jest.fn().mockResolvedValue({ send }),
+    getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+    query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
+  };
+  const scope: any = {
+    resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'student', schoolId: SCHOOL, role: 'Parent', studentIds: [STUDENT] }),
+    checkStudentInScope: jest.fn().mockResolvedValue(opts.inScope ?? true),
+  };
+  const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
+  const staffId = opts.staffId === undefined ? DRIVER : opts.staffId;
+  const identity: any = {
+    getUserRole: jest.fn().mockResolvedValue(staffId === null ? null : { role: 'Staff', staffId }),
+    getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
+    checkPermission: jest.fn().mockResolvedValue({ allowed: !!opts.manager }),
+  };
+  return { service: new BusTrackingService(ddb, scope, audit, identity), ddb, audit, send, identity, scope };
+}
+
+describe('rules and bodies', () => {
+  it('keeps the newest fix of a batch from inside the trip, not too old, not from a clock ahead', () => {
+    const start = secondsAgo(1800);
+    const now = new Date(NOW);
+    const a = fix({ recordedAt: secondsAgo(30) });
+    const b = fix({ recordedAt: secondsAgo(10), latitude: 1 });
+    expect(newestUsableFix([a, b], start, now)).toBe(b);
+    expect(newestUsableFix([fix({ recordedAt: secondsAgo(1900) })], start, now)).toBeUndefined();
+    expect(newestUsableFix([fix({ recordedAt: secondsAgo(700) })], secondsAgo(3600), now)).toBeUndefined();
+    expect(newestUsableFix([fix({ recordedAt: secondsAgo(-120) })], start, now)).toBeUndefined();
+    expect(newestUsableFix([fix({ recordedAt: secondsAgo(-30) })], start, now)).toBeDefined();
+  });
+
+  it('a trip expires after its maximum length; a position goes stale after two minutes', () => {
+    const start = secondsAgo(TRIP_MAX_HOURS * 3600);
+    expect(tripExpiry(NOW)).toBe(Date.parse(NOW) / 1000 + TRIP_MAX_HOURS * 3600);
+    expect(tripOver(start, new Date(NOW))).toBe(true);
+    expect(tripOver(secondsAgo(60), new Date(NOW))).toBe(false);
+    expect(fixStale(secondsAgo(30), new Date(NOW))).toBe(false);
+    expect(fixStale(secondsAgo(180), new Date(NOW))).toBe(true);
+    expect(fixStale(undefined, new Date(NOW))).toBe(true);
+  });
+
+  it('consent names the current text and is only ever a yes; a batch holds 1 to 20 fixes', () => {
+    expect(grantBusConsentSchema.safeParse({ schoolId: SCHOOL, consentVersion: BUS_LOCATION_CONSENT_VERSION, accepted: true }).success).toBe(true);
+    expect(grantBusConsentSchema.safeParse({ schoolId: SCHOOL, consentVersion: 'bus-location-v0', accepted: true }).success).toBe(false);
+    expect(grantBusConsentSchema.safeParse({ schoolId: SCHOOL, consentVersion: BUS_LOCATION_CONSENT_VERSION, accepted: false }).success).toBe(false);
+    expect(tripLocationsSchema.safeParse({ schoolId: SCHOOL, fixes: [] }).success).toBe(false);
+    expect(tripLocationsSchema.safeParse({ schoolId: SCHOOL, fixes: Array(21).fill(fix()) }).success).toBe(false);
+    expect(tripLocationsSchema.safeParse({ schoolId: SCHOOL, fixes: [fix({ latitude: 91 })] }).success).toBe(false);
+    expect(tripLocationsSchema.safeParse({ schoolId: SCHOOL, fixes: [{ ...fix(), address: 'x' }] }).success).toBe(false);
+  });
+});
+
+describe('BusTrackingService', () => {
+  it('everything is 404 unless both acadTransport and acadBusTracking are on', async () => {
+    flags({ acadTransport: 'on' });
+    const { service, ddb } = build({});
+    expect(await code(service.consent(SCHOOL, ctx))).toBe('BUS_TRACKING_DISABLED');
+    expect(await code(service.forStudent(SCHOOL, STUDENT, ctx))).toBe('BUS_TRACKING_DISABLED');
+    flags({ acadBusTracking: 'on' });
+    expect(await code(service.recordLocations(ROUTE, TRIP, { schoolId: SCHOOL, fixes: [fix()] }, ctx))).toBe('BUS_TRACKING_DISABLED');
+    expect(ddb.getClient).not.toHaveBeenCalled();
+  });
+
+  it('a staff member gives and withdraws their own consent; withdrawing ends their trips and deletes the position', async () => {
+    on();
+    const granted = build({});
+    const row = await granted.service.grantConsent({ schoolId: SCHOOL, consentVersion: BUS_LOCATION_CONSENT_VERSION, accepted: true }, ctx);
+    expect(row).toMatchObject({ entityKey: BusKeys.consent(SCHOOL, DRIVER), staffId: DRIVER, userId: 'driver-user', status: 'granted' });
+    expect(granted.audit.commit.mock.calls[0][3][0].action).toBe('TRANSPORT_LOCATION_CONSENT_GRANTED');
+
+    const other = live({ entityKey: BusKeys.live(SCHOOL, 'r2'), tripId: 'x', driverStaffId: OTHER });
+    const w = build({ [BusKeys.consent(SCHOOL, DRIVER)]: consent() }, { queryItems: [live(), other] });
+    expect(await w.service.withdrawConsent(SCHOOL, ctx)).toMatchObject({ status: 'withdrawn' });
+    const items = w.audit.commit.mock.calls[0][2];
+    expect(items).toHaveLength(2);
+    expect(items[1]).toEqual({ Delete: { TableName: 'edforge-academics-basic', Key: { tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE) } } });
+    expect(w.audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_LOCATION_CONSENT_WITHDRAWN', after: { tripsEnded: [TRIP] } });
+    expect(await code(build({}).service.withdrawConsent(SCHOOL, ctx))).toBe('TRANSPORT_CONSENT_NOT_GIVEN');
+  });
+
+  it('only a staff member of the school has a consent', async () => {
+    on();
+    expect(await code(build({}, { staffId: null }).service.grantConsent({ schoolId: SCHOOL, consentVersion: BUS_LOCATION_CONSENT_VERSION, accepted: true }, ctx))).toBe('TRANSPORT_NOT_STAFF');
+  });
+
+  it('the route\'s driver with consent starts a trip that expires on its own', async () => {
+    on();
+    const { service, audit } = build({ [TransportKeys.route(SCHOOL, ROUTE)]: route(), [BusKeys.consent(SCHOOL, DRIVER)]: consent() });
+    const trip = await service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx);
+    expect(trip).toMatchObject({ routeId: ROUTE, direction: 'to_school', vehicleId: VEHICLE, stale: true });
+    expect(trip.position).toBeUndefined();
+    const put = audit.commit.mock.calls[0][2][0].Put;
+    expect(put.Item).toMatchObject({ entityKey: BusKeys.live(SCHOOL, ROUTE), driverStaffId: DRIVER, driverUserId: 'driver-user', ttl: tripExpiry(NOW) });
+    expect(put.ConditionExpression).toBe('attribute_not_exists(entityKey) OR #ttl <= :now');
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_TRIP_STARTED' });
+    expect(JSON.stringify(audit.commit.mock.calls[0][3])).not.toContain('latitude');
+  });
+
+  it('the vehicle\'s driver drives a route that names none', async () => {
+    on();
+    const rows = {
+      [TransportKeys.route(SCHOOL, ROUTE)]: route({ driverStaffId: undefined }),
+      [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE, driverStaffId: DRIVER },
+      [BusKeys.consent(SCHOOL, DRIVER)]: consent(),
+    };
+    expect(await code(build(rows).service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx))).toBe('ok');
+  });
+
+  it('start refusals: not the driver, no consent, withdrawn or old consent, a trip running, a retired route', async () => {
+    on();
+    const rows = { [TransportKeys.route(SCHOOL, ROUTE)]: route(), [BusKeys.consent(SCHOOL, DRIVER)]: consent() };
+    const body = { schoolId: SCHOOL, direction: 'to_school' as const };
+    expect(await code(build(rows, { staffId: OTHER }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_NOT_ROUTE_DRIVER');
+    expect(await code(build({ [TransportKeys.route(SCHOOL, ROUTE)]: route() }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_CONSENT_NEEDED');
+    expect(await code(build({ ...rows, [BusKeys.consent(SCHOOL, DRIVER)]: consent({ status: 'withdrawn' }) }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_CONSENT_NEEDED');
+    expect(await code(build({ ...rows, [BusKeys.consent(SCHOOL, DRIVER)]: consent({ consentVersion: 'bus-location-v0' }) }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_CONSENT_NEEDED');
+    expect(await code(build(rows, { commitError: cancelled(0) }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_TRIP_RUNNING');
+    expect(await code(build({ ...rows, [TransportKeys.route(SCHOOL, ROUTE)]: route({ isActive: false }) }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_ROUTE_NOT_FOUND');
+  });
+
+  it('the route\'s new driver takes over a trip still running under the old one; the same driver gets 409', async () => {
+    on();
+    const rows = { [TransportKeys.route(SCHOOL, ROUTE)]: route(), [BusKeys.consent(SCHOOL, DRIVER)]: consent(), [BusKeys.live(SCHOOL, ROUTE)]: live({ driverStaffId: OTHER, driverUserId: 'old-driver' }) };
+    const { service, audit } = build(rows);
+    const trip = await service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx);
+    expect(trip.tripId).not.toBe(TRIP);
+    const put = audit.commit.mock.calls[0][2][0].Put;
+    expect(put.ConditionExpression).toBe('tripId = :old');
+    expect(put.ExpressionAttributeValues).toEqual({ ':old': TRIP });
+    expect(put.Item).toMatchObject({ driverStaffId: DRIVER, driverUserId: 'driver-user' });
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_TRIP_HANDED_OVER', before: { tripId: TRIP, driverStaffId: OTHER } });
+    // The old driver's phone no longer matches the trip.
+    const after = build({ [BusKeys.live(SCHOOL, ROUTE)]: put.Item });
+    expect(await code(after.service.recordLocations(ROUTE, TRIP, { schoolId: SCHOOL, fixes: [{ latitude: 28, longitude: 80, recordedAt: secondsAgo(5) }] } as any, { ...ctx, userId: 'old-driver' }))).toBe('TRANSPORT_TRIP_ENDED');
+
+    const same = build({ ...rows, [BusKeys.live(SCHOOL, ROUTE)]: live() }, { commitError: cancelled(0) });
+    expect(await code(same.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx))).toBe('TRANSPORT_TRIP_RUNNING');
+    expect(same.audit.commit.mock.calls[0][2][0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey) OR #ttl <= :now');
+    const expired = build({ ...rows, [BusKeys.live(SCHOOL, ROUTE)]: live({ driverStaffId: OTHER, startedAt: secondsAgo(TRIP_MAX_HOURS * 3600 + 5) }) });
+    await expired.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx);
+    expect(expired.audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_TRIP_STARTED' });
+  });
+
+  it('a ping keeps only the newest fix, conditioned on the trip, the driver and being newer', async () => {
+    on();
+    const { service, send, audit } = build({ [BusKeys.live(SCHOOL, ROUTE)]: live() });
+    const res = await service.recordLocations(ROUTE, TRIP, { schoolId: SCHOOL, fixes: [fix({ recordedAt: secondsAgo(40) }), fix({ recordedAt: secondsAgo(5), accuracyM: 12 })] }, ctx);
+    expect(res).toEqual({ kept: true });
+    const command = (send.mock.calls[0] as any)[0];
+    const input = command.input ?? command.params;
+    expect(input.Key).toEqual({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE) });
+    expect(input.UpdateExpression).toBe('SET latitude = :lat, longitude = :lng, recordedAt = :at, accuracyM = :accuracyM REMOVE headingDeg, speedKmh');
+    expect(input.ConditionExpression).toBe('tripId = :trip AND driverUserId = :me AND (attribute_not_exists(recordedAt) OR recordedAt < :at)');
+    expect(input.ExpressionAttributeValues).toMatchObject({ ':trip': TRIP, ':me': 'driver-user', ':at': secondsAgo(5), ':accuracyM': 12 });
+    expect(audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('a ping that is older than the kept fix, or has nothing usable, keeps nothing', async () => {
+    on();
+    const older = build({ [BusKeys.live(SCHOOL, ROUTE)]: live() }, { sendError: Object.assign(new Error('x'), { name: 'ConditionalCheckFailedException' }) });
+    expect(await older.service.recordLocations(ROUTE, TRIP, { schoolId: SCHOOL, fixes: [fix()] }, ctx)).toEqual({ kept: false });
+    const stale = build({ [BusKeys.live(SCHOOL, ROUTE)]: live() });
+    expect(await stale.service.recordLocations(ROUTE, TRIP, { schoolId: SCHOOL, fixes: [fix({ recordedAt: secondsAgo(1000) })] }, ctx)).toEqual({ kept: false });
+    expect(stale.send).not.toHaveBeenCalled();
+  });
+
+  it('a ping for an ended, replaced or over-long trip, or from someone else, is refused', async () => {
+    on();
+    const body = { schoolId: SCHOOL, fixes: [fix()] };
+    expect(await code(build({}).service.recordLocations(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+    expect(await code(build({ [BusKeys.live(SCHOOL, ROUTE)]: live({ tripId: 'newer' }) }).service.recordLocations(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+    expect(await code(build({ [BusKeys.live(SCHOOL, ROUTE)]: live({ startedAt: secondsAgo(TRIP_MAX_HOURS * 3600 + 1) }) }).service.recordLocations(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+    expect(await code(build({ [BusKeys.live(SCHOOL, ROUTE)]: live({ driverUserId: 'someone' }) }).service.recordLocations(ROUTE, TRIP, body, ctx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
+
+  it('the driver or a transport manager ends a trip and the position is deleted', async () => {
+    on();
+    const rows = { [BusKeys.live(SCHOOL, ROUTE)]: live() };
+    const driver = build(rows);
+    await driver.service.endTrip(SCHOOL, ROUTE, TRIP, ctx);
+    expect(driver.audit.commit.mock.calls[0][2][0].Delete).toMatchObject({ Key: { entityKey: BusKeys.live(SCHOOL, ROUTE) }, ConditionExpression: 'tripId = :trip' });
+    expect(driver.audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_TRIP_ENDED', after: { endedBy: 'driver' } });
+    expect(driver.identity.checkPermission).not.toHaveBeenCalled();
+
+    const office = { ...ctx, userId: 'office' };
+    const manager = build(rows, { manager: true });
+    await manager.service.endTrip(SCHOOL, ROUTE, TRIP, office);
+    expect(manager.identity.checkPermission).toHaveBeenCalledWith('office', 'transport', 'manage', SCHOOL, office);
+    expect(manager.audit.commit.mock.calls[0][3][0].after).toMatchObject({ endedBy: 'office' });
+    expect(await code(build(rows).service.endTrip(SCHOOL, ROUTE, TRIP, office))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    expect(await code(build({}).service.endTrip(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_TRIP_ENDED');
+  });
+
+  it('a guardian sees their child\'s bus: the route, the child\'s stops and the latest position while a trip runs', async () => {
+    on();
+    const rows = {
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'chowk', dropStopId: 'chowk' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(20), accuracyM: 8 }),
+    };
+    const { service, scope } = build(rows);
+    const bus = await service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
+    expect(bus).toMatchObject({ studentId: STUDENT, routeId: ROUTE, routeName: 'Route A', pickupStopId: 'chowk', stops });
+    expect(bus!.trip).toEqual({ routeId: ROUTE, tripId: TRIP, direction: 'to_school', startedAt: secondsAgo(1800), position: { latitude: 28.97, longitude: 80.19, accuracyM: 8, recordedAt: secondsAgo(20) }, stale: false });
+    expect(JSON.stringify(bus)).not.toContain('driver');
+    expect(scope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), STUDENT, expect.anything());
+  });
+
+  it('a guardian of another child gets 404; no assignment or no trip gives nothing to show', async () => {
+    on();
+    expect(await code(build({}, { inScope: false }).service.forStudent(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_FOUND');
+    expect(await build({}).service.forStudent(SCHOOL, STUDENT, ctx)).toBeNull();
+    const overLong = build({
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ startedAt: secondsAgo(TRIP_MAX_HOURS * 3600 + 5) }),
+    });
+    expect((await overLong.service.forStudent(SCHOOL, STUDENT, ctx))!.trip).toBeNull();
+  });
+
+  it('the school\'s live board is for school-wide staff only and drops over-long trips', async () => {
+    on();
+    const school = build({}, { scope: { type: 'school', schoolId: SCHOOL, role: 'Principal' }, queryItems: [live(), live({ tripId: 'old', startedAt: secondsAgo(TRIP_MAX_HOURS * 3600 + 5) })] });
+    expect((await school.service.liveForSchool(SCHOOL, ctx)).items.map((t) => t.tripId)).toEqual([TRIP]);
+    expect(await code(build({}, { scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' } }).service.liveForSchool(SCHOOL, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+    expect(await code(build({}).service.liveForSchool(SCHOOL, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+  });
+});

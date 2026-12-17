@@ -34,8 +34,10 @@ import { PromotionModule } from './promotion/promotion.module';
 import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
+import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { TransportModule } from './transport/transport.module';
 import { LibraryModule } from './library/library.module';
 import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
@@ -69,8 +71,10 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ExternalExamsModule,
     BoardExamsModule,
     FamiliesModule,
+    ResidentialModule,
     StandardsModule,
     MessagingModule,
+    TransportModule,
     LibraryModule,
     DevicesModule,
     AcademicAuditModule,

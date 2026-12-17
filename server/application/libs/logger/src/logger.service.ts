@@ -15,6 +15,12 @@ import { Injectable, LoggerService, LogLevel } from '@nestjs/common';
 import { getLogContext, LogContext } from './async-context';
 
 /**
+ * Nest's start-up chatter: one info line per module and per route on every cold start (hundreds
+ * of lines). Their warnings and errors still log.
+ */
+const NEST_BOOT_CONTEXTS = new Set(['InstanceLoader', 'RoutesResolver', 'RouterExplorer', 'NestFactory', 'NestApplication']);
+
+/**
  * Request context for logging - defined locally to avoid external dependencies
  * This keeps the logger lib self-contained and avoids Docker build issues
  */
@@ -333,6 +339,7 @@ export class StructuredLogger implements LoggerService {
    */
   log(message: any, context?: unknown): void {
     const n = normalizeLogInput(message, context);
+    if (!this.isDevelopment && n.context && NEST_BOOT_CONTEXTS.has(n.context)) return;
     this.logMessage('info', n.message, n.context, n.metadata);
   }
 
