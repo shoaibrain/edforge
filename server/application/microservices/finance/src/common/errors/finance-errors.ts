@@ -161,6 +161,8 @@ export const FinanceErrors = {
   // #1512 — the fee's price changes on a date and the billing period does not
   // name a month or term of the year, so the price in force is unknown (400).
   FEE_PRICE_PERIOD_UNKNOWN: 'FEE_PRICE_PERIOD_UNKNOWN',
+  // The bill's academic year is not one of the school's dated years, so a named month or term cannot be placed in it.
+  FEE_PRICE_YEAR_UNKNOWN: 'FEE_PRICE_YEAR_UNKNOWN',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
@@ -181,6 +183,10 @@ export const FinanceErrors = {
   CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
   // A credit note applies only in the invoice's currency.
   CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
+  // #2212 — the school's currency could not be read; nothing is written in a guessed one.
+  TENANT_CURRENCY_UNKNOWN: 'TENANT_CURRENCY_UNKNOWN',
+  // A request named a currency other than the school's.
+  TENANT_CURRENCY_MISMATCH: 'TENANT_CURRENCY_MISMATCH',
   // Before its effectiveDate, in the school's time zone.
   CREDIT_NOTE_NOT_EFFECTIVE: 'CREDIT_NOTE_NOT_EFFECTIVE',
   // After its expiryDate, in the school's time zone.

@@ -83,6 +83,24 @@ describe('PortalAccessChanged consumer (CORE-11.B01)', () => {
     expect(roleSync.endStudentGrant).toHaveBeenCalledWith('u1', 'school-old', 's1', d.timestamp, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
   });
 
+  it('a link at one school (same school both sides) grants that child only and ends nothing', async () => {
+    const order: string[] = [];
+    const roleSync = roleSyncMock(order);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1' })))).resolves.toEqual({ granted: true, ended: 'none' });
+    expect(order).toEqual(['grant:school-1:Parent']);
+    expect(roleSync.assignSchoolRole).toHaveBeenCalledWith('u1', 'school-1', 'Parent', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }), 's1');
+    expect(roleSync.endGuardianGrant).not.toHaveBeenCalled();
+  });
+
+  it('a failed grant throws, so the event retries and the old school is not ended first', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.assignSchoolRole.mockRejectedValueOnce(new Error('ddb down'));
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    await expect(consumer.handle(envelope(detail()))).rejects.toThrow('ddb down');
+    expect(roleSync.endGuardianGrant).not.toHaveBeenCalled();
+  });
+
   it('the jobs function routes the event to the consumer; a refusal is not retried, a missing key is', async () => {
     const roleSync = roleSyncMock();
     const app = { get: (token: unknown) => (token === RoleSyncService ? roleSync : undefined) };
