@@ -116,17 +116,14 @@ describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)'
     expect(client('false').WriteAttributes).not.toContain('email_verified');
   });
 
-  it('still reads every custom attribute, so tokens keep carrying them', () => {
+  it('still reads every custom attribute in use, so tokens keep carrying them', () => {
     expect(client('false').ReadAttributes).toEqual(
-      expect.arrayContaining([
-        'email',
-        'custom:tenantId',
-        'custom:userRole',
-        'custom:apiKey',
-        'custom:tenantTier',
-        'custom:tenantName',
-      ]),
+      expect.arrayContaining(['email', 'custom:tenantId', 'custom:userRole', 'custom:tenantTier', 'custom:tenantName']),
     );
+  });
+
+  it('#1787: no longer puts the unused apiKey attribute in tokens (it stays in the pool schema, which cannot drop it)', () => {
+    expect(client('false').ReadAttributes).not.toContain('custom:apiKey');
   });
 });
 

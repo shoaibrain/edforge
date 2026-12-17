@@ -108,6 +108,7 @@ export class IdentityProvider extends Construct {
         userRole: new aws_cognito.StringAttribute({
           mutable: true
         }),
+        // Unused (#1787). A pool cannot drop a schema attribute, so it stays here but out of the client's read attributes.
         apiKey: new aws_cognito.StringAttribute({
           mutable: true
         }),
@@ -230,7 +231,7 @@ export class IdentityProvider extends Construct {
     // fallbacks require it (FIN-H.4).
     const readAttributes = new aws_cognito.ClientAttributes()
       .withStandardAttributes({ email: true, emailVerified: true })
-      .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName');
+      .withCustomAttributes('tenantId', 'userRole', 'tenantTier', 'tenantName');
 
     // Build callback URLs from CORS allowed origins
     // Each origin gets a trailing slash appended for Cognito compatibility
