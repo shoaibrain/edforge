@@ -60,3 +60,4 @@ export * from './academic-audit.schema';
 export * from './academic-repair.schema';
 export * from './document-catalog.schema';
 export * from './diary.schema';
+export * from './lesson-log.schema';

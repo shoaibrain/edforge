@@ -82,6 +82,8 @@ export type EntityType =
   | 'MESSAGE_CONSENT'
   // #1779 — one classroom's diary note for one day
   | 'DIARY_ENTRY'
+  // #1779 — a lesson planned for a classroom, marked covered when taught
+  | 'LESSON'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -500,6 +502,10 @@ export const EntityKeyBuilder = {
   diaryEntry: (schoolId: string, sectionId: string, date: string): string => {
     warnIfMissing('diaryEntry', { schoolId, sectionId, date });
     return `DIARY#${schoolId}#${sectionId}#${date}`;
+  },
+  lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
+    warnIfMissing('lesson', { schoolId, sectionId, lessonId });
+    return `LESSON#${schoolId}#${sectionId}#${lessonId}`;
   },
 };
 

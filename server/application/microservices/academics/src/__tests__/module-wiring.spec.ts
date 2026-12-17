@@ -31,6 +31,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { DiaryModule } from '../diary/diary.module';
+import { LessonLogModule } from '../lesson-log/lesson-log.module';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -168,6 +169,9 @@ const consumerModules = [
   // #1779 — class daily diary; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: DiaryModule, name: 'DiaryModule' },
+  // #1779 — lesson plan and syllabus-coverage log; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: LessonLogModule, name: 'LessonLogModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -233,9 +237,9 @@ describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
   const grantsStaff = (module: any) => (Reflect.getMetadata('controllers', module) ?? []).some((controller: any) =>
     Object.getOwnPropertyNames(controller.prototype).some((name) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, controller.prototype[name])));
 
-  it('the classwork, diary, grades and section-attendance routes carry @SectionStaffWrite()', () => {
+  it('the classwork, diary, lesson-log, grades and section-attendance routes carry @SectionStaffWrite()', () => {
     expect(consumerModules.filter(({ module }) => grantsStaff(module)).map(({ name }) => name).sort())
-      .toEqual(['ClassworkModule', 'DiaryModule', 'GradesModule', 'SectionAttendanceModule']);
+      .toEqual(['ClassworkModule', 'DiaryModule', 'GradesModule', 'LessonLogModule', 'SectionAttendanceModule']);
   });
 
   it.each(consumerModules)('$name provides SectionStaffAuthorityService and its deps when a route carries @SectionStaffWrite()', ({ module }) => {
@@ -289,6 +293,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'DiaryModule' &&
+        m.name !== 'LessonLogModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule',
     );
