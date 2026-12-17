@@ -29,6 +29,7 @@ import { MasterScheduleModule } from './schools/master-schedule.module';
 import { IemisModule } from './iemis/iemis.module';
 import { HolidaySeedModule } from './holiday-seeds/holiday-seed.module';
 import { CalendarBlockModule } from './calendar-blocks/calendar-block.module';
+import { RolloverRunsModule } from './academic-years/rollover-runs/rollover-runs.module';
 import { ArchetypeDefaultsModule } from './archetype-defaults/archetype-defaults.module';
 import { ReportingSnapshotModule } from './external-reporting/reporting-snapshot.module';
 import { BrandingModule } from './branding/branding.module';
@@ -75,6 +76,7 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     IemisModule,            // Nepal IEMIS (CEHRD) integration — Sprint 1+
     HolidaySeedModule,      // C3.3 — GET /holiday-seeds archetype-aware lookup
     CalendarBlockModule,    // C4 — Multi-day event block CRUD + cascade delete
+    RolloverRunsModule,     // #1944 — year rollover plan, runs and undo
     ArchetypeDefaultsModule, // Sprint 0.4 — GET /archetype-defaults; foundation for EPIC-D
     ReportingSnapshotModule, // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
     BrandingModule,          // Sprint C.0.7 — Per-school PDF branding read/update/upload-url
