@@ -15,8 +15,8 @@ afterEach(() => { jest.useRealTimers(); delete process.env.CORE_FLAGS_JSON; });
 
 const body = { documentType: 'photo', fileName: 'me.jpg', fileType: 'image/jpeg', fileSize: 1000 } as any;
 
-function build(o: { role?: string; inScope?: boolean; dob?: string | undefined; enabled?: boolean | undefined; config?: 'ok' | 'null' | 'throws'; student?: any } = {}) {
-  const { role = 'Student', inScope = true, config = 'ok' } = o;
+function build(o: { role?: string; inScope?: boolean; dob?: string | undefined; enabled?: boolean | undefined; config?: 'ok' | 'null' | 'throws'; student?: any; tz?: string | null | 'throws' } = {}) {
+  const { role = 'Student', inScope = true, config = 'ok', tz = 'Asia/Kathmandu' } = o;
   const dob = 'dob' in o ? o.dob : '2011-06-01';
   const enabled = 'enabled' in o ? o.enabled : true;
   const ddb: any = {
@@ -25,7 +25,8 @@ function build(o: { role?: string; inScope?: boolean; dob?: string | undefined; 
   };
   const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: SCHOOL, role }), checkStudentInScope: jest.fn().mockResolvedValue(inScope) };
   const identity: any = {
-    getSchoolConfiguration: config === 'throws' ? jest.fn().mockRejectedValue(new Error('down')) : jest.fn().mockResolvedValue(config === 'null' ? null : { timezone: 'Asia/Kathmandu', features: { studentSelfPhotoUpload: enabled } }),
+    getTenantTimezone: tz === 'throws' ? jest.fn().mockRejectedValue(new Error('down')) : jest.fn().mockResolvedValue(tz),
+    getSchoolConfiguration: config === 'throws' ? jest.fn().mockRejectedValue(new Error('down')) : jest.fn().mockResolvedValue(config === 'null' ? null : { features: { studentSelfPhotoUpload: enabled } }),
   };
   const documents: any = { addOwnPhoto: jest.fn().mockResolvedValue({ document: { documentId: 'd' } }), completeOwnPhoto: jest.fn().mockResolvedValue({ documentId: 'd' }) };
   return { service: new StudentSelfPhotoService(ddb, scope, identity, documents), documents, identity };
@@ -50,6 +51,9 @@ describe('StudentSelfPhotoService', () => {
     ['setting missing', { enabled: undefined }],
     ['school configuration unreadable', { config: 'throws' as const }],
     ['school configuration missing', { config: 'null' as const }],
+    ['tenant time zone unreadable', { tz: null }],
+    ['tenant time zone lookup failing', { tz: 'throws' as const }],
+    ['tenant time zone not a real zone', { tz: 'Nope/Zone' }],
   ])('refuses: %s', async (_n, o) => {
     const { service, documents } = build(o as any);
     expect(await code(service.add(SCHOOL, STUDENT, body, ctx))).toBe('STUDENT_SELF_PHOTO_NOT_ALLOWED');
@@ -61,6 +65,12 @@ describe('StudentSelfPhotoService', () => {
     expect(await code(build({ dob: '2013-12-17' }).service.add(SCHOOL, STUDENT, body, ctx))).toBe('ok');
     expect(await code(build({ dob: '2008-12-17' }).service.add(SCHOOL, STUDENT, body, ctx))).toBe('ok');
     expect(await code(build({ dob: '2007-12-17' }).service.add(SCHOOL, STUDENT, body, ctx))).toBe('STUDENT_SELF_PHOTO_NOT_ALLOWED');
+  });
+
+  it('the age is counted on the tenant local date, not UTC (turns 19 in Kathmandu before it does in UTC)', async () => {
+    jest.setSystemTime(new Date('2026-12-17T19:00:00Z'));
+    expect(await code(build({ dob: '2007-12-18' }).service.add(SCHOOL, STUDENT, body, ctx))).toBe('STUDENT_SELF_PHOTO_NOT_ALLOWED');
+    expect(await code(build({ dob: '2007-12-18', tz: 'UTC' }).service.add(SCHOOL, STUDENT, body, ctx))).toBe('ok');
   });
 
   it.each(['Parent', 'Teacher', 'Principal', 'TenantAdmin'])('is not the way for a %s', async (role) => {
@@ -86,10 +96,10 @@ describe('StudentSelfPhotoService', () => {
 });
 
 describe('schoolToday', () => {
-  it('uses the school time zone, UTC when unknown or invalid', () => {
+  it('uses the tenant time zone; an invalid zone gives nothing', () => {
     const t = new Date('2026-12-17T20:00:00Z');
     expect(schoolToday(t, 'Asia/Kathmandu')).toBe('2026-12-18');
-    expect(schoolToday(t, undefined)).toBe('2026-12-17');
-    expect(schoolToday(t, 'Nope/Zone')).toBe('2026-12-17');
+    expect(schoolToday(t, 'UTC')).toBe('2026-12-17');
+    expect(schoolToday(t, 'Nope/Zone')).toBeUndefined();
   });
 });
