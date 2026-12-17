@@ -244,6 +244,12 @@ describe('JwtStrategy — #1785 tokens from a tenant\'s own pool', () => {
     await expect(strategy.validate({ ...basePayload, iss: issuerOf('us-east-1', 'us-east-1_EVIL') })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
+  it('refuses a token claiming that tenant from the shared pool, and still accepts other tenants there', async () => {
+    await expect(strategy.validate(basePayload)).rejects.toThrow('signs in through its own user pool');
+    const other = await strategy.validate({ ...basePayload, 'custom:tenantId': 'other', 'cognito:groups': ['other'] });
+    expect(other).toMatchObject({ tenantId: 'other' });
+  });
+
   it('reads the issuer of an unverified token, and nothing from garbage', () => {
     const body = Buffer.from(JSON.stringify({ iss: TENANT_ISS })).toString('base64url');
     expect(unverifiedIssuer(`h.${body}.s`)).toBe(TENANT_ISS);
