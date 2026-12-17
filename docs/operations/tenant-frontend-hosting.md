@@ -14,14 +14,14 @@ below.
 
 | Need | Today on Vercel | On AWS |
 |---|---|---|
-| One Rsbuild SPA, deep links | `{ "src": "/(.*)", "dest": "/index.html" }` after the filesystem | CloudFront Function on viewer request: a path with no file extension becomes `index.html` |
+| One Rsbuild SPA, deep links | `{ "src": "/(.*)", "dest": "/index.html" }` after the filesystem | CloudFront Function on viewer request: a path with no file extension becomes `index.html`. A route that contains a dot (an id such as `12.5`) would be treated as a file and answer 403 from S3, so the frontend must have no such routes (to confirm before cutover); a missing file with an extension also answers 403, not a 404 page |
 | Hashed assets cached for a year | `/static/*` `max-age=31536000, immutable` | Set as object metadata on upload; managed `CachingOptimized` policy |
-| `index.html`, `sw.js` never stale | `sw.js` `no-cache`; `Service-Worker-Allowed: /` | Object metadata `no-cache`; each release has its own path (below), so no invalidation is needed |
+| `index.html`, `sw.js` never stale | `sw.js` `no-cache`; `Service-Worker-Allowed: /` | Object metadata `no-cache`; each release has its own path (below), so no invalidation is needed. `Service-Worker-Allowed` is dropped: S3 cannot return it as object metadata (only `Cache-Control` and the `Content-*` headers and `Expires`), and a worker served from the site root does not need it. If a worker is ever served from a sub-path, give `sw.js` its own behaviour with a response headers policy |
 | Security headers (CSP, frame, nosniff, referrer, permissions) | Route headers | One CloudFront response headers policy with the same values |
 | Same-origin API at `/api/*` | Rewrite to `${API_BASE_URL}` | Second origin: the tenant API Gateway; the viewer function strips `/api`; caching off; all viewer headers but Host forwarded |
 | Same-origin avatars `/avatar/v1/<style>/<hash>.svg` (#1117) | Vercel function `api/avatar.mjs` (DiceBear) | Third origin: a small Lambda function URL behind CloudFront origin access control; responses cached for a year at the edge |
-| Previews per PR | Vercel previews | Host-based: `pr-<n>.<preview domain>` serves `previews/pr-<n>/` from the same bucket; previews call the production API like the Vercel previews do today |
-| One-step rollback | Promote an older deployment | Releases are kept under `releases/<sha>/`; the active sha is one value in a CloudFront KeyValueStore; rollback = set the value back |
+| Previews per PR | Vercel previews | Host-based: `pr-<n>.<preview domain>` serves `previews/pr-<n>/` from the same bucket; previews call the production API like the Vercel previews do today. Previews run unreviewed PR code against the production API and user pool on a public hostname, so before they are turned on they must be limited: an unlisted preview domain with a `noindex` header, plus either a login gate in the viewer function or a rule that previews sign in to the internal test tenant only. The stack's preview switch stays off until one of these is chosen |
+| One-step rollback | Promote an older deployment | Releases are kept under `releases/<sha>/`; the active sha is one value in a CloudFront KeyValueStore; rollback = set the value back (a KeyValueStore change takes seconds to about a minute to reach every edge, so both releases stay in the bucket for that time) |
 | Custom domain + certificate | Vercel | ACM certificate in us-east-1 (CloudFront requires it there), passed to the stack; DNS moves last, with the Vercel record kept for rollback |
 
 ## How a request is served
@@ -42,11 +42,15 @@ below.
 
 - **Deploy:** build once (`scripts/build-deploy.sh`, unchanged), `aws s3 sync
   output/ s3://<bucket>/releases/<sha>/` with the cache metadata above, then
-  set `active=<sha>` in the KeyValueStore. Run from the deploy runner with the
-  usual one-tap approval; the frontend project owns the script.
+  set `active=<sha>` in the KeyValueStore. The frontend project owns the script.
+  The runner needs `s3:PutObject` on the bucket and
+  `cloudfront-keyvaluestore:PutKey` on the store. That is an IAM change in the
+  runner stack, so it is a Tier 2 dependency and needs the owner's approval
+  before the first deploy; it is not covered by the usual one-tap deploy approval.
 - **Preview:** same sync to `previews/pr-<n>/`; a bucket lifecycle rule
   expires `previews/` after 14 days.
-- **Rollback:** set `active` to the previous sha (seconds, no rebuild). The
+- **Rollback:** set `active` to the previous sha (seconds to about a minute for
+  the change to reach every edge, no rebuild). The
   deploy script keeps the last 10 releases.
 
 ## Price comparison (as of 2026-12-17)
@@ -66,8 +70,13 @@ on 2026-12-17. Re-check the two pricing pages before cutover.
 | Bundled WAF | no (not needed now) | yes | yes | add-on $15/month per app |
 
 At pilot size (a few schools; every API call also passes through `/api`):
-roughly 1 to 3M requests and well under 100 GB a month, all inside the
-pay-as-you-go always-free allowance. The flat-rate Free plan's 1M requests is
+roughly 1 to 3M requests and well under 100 GB a month. Data and requests stay
+inside the pay-as-you-go always-free allowance (1 TB, 10M requests). Function
+invocations are about equal to total requests (the viewer function runs on
+every site request and the strip function on every `/api` call), so 2M free
+invocations can be passed. The overage is $0.10 per million, which is cents a
+month, so it does not change the decision, but "all inside the allowance" is not
+guaranteed. The flat-rate Free plan's 1M requests is
 the tighter limit because API calls count, so it is not the default. Pro
 ($15/month) becomes worth it only if we later want WAF and DDoS protection
 bundled. Amplify's free tier ends after the first months and its data rate is

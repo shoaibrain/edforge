@@ -319,6 +319,24 @@ export class RoleSyncService {
   ): Promise<'removed' | 'kept' | 'none'> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     await this.markGuardianEnded(client, userId, schoolId, studentId, unlinkedAt, context);
+    return this.endGuardianGrantRows(client, userId, schoolId, studentId, remainingAtSchool, unlinkedAt, context);
+  }
+
+  /** Ends this child's grant only, whenever it was issued, when a recorded unlink turns up after it was written. */
+  async revokeGuardianGrant(userId: string, schoolId: string, studentId: string, context: RequestContext): Promise<'removed' | 'kept' | 'none'> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    return this.endGuardianGrantRows(client, userId, schoolId, studentId, 1, new Date().toISOString(), context);
+  }
+
+  private async endGuardianGrantRows(
+    client: any,
+    userId: string,
+    schoolId: string,
+    studentId: string,
+    remainingAtSchool: number,
+    unlinkedAt: string,
+    context: RequestContext,
+  ): Promise<'removed' | 'kept' | 'none'> {
     const existing = await this.dynamoDBClient.getItem<RoleAssignment>(client, context.tenantId, EntityKeyBuilder.roleAssignment(userId, schoolId));
     if (!existing || !existing.isActive) return 'none';
     const dropAll = remainingAtSchool === 0;

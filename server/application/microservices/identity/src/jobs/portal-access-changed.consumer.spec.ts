@@ -27,6 +27,7 @@ const envelope = (d: unknown) => ({ source: 'edforge.academics-service', 'detail
 function roleSyncMock(order: string[] = []) {
   return {
     guardianEndedSince: jest.fn(async () => false),
+    revokeGuardianGrant: jest.fn(async () => 'removed'),
     assignSchoolRole: jest.fn(async (...a: unknown[]) => { order.push(`grant:${a[1]}:${a[2]}`); }),
     endGuardianGrant: jest.fn(async (...a: unknown[]) => { order.push(`end-guardian:${a[1]}`); return 'removed'; }),
     endStudentGrant: jest.fn(async (...a: unknown[]) => { order.push(`end-student:${a[1]}`); return 'removed'; }),
@@ -102,6 +103,15 @@ describe('PortalAccessChanged consumer (CORE-11.B01)', () => {
     await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt })))).resolves.toEqual({ granted: false, ended: 'none' });
     expect(roleSync.guardianEndedSince).toHaveBeenCalledWith('u1', 'school-1', 's1', linkedAt, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
     expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
+  });
+
+  it('a record that appears while the grant is being written revokes that child\'s grant', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.guardianEndedSince.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: '2026-12-17T10:00:00.000Z' })))).resolves.toEqual({ granted: false, ended: 'removed' });
+    expect(roleSync.assignSchoolRole).toHaveBeenCalledTimes(1);
+    expect(roleSync.revokeGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
   });
 
   it('a malformed linkedAt is refused', () => {
