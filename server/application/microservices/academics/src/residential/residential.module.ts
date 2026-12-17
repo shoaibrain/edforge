@@ -12,11 +12,13 @@ import { ResidentialService } from './residential.service';
 import { ResidentialFeesService } from './residential-fees.service';
 import { ResidentialRollCallController } from './residential-roll-call.controller';
 import { ResidentialRollCallService } from './residential-roll-call.service';
+import { ResidentialDiningController } from './residential-dining.controller';
+import { ResidentialDiningService } from './residential-dining.service';
 
-/** #1947 — residences, rooms and beds, dated residencies, and leaves of absence. */
+/** #1947 — residences, rooms and beds, dated residencies, leaves of absence, hostel fees, roll call and dining. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [ResidentialController, ResidentialRollCallController],
-  providers: [ResidentialService, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
+  controllers: [ResidentialController, ResidentialRollCallController, ResidentialDiningController],
+  providers: [ResidentialService, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, ResidentialDiningService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
 })
 export class ResidentialModule {}
