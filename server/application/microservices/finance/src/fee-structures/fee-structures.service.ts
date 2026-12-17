@@ -30,6 +30,7 @@ import type {
   FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto, FeeStructureUsageResponse, FeeStructureImportDto, FeeStructureImportResultDto,
 } from '@aibrains/shared-types';
 import { checkFeeRows, feeStructureImportResult } from './fee-structure-import';
+import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 
 /**
  * Resolve the array of grade codes a fee structure can be assigned to for
@@ -150,18 +151,7 @@ export class FeeStructuresService {
       throw new NotFoundException(`School ${schoolId} not found`);
     }
 
-    // Validate currency matches workspace settings
-    if (dto.currency) {
-      const ws = await this.identityClient.getWorkspaceSettings(context);
-      if (ws?.regional?.defaultCurrency && dto.currency !== ws.regional.defaultCurrency) {
-        this.logger.warn(
-          `Currency mismatch: received ${dto.currency}, expected ${ws.regional.defaultCurrency} for tenant ${context.tenantId}`,
-        );
-        throw new BadRequestException(
-          `Currency mismatch: tenant is configured for ${ws.regional.defaultCurrency} but received ${dto.currency}`,
-        );
-      }
-    }
+    const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
 
     // P3.4: Soft-warn (NOT block) on grade levels outside the school's
     // configured set. The validator now prefers `enabledGradeLevels`
@@ -200,7 +190,7 @@ export class FeeStructuresService {
 
     await this.assertNoActiveCopy(schoolId, { ...dto, schoolId }, null, context);
 
-    const entity = createFeeStructureEntity(context.tenantId, schoolId, dto, context.userId);
+    const entity = createFeeStructureEntity(context.tenantId, schoolId, { ...dto, currency }, context.userId);
     await this.writeNew(client, schoolId, entity, context);
     return feeStructureEntityToDto(entity);
   }
@@ -249,10 +239,9 @@ export class FeeStructuresService {
    * year's first day.
    */
   async importFees(schoolId: string, dto: FeeStructureImportDto, context: RequestContext): Promise<FeeStructureImportResultDto> {
-    const [years, school, ws] = await Promise.all([
+    const [years, school] = await Promise.all([
       this.identityClient.getAcademicYears(schoolId, context),
       this.identityClient.getSchoolDetails(schoolId, context),
-      this.identityClient.getWorkspaceSettings(context),
     ]);
     if (!years || !school) {
       throw new ServiceUnavailableException({
@@ -269,6 +258,7 @@ export class FeeStructuresService {
     const rows = checkFeeRows(dto.rows, resolveValidGradeCodes(school), existing);
     if (dto.dryRun) return feeStructureImportResult(rows, year.name, true, 0);
 
+    const currency = await resolveTenantCurrency(this.identityClient, undefined, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     let written = 0;
     for (const r of rows) {
@@ -277,7 +267,7 @@ export class FeeStructuresService {
         ...r.fee,
         academicYear: year.name,
         academicYearId: year.yearId,
-        currency: ws?.regional?.defaultCurrency || 'NPR',
+        currency,
         effectiveFrom,
       }, context.userId);
       await this.writeNew(client, schoolId, entity, context);

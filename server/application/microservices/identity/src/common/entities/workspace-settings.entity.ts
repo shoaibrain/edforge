@@ -110,6 +110,10 @@ export interface WorkspaceSettings extends BaseEntity {
    */
   isLocked: boolean;
   lockReason?: string;
+  /** #1569 BA3: when the workspace first locked; kept across a support unlock. */
+  firstLockedAt?: string;
+  /** #1569 BA3: the school year whose activation first locked it. */
+  firstLockedBy?: { schoolId: string; yearId: string };
   workspaceConfirmedAt?: string;
   onboardingCompletedAt?: string;
 }
