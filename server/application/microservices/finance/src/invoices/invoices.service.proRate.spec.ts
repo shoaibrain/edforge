@@ -83,7 +83,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
   let dynamoDBClient: any;
   let agreementResolver: { getActiveAgreementForStudent: jest.Mock };
   let siblingCountResolver: { getActiveSiblingCount: jest.Mock };
-  let identityClient: { getStudentInfo: jest.Mock; getSchoolName: jest.Mock; getAcademicYears: jest.Mock; getStudentEnrollmentForYear: jest.Mock };
+  let identityClient: { getStudentInfo: jest.Mock; getSchoolName: jest.Mock; getAcademicYears: jest.Mock; getStudentEnrollmentForYear: jest.Mock; getTermsForYear: jest.Mock };
   let siblingRules: any[];
   let savedAgreementsFlag: string | undefined;
   let warnSpy: jest.SpyInstance;
@@ -123,6 +123,11 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
       getAcademicYears: jest.fn().mockResolvedValue([YEAR]),
       getStudentEnrollmentForYear: jest.fn().mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'admission' }),
+      getTermsForYear: jest.fn().mockResolvedValue([
+        { termId: 't1', name: 'First Terminal', sequence: 1, startDate: '2026-01-01', endDate: '2026-04-30' },
+        { termId: 't2', name: 'Second Terminal', sequence: 2, startDate: '2026-05-01', endDate: '2026-08-31' },
+        { termId: 't3', name: 'Final Terminal', sequence: 3, startDate: '2026-09-01', endDate: '2026-12-30' },
+      ]),
     };
 
     service = new InvoicesService(
@@ -323,6 +328,50 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       generate.mockRestore();
       delete ALL_FS['fs-bus'];
     });
+  });
+
+  it('termly (#1515): the join term is pro-rated on the school\'s own terms; a later term bills in full; a failed terms read is a 503', async () => {
+    ALL_FS['fs-term'] = { ...FS_ANNUAL, feeStructureId: 'fs-term', name: 'Exam fee', feeType: 'examination', amount: 3000, frequency: 'term' };
+    // Joined 2026-07-02: 61 of the Second Terminal's 123 days remain; 3000 × 61 / 123 = 1487.80.
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term'], billingPeriod: 'Second Terminal' }), ctx);
+    expect(lineByFs(putEntity(), 'fs-term')).toMatchObject({ amount: 3000, proRateDiscount: 1512.2, total: 1487.8 });
+    expect(identityClient.getTermsForYear).toHaveBeenCalledWith(SCHOOL_ID, 'ay-uuid', ctx);
+
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term'], billingPeriod: 'Third Term' }), ctx);
+    expect(lineByFs(putEntity(), 'fs-term')).toMatchObject({ discount: 0, total: 3000 });
+
+    dynamoDBClient.putItem.mockClear();
+    identityClient.getTermsForYear.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term'], billingPeriod: 'Second Terminal' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    delete ALL_FS['fs-term'];
+  });
+
+  it('#1512 + #1515: a termly fee whose price changes on a date bills the price in force on the named term', async () => {
+    ALL_FS['fs-term-priced'] = {
+      ...FS_ANNUAL, feeStructureId: 'fs-term-priced', name: 'Exam fee', feeType: 'examination', amount: 3000, frequency: 'term',
+      proRateOnMidTermEntry: false,
+      priceSchedule: [{ feeStructureId: 'fs-term-priced-v2', effectiveFrom: '2026-09-01', amount: 3500, taxRate: 0, taxType: 'none' }],
+    };
+    const bill = async (billingPeriod: string) => {
+      dynamoDBClient.putItem.mockClear();
+      dynamoDBClient.transactWrite.mockClear();
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-priced'], billingPeriod }), ctx);
+      return lineByFs(putEntity(), 'fs-term-priced');
+    };
+    expect(await bill('Second Terminal')).toMatchObject({ feeStructureId: 'fs-term-priced', amount: 3000 });
+    expect(await bill('Final Terminal')).toMatchObject({ feeStructureId: 'fs-term-priced', amount: 3500 });
+
+    identityClient.getTermsForYear.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-priced'], billingPeriod: 'Final Terminal' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    delete ALL_FS['fs-term-priced'];
+  });
+
+  it('fees that are not termly never read the terms', async () => {
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(identityClient.getTermsForYear).not.toHaveBeenCalled();
   });
 
   it('a period that names no month cannot price a joiner: refused in generate, a blocker in preview', async () => {
