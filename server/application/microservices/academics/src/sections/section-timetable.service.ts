@@ -1,6 +1,8 @@
 /**
  * R4B-11 (#1627 item 12) — one day's timetable, in order, with times:
  * `GET /academics/sections?schoolId=&view=timetable&date=&(teacher=me|staffId=|studentId=|sectionId=|scope=school)`.
+ * `scope=school&cover=needed` is only the periods with no teacher (#1893):
+ * every teacher of the classroom on approved leave and no substitute named.
  *
  * Schedule model A: classrooms meet in standalone ClassPeriods; the date's
  * bell (identity's shift profile) is the per-day timing of those periods. A
@@ -22,6 +24,7 @@ import type {
   SectionTimetableResponseDto,
   TeacherLoadDto,
   TimetableCoverDto,
+  TimetableCoverNeededDto,
   TimetablePeriodDto,
 } from '@aibrains/shared-types';
 import { TIMETABLE_PAGE_DEFAULT, TIMETABLE_PAGE_MAX, isGradeInList } from '@aibrains/shared-types';
@@ -76,6 +79,26 @@ export function coverFor(section: CourseSection, date: string, leave: readonly L
   };
 }
 
+/**
+ * #1893 — the classroom has no teacher on the date: it has teachers (record
+ * or co) and every one of them is on approved leave, with no leave naming a
+ * substitute. The teacher of record's leave is the one named.
+ */
+export function coverNeededFor(section: CourseSection, date: string, leave: readonly LeaveCoverRow[]): TimetableCoverNeededDto | null {
+  const teachers = [...new Set(staffOnDate(section, date).map((m) => m.staffId))]
+    .filter((id) => { const role = teachingRoleOnDate(section, id, date); return role === 'primary' || role === 'co'; });
+  if (teachers.length === 0) return null;
+  const onDate = leave.filter((l) => l.startDate <= date && date <= l.endDate && teachers.includes(l.staffId));
+  if (onDate.some((l) => l.substituteStaffId)) return null;
+  if (!teachers.every((id) => onDate.some((l) => l.staffId === id))) return null;
+  const pick = onDate.find((l) => teachingRoleOnDate(section, l.staffId, date) === 'primary') ?? onDate[0];
+  return {
+    absentStaffId: pick.staffId,
+    ...(pick.staffName && { absentName: pick.staffName }),
+    ...(pick.leaveId && { leaveId: pick.leaveId }),
+  };
+}
+
 /** The day's periods for the subject, ordered by start time, else by the bell's order; `attendanceTaken` is filled by the caller. */
 export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDto[] {
   const { date, day, sections, leave, subject } = input;
@@ -97,6 +120,7 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
   const rows: Array<{ period: Omit<TimetablePeriodDto, 'order'>; bellOrder: number }> = [];
   for (const s of sections) {
     const cover = leave ? coverFor(s, date, leave) : null;
+    const coverNeeded = leave && !cover ? coverNeededFor(s, date, leave) : null;
     const included = 'school' in subject
       || ('staffId' in subject
         ? teachingRoleOnDate(s, subject.staffId, date) !== null || cover?.substituteStaffId === subject.staffId
@@ -125,6 +149,7 @@ export function buildTimetablePeriods(input: TimetableInputs): TimetablePeriodDt
           room: s.locationRoomNumber || s.roomNumber || null,
           staff,
           cover,
+          coverNeeded,
           attendanceTaken: null,
         },
       });
@@ -242,7 +267,7 @@ export class SectionTimetableService {
         const day = await this.dayFor(query, date, context, studentId);
         if (day.isSchoolDay === false) schoolDay = false;
         for (const p of day.periods) {
-          items.push({ ...p, date, ...(studentId && { studentId }), ...(portal && { cover: null, attendanceTaken: null }) });
+          items.push({ ...p, date, ...(studentId && { studentId }), ...(portal && { cover: null, coverNeeded: null, attendanceTaken: null }) });
         }
       }
       if (!schoolDay) nonSchoolDates.push(date);
@@ -346,11 +371,12 @@ export class SectionTimetableService {
       },
     );
     const gradesBySection = day?.gradeBells?.length ? await this.courseGrades(client, context, schoolId, candidates) : undefined;
-    const all = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject, gradesBySection });
+    const built = buildTimetablePeriods({ date, day, schoolWeek: schoolWeek ?? [], sections: candidates, leave, subject, gradesBySection });
+    const all = query.cover === 'needed' ? built.filter((p) => p.coverNeeded) : built;
     const limit = query.limit ?? TIMETABLE_PAGE_DEFAULT;
     const draft = wholeSchool ? all.slice(offset, offset + limit) : all;
     const page = wholeSchool
-      ? { teacherLoad: teacherLoadOf(all), ...(offset + limit < all.length && { nextCursor: encodeOffset(offset + limit) }) }
+      ? { teacherLoad: teacherLoadOf(built), ...(offset + limit < all.length && { nextCursor: encodeOffset(offset + limit) }) }
       : {};
     const taken = await this.attendanceTaken(client, context, date, [...new Set(draft.map((p) => p.sectionId))]);
     const periods = draft.map((p) => ({ ...p, attendanceTaken: taken ? taken.has(p.sectionId) : null }));

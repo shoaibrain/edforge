@@ -38,6 +38,7 @@ import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
 import { AbsenceTextsService } from '../messaging/absence-texts.service';
+import { SmsWalletService } from '../messaging/sms-wallet.service';
 import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
@@ -636,8 +637,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('MessagingModule provides the absence texts service and registers its controller (ACAD-9.B02)', () => {
       expect(getModuleProviders(MessagingModule)).toContain(AbsenceTextsService);
+      // #1933: the absence send is charged through the SMS wallet, which it injects.
+      expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
-      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
     });
 
     it('LibraryModule provides the library service with its scope, audit and identity readers (#1936)', () => {
