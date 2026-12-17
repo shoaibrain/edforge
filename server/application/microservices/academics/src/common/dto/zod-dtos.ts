@@ -104,6 +104,8 @@ import {
   messagingSchoolQuerySchema,
   sendStaffMessageSchema,
   messageInboxQuerySchema,
+  markSystemMessageReadSchema,
+  systemInboxQuerySchema,
   academicAuditQuerySchema,
   repairSectionCountersSchema,
   repairGradeMismatchSchema,
@@ -128,6 +130,8 @@ import {
   addClassworkAttachmentSchema,
   studentDocumentQuerySchema,
   addStudentDocumentSchema,
+  guardianConsentQuerySchema,
+  recordGuardianConsentSchema,
   updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
@@ -335,6 +339,8 @@ export class StandardsSchoolQueryDtoZ extends createZodDto(standardsSchoolQueryS
 export class MessagingSchoolQueryDtoZ extends createZodDto(messagingSchoolQuerySchema) {}
 export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {}
 export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
+export class SystemInboxQueryDtoZ extends createZodDto(systemInboxQuerySchema) {}
+export class MarkSystemMessageReadDtoZ extends createZodDto(markSystemMessageReadSchema) {}
 export class AcademicAuditQueryDtoZ extends createZodDto(academicAuditQuerySchema) {}
 export class RepairSectionCountersDtoZ extends createZodDto(repairSectionCountersSchema) {}
 export class RepairGradeMismatchDtoZ extends createZodDto(repairGradeMismatchSchema) {}
@@ -359,6 +365,8 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
+export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
@@ -513,3 +521,24 @@ export class CreateGuardianFormDtoZ extends createZodDto(sharedTypes.createGuard
 export class UpdateGuardianFormDtoZ extends createZodDto(sharedTypes.updateGuardianFormSchema) {}
 export class SubmitGuardianFormResponseDtoZ extends createZodDto(sharedTypes.submitGuardianFormResponseSchema) {}
 export class GuardianFormResponsesQueryDtoZ extends createZodDto(sharedTypes.guardianFormResponsesQuerySchema) {}
+export class CreateResidenceDtoZ extends createZodDto(sharedTypes.createResidenceSchema) {}
+export class UpdateResidenceDtoZ extends createZodDto(sharedTypes.updateResidenceSchema) {}
+export class SaveResidenceRoomDtoZ extends createZodDto(sharedTypes.saveResidenceRoomSchema) {}
+export class StartResidencyDtoZ extends createZodDto(sharedTypes.startResidencySchema) {}
+export class MoveResidencyDtoZ extends createZodDto(sharedTypes.moveResidencySchema) {}
+export class EndResidencyDtoZ extends createZodDto(sharedTypes.endResidencySchema) {}
+export class ListResidenciesQueryDtoZ extends createZodDto(sharedTypes.listResidenciesQuerySchema) {}
+export class CreateResidentialLeaveDtoZ extends createZodDto(sharedTypes.createResidentialLeaveSchema) {}
+export class DecideResidentialLeaveDtoZ extends createZodDto(sharedTypes.decideResidentialLeaveSchema) {}
+export class ResidentialLeaveMovementDtoZ extends createZodDto(sharedTypes.residentialLeaveMovementSchema) {}
+export class CancelResidentialLeaveDtoZ extends createZodDto(sharedTypes.cancelResidentialLeaveSchema) {}
+export class ListResidentialLeavesQueryDtoZ extends createZodDto(sharedTypes.listResidentialLeavesQuerySchema) {}
+export class SaveRollCallDtoZ extends createZodDto(sharedTypes.saveRollCallSchema) {}
+export class RollCallAlertsQueryDtoZ extends createZodDto(sharedTypes.rollCallAlertsQuerySchema) {}
+export class CreateMealPlanDtoZ extends createZodDto(sharedTypes.createMealPlanSchema) {}
+export class UpdateMealPlanDtoZ extends createZodDto(sharedTypes.updateMealPlanSchema) {}
+export class SetMealSubscriptionDtoZ extends createZodDto(sharedTypes.setMealSubscriptionSchema) {}
+export class EndMealSubscriptionDtoZ extends createZodDto(sharedTypes.endMealSubscriptionSchema) {}
+export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.listMealSubscriptionsQuerySchema) {}
+export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
+export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}

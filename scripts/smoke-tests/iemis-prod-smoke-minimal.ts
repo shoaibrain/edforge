@@ -23,10 +23,11 @@
  * Exit 0 = green; exit 1 = any check failed.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.PROD_ADMIN_TOKEN ?? '';
-const BASE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('API_BASE_URL');
 
 const fails: string[] = [];
 function check(name: string, ok: boolean, detail?: unknown) {

@@ -23,6 +23,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { SequenceService } from '../common/services/sequence.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
+import { billDateOf, withPriceOn } from '../fee-structures/price-schedule';
 import {
   feeRestrictsEnrollmentType,
   isOptInFee,
@@ -51,14 +52,14 @@ import {
 } from '../common/search/finance-search';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
-import { billingPeriodKeyOf, normaliseBillingPeriod } from '../common/utils/billing-period';
+import { billingPeriodKeyOf, billsPeriod, claimPeriodKeyOf, normaliseBillingPeriod, type PeriodRangeOf } from '../common/utils/billing-period';
 import { assertFeesBillable, assertPeriodForPeriodicFees, sameYear } from '../fee-structures/fee-billable';
 import { dueDateFromFees } from '../common/utils/due-date.util';
 import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney, toPaisa } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
-import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
+import { needsProRate, periodRangeOf, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal, type ProRateTerm, type ProRateYear } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -157,6 +158,9 @@ interface AgreementPricingPlan {
    * re-hydrating the agreement.
    */
   agreementEffectiveTo: string;
+  /** The resolved row's status and `pricesUntil` (#1489), checked again when the invoice commits. */
+  agreementStatus: string;
+  agreementPricesUntil?: string;
   /** Requested fee structures with feeType ∈ coveredFeeTypes — produce NO standard lines. */
   suppressedFeeStructureIds: string[];
   /** The covered feeTypes actually present in the request (partition result). */
@@ -198,6 +202,18 @@ interface AgreementAlreadyPriced {
   coveredFeeTypes: string[];
   invoiceId: string;
   invoiceNumber: string;
+}
+
+/** One bulk-issue request carries at most this many invoices (#2261 validates the body shape). */
+export const BULK_ISSUE_MAX_INVOICES = 100;
+
+const TRANSACTION_CONFLICT_ATTEMPTS = 3;
+
+/** A cancelled transaction whose every failed item is a TransactionConflict (nothing was written). */
+function onlyTransactionConflicts(error: { name?: string; CancellationReasons?: Array<{ Code?: string }> } | undefined): boolean {
+  if (error?.name !== 'TransactionCanceledException') return false;
+  const failed = (error.CancellationReasons ?? []).filter((r) => r?.Code && r.Code !== 'None');
+  return failed.length > 0 && failed.every((r) => r.Code === 'TransactionConflict');
 }
 
 interface AgreementDecision {
@@ -746,9 +762,11 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
   billingPeriod: string | undefined,
   adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
   families?: FeeFamilies,
+  rangeOf?: PeriodRangeOf,
 ): T | undefined {
   const periodKey = billingPeriod ? normaliseBillingPeriod(billingPeriod) : '';
   if (!periodKey) return undefined;
+  const requested = { key: periodKey, range: rangeOf?.(billingPeriod) };
 
   // Ad-hoc lines carry a DERIVED `feeStructureId` (see `adHocLineId`), so an
   // identical ad-hoc charge has the same id on every invoice. Before it was
@@ -758,7 +776,7 @@ export function findPeriodDuplicate<T extends GuardLineItems & { status: string;
 
   return invoices.find(inv => {
     if (!PERIOD_GUARD_STATUSES.has(inv.status)) return false;
-    if (billingPeriodKeyOf(inv) !== periodKey) return false;
+    if (!billsPeriod(inv, requested, rangeOf)) return false;
     // A row without line items covers no fee, so it can never duplicate.
     const invFeeIds = new Set((inv.lineItems ?? []).map(li => li.feeStructureId));
 
@@ -860,9 +878,11 @@ export function findAgreementPricedFee<T extends {
   fees: ReadonlyArray<{ feeStructureId: string; frequency?: string }>,
   dto: { academicYear?: string; academicYearId?: string; billingPeriod?: string },
   families?: FeeFamilies,
+  rangeOf?: PeriodRangeOf,
 ): { invoice: T; feeStructureIds: string[] } | undefined {
   if (!dto.academicYear || fees.length === 0) return undefined;
   const periodKey = dto.billingPeriod ? normaliseBillingPeriod(dto.billingPeriod) : '';
+  const requested = { key: periodKey, range: rangeOf?.(dto.billingPeriod) };
   for (const inv of invoices) {
     if (AGREEMENT_GUARD_DEAD_STATUSES.has(inv.status)) continue;
     const stored = inv.academicYear;
@@ -873,7 +893,7 @@ export function findAgreementPricedFee<T extends {
     if (suppressed.size === 0) continue;
     const yearly = (fs: { frequency?: string }) => fs.frequency === 'annual' || fs.frequency === 'one_time';
     const hit = fees.filter(
-      (fs) => billsFee(suppressed, fs.feeStructureId, families) && (yearly(fs) || (!!periodKey && billingPeriodKeyOf(inv) === periodKey)),
+      (fs) => billsFee(suppressed, fs.feeStructureId, families) && (yearly(fs) || (!!periodKey && billsPeriod(inv, requested, rangeOf))),
     );
     if (hit.length > 0) return { invoice: inv, feeStructureIds: hit.map((fs) => fs.feeStructureId) };
   }
@@ -976,6 +996,8 @@ interface InvoicePlan {
   notices: InvoiceNotice[];
   /** The requested fees' families, read at most once per request. */
   families: () => Promise<FeeFamilies>;
+  /** The days the billing period covers, when the year and its terms could be read. */
+  billingPeriodRange?: string;
 }
 
 /**
@@ -1432,6 +1454,8 @@ export class InvoicesService {
         agreementVersion: agreement.version,
         agreementChainId,
         agreementEffectiveTo: agreement.effectiveTo,
+        agreementStatus: agreement.status,
+        ...(agreement.pricesUntil ? { agreementPricesUntil: agreement.pricesUntil } : {}),
         suppressedFeeStructureIds,
         coveredFeeTypes,
         agreementLines,
@@ -1908,6 +1932,28 @@ export class InvoicesService {
    * as is, so the bulk worker's retry applies and a retry writes everything
    * or nothing again.
    */
+  /**
+   * Siblings billed under one family agreement share its row (the agreement
+   * ConditionCheck), so two of their transactions in one bulk batch can
+   * cancel each other with TransactionConflict. A cancellation whose reasons
+   * are only conflicts wrote nothing and is retried, up to 3 attempts with
+   * jitter; any other cancellation is thrown at once.
+   */
+  private async transactWriteRetryingConflicts(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    items: NonNullable<TransactWriteCommandInput['TransactItems']>,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.dynamoDBClient.transactWrite(client, items);
+        return;
+      } catch (error) {
+        if (attempt >= TRANSACTION_CONFLICT_ATTEMPTS || !onlyTransactionConflicts(error as Parameters<typeof onlyTransactionConflicts>[0])) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.floor(Math.random() * 100)));
+      }
+    }
+  }
+
   private async persistInvoice(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
@@ -1928,14 +1974,15 @@ export class InvoicesService {
     // per (student, fee family, period) commits with the invoice; a cancel or
     // write-off releases it, so a corrected re-bill is possible.
     const claimed = new Map<string, string>();
-    if (entity.billingPeriodKey) {
+    const claimPeriodKey = claimPeriodKeyOf(entity);
+    if (claimPeriodKey) {
       for (const li of entity.lineItems ?? []) {
         if (li.isCustom || li.agreementId) continue;
         const key = EntityKeyBuilder.invoicePeriodClaim(
           entity.schoolId,
           entity.studentId,
           periodClaimFeeId(li.feeStructureId, write.families),
-          periodClaimPeriod(entity.billingPeriodKey, !!entity.enrollmentId, entity.academicYear),
+          periodClaimPeriod(claimPeriodKey, !!entity.enrollmentId, entity.academicYear),
         );
         if (!claimed.has(key)) claimed.set(key, li.feeStructureId);
       }
@@ -1947,7 +1994,7 @@ export class InvoicesService {
           entity.schoolId,
           entity.studentId,
           periodClaimFeeId(feeStructureId, write.families),
-          periodClaimPeriod(entity.billingPeriodKey, !!entity.enrollmentId, entity.academicYear),
+          periodClaimPeriod(claimPeriodKey, !!entity.enrollmentId, entity.academicYear),
         );
         if (!claimed.has(key)) claimed.set(key, feeStructureId);
       }
@@ -1993,6 +2040,27 @@ export class InvoicesService {
         entity.agreementLockKeys = locks.map((l) => l.entityKey);
       }
       lockCount = items.length;
+    }
+    // The agreement row must still be the one that priced this invoice: an
+    // edit, re-version, end or cancel committed since the read changes its
+    // version, status, end date or pricesUntil, and the bill is refused.
+    const agreementCheckIndex = agreementPlan ? items.length : -1;
+    if (agreementPlan) {
+      items.push({
+        ConditionCheck: {
+          TableName: table,
+          Key: { tenantId: entity.tenantId, entityKey: EntityKeyBuilder.agreement(entity.schoolId, agreementPlan.agreementId) },
+          ConditionExpression: 'version = :agreementVersion AND #agreementStatus = :agreementStatus AND effectiveTo = :agreementEffectiveTo'
+            + (agreementPlan.agreementPricesUntil ? ' AND pricesUntil = :agreementPricesUntil' : ' AND attribute_not_exists(pricesUntil)'),
+          ExpressionAttributeNames: { '#agreementStatus': 'status' },
+          ExpressionAttributeValues: {
+            ':agreementVersion': agreementPlan.agreementVersion,
+            ':agreementStatus': agreementPlan.agreementStatus,
+            ':agreementEffectiveTo': agreementPlan.agreementEffectiveTo,
+            ...(agreementPlan.agreementPricesUntil ? { ':agreementPricesUntil': agreementPlan.agreementPricesUntil } : {}),
+          },
+        },
+      });
     }
     const claimIndex = items.length;
     items.push({
@@ -2069,7 +2137,7 @@ export class InvoicesService {
     }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, items);
+      await this.transactWriteRetryingConflicts(client, items);
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
@@ -2081,6 +2149,13 @@ export class InvoicesService {
             'Pass overrideAgreement to bill standard fees anyway.',
           agreementId: agreementPlan.agreementId,
           coveredFeeTypes: agreementPlan.coveredFeeTypes,
+        });
+      }
+      if (agreementCheckIndex >= 0 && reasons[agreementCheckIndex]?.Code === 'ConditionalCheckFailed') {
+        throw new ConflictException({
+          code: FinanceErrors.AGREEMENT_CHANGED_DURING_BILLING,
+          message: 'The agreement that priced this bill changed while it was being written; nothing was written. Try again to bill at its current terms.',
+          agreementId: agreementPlan!.agreementId,
         });
       }
       if (idempotencyIndex >= 0 && reasons[idempotencyIndex]?.Code === 'ConditionalCheckFailed') {
@@ -2188,17 +2263,19 @@ export class InvoicesService {
 
     // 1. Fetch fee structures
     const requestedIds = new Set(dto.feeStructureIds);
-    const feeStructures = opts.feeStructures
+    const loadedFees = opts.feeStructures
       ? opts.feeStructures.filter(fs => requestedIds.has(fs.feeStructureId))
       : await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
 
-    if (feeStructures.length !== dto.feeStructureIds.length) {
-      const foundIds = new Set(feeStructures.map(f => f.feeStructureId));
+    if (loadedFees.length !== dto.feeStructureIds.length) {
+      const foundIds = new Set(loadedFees.map(f => f.feeStructureId));
       const missing = dto.feeStructureIds.filter(id => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
+    const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
 
     // 1a. Opt-in fees (#1589) bill only a student assigned on the billing
     // date. Checked whether or not the grade is named: the grade override
@@ -2389,6 +2466,7 @@ export class InvoicesService {
           billingPeriod: dto.billingPeriod,
         },
         await families(),
+        rangeOf,
       );
       if (priced) {
         const error = feePricedByAgreementError(priced);
@@ -2446,6 +2524,7 @@ export class InvoicesService {
         context,
         dto.customLineItems,
         await families(),
+        rangeOf,
       );
       if (duplicate) {
         const billedNames = feeStructures
@@ -2494,7 +2573,7 @@ export class InvoicesService {
       proRate,
     );
 
-    return { feeStructures, agreementPlan, bypassMarker, built, blockers, notices, families };
+    return { feeStructures, agreementPlan, bypassMarker, built, blockers, notices, families, billingPeriodRange: rangeOf?.(dto.billingPeriod) };
   }
 
   /**
@@ -2530,12 +2609,117 @@ export class InvoicesService {
       schoolId, year.yearId, dto.studentId, context,
     );
     if (!enrollment) return none;
+    const terms = await this.termsIfTermly(schoolId, year.yearId, feeStructures, context);
     return planProRate(
       feeStructures,
-      { startDate: year.startDate, endDate: year.endDate },
+      { startDate: year.startDate, endDate: year.endDate, ...(terms && { terms }) },
       { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
       { kind: 'label', label: dto.billingPeriod },
     );
+  }
+
+  /**
+   * #1512 — each fee at the price in force on the bill's period (its first
+   * day; the bill's date when it names no period), so a price that changes
+   * from a date bills the old price before it and the new one from it. Only
+   * fees with a `priceSchedule` are touched; the fee's id stays the same.
+   */
+  private async pricesInForce(
+    schoolId: string,
+    fees: FeeStructureEntity[],
+    dto: { academicYear?: string; billingPeriod?: string; issuedDate?: string },
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
+    const scheduled = fees.filter(f => f.priceSchedule?.length);
+    if (scheduled.length === 0) return fees;
+    const billDate = (dto.issuedDate || await this.schoolToday(context)).slice(0, 10);
+    let year: ProRateYear | undefined;
+    if (dto.billingPeriod?.trim()) {
+      const years = await this.identityClient.getAcademicYears(schoolId, context);
+      if (!years) throw proRateLookupUnavailable('the school\'s academic years');
+      const label = dto.academicYear ?? scheduled[0].academicYear;
+      const found = years.find(y => y.yearId === label || sameYear(y.name, label));
+      if (found?.startDate && found.endDate) {
+        year = { startDate: found.startDate.slice(0, 10), endDate: found.endDate.slice(0, 10) };
+        if (scheduled.some(f => f.frequency === 'term')) {
+          const terms = await this.identityClient.getTermsForYear(schoolId, found.yearId, context);
+          if (!terms) throw proRateLookupUnavailable('the school\'s terms');
+          year.terms = terms;
+        }
+      }
+    }
+    const on = billDateOf(dto.billingPeriod, billDate, year);
+    if (!on && dto.billingPeriod?.trim() && !year) {
+      throw new BadRequestException({
+        code: FinanceErrors.FEE_PRICE_YEAR_UNKNOWN,
+        message:
+          `The price of ${scheduled.map(f => `"${f.name}"`).join(', ')} changes on a date, and the academic year ` +
+          `"${dto.academicYear ?? scheduled[0].academicYear}" is not one of the school's years with start and end dates, ` +
+          'so the period cannot be placed in it. Check the year on the bill, or give the year its dates.',
+        params: { feeStructureIds: scheduled.map(f => f.feeStructureId) },
+      });
+    }
+    if (!on) {
+      throw new BadRequestException({
+        code: FinanceErrors.FEE_PRICE_PERIOD_UNKNOWN,
+        message:
+          `The price of ${scheduled.map(f => `"${f.name}"`).join(', ')} changes on a date, and "${dto.billingPeriod}" ` +
+          'names no month or term of the year. Name the period as a month or term so the right price is billed.',
+        params: { feeStructureIds: scheduled.map(f => f.feeStructureId) },
+      });
+    }
+    return fees.map(f => withPriceOn(f, on));
+  }
+
+  /** #1515 — the year's terms, read only when a pro-rated termly fee is billed; a failed read is a 503. */
+  private async termsIfTermly(
+    schoolId: string,
+    yearId: string,
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateTerm[] | undefined> {
+    if (!feeStructures.some(f => f.proRateOnMidTermEntry && f.frequency === 'term')) return undefined;
+    const terms = await this.identityClient.getTermsForYear(schoolId, yearId, context);
+    if (!terms) throw proRateLookupUnavailable('the school\'s terms');
+    return terms;
+  }
+
+  /**
+   * The days a billing-period label covers in `academicYear`, with the
+   * school's terms, for the duplicate guard. Undefined (labels compared as
+   * text, as before) when there is no year, identity cannot be read, or the
+   * year has no dates; never throws, the label guard still runs.
+   */
+  private async periodRangeResolver(
+    schoolId: string,
+    academicYear: string | undefined,
+    fees: ReadonlyArray<{ frequency?: string }>,
+    context: RequestContext,
+  ): Promise<PeriodRangeOf | undefined> {
+    if (!academicYear) return undefined;
+    const fallBack = (reason: string): undefined => {
+      this.logger.warn({ action: 'invoice.period_range_fallback', schoolId, academicYear, reason });
+      return undefined;
+    };
+    // Only a fee billed per term reads an ordinal label as one of the school's
+    // terms; for any other fee "Q1" stays the first quarter of the year.
+    const termly = fees.some(f => f.frequency === 'term');
+    try {
+      const years = await this.identityClient.getAcademicYears(schoolId, context);
+      if (!years) return fallBack('academic_years_unavailable');
+      const wanted = academicYear.trim().toLowerCase();
+      const year = years.find(y => y.yearId === academicYear || y.name.trim().toLowerCase() === wanted);
+      if (!year) return fallBack('academic_year_unknown');
+      if (!year.startDate || !year.endDate) return fallBack('academic_year_dates_missing');
+      const dates = { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) };
+      if (!termly) return (label) => periodRangeOf(label, dates);
+      // Without the terms a term label would read as a quarter and miss a term billed before.
+      const terms = await this.identityClient.getTermsForYear(schoolId, year.yearId, context);
+      if (!terms) return fallBack('terms_unavailable');
+      return (label) => periodRangeOf(label, { ...dates, terms });
+    } catch (err) {
+      return fallBack(err instanceof Error ? err.message : String(err));
+    }
   }
 
   /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
@@ -2741,7 +2925,7 @@ export class InvoicesService {
     siblingMemo?: SiblingDiscountMemo,
     opts?: InvoicePlanOptions,
   ): Promise<Invoice> {
-    const { agreementPlan, bypassMarker, built, families, feeStructures: plannedFees } = await this.planInvoice(
+    const { agreementPlan, bypassMarker, built, families, feeStructures: plannedFees, billingPeriodRange } = await this.planInvoice(
       schoolId,
       dto,
       context,
@@ -2833,6 +3017,7 @@ export class InvoicesService {
         schoolName,
         academicYear: dto.academicYear,
         billingPeriod: dto.billingPeriod,
+        billingPeriodRange,
         lineItems,
         subtotal: Math.round(subtotal * 100) / 100,
         taxTotal: Math.round(taxTotal * 100) / 100,
@@ -2902,9 +3087,11 @@ export class InvoicesService {
     claim: { enrollmentInvoice: boolean; academicYear?: string },
     context: RequestContext,
   ): Promise<Set<string>> {
-    const periodKey = normaliseBillingPeriod(billingPeriod);
+    const labelKey = normaliseBillingPeriod(billingPeriod);
     const claimed = new Set<string>();
-    if (!periodKey || feeStructures.length === 0) return claimed;
+    if (!labelKey || feeStructures.length === 0) return claimed;
+    const range = (await this.periodRangeResolver(schoolId, claim.academicYear, feeStructures, context))?.(billingPeriod);
+    const periodKey = range ? `@${range}` : labelKey;
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const period = periodClaimPeriod(periodKey, claim.enrollmentInvoice, claim.academicYear);
@@ -2997,6 +3184,15 @@ export class InvoicesService {
 
     const invoices = await this.scanStudentInvoices(studentId, context);
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, fees, context);
+    // A termly fee reads ordinals as the school's terms, any other fee as quarters.
+    const [rangeOf, termRangeOf] = query.billingPeriod
+      ? await Promise.all([
+          this.periodRangeResolver(schoolId, query.academicYear, [], context),
+          fees.some(fs => fs.frequency === 'term')
+            ? this.periodRangeResolver(schoolId, query.academicYear, [{ frequency: 'term' }], context)
+            : undefined,
+        ])
+      : [undefined, undefined];
     const idsOf = (frequency: string) => fees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
     const yearId = idsOf('one_time').length + idsOf('annual').length > 0
       ? await this.academicYearIdOf(schoolId, query.academicYear, context)
@@ -3017,7 +3213,7 @@ export class InvoicesService {
         const billed =
           oneTimeBilled.get(fs.feeStructureId) ??
           annualBilled.get(fs.feeStructureId) ??
-          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod, undefined, families);
+          findPeriodDuplicate(invoices, [fs.feeStructureId], query.billingPeriod, undefined, families, fs.frequency === 'term' ? termRangeOf : rangeOf);
         return {
           feeStructureId: fs.feeStructureId,
           applies: !reason,
@@ -3516,7 +3712,7 @@ export class InvoicesService {
       this.readStaffList(schoolId, context, { academicYear: year.name }),
     ]);
     const recurring = catalog.filter((fee) =>
-      (fee.frequency === 'monthly' || fee.frequency === 'quarterly')
+      (fee.frequency === 'monthly' || fee.frequency === 'quarterly' || fee.frequency === 'term')
       && !fee.deletedAt && !fee.isOverride
       && (!month || (fee.effectiveFrom.slice(0, 10) <= month.endDate && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= month.startDate))));
     const active = [...directory].filter(([, d]) => d.status === 'active');
@@ -4714,7 +4910,7 @@ export class InvoicesService {
           entity.schoolId,
           entity.studentId,
           periodClaimFeeId(l.feeStructureId, families),
-          periodClaimPeriod(entity.billingPeriodKey!, !!entity.enrollmentId, entity.academicYear),
+          periodClaimPeriod(claimPeriodKeyOf(entity)!, !!entity.enrollmentId, entity.academicYear),
         )))];
       }
       return { items, periodClaimKeys };
@@ -6004,7 +6200,10 @@ export class InvoicesService {
   ): Promise<{ rows: BulkPreviewStudentDetail[]; totals: BulkPreviewTotals }> {
     // Same batch-level test as generation's skipZeroTotal pre-filter.
     const customSum = (dto.customLineItems ?? []).reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
-    const feeSum = feeStructures.reduce((sum, fs) => sum + (Number(fs.amount) || 0), 0);
+    // The price in force for the period, not the listed one: a fee listed at 0 can have a price from a date.
+    const feeSum = dto.skipZeroTotal === true
+      ? (await this.pricesInForce(schoolId, feeStructures, dto, context)).reduce((sum, fs) => sum + (Number(fs.amount) || 0), 0)
+      : 0;
     const zeroTotalBatch = dto.skipZeroTotal === true && customSum + feeSum === 0;
 
     const agreementMemo: AgreementResolutionMemo = new Map();
@@ -6385,6 +6584,7 @@ export class InvoicesService {
       },
       context,
       families,
+      dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, applicableFees, context) : undefined,
     );
     if (duplicate) {
       return {
@@ -6460,7 +6660,7 @@ export class InvoicesService {
         (s, l) => s + (Number(l.amount) || 0),
         0,
       );
-      const projectedFeeSum = feeStructures.reduce(
+      const projectedFeeSum = (await this.pricesInForce(schoolId, feeStructures, dto, context)).reduce(
         (s, fs) => s + (Number(fs.amount) || 0),
         0,
       );
@@ -6607,18 +6807,19 @@ export class InvoicesService {
 
     // 1. Fee structures (caller may have pre-fetched, but we re-validate
     // shape against the dto here; the per-job cache lives in the worker).
-    const feeStructures = await this.feeStructuresService.getByIds(
+    const loadedFees = await this.feeStructuresService.getByIds(
       schoolId,
       dto.feeStructureIds,
       context,
     );
-    if (feeStructures.length !== dto.feeStructureIds.length) {
-      const foundIds = new Set(feeStructures.map((f) => f.feeStructureId));
+    if (loadedFees.length !== dto.feeStructureIds.length) {
+      const foundIds = new Set(loadedFees.map((f) => f.feeStructureId));
       const missing = dto.feeStructureIds.filter((id) => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
     const oversized = discountsExceedingLine(feeStructures, dto.discounts);
     if (oversized) throw oversized.error;
 
@@ -6683,6 +6884,7 @@ export class InvoicesService {
         throw agreementActiveConflict(priced.agreementId, priced.coveredFeeTypes, priced);
       }
     }
+    const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
     const agreementInvoices = this.agreementResolver && dto.academicYear
       ? otherChainAgreementInvoices(await this.scanStudentInvoices(dto.studentId, context), agreementPlan)
       : [];
@@ -6696,6 +6898,7 @@ export class InvoicesService {
           billingPeriod: dto.billingPeriod,
         },
         families ?? await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context),
+        rangeOf,
       );
       if (pricedFee) throw feePricedByAgreementError(pricedFee);
     }
@@ -6752,6 +6955,7 @@ export class InvoicesService {
         schoolName: dto.cachedSchoolName,
         academicYear: dto.academicYear,
         billingPeriod: dto.billingPeriod,
+        billingPeriodRange: rangeOf?.(dto.billingPeriod),
         lineItems,
         subtotal: Math.round(subtotal * 100) / 100,
         taxTotal: Math.round(taxTotal * 100) / 100,
@@ -6819,9 +7023,20 @@ export class InvoicesService {
     let failed = 0;
     const errors: string[] = [];
 
+    // Each invoice is its own issue call (about 4 DynamoDB round trips), run 10 at a time
+    // inside the 29 s API Gateway limit; 100 leaves the request well clear of it.
+    const ids = [...new Set(invoiceIds)];
+    if (ids.length > BULK_ISSUE_MAX_INVOICES) {
+      throw new BadRequestException({
+        code: FinanceErrors.BULK_ISSUE_TOO_MANY,
+        message: `Issue at most ${BULK_ISSUE_MAX_INVOICES} invoices per request; got ${ids.length}. Send the list in smaller parts.`,
+        params: { max: BULK_ISSUE_MAX_INVOICES },
+      });
+    }
+
     const BATCH_SIZE = 10;
-    for (let i = 0; i < invoiceIds.length; i += BATCH_SIZE) {
-      const batch = invoiceIds.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const batch = ids.slice(i, i + BATCH_SIZE);
 
       const results = await Promise.allSettled(
         batch.map(async (invoiceId) => {
@@ -7104,11 +7319,12 @@ export class InvoicesService {
     context: RequestContext,
     adHocLines?: ReadonlyArray<{ name: string; feeType: AdHocFeeType }>,
     families?: FeeFamilies,
+    rangeOf?: PeriodRangeOf,
   ): Promise<{ invoiceId: string; invoiceNumber: string; feeStructureIds: string[] } | null> {
     if (!billingPeriod) return null; // No billing period → no duplicate check
 
     const invoices = await this.scanStudentInvoices(studentId, context);
-    const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines, families);
+    const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines, families, rangeOf);
     return duplicate
       ? {
           invoiceId: duplicate.invoiceId,
@@ -7149,6 +7365,7 @@ export class InvoicesService {
     },
     context: RequestContext,
     families: FeeFamilies,
+    rangeOf?: PeriodRangeOf,
   ): Promise<{ invoiceId: string; invoiceNumber: string; status: InvoiceStatus } | null> {
     const idsOf = (frequency: string) =>
       applicableFees.filter(fs => fs.frequency === frequency).map(fs => fs.feeStructureId);
@@ -7164,6 +7381,7 @@ export class InvoicesService {
       dto.billingPeriod,
       dto.customLineItems,
       families,
+      rangeOf,
     );
     if (period) return { invoiceId: period.invoiceId, invoiceNumber: period.invoiceNumber, status: period.status };
 
