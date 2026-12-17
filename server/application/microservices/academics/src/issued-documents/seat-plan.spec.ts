@@ -128,7 +128,7 @@ describe('SeatPlanService', () => {
     expect(ddb.queryGSI.mock.calls[0][3]).toBe('ENROLLMENT#ay-1#');
     expect(ddb.batchGetItems.mock.calls[0][1].map((k: any) => k.entityKey)).toHaveLength(3);
     expect(audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({
-      action: 'exam.seat_plan_printed', target: { type: 'exam', id: EXAM }, after: { date: '2026-12-20', roomIds: [R1, R2], students: 2 },
+      action: 'EXAM_SEAT_PLAN_PRINTED', target: { type: 'exam', id: EXAM }, after: { date: '2026-12-20', roomIds: [R1, R2], students: 2 },
     })]);
   }, 30_000);
 });

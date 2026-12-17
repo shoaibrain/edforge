@@ -160,7 +160,7 @@ describe('InvigilationRosterService', () => {
     expect(out.fileName).toBe('Third-Term-Exam_invigilation.pdf');
     expect(identity.getSchoolStaff).toHaveBeenCalledWith(SCHOOL, ctx, expect.objectContaining({ role: 'teacher', employmentStatus: 'active' }));
     expect(audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({
-      action: 'exam.invigilation_roster_printed', target: { type: 'exam', id: EXAM },
+      action: 'EXAM_INVIGILATION_ROSTER_PRINTED', target: { type: 'exam', id: EXAM },
       after: { roomIds: [R1, R2], staffIds: [T(1), T(2), T(3)], perRoom: 1, sittings: 3, staffOnLeave: 0 },
     })]);
   }, 30_000);

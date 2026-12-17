@@ -126,7 +126,7 @@ describe('IssuedDocumentsService', () => {
     expect(items[0].Put.Item).toMatchObject({ entityKey: serialCounterKey(SCHOOL, 'transfer_certificate', 2083), last: 1 });
     expect(items[2].Put.Item).toMatchObject({ entityKey: activeTransferCertificateKey(STUDENT), issuedDocumentId: out.issuedDocumentId });
     expect(items[3].Put.Item).toMatchObject({ entityKey: `TC_NUMBER#${SCHOOL}#TC-2083-0001`, transferCertificateNumber: 'TC-2083-0001' });
-    expect(events[0]).toMatchObject({ action: 'issued_document.issued', after: { serialNumber: 'TC-2083-0001', sha256: out.sha256 } });
+    expect(events[0]).toMatchObject({ action: 'ISSUED_DOCUMENT_ISSUED', after: { serialNumber: 'TC-2083-0001', sha256: out.sha256 } });
   }, 30_000);
 
   it('takes the next serial under a condition on the last one, and retries when another issue took it', async () => {
@@ -167,7 +167,7 @@ describe('IssuedDocumentsService', () => {
     const [, , items, events] = audit.commit.mock.calls[0];
     expect(items[1].Update.ConditionExpression).toBe('#version = :v AND attribute_not_exists(revokedAt)');
     expect(items[1].Update.ExpressionAttributeValues[':n']).toBe(2);
-    expect(events[0]).toMatchObject({ action: 'issued_document.reissued', after: { duplicateNumber: 2, reason: 'Lost' } });
+    expect(events[0]).toMatchObject({ action: 'ISSUED_DOCUMENT_REISSUED', after: { duplicateNumber: 2, reason: 'Lost' } });
   }, 30_000);
 
   it('a revoked certificate is not reissued', async () => {
@@ -187,7 +187,7 @@ describe('IssuedDocumentsService', () => {
     expect(items[0].Update.Key.entityKey).toBe(issuedDocumentKey(STUDENT, DOC));
     expect(items[1].Update.Key.entityKey).toBe(copy.entityKey);
     expect(items[2].Delete).toMatchObject({ Key: { entityKey: activeTransferCertificateKey(STUDENT) }, ConditionExpression: 'issuedDocumentId = :id' });
-    expect(events[0]).toMatchObject({ action: 'issued_document.revoked', after: { duplicatesRevoked: 1 } });
+    expect(events[0]).toMatchObject({ action: 'ISSUED_DOCUMENT_REVOKED', after: { duplicatesRevoked: 1 } });
   });
 
   it('a download writes the audit row before it signs the link, and waits for the scan', async () => {

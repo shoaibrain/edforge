@@ -136,7 +136,7 @@ export class SeatPlanService {
     const plan = allocateSeats(candidates, rooms);
 
     await this.audit.commit(client, context, [], [{
-      schoolId, action: 'exam.seat_plan_printed', target: { type: 'exam', id: examId },
+      schoolId, action: 'EXAM_SEAT_PLAN_PRINTED', target: { type: 'exam', id: examId },
       after: { ...(date && { date }), roomIds, students: candidates.length },
     }]);
 

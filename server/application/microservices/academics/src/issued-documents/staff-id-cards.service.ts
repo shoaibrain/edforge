@@ -68,7 +68,7 @@ export class StaffIdCardsService {
 
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     await this.audit.commit(client, context, [], [{
-      schoolId, action: 'staff.id_cards_printed', target: { type: 'school', id: schoolId },
+      schoolId, action: 'STAFF_ID_CARDS_PRINTED', target: { type: 'school', id: schoolId },
       after: { staffIds: staff.map((s) => s.staffId), layout: query.layout },
     }]);
 
