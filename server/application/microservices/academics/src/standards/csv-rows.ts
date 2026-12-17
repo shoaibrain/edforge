@@ -1,7 +1,6 @@
 /**
  * RFC 4180 rows: quoted fields may hold commas, quotes ("") and line breaks.
- * Returns null when a quote is left open. (`@app/csv-parser` wraps a
- * `csv-parse` that is not installed in this workspace.)
+ * Returns null when a quote is left open.
  */
 export function csvRows(text: string): string[][] | null {
   const rows: string[][] = [];
