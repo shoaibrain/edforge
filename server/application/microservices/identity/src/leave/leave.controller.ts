@@ -28,13 +28,12 @@ import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard
 import { RequestContext } from '../common/entities/base.entity';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { createZodDto } from 'nestjs-zod';
-import { z } from 'zod';
-import { leaveStatusSchema, createLeaveRequestWithValidationSchema } from '@aibrains/shared-types';
+import { leaveStatusSchema, createLeaveRequestWithValidationSchema, schoolLeaveQuerySchema } from '@aibrains/shared-types';
 import type {
-  LeaveCoverItemDto,
   LeaveRequestResponseDto,
   LeaveFilterDto,
   LeaveListResponseDto,
+  SchoolLeaveResponse,
 } from '@aibrains/shared-types';
 // Sprint C0.b.1 — switch transition endpoints to Zod-validated DTOs so
 // malformed bodies return 400 at the controller boundary instead of 500
@@ -166,22 +165,6 @@ export class LeaveController {
   }
 }
 
-const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
-const MAX_RANGE_DAYS = 400;
-
-export const schoolLeaveQuerySchema = z
-  .object({
-    from: isoDay,
-    to: isoDay,
-    status: leaveStatusSchema.optional(),
-    view: z.enum(['counts']).optional(),
-    involving: z.enum(['me']).optional(),
-  })
-  .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
-  .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= MAX_RANGE_DAYS, {
-    message: `the range can span at most ${MAX_RANGE_DAYS} days`,
-    path: ['to'],
-  });
 export class SchoolLeaveQueryDtoZ extends createZodDto(schoolLeaveQuerySchema) {}
 
 /**
@@ -203,11 +186,7 @@ export class SchoolLeaveController {
     @Query() query: SchoolLeaveQueryDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<
-    | { items: LeaveRequestResponseDto[]; truncated: boolean }
-    | { items: Array<{ date: string; count: number }>; truncated: boolean }
-    | { items: LeaveCoverItemDto[]; truncated: boolean }
-  > {
+  ): Promise<SchoolLeaveResponse> {
     const context: RequestContext = {
       userId: tenant.userId,
       tenantId: tenant.tenantId,

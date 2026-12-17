@@ -37,6 +37,7 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
+import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { feeRestrictsEnrollmentType, toFeeEnrollmentType } from '../fee-structures/fee-applicability';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
 import { addDays, daysBetween } from '../common/utils/school-days';
@@ -396,14 +397,7 @@ export class AgreementsService {
       throw new NotFoundException(`School ${schoolId} not found`);
     }
 
-    if (dto.currency) {
-      const ws = await this.identityClient.getWorkspaceSettings(context);
-      if (ws?.regional?.defaultCurrency && dto.currency !== ws.regional.defaultCurrency) {
-        throw new BadRequestException(
-          `Currency mismatch: tenant is configured for ${ws.regional.defaultCurrency} but received ${dto.currency}`,
-        );
-      }
-    }
+    const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
 
     assertAgreementInvariants(dto);
     const dateWarnings = assertAgreementDates(dto, await this.schoolToday(context), dto.acknowledgeDateWarning);
@@ -420,7 +414,7 @@ export class AgreementsService {
       context,
     );
 
-    const entity = createBillingAgreementEntity(context.tenantId, schoolId, dto, context.userId);
+    const entity = createBillingAgreementEntity(context.tenantId, schoolId, { ...dto, currency }, context.userId);
     const tableName = this.dynamoDBClient.getTableName();
 
     // Agreement + one pointer per student in ONE transactWrite — a partial

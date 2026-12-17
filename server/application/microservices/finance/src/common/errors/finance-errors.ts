@@ -35,6 +35,10 @@ export const FinanceErrors = {
   PAYMENT_EXCEEDS_ALLOCATABLE: 'PAYMENT_EXCEEDS_ALLOCATABLE',
   PAYMENT_CURRENCY_MISMATCH: 'PAYMENT_CURRENCY_MISMATCH',
   PAYMENT_VOID_NOT_COMPLETED: 'PAYMENT_VOID_NOT_COMPLETED',
+  // #1505 — clearance applies to a completed cheque payment only.
+  PAYMENT_NOT_A_CHEQUE: 'PAYMENT_NOT_A_CHEQUE',
+  // #1505 — a cleared or bounced cheque is settled; the bank's answer is not reopened here.
+  CHEQUE_ALREADY_SETTLED: 'CHEQUE_ALREADY_SETTLED',
   /** A receipt was asked for a payment that never completed (pending, failed, or cancelled unpaid). */
   RECEIPT_NOT_AVAILABLE: 'RECEIPT_NOT_AVAILABLE',
   PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
@@ -161,6 +165,8 @@ export const FinanceErrors = {
   // #1512 — the fee's price changes on a date and the billing period does not
   // name a month or term of the year, so the price in force is unknown (400).
   FEE_PRICE_PERIOD_UNKNOWN: 'FEE_PRICE_PERIOD_UNKNOWN',
+  // The bill's academic year is not one of the school's dated years, so a named month or term cannot be placed in it.
+  FEE_PRICE_YEAR_UNKNOWN: 'FEE_PRICE_YEAR_UNKNOWN',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
@@ -180,7 +186,13 @@ export const FinanceErrors = {
   // A credit note applies only to its own student's invoices.
   CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
   // A credit note applies only in the invoice's currency.
+  // A bulk issue named more invoices than one request may carry; split the list.
+  BULK_ISSUE_TOO_MANY: 'BULK_ISSUE_TOO_MANY',
   CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
+  // #2212 — the school's currency could not be read; nothing is written in a guessed one.
+  TENANT_CURRENCY_UNKNOWN: 'TENANT_CURRENCY_UNKNOWN',
+  // A request named a currency other than the school's.
+  TENANT_CURRENCY_MISMATCH: 'TENANT_CURRENCY_MISMATCH',
   // Before its effectiveDate, in the school's time zone.
   CREDIT_NOTE_NOT_EFFECTIVE: 'CREDIT_NOTE_NOT_EFFECTIVE',
   // After its expiryDate, in the school's time zone.
@@ -294,6 +306,8 @@ export const FinanceErrors = {
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
+  // A route behind a finance runtime switch that is off for the tenant (404).
+  FEATURE_DISABLED: 'FEATURE_DISABLED',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];

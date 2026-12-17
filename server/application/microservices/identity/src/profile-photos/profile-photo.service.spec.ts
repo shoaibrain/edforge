@@ -15,7 +15,8 @@ const V = '0b6c8f3e-1d2a-4c5b-9e7f-112233445566';
 const admin: RequestContext = { userId: 'admin-1', tenantId: T, email: 'a@x.test', globalRole: 'TenantAdmin', jwtToken: 'jwt' };
 const self: RequestContext = { userId: 'user-1', tenantId: T, email: 'u@x.test', globalRole: 'TenantUser', jwtToken: 'jwt' };
 const other: RequestContext = { userId: 'user-9', tenantId: T, email: 'o@x.test', globalRole: 'TenantUser', jwtToken: 'jwt' };
-const userKey = `tenants/${T}/users/user-1/photo/${V}.png`;
+const userKey = `photo-upload/${T}/users/user-1/${V}.png`;
+const servedKey = `tenants/${T}/users/user-1/photo/${V}.png`;
 const thumbKey = `tenants/${T}/users/user-1/photo/${V}.w96.jpg`;
 
 let png: Buffer;
@@ -52,7 +53,7 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   it('signs a PUT under the user prefix with the type and size', async () => {
     const { service, storage } = setup();
     const out = await service.presign(user, { contentType: 'image/png', size: 1000 }, self);
-    expect(out.key).toMatch(new RegExp(`^tenants/${T}/users/user-1/photo/[0-9a-f-]{36}\\.png$`));
+    expect(out.key).toMatch(new RegExp(`^photo-upload/${T}/users/user-1/[0-9a-f-]{36}\\.png$`));
     expect(out).toMatchObject({ uploadUrl: 'https://s3.test/put', headers: { 'Content-Type': 'image/png' }, expiresIn: 300 });
     expect(storage.presignPut).toHaveBeenCalledWith('jwt', out.key, 'image/png', 1000, 300);
   });
@@ -60,7 +61,7 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   it('staff keys live under the staff prefix', async () => {
     const { service } = setup({ staffId: 'staff-1' });
     const out = await service.presign(staff, { contentType: 'image/webp', size: 10 }, admin);
-    expect(out.key).toMatch(new RegExp(`^tenants/${T}/staff/staff-1/photo/[0-9a-f-]{36}\\.webp$`));
+    expect(out.key).toMatch(new RegExp(`^photo-upload/${T}/staff/staff-1/[0-9a-f-]{36}\\.webp$`));
   });
 
   it('refuses another type and an oversized photo', async () => {
@@ -113,11 +114,12 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
   });
 
   it.each([
-    ['another user', `tenants/${T}/users/user-2/photo/${V}.png`],
-    ['another tenant', `tenants/tenant-2/users/user-1/photo/${V}.png`],
-    ['the staff prefix', `tenants/${T}/staff/user-1/photo/${V}.png`],
-    ['a path escape', `tenants/${T}/users/user-1/photo/../x/${V}.png`],
-    ['a non-photo extension', `tenants/${T}/users/user-1/photo/${V}.gif`],
+    ['another user', `photo-upload/${T}/users/user-2/${V}.png`],
+    ['another tenant', `photo-upload/tenant-2/users/user-1/${V}.png`],
+    ['the staff prefix', `photo-upload/${T}/staff/user-1/${V}.png`],
+    ['a path escape', `photo-upload/${T}/users/user-1/../x/${V}.png`],
+    ['a non-photo extension', `photo-upload/${T}/users/user-1/${V}.gif`],
+    ['a stored photo, which is never an upload', `tenants/${T}/users/user-1/photo/${V}.png`],
   ])('refuses a key under %s', async (_label, key) => {
     const { service, storage, db } = setup();
     await expect(service.complete(user, { key }, self)).rejects.toBeInstanceOf(BadRequestException);
@@ -161,7 +163,7 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
 
   it('#1777: a phone photo with GPS is rewritten upright without its metadata before the key is stored', async () => {
     const { service, storage, db } = setup();
-    const key = `tenants/${T}/users/user-1/photo/${V}.jpg`;
+    const key = `photo-upload/${T}/users/user-1/${V}.jpg`;
     storage.head.mockResolvedValue({ contentType: 'image/jpeg', contentLength: gpsJpeg.length });
     storage.get.mockResolvedValue({ bytes: gpsJpeg, contentType: 'image/jpeg' });
     await service.complete(user, { key }, self);
@@ -199,7 +201,7 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     bad.storage.head.mockResolvedValue({ contentType: 'image/jpeg', contentLength: 10 });
     bad.storage.get.mockResolvedValue({ bytes: gpsJpeg, contentType: 'image/jpeg' });
     bad.storage.put.mockRejectedValue(new Error('denied'));
-    await expect(bad.service.complete(user, { key: `tenants/${T}/users/user-1/photo/${V}.jpg` }, self)).rejects.toThrow('denied');
+    await expect(bad.service.complete(user, { key: `photo-upload/${T}/users/user-1/${V}.jpg` }, self)).rejects.toThrow('denied');
     expect(bad.db.updateItem).not.toHaveBeenCalled();
   });
 
@@ -211,7 +213,7 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
 
 describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
   it('remove clears the key and version', async () => {
-    const { service, db } = setup({ userId: 'user-1', photoKey: userKey, photoVersion: V });
+    const { service, db } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
     await service.remove(user, self);
     expect(db.updateItem.mock.calls[0][3]).toContain('REMOVE photoKey, photoVersion');
   });
@@ -223,15 +225,15 @@ describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
   });
 
   it('read returns the bytes and the current version', async () => {
-    const { service, storage } = setup({ userId: 'user-1', photoKey: userKey, photoVersion: V });
+    const { service, storage } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
     const image = await service.read(user, self);
     expect(image).toEqual({ bytes: png, contentType: 'image/png', version: V });
-    expect(storage.get).toHaveBeenCalledWith('jwt', userKey);
+    expect(storage.get).toHaveBeenCalledWith('jwt', servedKey);
   });
 
   it('#1777: size=96 serves the copy with its own ETag variant; without a copy it falls back to the full photo', async () => {
     const thumb = Buffer.from([1, 2, 3]);
-    const { service, storage } = setup({ userId: 'user-1', photoKey: userKey, photoVersion: V });
+    const { service, storage } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
     storage.get.mockImplementation(async (_jwt: string, key: string) => (key === thumbKey ? { bytes: thumb, contentType: 'image/jpeg' } : { bytes: png, contentType: 'image/png' }));
     expect(await service.read(user, self, '96')).toEqual({ bytes: thumb, contentType: 'image/jpeg', version: V, variant: 'w96' });
     storage.get.mockImplementation(async (_jwt: string, key: string) => (key === thumbKey ? null : { bytes: png, contentType: 'image/png' }));
@@ -239,13 +241,13 @@ describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
   });
 
   it('#1777: the 96px copy has the same access rule as the photo', async () => {
-    const { service, storage } = setup({ userId: 'user-1', photoKey: userKey, photoVersion: V });
+    const { service, storage } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
     await expect(service.read(user, other, '96')).rejects.toBeInstanceOf(ForbiddenException);
     expect(storage.get).not.toHaveBeenCalled();
   });
 
   it('read is 404 without a photo, and 403 on another user without TenantAdmin', async () => {
     await expect(setup().service.read(user, self)).rejects.toBeInstanceOf(NotFoundException);
-    await expect(setup({ userId: 'user-1', photoKey: userKey, photoVersion: V }).service.read(user, other)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V }).service.read(user, other)).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

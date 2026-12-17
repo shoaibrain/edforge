@@ -26,7 +26,7 @@
  *   APPLY=true npx ts-node scripts/backfill-pabson-grading-policy.ts
  *
  *   # Target a specific tenant:
- *   TENANT_ID=21aea5da-511f-4dfa-a6f2-6971f63a719f npx ts-node ...
+ *   TENANT_ID=<tenant-id> npx ts-node ...
  *
  *   # Override table names / region:
  *   IDENTITY_TABLE=edforge-identity-basic \

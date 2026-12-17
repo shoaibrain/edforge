@@ -4,7 +4,7 @@ status: Open — ready for first task pickup
 date: 2026-05-08
 audit_source: docs/grade-level-audit/ (8 docs + captures from dev-pabson-primary)
 test-bed: dev-pabson-primary tenant (21aea5da-...) + School A (4209e3d8-...)
-deploy-target: prod only (`ap-south-1`, account 257526644020) — UAT was sunset in infra-sunset sprint
+deploy-target: prod only (`ap-south-1`, account 000000000000) — UAT was sunset in infra-sunset sprint
 workflow: branch → commit → PR → review → approve → prod deploy. No autonomous deploys.
 ---
 

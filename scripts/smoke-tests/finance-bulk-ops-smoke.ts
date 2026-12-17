@@ -38,18 +38,21 @@
  */
 
 import axios from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ─────────────────────────────────────────
 // CONFIG
 // ─────────────────────────────────────────
 
-const BASE_URL =
-  process.env.API_BASE_URL ||
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL || '';
 const TOKEN = process.env.TENANT_ADMIN_TOKEN || '';
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const FOCUS = (process.env.FINANCE_SMOKE_FOCUS || '').toLowerCase();
 
+if (!BASE_URL) {
+  console.error('\x1b[31mERROR\x1b[0m: API_BASE_URL is required.');
+  process.exit(1);
+}
 if (!TOKEN) {
   console.error('\x1b[31mERROR\x1b[0m: TENANT_ADMIN_TOKEN is required.');
   process.exit(1);
@@ -135,6 +138,7 @@ const skip = (sprint: string) => async () => ({
 // ─────────────────────────────────────────
 
 async function main(): Promise<void> {
+  await requireDevTenant(BASE_URL, TOKEN);
   console.log('\n📋 Finance Bulk-Operations Smoke Test');
   console.log(`  BASE_URL  = ${BASE_URL}`);
   console.log(`  TENANT_ID = ${TENANT_ID}`);

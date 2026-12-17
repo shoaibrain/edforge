@@ -137,6 +137,11 @@ export interface DashboardMonth {
   byMethod: MethodTotals;
 }
 
+export const chequesNotCleared = (collected: PaymentEntity[]): { count: number; amount: number } => {
+  const pending = collected.filter(p => p.clearance === 'pending');
+  return { count: pending.length, amount: roundMoney(pending.reduce((sum, p) => sum + netOfRefunds(p), 0)) };
+};
+
 const methodBucket = (gateway: string | undefined): keyof MethodTotals =>
   gateway === 'cash' ? 'cash' : gateway === 'bank_transfer' ? 'bank' : gateway === 'cheque' ? 'cheque' : 'wallet';
 
@@ -209,6 +214,12 @@ export interface DashboardSummary {
   pastDuePartiallyPaid: { count: number; amount: number };
   /** FB-0.3(b) — draft exposure (count + grandTotal sum), always reported; `byRun` (#1612) says which grade and period wait. */
   draftTotals: { count: number; amount: number; byRun: DraftRun[] };
+  /**
+   * #1505 — cheques recorded and not yet cleared (count and amount, net of refunds).
+   * Present once any cheque in the school carries a clearance, so it stays on
+   * (at zero) after the last one clears; absent before clearance is switched on.
+   */
+  chequesNotCleared?: { count: number; amount: number };
   /**
    * EPIC-FB FB-5.5 — agreement coverage tile (additive).
    *
@@ -720,6 +731,7 @@ export class DashboardService {
         amount: roundMoney(pastDuePartialAmount),
       },
       draftTotals: { count: draftCount, amount: roundMoney(draftAmount), byRun: sortDraftRuns(draftRuns) },
+      ...(payments.some(p => p.clearance) ? { chequesNotCleared: chequesNotCleared(collectedPayments) } : {}),
       agreementCoverage: {
         studentsCovered: coveredStudentIds.size,
         activeAgreements: liveAgreements.length,
