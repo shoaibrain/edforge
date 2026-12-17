@@ -121,6 +121,15 @@ describe('StudentDocumentsService', () => {
     expect(await code(build({ ...stored, schoolId: 'other' }).svc.remove(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_NOT_FOUND');
   });
 
+  it('#1850 removing a document records when, for the retention sweep', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const b = build({ ...stored, status: 'ready' });
+    await b.svc.remove(SCHOOL, STUDENT, 'd1', ctx);
+    const values = b.ddb.updateItem.mock.calls[0][4];
+    expect(values[':isActive']).toBe(false);
+    expect(Date.parse(values[':removedAt'])).not.toBeNaN();
+  });
+
   it('no audit row, no link: a failed audit write refuses the list', async () => {
     flags({ acadStudentDocuments: 'on' });
     const b = build({ ...stored, status: 'ready' });

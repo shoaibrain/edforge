@@ -34,6 +34,10 @@ export interface StudentDocumentEntity extends BaseEntity {
   storageKey: string;
   sha256?: string;
   isActive: boolean;
+  /** #1850 — when it was removed; the retention sweep deletes it after the recycle window. */
+  removedAt?: string;
+  /** #1850 — the retention sweep never deletes a held document. */
+  legalHold?: boolean;
 }
 
 function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
@@ -65,7 +69,8 @@ function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
  * the caller's role and relation may read (the document type catalog).
  * Reads and writes check the student is in the caller's scope at the school;
  * writes stay off until `acadStudentDocuments` is on. Removing a document
- * hides it (the bucket keeps the object; the role has no delete).
+ * hides it (the bucket keeps the object; the role has no delete); the
+ * retention sweep (#1850) deletes it after the recycle window.
  */
 @Injectable()
 export class StudentDocumentsService {
@@ -148,7 +153,7 @@ export class StudentDocumentsService {
     if (!canUploadDocument(studentDocumentCatalogId(doc.documentType), [actor.role])) {
       throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot remove this kind of document', meta: { documentType: doc.documentType } });
     }
-    await this.set(client, doc, { isActive: false }, context);
+    await this.set(client, doc, { isActive: false, removedAt: new Date().toISOString() }, context);
     await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.removed', target: { type: 'student_document', id: documentId }, before: { studentId, documentType: doc.documentType } }]);
   }
 
@@ -195,7 +200,7 @@ export class StudentDocumentsService {
     return doc;
   }
 
-  private async set(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, fields: Partial<Pick<StudentDocumentEntity, 'status' | 'isActive'>>, context: RequestContext): Promise<StudentDocumentEntity> {
+  private async set(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, fields: Partial<Pick<StudentDocumentEntity, 'status' | 'isActive' | 'removedAt'>>, context: RequestContext): Promise<StudentDocumentEntity> {
     const names: Record<string, string> = { '#version': 'version' };
     const values: Record<string, unknown> = { ':now': new Date().toISOString(), ':by': context.userId, ':one': 1, ':v': doc.version };
     const sets = Object.entries(fields).map(([k, v]) => {
