@@ -195,7 +195,7 @@ export class ResidentialRollCallService {
   }
 
   /** Leave windows and "today" are school-local dates; with no time zone they cannot be told, so nothing is guessed. */
-  private async timeZone(context: RequestContext): Promise<string> {
+  async timeZone(context: RequestContext): Promise<string> {
     const timeZone = await this.identity.getTenantTimezone(context);
     if (!timeZone) {
       throw new ServiceUnavailableException({ code: 'TIMEZONE_UNAVAILABLE', message: 'The school time zone could not be read; try again' });
@@ -218,7 +218,7 @@ export class ResidentialRollCallService {
    * Leaves covering the night of `date` for these students. Open leaves come from their guard rows; a past
    * date also reads the school's leave history, since a leave that has since closed may have covered it.
    */
-  private async leavesOn(client: Client, schoolId: string, date: string, timeZone: string, studentIds: string[], context: RequestContext): Promise<Map<string, { leaveId: string; status: ResidentialLeaveRow['status'] }>> {
+  async leavesOn(client: Client, schoolId: string, date: string, timeZone: string, studentIds: string[], context: RequestContext): Promise<Map<string, { leaveId: string; status: ResidentialLeaveRow['status'] }>> {
     const wanted = new Set(studentIds);
     if (!wanted.size) return new Map();
     let rows: ResidentialLeaveRow[];
