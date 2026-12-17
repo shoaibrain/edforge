@@ -205,8 +205,10 @@ export class DevicesService {
     if (!(await this.identityClient.checkPermission(context.userId, 'staff', 'edit', schoolId, context)).allowed) {
       throw new ForbiddenException({ code: 'DEVICE_STAFF_NOT_ALLOWED', message: 'Mapping a staff card needs permission to edit staff', meta: {} });
     }
-    if (!(await this.identityClient.getStaffIfExists(personId, context))) {
-      throw new NotFoundException({ code: 'STAFF_NOT_FOUND', message: 'No staff member has this id', meta: { staffId: personId } });
+    const staff = await this.identityClient.getStaffIfExists(personId, context);
+    if (!staff) throw new NotFoundException({ code: 'STAFF_NOT_FOUND', message: 'No staff member has this id', meta: { staffId: personId } });
+    if (staff.primarySchoolId !== schoolId && !staff.schoolAssignments?.some((a) => a.schoolId === schoolId)) {
+      throw new BadRequestException({ code: 'DEVICE_STAFF_NOT_AT_SCHOOL', message: 'This staff member does not work at this school', meta: { staffId: personId } });
     }
   }
 
