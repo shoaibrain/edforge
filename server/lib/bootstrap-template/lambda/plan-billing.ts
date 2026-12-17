@@ -243,7 +243,7 @@ async function closeYear(deps: BillingDeps, row: Record<string, any>, config: Bi
     summary.draftsIncomplete++;
     deps.log(amount.amountNpr > 0
       ? `plan_billing.info ${tenantId} draft ${invoiceSk} covers ${amount.snapshotDays} of ${amount.periodDays} days; it cannot be issued until the owner accepts the coverage`
-      : `plan_billing.info ${tenantId} draft ${invoiceSk} is 0: its partial peak (${amount.snapshotDays} of ${amount.periodDays} days) is within the free allowance; check the count and void it if the school stayed free`);
+      : `plan_billing.info ${tenantId} draft ${invoiceSk} is 0: its partial peak (${amount.snapshotDays} of ${amount.periodDays} days) is within the free allowance; check the count: amend it with the real peak, or void it if the school stayed free`);
   }
   deps.log(JSON.stringify({ action: 'plan_billing.year_closed', tenantId, periodStartsOn, periodEndsOn, peakActiveStudents: amount.peakActiveStudents, amountNpr: amount.amountNpr }));
 }
@@ -392,7 +392,7 @@ export async function issueInvoice(
     const inv = await getInvoice(deps, tenantId, invoiceSk);
     if (inv.status !== 'draft') throw new Error(`${invoiceSk} is ${inv.status}; only a draft can be issued`);
     if (!((inv.amountNpr as number) > 0)) {
-      throw new Error(`${invoiceSk} charges 0 (a partial-year peak within the free allowance); void it if the school stayed free`);
+      throw new Error(`${invoiceSk} charges 0 (a partial-year peak within the free allowance); amend it with the real peak, or void it if the school stayed free`);
     }
     if (inv.coverageComplete !== true && !opts.acceptIncompleteCoverage) {
       throw new Error(
@@ -473,6 +473,45 @@ export async function voidInvoice(deps: BillingDeps, tenantId: string, invoiceSk
       auditItem(deps, tenantId, 'PLAN_INVOICE_VOID', actor, { invoiceSk, invoiceNumber: inv.invoiceNumber ?? null, from: inv.status, reason: why }),
     ] as never,
   }));
+}
+
+/** The most active students an owner can state for a year (a sanity bound, not a plan limit). */
+const MAX_STATED_PEAK = 1_000_000;
+
+/**
+ * Corrects a draft's peak after the owner checked the year's real count (a
+ * partly counted year whose snapshots expired, for example), so a flagged
+ * year is billed right instead of voided. The stated peak cannot be below the
+ * peak the clock counted; the amount is recomputed with the draft's own free
+ * students and price; the draft then counts as fully covered, with the
+ * owner's name and reason on it and on the audit row.
+ */
+export async function amendInvoice(deps: BillingDeps, tenantId: string, invoiceSk: string, actor: string, peak: number, reason: string): Promise<{ amountNpr: number; billableStudents: number }> {
+  assertActor(actor);
+  const why = (reason ?? '').trim();
+  if (!why || why.length > 300) throw new Error('a reason of 1 to 300 characters is required');
+  if (!Number.isInteger(peak) || peak < 0 || peak > MAX_STATED_PEAK) throw new Error(`the peak must be a whole number from 0 to ${MAX_STATED_PEAK}`);
+  const inv = await getInvoice(deps, tenantId, invoiceSk);
+  if (inv.status !== 'draft') throw new Error(`${invoiceSk} is ${inv.status}; only a draft can be amended`);
+  const counted = (inv.countedPeakActiveStudents ?? inv.peakActiveStudents) as number;
+  if (peak < counted) throw new Error(`the stated peak ${peak} is below the counted peak ${counted}`);
+  const billableStudents = Math.max(0, peak - inv.freeStudents);
+  const amountNpr = billableStudents * inv.pricePerStudentNpr;
+  if (!Number.isSafeInteger(amountNpr)) throw new Error('the amount is out of range');
+  const before = { peakActiveStudents: inv.peakActiveStudents, billableStudents: inv.billableStudents, amountNpr: inv.amountNpr, coverageComplete: inv.coverageComplete === true };
+  await deps.ddb.send(new TransactWriteCommand({
+    TransactItems: [
+      statusUpdate(deps, inv, 'draft', actor, {
+        peakActiveStudents: peak, billableStudents, amountNpr, coverageComplete: true,
+        peakStatedBy: `owner:${actor}`, peakStatedReason: why, countedPeakActiveStudents: counted,
+      }, false),
+      auditItem(deps, tenantId, 'PLAN_INVOICE_AMENDED', actor, {
+        invoiceSk, before, after: { peakActiveStudents: peak, billableStudents, amountNpr, coverageComplete: true },
+        snapshotDays: inv.snapshotDays ?? null, periodDays: inv.periodDays ?? null, reason: why,
+      }),
+    ] as never,
+  }));
+  return { amountNpr, billableStudents };
 }
 
 /** Drafts waiting for review, or issued invoices by due date, through GSI1. */
