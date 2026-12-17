@@ -122,3 +122,16 @@ export const staffIdCardsQuerySchema = z.object({
   validUntil: dateSchema.optional(),
 });
 export type StaffIdCardsQueryDto = z.infer<typeof staffIdCardsQuerySchema>;
+
+/** #1782: admit cards for one classroom sitting a school exam, as a PDF. */
+export const admitCardsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  sectionId: z.string().uuid(),
+  /** Comma-separated student ids: print only these. */
+  students: z
+    .string()
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).min(1).max(ID_CARDS_MAX))
+    .optional(),
+});
+export type AdmitCardsQueryDto = z.infer<typeof admitCardsQuerySchema>;
