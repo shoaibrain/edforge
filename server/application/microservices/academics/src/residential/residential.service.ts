@@ -170,7 +170,7 @@ export class ResidentialService {
     };
     await this.audit.commit(client, context, [
       { Put: { TableName: this.table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-    ], [{ schoolId, action: 'residence.created', target: { type: 'residence', id: residenceId }, after: { name: row.name, restrictedTo: row.restrictedTo } }]);
+    ], [{ schoolId, action: 'RESIDENCE_CREATED', target: { type: 'residence', id: residenceId }, after: { name: row.name, restrictedTo: row.restrictedTo } }]);
     return this.toResidence(row, [], []);
   }
 
@@ -199,7 +199,7 @@ export class ResidentialService {
     await this.audit.commit(client, context, [
       { Put: { TableName: this.table, Item: next, ...placed, ExpressionAttributeNames: { '#p': 'placements' } } },
     ], [{
-      schoolId, action: 'residence.updated', target: { type: 'residence', id: residenceId },
+      schoolId, action: 'RESIDENCE_UPDATED', target: { type: 'residence', id: residenceId },
       before: { name: current.name, restrictedTo: current.restrictedTo, isActive: current.isActive },
       after: { name: next.name, restrictedTo: next.restrictedTo, isActive: next.isActive },
     }]).catch((e) => { throw failedAt(e).includes(0) ? this.changedMeanwhile() : e; });
@@ -244,7 +244,7 @@ export class ResidentialService {
         },
       })),
     ], [{
-      schoolId, action: 'residence.room_saved', target: { type: 'residence', id: residenceId },
+      schoolId, action: 'RESIDENCE_ROOM_SAVED', target: { type: 'residence', id: residenceId },
       before: current ? { roomId, name: current.name, beds: current.beds, status: current.status } : undefined,
       after: { roomId, name: row.name, beds: row.beds, status: row.status },
     }]).catch((e) => {
@@ -299,7 +299,7 @@ export class ResidentialService {
         ...unchanged,
         this.markStudent(dto.studentId, 'boarder', now, context),
       ], [{
-        schoolId, action: 'residency.started', target: { type: 'student', id: dto.studentId },
+        schoolId, action: 'RESIDENCY_STARTED', target: { type: 'student', id: dto.studentId },
         after: { residencyId: row.residencyId, residenceId: row.residenceId, roomId: row.roomId, bed: row.bed, startDate: row.startDate },
       }]);
     } catch (e) {
@@ -352,7 +352,7 @@ export class ResidentialService {
           }
           : { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.openLeave(schoolId, current.studentId) }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       ], [{
-        schoolId, action: 'residency.moved', target: { type: 'student', id: current.studentId },
+        schoolId, action: 'RESIDENCY_MOVED', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
         after: { residencyId: next.residencyId, residenceId: next.residenceId, roomId: next.roomId, bed: next.bed, date: dto.date },
         ...(dto.reason && { reason: dto.reason }),
@@ -381,7 +381,7 @@ export class ResidentialService {
         { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.openLeave(schoolId, current.studentId) }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         this.markStudent(current.studentId, 'day_scholar', now, context),
       ], [{
-        schoolId, action: 'residency.ended', target: { type: 'student', id: current.studentId },
+        schoolId, action: 'RESIDENCY_ENDED', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
         after: { endDate: dto.endDate },
         ...(dto.reason && { reason: dto.reason }),

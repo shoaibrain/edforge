@@ -124,7 +124,7 @@ export class ResidentialLeaveService {
         },
         { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.studentStay(dto.studentId) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': residency.residencyId } } },
       ], [{
-        schoolId, action: 'residential_leave.requested', target: { type: 'student', id: dto.studentId },
+        schoolId, action: 'RESIDENTIAL_LEAVE_REQUESTED', target: { type: 'student', id: dto.studentId },
         after: { leaveId, residencyId: residency.residencyId, expectedOut: row.expectedOut, expectedReturn: row.expectedReturn },
         reason: dto.reason,
       }]);
@@ -148,7 +148,7 @@ export class ResidentialLeaveService {
       ...(dto.note && { decisionNote: dto.note }),
     };
     await this.transition(client, leave, next, status === 'rejected', context, {
-      action: `residential_leave.${status}`, after: { leaveId, status }, ...(dto.note && { reason: dto.note }),
+      action: `RESIDENTIAL_LEAVE_${status.toUpperCase()}`, after: { leaveId, status }, ...(dto.note && { reason: dto.note }),
     });
     return toLeave(next, Date.now());
   }
@@ -160,7 +160,7 @@ export class ResidentialLeaveService {
     const at = this.when(dto.at);
     const now = new Date().toISOString();
     const next: ResidentialLeaveRow = { ...leave, status: 'out', actualOut: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { outNote: dto.note }) };
-    await this.transition(client, leave, next, false, context, { action: 'residential_leave.out', after: { leaveId, actualOut: at } });
+    await this.transition(client, leave, next, false, context, { action: 'RESIDENTIAL_LEAVE_OUT', after: { leaveId, actualOut: at } });
     return toLeave(next, Date.now());
   }
 
@@ -175,7 +175,7 @@ export class ResidentialLeaveService {
     const now = new Date().toISOString();
     const next: ResidentialLeaveRow = { ...leave, status: 'returned', actualReturn: at, updatedAt: now, updatedBy: context.userId, ...(dto.note && { returnNote: dto.note }) };
     await this.transition(client, leave, next, true, context, {
-      action: 'residential_leave.returned', after: { leaveId, actualReturn: at, late: Date.parse(at) > Date.parse(leave.expectedReturn) },
+      action: 'RESIDENTIAL_LEAVE_RETURNED', after: { leaveId, actualReturn: at, late: Date.parse(at) > Date.parse(leave.expectedReturn) },
     });
     return toLeave(next, Date.now());
   }
@@ -186,7 +186,7 @@ export class ResidentialLeaveService {
     this.expect(leave, ['requested', 'approved']);
     const now = new Date().toISOString();
     const next: ResidentialLeaveRow = { ...leave, status: 'cancelled', updatedAt: now, updatedBy: context.userId, ...(dto.note && { decisionNote: dto.note }) };
-    await this.transition(client, leave, next, true, context, { action: 'residential_leave.cancelled', after: { leaveId }, ...(dto.note && { reason: dto.note }) });
+    await this.transition(client, leave, next, true, context, { action: 'RESIDENTIAL_LEAVE_CANCELLED', after: { leaveId }, ...(dto.note && { reason: dto.note }) });
     return toLeave(next, Date.now());
   }
 
