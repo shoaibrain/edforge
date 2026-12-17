@@ -39,6 +39,9 @@ import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
+import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
+import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -170,6 +173,9 @@ const consumerModules = [
   // ACAD-S10 — owner-approved repairs; audited, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
+  // #1858 B3 — issued certificates; audited, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: IssuedDocumentsModule, name: 'IssuedDocumentsModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -285,7 +291,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
         m.name !== 'AcademicAuditModule' &&
-        m.name !== 'AcademicRepairsModule',
+        m.name !== 'AcademicRepairsModule' &&
+        m.name !== 'IssuedDocumentsModule',
     );
 
     it.each(writePathModules)(
@@ -652,6 +659,18 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', AcademicRepairsService)).toEqual([
         DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService, SectionEnrollmentService, StudentsService, StudentMergeService,
       ]);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
+      expect(providers).toContain(PermissionGuard);
+      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController]);
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {

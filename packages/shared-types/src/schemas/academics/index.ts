@@ -31,6 +31,7 @@ export * from './grading-policy.schema';
 export * from './classwork.schema';
 export * from './learning-standard.schema';
 export * from './student-document.schema';
+export * from './issued-document.schema';
 
 // Sprint A.3 — Exam Subsystem (term-end exam + per-course + per-score)
 export * from './exam.schema';

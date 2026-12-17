@@ -238,7 +238,7 @@ export interface SchoolBrandingFetchResponse {
     tagline?: string;
     colorPalette?: { primary: string; accent: string };
   } | null;
-  urls?: { logo?: string };
+  urls?: { logo?: string; principalSignature?: string };
 }
 
 /**

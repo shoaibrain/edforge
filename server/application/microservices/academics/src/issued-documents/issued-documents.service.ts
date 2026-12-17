@@ -1,0 +1,422 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { createHash, randomUUID } from 'crypto';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import { renderCertificatePdf, type CertificateDocumentData, type PdfTemplateConfig } from '@aibrains/pdf-renderer';
+import {
+  ISSUED_DOCUMENT_SERIAL_PREFIX, gregorianToBs,
+  type IssueDocumentDto, type IssuedDocumentDownloadDto, type IssuedDocumentListDto, type IssuedDocumentResponseDto,
+  type IssuedDocumentType, type ReissueDocumentDto, type RevokeDocumentDto,
+} from '@aibrains/shared-types';
+import { academicFlagOn, decodeKey, documentKey, queryEveryPage, statusFromScan, DocumentObjectStorage, DOWNLOAD_URL_SECONDS } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
+import type { Student } from '../common/entities/student.entity';
+import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
+
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+type Status = IssuedDocumentResponseDto['status'];
+
+export interface IssuedDocumentEntity extends BaseEntity {
+  entityType: 'ISSUED_DOCUMENT';
+  issuedDocumentId: string;
+  studentId: string;
+  schoolId: string;
+  documentType: IssuedDocumentType;
+  serialNumber: string;
+  issuedOn: string;
+  /** What was printed, so a duplicate reprints the same paper. */
+  content: CertificateDocumentData;
+  duplicateOf?: string;
+  duplicateNumber?: number;
+  reissueReason?: string;
+  /** On an original: how many duplicates exist. */
+  duplicates?: number;
+  status: Status;
+  storageKey: string;
+  sha256: string;
+  revokedAt?: string;
+  revokedBy?: string;
+  revokeReason?: string;
+  isActive: boolean;
+}
+
+/** The school roles that issue, reissue, revoke and read certificates. */
+const ISSUERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+
+const FALLBACK_TEMPLATE: PdfTemplateConfig = {
+  pageSize: 'A4',
+  orientation: 'portrait',
+  margins: { top: 15, right: 15, bottom: 15, left: 15 },
+  header: { showLogo: true, showSchoolName: true, showSchoolAddress: true, showContact: true },
+  footer: { showPageNumbers: false },
+  dateFormat: 'dual',
+  numberFormat: 'auto-from-workspace',
+  currencyDisplay: 'symbol',
+  labelLanguages: ['en'],
+};
+
+export const issuedDocumentKey = (studentId: string, id: string) => `ISSUED_DOCUMENT#${studentId}#${id}`;
+export const issuedDocumentPrefix = (studentId: string) => `ISSUED_DOCUMENT#${studentId}#`;
+export const serialCounterKey = (schoolId: string, type: IssuedDocumentType, year: number) => `ISSUED_DOCUMENT_SERIAL#${schoolId}#${type}#${year}`;
+export const activeTransferCertificateKey = (studentId: string) => `ISSUED_DOCUMENT_ACTIVE#${studentId}#transfer_certificate`;
+
+export function formatSerial(type: IssuedDocumentType, year: number, n: number): string {
+  return `${ISSUED_DOCUMENT_SERIAL_PREFIX[type]}-${year}-${String(n).padStart(4, '0')}`;
+}
+
+/** The serial's year: the Bikram Sambat year, unless the school prints Gregorian dates only. */
+export function serialYear(issuedOn: string, template: PdfTemplateConfig): number {
+  return template.dateFormat === 'gregorian' ? Number(issuedOn.slice(0, 4)) : gregorianToBs(issuedOn).year;
+}
+
+/** Today in the school's time zone, as YYYY-MM-DD. */
+export function schoolToday(timezone: string | undefined, now = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+function dto(e: IssuedDocumentEntity): IssuedDocumentResponseDto {
+  return {
+    issuedDocumentId: e.issuedDocumentId,
+    studentId: e.studentId,
+    schoolId: e.schoolId,
+    documentType: e.documentType,
+    serialNumber: e.serialNumber,
+    issuedOn: e.issuedOn,
+    ...(e.duplicateOf && { duplicateOf: e.duplicateOf }),
+    ...(e.duplicateNumber !== undefined && { duplicateNumber: e.duplicateNumber }),
+    ...(e.reissueReason && { reissueReason: e.reissueReason }),
+    status: e.status,
+    sha256: e.sha256,
+    ...(e.revokedAt && { revoked: { at: e.revokedAt, by: e.revokedBy ?? '', reason: e.revokeReason ?? '' } }),
+    issuedAt: e.createdAt,
+    issuedBy: e.createdBy,
+  };
+}
+
+const cancelledAt = (error: unknown, index: number) => {
+  const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+  return e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
+};
+
+/**
+ * #1858 B3 + B5 — certificates the school issues for a student. Issuing
+ * renders the PDF on the school letterhead, stores it once in the documents
+ * bucket (the role has no delete; the bucket is versioned) and records the
+ * row, the next serial for that kind and year, the TC number claim and the
+ * audit row in one transaction, so serials have no gaps and no repeats. A
+ * student holds one live TC: another needs the first revoked. A reissue
+ * reprints the stored content as "DUPLICATE n" under the same serial. Reads
+ * are audited per signed link. Behind `acadIssuedDocuments` (default off).
+ */
+@Injectable()
+export class IssuedDocumentsService {
+  private readonly logger = new Logger(IssuedDocumentsService.name);
+
+  constructor(
+    private readonly dynamoDb: DynamoDBClientService,
+    private readonly dataScope: DataScopeService,
+    private readonly storage: DocumentObjectStorage,
+    private readonly audit: AcademicAuditService,
+    private readonly identity: IdentityClientService,
+  ) {}
+
+  async list(schoolId: string, studentId: string, context: RequestContext): Promise<IssuedDocumentListDto> {
+    const client = await this.allowed(schoolId, studentId, context);
+    const rows = (await queryEveryPage<IssuedDocumentEntity>(async (startKey, pageSize) => {
+      const r = await this.dynamoDb.query<IssuedDocumentEntity>(client, context.tenantId, issuedDocumentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    })).filter((d) => d.isActive !== false && d.schoolId === schoolId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const settled: IssuedDocumentEntity[] = [];
+    for (const d of rows) settled.push(d.status === 'scanning' ? await this.settle(client, d, context).catch(() => d) : d);
+    return { items: settled.map(dto) };
+  }
+
+  async issue(schoolId: string, studentId: string, body: IssueDocumentDto, context: RequestContext): Promise<IssuedDocumentResponseDto> {
+    const client = await this.writable(schoolId, studentId, context);
+    const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student) throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student', meta: { studentId } });
+    if (body.documentType === 'transfer_certificate') {
+      const active = await this.dynamoDb.getItem<{ issuedDocumentId: string }>(client, context.tenantId, activeTransferCertificateKey(studentId), true);
+      if (active) {
+        throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first', meta: { issuedDocumentId: active.issuedDocumentId } });
+      }
+    }
+    const look = await this.look(schoolId, context);
+    const issuedOn = body.issuedOn ?? schoolToday(look.timezone);
+    if (body.leavingDate && body.leavingDate > issuedOn) {
+      throw new BadRequestException({ code: 'LEAVING_DATE_AFTER_ISSUE', message: 'The leaving date cannot be after the issue date', meta: { leavingDate: body.leavingDate, issuedOn } });
+    }
+    const year = serialYear(issuedOn, look.template);
+    const counterKey = serialCounterKey(schoolId, body.documentType, year);
+    const table = this.dynamoDb.getTableName();
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
+      const last = counter?.last ?? 0;
+      const serialNumber = formatSerial(body.documentType, year, last + 1);
+      const content = this.content(student, body, serialNumber, issuedOn);
+      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn });
+      const isTc = body.documentType === 'transfer_certificate';
+      const items: TransactItem[] = [
+        counter
+          ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': last + 1, ':last': last, ':now': doc.createdAt } } }
+          : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: 1, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: table, Item: doc, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        ...(isTc ? [
+          { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId), entityType: 'ISSUED_DOCUMENT_ACTIVE', schoolId, studentId, issuedDocumentId: doc.issuedDocumentId, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+          { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: transferCertificateClaimKey(schoolId, serialNumber), entityType: 'TRANSFER_CERTIFICATE_NUMBER', schoolId, studentId, transferCertificateNumber: serialNumber, issueDate: issuedOn, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey) OR studentId = :sid', ExpressionAttributeValues: { ':sid': studentId } } },
+        ] as TransactItem[] : []),
+      ];
+      try {
+        await this.audit.commit(client, context, items, [{
+          schoolId, action: 'issued_document.issued', target: { type: 'issued_document', id: doc.issuedDocumentId },
+          after: { studentId, documentType: body.documentType, serialNumber, issuedOn, sha256: doc.sha256 },
+        }]);
+      } catch (error) {
+        if (cancelledAt(error, 0)) continue;
+        if (isTc && cancelledAt(error, 2)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first' });
+        if (isTc && cancelledAt(error, 3)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Another student at this school holds this transfer certificate number', meta: { transferCertificateNumber: serialNumber } });
+        throw error;
+      }
+      this.logger.log(`issued document: type=${body.documentType} schoolId=${schoolId} serial=${serialNumber}`);
+      return dto(doc);
+    }
+    throw new ConflictException({ code: 'SERIAL_BUSY', message: 'Another certificate was being issued at the same time; try again' });
+  }
+
+  async reissue(schoolId: string, studentId: string, issuedDocumentId: string, body: ReissueDocumentDto, context: RequestContext): Promise<IssuedDocumentResponseDto> {
+    const client = await this.writable(schoolId, studentId, context);
+    const loaded = await this.load(client, schoolId, studentId, issuedDocumentId, context);
+    const original = loaded.duplicateOf ? await this.load(client, schoolId, studentId, loaded.duplicateOf, context) : loaded;
+    if (original.revokedAt) {
+      throw new ConflictException({ code: 'DOCUMENT_REVOKED', message: 'A revoked certificate cannot be reissued; issue a new one', meta: { issuedDocumentId: original.issuedDocumentId } });
+    }
+    const duplicateNumber = (original.duplicates ?? 0) + 1;
+    const look = await this.look(schoolId, context);
+    const content: CertificateDocumentData = { ...original.content, duplicateNumber };
+    const doc = await this.store(schoolId, studentId, original.documentType, content, look, context, {
+      serialNumber: original.serialNumber, issuedOn: original.issuedOn, duplicateOf: original.issuedDocumentId, duplicateNumber, reissueReason: body.reason,
+    });
+    const table = this.dynamoDb.getTableName();
+    try {
+      await this.audit.commit(client, context, [
+        { Put: { TableName: table, Item: doc, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: original.entityKey },
+            UpdateExpression: 'SET duplicates = :n, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+            ConditionExpression: '#version = :v AND attribute_not_exists(revokedAt)',
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':n': duplicateNumber, ':now': doc.createdAt, ':by': context.userId, ':one': 1, ':v': original.version },
+          },
+        },
+      ], [{
+        schoolId, action: 'issued_document.reissued', target: { type: 'issued_document', id: original.issuedDocumentId },
+        after: { studentId, duplicateId: doc.issuedDocumentId, duplicateNumber, serialNumber: original.serialNumber, reason: body.reason, sha256: doc.sha256 },
+      }]);
+    } catch (error) {
+      if ((error as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The certificate changed meanwhile; read it again and retry', meta: { issuedDocumentId: original.issuedDocumentId } });
+      }
+      throw error;
+    }
+    return dto(doc);
+  }
+
+  /** Revokes the original and every duplicate together; a revoked TC frees the student for a new one. */
+  async revoke(schoolId: string, studentId: string, issuedDocumentId: string, body: RevokeDocumentDto, context: RequestContext): Promise<IssuedDocumentResponseDto> {
+    const client = await this.writable(schoolId, studentId, context);
+    const loaded = await this.load(client, schoolId, studentId, issuedDocumentId, context);
+    const original = loaded.duplicateOf ? await this.load(client, schoolId, studentId, loaded.duplicateOf, context) : loaded;
+    if (original.revokedAt) return dto(original);
+    const all = (await this.list(schoolId, studentId, context)).items;
+    const copies = all.filter((d) => d.duplicateOf === original.issuedDocumentId && !d.revoked);
+    if (copies.length > 20) throw new ConflictException({ code: 'TOO_MANY_DUPLICATES', message: 'Too many duplicates to revoke in one step' });
+    const now = new Date().toISOString();
+    const table = this.dynamoDb.getTableName();
+    const revokeOne = (entityKey: string, version?: number): TransactItem => ({
+      Update: {
+        TableName: table,
+        Key: { tenantId: context.tenantId, entityKey },
+        UpdateExpression: 'SET revokedAt = :now, revokedBy = :by, revokeReason = :reason, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+        ConditionExpression: version === undefined ? 'attribute_not_exists(revokedAt)' : '#version = :v AND attribute_not_exists(revokedAt)',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: { ':now': now, ':by': context.userId, ':reason': body.reason, ':one': 1, ...(version !== undefined && { ':v': version }) },
+      },
+    });
+    const items: TransactItem[] = [
+      revokeOne(original.entityKey, original.version),
+      ...copies.map((c) => revokeOne(issuedDocumentKey(studentId, c.issuedDocumentId))),
+      ...(original.documentType === 'transfer_certificate' ? [{
+        Delete: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId) },
+          ConditionExpression: 'issuedDocumentId = :id',
+          ExpressionAttributeValues: { ':id': original.issuedDocumentId },
+        },
+      } as TransactItem] : []),
+    ];
+    try {
+      await this.audit.commit(client, context, items, [{
+        schoolId, action: 'issued_document.revoked', target: { type: 'issued_document', id: original.issuedDocumentId },
+        before: { studentId, serialNumber: original.serialNumber }, after: { reason: body.reason, duplicatesRevoked: copies.length },
+      }]);
+    } catch (error) {
+      if ((error as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The certificate changed meanwhile; read it again and retry', meta: { issuedDocumentId: original.issuedDocumentId } });
+      }
+      throw error;
+    }
+    return dto({ ...original, revokedAt: now, revokedBy: context.userId, revokeReason: body.reason });
+  }
+
+  async download(schoolId: string, studentId: string, issuedDocumentId: string, context: RequestContext): Promise<IssuedDocumentDownloadDto> {
+    const client = await this.allowed(schoolId, studentId, context);
+    let doc = await this.load(client, schoolId, studentId, issuedDocumentId, context);
+    if (doc.status === 'scanning') doc = await this.settle(client, doc, context);
+    if (doc.status !== 'ready') {
+      throw new ConflictException({ code: doc.status === 'scanning' ? 'DOCUMENT_SCANNING' : 'DOCUMENT_QUARANTINED', message: doc.status === 'scanning' ? 'The certificate is still being checked; try again shortly' : 'The stored certificate failed its check', meta: { issuedDocumentId } });
+    }
+    // The audit row is written before the link exists: no row, no link.
+    await this.audit.commit(client, context, [], [{
+      schoolId, action: 'issued_document.viewed', target: { type: 'issued_document', id: issuedDocumentId }, after: { studentId, serialNumber: doc.serialNumber },
+    }]);
+    const fileName = `${doc.serialNumber}${doc.duplicateNumber ? `-duplicate-${doc.duplicateNumber}` : ''}.pdf`;
+    return { downloadUrl: await this.storage.downloadUrl(context.jwtToken, doc.storageKey, fileName), expiresIn: DOWNLOAD_URL_SECONDS };
+  }
+
+  private content(student: Student, body: IssueDocumentDto, serialNumber: string, issuedOn: string): CertificateDocumentData {
+    const name = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ');
+    return {
+      kind: body.documentType,
+      serialNumber,
+      issuedOn,
+      student: {
+        name,
+        studentNumber: student.studentNumber,
+        ...(student.emisStudentId && { emisStudentId: student.emisStudentId }),
+        ...(student.dateOfBirth && { dateOfBirth: student.dateOfBirth.slice(0, 10) }),
+        ...(student.fatherName && { fatherName: student.fatherName }),
+        ...(student.motherName && { motherName: student.motherName }),
+        ...(student.enrollmentDate && { admissionDate: student.enrollmentDate.slice(0, 10) }),
+      },
+      gradeLevel: body.lastGradeLevel ?? student.currentGradeLevel,
+      ...(body.leavingDate && { leavingDate: body.leavingDate }),
+      ...(body.leavingReason && { leavingReason: body.leavingReason }),
+      ...(body.conduct && { conduct: body.conduct }),
+      ...(body.purpose && { purpose: body.purpose }),
+      ...(body.statement && { statement: body.statement }),
+      ...(body.remarks && { remarks: body.remarks }),
+    };
+  }
+
+  /** Renders and stores the PDF; returns the row to write (not yet written). */
+  private async store(
+    schoolId: string, studentId: string, documentType: IssuedDocumentType, content: CertificateDocumentData, look: Look, context: RequestContext,
+    fields: { serialNumber: string; issuedOn: string; duplicateOf?: string; duplicateNumber?: number; reissueReason?: string },
+  ): Promise<IssuedDocumentEntity> {
+    const buffer = await renderCertificatePdf({ data: content, template: look.template, branding: look.branding, settings: look.settings });
+    const issuedDocumentId = randomUUID();
+    const storageKey = documentKey({ tenantId: context.tenantId, schoolId, ownerType: 'issued', ownerId: studentId, documentId: issuedDocumentId, version: 1 });
+    await this.storage.put(context.jwtToken, storageKey, buffer, 'application/pdf');
+    const now = new Date().toISOString();
+    return {
+      tenantId: context.tenantId,
+      entityKey: issuedDocumentKey(studentId, issuedDocumentId),
+      entityType: 'ISSUED_DOCUMENT',
+      issuedDocumentId, studentId, schoolId, documentType,
+      ...fields,
+      content,
+      status: 'scanning',
+      storageKey,
+      sha256: createHash('sha256').update(buffer).digest('hex'),
+      isActive: true,
+      createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
+    };
+  }
+
+  private async look(schoolId: string, context: RequestContext): Promise<Look> {
+    const [branding, template, school, timezone] = await Promise.all([
+      this.identity.getBranding(schoolId, context).catch((err: unknown) => {
+        this.logger.warn(`issued document: branding unavailable (${err instanceof Error ? err.message : String(err)}); printing without it`);
+        return { branding: null, urls: undefined };
+      }),
+      this.identity.getCurrentTemplate(schoolId, 'INVOICE', context)
+        .then((r) => ({ ...(r.templateConfig as unknown as PdfTemplateConfig), footer: { ...(r.templateConfig as unknown as PdfTemplateConfig).footer, showPageNumbers: false } }))
+        .catch(() => FALLBACK_TEMPLATE),
+      this.identity.getSchool(schoolId, context).catch(() => null),
+      this.identity.getTenantTimezone(context).catch(() => null),
+    ]);
+    return {
+      template,
+      timezone: timezone ?? undefined,
+      branding: {
+        schoolName: branding.branding?.formalName || school?.name,
+        addressLines: branding.branding?.addressLines,
+        phone: branding.branding?.phone,
+        email: branding.branding?.email,
+        primaryColor: branding.branding?.colorPalette?.primary,
+        accentColor: branding.branding?.colorPalette?.accent,
+        logoSrc: branding.urls?.logo,
+        principalSignatureSrc: branding.urls?.principalSignature,
+      },
+      settings: { defaultLocale: 'en-US', defaultCurrency: '', defaultCalendarSystem: template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat' },
+    };
+  }
+
+  private async settle(client: DynamoDBDocumentClient, doc: IssuedDocumentEntity, context: RequestContext): Promise<IssuedDocumentEntity> {
+    const stored = await this.storage.inspect(context.jwtToken, doc.storageKey);
+    const status: Status = stored ? statusFromScan(stored.scan) as Status : 'scanning';
+    if (status === doc.status) return doc;
+    return this.dynamoDb.updateItem<IssuedDocumentEntity>(client, context.tenantId, doc.entityKey,
+      'SET #status = :s, updatedAt = :now, #version = #version + :one', { ':s': status, ':now': new Date().toISOString(), ':one': 1, ':v': doc.version }, '#version = :v',
+      { '#status': 'status', '#version': 'version' });
+  }
+
+  private async scopeRole(schoolId: string, studentId: string, context: RequestContext): Promise<string | undefined> {
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
+      throw new ForbiddenException({ code: 'STUDENT_NOT_IN_SCOPE', message: 'This student is not in your scope at the school', meta: { studentId } });
+    }
+    return scope.role;
+  }
+
+  private async allowed(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+    if (!(await academicFlagOn('acadIssuedDocuments', context.tenantId))) {
+      throw new ConflictException({ code: 'ISSUED_DOCUMENTS_DISABLED', message: 'Issued certificates are not turned on for this tenant', meta: { flag: 'acadIssuedDocuments' } });
+    }
+    const role = await this.scopeRole(schoolId, studentId, context);
+    if (!role || !ISSUERS.has(role)) {
+      throw new ForbiddenException({ code: 'ISSUED_DOCUMENTS_FORBIDDEN', message: 'Only the school administration issues and reads certificates' });
+    }
+    return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  private writable(schoolId: string, studentId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+    return this.allowed(schoolId, studentId, context);
+  }
+
+  private async load(client: DynamoDBDocumentClient, schoolId: string, studentId: string, issuedDocumentId: string, context: RequestContext): Promise<IssuedDocumentEntity> {
+    const doc = await this.dynamoDb.getItem<IssuedDocumentEntity>(client, context.tenantId, issuedDocumentKey(studentId, issuedDocumentId), true);
+    if (!doc || doc.isActive === false || doc.schoolId !== schoolId) {
+      throw new NotFoundException({ code: 'ISSUED_DOCUMENT_NOT_FOUND', message: 'No such certificate for this student at the school', meta: { issuedDocumentId } });
+    }
+    return doc;
+  }
+}
+
+interface Look {
+  template: PdfTemplateConfig;
+  timezone?: string;
+  branding: Parameters<typeof renderCertificatePdf>[0]['branding'];
+  settings: Parameters<typeof renderCertificatePdf>[0]['settings'];
+}
