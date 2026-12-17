@@ -78,7 +78,7 @@ export class StudentDocumentsController {
   }
 }
 
-function contextOf(tenant: TenantContext, req: Request): RequestContext {
+export function contextOf(tenant: TenantContext, req: Request): RequestContext {
   return {
     userId: tenant.userId,
     tenantId: tenant.tenantId,
