@@ -143,7 +143,7 @@ const run: ValidationRun = {
     school: 'Sunshine Private Academy',
     schoolId: SCHOOL_ID,
     schoolShortCode: 'SPA983',
-    user: 'rainshoaib01@gmail.com',
+    user: 'operator@example.test',
     baseUrl: BASE_URL,
   },
   scenarios: [],
