@@ -12,7 +12,7 @@ Feeds the importer (#1939). The mapping from one real incumbent export waits on 
 | Fee list | `POST /finance/schools/{schoolId}/fee-structures?action=import` | 100, one year | `name`, `feeType`, `amount`, `frequency`, `grades`, `optional`, `description`, `replace` (`finance/src/fee-structures/fee-structure-import.ts`) |
 | Previous dues | `POST /finance/schools/{schoolId}/student-accounts/opening-balances/import` | 100 | `studentId` (EdForge id), `amount`, `asOf` (YYYY-MM-DD, not in the future), `note` (`finance/src/student-accounts/opening-balance-import.ts`) |
 
-Saved column mappings per school and source exist (`PUT /academics/schools/{schoolId}/import-mappings/{source}`, source is a lowercase slug), so a school maps an incumbent file once.
+A file with one name column can map it to `fullName` (an `IMPORT_MAPPING_FIELDS` entry the frontend splits before sending). Saved column mappings per school and source exist (`PUT /academics/schools/{schoolId}/import-mappings/{source}`, source is a lowercase slug), so a school maps an incumbent file once.
 
 ### Findings
 
@@ -31,7 +31,7 @@ Saved column mappings per school and source exist (`PUT /academics/schools/{scho
 
 ## 3. The four templates
 
-**Students** (required: first name, last name, grade):
+**Students** (required: first name, last name, date of birth, gender, grade; `generic-import.ts` refuses a row without a valid date of birth or a known gender):
 First name, Last name, Date of birth, Gender (male, female, other, prefer not to say), Grade (the school's own labels), Section (for example A), Guardian name, Guardian phone, Guardian email, Relationship (mother, father, guardian, grandparent, sibling, aunt, uncle, local guardian, elder sibling, other), Second guardian name, phone, email, relationship.
 
 **Staff** (required: first name, last name, email):
@@ -61,4 +61,4 @@ Waiting on the sample export (owner, #1978).
 
 ## 7. Review
 
-R3 verdict: pending.
+R3 verdict at 23bd827: one fix (date of birth and gender are required) and one nit (`fullName`). Both fixed in this commit.
