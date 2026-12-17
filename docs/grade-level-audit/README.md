@@ -73,7 +73,7 @@ artifacts/
 - **Tenant:** `dev-pabson-primary`
 - **tenantId:** `11111111-1111-4111-8111-000000000003`
 - **Archetype / Country:** PABSON / NPL — exercises the Nepal-specific code paths (BS calendar, NPR, ne-NP, ECD/PPC pre-primary)
-- **Operator email:** `rainshoaib01@gmail.com`
+- **Operator email:** `operator@example.test`
 - **Pre-condition:** zero schools, zero students at audit start
 
 The pilot tenant `saraswatiboardingschool` (tenantId `34f49822-...`) is **read-only-sized in T8 only**. No mutations.

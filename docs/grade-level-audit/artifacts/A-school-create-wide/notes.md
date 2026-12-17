@@ -5,7 +5,7 @@ school_id: 11111111-1111-4111-8111-000000000009
 school_code: DPPSW
 emis_school_code: 888888888
 correlation_id: 11111111-1111-4111-8111-000000000015
-operator: rainshoaib01@gmail.com (TenantAdmin on dev-pabson-primary)
+operator: operator@example.test (TenantAdmin on dev-pabson-primary)
 ---
 
 # Scenario A — School Create wide range

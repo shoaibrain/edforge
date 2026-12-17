@@ -88,7 +88,7 @@ function mkEvent(overrides: Partial<{
     request: {
       userAttributes: overrides.userAttributes ?? {
         sub: '41dbb590-00f1-7074-e6a1-98262c3e9c68',
-        email: 'shoaib.rain@outlook.com',
+        email: 'owner@example.test',
         'custom:tenantId': '11111111-1111-4111-8111-000000000004',
         'custom:userRole': 'TenantAdmin',
       },
@@ -135,7 +135,7 @@ describe('Cognito PostAuthentication trigger', () => {
       });
       expect(detail.eventId).toMatch(/^[0-9a-f-]{36}$/);
       expect(typeof detail.ts).toBe('string');
-      expect(detail.metadata.email).toBe('shoaib.rain@outlook.com');
+      expect(detail.metadata.email).toBe('owner@example.test');
       expect(detail.metadata.source).toBe('cognito-post-auth-trigger');
     });
   });
