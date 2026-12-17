@@ -259,6 +259,7 @@ export class DeployRunnerStack extends cdk.Stack {
           RUNNER_PROJECT_NAME: { value: DEPLOY_RUNNER_PROJECT_NAME },
         },
       },
+      cache: codebuild.Cache.local(codebuild.LocalCacheMode.CUSTOM, codebuild.LocalCacheMode.DOCKER_LAYER),
       concurrentBuildLimit: 1,
       timeout: cdk.Duration.minutes(45),
       queuedTimeout: cdk.Duration.minutes(30),
