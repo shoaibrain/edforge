@@ -195,6 +195,14 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
                 logger.warning('Token tenant does not match its pool, mode {}'.format(mode))
                 _emit_metric('AuthorizerIssuerMismatch', mode, 'tenant not of this pool')
                 return False
+            claimed = claims.get('custom:tenantId')
+            own_pools = [p for p, t in self._tenants.items() if t == claimed] if claimed else []
+            if own_pools and user_pool_id not in own_pools:
+                # A tenant with a pool of its own signs in only there: its users'
+                # old shared-pool accounts must not keep working after the move.
+                logger.warning('Token for a tenant with its own pool came from another pool, mode {}'.format(mode))
+                _emit_metric('AuthorizerIssuerMismatch', mode, 'tenant has its own pool')
+                return False
             claims[ISSUER_TRUSTED_KEY] = reason is None
             return claims
 

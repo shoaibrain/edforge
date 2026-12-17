@@ -76,6 +76,17 @@ export class TrustedPools {
     return this.tenantPools.get(issuer);
   }
 
+  /**
+   * The issuer of the tenant's own pool, if it has one. A token claiming that
+   * tenant from any other pool (its old shared-pool account) is refused.
+   */
+  async ownPoolIssuerOf(tenantId: string | undefined): Promise<string | undefined> {
+    if (!tenantId) return undefined;
+    await this.refresh();
+    for (const pool of this.tenantPools.values()) if (pool.tenantId === tenantId) return pool.issuer;
+    return undefined;
+  }
+
   private async refresh(): Promise<void> {
     const t = this.now();
     if (t - this.loadedAt < TrustedPools.TTL_MS || t - this.failedAt < TrustedPools.BACKOFF_MS) return;
