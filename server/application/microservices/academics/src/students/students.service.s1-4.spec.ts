@@ -165,23 +165,48 @@ describe('StudentsService.createStudent — IEMIS student-ID gate (S1.4)', () =>
 });
 
 describe('StudentsService.createStudent — a supplied student number is unique at the school', () => {
-  it('refuses a number already on a student at the school, reading the whole school partition', async () => {
+  const SCHOOL_PK = 'TENANT#tenant-a#SCHOOL#school-1';
+  const cursor = Buffer.from(JSON.stringify({ pk: 'tenant-a', sk: 'STUDENT#s-500' })).toString('base64');
+  const numberReads = (mock: jest.Mock) => mock.mock.calls.filter((c: unknown[]) => String(c[5] ?? '').includes('studentNumber'));
+
+  it('refuses a number already on a student at the school', async () => {
     const { svc, dynamoDBClient } = makeServiceWithMocks({});
     dynamoDBClient.queryGSI.mockImplementation(async (_c: unknown, index: string, pk: string, _sk: unknown, _op: unknown, filter?: string) =>
-      index === 'GSI1' && pk === 'TENANT#tenant-a#SCHOOL#school-1' && filter?.includes('studentNumber')
+      index === 'GSI1' && pk === SCHOOL_PK && filter?.includes('studentNumber')
         ? { items: [{ studentId: 'other', studentNumber: 'WHS-2026-00042' }], hasMore: false }
         : { items: [], hasMore: false });
 
     await expect(svc.createStudent({ ...studentDtoBase, studentNumber: 'WHS-2026-00042' } as any, ctx)).rejects.toThrow(ConflictException);
     expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
-    const call = dynamoDBClient.queryGSI.mock.calls.find((c: unknown[]) => String(c[5] ?? '').includes('studentNumber'));
-    expect(call).toBeDefined();
-    expect(call![7]).toBeUndefined();
+    const [read] = numberReads(dynamoDBClient.queryGSI);
+    expect(read[8]).not.toBe(1);
   });
 
-  it('accepts a supplied number no student at the school holds', async () => {
+  it('finds a match on a later page, following the cursor', async () => {
     const { svc, dynamoDBClient } = makeServiceWithMocks({});
+    dynamoDBClient.queryGSI.mockImplementation(async (...args: unknown[]) => {
+      if (!String(args[5] ?? '').includes('studentNumber')) return { items: [], hasMore: false };
+      return args[10] === undefined
+        ? { items: [], hasMore: true, lastEvaluatedKey: cursor }
+        : { items: [{ studentId: 'other', studentNumber: 'WHS-2026-00042' }], hasMore: false };
+    });
+
+    await expect(svc.createStudent({ ...studentDtoBase, studentNumber: 'WHS-2026-00042' } as any, ctx)).rejects.toThrow(ConflictException);
+    const reads = numberReads(dynamoDBClient.queryGSI);
+    expect(reads).toHaveLength(2);
+    expect(reads[1][10]).toEqual({ pk: 'tenant-a', sk: 'STUDENT#s-500' });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+  });
+
+  it('accepts a supplied number no student at the school holds, after reading every page', async () => {
+    const { svc, dynamoDBClient } = makeServiceWithMocks({});
+    dynamoDBClient.queryGSI.mockImplementation(async (...args: unknown[]) =>
+      String(args[5] ?? '').includes('studentNumber') && args[10] === undefined
+        ? { items: [], hasMore: true, lastEvaluatedKey: cursor }
+        : { items: [], hasMore: false });
+
     await expect(svc.createStudent({ ...studentDtoBase, studentNumber: 'WHS-2026-00043' } as any, ctx)).resolves.toBeDefined();
+    expect(numberReads(dynamoDBClient.queryGSI)).toHaveLength(2);
     expect(dynamoDBClient.putItem).toHaveBeenCalled();
   });
 });
