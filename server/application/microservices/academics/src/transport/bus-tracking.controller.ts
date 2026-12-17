@@ -1,0 +1,82 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import type { RequestContext } from '../common/entities';
+import { BusTrackingService } from './bus-tracking.service';
+import { BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, TripLocationsDto } from './bus-tracking.dto';
+
+/**
+ * #1935 (C4.8) — live bus location from the driver's phone, behind
+ * `acadBusTracking`. Driver routes need `transport:view` and then the route's
+ * own driver; the student route needs `students:view` and then the student
+ * in the caller's scope (a guardian's own child).
+ */
+@Controller('academics/transport')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class BusTrackingController {
+  constructor(private readonly bus: BusTrackingService) {}
+
+  @Get('location-consent')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  consent(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.consent(q.schoolId, contextOf(t, req));
+  }
+
+  @Put('location-consent')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  grantConsent(@Body() dto: GrantBusConsentDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.grantConsent(dto, contextOf(t, req));
+  }
+
+  @Delete('location-consent')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  withdrawConsent(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.withdrawConsent(q.schoolId, contextOf(t, req));
+  }
+
+  @Post('routes/:routeId/trips')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  startTrip(@Param('routeId', ParseUUIDPipe) routeId: string, @Body() dto: StartTripDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.startTrip(routeId, dto, contextOf(t, req));
+  }
+
+  @Post('routes/:routeId/trips/:tripId/locations')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  recordLocations(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: TripLocationsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.recordLocations(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Delete('routes/:routeId/trips/:tripId')
+  @HttpCode(204)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  endTrip(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.endTrip(q.schoolId, routeId, tripId, contextOf(t, req));
+  }
+
+  @Get('live')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  live(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.liveForSchool(q.schoolId, contextOf(t, req));
+  }
+
+  @Get('students/:studentId/bus')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async forStudent(@Param('studentId', ParseUUIDPipe) studentId: string, @Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return { bus: await this.bus.forStudent(q.schoolId, studentId, contextOf(t, req)) };
+  }
+}
+
+function contextOf(tenant: TenantContext, req: Request): RequestContext {
+  return {
+    userId: tenant.userId,
+    tenantId: tenant.tenantId,
+    email: tenant.email,
+    emailVerified: tenant.emailVerified,
+    role: tenant.globalRole,
+    jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
+    username: tenant.username,
+  };
+}
