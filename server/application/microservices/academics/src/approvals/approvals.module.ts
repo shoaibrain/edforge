@@ -8,13 +8,22 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { ApprovalsController } from './approvals.controller';
 import { ApprovalsInboxService } from './approvals-inbox.service';
 import { IdentityLeaveReader } from './identity-leave-reader';
+import { ApprovalsNudgesService } from './approvals-nudges.service';
+import { MarksLeftService } from '../dashboard/marks-left.service';
+import { MessagingModule } from '../messaging/messaging.module';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, MessagingModule],
   controllers: [ApprovalsController],
   providers: [
     ApprovalsInboxService,
     IdentityLeaveReader,
+    ApprovalsNudgesService,
+    MarksLeftService,
+    DataScopeService,
+    AcademicAuditService,
     DynamoDBClientService,
     IdentityClientService,
     PermissionGuard,

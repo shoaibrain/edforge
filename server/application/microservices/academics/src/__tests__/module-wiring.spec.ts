@@ -97,6 +97,7 @@ import { DashboardModule } from '../dashboard/dashboard.module';
 import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
+import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
 import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { MarksLeftService } from '../dashboard/marks-left.service';
@@ -550,6 +551,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(ApprovalsModule);
       for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
       expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
+      for (const p of [ApprovalsNudgesService, MarksLeftService, DataScopeService, AcademicAuditService]) expect(providers).toContain(p);
+      expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(MessagingModule);
     });
 
     it('DashboardModule imports AttendanceModule for the AttendanceService its opt-in trend and alerts use (#873)', () => {

@@ -146,6 +146,9 @@ GET /academics/dashboard/overview
 # identity with the caller's token (identity's lead-only rule), results to
 # publish need exams:transition at the school. Flag acadApprovalsInbox.
 GET /academics/approvals/inbox
+# Today nudges (#1601): same guard and flag; the service refuses anyone whose
+# data scope at the school is not school-wide (403 NUDGE_LEADER_ONLY).
+POST /academics/approvals/nudges
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of
