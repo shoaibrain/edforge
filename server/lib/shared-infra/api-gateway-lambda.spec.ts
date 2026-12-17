@@ -94,8 +94,8 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
     const blocks = Object.entries(generated.paths as Record<string, { options?: unknown }>).filter(([, item]) => item.options);
     expect(blocks.length).toBeGreaterThan(0);
     for (const [p, item] of blocks) {
-      const rp = (item.options as { 'x-amazon-apigateway-integration': { responses: { default: { responseParameters: Record<string, string> } } } })
-        ['x-amazon-apigateway-integration'].responses.default.responseParameters;
+      const integration = (item.options as Record<string, { responses: { default: { responseParameters: Record<string, string> } } }>)['x-amazon-apigateway-integration'];
+      const rp = integration.responses.default.responseParameters;
       const origin = rp['method.response.header.Access-Control-Allow-Origin'];
       expect({ p, origin }).toEqual({ p, origin: "'{{CORS_ALLOWED_ORIGIN}}'" });
       expect({ p, creds: rp['method.response.header.Access-Control-Allow-Credentials'] }).toEqual({ p, creds: "'true'" });
