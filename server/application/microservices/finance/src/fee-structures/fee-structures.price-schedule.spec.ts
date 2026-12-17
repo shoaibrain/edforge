@@ -81,6 +81,17 @@ describe('price schedule rules', () => {
     expect(billDateOf('Q4', '2026-12-17', undefined)).toBeNull();
     expect(billedThrough('Q1', '2026-04-20', year)).toBe(quartersOf(year)[0].end);
   });
+
+  it('reads a term label on the school\'s terms when they are given', () => {
+    const terms = [
+      { termId: 't1', name: 'First Terminal', sequence: 1, startDate: '2026-04-14', endDate: '2026-08-31' },
+      { termId: 't2', name: 'Second Terminal', sequence: 2, startDate: '2026-09-01', endDate: '2027-04-13' },
+    ];
+    const year = { startDate: '2026-04-14', endDate: '2027-04-13', terms };
+    expect(billDateOf('Second Terminal', '2026-05-01', year)).toBe('2026-09-01');
+    expect(billDateOf('Term 2', '2026-05-01', year)).toBe('2026-09-01');
+    expect(billDateOf('2083-10', '2026-12-17', year)).toBe('2026-09-01');
+  });
 });
 
 describe('FeeStructuresService.update — a new price from a later date', () => {

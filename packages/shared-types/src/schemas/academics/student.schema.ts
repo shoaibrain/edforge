@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { STUDENT_DOCUMENT_TYPES } from './student-document.schema';
 import {
   emailSchema,
   phoneSchema,
@@ -475,7 +476,7 @@ export const guardianListItemSchema = guardianResponseSchema.omit({
 });
 export type GuardianListItemDto = z.infer<typeof guardianListItemSchema>;
 
-export const STUDENT_LIST_INCLUDES = ['sections', 'attendanceRate'] as const;
+export const STUDENT_LIST_INCLUDES = ['sections', 'attendanceRate', 'documents'] as const;
 export const studentListIncludeSchema = z.enum(STUDENT_LIST_INCLUDES);
 export type StudentListInclude = z.infer<typeof studentListIncludeSchema>;
 
@@ -524,6 +525,13 @@ export const studentListItemSchema = studentResponseSchema
     guardians: z.array(guardianListItemSchema).optional(),
     sections: z.array(studentListSectionSchema).optional(),
     attendanceRate: studentListAttendanceRateSchema.optional(),
+    /**
+     * #1846 — with `?include=documents`: the kinds of document the student has
+     * on file (uploaded and not refused by the scan, not removed), only the
+     * kinds the caller's role may read. What is missing is the school's list
+     * minus these.
+     */
+    documentTypes: z.array(z.enum(STUDENT_DOCUMENT_TYPES)).optional(),
   });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 
