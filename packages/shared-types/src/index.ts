@@ -342,6 +342,13 @@ export {
 export type { IemisSchoolCode, IemisStudentId, IemisStaffId } from './identity/iemis-codes';
 
 export {
+  STUDENT_SELF_PHOTO_MIN_AGE,
+  STUDENT_SELF_PHOTO_MAX_AGE,
+  ageInYears,
+  studentSelfPhotoUploadAllowed,
+} from './identity/student-self-photo';
+
+export {
   IemisPermission,
   TENANT_ADMIN_IEMIS_PERMISSIONS,
   PLATFORM_OPERATOR_IEMIS_PERMISSIONS,

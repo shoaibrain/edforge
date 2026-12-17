@@ -57,6 +57,7 @@ import { SectionEnrollment } from '../common/entities/section-enrollment.entity'
 import { examCourseSchoolGsi1pk } from '../common/entities/exam-course.entity';
 import { CourseOffering } from '../common/entities/course-offering.entity';
 import { isEnrolled, readYearEnrollments } from '../enrollment/enrollment-counts';
+import { isLive } from '../common/section-operational';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 
 const MAX_CYCLE_HOPS = 10;
@@ -594,19 +595,21 @@ export class CourseRulesService {
     );
   }
 
-  private loadActiveSections(
+  private async loadActiveSections(
     client: Client,
     tenantId: string,
     schoolId: string,
     courseId: string,
   ): Promise<CourseSection[]> {
-    return this.queryAll<CourseSection>(
+    // Legacy classrooms store isActive as the string 'true'; an `isActive = true` filter drops them.
+    const sections = await this.queryAll<CourseSection>(
       client,
       GSIKeyBuilder.schoolScope(tenantId, schoolId),
       `SECTION#${courseId}#`,
-      'isActive = :isActive',
-      { ':isActive': true },
+      'entityType = :entityType',
+      { ':entityType': 'SECTION' },
     );
+    return sections.filter((s) => isLive(s.isActive));
   }
 
   /** Per active section, the grades of its active students. */

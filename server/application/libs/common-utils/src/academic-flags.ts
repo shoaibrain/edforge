@@ -31,15 +31,18 @@ export const ACADEMIC_FLAGS = {
   acadClassworkAttachments: 'academics',
   acadClassworkSchedule: 'academics',
   acadTransferCertificate: 'academics',
+  acadTransferCertificateDues: 'academics',
   acadRollNumbers: 'academics',
   acadStandards: 'academics',
   acadSharedContacts: 'academics',
   acadStudentDocuments: 'academics',
+  acadGuardianDocuments: 'academics',
   acadStudentMerge: 'academics',
   acadTestRecords: 'academics',
   acadImportReturningMatch: 'academics',
   acadStaffMessages: 'academics',
   acadAbsenceTexts: 'academics',
+  acadSystemMessages: 'academics',
   acadSmsWallet: 'academics',
   acadDayState: 'academics',
   acadResidential: 'academics',
@@ -56,10 +59,12 @@ export const ACADEMIC_FLAGS = {
   acadDevices: 'academics',
   acadLibrary: 'academics',
   acadRolloverSections: 'academics',
+  acadStudentClassSection: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
+  acadFirstYearAdminOnly: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
@@ -105,6 +110,18 @@ export async function academicFlag(key: AcademicFlag, tenantId: string): Promise
 /** Whether the flag is at its full behaviour (`on` or `enforce`) for the tenant. */
 export async function academicFlagOn(key: AcademicFlag, tenantId: string): Promise<boolean> {
   return (await academicFlag(key, tenantId)) === 'enforce';
+}
+
+/**
+ * #1848 — guardians reading their own child's documents works today, so it is
+ * a kill switch: on unless `acadGuardianDocuments` is `off`/`false` for the
+ * tenant or globally. Unset reads as on, so deploying changes nothing.
+ */
+export async function guardianDocumentsEnabled(tenantId: string): Promise<boolean> {
+  const flags = await runtimeFlags().forService(ACADEMIC_FLAGS.acadGuardianDocuments);
+  const tenantValue = tenantId ? flags[tenantFlagKey('acadGuardianDocuments', tenantId)] : undefined;
+  const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags.acadGuardianDocuments;
+  return !(raw === 'off' || raw === 'false');
 }
 
 /**

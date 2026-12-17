@@ -270,7 +270,12 @@ type SpecDoc = { paths: Record<string, Record<string, Operation>> };
 type RouteMap = { prefixes: Record<string, { target: 'lambda'; fn: string } | { target: 'vpclink' }> };
 
 const prefixOf = (p: string) => p.split('/')[1] ?? '';
-const isOp = (method: string) => method !== 'options' && !method.startsWith('x-');
+const ANY_METHOD = 'x-amazon-apigateway-any-method';
+const GREEDY_SEGMENT = /^\{[^}]+\+\}$/;
+const isOp = (method: string) => method === ANY_METHOD || (method !== 'options' && !method.startsWith('x-'));
+const hasAuthorizer = (op: Operation) =>
+  Array.isArray(op.security) && (op.security as Array<Record<string, unknown>>).some((x) => 'sharedApigatewayTenantApiAuthorizer' in x);
+const methodLabel = (method: string) => (method === ANY_METHOD ? 'ANY' : method.toUpperCase());
 const integrationOf = (op: Operation) => (op['x-amazon-apigateway-integration'] ?? {}) as { type?: string; uri?: string };
 const fnOf = (op: Operation) => integrationOf(op).uri?.match(/\$\{stageVariables\.([A-Za-z]+)\}/)?.[1];
 
@@ -367,11 +372,32 @@ export function checkNestToSpec(
 /** (2) Spec → function: each operation targets its owner. */
 export function checkSpecToFunction(lambdaSpec: SpecDoc, ownership: Map<string, Set<string>>): string[] {
   const problems: string[] = [];
+  // A catch-all prefix holds only `/{prefix}` and `/{prefix}/{proxy+}`: an
+  // explicit sibling would take precedence and could drop the authorizer.
+  const collapsed = Object.keys(lambdaSpec.paths).filter((p) => p.split('/').length === 3 && GREEDY_SEGMENT.test(p.split('/')[2])).map(prefixOf);
+  for (const p of Object.keys(lambdaSpec.paths)) {
+    const prefix = prefixOf(p);
+    const segs = p.split('/');
+    if (collapsed.includes(prefix) && segs.length > 2 && !(segs.length === 3 && GREEDY_SEGMENT.test(segs[2]))) {
+      problems.push(`${p}: explicit path under the catch-all prefix /${prefix}`);
+    }
+  }
   for (const [p, item] of Object.entries(lambdaSpec.paths)) {
     const owners = ownership.get(shapeKey(p));
     for (const [method, op] of Object.entries(item)) {
       if (!isOp(method)) continue;
       const integ = integrationOf(op);
+      if (method === ANY_METHOD) {
+        const fn = fnOf(op);
+        const prefix = prefixOf(p);
+        const under = [...ownership.entries()].filter(([k]) => k === `/${prefix}` || k.startsWith(`/${prefix}/`));
+        const fns = new Set(under.flatMap(([, v]) => [...v]));
+        if (integ.type !== 'aws_proxy' || !fn) problems.push(`ANY ${p}: catch-all without an aws_proxy \${stageVariables.<fn>} integration`);
+        else if (!hasAuthorizer(op)) problems.push(`ANY ${p}: catch-all without the authorizer`);
+        else if (under.length === 0) problems.push(`ANY ${p}: catch-all but no controller declares a path under /${prefix}`);
+        else if (fns.size !== 1 || !fns.has(fn)) problems.push(`ANY ${p}: targets ${fn} but /${prefix} routes live in ${[...fns].join(', ')}`);
+        continue;
+      }
       if (integ.type === 'aws_proxy') {
         const fn = fnOf(op);
         if (!fn) { problems.push(`${method.toUpperCase()} ${p}: aws_proxy integration without a \${stageVariables.<fn>} slot`); continue; }
@@ -439,6 +465,98 @@ export function checkSpecToNest(
 }
 
 /** API Gateway resource nodes for a set of paths (one node per unique segment prefix). */
+/**
+ * Resolve a templated path (`/schools/{schoolId}/x`) and method on a deployed
+ * spec the way a REST API does: per segment a static child wins, then a path
+ * variable, then a greedy `{x+}` that takes the rest. ANY answers every method
+ * but OPTIONS when the method itself is absent. Path parameters are replaced
+ * by a value no static segment uses.
+ */
+export function resolveRoute(spec: SpecDoc, method: string, templatedPath: string): { path: string; method: string; op: Operation } | undefined {
+  const tree = new Map<string, string[]>();
+  for (const p of Object.keys(spec.paths)) {
+    const segs = p.split('/').filter(Boolean);
+    for (let i = 0; i < segs.length; i++) {
+      const parent = '/' + segs.slice(0, i).join('/');
+      if (!tree.has(parent)) tree.set(parent, []);
+      if (!tree.get(parent)!.includes(segs[i])) tree.get(parent)!.push(segs[i]);
+    }
+  }
+  const want = templatedPath.split('/').filter(Boolean).map((x) => (/^\{[^}]+\}$/.test(x) ? '\u0000param' : x));
+  let at = '/';
+  for (let i = 0; i < want.length; i++) {
+    const children = tree.get(at) ?? [];
+    const next = children.find((c) => c === want[i])
+      ?? children.find((c) => /^\{[^}]+\}$/.test(c) && !GREEDY_SEGMENT.test(c))
+      ?? children.find((c) => GREEDY_SEGMENT.test(c));
+    if (!next) return undefined;
+    at = at === '/' ? `/${next}` : `${at}/${next}`;
+    if (GREEDY_SEGMENT.test(next)) break;
+  }
+  const item = spec.paths[at];
+  if (!item) return undefined;
+  const m = method.toLowerCase();
+  if (item[m]) return { path: at, method: m, op: item[m] };
+  if (m !== 'options' && item[ANY_METHOD]) return { path: at, method: ANY_METHOD, op: item[ANY_METHOD] };
+  return undefined;
+}
+
+const allowHeadersOf = (op: Operation | undefined): string[] =>
+  ((((op?.['x-amazon-apigateway-integration'] as Record<string, unknown> | undefined)?.responses as Record<string, Record<string, Record<string, string>>> | undefined)
+    ?.default?.responseParameters?.['method.response.header.Access-Control-Allow-Headers']) ?? '')
+    .replace(/'/g, '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+
+/**
+ * (6) Replay: every operation API Gateway served before the catch-all layout,
+ * and every controller route, still resolves on the deployed spec to the same
+ * function with the same authorizer requirement, and every preflight still
+ * allows the headers it allowed. `source` is tenant-api-prod.json (the
+ * contract); additions always sit behind the authorizer.
+ */
+export function checkReplay(
+  lambdaSpec: SpecDoc,
+  source: SpecDoc,
+  additions: { paths: Record<string, { fn: string; methods: string[] }> },
+  routeMap: RouteMap,
+  routes: ControllerRoute[],
+  exempt: Set<string> = EXEMPT_PATHS,
+): string[] {
+  const problems: string[] = [];
+  const expectOp = (label: string, method: string, p: string, fn: string, authorized: boolean) => {
+    const hit = resolveRoute(lambdaSpec, method, p);
+    if (!hit) { problems.push(`${label} ${method.toUpperCase()} ${p}: no longer reachable`); return; }
+    const where = `${methodLabel(hit.method)} ${hit.path}`;
+    if (integrationOf(hit.op).type !== 'aws_proxy' || fnOf(hit.op) !== fn) problems.push(`${label} ${method.toUpperCase()} ${p}: lands on ${where} (${fnOf(hit.op) ?? integrationOf(hit.op).type}), expected ${fn}`);
+    if (hasAuthorizer(hit.op) !== authorized) problems.push(`${label} ${method.toUpperCase()} ${p}: lands on ${where} ${hasAuthorizer(hit.op) ? 'with' : 'without'} the authorizer, expected ${authorized ? 'with' : 'without'}`);
+  };
+  for (const [p, item] of Object.entries(source.paths)) {
+    const entry = routeMap.prefixes[prefixOf(p)];
+    const fn = entry && entry.target === 'lambda' ? entry.fn : undefined;
+    for (const [method, op] of Object.entries(item)) {
+      if (method === 'options') {
+        const hit = resolveRoute(lambdaSpec, 'options', p);
+        const kept = allowHeadersOf(hit?.op);
+        if (!hit || integrationOf(hit.op).type !== 'mock') { problems.push(`OPTIONS ${p}: no preflight mock`); continue; }
+        const lost = allowHeadersOf(op).filter((h) => !kept.includes(h));
+        if (lost.length) problems.push(`OPTIONS ${p}: preflight on ${hit.path} no longer allows ${lost.join(', ')}`);
+        continue;
+      }
+      if (!isOp(method) || !fn) continue;
+      expectOp('spec', method, p, fn, hasAuthorizer(op));
+    }
+  }
+  for (const [p, a] of Object.entries(additions.paths)) for (const m of a.methods) expectOp('addition', m, p, a.fn, true);
+  for (const r of routes) {
+    const fn = SERVICE_FUNCTION[r.service];
+    if (!fn) continue;
+    const hit = resolveRoute(lambdaSpec, r.method, r.path);
+    if (!hit && exempt.has(r.path)) continue;
+    if (!hit) { problems.push(`controller ${r.method} ${r.path} (${r.sourceFile}): not reachable`); continue; }
+    if (fnOf(hit.op) !== fn) problems.push(`controller ${r.method} ${r.path} (${r.sourceFile}): lands on ${methodLabel(hit.method)} ${hit.path} (${fnOf(hit.op)}), expected ${fn}`);
+  }
+  return problems;
+}
+
 export function resourceNodeCount(paths: Iterable<string>): number {
   const nodes = new Set<string>(['/']);
   for (const p of paths) {
@@ -456,7 +574,9 @@ function main(): number {
   const readJson = <T>(p: string): T => JSON.parse(fs.readFileSync(p, 'utf8')) as T;
   const source = readJson<SpecDoc>(OPENAPI_PATH);
   const additions = readJson<{ paths: Record<string, { fn: string; methods: string[] }> }>(ADDITIONS_PATH);
-  const lambdaSpec = readJson<SpecDoc>(LAMBDA_SPEC_PATH);
+  const specArg = process.argv.indexOf('--spec');
+  const lambdaSpecPath = specArg > 0 ? path.resolve(process.argv[specArg + 1]) : LAMBDA_SPEC_PATH;
+  const lambdaSpec = readJson<SpecDoc>(lambdaSpecPath);
   const routeMap = readJson<RouteMap>(ROUTE_MAP_PATH);
 
   const routes: ControllerRoute[] = [];
@@ -497,6 +617,7 @@ function main(): number {
   report('(3) no VPC-link residue on Lambda-targeted operations', checkNoResidue(lambdaSpec, routeMap));
   report('(4) every spec METHOD + path has a controller or analytics route', checkSpecToNest(surface, methodOwnership));
   report('(5) every exempt (not in spec) route has an app-level gate', checkExemptGates(routes));
+  report(`(6) replay: every spec operation, preflight and controller route resolves on ${path.relative(process.cwd(), lambdaSpecPath)} to the same function and authorizer`, checkReplay(lambdaSpec, source, additions, routeMap, routes));
 
   if (!failed) console.log('\nOK — routing contract holds (Nest ⇄ spec ⇄ function).');
   return failed ? 1 : 0;

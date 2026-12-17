@@ -91,6 +91,8 @@ export class PortalAccessChangedConsumer {
         return { granted: true, ended: 'none' as const };
       }
       if (d.toSchoolId) await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
+      // A link at the same school (academics link-guardian) only grants.
+      if (d.toSchoolId === d.fromSchoolId) return { granted: true, ended: 'none' as const };
       const ended = d.role === 'Parent'
         ? await roleSync.endGuardianGrant(d.userId, d.fromSchoolId, d.studentId, d.remainingLinkedStudentsAtFromSchool, d.timestamp, context)
         : await roleSync.endStudentGrant(d.userId, d.fromSchoolId, d.studentId, d.timestamp, context);

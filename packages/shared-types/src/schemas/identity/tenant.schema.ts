@@ -278,6 +278,10 @@ export const workspaceSettingsResponseSchema = z.object({
   features: featureFlagsSchema.optional(),
   isLocked: z.boolean().default(false),
   lockReason: z.string().optional(),
+  /** #1569 BA3: when the workspace first locked (kept across a support unlock). */
+  firstLockedAt: z.string().optional(),
+  /** #1569 BA3: the school year whose activation first locked it. */
+  firstLockedBy: z.object({ schoolId: z.string(), yearId: z.string() }).optional(),
   /**
    * Present when `isLocked=true`. Enumerates every (school, active-year)
    * pair currently blocking edits to data-integrity-critical regional

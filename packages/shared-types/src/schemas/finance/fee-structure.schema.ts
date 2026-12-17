@@ -103,7 +103,7 @@ export const createFeeStructureSchema = z.object({
   academicYearId: uuidSchema,
   feeType: feeTypeEnum,
   amount: moneyAmount(),
-  currency: currencyEnum.default('NPR'),
+  currency: currencyEnum.optional(),
   taxRate: taxRateSchema,
   taxType: taxTypeEnum.default('none'),
   frequency: feeFrequencyEnum,
