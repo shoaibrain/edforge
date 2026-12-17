@@ -964,7 +964,7 @@ export class FeeStructuresService {
     const table = this.dynamoDBClient.getTableName();
     try {
       await this.dynamoDBClient.transactWrite(await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), [
-        { Put: { TableName: table, Item: row as any, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: table, Item: { ...row }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         {
           Update: {
             TableName: table,
