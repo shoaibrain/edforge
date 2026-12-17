@@ -6,7 +6,7 @@ import { z } from 'zod';
  * decision at one school. Each item names the existing route that decides it;
  * the inbox decides nothing itself.
  */
-export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish', 'student_leave'] as const;
+export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish', 'student_leave', 'guardian_form'] as const;
 export const approvalInboxKindSchema = z.enum(APPROVAL_INBOX_KINDS);
 export type ApprovalInboxKind = z.infer<typeof approvalInboxKindSchema>;
 
@@ -45,6 +45,13 @@ export const approvalInboxItemSchema = z.object({
     toDate: z.string(),
     days: z.number(),
     requestedVia: z.enum(['guardian', 'school']),
+  }).optional(),
+  /** A published guardian form past its due date: review the answers, then close it. */
+  guardianForm: z.object({
+    title: z.string(),
+    dueDate: z.string(),
+    /** The existing route that lists the answers in. */
+    responsesPath: z.string(),
   }).optional(),
   results: z.object({
     examName: z.string(),

@@ -8,7 +8,8 @@
  * Sources: pending staff leave (identity, over API-B with the caller's token);
  * closed exams whose results wait to be published (needs `exams:transition`);
  * pending student leave for a leader, or a teacher for their own students
- * (`acadStudentLeave`, the leave queue's own scope).
+ * (`acadStudentLeave`, the leave queue's own scope); published guardian forms
+ * past their due date, for the roles that may close them (`acadGuardianForms`).
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -24,6 +25,7 @@ import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
+import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
 import { IdentityLeaveReader } from './identity-leave-reader';
 
 /** Pending leave that ended this long ago is stale; identity caps a range at 400 days. */
@@ -31,6 +33,10 @@ const LEAVE_LOOKBACK_DAYS = 60;
 const LEAVE_LOOKAHEAD_DAYS = 330;
 /** The roles the student-leave route lets decide (student-leave.service DECIDER_ROLES). */
 const STUDENT_LEAVE_DECIDERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher']);
+/** The roles the guardian-forms route lets close a form (guardian-forms.service MANAGER_ROLES). */
+const FORM_MANAGERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
+/** A form left open longer than this after its due date is not surfaced again. */
+const FORM_LOOKBACK_DAYS = 30;
 
 type SourceResult = { kind: ApprovalInboxKind; items: ApprovalInboxItemDto[] | null };
 
@@ -44,6 +50,7 @@ export class ApprovalsInboxService {
     private readonly leave: IdentityLeaveReader,
     private readonly dataScope: DataScopeService,
     private readonly studentLeaves: StudentLeaveService,
+    private readonly forms: GuardianFormsService,
   ) {}
 
   async inbox(schoolId: string, context: RequestContext): Promise<ApprovalInboxResponseDto> {
@@ -54,6 +61,7 @@ export class ApprovalsInboxService {
       this.run('staff_leave', () => this.staffLeave(schoolId, context)),
       this.run('results_publish', () => this.resultsToPublish(schoolId, context)),
       this.run('student_leave', () => this.studentLeave(schoolId, context)),
+      this.run('guardian_form', () => this.formsToClose(schoolId, context)),
     ]);
     const items = results.flatMap((r) => r.items ?? []).sort((a, b) => (a.since ?? '').localeCompare(b.since ?? '') || a.id.localeCompare(b.id));
     const counts = Object.fromEntries(APPROVAL_INBOX_KINDS.map((k) => [k, 0])) as Record<ApprovalInboxKind, number>;
@@ -150,6 +158,29 @@ export class ApprovalsInboxService {
         },
       };
     });
+  }
+
+  private async formsToClose(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+    if (!(await academicFlagOn('acadGuardianForms', context.tenantId))) return [];
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const role = scope.role ?? context.role;
+    if (!role || !FORM_MANAGERS.has(role)) return [];
+    const today = localIsoDate(await Promise.resolve(this.identity.getTenantTimezone?.(context)).catch(() => null) ?? null);
+    const { items } = await this.forms.list({ schoolId, from: addDaysUTC(today, -FORM_LOOKBACK_DAYS) }, context);
+    return items
+      .filter((f) => f.status === 'published' && f.schoolId === schoolId && f.dueDate < today)
+      .map((f) => {
+        const base = `/academics/forms/${encodeURIComponent(f.formId)}`;
+        const school = `schoolId=${encodeURIComponent(schoolId)}`;
+        return {
+          kind: 'guardian_form' as const,
+          id: f.formId,
+          title: `Review and close: ${f.title}`,
+          since: f.dueDate,
+          approve: { method: 'PATCH' as const, path: `${base}?${school}`, body: { action: 'close', version: f.version } },
+          guardianForm: { title: f.title, dueDate: f.dueDate, responsesPath: `${base}/responses?${school}` },
+        };
+      });
   }
 
   private every<T>(client: DynamoDBDocumentClient, pk: string, skPrefix: string): Promise<T[]> {
