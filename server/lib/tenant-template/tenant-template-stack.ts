@@ -25,6 +25,7 @@ import { FinanceReconciliation, parseTenantList } from "../finance-reconciliatio
 import { FinanceErrorRateAlarm } from "./finance-alarms";
 import { CoreIamAlarm } from "./core-iam-alarm";
 import { CoreReconcile } from "../core-reconcile/core-reconcile";
+import { PlatformHealthCheck } from "../platform-health/platform-health";
 import { AcademicReconcile, AcademicReconcileAlarm } from "./academic-reconcile";
 import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
@@ -153,6 +154,11 @@ export class TenantTemplateStack extends cdk.Stack {
     // CORE-10.B05 — nightly read-only R1–R12 reconciliation; its increase
     // signal feeds the alarm above.
     new CoreReconcile(this, "CoreReconcile", { tier: props.tier, userPool: identityProvider.tenantUserPool });
+
+    // #1522 B — nightly read-only check of SQS triggers and tables; emails the operator topic, adds no alarm.
+    if (process.env.CDK_PARAM_OPERATOR_TOPIC_ARN) {
+      new PlatformHealthCheck(this, "PlatformHealthCheck", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+    }
 
     // Deploy services configured in service-info.json
     {
