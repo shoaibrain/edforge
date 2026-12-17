@@ -1,18 +1,17 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { parseStudentCardCode, studentCardCode, type AttendanceScanResultDto } from '@aibrains/shared-types';
+import { parseStudentCardCode, studentCardCode, type AttendanceScanResultDto, type DeviceEventBatchDto, type DevicePersonType } from '@aibrains/shared-types';
 import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import type { RequestContext } from '../common/entities/base.entity';
-import { DeviceKeys, EVENT_MAX_AHEAD_MS, deviceEventMutationId, deviceKeyMatches, localDateTime, normaliseCredential, type PersonType } from './devices-rules';
+import { DeviceKeys, EVENT_MAX_AHEAD_MS, deviceEventMutationId, deviceKeyMatches, localDateTime, normaliseCredential } from './devices-rules';
 import type { CredentialRow, DeviceRow } from './devices.service';
-import type { DeviceEventBatchBody } from './devices.dto';
 
 export interface DeviceEventResult {
   eventId: string;
-  personType?: PersonType;
+  personType?: DevicePersonType;
   personId?: string;
   /** Set when the event marked nothing for a reason of its own. */
   code?: string;
@@ -37,7 +36,7 @@ export class DeviceEventsService {
     private readonly attendance: SectionAttendanceService,
   ) {}
 
-  async record(body: DeviceEventBatchBody, context: RequestContext): Promise<{ schoolId: string; deviceId: string; results: DeviceEventResult[] }> {
+  async record(body: DeviceEventBatchDto, context: RequestContext): Promise<{ schoolId: string; deviceId: string; results: DeviceEventResult[] }> {
     const { schoolId, deviceId } = body;
     if (!(await academicFlagOn('acadDevices', context.tenantId))) {
       throw new NotFoundException({ code: 'DEVICES_DISABLED', message: 'Attendance devices are not turned on for this school', meta: { flag: 'acadDevices' } });
@@ -64,7 +63,7 @@ export class DeviceEventsService {
       if (event.direction === 'out') { result.code = 'DEVICE_EVENT_EXIT_NOT_RECORDED'; continue; }
       if (Date.parse(event.occurredAt) > now + EVENT_MAX_AHEAD_MS) { result.code = 'DEVICE_EVENT_IN_FUTURE'; continue; }
 
-      let person: { personType: PersonType; personId: string } | undefined;
+      let person: { personType: DevicePersonType; personId: string } | undefined;
       if (event.kind === 'qr') {
         const studentId = parseStudentCardCode(event.value);
         if (studentId) person = { personType: 'student', personId: studentId };

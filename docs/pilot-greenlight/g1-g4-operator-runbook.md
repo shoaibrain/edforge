@@ -28,14 +28,14 @@ ls -la /private/tmp/c0-c-3-prod-jwt.txt
 
 # 4. Stage the env vars used by C2 smokes
 export PILOT_ID=pabson-saraswati-bs-2083
-export TENANT_ID=21aea5da-511f-4dfa-a6f2-6971f63a719f   # dev-pabson-primary
-export SCHOOL_ID=4209e3d8-d2e2-4e0e-9961-790341c264f4   # Saraswati school in that tenant
+export TENANT_ID=11111111-1111-4111-8111-000000000003   # dev-pabson-primary
+export SCHOOL_ID=11111111-1111-4111-8111-000000000009   # Saraswati school in that tenant
 # ACADEMIC_YEAR_ID, STAFF_ID, STUDENT_ID — confirm values from prior runs
 # (env vars survive across G1-G4 in the same shell session)
 
 # 5. Confirm AWS identity (sanity)
 aws sts get-caller-identity --region ap-south-1
-# Expected: arn:aws:iam::257526644020:user/edforge-prod-deployer (or your role)
+# Expected: arn:aws:iam::000000000000:user/edforge-prod-deployer (or your role)
 ```
 
 **Stop gate:** if any of the above fails, do NOT proceed. Refresh JWT / re-source profile / re-fetch SHA.
@@ -163,7 +163,7 @@ POLICY_DOC=$(cat <<'EOF'
   "Statement": [{
     "Effect": "Allow",
     "Action": ["dynamodb:DeleteItem"],
-    "Resource": "arn:aws:dynamodb:ap-south-1:257526644020:table/edforge-identity-basic"
+    "Resource": "arn:aws:dynamodb:ap-south-1:000000000000:table/edforge-identity-basic"
   }]
 }
 EOF
@@ -223,7 +223,7 @@ POLICY_DOC=$(cat <<'EOF'
   "Statement": [{
     "Effect": "Allow",
     "Action": ["dynamodb:UpdateItem"],
-    "Resource": "arn:aws:dynamodb:ap-south-1:257526644020:table/edforge-identity-basic"
+    "Resource": "arn:aws:dynamodb:ap-south-1:000000000000:table/edforge-identity-basic"
   }]
 }
 EOF

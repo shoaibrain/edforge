@@ -27,6 +27,7 @@
  *     npx ts-node scripts/smoke-tests/gb2-seeding.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import { readFileSync } from 'fs';
 
@@ -39,7 +40,7 @@ const ID_TOKEN =
   (process.env.GB2_JWT_FILE ? readFileSync(process.env.GB2_JWT_FILE, 'utf8').trim() : '') ||
   'PASTE_YOUR_JWT_HERE';
 const BASE_URL =
-  process.env.GB2_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('GB2_BASE_URL');
 const SCHOOL_ID = process.env.GB2_SCHOOL_ID || 'PASTE_EXISTING_PABSON_SCHOOL_ID';
 const TENANT_ARCHETYPE: 'PABSON' | 'GENERIC' =
   (process.env.GB2_ARCHETYPE as 'PABSON' | 'GENERIC') || 'PABSON';

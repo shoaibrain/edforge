@@ -62,7 +62,8 @@
           "INTERNAL_API_KEY": "<INTERNAL_API_KEY>",
           "CURSOR_KEY": "<CURSOR_KEY>",
           "PORT": "3010",
-          "ANALYTICS_ENABLED": "true"
+          "ANALYTICS_ENABLED": "true",
+          "ACADEMICS_SERVICE_URL": "<API_B_URL>"
         }
       },
       {

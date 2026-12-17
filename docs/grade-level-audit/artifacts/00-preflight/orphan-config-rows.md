@@ -5,13 +5,13 @@ captured: 2026-05-08T15:09:36Z (DDB scan of edforge-identity-basic)
 
 # F-CONFIG-2 — orphan SchoolConfiguration rows
 
-A DDB scan of `edforge-identity-basic` for tenant `21aea5da-511f-4dfa-a6f2-6971f63a719f` returned 10 items. **Three** `#CONFIG` rows are present, but only **one** corresponding school METADATA row exists.
+A DDB scan of `edforge-identity-basic` for tenant `11111111-1111-4111-8111-000000000003` returned 10 items. **Three** `#CONFIG` rows are present, but only **one** corresponding school METADATA row exists.
 
 | entityKey | METADATA row exists? | Verdict |
 |---|---|---|
-| `SCHOOL#4209e3d8-d2e2-4e0e-9961-790341c264f4#CONFIG` | ✅ yes (this is School A) | Real school — config is Nepal-correct (see school-A-config.json) |
-| `SCHOOL#6f63567b-5ffe-49c2-b527-ecc01e42cb81#CONFIG` | ❌ no | **ORPHAN** — abandoned-wizard residue |
-| `SCHOOL#816c1535-08b7-4d93-a8e9-c97996b979fe#CONFIG` | ❌ no | **ORPHAN** — abandoned-wizard residue. This is the row whose `/configuration` GET returned the US-defaults response originally surfaced in the audit. |
+| `SCHOOL#11111111-1111-4111-8111-000000000009#CONFIG` | ✅ yes (this is School A) | Real school — config is Nepal-correct (see school-A-config.json) |
+| `SCHOOL#11111111-1111-4111-8111-00000000000d#CONFIG` | ❌ no | **ORPHAN** — abandoned-wizard residue |
+| `SCHOOL#11111111-1111-4111-8111-000000000010#CONFIG` | ❌ no | **ORPHAN** — abandoned-wizard residue. This is the row whose `/configuration` GET returned the US-defaults response originally surfaced in the audit. |
 
 ## How orphans accumulate
 

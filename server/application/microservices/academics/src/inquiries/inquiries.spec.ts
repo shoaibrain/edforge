@@ -2,7 +2,7 @@
  * #1938 (C7, slice 1) — inquiry rules and the service's writes against a mocked table.
  */
 import { InquiryKeys, likelyDuplicates, normalisePhone, phoneMatchKey, stageChangeProblem } from './inquiry-rules';
-import { addActivitySchema, createInquirySchema, updateInquirySchema } from './inquiry.dto';
+import { addInquiryActivitySchema, createInquirySchema, updateInquirySchema } from '@aibrains/shared-types';
 import { InquiriesService, type Inquiry } from './inquiries.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -48,7 +48,7 @@ describe('rules and bodies', () => {
     expect(updateInquirySchema.safeParse({ stage: 'lost', lostReason: 'chose another school', version: 1 }).success).toBe(true);
     expect(updateInquirySchema.safeParse({ stage: 'offer', lostReason: 'x', version: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'admitted', version: 1 }).success).toBe(false);
-    expect(addActivitySchema.safeParse({ kind: 'call', note: '' }).success).toBe(false);
+    expect(addInquiryActivitySchema.safeParse({ kind: 'call', note: '' }).success).toBe(false);
   });
 });
 
