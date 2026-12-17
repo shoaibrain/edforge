@@ -5,6 +5,12 @@
  * student, so they raise no absence alert. Wardens may save a sheet in parts
  * (marks merge); the sheet's version refuses a save made from a stale read.
  *
+ * Under `acadRollCallAlerts`, a save that marks a boarder absent with no
+ * leave covering the night tells the residence's wardens at once: a staff
+ * inbox row each, and a messaging fan-out (#2164) for their devices, in the
+ * same transaction as the sheet. Families are not messaged: a night absence is
+ * checked by the warden first, who then calls home.
+ *
  * Row (academics table, tenant partition):
  *   RES_ROLLCALL#{school}#{residence}#{date}#{session}
  */
@@ -20,7 +26,10 @@ import { academicFlagOn, localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
-import type { RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey } from '../messaging/delivery/message-delivery';
+import { sendIdFor } from '../messaging/messaging-common';
+import type { MessageInboxEntity } from '../messaging/staff-messages.service';
 import { ResidentialKeys, ResidentialService, failedAt, type Client, type ResidenceRoomRow, type ResidenceRow, type ResidencyRow } from './residential.service';
 import type { ResidentialLeaveRow } from './residential-leave.service';
 
@@ -67,6 +76,7 @@ export function stayCovers(stay: Pick<ResidencyRow, 'startDate' | 'endDate'>, da
 @Injectable()
 export class ResidentialRollCallService {
   private readonly logger = new Logger(ResidentialRollCallService.name);
+  private readonly queue = new MessagingQueue();
 
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
@@ -95,7 +105,7 @@ export class ResidentialRollCallService {
     if (date > localIsoDate(timeZone)) {
       throw new BadRequestException({ code: 'ROLL_CALL_FUTURE', message: 'A roll call cannot be taken for a later date' });
     }
-    await this.residenceOf(client, schoolId, residenceId, context);
+    const residence = await this.residenceOf(client, schoolId, residenceId, context);
     const key = RollCallKeys.rollCall(schoolId, residenceId, date, session);
     const [roster, current] = await Promise.all([
       this.roster(client, schoolId, residenceId, date, context),
@@ -122,6 +132,7 @@ export class ResidentialRollCallService {
     const absentNow = (r: RollCallRow['marks']) => new Set(Object.entries(r).filter(([id, m]) => m.mark === 'absent' && !leaves.has(id)).map(([id]) => id));
     const before = absentNow(current?.marks ?? {});
     const newlyAbsent = [...absentNow(marks)].filter((id) => !before.has(id));
+    const alert = newlyAbsent.length ? await this.alertWardens(client, residence, row, newlyAbsent, context) : undefined;
     await this.audit.commit(client, context, [
       {
         Put: {
@@ -131,17 +142,19 @@ export class ResidentialRollCallService {
             : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
         },
       },
+      ...(alert?.items ?? []),
     ], [{
       schoolId, action: 'RESIDENTIAL_ROLL_CALL_SAVED', target: { type: 'residence', id: residenceId },
-      after: { date, session, version: row.version, marked: dto.marks.length, newlyAbsent: newlyAbsent.length },
+      after: { date, session, version: row.version, marked: dto.marks.length, newlyAbsent: newlyAbsent.length, ...(alert && { alertSendId: alert.sendId, wardensTold: alert.told }) },
     }]).catch((e) => {
       throw failedAt(e).includes(0)
         ? new ConflictException({ code: 'ROLL_CALL_CHANGED', message: 'Someone saved this roll call at the same time; reload it' })
         : e;
     });
     if (newlyAbsent.length) {
-      this.logger.warn({ action: 'residential.roll_call_absent', schoolId, residenceId, date, session, absent: newlyAbsent.length });
+      this.logger.warn({ action: 'residential.roll_call_absent', schoolId, residenceId, date, session, absent: newlyAbsent.length, wardensTold: alert?.told ?? 0 });
     }
+    if (alert?.fanout) await this.queue.dispatch(alert.fanout);
     return this.view(client, schoolId, residenceId, date, session, roster, leaves, row, context);
   }
 
@@ -178,6 +191,36 @@ export class ResidentialRollCallService {
   }
 
   // ── helpers ─────────────────────────────────────────────────────────
+
+  /** The wardens' inbox rows and their device fan-out for boarders newly marked absent, for the save's transaction. */
+  private async alertWardens(client: Client, residence: ResidenceRow, row: RollCallRow, absent: string[], context: RequestContext) {
+    const wardens = residence.wardenStaffIds ?? [];
+    if (!wardens.length || !(await academicFlagOn('acadRollCallAlerts', context.tenantId))) return undefined;
+    const { schoolId, residenceId, date, session } = row;
+    const sendId = sendIdFor(context.tenantId, schoolId, 'roll-call-absent', `${residenceId}#${date}#${session}#${row.version}`);
+    const names = await this.residential.studentNames(client, absent, context);
+    const who = absent.map((id) => names.get(id) ?? 'a boarder').join(', ');
+    const subject = `Absent at ${session} roll call: ${residence.name}`;
+    const body = `${absent.length} boarder${absent.length === 1 ? '' : 's'} marked absent on ${date} with no leave covering the night: ${who}. Check on them and call home if needed.`;
+    const table = this.dynamoDb.getTableName();
+    const at = row.updatedAt;
+    const inbox: MessageInboxEntity[] = wardens.map((staffId) => ({
+      tenantId: context.tenantId, entityKey: EntityKeyBuilder.messageInbox(schoolId, staffId, at, sendId), entityType: 'MESSAGE_INBOX',
+      staffId, sendId, schoolId, subject, body, sectionIds: [], sentAt: at, sentBy: context.userId,
+      createdAt: at, createdBy: context.userId, updatedAt: at, updatedBy: context.userId, version: 1,
+    }) as MessageInboxEntity);
+    const parties = wardens.map((id) => `staff:${id}`).filter(isPartyKey);
+    const fanout = parties.length
+      ? fanoutItem(context.tenantId, { schoolId, sendRef: `send:${sendId}`, recipients: parties, channels: ['push'] }, new Date(at))
+      : undefined;
+    return {
+      sendId, told: wardens.length, fanout,
+      items: [
+        ...inbox.map((Item) => ({ Put: { TableName: table, Item, ConditionExpression: 'attribute_not_exists(entityKey)' } })),
+        ...(fanout ? [fanoutTransactPut(table, fanout)] : []),
+      ],
+    };
+  }
 
   /** Flag, then a residential manager or a warden (who works only in the residences they keep). */
   private async gate(schoolId: string, context: RequestContext): Promise<{ client: Client; wardenOf: Set<string> | null }> {
