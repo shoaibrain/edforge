@@ -632,13 +632,15 @@ describe('handleAgentTrigger', () => {
       }
     });
 
-    it('reuses a running or succeeded diff of the same pinned commit', async () => {
+    it('reuses a running diff of the same pinned commit but never a finished one', async () => {
       const sha = 'e'.repeat(40);
-      const { deps, started } = fakeDeps([diff({ status: 'SUCCEEDED', phases: [] }, { GIT_REF: sha })]);
       const body = `/deploy diff tenant-template-stack-basic ${sha}`;
-      const res = await handleRequest(signed(commentPayload({}, { body })), cfg, deps);
-      expect(started).toHaveLength(0);
-      expect(res.statusCode).toBe(200);
+      const running = fakeDeps([diff({ status: 'IN_PROGRESS', phases: [{ phaseType: 'BUILD' }] }, { GIT_REF: sha })]);
+      expect((await handleRequest(signed(commentPayload({}, { body })), cfg, running.deps)).statusCode).toBe(200);
+      expect(running.started).toHaveLength(0);
+      const done = fakeDeps([diff({ status: 'SUCCEEDED', phases: [] }, { GIT_REF: sha })]);
+      expect((await handleRequest(signed(commentPayload({}, { body })), cfg, done.deps)).statusCode).toBe(202);
+      expect(done.started).toHaveLength(1);
     });
   });
 
