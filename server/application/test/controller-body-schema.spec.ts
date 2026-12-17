@@ -66,7 +66,12 @@ export function zodClassNames(files: string[]): Set<string> {
 }
 
 const WEAK_TYPE = /^(\{|any\b|unknown\b|Record<|object\b|Object\b)/;
-const PARSES_BODY = /\bsafeParse\(|(?<!Date)\.parse\(|\b(?:parse|validate)\w*(?:Body|With)(?:<[^>]*>)?\(|ZodValidationException/;
+const PARSE_CALL = String.raw`(?:\bsafeParse|(?<!Date)\.parse|\b(?:parse|validate)\w*(?:Body|With)(?:<[^>]*>)?)\s*\(`;
+
+/** A parse call whose arguments mention the body parameter, so an unrelated parse cannot hide a gap. */
+function parsesBody(window: string, name: string): boolean {
+  return new RegExp(`${PARSE_CALL}[^;]*?\\b${name}\\b`).test(window);
+}
 
 /** The type text after `name:` up to the parameter's end, tracking brackets. */
 function typeAt(text: string, start: number): string {
@@ -95,7 +100,7 @@ export function findUnvalidatedBodies(controllers: string[], zodClasses: Set<str
       const rest = text.slice(start);
       const next = rest.indexOf('@Body(');
       const window = rest.slice(0, next === -1 ? rest.length : next).split('\n').slice(0, HANDLER_WINDOW_LINES).join('\n');
-      if (PARSES_BODY.test(window)) continue;
+      if (parsesBody(window, m[1])) continue;
       found.push({ file: path.relative(root, file), type: bare, reason: '' });
     }
   }
@@ -123,7 +128,7 @@ describe('controller request bodies are schema-validated', () => {
     expect(BASELINE.map(keyOf).filter((k) => !present.has(k))).toEqual([]);
   });
 
-  it('flags an inline, any, Record and interface-typed body (self-test)', () => {
+  it('flags an inline, any, Record and interface-typed body, and a parse that is not on the body (self-test)', () => {
     const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'body-gate-'));
     const file = path.join(dir, 'x.controller.ts');
     fs.writeFileSync(file, [
@@ -133,8 +138,9 @@ describe('controller request bodies are schema-validated', () => {
       'class D { post(@Body() d: SomePlainInterface) { return d; } }',
       'class E { post(@Body() e: GoodDtoZ) { return e; } }',
       'class F { post(@Body() f: unknown) { return schema.safeParse(f); } }',
+      'class G { post(@Body() g: unknown) { const q = other.safeParse(query); return g; } }',
     ].join('\n'));
     const result = findUnvalidatedBodies([file], new Set(['GoodDtoZ']), dir).map((e) => e.type);
-    expect(result).toEqual(['{ x: string }', 'any', 'Record<string, unknown>', 'SomePlainInterface']);
+    expect(result).toEqual(['{ x: string }', 'any', 'Record<string, unknown>', 'SomePlainInterface', 'unknown']);
   });
 });
