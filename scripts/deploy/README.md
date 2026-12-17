@@ -260,7 +260,12 @@ Checks: `dlq` (visible and in-flight messages of each dead-letter queue),
 `tables` (status and item count of each `edforge-*` table and index; DynamoDB
 refreshes counts about every six hours), `alarms` (alarms in ALARM), `dlq-history` (messages sent to each dead-letter queue per day for 14 days, metrics only, nothing is received), `errors` (Lambda invocations, errors and throttles per
 `edforge-*` function and API Gateway 4XX/5XX counts over the last 60 minutes,
-from CloudWatch metrics only: no log lines, so no request or student data).
+from CloudWatch metrics only: no log lines, so no request or student data). `cost` (unblended cost by service for the last full month and this month, and
+this month's top usage types, from Cost Explorer: two requests at USD 0.01 each) and
+`logs` (stored bytes, retention and 7-day ingested bytes of the largest log groups, from
+`DescribeLogGroups` and the `AWS/Logs` metric: no log line is read) need
+`ce:GetCostAndUsage` and `logs:DescribeLogGroups`, another runner-stack IAM change the
+owner deploys from the Mac with `--allow-iam-changes`.
 [inspect.sh](inspect.sh) runs inside the runner with its existing role plus
 `dynamodb:DescribeTable` on `edforge-*` tables and the read-only
 `cloudwatch:ListMetrics` / `GetMetricStatistics`; the explicit deny on item reads
