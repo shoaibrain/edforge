@@ -53,7 +53,7 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
@@ -979,8 +979,14 @@ export class SectionAttendanceService {
     const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    // A station clock running ahead must not mark tomorrow; past days stay open so offline queues still drain.
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null) ?? null);
     const weeks = new Map<string, { week: number[] | null } | { code: string }>();
     for (const date of new Set(dto.scans.map((s) => s.date))) {
+      if (date > today) {
+        weeks.set(date, { code: 'ATTENDANCE_SCAN_FUTURE_DATE' });
+        continue;
+      }
       try {
         weeks.set(date, { week: await this.validateInstructionalDay(dto.schoolId, date, context) });
       } catch (error) {
