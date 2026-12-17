@@ -463,6 +463,8 @@ export class AttendanceService {
     date: string,
     context: RequestContext,
   ): Promise<PresenceLockResponseDto> {
+    // #1688: the caller's scope first, so a caller with no access to the school reads nothing.
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const NON_ATTENDING = new Set<string>(['absent', 'excused']);
 
@@ -513,7 +515,6 @@ export class AttendanceService {
 
     // Row-level security: a section-scoped Teacher only sees locks for students on
     // their own rosters (mirrors getAttendanceByDate); school-scoped roles see all.
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const scopedLocks = this.dataScopeService.filterByStudentScope(scope, locks);
 
     this.logger.debug(`getPresenceLocks: school=${schoolId} date=${date} locks=${scopedLocks.length}/${locks.length}`);
