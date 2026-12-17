@@ -57,7 +57,7 @@ export const deviceEventSchema = z.object({
   /** The card UID, the enrolment number, or the QR text as read. */
   value: z.string().trim().min(1).max(200),
   occurredAt: z.string().datetime({ offset: true }),
-  /** Readers at an exit say `out`; only arrivals are marked today. */
+  /** Readers at an exit say `out`; an exit is logged, never a roll-call mark. Absent means `in`. */
   direction: z.enum(['in', 'out']).optional(),
 }).strict();
 
@@ -68,6 +68,12 @@ export const deviceEventBatchSchema = z.object({
   deviceKey: z.string().min(10).max(100),
   events: z.array(deviceEventSchema).min(1).max(DEVICE_EVENT_MAX),
 }).strict();
+
+export const punchQuerySchema = z.object({
+  schoolId: uuid,
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD'),
+  personType: z.enum(['student', 'staff']),
+});
 
 export type DeviceEventBatchBody = z.infer<typeof deviceEventBatchSchema>;
 export type CreateDeviceBody = z.infer<typeof createDeviceSchema>;
@@ -81,4 +87,5 @@ export class RotateDeviceKeyDto extends createZodDto(rotateDeviceKeySchema) {}
 export class CredentialQueryDto extends createZodDto(credentialQuerySchema) {}
 export class SetCredentialDto extends createZodDto(setCredentialSchema) {}
 export class DeviceEventBatchDto extends createZodDto(deviceEventBatchSchema) {}
+export class PunchQueryDto extends createZodDto(punchQuerySchema) {}
 export class RemoveCredentialQueryDto extends createZodDto(removeCredentialQuerySchema) {}
