@@ -267,7 +267,7 @@ export const FEATURES: readonly Feature[] = [
   },
   {
     key: 'consent', step: '5', title: 'Guardian consent records', prs: '#2048',
-    probes: [{ method: 'GET', path: '/academics/students/{studentId}/consents', needsStudent: true }],
+    probes: [{ method: 'GET', path: '/academics/students/{studentId}/consents', query: school, needsStudent: true }],
   },
   {
     key: 'qr-scan', step: '6', title: 'QR scan-station attendance', prs: '#2056', offCodes: ['ATTENDANCE_SCAN_OFF'],
