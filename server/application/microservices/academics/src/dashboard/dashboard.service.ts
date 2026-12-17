@@ -8,13 +8,15 @@
  * TTL: 60 seconds (matches attendance overview pattern).
  */
 
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
-import { localIsoDate } from '@app/common-utils';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { academicFlagOn, localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { addDaysUTC } from '../common/school-calendar';
+import { MarksLeftService } from './marks-left.service';
 import { readYearEnrollments, summariseEnrollments } from '../enrollment/enrollment-counts';
 import {
   GSIKeyBuilder,
@@ -26,6 +28,7 @@ import {
   DashboardEnrollmentSummary,
   DashboardAttendanceSummary,
   DashboardInclude,
+  DashboardMarksLeft,
 } from './dashboard.dto';
 
 // ============================================================================
@@ -69,6 +72,7 @@ export class DashboardService {
     private readonly dataScopeService: DataScopeService,
     private readonly identityClient?: IdentityClientService,
     private readonly attendanceService?: AttendanceService,
+    @Optional() private readonly marksLeftService?: MarksLeftService,
   ) {}
 
   /** CORE-12.B01 — the school's current academic year, when the caller names none. */
@@ -99,7 +103,13 @@ export class DashboardService {
     context: RequestContext,
     includes: ReadonlySet<DashboardInclude> = new Set(),
   ): Promise<DashboardOverviewDto> {
-    if (includes.size) await this.assertAttendanceView(schoolId, context);
+    if (includes.has('marksLeft')) {
+      if (!(await academicFlagOn('acadClassroomMarksLeft', context.tenantId))) {
+        throw new NotFoundException({ code: 'CLASSROOM_MARKS_LEFT_DISABLED', message: 'Marks left per classroom is not turned on for this tenant', meta: { flag: 'acadClassroomMarksLeft' } });
+      }
+      await this.assertView('exams', schoolId, context);
+    }
+    if (includes.has('trend') || includes.has('alerts')) await this.assertView('attendance', schoolId, context);
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);
     // The overview is computed within the caller's data scope (a Teacher's
@@ -128,13 +138,14 @@ export class DashboardService {
       context.jwtToken,
     );
 
-    const windowEnd = includes.size ? await this.windowEnd(date, context) : date;
-    const [enrollmentData, sectionsData, attendanceData, attendanceTrend, alertCount] = await Promise.all([
+    const windowEnd = includes.has('trend') || includes.has('alerts') ? await this.windowEnd(date, context) : date;
+    const [enrollmentData, sectionsData, attendanceData, attendanceTrend, alertCount, marksLeft] = await Promise.all([
       this.queryEnrollmentSummary(client, context, schoolId, academicYearId),
       this.queryActiveSectionsCount(client, context, schoolId, academicYearId),
       this.queryAttendanceSummary(client, context, schoolId, date, academicYearId),
       includes.has('trend') ? this.attendanceTrend(schoolId, windowEnd, context) : undefined,
       includes.has('alerts') ? this.alertCount(schoolId, academicYearId, windowEnd, context) : undefined,
+      includes.has('marksLeft') ? this.marksLeft(client, schoolId, academicYearId, context) : undefined,
     ]);
 
     const result: DashboardOverviewDto = {
@@ -146,6 +157,7 @@ export class DashboardService {
       attendance: attendanceData,
       ...(attendanceTrend && { attendanceTrend }),
       ...(alertCount !== undefined && { alertCount }),
+      ...(marksLeft && { marksLeft }),
       _cached: false,
     };
 
@@ -160,12 +172,23 @@ export class DashboardService {
   // Opt-in attendance trend and at-risk count (the Home reads, folded in)
   // --------------------------------------------------------------------------
 
-  /** attendance:view, as the trend and alerts routes require; TenantAdmin bypasses, as in PermissionGuard. */
-  private async assertAttendanceView(schoolId: string, context: RequestContext): Promise<void> {
+  /** `<resource>:view`, as the matching route requires; TenantAdmin bypasses, as in PermissionGuard. */
+  private async assertView(resource: 'attendance' | 'exams', schoolId: string, context: RequestContext): Promise<void> {
     if (context.role === 'TenantAdmin') return;
     const httpContext = { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role };
-    const decision = await this.identityClient?.checkPermission(context.userId, 'attendance', 'view', schoolId, httpContext);
-    if (!decision?.allowed) throw new ForbiddenException('Permission denied: attendance:view');
+    const decision = await this.identityClient?.checkPermission(context.userId, resource, 'view', schoolId, httpContext);
+    if (!decision?.allowed) throw new ForbiddenException(`Permission denied: ${resource}:view`);
+  }
+
+  private async marksLeft(client: DynamoDBDocumentClient, schoolId: string, academicYearId: string, context: RequestContext): Promise<DashboardMarksLeft | undefined> {
+    if (!this.marksLeftService || !academicYearId) return undefined;
+    try {
+      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+      return await this.marksLeftService.marksLeft(client, context, schoolId, academicYearId, scope);
+    } catch (error) {
+      this.logger.warn(`dashboard marks left unavailable for ${schoolId}: ${(error as Error).message}`);
+      return undefined;
+    }
   }
 
   private async windowEnd(date: string, context: RequestContext): Promise<string> {
