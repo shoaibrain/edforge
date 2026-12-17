@@ -45,6 +45,7 @@ const ENV = {
   ANALYTICS_TABLE_NAME: 'edforge-analytics',
   USER_SESSION_EVENTS_TABLE_NAME: 'edforge-user-session-events',
   TENANT_OBJECT_BUCKETS: 'pdfs-bucket,pdf-assets-bucket',
+  TENANT_REPORT_BUCKETS: 'reports-staging,reports-archive',
   PLATFORM_TABLE_NAME: 'edforge-platform-basic',
 };
 import { marshall } from '@aws-sdk/util-dynamodb';
@@ -316,13 +317,46 @@ describe('tenant deprovisioner', () => {
     });
     const handler = freshHandler();
     await handler(offboarding(), CONTEXT);
-    const lists = calls(s3Send, 'ListObjectVersionsCommand');
+    const lists = calls(s3Send, 'ListObjectVersionsCommand').filter((c) => c.input.Bucket.endsWith('-bucket'));
     expect(lists.every((c) => c.input.Prefix === 'tenants/tenant-1/')).toBe(true);
     expect(calls(s3Send, 'DeleteObjectsCommand').map((c) => c.input.Delete.Objects)).toEqual([
       [{ Key: 'tenants/tenant-1/a.png', VersionId: 'v1' }, { Key: 'tenants/tenant-1/a.png', VersionId: 'v2' }],
       [{ Key: 'tenants/tenant-1/b.png', VersionId: 'v3' }],
     ]);
     expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('C1: also deletes every report CSV version under tenant=<tid>/ in the reporting staging and archive buckets', async () => {
+    ddbWith('internal-dev');
+    s3Send.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'ListObjectVersionsCommand' && cmd.input.Bucket.startsWith('reports-')) {
+        return {
+          Versions: [
+            { Key: `tenant=tenant-1/school=s-1/template=flash1/year=2082/snap.csv`, VersionId: `${cmd.input.Bucket}-v1` },
+            { Key: 'tenant=tenant-10/school=s-9/x.csv', VersionId: 'other' },
+          ],
+          IsTruncated: false,
+        };
+      }
+      return {};
+    });
+    await freshHandler()(offboarding(), CONTEXT);
+    const reportLists = calls(s3Send, 'ListObjectVersionsCommand').filter((c) => c.input.Bucket.startsWith('reports-'));
+    expect(reportLists.map((c) => [c.input.Bucket, c.input.Prefix])).toEqual([['reports-staging', 'tenant=tenant-1/'], ['reports-archive', 'tenant=tenant-1/']]);
+    const reportDeletes = calls(s3Send, 'DeleteObjectsCommand').filter((c) => c.input.Bucket.startsWith('reports-'));
+    expect(reportDeletes.map((c) => [c.input.Bucket, c.input.Delete.Objects.map((o: { VersionId: string }) => o.VersionId)])).toEqual([
+      ['reports-staging', ['reports-staging-v1']],
+      ['reports-archive', ['reports-archive-v1']],
+    ]);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('C1: an unconfirmed production tenant is still refused and no report CSV is touched', async () => {
+    ddbWith('production', 3, offboardingRecord('exported', '2026-12-01T00:00:00.000Z'));
+    await freshHandler()(offboarding(), CONTEXT);
+    expect(calls(s3Send, 'ListObjectVersionsCommand')).toHaveLength(0);
+    expect(calls(s3Send, 'DeleteObjectsCommand')).toHaveLength(0);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionFailure');
   });
 
   describe('#1981 offboarding gate', () => {
