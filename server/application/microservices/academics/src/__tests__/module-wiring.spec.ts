@@ -31,6 +31,9 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
+import { SystemInboxService } from '../messaging/system/system-inbox.service';
+import { SystemInboxController } from '../messaging/system/system-inbox.controller';
+import { SystemMessagesFlagGuard } from '../messaging/system/system-messages-flag.guard';
 import { TransportModule } from '../transport/transport.module';
 import { TransportService } from '../transport/transport.service';
 import { TransportController } from '../transport/transport.controller';
@@ -694,6 +697,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toContain(SystemMessagesService);
       expect(Reflect.getMetadata('exports', MessagingModule)).toContain(SystemMessagesService);
       expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
+    });
+
+    it('MessagingModule registers the system inbox routes with the readers they need (#1798)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(SystemInboxController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([SystemInboxService, SystemMessagesFlagGuard]));
+      expect(Reflect.getMetadata('design:paramtypes', SystemInboxService)).toEqual([SystemMessagesService, DataScopeService, IdentityClientService]);
     });
 
     it('TransportModule provides the transport service with its scope, audit, identity and finance readers (#1935)', () => {
