@@ -72,7 +72,7 @@ export function createFeeStructureEntity(
     academicYearId: string;
     feeType: FeeType;
     amount: number;
-    currency?: string;
+    currency: string;
     taxRate?: number;
     taxType?: TaxType;
     frequency: FeeFrequency;
@@ -102,7 +102,7 @@ export function createFeeStructureEntity(
     academicYearId: data.academicYearId,
     feeType: data.feeType,
     amount: data.amount,
-    currency: data.currency || 'NPR',
+    currency: data.currency,
     taxRate: data.taxRate ?? 0,
     taxType: data.taxType || 'none',
     frequency: data.frequency,

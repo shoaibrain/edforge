@@ -106,6 +106,36 @@ describe('TenantsService', () => {
     });
   });
 
+  describe('lock holders (#1569 BA3)', () => {
+    const locked = {
+      tenantId: 'tenant-123', entityKey: 'SETTINGS#WORKSPACE', regional: {}, branding: {}, policies: {},
+      isLocked: true, firstLockedAt: '2026-04-15T00:00:00.000Z', firstLockedBy: { schoolId: 's1', yearId: 'y1' },
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const school = (id: string, extra: Record<string, unknown> = {}) => ({ entityType: 'SCHOOL', schoolId: id, name: `School ${id}`, ...extra });
+    const year = (schoolId: string, yearId: string, status = 'active') => ({ entityType: 'ACADEMIC_YEAR', schoolId, yearId, name: yearId, status });
+
+    it('serves the first-lock record and only live schools with an active year, across every page', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(locked);
+      mockDynamoDBClientService.query
+        .mockResolvedValueOnce({ items: [school('s1'), year('s1', 'y1'), year('gone', 'y9')], lastEvaluatedKey: Buffer.from(JSON.stringify({ tenantId: 'tenant-123', entityKey: 'SCHOOL#s1' })).toString('base64'), hasMore: true })
+        .mockResolvedValueOnce({ items: [school('s2'), year('s2', 'y2', 'completed'), school('s3', { isActive: false }), year('s3', 'y3')], hasMore: false });
+      const out = await service.getWorkspaceSettings('tenant-123', mockContext);
+      expect(out.lockHolders).toEqual([{ schoolId: 's1', schoolName: 'School s1', yearId: 'y1', yearName: 'y1' }]);
+      expect(out.firstLockedAt).toBe('2026-04-15T00:00:00.000Z');
+      expect(out.firstLockedBy).toEqual({ schoolId: 's1', yearId: 'y1' });
+      expect(mockDynamoDBClientService.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not read the holders for anyone but an organization admin', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(locked).mockResolvedValueOnce({});
+      const out = await service.getMyWorkspaceSettings('tenant-123', { ...mockContext, globalRole: 'TenantUser' as GlobalRole });
+      expect(out.lockHolders).toEqual([]);
+      expect(out.isLocked).toBe(true);
+      expect(mockDynamoDBClientService.query).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getWorkspaceSettings — lazy-creation with country', () => {
     it('should create Nepal defaults when tenant has country NPL', async () => {
       // First call: no existing workspace settings
