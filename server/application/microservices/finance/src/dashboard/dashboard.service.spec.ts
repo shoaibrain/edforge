@@ -869,3 +869,38 @@ describe('DashboardService — monthlyCollections by school month', () => {
     }
   });
 });
+
+describe('DashboardService — #1501 lastYearSameDate', () => {
+  const rows = {
+    INVOICE: [
+      { invoiceId: 'old', academicYear: '2082-83', status: 'partially_paid', grandTotal: 1000, amountDue: 600, amountPaid: 400, dueDate: '2099-01-01', issuedDate: '2025-05-01', createdAt: '2025-05-01T00:00:00Z' },
+    ],
+    PAYMENT: [
+      { paymentId: 'p1', invoiceId: 'old', status: 'completed', gateway: 'cash', amount: 400, paidAt: '2025-06-01T05:00:00Z', createdAt: '2025-06-01T05:00:00Z' },
+    ],
+  } as Record<string, unknown[]>;
+
+  function build(getAcademicYears: jest.Mock) {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: rows[args[3] as string] ?? [], hasMore: false }));
+    const identity = { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), getAcademicYears };
+    return new DashboardService(ddb as never, identity as never);
+  }
+
+  it('compares this year with last year at the same point, and leaves it out when the years cannot be read', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-17T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const years = [
+        { yearId: 'y82', name: '2082-83', startDate: '2025-04-14', endDate: '2026-04-13' },
+        { yearId: 'y83', name: '2083-84', startDate: '2026-04-14', endDate: '2027-04-13' },
+      ];
+      const res = await build(jest.fn(async () => years)).getSummary(SCHOOL, CTX);
+      expect(res.lastYearSameDate).toEqual({ paidShare: 0.4, asOf: '2025-12-17', academicYear: '2082-83' });
+
+      const down = await build(jest.fn(async () => null)).getSummary(SCHOOL, CTX);
+      expect(down).not.toHaveProperty('lastYearSameDate');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
