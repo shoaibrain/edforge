@@ -53,6 +53,7 @@ staff POST /finance/schools/:schoolId/invoices/bulk-issue
 staff POST /finance/schools/:schoolId/payments/:paymentId/reconcile
 staff POST /finance/schools/:schoolId/payments/:paymentId/refund
 staff POST /finance/schools/:schoolId/payments/:paymentId/void
+staff POST /finance/schools/:schoolId/payments/:paymentId/clearance
 staff PUT /finance/schools/:schoolId/payment-gateways/:gateway
 staff PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
 staff POST /finance/schools/:schoolId/student-accounts/opening-balances/import
