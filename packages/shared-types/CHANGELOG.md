@@ -6,6 +6,24 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.125.0] — prepared 2026-12-17 (publish is an owner action)
+
+Batch 3 contracts for the frontend (handshake #2200). Additive only; no existing field changes shape.
+
+### Added
+- Academics
+  - Admissions inquiries: request, response, activity, summary and admit schemas; `INQUIRY_STAGES`, `INQUIRY_SOURCES` and related constants.
+  - Transport and live bus: vehicle, route, stop, assignment and rider schemas; bus consent (`BUS_LOCATION_CONSENT_VERSION`), trip, live board and student bus view.
+  - Devices: registry, key rotation and credential mapping schemas; `DEVICE_*` constants. Device responses never carry the key hash.
+  - Classroom copy into the next year: `copyYearSchema`, `copyYearUndoSchema`, `copyYearResultSchema`, `copyYearUndoResultSchema`.
+  - Library: request schemas plus title, copy, loan, fine and loan summary responses; `LIBRARY_COPY_STATUSES`, `LIBRARY_BORROWER_TYPES`.
+- Identity
+  - Year rollover runs: start, report step, undo and plan schemas, run and refusal responses, `ROLLOVER_*` step constants.
+  - School leave: `schoolLeaveQuerySchema` and `SchoolLeaveResponse` (list, per-day counts, involving me).
+- Finance
+  - Year dues proposal: `yearDuesQuerySchema`, `yearDuesProposalSchema`, `YEAR_DUES_MAX_LIMIT`.
+- Also ships the schemas merged on main since 0.124.0 (residential, roll call, dining, hostel fees and others).
+
 ## [0.115.0] — 2026-12-12
 
 Scheduling (#1638, #1627): shifts as bell sets, the whole-school timetable and calendar date ranges. Additive only; no existing field changes shape.
