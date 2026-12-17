@@ -130,7 +130,8 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
   it('#1981: the offboarding function is triggered only by the school data-export rule, with the tenant id from the event', () => {
     const rules = Object.values(t.findResources('AWS::Events::Rule')) as Array<{ Properties: Record<string, any> }>;
     const rule = rules.find((r) => r.Properties.Name === 'edforge-tenant-data-export')!;
-    expect(rule.Properties.EventPattern).toEqual({ source: ['edforge.identity-service'], 'detail-type': ['TenantDataExportRequested'] });
+    expect(rule.Properties.EventPattern).toMatchObject({ source: ['edforge.identity-service'], 'detail-type': ['TenantDataExportRequested'] });
+    expect(rule.Properties.EventPattern.account).toHaveLength(1);
     const target = rule.Properties.Targets[0];
     expect(target.InputTransformer.InputPathsMap).toEqual({ 'detail-tenantId': '$.detail.tenantId', 'detail-requestId': '$.detail.requestId', 'detail-requestedBy': '$.detail.requestedBy' });
     expect(target.InputTransformer.InputTemplate).toContain('"action":"school-export"');
