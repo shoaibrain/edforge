@@ -15,6 +15,7 @@ import { SectionRosterPdfService } from './section-roster-pdf.service';
 import { SectionsSummaryService } from './sections-summary.service';
 import { SectionTimetableService } from './section-timetable.service';
 import { SectionAttentionService } from './section-attention.service';
+import { SectionCopyYearService } from './section-copy-year.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -39,6 +40,7 @@ import { AuthModule } from '@app/auth';
     SectionsSummaryService,
     SectionTimetableService,
     SectionAttentionService,
+    SectionCopyYearService,
     AcademicAuditService,
     DynamoDBClientService,
     AcademicsEventsService,
