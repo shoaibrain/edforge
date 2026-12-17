@@ -7040,6 +7040,8 @@ export class InvoicesService {
   async *streamInvoicesCsvRows(
     schoolId: string,
     context: RequestContext,
+    /** #1948 — only these students' invoices (a saved group); absent means the whole school. */
+    onlyStudentIds?: ReadonlySet<string>,
   ): AsyncGenerator<string> {
 
     // CSV header
@@ -7069,6 +7071,7 @@ export class InvoicesService {
 
       for (const entity of result.items) {
         if (totalRows >= MAX_ROWS) break;
+        if (onlyStudentIds && !onlyStudentIds.has(entity.studentId)) continue;
         yield `${csvCell(entity.invoiceNumber)},${csvCell(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${csvCell(entity.status)},${csvCell(entity.dueDate)},${csvCell(entity.issuedDate)},${csvCell(entity.academicYear || '')}\n`;
         totalRows++;
       }
