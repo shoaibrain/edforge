@@ -1,0 +1,363 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import type { AdmissionDto, AdmissionResponseDto } from '@aibrains/shared-types';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import type { RequestContext } from '../common/entities/base.entity';
+import { AdmissionsService } from '../students/admissions.service';
+import { INQUIRY_SOURCES, INQUIRY_STAGES, InquiryKeys, OPEN_STAGES, failedAt, likelyDuplicates, normalisePhone, stageChangeProblem, type InquiryStage } from './inquiry-rules';
+import type { AddActivityBody, AdmitInquiryBody, CreateInquiryBody, InquiryListQuery, UpdateInquiryBody } from './inquiry.dto';
+
+export interface Inquiry {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'INQUIRY';
+  schoolId: string;
+  inquiryId: string;
+  child: { givenName: string; familyName: string; dateOfBirth?: string; gender?: string };
+  gradeSought: string;
+  academicYearId?: string;
+  guardian: { name: string; phone: string; email?: string; relation?: string };
+  source: string;
+  stage: InquiryStage;
+  lostReason?: string;
+  nextFollowUpOn?: string;
+  assignedStaffId?: string;
+  lastActivityOn?: string;
+  activityCount: number;
+  admittedStudentId?: string;
+  admittedEnrollmentId?: string;
+  admittedAt?: string;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+  version: number;
+}
+
+export interface InquiryActivity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'INQUIRY_ACTIVITY';
+  schoolId: string;
+  inquiryId: string;
+  activityId: string;
+  kind: string;
+  note: string;
+  occurredOn: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface InquirySummary {
+  total: number;
+  byStage: Record<string, number>;
+  bySource: Record<string, number>;
+  followUpsDue: number;
+  /** Admitted out of every inquiry that reached an end (admitted or lost); null before any did. */
+  conversionRate: number | null;
+}
+
+const PAGE = 500;
+
+/**
+ * #1938 (C7, slice 1) — a school's admissions inquiries: the lead, its stage
+ * (inquiry, visit, test, offer, then admitted or lost), the next follow-up
+ * date, a dated activity log, and admission of the lead through the one-call
+ * admission (#1259) keyed by the inquiry id, so a retry admits once. Only
+ * school-wide staff see inquiries. Everything is refused until
+ * `acadInquiries` is on. Audit rows carry stages and ids, never the child's
+ * or guardian's details.
+ */
+@Injectable()
+export class InquiriesService {
+  private readonly logger = new Logger(InquiriesService.name);
+
+  constructor(
+    private readonly dynamoDb: DynamoDBClientService,
+    private readonly dataScope: DataScopeService,
+    private readonly audit: AcademicAuditService,
+    private readonly identityClient: IdentityClientService,
+    private readonly admissions: AdmissionsService,
+  ) {}
+
+  async list(query: InquiryListQuery, context: RequestContext): Promise<{ items: Inquiry[] }> {
+    const client = await this.open(query.schoolId, context);
+    const today = query.due ? await this.today(context) : undefined;
+    const items = (await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(query.schoolId)))
+      .filter((i) => !query.stage || i.stage === query.stage)
+      .filter((i) => !query.assignedStaffId || i.assignedStaffId === query.assignedStaffId)
+      .filter((i) => !today || (OPEN_STAGES.includes(i.stage) && !!i.nextFollowUpOn && i.nextFollowUpOn <= today));
+    items.sort(today
+      ? (a, b) => (a.nextFollowUpOn ?? '').localeCompare(b.nextFollowUpOn ?? '') || a.createdAt.localeCompare(b.createdAt)
+      : (a, b) => b.createdAt.localeCompare(a.createdAt));
+    return { items };
+  }
+
+  async summary(schoolId: string, context: RequestContext): Promise<InquirySummary> {
+    const client = await this.open(schoolId, context);
+    const today = await this.today(context);
+    const items = await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(schoolId));
+    const byStage = Object.fromEntries(INQUIRY_STAGES.map((s) => [s, 0])) as Record<string, number>;
+    const bySource = Object.fromEntries(INQUIRY_SOURCES.map((s) => [s, 0])) as Record<string, number>;
+    let followUpsDue = 0;
+    for (const i of items) {
+      byStage[i.stage] = (byStage[i.stage] ?? 0) + 1;
+      bySource[i.source] = (bySource[i.source] ?? 0) + 1;
+      if (OPEN_STAGES.includes(i.stage) && i.nextFollowUpOn && i.nextFollowUpOn <= today) followUpsDue += 1;
+    }
+    const ended = byStage.admitted + byStage.lost;
+    return { total: items.length, byStage, bySource, followUpsDue, conversionRate: ended ? Math.round((byStage.admitted / ended) * 1000) / 1000 : null };
+  }
+
+  async get(schoolId: string, inquiryId: string, context: RequestContext): Promise<Inquiry> {
+    const client = await this.open(schoolId, context);
+    return this.load(client, schoolId, inquiryId, context);
+  }
+
+  async create(body: CreateInquiryBody, context: RequestContext): Promise<Inquiry> {
+    const client = await this.open(body.schoolId, context);
+    const phone = this.phoneOf(body.guardian.phone);
+    if (body.assignedStaffId) await this.staffExists(body.assignedStaffId, context);
+    if (!body.confirmNew) {
+      const open = await this.every<Inquiry>(client, context, InquiryKeys.inquiryPrefix(body.schoolId));
+      const matches = likelyDuplicates(open.map((i) => ({ inquiryId: i.inquiryId, stage: i.stage, childGivenName: i.child.givenName, guardianPhone: i.guardian.phone })), body.child.givenName, phone);
+      if (matches.length) {
+        throw new ConflictException({ code: 'INQUIRY_LIKELY_DUPLICATE', message: 'An open inquiry for this child already exists; send confirmNew to record another', meta: { inquiryIds: matches.map((m) => m.inquiryId) } });
+      }
+    }
+    const today = body.note ? await this.today(context) : undefined;
+    const now = new Date().toISOString();
+    const inquiryId = randomUUID();
+    const inquiry: Inquiry = {
+      tenantId: context.tenantId,
+      entityKey: InquiryKeys.inquiry(body.schoolId, inquiryId),
+      entityType: 'INQUIRY',
+      schoolId: body.schoolId,
+      inquiryId,
+      child: body.child as Inquiry['child'],
+      gradeSought: body.gradeSought as string,
+      academicYearId: body.academicYearId,
+      guardian: { ...(body.guardian as Inquiry['guardian']), phone },
+      source: body.source as string,
+      stage: 'inquiry',
+      nextFollowUpOn: body.nextFollowUpOn,
+      assignedStaffId: body.assignedStaffId,
+      lastActivityOn: today,
+      activityCount: body.note ? 1 : 0,
+      createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId,
+      version: 1,
+    };
+    const items: Parameters<AcademicAuditService['commit']>[2] = [
+      { Put: { TableName: this.table(), Item: inquiry, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+    ];
+    if (body.note) items.push({ Put: { TableName: this.table(), Item: this.activityRow(context, body.schoolId, inquiryId, 'note', body.note, today!, now), ConditionExpression: 'attribute_not_exists(entityKey)' } });
+    await this.audit.commit(client, context, items, [{
+      schoolId: body.schoolId, action: 'INQUIRY_CREATED', target: { type: 'Inquiry', id: inquiryId },
+      after: { stage: 'inquiry', source: inquiry.source, gradeSought: inquiry.gradeSought },
+    }]);
+    this.logger.log(`inquiry created: schoolId=${body.schoolId} inquiryId=${inquiryId} source=${inquiry.source}`);
+    return inquiry;
+  }
+
+  async update(schoolId: string, inquiryId: string, body: UpdateInquiryBody, context: RequestContext): Promise<Inquiry> {
+    const client = await this.open(schoolId, context);
+    const current = await this.load(client, schoolId, inquiryId, context);
+    if (body.version !== current.version) throw this.changed();
+    if (current.stage === 'admitted') {
+      throw new ConflictException({ code: 'INQUIRY_ADMITTED', message: 'An admitted inquiry is closed; change the student record instead', meta: { studentId: current.admittedStudentId } });
+    }
+    const stage = (body.stage ?? current.stage) as InquiryStage;
+    const problem = stageChangeProblem(current.stage, stage);
+    if (problem) throw new BadRequestException({ code: 'INQUIRY_STAGE_INVALID', message: problem, meta: { from: current.stage, to: stage } });
+    if (body.assignedStaffId) await this.staffExists(body.assignedStaffId, context);
+
+    const next: Inquiry = {
+      ...current,
+      ...(body.child && { child: body.child as Inquiry['child'] }),
+      ...(body.gradeSought && { gradeSought: body.gradeSought }),
+      ...(body.guardian && { guardian: { ...(body.guardian as Inquiry['guardian']), phone: this.phoneOf(body.guardian.phone as string) } }),
+      ...(body.source && { source: body.source }),
+      stage,
+      updatedAt: new Date().toISOString(),
+      updatedBy: context.userId,
+      version: current.version + 1,
+    };
+    for (const field of ['academicYearId', 'nextFollowUpOn', 'assignedStaffId'] as const) {
+      const value = body[field];
+      if (value === null) delete next[field];
+      else if (value !== undefined) next[field] = value;
+    }
+    if (stage === 'lost') next.lostReason = body.lostReason;
+    else delete next.lostReason;
+
+    try {
+      await this.audit.commit(client, context, [{ Put: {
+        TableName: this.table(), Item: next,
+        ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version },
+      } }], [{
+        schoolId, action: current.stage === stage ? 'INQUIRY_UPDATED' : 'INQUIRY_STAGE_CHANGED', target: { type: 'Inquiry', id: inquiryId },
+        before: { stage: current.stage, nextFollowUpOn: current.nextFollowUpOn ?? null, assignedStaffId: current.assignedStaffId ?? null },
+        after: { stage, nextFollowUpOn: next.nextFollowUpOn ?? null, assignedStaffId: next.assignedStaffId ?? null },
+      }]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw this.changed();
+      throw error;
+    }
+    return next;
+  }
+
+  async activities(schoolId: string, inquiryId: string, context: RequestContext): Promise<{ items: InquiryActivity[] }> {
+    const client = await this.open(schoolId, context);
+    await this.load(client, schoolId, inquiryId, context);
+    const items = await this.every<InquiryActivity>(client, context, InquiryKeys.activityPrefix(schoolId, inquiryId));
+    return { items: items.sort((a, b) => b.occurredOn.localeCompare(a.occurredOn) || b.createdAt.localeCompare(a.createdAt)) };
+  }
+
+  /** The activity row and the inquiry's follow-up and counters change together; the inquiry must still exist. */
+  async addActivity(schoolId: string, inquiryId: string, body: AddActivityBody, context: RequestContext): Promise<InquiryActivity> {
+    const client = await this.open(schoolId, context);
+    const current = await this.load(client, schoolId, inquiryId, context);
+    const today = await this.today(context);
+    const occurredOn = (body.occurredOn as string | undefined) ?? today;
+    if (occurredOn > today) throw new BadRequestException({ code: 'INQUIRY_ACTIVITY_FUTURE', message: 'An activity is recorded on or after the day it happened', meta: { occurredOn, today } });
+    const now = new Date().toISOString();
+    const row = this.activityRow(context, schoolId, inquiryId, body.kind as string, body.note as string, occurredOn, now);
+
+    const sets = ['activityCount = if_not_exists(activityCount, :zero) + :one', 'updatedAt = :now', 'updatedBy = :by', '#v = #v + :one'];
+    const values: Record<string, unknown> = { ':zero': 0, ':one': 1, ':now': now, ':by': context.userId };
+    if (!current.lastActivityOn || current.lastActivityOn <= occurredOn) { sets.push('lastActivityOn = :occ'); values[':occ'] = occurredOn; }
+    if (body.nextFollowUpOn) { sets.push('nextFollowUpOn = :next'); values[':next'] = body.nextFollowUpOn; }
+    const removes = body.nextFollowUpOn === null ? ' REMOVE nextFollowUpOn' : '';
+    try {
+      await this.audit.commit(client, context, [
+        { Put: { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Update: {
+          TableName: this.table(), Key: { tenantId: context.tenantId, entityKey: current.entityKey },
+          UpdateExpression: `SET ${sets.join(', ')}${removes}`,
+          ConditionExpression: 'attribute_exists(entityKey)',
+          ExpressionAttributeNames: { '#v': 'version' },
+          ExpressionAttributeValues: values,
+        } },
+      ], [{
+        schoolId, action: 'INQUIRY_ACTIVITY_ADDED', target: { type: 'Inquiry', id: inquiryId },
+        after: { activityId: row.activityId, kind: row.kind, occurredOn, ...(body.nextFollowUpOn !== undefined && { nextFollowUpOn: body.nextFollowUpOn }) },
+      }]);
+    } catch (error) {
+      if (failedAt(error, 1)) throw this.changed();
+      throw error;
+    }
+    return row;
+  }
+
+  /**
+   * Admit the lead: the one-call admission runs with the inquiry id as its
+   * requestId, then the inquiry is marked admitted with the student it made.
+   * A retry after either step finishes the job without a second student.
+   */
+  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryBody, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto }> {
+    const client = await this.open(schoolId, context);
+    const current = await this.load(client, schoolId, inquiryId, context);
+    if (current.stage === 'lost') {
+      throw new ConflictException({ code: 'INQUIRY_LOST', message: 'Reopen the inquiry before admitting it', meta: { inquiryId } });
+    }
+    const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...(body.admission as AdmissionDto), requestId: inquiryId }, { ...context, schoolId });
+    if (current.stage === 'admitted') {
+      if (current.admittedStudentId !== admission.studentId) {
+        this.logger.error(`inquiry ${inquiryId} admitted twice with different students: ${current.admittedStudentId} then ${admission.studentId}`);
+      }
+      return { inquiry: current, admission };
+    }
+    const now = new Date().toISOString();
+    const next: Inquiry = {
+      ...current, stage: 'admitted', admittedStudentId: admission.studentId, admittedEnrollmentId: admission.enrollmentId, admittedAt: now,
+      academicYearId: body.academicYearId as string, updatedAt: now, updatedBy: context.userId, version: current.version + 1,
+    };
+    delete next.nextFollowUpOn;
+    try {
+      await this.audit.commit(client, context, [{ Put: {
+        TableName: this.table(), Item: next,
+        ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version },
+      } }], [{
+        schoolId, action: 'INQUIRY_ADMITTED', target: { type: 'Inquiry', id: inquiryId },
+        before: { stage: current.stage }, after: { stage: 'admitted', studentId: admission.studentId, enrollmentId: admission.enrollmentId },
+      }]);
+    } catch (error) {
+      if (failedAt(error, 0)) {
+        throw new ConflictException({ code: 'INQUIRY_CHANGED', message: 'The student was admitted, but the inquiry changed meanwhile; admit again to mark it', meta: { studentId: admission.studentId } });
+      }
+      throw error;
+    }
+    this.logger.log(`inquiry admitted: inquiryId=${inquiryId} studentId=${admission.studentId} outcome=${admission.outcome}`);
+    return { inquiry: next, admission };
+  }
+
+  private activityRow(context: RequestContext, schoolId: string, inquiryId: string, kind: string, note: string, occurredOn: string, now: string): InquiryActivity {
+    const activityId = randomUUID();
+    return {
+      tenantId: context.tenantId,
+      entityKey: InquiryKeys.activity(schoolId, inquiryId, now, activityId),
+      entityType: 'INQUIRY_ACTIVITY',
+      schoolId, inquiryId, activityId, kind, note, occurredOn,
+      createdAt: now, createdBy: context.userId,
+    };
+  }
+
+  /** Flag on, and the caller sees the whole school: inquiries are front-office records, not a class's. */
+  private async open(schoolId: string, context: RequestContext): Promise<DynamoDBDocumentClient> {
+    if (!(await academicFlagOn('acadInquiries', context.tenantId))) {
+      throw new ConflictException({ code: 'INQUIRIES_DISABLED', message: 'Admissions inquiries are not turned on for this tenant', meta: { flag: 'acadInquiries' } });
+    }
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'INQUIRY_SCHOOL_ONLY', message: 'Inquiries are kept by school-wide staff', meta: { schoolId } });
+    }
+    return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  private async load(client: DynamoDBDocumentClient, schoolId: string, inquiryId: string, context: RequestContext): Promise<Inquiry> {
+    const i = await this.dynamoDb.getItem<Inquiry>(client, context.tenantId, InquiryKeys.inquiry(schoolId, inquiryId), true);
+    if (!i) throw new NotFoundException({ code: 'INQUIRY_NOT_FOUND', message: 'No such inquiry at this school', meta: { inquiryId } });
+    return i;
+  }
+
+  private phoneOf(raw: string): string {
+    try {
+      return normalisePhone(raw);
+    } catch (error) {
+      throw new BadRequestException({ code: 'INQUIRY_PHONE_INVALID', message: (error as Error).message, meta: { field: 'guardian.phone' } });
+    }
+  }
+
+  private async staffExists(staffId: string, context: RequestContext): Promise<void> {
+    if (!(await this.identityClient.getStaffIfExists(staffId, context))) {
+      throw new NotFoundException({ code: 'INQUIRY_STAFF_NOT_FOUND', message: 'No staff member has this id', meta: { staffId } });
+    }
+  }
+
+  /** The school's own day; a missing time zone refuses rather than dating by UTC. */
+  private async today(context: RequestContext): Promise<string> {
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    if (!timeZone) throw new ServiceUnavailableException({ code: 'INQUIRY_TIMEZONE_UNAVAILABLE', message: 'The school\'s time zone could not be read; try again', meta: {} });
+    return localIsoDate(timeZone);
+  }
+
+  private changed(): ConflictException {
+    return new ConflictException({ code: 'INQUIRY_CHANGED', message: 'The inquiry changed meanwhile; read it again and retry', meta: {} });
+  }
+
+  private async every<T>(client: DynamoDBDocumentClient, context: RequestContext, prefix: string): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, pageSize) => {
+      const r = await this.dynamoDb.query<T>(client, context.tenantId, prefix, undefined, undefined, undefined, pageSize, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, PAGE);
+  }
+
+  private table(): string {
+    return this.dynamoDb.getTableName();
+  }
+}
