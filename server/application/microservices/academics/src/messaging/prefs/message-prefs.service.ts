@@ -7,7 +7,8 @@ import { EntityKeyBuilder } from '../../common/entities/base.entity';
 /**
  * #1798 — what one person wants from messages: whether devices get pushes,
  * quiet hours, muted categories, and the browser push subscriptions. Per
- * user (not per school), in the academics table, so the delivery worker
+ * party (the role they act in: `guardian:{userId}`, `student:{id}`, `staff:{id}`,
+ * the same keys the delivery spine addresses), in the academics table, so the delivery worker
  * reads it with no cross-service call and no IAM change. Identity's
  * `notifications` object stays the home of email settings; messaging does
  * not read it.
@@ -43,7 +44,7 @@ export interface PushSubscriptionEntity {
   tenantId: string;
   entityKey: string;
   entityType: 'PUSH_SUB';
-  userId: string;
+  party: string;
   endpoint: string;
   p256dh: string;
   auth: string;
@@ -55,7 +56,7 @@ interface MessagePrefsEntity extends MessagePrefsDto {
   tenantId: string;
   entityKey: string;
   entityType: 'MSG_PREFS';
-  userId: string;
+  party: string;
   updatedAt: string;
 }
 
@@ -67,16 +68,16 @@ export class PushEndpointError extends Error {
 export class MessagePrefsService {
   constructor(private readonly ddb: DynamoDBClientService) {}
 
-  async get(tenantId: string, userId: string): Promise<MessagePrefsDto> {
-    const row = await this.ddb.getItem<MessagePrefsEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.messagePrefs(userId));
+  async get(tenantId: string, party: string): Promise<MessagePrefsDto> {
+    const row = await this.ddb.getItem<MessagePrefsEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.messagePrefs(party));
     return row ? { push: row.push, quietHours: row.quietHours ?? null, mutedCategories: row.mutedCategories ?? [] } : { ...DEFAULT_MESSAGE_PREFS };
   }
 
   /** Full replace: the caller sends the whole object. */
-  async put(tenantId: string, userId: string, prefs: MessagePrefsDto, now: Date = new Date()): Promise<MessagePrefsDto> {
+  async put(tenantId: string, party: string, prefs: MessagePrefsDto, now: Date = new Date()): Promise<MessagePrefsDto> {
     const clean: MessagePrefsDto = { push: prefs.push, quietHours: prefs.quietHours, mutedCategories: [...new Set(prefs.mutedCategories)] };
     await this.ddb.putItem(this.ddb.getSystemClient(), {
-      tenantId, entityKey: EntityKeyBuilder.messagePrefs(userId), entityType: 'MSG_PREFS', userId, ...clean, updatedAt: now.toISOString(),
+      tenantId, entityKey: EntityKeyBuilder.messagePrefs(party), entityType: 'MSG_PREFS', party, ...clean, updatedAt: now.toISOString(),
     });
     return clean;
   }
@@ -88,19 +89,19 @@ export class MessagePrefsService {
   }
 
   /** Saves the caller's subscription. Re-subscribing the same endpoint refreshes it; a sixth device is refused. */
-  async subscribe(tenantId: string, userId: string, dto: PushSubscribeDto, now: Date = new Date()): Promise<{ subscribed: true }> {
+  async subscribe(tenantId: string, party: string, dto: PushSubscribeDto, now: Date = new Date()): Promise<{ subscribed: true }> {
     if (!isPushEndpoint(dto.endpoint)) throw new PushEndpointError('PUSH_ENDPOINT_NOT_ALLOWED', 'That is not a push service address');
     const client = this.ddb.getSystemClient();
-    const key = EntityKeyBuilder.pushSubscription(userId, endpointHash(dto.endpoint));
+    const key = EntityKeyBuilder.pushSubscription(party, endpointHash(dto.endpoint));
     const existing = await this.ddb.getItem<PushSubscriptionEntity>(client, tenantId, key);
     if (!existing) {
-      const all = await this.ddb.query<PushSubscriptionEntity>(client, tenantId, EntityKeyBuilder.pushSubscriptionPrefix(userId), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 1);
+      const all = await this.ddb.query<PushSubscriptionEntity>(client, tenantId, EntityKeyBuilder.pushSubscriptionPrefix(party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 1);
       if (all.items.length >= MAX_PUSH_SUBSCRIPTIONS) {
         throw new ConflictException({ code: 'PUSH_SUBSCRIPTION_LIMIT', message: `At most ${MAX_PUSH_SUBSCRIPTIONS} devices can get push notifications. Remove one first.` });
       }
     }
     const row: PushSubscriptionEntity = {
-      tenantId, entityKey: key, entityType: 'PUSH_SUB', userId, endpoint: dto.endpoint,
+      tenantId, entityKey: key, entityType: 'PUSH_SUB', party, endpoint: dto.endpoint,
       p256dh: dto.keys.p256dh, auth: dto.keys.auth, createdAt: existing?.createdAt ?? now.toISOString(), ttl: expiresAt(now),
     };
     await this.ddb.putItem(client, row);
@@ -108,8 +109,8 @@ export class MessagePrefsService {
   }
 
   /** Removes the caller's subscription for that endpoint. Idempotent. */
-  async unsubscribe(tenantId: string, userId: string, endpoint: string): Promise<{ unsubscribed: true }> {
-    await this.ddb.deleteItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.pushSubscription(userId, endpointHash(endpoint)));
+  async unsubscribe(tenantId: string, party: string, endpoint: string): Promise<{ unsubscribed: true }> {
+    await this.ddb.deleteItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.pushSubscription(party, endpointHash(endpoint)));
     return { unsubscribed: true };
   }
 }

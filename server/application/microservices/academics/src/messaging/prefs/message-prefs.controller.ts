@@ -1,33 +1,44 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Post, Put, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext, TenantCredentials } from '@app/auth';
-import { messagePrefsSchema, pushSubscribeSchema, pushUnsubscribeSchema, type MessagePrefsDto, type PushKeyDto } from '@aibrains/shared-types';
+import { pushSubscribeSchema, pushUnsubscribeSchema, updateMessagePrefsSchema, type MessagePrefsDto, type PushKeyDto } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
-import { MessagePrefsDtoZ, PushSubscribeDtoZ, PushUnsubscribeDtoZ } from '../../common/dto/zod-dtos';
+import { MessagePrefsQueryDtoZ, PushSubscribeDtoZ, PushUnsubscribeDtoZ, UpdateMessagePrefsDtoZ } from '../../common/dto/zod-dtos';
+import type { RequestContext } from '../../common/entities';
+import { SystemInboxService } from '../system/system-inbox.service';
 import { MessagePrefsFlagGuard } from './message-prefs-flag.guard';
 import { MessagePrefsService, PushEndpointError } from './message-prefs.service';
 
 /**
- * #1798 — the caller's own message preferences and push subscriptions. The
- * user is the verified token's, never a request field, so nobody reads or
- * changes another person's settings.
+ * #1798 — the caller's own message preferences and push subscriptions. They
+ * belong to the person in the role the request acts in at the school, found
+ * from the verified token exactly as the inbox does (never from a request
+ * field), so nobody reads or changes another person's settings.
  */
 @Controller('messages')
 @UseGuards(JwtAuthGuard, MessagePrefsFlagGuard)
 export class MessagePrefsController {
-  constructor(private readonly prefs: MessagePrefsService) {}
+  constructor(private readonly prefs: MessagePrefsService, private readonly parties: SystemInboxService) {}
 
-  /** GET /messages/preferences */
+  private async party(schoolId: string, tenant: TenantContext, req: Request): Promise<string> {
+    const party = await this.parties.party(schoolId, contextOf(tenant, req));
+    if (!party) throw new NotFoundException({ code: 'NO_MESSAGE_PARTY', message: 'You have no messaging profile at this school' });
+    return party;
+  }
+
+  /** GET /messages/preferences?schoolId= */
   @Get('preferences')
-  get(@TenantCredentials() tenant: TenantContext): Promise<MessagePrefsDto> {
-    return this.prefs.get(tenant.tenantId, tenant.userId);
+  async get(@Query() q: MessagePrefsQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<MessagePrefsDto> {
+    return this.prefs.get(tenant.tenantId, await this.party(q.schoolId, tenant, req));
   }
 
   /** PUT /messages/preferences */
   @Put('preferences')
-  @StrictBody(messagePrefsSchema, 'messages.preferences.put')
-  put(@Body() dto: MessagePrefsDtoZ, @TenantCredentials() tenant: TenantContext): Promise<MessagePrefsDto> {
-    return this.prefs.put(tenant.tenantId, tenant.userId, dto);
+  @StrictBody(updateMessagePrefsSchema, 'messages.preferences.put')
+  async put(@Body() dto: UpdateMessagePrefsDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<MessagePrefsDto> {
+    const { schoolId, ...prefs } = dto;
+    return this.prefs.put(tenant.tenantId, await this.party(schoolId, tenant, req), prefs);
   }
 
   /** GET /messages/push/key — the public key a browser subscribes with. */
@@ -40,9 +51,10 @@ export class MessagePrefsController {
   @Post('push/subscriptions')
   @HttpCode(200)
   @StrictBody(pushSubscribeSchema, 'messages.push.subscribe')
-  async subscribe(@Body() dto: PushSubscribeDtoZ, @TenantCredentials() tenant: TenantContext): Promise<{ subscribed: true }> {
+  async subscribe(@Body() dto: PushSubscribeDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ subscribed: true }> {
+    const party = await this.party(dto.schoolId, tenant, req);
     try {
-      return await this.prefs.subscribe(tenant.tenantId, tenant.userId, dto);
+      return await this.prefs.subscribe(tenant.tenantId, party, dto);
     } catch (err) {
       if (err instanceof PushEndpointError) throw new BadRequestException({ code: err.code, message: err.message });
       throw err;
@@ -53,7 +65,19 @@ export class MessagePrefsController {
   @Post('push/unsubscribe')
   @HttpCode(200)
   @StrictBody(pushUnsubscribeSchema, 'messages.push.unsubscribe')
-  unsubscribe(@Body() dto: PushUnsubscribeDtoZ, @TenantCredentials() tenant: TenantContext): Promise<{ unsubscribed: true }> {
-    return this.prefs.unsubscribe(tenant.tenantId, tenant.userId, dto.endpoint);
+  async unsubscribe(@Body() dto: PushUnsubscribeDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ unsubscribed: true }> {
+    return this.prefs.unsubscribe(tenant.tenantId, await this.party(dto.schoolId, tenant, req), dto.endpoint);
   }
+}
+
+function contextOf(tenant: TenantContext, req: Request): RequestContext {
+  return {
+    userId: tenant.userId,
+    tenantId: tenant.tenantId,
+    email: tenant.email,
+    emailVerified: tenant.emailVerified,
+    role: tenant.globalRole,
+    jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
+    username: tenant.username,
+  };
 }
