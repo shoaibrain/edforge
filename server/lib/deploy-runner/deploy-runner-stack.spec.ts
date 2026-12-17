@@ -105,7 +105,14 @@ describe('DeployRunnerStack', () => {
     const tables = statements.find((s) => s.Sid === 'ReadTableMetadataForInspect');
     expect(tables?.Action).toBe('dynamodb:DescribeTable');
     expect(JSON.stringify(tables?.Resource)).toContain('table/edforge-*');
-    const actions = [...(health?.Action as string[]), ...(exportsRead?.Action as string[]), tables?.Action as string];
+    const costAndLogs = statements.find((s) => s.Sid === 'ReadCostAndLogSizesForInspect');
+    expect(costAndLogs?.Action).toEqual(['ce:GetCostAndUsage', 'logs:DescribeLogGroups']);
+    const actions = [
+      ...(health?.Action as string[]),
+      ...(exportsRead?.Action as string[]),
+      tables?.Action as string,
+      ...(costAndLogs?.Action as string[]),
+    ];
     for (const action of actions) {
       expect(action).toMatch(/:(List|Describe|Get)[A-Za-z]*$/);
     }

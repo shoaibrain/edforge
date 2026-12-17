@@ -260,7 +260,20 @@ Checks: `dlq` (visible and in-flight messages of each dead-letter queue),
 `tables` (status and item count of each `edforge-*` table and index; DynamoDB
 refreshes counts about every six hours), `alarms` (alarms in ALARM), `dlq-history` (messages sent to each dead-letter queue per day for 14 days, metrics only, nothing is received), `errors` (Lambda invocations, errors and throttles per
 `edforge-*` function and API Gateway 4XX/5XX counts over the last 60 minutes,
-from CloudWatch metrics only: no log lines, so no request or student data).
+from CloudWatch metrics only: no log lines, so no request or student data). `cost` (unblended cost by service for the last full month and this month, and
+this month's top usage types, from Cost Explorer: two requests at USD 0.01 each) and
+`logs` (stored bytes, retention and 7-day ingested bytes of the largest log groups, from
+`DescribeLogGroups` and the `AWS/Logs` metric: no log line is read) need
+`ce:GetCostAndUsage` and `logs:DescribeLogGroups`, another runner-stack IAM change the
+owner deploys from the Mac with `--allow-iam-changes`.
+An inspect build runs on the small build machine and skips `npm ci` (it needs only the
+AWS CLI and python). An inspect of a check that is still running, or that succeeded in the
+last 10 minutes, is not started again: the reply points at that build. A diff with the same
+stacks, ref and allow flags as one still queued (or, for a pinned commit, still running) is not
+started either, since it diffs the same commit against the same deployed state; the reply gives
+that build's `/deploy run` line. A finished diff is never reused, because a deploy may have run
+since.
+
 [inspect.sh](inspect.sh) runs inside the runner with its existing role plus
 `dynamodb:DescribeTable` on `edforge-*` tables and the read-only
 `cloudwatch:ListMetrics` / `GetMetricStatistics`; the explicit deny on item reads
