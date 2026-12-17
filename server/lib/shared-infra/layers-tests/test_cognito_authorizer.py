@@ -318,3 +318,21 @@ def test_a_tenant_pool_token_for_an_unexpected_client_is_still_pinned_in_warn(ca
     assert 'unexpected audience' in out and 'tenant not of this pool' in out
     claims = authorizer(ssm=ssm).validateJWT(event(token(), mode='warn'))
     assert claims and claims[ISSUER_TRUSTED_KEY] is False
+
+
+@pytest.mark.parametrize('mode', ['enforce', 'warn'])
+def test_a_tenant_with_its_own_pool_is_refused_from_any_other_pool(mode, capsys):
+    ssm = _tenant_pool_ssm(
+        {'userPoolId': POOL, 'appClientId': CLIENT},
+        {'userPoolId': OTHER_POOL, 'appClientId': 'c-o', 'tenantId': 'tenant-1'},
+    )
+    assert authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': 'tenant-1'}), mode=mode)) is False
+    assert 'tenant has its own pool' in capsys.readouterr().out
+    claims = authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': 'tenant-2'}), mode=mode))
+    assert claims and claims['custom:tenantId'] == 'tenant-2'
+
+
+def test_withdrawing_a_tenant_pool_lets_its_tenant_use_the_shared_pool_again():
+    ssm = _tenant_pool_ssm({'userPoolId': POOL, 'appClientId': CLIENT})
+    claims = authorizer(ssm=ssm).validateJWT(event(token(**{'custom:tenantId': 'tenant-1'})))
+    assert claims and claims['custom:tenantId'] == 'tenant-1'
