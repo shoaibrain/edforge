@@ -151,7 +151,7 @@ describe('IdentityLeaveReader', () => {
 describe('ApprovalsController', () => {
   it('needs a schoolId, and passes the caller\'s verified tenant and token', async () => {
     const service = { inbox: jest.fn().mockResolvedValue({ total: 0 }) };
-    const c = new ApprovalsController(service as never);
+    const c = new ApprovalsController(service as never, {} as never);
     const tenant = { tenantId: T, userId: 'u-1', globalRole: 'TenantUser' } as never;
     await expect(c.inbox('', tenant, { headers: {} } as never)).rejects.toMatchObject({ status: 400 });
     await c.inbox(S, tenant, { headers: { authorization: 'Bearer tok' } } as never);
