@@ -13,6 +13,7 @@ import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import type { FeeStructureEntity } from '../common/entities/fee-structure.entity';
 import {
+  createFeeAssignmentPeriodEntity,
   createStudentFeeAssignmentEntity,
   feeAssignmentChainId,
   studentFeeAssignmentGsi2sk,
@@ -81,7 +82,8 @@ export class FeeAssignmentsService {
   ): Promise<{ items: StudentFeeAssignment[] }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const fee = await this.loadFee(client, schoolId, feeStructureId, context);
-    const rows = await this.resolver.readChain(client, schoolId, feeAssignmentChainId(fee), context);
+    const rows = (await this.resolver.readChain(client, schoolId, feeAssignmentChainId(fee), context))
+      .filter((r): r is StudentFeeAssignmentEntity => r.entityType === 'FEE_ASSIGNMENT');
     return { items: listed(rows, status) };
   }
 
@@ -247,6 +249,12 @@ export class FeeAssignmentsService {
     return { changed, unchanged: dto.periods.length - changed };
   }
 
+  /**
+   * Writes one stay's period. Periods of one fee and student never overlap and
+   * none is lost: a closed period that ends before the other begins is kept as
+   * an earlier period, whichever arrives first. An overlapping period from
+   * another source that starts earlier than the row's is stale and dropped.
+   */
   private async setPeriod(
     client: DynamoDBDocumentClient,
     schoolId: string,
@@ -259,20 +267,24 @@ export class FeeAssignmentsService {
       client, context.tenantId, entityKey, { consistentRead: true },
     );
     const status = p.effectiveTo ? 'ended' : 'active';
-    // A late resend for an older stay never replaces the period of a later one.
-    if (existing?.residencyId && existing.residencyId !== p.residencyId && existing.effectiveFrom > p.effectiveFrom) {
-      return 'unchanged';
+    const live = existing && existing.isActive !== false ? existing : undefined;
+    const otherSource = !!live && live.residencyId !== p.residencyId;
+    if (live && otherSource && live.effectiveFrom > p.effectiveFrom) {
+      // An earlier stay arriving after a later period: kept beside it when it ends first, else stale.
+      return p.effectiveTo && p.effectiveTo < live.effectiveFrom
+        ? this.keepEarlierPeriod(client, schoolId, chainId, live, { ...p, effectiveTo: p.effectiveTo }, context)
+        : 'unchanged';
     }
     if (
-      existing
-      && existing.isActive !== false
-      && existing.status === status
-      && existing.effectiveFrom === p.effectiveFrom
-      && (existing.effectiveTo ?? null) === (p.effectiveTo ?? null)
-      && existing.residencyId === p.residencyId
+      live
+      && live.status === status
+      && live.effectiveFrom === p.effectiveFrom
+      && (live.effectiveTo ?? null) === (p.effectiveTo ?? null)
+      && live.residencyId === p.residencyId
     ) {
       return 'unchanged';
     }
+    const keep = live && otherSource && live.effectiveTo && live.effectiveTo < p.effectiveFrom ? live : undefined;
     const now = new Date().toISOString();
     const audit = buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
       action: p.effectiveTo ? 'fee_assignment.ended' : 'fee_assignment.assigned',
@@ -280,7 +292,7 @@ export class FeeAssignmentsService {
       subjectId: chainId,
       schoolId,
       studentId: p.studentId,
-      refs: { residencyId: p.residencyId },
+      refs: { residencyId: p.residencyId, ...(keep ? { keptPeriodFrom: keep.effectiveFrom } : {}) },
       ...(existing ? { before: { status: existing.status, effectiveFrom: existing.effectiveFrom, effectiveTo: existing.effectiveTo ?? null } } : {}),
       after: { status, effectiveFrom: p.effectiveFrom, effectiveTo: p.effectiveTo ?? null },
     }, context);
@@ -296,16 +308,86 @@ export class FeeAssignmentsService {
       ':stay': p.residencyId,
     };
     let update = 'SET effectiveFrom = :from, #status = :status, isActive = :true, residencyId = :stay, updatedAt = :now, updatedBy = :user, #v = #v + :one';
+    if (keep) update += ', earlierPeriods = :true';
     if (p.effectiveTo) {
       update += ', effectiveTo = :to';
       values[':to'] = p.effectiveTo;
     } else {
       update += ' REMOVE effectiveTo';
     }
-    await this.dynamoDBClient.updateItemWithAudit(
-      client, context.tenantId, entityKey, update, values, '#v = :current', { '#status': 'status', '#v': 'version' }, audit,
-    );
+    await this.dynamoDBClient.transactWrite(client, [
+      ...(keep ? [this.periodPut(schoolId, chainId, keep, context, now)] : []),
+      {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey },
+          UpdateExpression: update,
+          ConditionExpression: '#v = :current',
+          ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+          ExpressionAttributeValues: values,
+        },
+      },
+      audit,
+    ]);
     return 'changed';
+  }
+
+  /** Keeps a closed period that ends before the assignment's current one begins, beside it. */
+  private async keepEarlierPeriod(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    chainId: string,
+    current: StudentFeeAssignmentEntity,
+    p: { residencyId: string; studentId: string; effectiveFrom: string; effectiveTo: string },
+    context: RequestContext,
+  ): Promise<'changed' | 'unchanged'> {
+    const kept = await this.dynamoDBClient.getItem<{ effectiveTo?: string; residencyId?: string }>(
+      client, context.tenantId, EntityKeyBuilder.feeAssignmentPeriod(schoolId, chainId, p.studentId, p.effectiveFrom), { consistentRead: true },
+    );
+    if (kept && kept.effectiveTo === p.effectiveTo && kept.residencyId === p.residencyId && current.earlierPeriods) return 'unchanged';
+    const now = new Date().toISOString();
+    await this.dynamoDBClient.transactWrite(client, [
+      this.periodPut(schoolId, chainId, { ...p, residencyId: p.residencyId }, context, now),
+      {
+        Update: {
+          TableName: this.dynamoDBClient.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: current.entityKey },
+          UpdateExpression: 'SET earlierPeriods = :true, updatedAt = :now, updatedBy = :user, #v = #v + :one',
+          ConditionExpression: '#v = :current',
+          ExpressionAttributeNames: { '#v': 'version' },
+          ExpressionAttributeValues: { ':true': true, ':now': now, ':user': context.userId, ':one': 1, ':current': current.version },
+        },
+      },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'fee_assignment.ended',
+        subjectType: 'FEE_ASSIGNMENT',
+        subjectId: chainId,
+        schoolId,
+        studentId: p.studentId,
+        reason: 'earlier period kept',
+        refs: { residencyId: p.residencyId },
+        after: { status: 'ended', effectiveFrom: p.effectiveFrom, effectiveTo: p.effectiveTo },
+      }, context),
+    ]);
+    return 'changed';
+  }
+
+  private periodPut(
+    schoolId: string,
+    chainId: string,
+    period: { studentId: string; effectiveFrom: string; effectiveTo?: string; residencyId?: string },
+    context: RequestContext,
+    now: string,
+  ) {
+    return {
+      Put: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Item: createFeeAssignmentPeriodEntity(
+          context.tenantId, schoolId, chainId, period.studentId,
+          { effectiveFrom: period.effectiveFrom, effectiveTo: period.effectiveTo!, residencyId: period.residencyId }, context.userId, now,
+        ),
+      },
+    };
   }
 
   private async loadFee(
@@ -395,12 +477,32 @@ export class FeeAssignmentsService {
       ':current': existing.version,
     };
     let update = 'SET effectiveFrom = :from, #status = :active, isActive = :true, updatedAt = :now, updatedBy = :user, #v = #v + :one';
+    // #1947 — a closed period that ends before the new one begins is kept, so a late invoice dated in it still bills.
+    const keep = existing.isActive !== false && existing.effectiveTo && existing.effectiveTo < effectiveFrom ? existing : undefined;
+    if (keep) update += ', earlierPeriods = :true';
     // A hand assignment is no longer a residential stay's period.
     if (effectiveTo) {
       update += ', effectiveTo = :to REMOVE residencyId';
       values[':to'] = effectiveTo;
     } else {
       update += ' REMOVE effectiveTo, residencyId';
+    }
+    if (keep) {
+      await this.dynamoDBClient.transactWrite(client, [
+        this.periodPut(schoolId, chainId, keep as typeof keep & { effectiveTo: string }, context, now),
+        {
+          Update: {
+            TableName: this.dynamoDBClient.getTableName(),
+            Key: { tenantId: context.tenantId, entityKey },
+            UpdateExpression: update,
+            ConditionExpression: '#v = :current',
+            ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
+            ExpressionAttributeValues: values,
+          },
+        },
+        audit({ status: existing.status, effectiveFrom: existing.effectiveFrom, effectiveTo: existing.effectiveTo ?? null }),
+      ]);
+      return 'changed';
     }
     await this.dynamoDBClient.updateItemWithAudit(
       client,
