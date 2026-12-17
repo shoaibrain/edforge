@@ -8,8 +8,8 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { FinanceFeeReader } from './finance-fee-reader';
-import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration, type RouteStop } from './transport-rules';
-import type { AssignTransportBody, CreateRouteBody, CreateVehicleBody, UpdateRouteBody, UpdateVehicleBody } from './transport.dto';
+import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
+import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -79,7 +79,7 @@ export class TransportService {
     return { items: items.sort((a, b) => a.label.localeCompare(b.label)) };
   }
 
-  async createVehicle(body: CreateVehicleBody, context: RequestContext): Promise<TransportVehicle> {
+  async createVehicle(body: CreateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
     const client = await this.open(context);
     const { schoolId } = body;
     const registrationNumber = this.registrationOf(body.registrationNumber);
@@ -102,7 +102,7 @@ export class TransportService {
   }
 
   /** Fewer seats than a route on this vehicle already carries is refused; so is retiring a vehicle a route still uses. */
-  async updateVehicle(schoolId: string, vehicleId: string, body: UpdateVehicleBody, context: RequestContext): Promise<TransportVehicle> {
+  async updateVehicle(schoolId: string, vehicleId: string, body: UpdateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
     const client = await this.open(context);
     const current = await this.loadVehicle(client, schoolId, vehicleId, context);
     const { version, driverStaffId, ...changes } = body;
@@ -137,7 +137,7 @@ export class TransportService {
     return this.loadRoute(client, schoolId, routeId, context);
   }
 
-  async createRoute(body: CreateRouteBody, context: RequestContext): Promise<TransportRoute> {
+  async createRoute(body: CreateRouteDto, context: RequestContext): Promise<TransportRoute> {
     const client = await this.open(context);
     const { schoolId } = body;
     this.stopsOk(body.stops as RouteStop[]);
@@ -159,7 +159,7 @@ export class TransportService {
    * refused, and a route with riders cannot be retired. The write is
    * conditioned on the version and on `riderCount` being what was checked.
    */
-  async updateRoute(schoolId: string, routeId: string, body: UpdateRouteBody, context: RequestContext): Promise<TransportRoute> {
+  async updateRoute(schoolId: string, routeId: string, body: UpdateRouteDto, context: RequestContext): Promise<TransportRoute> {
     const client = await this.open(context);
     const current = await this.loadRoute(client, schoolId, routeId, context);
     const { version, vehicleId, driverStaffId, feeStructureId, ...changes } = body;
@@ -214,7 +214,7 @@ export class TransportService {
    * route lowers that route's count in the same write; joining raises the new
    * route's count only while it is under the vehicle's seats.
    */
-  async assign(studentId: string, body: AssignTransportBody, context: RequestContext): Promise<TransportAssignment> {
+  async assign(studentId: string, body: AssignTransportDto, context: RequestContext): Promise<TransportAssignment> {
     const { schoolId, routeId, pickupStopId } = body;
     const dropStopId = body.dropStopId ?? pickupStopId;
     await this.studentInScope(schoolId, studentId, context);

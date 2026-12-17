@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
@@ -22,12 +23,14 @@ import { StaffKeyBuilder, type Staff } from '../common/entities/staff.entity';
 import type { User } from '../common/entities/user.entity';
 import type { CachedImage } from '../common/utils/cached-image-response';
 import { photoUrlOf, type PhotoFields, type PhotoSubject } from './photo-url';
+import { PhotoUnreadableError, preparePhoto, sniffPhotoType, thumbnailKeyOf, type PhotoType } from './photo-images';
 
 type SubjectRecord = (User | Staff) & PhotoFields;
 
 export const PHOTO_UPLOAD_SECONDS = 300;
 
 const EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const logger = new Logger('ProfilePhotoService');
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
 /**
@@ -35,6 +38,11 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
  * presigned URL (type and size signed in), then completes: the object is
  * checked with HeadObject and its key stored on the record with a new
  * version. Reads stream the bytes, cacheable for good at the current `?v=`.
+ *
+ * #1777 — on complete the bytes must sniff as the named type; the photo is
+ * saved under a fresh key (rewritten without location-capable metadata when it
+ * has any), never the key the upload URL signs, and a 96px copy is written beside it (`<uuid>.w96.jpg`), served at `?size=96` with the same
+ * access check, falling back to the full photo.
  */
 @Injectable()
 export class ProfilePhotoService {
@@ -66,7 +74,7 @@ export class ProfilePhotoService {
     if (!match) {
       throw new BadRequestException({ code: 'PHOTO_KEY_INVALID', message: 'The key is not a photo upload for this record' });
     }
-    const [, photoVersion, ext] = match;
+    const ext = match[2];
 
     const head = await this.storage.head(context.jwtToken, dto.key);
     if (!head) {
@@ -80,13 +88,15 @@ export class ProfilePhotoService {
       throw new PayloadTooLargeException({ code: 'PHOTO_TOO_LARGE', message: `A photo may be at most ${PROFILE_PHOTO_MAX_BYTES} bytes` });
     }
 
+    const served = await this.process(subject, dto.key, ext, contentType as PhotoType, context);
+
     await this.update(
       subject,
       'SET photoKey = :photoKey, photoVersion = :photoVersion, updatedAt = :now, updatedBy = :by',
-      { ':photoKey': dto.key, ':photoVersion': photoVersion, ':now': new Date().toISOString(), ':by': context.userId },
+      { ':photoKey': served.key, ':photoVersion': served.version, ':now': new Date().toISOString(), ':by': context.userId },
       context,
     );
-    return { photoVersion, photoUrl: photoUrlOf(subject, photoVersion) };
+    return { photoVersion: served.version, photoUrl: photoUrlOf(subject, served.version) };
   }
 
   /** Unlinks the photo; the object stays (the role has no s3:DeleteObject). */
@@ -102,12 +112,19 @@ export class ProfilePhotoService {
     );
   }
 
-  /** The photo's bytes. Authorization to read is the caller's (controller guard or self/admin). */
-  async read(subject: PhotoSubject, context: RequestContext): Promise<CachedImage> {
+  /**
+   * The photo's bytes. Authorization to read is the caller's (controller guard
+   * or self/admin), the same for the 96px copy as for the full photo.
+   */
+  async read(subject: PhotoSubject, context: RequestContext, size?: '96'): Promise<CachedImage> {
     const record = await this.load(subject, context);
     if (subject.kind === 'users') this.assertSelfOrAdmin(subject.id, context);
     if (!record.photoKey || !record.photoVersion) {
       throw new NotFoundException({ code: 'PHOTO_NOT_FOUND', message: 'No photo' });
+    }
+    if (size === '96') {
+      const small = await this.storage.get(context.jwtToken, thumbnailKeyOf(record.photoKey));
+      if (small) return { bytes: small.bytes, contentType: 'image/jpeg', version: record.photoVersion, variant: 'w96' };
     }
     const object = await this.storage.get(context.jwtToken, record.photoKey);
     if (!object) {
@@ -115,6 +132,42 @@ export class ProfilePhotoService {
     }
     const contentType = object.contentType && EXTENSIONS[object.contentType] ? object.contentType : 'application/octet-stream';
     return { bytes: object.bytes, contentType, version: record.photoVersion };
+  }
+
+  /**
+   * Checks the bytes and does the image work, then writes the result under a
+   * fresh key. The upload URL stays valid for its lifetime and points at the
+   * upload key, so that key is never served: whatever is PUT there after this
+   * point is never read. A save that fails fails the request (the location
+   * must not stay); a 96px copy that fails to save is only logged (reads fall
+   * back).
+   */
+  private async process(subject: PhotoSubject, uploadKey: string, ext: string, type: PhotoType, context: RequestContext): Promise<{ key: string; version: string }> {
+    const object = await this.storage.get(context.jwtToken, uploadKey);
+    if (!object) {
+      throw new BadRequestException({ code: 'PHOTO_NOT_UPLOADED', message: 'Nothing was uploaded under this key' });
+    }
+    if (sniffPhotoType(object.bytes) !== type) {
+      throw new UnsupportedMediaTypeException({ code: 'PHOTO_TYPE_NOT_ALLOWED', message: `The file is not a ${type} image` });
+    }
+    let prepared;
+    try {
+      prepared = await preparePhoto(object.bytes, type);
+    } catch (error) {
+      if (error instanceof PhotoUnreadableError) {
+        throw new UnsupportedMediaTypeException({ code: 'PHOTO_UNREADABLE', message: 'The image could not be read; upload another photo' });
+      }
+      throw error;
+    }
+    const version = uuid();
+    const key = `${ProfilePhotoService.prefix(context.tenantId, subject)}${version}.${ext}`;
+    await this.storage.put(context.jwtToken, key, prepared.rewritten ?? object.bytes, type);
+    if (prepared.thumbnail) {
+      await this.storage.put(context.jwtToken, thumbnailKeyOf(key), prepared.thumbnail, 'image/jpeg').catch((error: Error) => {
+        logger.warn(`96px photo copy not saved; reads fall back to the full photo: ${error.name}`);
+      });
+    }
+    return { key, version };
   }
 
   private assertType(contentType: string): string {
