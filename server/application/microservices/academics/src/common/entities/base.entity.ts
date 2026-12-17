@@ -72,6 +72,8 @@ export type EntityType =
   // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
   | 'STUDENT_DOCUMENT'
   | 'STUDENT_LEAVE'
+  // #1778 — one day of a student's pending or approved leave, claimed so two requests cannot overlap
+  | 'STUDENT_LEAVE_DAY'
   | 'TRANSFER_CERTIFICATE_NUMBER'
   // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
   | 'MESSAGE_SEND'
@@ -471,6 +473,10 @@ export const EntityKeyBuilder = {
   studentLeavePrefix: (schoolId: string, studentId: string): string => {
     warnIfMissing('studentLeavePrefix', { schoolId, studentId });
     return `STUDENT_LEAVE#${schoolId}#${studentId}#`;
+  },
+  studentLeaveDay: (schoolId: string, studentId: string, date: string): string => {
+    warnIfMissing('studentLeaveDay', { schoolId, studentId, date });
+    return `STUDENT_LEAVE_DAY#${schoolId}#${studentId}#${date}`;
   },
 
   messageSend: (schoolId: string, sendId: string): string => {

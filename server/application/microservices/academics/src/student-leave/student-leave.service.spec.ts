@@ -11,7 +11,15 @@ const LEAVE = '55555555-5555-4555-8555-555555555555';
 
 const ctx = (role: string, userId = 'user-1'): RequestContext => ({ tenantId: TENANT, userId, role, jwtToken: 't', email: 'x@example.com' } as RequestContext);
 const guardianScope: DataScope = { type: 'student', schoolId: SCHOOL, studentIds: [CHILD], role: 'Parent' };
-const teacherScope: DataScope = { type: 'section', schoolId: SCHOOL, sectionIds: ['s1'], studentIds: [CHILD], role: 'Teacher' };
+const teacherScope: DataScope = {
+  type: 'section', schoolId: SCHOOL, sectionIds: ['s1', 's2'], studentIds: [CHILD, OTHER], role: 'Teacher', staffId: 'staff-1',
+  sections: [{ sectionId: 's1', studentIds: [CHILD] }, { sectionId: 's2', studentIds: [OTHER] }],
+};
+/** s1: staff-1 is teacher of record (CHILD's class teacher); s2: staff-1 only assists (OTHER). */
+const sectionRows: Record<string, unknown> = {
+  [`SECTION#${SCHOOL}#s1`]: { entityType: 'SECTION', sectionId: 's1', staff: [{ staffId: 'staff-1', classroomPosition: 'TeacherOfRecord' }] },
+  [`SECTION#${SCHOOL}#s2`]: { entityType: 'SECTION', sectionId: 's2', staff: [{ staffId: 'staff-2', classroomPosition: 'TeacherOfRecord' }, { staffId: 'staff-1', classroomPosition: 'AssistantTeacher' }] },
+};
 const principalScope: DataScope = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
 
 function leaveRow(over: Partial<StudentLeaveEntity> = {}): StudentLeaveEntity {
@@ -32,6 +40,7 @@ function setup(scope: DataScope, opts: { existing?: StudentLeaveEntity[]; stored
     getTableName: jest.fn().mockReturnValue('academics'),
     getItem: jest.fn().mockImplementation(async (_c: unknown, _t: string, key: string) => {
       if (key.startsWith('STUDENT#')) return { studentId: CHILD, status: 'active' };
+      if (key.startsWith('SECTION#')) return sectionRows[key];
       return opts.stored;
     }),
     query: jest.fn().mockResolvedValue({ items: opts.existing ?? [] }),
@@ -73,6 +82,33 @@ describe('StudentLeaveService (#1778)', () => {
     expect(items[0].Put.Item.gsi1sk).toBe(`STUDENT_LEAVE#2026-12-20#${out.leaveId}`);
     expect(items[0].Put.Item.entityKey).toBe(`STUDENT_LEAVE#${SCHOOL}#${CHILD}#${out.leaveId}`);
     expect(events[0].action).toBe('STUDENT_LEAVE_REQUESTED');
+    expect(items.slice(1).map((i: { Put: { Item: { entityKey: string }; ConditionExpression: string } }) => [i.Put.Item.entityKey, i.Put.ConditionExpression])).toEqual([
+      [`STUDENT_LEAVE_DAY#${SCHOOL}#${CHILD}#2026-12-20`, 'attribute_not_exists(entityKey)'],
+      [`STUDENT_LEAVE_DAY#${SCHOOL}#${CHILD}#2026-12-21`, 'attribute_not_exists(entityKey)'],
+    ]);
+    expect(out.reason).toBe('Wedding');
+  });
+
+  it('turns a day already claimed by a racing request into 409 LEAVE_OVERLAPS', async () => {
+    const { service, audit } = setup(guardianScope);
+    audit.commit.mockRejectedValueOnce(Object.assign(new Error('cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+    }));
+    await expect(service.create(SCHOOL, CHILD, ask, ctx('Parent'))).rejects.toMatchObject({ response: { code: 'LEAVE_OVERLAPS' } });
+  });
+
+  it('frees the claimed days on reject or cancel, and keeps them on approve', async () => {
+    const rejecting = setup(principalScope, { stored: leaveRow() });
+    await rejecting.service.update(SCHOOL, CHILD, LEAVE, { action: 'reject', version: 1 }, ctx('Principal'));
+    const deletes = rejecting.audit.commit.mock.calls[0][2].slice(1);
+    expect(deletes.map((d: { Delete: { Key: { entityKey: string } } }) => d.Delete.Key.entityKey)).toEqual([
+      `STUDENT_LEAVE_DAY#${SCHOOL}#${CHILD}#2026-12-20`, `STUDENT_LEAVE_DAY#${SCHOOL}#${CHILD}#2026-12-21`,
+    ]);
+    expect(deletes[0].Delete.ConditionExpression).toBe('attribute_not_exists(entityKey) OR leaveId = :leaveId');
+    const approving = setup(principalScope, { stored: leaveRow() });
+    await approving.service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Principal'));
+    expect(approving.audit.commit.mock.calls[0][2]).toHaveLength(1);
   });
 
   it('answers 404 for a student who is not the guardian\'s', async () => {
@@ -99,13 +135,31 @@ describe('StudentLeaveService (#1778)', () => {
     await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Parent'))).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('lets the child\'s teacher approve, conditioned on status and version', async () => {
+  it('lets the child\'s class teacher approve, conditioned on status and version', async () => {
     const { service, audit } = setup(teacherScope, { stored: leaveRow() });
     const out = await service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', note: 'Get well', version: 1 }, ctx('Teacher', 'teacher-1'));
     expect(out).toMatchObject({ status: 'approved', decidedBy: 'teacher-1', decisionNote: 'Get well', version: 2 });
     const update = audit.commit.mock.calls[0][2][0].Update;
     expect(update.ConditionExpression).toBe('#version = :v AND #status IN (:from0)');
     expect(update.ExpressionAttributeValues).toMatchObject({ ':from0': 'pending', ':to': 'approved', ':v': 1 });
+  });
+
+  it('does not let a co-teacher, a teacher without a staff id or other staff decide, and hides the reason from them', async () => {
+    const co = setup(teacherScope, { stored: leaveRow({ studentId: OTHER, entityKey: `STUDENT_LEAVE#${SCHOOL}#${OTHER}#${LEAVE}` }), existing: [leaveRow({ studentId: OTHER })] });
+    await expect(co.service.update(SCHOOL, OTHER, LEAVE, { action: 'approve', version: 1 }, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'LEAVE_DECISION_NOT_ALLOWED' } });
+    expect((await co.service.listForStudent(SCHOOL, OTHER, ctx('Teacher'))).items[0].reason).toBeUndefined();
+    const noStaff = setup({ ...teacherScope, staffId: undefined }, { stored: leaveRow() });
+    await expect(noStaff.service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Teacher'))).rejects.toBeInstanceOf(ForbiddenException);
+    const nurse = setup({ type: 'school', schoolId: SCHOOL, role: 'Nurse' }, { existing: [leaveRow({ decisionNote: 'Seen by doctor' })] });
+    const item = (await nurse.service.listForStudent(SCHOOL, CHILD, ctx('Nurse'))).items[0];
+    expect(item.reason).toBeUndefined();
+    expect(item.decisionNote).toBeUndefined();
+  });
+
+  it('shows the reason to the guardian and the deciders', async () => {
+    expect((await setup(guardianScope, { existing: [leaveRow()] }).service.listForStudent(SCHOOL, CHILD, ctx('Parent'))).items[0].reason).toBe('Wedding');
+    expect((await setup(principalScope, { existing: [leaveRow()] }).service.listForStudent(SCHOOL, CHILD, ctx('Principal'))).items[0].reason).toBe('Wedding');
+    expect((await setup(teacherScope, { existing: [leaveRow()] }).service.listForStudent(SCHOOL, CHILD, ctx('Teacher'))).items[0].reason).toBe('Wedding');
   });
 
   it('refuses a decision on a request that is no longer pending', async () => {
@@ -137,7 +191,9 @@ describe('StudentLeaveService (#1778)', () => {
     ];
     const { service, send } = setup(teacherScope, { queueItems: rows });
     const out = await service.queue({ schoolId: SCHOOL, from: '2026-12-17', to: '2026-12-19', status: 'pending' }, ctx('Teacher'));
-    expect(out.items.map((i) => i.leaveId)).toEqual(['a']);
+    expect(out.items.map((i) => i.leaveId)).toEqual(['a', 'c']);
+    // The class teacher of CHILD sees that reason; OTHER is only in a classroom they assist.
+    expect(out.items.map((i) => i.reason)).toEqual(['Wedding', undefined]);
     const input = send.mock.calls[0][0].params;
     expect(input.IndexName).toBe('GSI1');
     expect(input.KeyConditionExpression).toBe('gsi1pk = :pk AND gsi1sk BETWEEN :lo AND :hi');
@@ -152,7 +208,9 @@ describe('StudentLeaveService (#1778)', () => {
   it('shows a whole-school reader the queue but not the right to decide', async () => {
     const accountant: DataScope = { type: 'school', schoolId: SCHOOL, role: 'Accountant' };
     const { service } = setup(accountant, { stored: leaveRow(), queueItems: [leaveRow()] });
-    await expect(service.queue({ schoolId: SCHOOL, from: '2026-12-20', to: '2026-12-20' }, ctx('Accountant'))).resolves.toMatchObject({ items: [{ leaveId: LEAVE }] });
+    const queue = await service.queue({ schoolId: SCHOOL, from: '2026-12-20', to: '2026-12-20' }, ctx('Accountant'));
+    expect(queue.items).toMatchObject([{ leaveId: LEAVE }]);
+    expect(queue.items[0].reason).toBeUndefined();
     await expect(service.update(SCHOOL, CHILD, LEAVE, { action: 'approve', version: 1 }, ctx('Accountant'))).rejects.toMatchObject({ response: { code: 'LEAVE_DECISION_NOT_ALLOWED' } });
     await expect(service.create(SCHOOL, CHILD, ask, ctx('Accountant'))).rejects.toBeInstanceOf(ForbiddenException);
   });
