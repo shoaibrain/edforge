@@ -84,7 +84,7 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
         else if (i.type === 'http_proxy') { http++; }
       }
     }
-    expect({ aws, http, mock }).toEqual({ aws: 576, http: 0, mock: 409 });
+    expect({ aws, http, mock }).toEqual({ aws: 578, http: 0, mock: 411 });
     expect(body).toContain("'https://app.example.test'");
   });
 
@@ -101,10 +101,10 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
     template.hasResourceProperties('Custom::LogRetention', { RetentionInDays: 30, LogGroupName: Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith([Match.stringLikeRegexp('^API-Gateway-Execution-Logs_')])]) }) });
   });
 
-  it('throttles the unauthenticated calendar feed method (R4B-9) and keeps ERROR logging with no data trace on every method', () => {
+  it('throttles the whole stage, the unauthenticated calendar feed method tighter (R4B-9), and keeps ERROR logging with no data trace on every method', () => {
     const [stage] = Object.values(template.findResources('AWS::ApiGateway::Stage')).map((r) => r.Properties);
     expect(stage.MethodSettings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false }),
+      { ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 100, ThrottlingBurstLimit: 200 },
       { ResourcePath: '/~1calendar-feeds~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
     ]));
     expect(stage.MethodSettings).toHaveLength(2);
