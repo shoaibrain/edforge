@@ -3,12 +3,13 @@ import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ } from '../common/dto/zod-dtos';
+import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
 import { AdmitCardsService } from './admit-cards.service';
 import { SeatPlanService } from './seat-plan.service';
+import { InvigilationRosterService } from './invigilation-roster.service';
 
 /**
  * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
@@ -128,6 +129,30 @@ export class SeatPlanController {
   ): Promise<void> {
     this.logger.log(`GET /academics/exams/${examId}/seat-plan.pdf — schoolId=${query.schoolId} rooms=${query.rooms.length}`);
     const { buffer, fileName } = await this.plans.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+/** #1782 — the exam invigilation duty roster. */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class InvigilationRosterController {
+  private readonly logger = new Logger(InvigilationRosterController.name);
+
+  constructor(private readonly rosters: InvigilationRosterService) {}
+
+  /** GET /academics/exams/:examId/invigilation.pdf?schoolId&rooms=<ids>&staff=<ids>&perRoom&from&to (send `Accept: application/pdf`). */
+  @Get(':examId/invigilation.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getInvigilationRoster(
+    @Param('examId') examId: string,
+    @Query() query: InvigilationRosterQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/invigilation.pdf — schoolId=${query.schoolId} rooms=${query.rooms.length}`);
+    const { buffer, fileName } = await this.rosters.render(examId, query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
   }
 }

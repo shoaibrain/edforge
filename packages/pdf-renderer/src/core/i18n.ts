@@ -39,6 +39,8 @@ import enAdmitCard from '../i18n/en/admitCard.json';
 import neAdmitCard from '../i18n/ne/admitCard.json';
 import enSeatPlan from '../i18n/en/seatPlan.json';
 import neSeatPlan from '../i18n/ne/seatPlan.json';
+import enInvigilation from '../i18n/en/invigilation.json';
+import neInvigilation from '../i18n/ne/invigilation.json';
 
 /** Supported document languages in V1. */
 export type Lang = 'en' | 'ne';
@@ -59,14 +61,14 @@ export function resolveLabelLanguages(langs: readonly Lang[] | undefined): reado
  * Supported translation namespaces in V1. New doc types append here AND
  * add a bundle entry to BUNDLES below; the loader is otherwise additive.
  */
-export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'idCard' | 'admitCard' | 'seatPlan';
+export type Namespace = 'common' | 'invoice' | 'receipt' | 'statement' | 'classList' | 'certificate' | 'idCard' | 'admitCard' | 'seatPlan' | 'invigilation';
 
 type Bundle = Record<string, string>;
 type LangBundles = Record<Namespace, Bundle>;
 
 const BUNDLES: Record<Lang, LangBundles> = {
-  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, idCard: enIdCard, admitCard: enAdmitCard, seatPlan: enSeatPlan },
-  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, idCard: neIdCard, admitCard: neAdmitCard, seatPlan: neSeatPlan },
+  en: { common: enCommon, invoice: enInvoice, receipt: enReceipt, statement: enStatement, classList: enClassList, certificate: enCertificate, idCard: enIdCard, admitCard: enAdmitCard, seatPlan: enSeatPlan, invigilation: enInvigilation },
+  ne: { common: neCommon, invoice: neInvoice, receipt: neReceipt, statement: neStatement, classList: neClassList, certificate: neCertificate, idCard: neIdCard, admitCard: neAdmitCard, seatPlan: neSeatPlan, invigilation: neInvigilation },
 };
 
 /** Default fallback language when target language is missing a key. */

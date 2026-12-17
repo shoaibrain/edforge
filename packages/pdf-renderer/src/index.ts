@@ -81,3 +81,5 @@ export { AdmitCardPdf, renderAdmitCardPdf, ADMIT_CARD_PAPERS_PER_HALF_PAGE } fro
 export type { AdmitCardData, AdmitCardDocumentData, AdmitCardPaper } from './documents/AdmitCardPdf';
 export { SeatPlanPdf, renderSeatPlanPdf, roomClasses } from './documents/SeatPlanPdf';
 export type { SeatPlanDocumentData, SeatPlanRoom, SeatPlanSeat } from './documents/SeatPlanPdf';
+export { InvigilationRosterPdf, renderInvigilationRosterPdf } from './documents/InvigilationRosterPdf';
+export type { InvigilationDuty, InvigilationRosterDocumentData } from './documents/InvigilationRosterPdf';

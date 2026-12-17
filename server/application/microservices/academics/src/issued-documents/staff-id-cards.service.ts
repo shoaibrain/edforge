@@ -96,7 +96,7 @@ export class StaffIdCardsService {
   }
 
   /** Active staff of the school through identity's list (its own read rules apply), every page. */
-  private async activeStaff(schoolId: string, role: string | undefined, context: RequestContext): Promise<StaffResponse[]> {
+  async activeStaff(schoolId: string, role: string | undefined, context: RequestContext): Promise<StaffResponse[]> {
     const out: StaffResponse[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < LIST_PAGES_MAX; page++) {

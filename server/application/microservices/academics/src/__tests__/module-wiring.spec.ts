@@ -43,7 +43,8 @@ import { IssuedDocumentsModule } from '../issued-documents/issued-documents.modu
 import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
 import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
 import { IdCardsService } from '../issued-documents/id-cards.service';
-import { AdmitCardsController, IdCardsController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
+import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
+import { InvigilationRosterService } from '../issued-documents/invigilation-roster.service';
 import { SeatPlanService } from '../issued-documents/seat-plan.service';
 import { AdmitCardsService } from '../issued-documents/admit-cards.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
@@ -676,7 +677,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         else expect(providers).toContain(dep);
       }
       expect(providers).toContain(PermissionGuard);
-      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController]);
+      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController]);
     });
 
     it('IssuedDocumentsModule provides every dependency of the staff ID cards service (#1777)', () => {
@@ -697,6 +698,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', SeatPlanService);
       expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService, ExamProgressService]);
+      for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the invigilation roster service (#1782)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', InvigilationRosterService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService, ExamProgressService, StaffIdCardsService]);
       for (const dep of deps) expect(providers).toContain(dep);
     });
 

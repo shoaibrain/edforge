@@ -1,0 +1,10 @@
+{
+  "title": "Invigilation Duty",
+  "date": "Date",
+  "time": "Time",
+  "room": "Room",
+  "invigilators": "Invigilators",
+  "load": "Duties per person",
+  "name": "Name",
+  "duties": "Duties"
+}
