@@ -251,7 +251,7 @@ export class StaffService {
 
     await this.putStaffWithPrimary(client, staff, assignmentWrites, createDto.userId, context);
 
-    this.logger.log(`Staff created: ${staff.firstName} ${staff.lastSurname} (${staffId})`);
+    this.logger.log(`Staff created: ${staffId}`);
     this.staffAssignmentService.announceCreated(assignment, context);
 
     // If staff has a linked user, sync ABAC role assignment

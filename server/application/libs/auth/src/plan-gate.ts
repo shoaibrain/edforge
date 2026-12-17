@@ -40,6 +40,8 @@ export const READONLY_WRITE_ALLOWLIST: readonly RegExp[] = [
   /^(\/finance)?\/schools\/[^/]+\/refunds$/,
   /^(\/finance)?\/schools\/[^/]+\/refunds\/[^/]+\/(approve|reject|process|complete)$/,
   /^(\/finance)?\/schools\/[^/]+\/collection-notes$/,
+  // #1981 — a read-only school can still take a copy of its own data.
+  /^(\/identity)?\/data-exports$/,
 ];
 
 /**

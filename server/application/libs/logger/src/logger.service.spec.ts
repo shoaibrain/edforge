@@ -23,7 +23,8 @@
 import { StructuredLogger } from './logger.service';
 import { EventEmitter } from 'events';
 import { Logger } from '@nestjs/common';
-import { correlationMiddleware, pathWithoutQuery, setInvocationRequestId } from './correlation.middleware';
+import { correlationMiddleware, setInvocationRequestId } from './correlation.middleware';
+import { safeRequestPath } from './mask';
 import { getLogContext, updateLogContext } from './async-context';
 
 describe('#519 — StructuredLogger normalizes structured input', () => {
@@ -190,7 +191,15 @@ describe('correlationMiddleware (#1942)', () => {
     let seen: any;
     correlationMiddleware(fakeReq({}, '/students?name=Asha'), fakeRes(), () => { seen = getLogContext(); });
     expect(seen.requestPath).toBe('/students');
-    expect(pathWithoutQuery('/a/b')).toBe('/a/b');
+    expect(safeRequestPath('/a/b')).toBe('/a/b');
+  });
+
+  it('masks the calendar feed token, the only credential of that route, in the logged path', () => {
+    let seen: any;
+    correlationMiddleware(fakeReq({}, '/calendar-feeds/s3cr3t-token.ics?x=1'), fakeRes(), () => { seen = getLogContext(); });
+    expect(seen.requestPath).toBe('/calendar-feeds/***');
+    expect(safeRequestPath('/identity/calendar-feeds/abc/extra#h')).toBe('/identity/calendar-feeds/***/extra');
+    expect(safeRequestPath('/calendar-feeds')).toBe('/calendar-feeds');
   });
 
   it('writes one summary line on finish with the verified tenant and user added after sign-in', () => {
