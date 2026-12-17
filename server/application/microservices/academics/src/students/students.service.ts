@@ -604,7 +604,7 @@ export class StudentsService {
     if (queued?.length) await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
 
     this.logger.debug(`createStudent: student persisted, studentId=${studentId}, schoolId=${createStudentDto.schoolId}`);
-    this.logger.log(`Student created: ${student.firstName} ${student.lastName} (${studentId})`);
+    this.logger.log(`Student created: ${studentId}`);
 
     // Publish student created event (non-blocking)
     this.eventsService.publishStudentCreated(

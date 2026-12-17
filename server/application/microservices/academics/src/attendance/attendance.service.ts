@@ -18,6 +18,7 @@ import {
   ConflictException,
   ForbiddenException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
 import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
@@ -2236,7 +2237,16 @@ export class AttendanceService {
       );
       if (marks.length) {
         if (!this.policyResolver) throw new Error('AttendanceService: AttendancePolicyResolverService is not provided');
-        const { effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context);
+        let effectiveMode;
+        try {
+          ({ effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context, { strict: true }));
+        } catch (err) {
+          this.logger.warn(`resolveSchoolDay: attendance policy read failed for ${dto.schoolId}: ${(err as Error).message}`);
+          throw new ServiceUnavailableException({
+            code: 'ATTENDANCE_POLICY_UNAVAILABLE',
+            message: 'The school attendance policy could not be read. Try again; nothing was saved.',
+          });
+        }
         sections = seedDayState({ schoolId: dto.schoolId, studentId, date }, effectiveMode, marks.map((m) => ({
           sectionId: m.sectionId, status: m.status, reason: m.reason, environment: m.educationalEnvironment, createdAt: m.createdAt, version: m.version,
         })));

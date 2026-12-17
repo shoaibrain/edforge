@@ -339,6 +339,19 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantConsumeMessages(worker.role);
             serviceErrorFunctions.academicsworker = worker.fn;
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true, enabled: true }));
+            // #1798 — message delivery has its own queue and its own mapping on
+            // this worker, so a 900 s import never holds up a send. Not a new
+            // function: the functions-errors alarm has no free metric slot.
+            // Visibility must cover the worker's timeout, hence workerTimeout.
+            const messaging = new ServiceJobsQueue(this, "MessagingQueue", { serviceName: "messaging", tier: props.tier, workerTimeout });
+            jobDeadLetterQueues.messaging = messaging.deadLetterQueue;
+            jobQueues.messaging = messaging.queue;
+            messaging.queue.grantConsumeMessages(worker.role);
+            messaging.queue.grantSendMessages(worker.role);
+            messaging.queue.grantSendMessages(svc.role);
+            worker.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl);
+            svc.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl);
+            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(messaging.queue, { batchSize: 10, maxConcurrency: 5, reportBatchItemFailures: true, enabled: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
             const academicReconcile = new AcademicReconcile(this, "AcademicReconcile", {
@@ -916,6 +929,7 @@ export class TenantTemplateStack extends cdk.Stack {
     TenantTemplateStack.applyIdentitySchoolPurgeGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyAcademicsFinanceReadGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyPlatformPlanReadGrant(this, info, abacRole);
+    TenantTemplateStack.applyDataExportDownloadGrant(this, info, abacRole);
 
     // Add environment variables for TokenVendingMachine
     info.environment = info.environment || {};
@@ -1424,6 +1438,27 @@ export class TenantTemplateStack extends cdk.Stack {
     );
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     info.environment.PLATFORM_TABLE_NAME = PLATFORM_TABLE_NAME;
+  }
+
+  /**
+   * #1981 sibling — identity signs the download link for a school's own data
+   * export with the caller's TVM session: GetObject only, only under
+   * `tenants/${aws:PrincipalTag/tenant}/data-export/` in the pdfs bucket, so a
+   * link can never reach another tenant's archive or the offboarding ones.
+   * The export function in controlplane-stack writes those objects. No-op for
+   * academics and finance.
+   */
+  static applyDataExportDownloadGrant(scope: Construct, info: ContainerInfo, abacRole: iam.IRole): void {
+    if (info.name !== 'identity') return;
+    const stack = cdk.Stack.of(scope);
+    const bucket = `edforge-pdfs-${stack.account}-${stack.region}`;
+    abacRole.addToPrincipalPolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['s3:GetObject'],
+      resources: [`arn:aws:s3:::${bucket}/tenants/\${aws:PrincipalTag/tenant}/data-export/*`],
+    }));
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    info.environment.DATA_EXPORT_BUCKET = bucket;
   }
 
   /**

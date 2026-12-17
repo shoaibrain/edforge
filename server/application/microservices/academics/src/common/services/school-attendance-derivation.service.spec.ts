@@ -257,3 +257,27 @@ describe('#1661: a day-state left from the day-state path is dropped by a legacy
     expect(ddb.transactWrite).not.toHaveBeenCalled();
   });
 });
+
+describe('#1661: the policy read for an attendance write is strict', () => {
+  it('a day-state write reads the policy strictly and refuses when it fails', async () => {
+    const { service, policyResolver } = makeService({ policy: 'daily_presence' });
+    await expect(service.requiredPolicy('sch-1', 'ten-1', 'user-1', 'jwt')).resolves.toBe('daily_presence');
+    expect(policyResolver.resolveEffectivePolicy).toHaveBeenLastCalledWith('sch-1', expect.anything(), { strict: true });
+    policyResolver.resolveEffectivePolicy.mockRejectedValueOnce(new Error('identity timeout'));
+    await expect(service.requiredPolicy('sch-2', 'ten-1', 'user-1', 'jwt')).rejects.toMatchObject({ response: { code: 'ATTENDANCE_POLICY_UNAVAILABLE' } });
+  });
+
+  it('a legacy derive whose strict read fails writes nothing, caches nothing, and the next save derives', async () => {
+    const { service, ddb, policyResolver } = makeService({ policy: 'daily_presence' });
+    ddb.queryGSI.mockResolvedValue(sectionRecords('present', 'absent', 'absent'));
+    ddb.getItem.mockResolvedValue(schoolRow({ status: 'absent', derivedFrom: 'section_attendance' }));
+    policyResolver.resolveEffectivePolicy.mockRejectedValueOnce(new Error('identity timeout'));
+    await expect(service.deriveSchoolAttendance(...args)).resolves.toBeNull();
+    expect(policyResolver.resolveEffectivePolicy).toHaveBeenLastCalledWith('sch-1', expect.anything(), { strict: true });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+    await service.deriveSchoolAttendance(...args);
+    expect(policyResolver.resolveEffectivePolicy).toHaveBeenCalledTimes(2);
+    expect(ddb.updateItem).toHaveBeenCalledTimes(1);
+  });
+});
