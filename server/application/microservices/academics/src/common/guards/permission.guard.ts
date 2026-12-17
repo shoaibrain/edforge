@@ -183,6 +183,8 @@ export class PermissionGuard implements CanActivate {
         `${cached.allowed ? 'ALLOW' : 'DENY'}: cache=HIT userId=${user.userId} ${permission.resource}:${permission.action} schoolId=${schoolId}`,
       );
       if (!cached.allowed) {
+        // A grant below lets a write through; an archived school refuses it first, as on the uncached path.
+        if (isWrite) await this.assertSchoolNotArchived(user.userId, permission, schoolId, httpContextFor());
         if (await this.sectionStaffGrants(context, request, schoolId)) return true;
         if (await this.portalTimetableGrants(context, request, schoolId)) return true;
         if (await this.wardenGrants(context, request, schoolId)) return true;
