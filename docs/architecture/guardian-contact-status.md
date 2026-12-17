@@ -52,8 +52,8 @@ This note records what was built, where it differs from the ADR, and what is lef
 ## 5. Owner decision requested (DR-005)
 
 Approve the guardian-contact ADR as amended by this note: the as-built storage (sections 1 and 2), the decisions in section 3 and the order in section 4.
-Until approved, no lane starts items 5 to 7. Items 1 to 4 change no storage model and only finish what #1625 shipped.
+Until approved, no lane starts items 5 to 7. Items 1 to 4 finish what #1625 shipped and add no GSI and no table, but two of them change stored data: item 2 adds a field (`livesWith`) to `STUDENT_CONTACT#` rows, and item 3 adds a new key family (`MESSAGE_CONSENT#{contactId}#{channel}#{phoneHash}`) with a dry-run back-fill. Item 1 is read-only; item 4 moves existing row types to the surviving student and adds no new key.
 
 ## 6. Review
 
-R3 verdict: pending.
+R3 verdict at 1778591: not safe to merge, one factual fix (section 5 said items 1 to 4 change no storage model). Fixed in the next commit.
