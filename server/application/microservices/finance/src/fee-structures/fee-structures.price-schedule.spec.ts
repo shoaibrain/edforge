@@ -33,6 +33,10 @@ const FEE = {
   updatedAt: '2026-04-01T00:00:00.000Z',
 };
 const YEARS = [{ yearId: 'ay-1', name: '2083-84', startDate: '2026-04-14', endDate: '2027-04-13' }];
+const TERMS = [
+  { termId: 't1', name: 'First Terminal', sequence: 1, startDate: '2026-04-14', endDate: '2026-08-31' },
+  { termId: 't2', name: 'Second Terminal', sequence: 2, startDate: '2026-09-01', endDate: '2027-04-13' },
+];
 const PENDING = { feeStructureId: 'fs-2', effectiveFrom: '2027-01-15', amount: 5000, taxRate: 0, taxType: 'none' as const };
 
 function harness(row: Record<string, unknown>, opts: { invoices?: unknown[]; owner?: Record<string, unknown> } = {}) {
@@ -47,7 +51,11 @@ function harness(row: Record<string, unknown>, opts: { invoices?: unknown[]; own
       args[3] === 'INVOICE#' ? { items: opts.invoices ?? [], hasMore: false } : { items: [row], hasMore: false }),
   };
   const events = { publishFeeStructureUpdated: jest.fn().mockResolvedValue(undefined), publishFeeStructureVersioned: jest.fn().mockResolvedValue(undefined) };
-  const identity = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getAcademicYears: jest.fn().mockResolvedValue(YEARS) };
+  const identity = {
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    getAcademicYears: jest.fn().mockResolvedValue(YEARS),
+    getTermsForYear: jest.fn().mockResolvedValue(TERMS),
+  };
   const service = new FeeStructuresService(ddb as any, events as any, identity as any);
   return { ddb, service, identity };
 }
@@ -91,6 +99,8 @@ describe('price schedule rules', () => {
     expect(billDateOf('Second Terminal', '2026-05-01', year)).toBe('2026-09-01');
     expect(billDateOf('Term 2', '2026-05-01', year)).toBe('2026-09-01');
     expect(billDateOf('2083-10', '2026-12-17', year)).toBe('2026-09-01');
+    expect(billedThrough('Second Terminal', '2026-05-01', year)).toBe('2027-04-13');
+    expect(billedThrough('First Term', '2026-05-01', year)).toBe('2026-08-31');
   });
 });
 
@@ -123,6 +133,31 @@ describe('FeeStructuresService.update — a new price from a later date', () => 
     // A cancelled bill, or one for an earlier month, does not block it.
     const fine = harness(FEE, { invoices: [invoice({ billingPeriod: '2083-10', status: 'cancelled' }), invoice({ billingPeriod: '2083-08' })] });
     await expect(fine.service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx)).resolves.toBeDefined();
+  });
+
+  it('reads a termly fee\'s bills on the school\'s terms: a term billed through April blocks a change from January', async () => {
+    const termly = { ...FEE, frequency: 'term' };
+    const billed = [invoice({ billingPeriod: 'Second Terminal', issuedDate: '2026-09-05' })];
+    const { ddb, service, identity } = harness(termly, { invoices: billed });
+    await expect(service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx))
+      .rejects.toMatchObject({ response: { code: 'FEE_PRICE_CHANGE_BILLED', invoiceCount: 1 } });
+    expect(identity.getTermsForYear).toHaveBeenCalledWith('school-1', 'ay-1', ctx);
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+
+    const first = harness(termly, { invoices: [invoice({ billingPeriod: 'First Terminal', issuedDate: '2026-04-20' })] });
+    await expect(first.service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx)).resolves.toBeDefined();
+
+    const down = harness(termly, { invoices: billed });
+    down.identity.getTermsForYear.mockResolvedValue(null);
+    await expect(down.service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx))
+      .rejects.toMatchObject({ response: { code: 'IDENTITY_UNAVAILABLE' } });
+    expect(down.ddb.transactWrite).not.toHaveBeenCalled();
+  });
+
+  it('a fee that is not termly never reads the terms', async () => {
+    const { service, identity } = harness(FEE, { invoices: [invoice({ billingPeriod: '2083-08' })] });
+    await service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx);
+    expect(identity.getTermsForYear).not.toHaveBeenCalled();
   });
 
   it('refuses a second waiting change, other fields with it, and a date after the fee ends', async () => {
