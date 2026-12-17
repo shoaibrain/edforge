@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, forEachQueryPage, localIsoDate, queryEveryPage } from '@app/common-utils';
@@ -507,7 +507,10 @@ export class PtmService {
    * `acadPtmOwnTeachers` on a slot needs one, since families book only linked slots.
    */
   private async slotStaffLink(schoolId: string, teacherUserId: string, named: string | undefined, caller: Caller, context: RequestContext): Promise<string | undefined> {
-    const { staffId: linked } = await this.identityClient.getOwnStaffId(teacherUserId, context);
+    const { staffId: linked, failed } = await this.identityClient.getOwnStaffId(teacherUserId, context);
+    if (failed && teacherUserId === context.userId) {
+      throw new ServiceUnavailableException({ code: 'PTM_STAFF_LINK_UNAVAILABLE', message: 'Could not read your staff record; try again' });
+    }
     if (linked) {
       if (named && named !== linked) throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_MISMATCH', message: 'That staff record is not this teacher\'s' });
       return linked;
