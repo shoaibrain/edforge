@@ -53,7 +53,8 @@ export const studentLeaveResponseSchema = z.object({
   toDate: dateSchema,
   days: z.number().int().positive(),
   category: studentLeaveCategorySchema,
-  reason: z.string(),
+  /** Only for the family and the deciders (principal, vice principal, the class teacher). */
+  reason: z.string().optional(),
   status: studentLeaveStatusSchema,
   /** `guardian` when a guardian asked, `school` when staff recorded it for them. */
   requestedVia: z.enum(['guardian', 'school']),
