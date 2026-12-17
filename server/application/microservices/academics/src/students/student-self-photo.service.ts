@@ -13,12 +13,12 @@ import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.e
 import type { Student } from '../common/entities/student.entity';
 import { StudentDocumentsService } from './student-documents.service';
 
-/** The school's local calendar date; an unknown zone falls back to UTC. */
-export function schoolToday(now: Date, timezone: string | undefined): string {
+/** The tenant's local calendar date (`YYYY-MM-DD`); undefined for a zone that does not exist. */
+export function schoolToday(now: Date, timezone: string): string | undefined {
   try {
-    return now.toLocaleDateString('en-CA', { timeZone: timezone || 'UTC' });
+    return now.toLocaleDateString('en-CA', { timeZone: timezone });
   } catch {
-    return now.toISOString().slice(0, 10);
+    return undefined;
   }
 }
 
@@ -62,11 +62,15 @@ export class StudentSelfPhotoService {
     if (!student) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student at the school' });
     }
-    const config = await this.identityClient.getSchoolConfiguration(schoolId, context).catch(() => null);
-    const allowed = studentSelfPhotoUploadAllowed({
+    const [config, timezone] = await Promise.all([
+      this.identityClient.getSchoolConfiguration(schoolId, context).catch(() => null),
+      this.identityClient.getTenantTimezone(context).catch(() => null),
+    ]);
+    const today = timezone ? schoolToday(new Date(), timezone) : undefined;
+    const allowed = today !== undefined && studentSelfPhotoUploadAllowed({
       enabled: config?.features?.studentSelfPhotoUpload,
       birthDate: student.dateOfBirth,
-      today: schoolToday(new Date(), config?.timezone),
+      today,
     });
     if (!allowed) {
       throw new ForbiddenException({ code: 'STUDENT_SELF_PHOTO_NOT_ALLOWED', message: 'Photo upload by students is not available for this student' });
