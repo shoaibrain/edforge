@@ -45,6 +45,9 @@ export const ledgerAuditActionEnum = z.enum([
   'fee_structure.updated',
   'fee_structure.versioned',
   'fee_structure.deleted',
+  // #1512: a new price from a later date, and its cancellation.
+  'fee_structure.price_scheduled',
+  'fee_structure.price_change_cancelled',
   'discount_rule.created',
   'discount_rule.updated',
   'discount_rule.deleted',

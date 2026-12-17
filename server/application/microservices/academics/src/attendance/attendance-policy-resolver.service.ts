@@ -32,9 +32,16 @@ export class AttendancePolicyResolverService {
     private readonly tenantMetadataReader: TenantMetadataReaderService,
   ) {}
 
+  /**
+   * `strict` (attendance writes): a failed school-config or archetype read
+   * throws instead of falling back to the archetype or platform default, so a
+   * transient identity error can't count a school's day under the wrong policy
+   * or get cached as if it were the school's choice (#1661).
+   */
   async resolveEffectivePolicy(
     schoolId: string | undefined,
     context: RequestContext,
+    opts: { strict?: boolean } = {},
   ): Promise<AttendancePolicyResponseDto> {
     // 1. School-level override (inherited from the tenant default at create time).
     let schoolPolicy: AttendancePolicy | undefined;
@@ -45,6 +52,7 @@ export class AttendancePolicyResolverService {
       schoolPolicy = coerceAttendancePolicy(config?.attendancePolicy);
       schoolCounting = (config as { attendanceCounting?: unknown } | null)?.attendanceCounting;
     } catch (err) {
+      if (opts.strict) throw err;
       this.logger.warn(`resolveEffectivePolicy: school config read failed for ${schoolId}; ignoring: ${err}`);
     }
 
@@ -53,6 +61,7 @@ export class AttendancePolicyResolverService {
     try {
       archetype = await this.tenantMetadataReader.getArchetype(context.tenantId);
     } catch (err) {
+      if (opts.strict) throw err;
       this.logger.warn(`resolveEffectivePolicy: archetype read failed for tenant ${context.tenantId}; degrading to platform default: ${err}`);
       archetype = undefined;
     }
