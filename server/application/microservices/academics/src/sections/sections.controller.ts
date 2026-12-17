@@ -194,6 +194,7 @@ export class SectionsController {
     @Res({ passthrough: true }) res?: Response,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('cover') cover?: string,
   ): Promise<SectionListResponseDto | SectionTimetableResponseDto | SectionTimetableRangeResponseDto | SectionAttentionResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
@@ -228,7 +229,7 @@ export class SectionsController {
     if (view !== undefined) {
       const parsed = sectionTimetableQuerySchema.safeParse({
         schoolId, view, date, teacher, staffId, studentId, sectionId, academicYearId: academicYearId || undefined,
-        scope, ...(scope === 'school' && { limit: limit || undefined, cursor: cursor || undefined }),
+        scope, ...(scope === 'school' && { limit: limit || undefined, cursor: cursor || undefined }), cover: cover || undefined,
       });
       if (!parsed.success) {
         throw new BadRequestException({
