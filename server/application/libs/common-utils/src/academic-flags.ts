@@ -54,6 +54,7 @@ export const ACADEMIC_FLAGS = {
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
+  acadExamSetupPreview: 'academics',
   acadRolloverSections: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
