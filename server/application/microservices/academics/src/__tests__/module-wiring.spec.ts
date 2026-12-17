@@ -224,6 +224,12 @@ const consumerModules = [
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
+  // #1778 — student leave requests; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
+  // #1947 — residential life; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: ResidentialModule, name: 'ResidentialModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -347,6 +353,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'ResidentialModule' &&
         m.name !== 'StudentLeaveModule',
         m.name !== 'ExamSetupPreviewModule',
+        m.name !== 'StudentLeaveModule',
+        m.name !== 'ResidentialModule',
     );
 
     it.each(writePathModules)(
