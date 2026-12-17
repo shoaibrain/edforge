@@ -294,6 +294,8 @@ export const FinanceErrors = {
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
+  // A route behind a finance runtime switch that is off for the tenant (404).
+  FEATURE_DISABLED: 'FEATURE_DISABLED',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];
