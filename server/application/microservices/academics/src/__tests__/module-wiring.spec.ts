@@ -34,6 +34,8 @@ import { TransportModule } from '../transport/transport.module';
 import { TransportService } from '../transport/transport.service';
 import { TransportController } from '../transport/transport.controller';
 import { FinanceFeeReader } from '../transport/finance-fee-reader';
+import { BusTrackingService } from '../transport/bus-tracking.service';
+import { BusTrackingController } from '../transport/bus-tracking.controller';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -648,6 +650,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [TransportService, FinanceFeeReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(TransportController);
       expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader]);
+    });
+
+    it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
+      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
     it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {
