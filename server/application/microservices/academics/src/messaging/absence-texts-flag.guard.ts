@@ -10,8 +10,8 @@ import { messagingOn } from './messaging-common';
 @Injectable()
 export class AbsenceTextsFlagGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const tenantId: unknown = context.switchToHttp().getRequest<{ user?: { tenantId?: unknown } }>().user?.tenantId;
-    if (typeof tenantId === 'string' && tenantId && (await messagingOn('acadAbsenceTexts', tenantId))) return true;
+    const user = context.switchToHttp().getRequest<{ user?: { tenantId?: unknown } }>().user;
+    if (user && typeof user.tenantId === 'string' && user.tenantId && (await messagingOn('acadAbsenceTexts', user.tenantId))) return true;
     throw new NotFoundException('Cannot find resource');
   }
 }
