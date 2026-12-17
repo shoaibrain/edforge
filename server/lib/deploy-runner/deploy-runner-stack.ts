@@ -146,6 +146,13 @@ export class DeployRunnerStack extends cdk.Stack {
               resources: [`arn:${partition}:dynamodb:*:${account}:table/edforge-*`],
             }),
             new iam.PolicyStatement({
+              // MODE=inspect cost and logs: the bill by service and usage type, and log-group sizes.
+              // Neither returns request, log-line or tenant data.
+              sid: 'ReadCostAndLogSizesForInspect',
+              actions: ['ce:GetCostAndUsage', 'logs:DescribeLogGroups'],
+              resources: ['*'],
+            }),
+            new iam.PolicyStatement({
               sid: 'ReadOwnBuildsForDiffFirstGate',
               actions: ['codebuild:BatchGetBuilds'],
               resources: [projectArn],
