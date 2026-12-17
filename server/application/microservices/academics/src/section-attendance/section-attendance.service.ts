@@ -53,7 +53,8 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
 import { staffOnDate } from '../sections/section-staff';
@@ -131,9 +132,17 @@ export class SectionAttendanceService {
 
   private writer?: AttendanceDayWriter;
 
-  /** ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes through the day-state protocol. */
-  private dayStateOn(context: RequestContext): Promise<boolean> {
-    return academicFlagOn('acadDayState', context.tenantId);
+  private gate?: CutoverGate;
+
+  /**
+   * ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes
+   * through the day-state protocol; #1661: only once the tenant's cutover gate
+   * is recorded, so enforcement cannot start before the parity run passes.
+   */
+  private async dayStateOn(context: RequestContext): Promise<boolean> {
+    if (!(await academicFlagOn('acadDayState', context.tenantId))) return false;
+    this.gate ??= new CutoverGate(this.dynamoDBClient);
+    return this.gate.isOpen(await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), context.tenantId);
   }
 
   private async writeDay(
@@ -778,11 +787,15 @@ export class SectionAttendanceService {
     );
 
     await this.refreshTaken(client, context, existing.schoolId, sectionId, date);
-    // Re-derive school attendance after status update (fire-and-forget)
-    this.derivationService.deriveSchoolAttendance(
-      context.tenantId, studentId, existing.schoolId,
-      date, context.jwtToken, context.userId,
-    ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
+    // Re-derive school attendance after a mark change (fire-and-forget). Times
+    // and notified flags do not touch the day; deriving then would also drop a
+    // valid day-state on a tenant on the day-state path (#1661).
+    if (dayFields) {
+      this.derivationService.deriveSchoolAttendance(
+        context.tenantId, studentId, existing.schoolId,
+        date, context.jwtToken, context.userId,
+      ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
+    }
 
     return sectionAttendanceEntityToDto(updated || existing);
   }
@@ -966,8 +979,14 @@ export class SectionAttendanceService {
     const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    // A station clock running ahead must not mark tomorrow; past days stay open so offline queues still drain.
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null) ?? null);
     const weeks = new Map<string, { week: number[] | null } | { code: string }>();
     for (const date of new Set(dto.scans.map((s) => s.date))) {
+      if (date > today) {
+        weeks.set(date, { code: 'ATTENDANCE_SCAN_FUTURE_DATE' });
+        continue;
+      }
       try {
         weeks.set(date, { week: await this.validateInstructionalDay(dto.schoolId, date, context) });
       } catch (error) {

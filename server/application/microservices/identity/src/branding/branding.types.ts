@@ -12,7 +12,7 @@ import { schoolBrandingSchema, type SchoolBrandingDto } from '@aibrains/shared-t
  * here requires extending ASSET_MIME_ALLOWLIST + ASSET_MAX_BYTES below and
  * the corresponding fields in `schoolBrandingSchema`.
  */
-export const BRANDING_ASSET_TYPES = ['logo', 'signature', 'letterhead'] as const;
+export const BRANDING_ASSET_TYPES = ['logo', 'signature', 'letterhead', 'seal'] as const;
 export type BrandingAssetType = (typeof BRANDING_ASSET_TYPES)[number];
 
 /**
@@ -25,12 +25,14 @@ export const ASSET_MIME_ALLOWLIST: Record<BrandingAssetType, readonly string[]> 
   logo: ['image/png', 'image/jpeg'],
   signature: ['image/png', 'image/jpeg'],
   letterhead: ['image/png', 'image/jpeg', 'application/pdf'],
+  seal: ['image/png', 'image/jpeg'],
 };
 
 export const ASSET_MAX_BYTES: Record<BrandingAssetType, number> = {
   logo: 2 * 1024 * 1024,
   signature: 1 * 1024 * 1024,
   letterhead: 5 * 1024 * 1024,
+  seal: 1 * 1024 * 1024,
 };
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -80,6 +82,9 @@ export interface BrandingAssetUrls {
   logo?: string;
   principalSignature?: string;
   letterheadBackground?: string;
+  seal?: string;
+  /** Signature image URL per signatory id. */
+  signatories?: Record<string, string>;
 }
 
 export interface BrandingResponse {
