@@ -8,10 +8,11 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { PeopleTagsModule } from '../people-tags/people-tags.module';
 
-/** #1779 — the school notice board. See __tests__/module-wiring.spec.ts. */
+/** #1779 — the school notice board; tag and group audiences come from PeopleTagsModule. See __tests__/module-wiring.spec.ts. */
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, PeopleTagsModule],
   controllers: [NoticesController],
   providers: [NoticesService, DynamoDBClientService, IdentityClientService, PermissionGuard, DataScopeService, AcademicAuditService],
 })
