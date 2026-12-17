@@ -39,6 +39,9 @@ import { BusTrackingController } from '../transport/bus-tracking.controller';
 import { LibraryModule } from '../library/library.module';
 import { LibraryService } from '../library/library.service';
 import { LibraryController } from '../library/library.controller';
+import { DevicesModule } from '../devices/devices.module';
+import { DevicesService } from '../devices/devices.service';
+import { DevicesController } from '../devices/devices.controller';
 import { FinanceInvoiceReader } from '../library/finance-invoice-reader';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
@@ -185,6 +188,9 @@ const consumerModules = [
   // #1936 — the library; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: LibraryModule, name: 'LibraryModule' },
+  // #1934 follow-up — attendance devices; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: DevicesModule, name: 'DevicesModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -310,6 +316,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'MessagingModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&
+        m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'ResidentialModule',
@@ -693,6 +700,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [LibraryService, FinanceInvoiceReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
       expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceInvoiceReader]);
+    });
+
+    it('DevicesModule provides the devices service with its scope, audit and identity readers (#1934 follow-up)', () => {
+      const providers = getModuleProviders(DevicesModule);
+      for (const dep of [DevicesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', DevicesModule)).toContain(DevicesController);
+      expect(Reflect.getMetadata('design:paramtypes', DevicesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
     it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {

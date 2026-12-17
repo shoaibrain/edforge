@@ -51,6 +51,7 @@ export const ACADEMIC_FLAGS = {
   acadTransport: 'academics',
   acadBusTracking: 'academics',
   acadQrScan: 'academics',
+  acadDevices: 'academics',
   acadLibrary: 'academics',
   acadRolloverSections: 'academics',
   acadGradeBandOverlap: 'identity',
