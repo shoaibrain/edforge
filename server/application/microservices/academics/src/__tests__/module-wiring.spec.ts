@@ -121,6 +121,8 @@ import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
 import { ImportMappingsController } from '../students/import-mappings.controller';
+import { InquiriesController } from '../inquiries/inquiries.controller';
+import { InquiriesService } from '../inquiries/inquiries.service';
 import { StudentMergeService } from '../students/student-merge.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
@@ -571,6 +573,19 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('FamiliesModule provides ContactsService and every dependency it injects (#1625)', () => {
       const providers = getModuleProviders(FamiliesModule);
       for (const dep of [FamiliesService, ContactsService, AcademicAuditService, DynamoDBClientService, DataScopeService, GuardianDirectoryService]) expect(providers).toContain(dep);
+    });
+  });
+
+  describe('InquiriesService wiring (#1938)', () => {
+    it('StudentsModule provides InquiriesService beside AdmissionsService and registers its controller', () => {
+      const providers = getModuleProviders(StudentsModule);
+      for (const dep of [InquiriesService, AdmissionsService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) {
+        expect(providers).toContain(dep);
+      }
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(InquiriesController);
+      expect(Reflect.getMetadata('design:paramtypes', InquiriesService)).toEqual(
+        [DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AdmissionsService],
+      );
     });
   });
 
