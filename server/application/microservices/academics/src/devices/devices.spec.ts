@@ -2,7 +2,7 @@
  * #1934 follow-up — attendance devices: keys, credential numbers and who may map them.
  */
 import { DeviceKeys, deviceKeyMatches, hashDeviceKey, newDeviceKey, normaliseCredential } from './devices-rules';
-import { createDeviceSchema, setCredentialSchema } from './devices.dto';
+import { createDeviceSchema, setDeviceCredentialSchema } from '@aibrains/shared-types';
 import { DevicesService } from './devices.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -61,8 +61,8 @@ describe('device rules', () => {
   it('bodies: a device reads at least one kind; only cards and enrolment numbers are mapped by hand', () => {
     expect(createDeviceSchema.safeParse({ schoolId: SCHOOL, label: 'Gate', accepts: [] }).success).toBe(false);
     expect(createDeviceSchema.safeParse({ schoolId: SCHOOL, label: 'Gate', accepts: ['iris'] }).success).toBe(false);
-    expect(setCredentialSchema.safeParse({ schoolId: SCHOOL, kind: 'qr', value: 'x', personType: 'student', personId: STUDENT }).success).toBe(false);
-    expect(setCredentialSchema.safeParse({ schoolId: SCHOOL, kind: 'biometric_id', value: '17', personType: 'staff', personId: STAFF, template: 'x' }).success).toBe(false);
+    expect(setDeviceCredentialSchema.safeParse({ schoolId: SCHOOL, kind: 'qr', value: 'x', personType: 'student', personId: STUDENT }).success).toBe(false);
+    expect(setDeviceCredentialSchema.safeParse({ schoolId: SCHOOL, kind: 'biometric_id', value: '17', personType: 'staff', personId: STAFF, template: 'x' }).success).toBe(false);
   });
 });
 

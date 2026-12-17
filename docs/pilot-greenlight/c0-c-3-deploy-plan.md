@@ -58,7 +58,7 @@ npx tsc --noEmit
 
 ```bash
 AWS_PROFILE=prod aws sts get-caller-identity --query Account --output text
-# expected: 257526644020   (per CLAUDE.md prod account)
+# expected: 000000000000   (per CLAUDE.md prod account)
 
 AWS_PROFILE=prod aws configure get region
 # expected: ap-south-1     (per CLAUDE.md prod region)
@@ -334,7 +334,7 @@ Plus the most-recent baseline:
 
 ```bash
 export ADMIN_TOKEN="$(tr -d '\n\r ' < /private/tmp/c0-c-3-prod-jwt.txt)"
-export API_BASE="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"
+export API_BASE="https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod"
 export TENANT_ID="<dev-pabson-primary tenantId>"
 
 TS=$(date +%Y%m%d-%H%M%S)
@@ -391,7 +391,7 @@ Once Phase 4 passes:
 
 Before any `aws --profile prod ...` command runs:
 
-- [ ] Confirm pre-deploy gate 1.4 (account = 257526644020, region = ap-south-1).
+- [ ] Confirm pre-deploy gate 1.4 (account = 000000000000, region = ap-south-1).
 - [ ] Confirm `IDENTITY_ROLLBACK_TAG` (latest known-good identity image tag) — recorded for the rollback path.
 - [ ] Provide prod TenantAdmin JWT for `dev-pabson-primary` tenant, written to `/private/tmp/c0-c-3-prod-jwt.txt`.
 - [ ] Authorize me to execute Section 2 (Phase 1 identity deploy). I will not proceed past Phase 1 without an explicit "academics + finance: GO" after the Phase 2 verification window.

@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { parseStudentCardCode } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -9,8 +10,9 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import type { RequestContext } from '../common/entities/base.entity';
 import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRoute, TransportVehicle } from './transport.service';
-import { BUS_LOCATION_CONSENT_VERSION, BusKeys, fixStale, newestUsableFix, tripExpiry, tripOver, type LocationFix } from './bus-tracking-rules';
-import type { GrantBusConsentBody, StartTripBody, TripLocationsBody } from './bus-tracking.dto';
+import { BusKeys, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
+import { BusAlertsService } from './bus-alerts.service';
+import { BUS_LOCATION_CONSENT_VERSION, type BoardingScansDto, type GrantBusConsentDto, type LocationFix, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
 
 export interface BusConsent {
   tenantId: string;
@@ -44,6 +46,8 @@ export interface LiveTrip {
   headingDeg?: number;
   speedKmh?: number;
   recordedAt?: string;
+  /** Stops whose near-stop alert this trip has sent. */
+  alertedStops?: Set<string>;
   ttl: number;
 }
 
@@ -57,6 +61,28 @@ export interface TripView {
   stale: boolean;
 }
 
+export interface Ride {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'TRANSPORT_RIDE';
+  schoolId: string;
+  routeId: string;
+  tripId: string;
+  studentId: string;
+  direction: LiveTrip['direction'];
+  boardedAt?: string;
+  droppedAt?: string;
+  ttl: number;
+}
+
+export interface BoardingScanResult {
+  mutationId: string;
+  studentId?: string;
+  /** `recorded` wrote the time; `kept` means an earlier boarding (or later drop) was already there. */
+  result: 'recorded' | 'kept' | 'refused';
+  code?: string;
+}
+
 export interface StudentBusView {
   studentId: string;
   routeId: string;
@@ -65,6 +91,8 @@ export interface StudentBusView {
   dropStopId: string;
   stops: TransportRoute['stops'];
   trip: TripView | null;
+  /** On the running trip: when the child got on and off, from the driver's card scans. */
+  ride: { boardedAt?: string; droppedAt?: string } | null;
 }
 
 /**
@@ -80,6 +108,7 @@ export class BusTrackingService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly identityClient: IdentityClientService,
+    private readonly alerts: BusAlertsService,
   ) {}
 
   // ── the driver's consent ────────────────────────────────────────────────
@@ -91,7 +120,7 @@ export class BusTrackingService {
     return { consentVersion: BUS_LOCATION_CONSENT_VERSION, consent: row };
   }
 
-  async grantConsent(body: GrantBusConsentBody, context: RequestContext): Promise<BusConsent> {
+  async grantConsent(body: GrantBusConsentDto, context: RequestContext): Promise<BusConsent> {
     const client = await this.open(context);
     const staffId = await this.ownStaffId(body.schoolId, context);
     const now = new Date().toISOString();
@@ -133,7 +162,7 @@ export class BusTrackingService {
    * route names none, its vehicle's driver) with consent given may start one;
    * a trip still running on the route is refused unless it is past its length.
    */
-  async startTrip(routeId: string, body: StartTripBody, context: RequestContext): Promise<TripView> {
+  async startTrip(routeId: string, body: StartTripDto, context: RequestContext): Promise<TripView> {
     const { schoolId } = body;
     const client = await this.open(context);
     const staffId = await this.ownStaffId(schoolId, context);
@@ -187,7 +216,7 @@ export class BusTrackingService {
    * started and only when newer than the fix held. No audit row per fix: the
    * position is not a record, and the write is the only cost of a ping.
    */
-  async recordLocations(routeId: string, tripId: string, body: TripLocationsBody, context: RequestContext): Promise<{ kept: boolean }> {
+  async recordLocations(routeId: string, tripId: string, body: TripLocationsDto, context: RequestContext): Promise<{ kept: boolean }> {
     const { schoolId } = body;
     const client = await this.open(context);
     const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);
@@ -221,7 +250,73 @@ export class BusTrackingService {
       if ((error as { name?: string }).name === 'ConditionalCheckFailedException') return { kept: false };
       throw error;
     }
+    await this.alerts.fixKept(client, context, trip, fix);
     return { kept: true };
+  }
+
+  /**
+   * The trip's driver scans riders' ID cards as they get on and off (C4.7,
+   * the gate's QR code). Only a rider of this route is recorded; the first
+   * boarding and the last drop of the trip are kept, so a resent queue or a
+   * double scan changes nothing. Each recorded time is audited, which is
+   * what guardian alerts (C4.5) follow. No position and no roll-call mark.
+   */
+  async recordBoarding(routeId: string, tripId: string, body: BoardingScansDto, context: RequestContext): Promise<{ results: BoardingScanResult[] }> {
+    const { schoolId } = body;
+    const client = await this.open(context);
+    const trip = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true);
+    const now = new Date();
+    if (!trip || trip.tripId !== tripId || tripOver(trip.startedAt, now)) throw tripEnded(routeId, tripId);
+    if (trip.driverUserId !== context.userId) {
+      throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip can scan its riders', meta: { tripId } });
+    }
+    const riders = new Map<string, boolean>();
+    const results: BoardingScanResult[] = [];
+    for (const scan of body.scans) {
+      const refused = (code: string, studentId?: string): BoardingScanResult => ({ mutationId: scan.mutationId, ...(studentId && { studentId }), result: 'refused', code });
+      const studentId = parseStudentCardCode(scan.code);
+      if (!studentId) { results.push(refused('TRANSPORT_SCAN_CODE_INVALID')); continue; }
+      if (!scanTimeUsable(scan.at, trip.startedAt, now)) { results.push(refused('TRANSPORT_SCAN_TIME_OUTSIDE_TRIP', studentId)); continue; }
+      if (!riders.has(studentId)) {
+        riders.set(studentId, !!(await this.dynamoDb.getItem(client, context.tenantId, TransportKeys.rider(schoolId, routeId, studentId), true)));
+      }
+      if (!riders.get(studentId)) { results.push(refused('TRANSPORT_SCAN_NOT_ON_ROUTE', studentId)); continue; }
+      results.push({ mutationId: scan.mutationId, studentId, result: await this.writeRide(client, trip, studentId, scan, context) });
+    }
+    return { results };
+  }
+
+  private async writeRide(
+    client: DynamoDBDocumentClient, trip: LiveTrip, studentId: string,
+    scan: BoardingScansDto['scans'][number], context: RequestContext,
+  ): Promise<'recorded' | 'kept'> {
+    const at = new Date(scan.at).toISOString();
+    const field = scan.event === 'boarded' ? 'boardedAt' : 'droppedAt';
+    // The first boarding and the last drop win, whatever order a queue arrives in.
+    const keeps = scan.event === 'boarded' ? '#f > :at' : '#f < :at';
+    try {
+      const outcome = await this.audit.commit(client, context, [{ Update: {
+        TableName: this.table(),
+        Key: this.key(context, BusKeys.ride(trip.schoolId, trip.tripId, studentId)),
+        UpdateExpression: 'SET #f = :at, entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, studentId = :student, direction = :dir, #ttl = :ttl',
+        ConditionExpression: `attribute_not_exists(#f) OR ${keeps}`,
+        ExpressionAttributeNames: { '#f': field, '#ttl': 'ttl' },
+        ExpressionAttributeValues: {
+          ':at': at, ':type': 'TRANSPORT_RIDE', ':school': trip.schoolId, ':route': trip.routeId, ':trip': trip.tripId,
+          ':student': studentId, ':dir': trip.direction, ':ttl': rideExpiry(trip.startedAt),
+        },
+      } }], [{
+        schoolId: trip.schoolId, mutationId: scan.mutationId,
+        action: scan.event === 'boarded' ? 'TRANSPORT_STUDENT_BOARDED' : 'TRANSPORT_STUDENT_DROPPED',
+        target: { type: 'student', id: studentId }, after: { routeId: trip.routeId, tripId: trip.tripId, direction: trip.direction, at },
+      }]);
+      if (outcome !== 'committed') return 'kept';
+    } catch (error) {
+      if (failedAt(error, 0)) return 'kept';
+      throw error;
+    }
+    await this.alerts.rideRecorded(client, context, trip, studentId, scan.event, at);
+    return 'recorded';
   }
 
   /** The driver ends the trip, or a transport manager ends a trip left running; the position is deleted. */
@@ -275,11 +370,16 @@ export class BusTrackingService {
     ]);
     if (!route) return null;
     const now = new Date();
+    const running = trip && !tripOver(trip.startedAt, now) ? trip : null;
+    const ride = running
+      ? await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(schoolId, running.tripId, studentId), true)
+      : null;
     return {
       studentId, routeId: route.routeId, routeName: route.name,
       pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
       // Classroom scope (teachers) gets the route but not the live position; see bus-tracking-rules.
-      trip: scope.type !== 'section' && trip && !tripOver(trip.startedAt, now) ? view(trip, now) : null,
+      trip: scope.type !== 'section' && running ? view(running, now) : null,
+      ride: ride ? { ...(ride.boardedAt && { boardedAt: ride.boardedAt }), ...(ride.droppedAt && { droppedAt: ride.droppedAt }) } : null,
     };
   }
 

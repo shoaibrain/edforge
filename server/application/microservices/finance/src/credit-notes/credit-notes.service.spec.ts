@@ -71,6 +71,7 @@ function build(roles: string[] = ['Principal']) {
   const identity = {
     getStudentInfo: jest.fn(async (studentId: string, c: { schoolId?: string }) => ({ studentId, schoolId: c.schoolId })),
     getSchoolRoles: jest.fn().mockResolvedValue(roles),
+    getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
   };
   const service = new CreditNotesService(ddb as any, {} as any, identity as any, {} as any);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);

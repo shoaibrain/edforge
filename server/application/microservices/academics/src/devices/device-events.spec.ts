@@ -1,9 +1,8 @@
 /**
  * #1934 follow-up — device reads become present marks through the QR scan path.
  */
-import { studentCardCode } from '@aibrains/shared-types';
+import { deviceEventBatchSchema, studentCardCode } from '@aibrains/shared-types';
 import { DeviceKeys, deviceEventMutationId, localDateTime, newDeviceKey, punchExpiry } from './devices-rules';
-import { deviceEventBatchSchema } from './devices.dto';
 import { DeviceEventsService } from './device-events.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';

@@ -7,8 +7,15 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
-import { DeviceKeys, failedAt, newDeviceKey, normaliseCredential, type CredentialKind, type MappedKind, type PersonType } from './devices-rules';
-import type { CreateDeviceBody, SetCredentialBody, UpdateDeviceBody } from './devices.dto';
+import { DeviceKeys, failedAt, newDeviceKey, normaliseCredential } from './devices-rules';
+import type {
+  CreateDeviceDto,
+  DeviceCredentialKind,
+  DeviceMappedKind,
+  DevicePersonType,
+  SetDeviceCredentialDto,
+  UpdateDeviceDto,
+} from '@aibrains/shared-types';
 
 export interface DeviceRow {
   tenantId: string;
@@ -18,7 +25,7 @@ export interface DeviceRow {
   deviceId: string;
   label: string;
   location?: string;
-  accepts: CredentialKind[];
+  accepts: DeviceCredentialKind[];
   status: 'active' | 'retired';
   keyHash: string;
   keyHint: string;
@@ -36,7 +43,7 @@ export interface PunchRow {
   entityKey: string;
   schoolId: string;
   date: string;
-  personType: PersonType;
+  personType: DevicePersonType;
   personId: string;
   firstIn?: string;
   firstInAt?: string;
@@ -62,9 +69,9 @@ export interface CredentialRow {
   entityKey: string;
   entityType: 'DEVICE_CRED' | 'DEVICE_CRED_OF';
   schoolId: string;
-  kind: MappedKind;
+  kind: DeviceMappedKind;
   value: string;
-  personType: PersonType;
+  personType: DevicePersonType;
   personId: string;
   createdAt: string;
   createdBy: string;
@@ -96,7 +103,7 @@ export class DevicesService {
   }
 
   /** The key is in this answer only; EdForge keeps its hash. */
-  async create(body: CreateDeviceBody, context: RequestContext): Promise<{ device: DeviceView; deviceKey: string }> {
+  async create(body: CreateDeviceDto, context: RequestContext): Promise<{ device: DeviceView; deviceKey: string }> {
     const client = await this.open(context);
     const deviceId = randomUUID();
     const key = newDeviceKey();
@@ -113,7 +120,7 @@ export class DevicesService {
     return { device: deviceView(row), deviceKey: key.key };
   }
 
-  async update(deviceId: string, body: UpdateDeviceBody, context: RequestContext): Promise<DeviceView> {
+  async update(deviceId: string, body: UpdateDeviceDto, context: RequestContext): Promise<DeviceView> {
     const client = await this.open(context);
     const current = await this.load(client, body.schoolId, deviceId, context);
     const { schoolId, version, location, ...changes } = body;
@@ -142,7 +149,7 @@ export class DevicesService {
 
   // ── credentials ─────────────────────────────────────────────────────────
 
-  async credentialsOf(schoolId: string, personType: PersonType, personId: string, context: RequestContext): Promise<{ items: CredentialView[] }> {
+  async credentialsOf(schoolId: string, personType: DevicePersonType, personId: string, context: RequestContext): Promise<{ items: CredentialView[] }> {
     const client = await this.open(context);
     await this.personAllowed(schoolId, personType, personId, context);
     const rows = await this.every<CredentialRow>(client, context, DeviceKeys.credentialsOfPrefix(schoolId, personType, personId));
@@ -154,7 +161,7 @@ export class DevicesService {
    * school: a number already mapped to someone else is 409 until removed there.
    * Mapping the same number to the same person again changes nothing.
    */
-  async setCredential(body: SetCredentialBody, context: RequestContext): Promise<CredentialView> {
+  async setCredential(body: SetDeviceCredentialDto, context: RequestContext): Promise<CredentialView> {
     const client = await this.open(context);
     const value = this.valueOf(body.value);
     await this.personAllowed(body.schoolId, body.personType, body.personId, context);
@@ -174,7 +181,7 @@ export class DevicesService {
     return credentialView(base as CredentialRow);
   }
 
-  async removeCredential(schoolId: string, kind: MappedKind, raw: string, context: RequestContext): Promise<void> {
+  async removeCredential(schoolId: string, kind: DeviceMappedKind, raw: string, context: RequestContext): Promise<void> {
     const client = await this.open(context);
     const value = this.valueOf(raw);
     const current = await this.dynamoDb.getItem<CredentialRow>(client, context.tenantId, DeviceKeys.credential(schoolId, kind, value), true);
@@ -194,7 +201,7 @@ export class DevicesService {
   // ── helpers ─────────────────────────────────────────────────────────────
 
   /** A student must be in the caller's scope at the school; a staff member needs `staff:edit` too. */
-  private async personAllowed(schoolId: string, personType: PersonType, personId: string, context: RequestContext): Promise<void> {
+  private async personAllowed(schoolId: string, personType: DevicePersonType, personId: string, context: RequestContext): Promise<void> {
     if (personType === 'student') {
       const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
       if (!(await this.dataScope.checkStudentInScope(scope, personId, context))) {
@@ -217,7 +224,7 @@ export class DevicesService {
    * exit per person. Students: only those in the caller's scope. Staff: needs
    * permission to edit staff, like mapping a staff card.
    */
-  async punches(schoolId: string, date: string, personType: PersonType, context: RequestContext): Promise<{ items: PunchView[] }> {
+  async punches(schoolId: string, date: string, personType: DevicePersonType, context: RequestContext): Promise<{ items: PunchView[] }> {
     const client = await this.open(context);
     let keep: (row: PunchRow) => boolean = () => true;
     if (personType === 'staff') {

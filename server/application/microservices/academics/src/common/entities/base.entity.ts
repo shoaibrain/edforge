@@ -501,6 +501,20 @@ export const EntityKeyBuilder = {
     warnIfMissing('reminderMarker', { schoolId, reason, sectionId, date });
     return `MESSAGE_REMINDER#${schoolId}#${reason}#${sectionId}#${date}`;
   },
+  /** #1798 — a system message to families or staff (nudge, alert, reminder). */
+  systemMessage: (schoolId: string, sendId: string): string => {
+    warnIfMissing('systemMessage', { schoolId, sendId });
+    return `SYS_MSG#${schoolId}#${sendId}`;
+  },
+  /** One person's in-app copy of a system message, newest first. */
+  systemInbox: (party: string, schoolId: string, at: string, sendId: string): string => {
+    warnIfMissing('systemInbox', { party, schoolId, at, sendId });
+    return `SYS_INBOX#${party}#${schoolId}#${String(9_999_999_999_999 - Date.parse(at)).padStart(13, '0')}#${sendId}`;
+  },
+  systemInboxPrefix: (party: string, schoolId: string): string => {
+    warnIfMissing('systemInboxPrefix', { party, schoolId });
+    return `SYS_INBOX#${party}#${schoolId}#`;
+  },
   /** One person's delivery marker for one send; written with attribute_not_exists before any channel step. */
   messageDelivery: (schoolId: string, sendRef: string, party: string): string => {
     warnIfMissing('messageDelivery', { schoolId, sendRef, party });
