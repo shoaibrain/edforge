@@ -83,6 +83,9 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  // #1778 — a guardian form and one student's response to it
+  | 'GUARDIAN_FORM'
+  | 'FORM_RESPONSE'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -535,6 +538,18 @@ export const EntityKeyBuilder = {
   messageConsentPrefix: (studentId: string): string => {
     warnIfMissing('messageConsentPrefix', { studentId });
     return `MESSAGE_CONSENT#${studentId}#`;
+  },
+  guardianForm: (schoolId: string, formId: string): string => {
+    warnIfMissing('guardianForm', { schoolId, formId });
+    return `FORM#${schoolId}#${formId}`;
+  },
+  formResponse: (schoolId: string, formId: string, studentId: string): string => {
+    warnIfMissing('formResponse', { schoolId, formId, studentId });
+    return `FORM_RESPONSE#${schoolId}#${formId}#${studentId}`;
+  },
+  formResponsePrefix: (schoolId: string, formId: string): string => {
+    warnIfMissing('formResponsePrefix', { schoolId, formId });
+    return `FORM_RESPONSE#${schoolId}#${formId}#`;
   },
 };
 
