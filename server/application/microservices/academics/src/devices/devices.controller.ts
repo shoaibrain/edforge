@@ -5,13 +5,14 @@ import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { DevicesService } from './devices.service';
-import { CreateDeviceDto, CredentialQueryDto, DeviceSchoolQueryDto, RemoveCredentialQueryDto, RotateDeviceKeyDto, SetCredentialDto, UpdateDeviceDto } from './devices.dto';
+import { DeviceEventsService } from './device-events.service';
+import { CreateDeviceDto, CredentialQueryDto, DeviceEventBatchDto, DeviceSchoolQueryDto, PunchQueryDto, RemoveCredentialQueryDto, RotateDeviceKeyDto, SetCredentialDto, UpdateDeviceDto } from './devices.dto';
 
-/** #1934 follow-up — attendance devices and the cards they read, behind `acadDevices`. */
+/** #1934 follow-up — attendance devices, the cards they read and the reads they send, behind `acadDevices`. */
 @Controller('academics/devices')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class DevicesController {
-  constructor(private readonly devices: DevicesService) {}
+  constructor(private readonly devices: DevicesService, private readonly events: DeviceEventsService) {}
 
   @Get()
   @RequirePermission({ resource: 'students', action: 'manage' })
@@ -42,6 +43,24 @@ export class DevicesController {
   @RequirePermission({ resource: 'students', action: 'edit' })
   removeCredential(@Query() q: RemoveCredentialQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.devices.removeCredential(q.schoolId, q.kind, q.value, contextOf(t, req));
+  }
+
+  /** A school day's device log (first arrival, last exit) for students in scope, or for staff. */
+  @Get('punches')
+  @RequirePermission({ resource: 'attendance', action: 'view' })
+  punches(@Query() q: PunchQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.devices.punches(q.schoolId, q.date, q.personType, contextOf(t, req));
+  }
+
+  /**
+   * A bridge relays a device's reads with the device's key; the caller must
+   * be allowed to take attendance. One result per read, in order.
+   */
+  @Post('events')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'attendance', action: 'create' })
+  recordEvents(@Body() dto: DeviceEventBatchDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.events.record(dto, contextOf(t, req));
   }
 
   @Patch(':deviceId')

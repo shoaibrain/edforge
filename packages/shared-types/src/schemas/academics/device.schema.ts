@@ -5,6 +5,7 @@
  * once, when the device is registered or its key is changed.
  */
 import { z } from 'zod';
+import { ATTENDANCE_SCAN_MAX } from './section-attendance.schema';
 
 const uuid = z.string().uuid();
 
@@ -61,6 +62,35 @@ export const removeDeviceCredentialQuerySchema = z.object({
   value: z.string().trim().min(1).max(80),
 });
 
+/** The scan path's own batch cap, so a full cold batch stays inside API Gateway's 29 s. */
+export const DEVICE_EVENT_MAX = ATTENDANCE_SCAN_MAX;
+
+export const deviceEventSchema = z.object({
+  /** The device's own id for the read, unique per device and sent again on every retry. */
+  eventId: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/),
+  kind: z.enum(DEVICE_CREDENTIAL_KINDS),
+  /** The card UID, the enrolment number, or the QR text as read. */
+  value: z.string().trim().min(1).max(200),
+  occurredAt: z.string().datetime({ offset: true }),
+  /** Readers at an exit say `out`; only arrivals are marked today. */
+  direction: z.enum(['in', 'out']).optional(),
+}).strict();
+
+/** A bridge relays a device's queued reads with that device's key. */
+export const deviceEventBatchSchema = z.object({
+  schoolId: uuid,
+  deviceId: uuid,
+  deviceKey: z.string().min(10).max(100),
+  events: z.array(deviceEventSchema).min(1).max(DEVICE_EVENT_MAX),
+}).strict();
+
+export const punchQuerySchema = z.object({
+  schoolId: uuid,
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD'),
+  personType: z.enum(DEVICE_PERSON_TYPES),
+});
+
+export type DeviceEventBatchDto = z.infer<typeof deviceEventBatchSchema>;
 export type CreateDeviceDto = z.infer<typeof createDeviceSchema>;
 export type UpdateDeviceDto = z.infer<typeof updateDeviceSchema>;
 export type SetDeviceCredentialDto = z.infer<typeof setDeviceCredentialSchema>;
