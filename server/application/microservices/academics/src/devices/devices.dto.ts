@@ -48,6 +48,28 @@ export const removeCredentialQuerySchema = z.object({
   value: z.string().trim().min(1).max(80),
 });
 
+export const DEVICE_EVENT_MAX = 100;
+
+export const deviceEventSchema = z.object({
+  /** The device's own id for the read, unique per device and sent again on every retry. */
+  eventId: z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/),
+  kind: z.enum(CREDENTIAL_KINDS),
+  /** The card UID, the enrolment number, or the QR text as read. */
+  value: z.string().trim().min(1).max(200),
+  occurredAt: z.string().datetime({ offset: true }),
+  /** Readers at an exit say `out`; only arrivals are marked today. */
+  direction: z.enum(['in', 'out']).optional(),
+}).strict();
+
+/** A bridge relays a device's queued reads with that device's key. */
+export const deviceEventBatchSchema = z.object({
+  schoolId: uuid,
+  deviceId: uuid,
+  deviceKey: z.string().min(10).max(100),
+  events: z.array(deviceEventSchema).min(1).max(DEVICE_EVENT_MAX),
+}).strict();
+
+export type DeviceEventBatchBody = z.infer<typeof deviceEventBatchSchema>;
 export type CreateDeviceBody = z.infer<typeof createDeviceSchema>;
 export type UpdateDeviceBody = z.infer<typeof updateDeviceSchema>;
 export type SetCredentialBody = z.infer<typeof setCredentialSchema>;
@@ -58,4 +80,5 @@ export class UpdateDeviceDto extends createZodDto(updateDeviceSchema) {}
 export class RotateDeviceKeyDto extends createZodDto(rotateDeviceKeySchema) {}
 export class CredentialQueryDto extends createZodDto(credentialQuerySchema) {}
 export class SetCredentialDto extends createZodDto(setCredentialSchema) {}
+export class DeviceEventBatchDto extends createZodDto(deviceEventBatchSchema) {}
 export class RemoveCredentialQueryDto extends createZodDto(removeCredentialQuerySchema) {}

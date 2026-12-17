@@ -68,3 +68,24 @@ export function failedAt(error: unknown, index: number): boolean {
   const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
   return e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
 }
+
+/**
+ * A device event's save id: the same device and event id always give the same
+ * UUID, so a bridge that resends a batch replays each first outcome.
+ */
+export function deviceEventMutationId(schoolId: string, deviceId: string, eventId: string): string {
+  const h = createHash('sha256').update(`device-event|${schoolId}|${deviceId}|${eventId}`, 'utf8').digest('hex');
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** The school's own date and HH:MM of an instant. */
+export function localDateTime(instant: string, timeZone: string): { date: string; time: string } {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(instant)).map((p) => [p.type, p.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+}
+
+/** An event stamped this far in the device's future is refused (a wrong clock). */
+export const EVENT_MAX_AHEAD_MS = 5 * 60 * 1000;
