@@ -141,6 +141,16 @@ export const overdueAccountsScopeSchema = z.object({
   to: z.string().optional(),
 });
 
+/** #1612 — one billing run still in draft: a grade and the period it bills. `month` is `YYYY-MM` when the period's days are known. */
+export const dashboardDraftRunSchema = z.object({
+  gradeLevel: z.string(),
+  billingPeriod: z.string().optional(),
+  month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  count: z.number().int().nonnegative(),
+  amount: z.number(),
+});
+export type DashboardDraftRun = z.infer<typeof dashboardDraftRunSchema>;
+
 export const dashboardSummarySchema = z.object({
   totalInvoiced: z.number(),
   totalCollected: z.number(),
@@ -177,7 +187,8 @@ export const dashboardSummarySchema = z.object({
   // `invoicesByStatus.overdue`. Optional: absent from an older backend.
   pastDuePartiallyPaid: dashboardCountAmountSchema.optional(),
   // FB-0.3(b): draft invoices (count + Σ grandTotal), always reported.
-  draftTotals: dashboardCountAmountSchema.optional(),
+  // `byRun` (#1612): the drafts per grade and billing period; absent from an older backend.
+  draftTotals: dashboardCountAmountSchema.extend({ byRun: z.array(dashboardDraftRunSchema).optional() }).optional(),
   agreementCoverage: dashboardAgreementCoverageSchema.optional(),
   cashToday: dashboardCashTodaySchema.optional(),
   // Completed payments per gateway: `paymentsByGateway` counts them,

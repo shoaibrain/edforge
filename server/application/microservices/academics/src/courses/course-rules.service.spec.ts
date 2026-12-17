@@ -286,9 +286,9 @@ describe('CourseRulesService', () => {
       db.queryGSI.mockImplementation(
         rows({
           'SECTION#c-1#': [
-            { sectionId: 's1', classPeriodId: 'p1' },
-            { sectionId: 's2', classPeriodId: 'p2' },
-            { sectionId: 's3' },
+            { sectionId: 's1', classPeriodId: 'p1', isActive: true },
+            { sectionId: 's2', classPeriodId: 'p2', isActive: true },
+            { sectionId: 's3', isActive: true },
           ],
           'SEC_ENROLL#s1#': [{ currentGradeLevel: '7' }, { currentGradeLevel: 'Class 7' }],
           'SEC_ENROLL#s2#': [{ currentGradeLevel: '7' }, { currentGradeLevel: '8' }],
@@ -313,6 +313,27 @@ describe('CourseRulesService', () => {
         'begins_with',
         'courseId = :courseId',
         { ':courseId': 'c-1' },
+      );
+    });
+
+    it('counts a legacy classroom whose isActive is the string "true", and no deleted one', async () => {
+      db.getItem.mockResolvedValue(course({ courseId: 'c-1', gradeLevels: ['7'] }));
+      db.queryGSI.mockImplementation(
+        rows({
+          'SECTION#c-1#': [
+            { sectionId: 's1', isActive: true },
+            { sectionId: 's2', isActive: 'true' },
+            { sectionId: 's3', isActive: false },
+            { sectionId: 's4', isActive: 'false' },
+            { sectionId: 's5' },
+          ],
+        }),
+      );
+
+      await expect(service.countActiveSections('c-1', SCHOOL, context)).resolves.toBe(2);
+      expect(db.queryGSI).toHaveBeenCalledWith(
+        expect.anything(), 'GSI1', `TENANT#tenant-1#SCHOOL#${SCHOOL}`, 'SECTION#c-1#', 'begins_with',
+        'entityType = :entityType', { ':entityType': 'SECTION' }, undefined, expect.any(Number), true, undefined,
       );
     });
 
