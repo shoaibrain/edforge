@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { decodeKey, queryEveryPage, academicFlagOn, DocumentObjectStorage, THUMBNAIL_MAX_BYTES, thumbnailKey } from '@app/common-utils';
+import { decodeKey, queryEveryPage, academicFlagOn, guardianDocumentsEnabled, DocumentObjectStorage, THUMBNAIL_MAX_BYTES, thumbnailKey } from '@app/common-utils';
 import { canReadDocument, type DocumentActorRole, type DocumentRelation } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -44,6 +44,9 @@ export class StudentDocumentPhotoService {
     }
     const role = scope.role;
     if (!role || !ACTOR_ROLES.has(role)) throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot see this photo' });
+    if (role === 'Parent' && !(await guardianDocumentsEnabled(context.tenantId))) {
+      throw new ConflictException({ code: 'GUARDIAN_DOCUMENTS_DISABLED', message: 'Guardian access to documents is switched off for this tenant', meta: { flag: 'acadGuardianDocuments' } });
+    }
     const relation: DocumentRelation = role === 'Parent' ? 'own_child' : role === 'Student' ? 'self' : role === 'Teacher' && scope.type === 'section' ? 'class_teacher' : 'none';
     if (!canReadDocument('photo', [role as DocumentActorRole], relation)) {
       throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot see this photo' });
