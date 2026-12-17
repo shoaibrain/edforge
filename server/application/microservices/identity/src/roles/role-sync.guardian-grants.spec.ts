@@ -102,4 +102,14 @@ describe('guardian and student grants (CORE-4.B04)', () => {
     await expect(sync.guardianEndedSince(U, S, 'student-2', linkedAt, ctx)).resolves.toBe(false);
     await expect(sync.guardianEndedSince(U, S, 'student-1', '2026-01-01T00:00:09.000Z', ctx)).resolves.toBe(false);
   });
+
+  it('revoking a late grant ends only that child\'s grant and keeps the other child\'s', async () => {
+    const { sync, row } = setup();
+    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-1');
+    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-2');
+    await expect(sync.revokeGuardianGrant(U, S, 'student-1', ctx)).resolves.toBe('kept');
+    expect(state(row()).grants).toEqual(['Parent:guardian:student-2']);
+    await expect(sync.revokeGuardianGrant(U, S, 'student-2', ctx)).resolves.toBe('removed');
+    expect(row().isActive).toBe(false);
+  });
 });
