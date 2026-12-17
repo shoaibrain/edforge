@@ -19,9 +19,8 @@
  * Behind the academics flag `acadRolloverSections`.
  */
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { z } from 'zod';
 import { academicFlag } from '@app/common-utils';
-import type { SectionResponseDto } from '@aibrains/shared-types';
+import type { CopyYearDto, CopyYearProposalItem, CopyYearResult, CopyYearUndoDto, CopyYearUndoResult, SectionResponseDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { CourseSection, EntityKeyBuilder, RequestContext } from '../common/entities';
 import { SectionsService } from './sections.service';
@@ -32,57 +31,6 @@ import { AcademicsEventsService } from '../common/services/academics-events.serv
 export const COPY_BUDGET_MS = 18 * 1000;
 const PAGE = 200;
 const MAX_PAGES = 15;
-
-export const copyYearSchema = z.object({
-  schoolId: z.string().uuid(),
-  fromYearId: z.string().uuid(),
-  toYearId: z.string().uuid(),
-  dryRun: z.boolean().default(true),
-  sections: z.array(z.object({
-    sourceSectionId: z.string().uuid(),
-    keepTeacher: z.boolean().default(false),
-  }).strict()).max(300).optional(),
-}).strict().refine((d) => d.fromYearId !== d.toYearId, { message: 'fromYearId and toYearId must differ', path: ['toYearId'] })
-  .refine((d) => d.dryRun || (d.sections?.length ?? 0) > 0, { message: 'sections is required unless dryRun', path: ['sections'] });
-export type CopyYearDto = z.infer<typeof copyYearSchema>;
-
-export const copyYearUndoSchema = z.object({
-  schoolId: z.string().uuid(),
-  toYearId: z.string().uuid(),
-  sectionIds: z.array(z.string().uuid()).min(1).max(300),
-}).strict();
-export type CopyYearUndoDto = z.infer<typeof copyYearUndoSchema>;
-
-export interface CopyYearProposalItem {
-  sourceSectionId: string;
-  courseId: string;
-  courseName?: string;
-  gradeLevel?: string;
-  sectionNumber: string;
-  sectionName?: string;
-  maxEnrollment: number;
-  sourceStatus: 'open' | 'closed';
-  teacherId?: string;
-  teacherName?: string;
-  action: 'create' | 'exists';
-  existingSectionId?: string;
-}
-
-export interface CopyYearResult {
-  dryRun: boolean;
-  fromYearId: string;
-  toYearId: string;
-  proposal?: CopyYearProposalItem[];
-  created: Array<{ sourceSectionId: string; sectionId: string; keptTeacher: boolean }>;
-  existing: Array<{ sourceSectionId: string; sectionId: string }>;
-  failed: Array<{ sourceSectionId: string; code: string; message: string }>;
-  remaining: string[];
-}
-
-export interface CopyYearUndoResult {
-  retired: string[];
-  refused: Array<{ sectionId: string; code: string; message: string }>;
-}
 
 const keyOf = (s: { courseId?: string; sectionNumber: string }) => `${s.courseId}#${s.sectionNumber.trim().toUpperCase()}`;
 

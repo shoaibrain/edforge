@@ -412,8 +412,11 @@ export const profilePhotoResponseSchema = z.object({
 });
 export type ProfilePhotoResponseDto = z.infer<typeof profilePhotoResponseSchema>;
 
-/** GET /users/:id/photo?v=, GET /staff/:staffId/photo?v= */
+/** GET /users/:id/photo?v=&size=96, GET /staff/:staffId/photo?v=&size=96 */
+export const PROFILE_PHOTO_SIZES = ['96'] as const;
 export const profilePhotoQuerySchema = z.object({
   v: z.string().max(64).optional(),
+  /** `96`: the 96px square copy made at upload; the full photo when there is none. */
+  size: z.enum(PROFILE_PHOTO_SIZES).optional(),
 });
 export type ProfilePhotoQueryDto = z.infer<typeof profilePhotoQuerySchema>;

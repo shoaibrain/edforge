@@ -476,7 +476,7 @@ export const guardianListItemSchema = guardianResponseSchema.omit({
 });
 export type GuardianListItemDto = z.infer<typeof guardianListItemSchema>;
 
-export const STUDENT_LIST_INCLUDES = ['sections', 'attendanceRate', 'documents'] as const;
+export const STUDENT_LIST_INCLUDES = ['sections', 'attendanceRate', 'documents', 'classSection'] as const;
 export const studentListIncludeSchema = z.enum(STUDENT_LIST_INCLUDES);
 export type StudentListInclude = z.infer<typeof studentListIncludeSchema>;
 
@@ -532,6 +532,14 @@ export const studentListItemSchema = studentResponseSchema
      * minus these.
      */
     documentTypes: z.array(z.enum(STUDENT_DOCUMENT_TYPES)).optional(),
+    /**
+     * #1612 — with `?include=classSection` (flag `acadStudentClassSection`):
+     * the class section letter for the year ("A" in "Grade 8 A"), from the
+     * register classroom, else the letter most of the student's classrooms
+     * share. Left out when there is none or two letters tie. Needs only
+     * `students:view`.
+     */
+    classSection: z.string().optional(),
   });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 
