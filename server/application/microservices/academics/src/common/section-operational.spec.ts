@@ -23,6 +23,17 @@ describe('section-operational (#1664)', () => {
     expect(sectionOpenOn({ ...open, courseId: undefined }, '2026-12-01')).toBe(false);
   });
 
+  it('a classroom does not carry its course archive: a legacy live classroom of an archived course stays operational', () => {
+    // #1664: archiving is refused while the course has an active classroom (COURSE_HAS_ACTIVE_SECTIONS),
+    // so the only live classroom an archived course can have is a legacy row whose isActive is the
+    // string 'true', which that check reads past. Such a row keeps roll call; closing it stops it.
+    const legacyOfArchivedCourse = { courseId: 'archived-course', isActive: 'true' as const };
+    expect(sectionOperational(legacyOfArchivedCourse)).toBe(true);
+    expect(sectionsDueOn([{ ...legacyOfArchivedCourse, sectionId: 's' }], '2026-12-13', { schoolWeek: [0, 1, 2, 3, 4, 5], registerFlagOn: false, mode: 'per_section_granular' }))
+      .toHaveLength(1);
+    expect(sectionOperational({ ...legacyOfArchivedCourse, status: 'closed' as const })).toBe(false);
+  });
+
   it('reads only true and the string true as live', () => {
     expect([true, 'true', false, 'false', undefined, 1].map(isLive)).toEqual([true, true, false, false, false, false]);
   });
