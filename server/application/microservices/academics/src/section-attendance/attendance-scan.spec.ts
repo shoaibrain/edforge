@@ -87,9 +87,13 @@ describe('recordScans (#1934)', () => {
     flags.acadDayState = true;
   });
 
-  function build(sections: Record<string, any[]> = { [S1]: [section(REGISTER, { keepsDailyRegister: true }), section(MATHS)] }) {
+  function build(
+    sections: Record<string, any[]> = { [S1]: [section(REGISTER, { keepsDailyRegister: true }), section(MATHS)] },
+    gate: unknown = { parityAt: '2027-01-01T00:00:00Z' },
+  ) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue(gate),
       queryGSI: jest.fn(async (_c: unknown, _i: string, studentId: string) => ({
         items: (sections[studentId] ?? []).map((s) => ({ tenantId: s.tenantId ?? context.tenantId, schoolId: SCHOOL, sectionId: s.sectionId, studentId, isActive: true, beginDate: '2026-04-14' })),
       })),
@@ -119,6 +123,12 @@ describe('recordScans (#1934)', () => {
     flags.acadQrScan = false;
     const h = build();
     await expect(h.service.recordScans(batch({}), context)).rejects.toMatchObject({ status: 404, response: { code: 'ATTENDANCE_SCAN_OFF' } });
+    expect(h.writer.write).not.toHaveBeenCalled();
+  });
+
+  it('is 409 while the cutover gate is not recorded, even with the day-state flag on (#1661)', async () => {
+    const h = build(undefined, null);
+    await expect(h.service.recordScans(batch({}), context)).rejects.toMatchObject({ status: 409, response: { code: 'ATTENDANCE_SCAN_NEEDS_DAY_STATE' } });
     expect(h.writer.write).not.toHaveBeenCalled();
   });
 
