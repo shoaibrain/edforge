@@ -71,6 +71,7 @@ export type EntityType =
   | 'LEARNING_STANDARD_EQUIVALENCE'
   // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
   | 'STUDENT_DOCUMENT'
+  | 'STUDENT_LEAVE'
   | 'TRANSFER_CERTIFICATE_NUMBER'
   // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
   | 'MESSAGE_SEND'
@@ -460,6 +461,16 @@ export const EntityKeyBuilder = {
   studentDocumentPrefix: (studentId: string): string => {
     warnIfMissing('studentDocumentPrefix', { studentId });
     return `STUDENT_DOCUMENT#${studentId}#`;
+  },
+
+  /** #1778 — leave a guardian asked for their child. */
+  studentLeave: (schoolId: string, studentId: string, leaveId: string): string => {
+    warnIfMissing('studentLeave', { schoolId, studentId, leaveId });
+    return `STUDENT_LEAVE#${schoolId}#${studentId}#${leaveId}`;
+  },
+  studentLeavePrefix: (schoolId: string, studentId: string): string => {
+    warnIfMissing('studentLeavePrefix', { schoolId, studentId });
+    return `STUDENT_LEAVE#${schoolId}#${studentId}#`;
   },
 
   messageSend: (schoolId: string, sendId: string): string => {
