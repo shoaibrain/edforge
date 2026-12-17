@@ -426,3 +426,22 @@ describe('TenantTemplateStack.grantDocumentsAccess (#1842)', () => {
     expect(build().info.environment?.DOCUMENTS_BUCKET).toBe('edforge-documents-111111111111-ap-south-1');
   });
 });
+
+describe('TenantTemplateStack.grantPhotoUploadAccess (#1777)', () => {
+  const build = () => {
+    const stack = new Stack(new App(), 'PhotoUploadGrant');
+    const role = new iam.Role(stack, 'R', { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com') });
+    TenantTemplateStack.grantPhotoUploadAccess(role, 'edforge-pdf-assets-111111111111-ap-south-1');
+    return Template.fromStack(stack);
+  };
+
+  it('is one statement: put and get on the caller tenant upload prefix, nothing else', () => {
+    const template = build();
+    const policies = Object.values(template.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown }> } } }>;
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    expect(statements).toHaveLength(1);
+    expect(([] as string[]).concat(statements[0].Action).sort()).toEqual(['s3:GetObject', 's3:PutObject']);
+    expect(JSON.stringify(statements[0].Resource)).toContain('/photo-upload/${aws:PrincipalTag/tenant}/*');
+    expect(JSON.stringify(statements[0].Resource)).not.toContain('tenants/');
+  });
+});

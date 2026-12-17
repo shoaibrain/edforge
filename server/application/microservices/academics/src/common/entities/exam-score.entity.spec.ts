@@ -12,8 +12,8 @@
 import { createExamScoreEntity, ExamScore } from './exam-score.entity';
 
 describe('ExamScore entity (A.3.4)', () => {
-  const TID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
-  const SID = '4209e3d8-d2e2-4e0e-9961-790341c264f4';
+  const TID = '11111111-1111-4111-8111-000000000003';
+  const SID = '11111111-1111-4111-8111-000000000009';
   const EID = '99999999-9999-9999-9999-999999999999';
   const ECID = '88888888-8888-8888-8888-888888888888';
   const ENID = '77777777-7777-7777-7777-777777777777';

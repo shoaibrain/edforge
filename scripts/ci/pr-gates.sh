@@ -152,6 +152,8 @@ fi
 echo "== fast guards (always) =="
 bash scripts/lint/check-deploy-evidence-hygiene.sh --self-test
 bash scripts/lint/check-deploy-evidence-hygiene.sh
+bash scripts/lint/check-no-committed-endpoints.sh --self-test
+bash scripts/lint/check-no-committed-endpoints.sh
 bash scripts/lint/check-no-country-branch.sh --self-test
 bash scripts/lint/check-no-country-branch.sh
 bash scripts/lint/check-no-utc-today.sh --self-test
