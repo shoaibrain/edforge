@@ -714,6 +714,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagePrefsController);
       expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([MessagePrefsService, MessagePrefsFlagGuard, DynamoDBClientService]));
       expect(Reflect.getMetadata('design:paramtypes', MessagePrefsService)).toEqual([DynamoDBClientService]);
+      expect(Reflect.getMetadata('design:paramtypes', MessagePrefsController)).toEqual([MessagePrefsService, SystemInboxService]);
     });
 
     it('MessagingModule registers the system inbox routes with the readers they need (#1798)', () => {

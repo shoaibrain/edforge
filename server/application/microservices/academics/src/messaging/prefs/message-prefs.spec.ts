@@ -3,10 +3,10 @@
  * verified token, endpoints only on real push services, at most five devices,
  * and the routes 404 until acadMessagePrefs is on.
  */
-import { ConflictException, NotFoundException, ServiceUnavailableException, type ExecutionContext } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException, type ExecutionContext } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { messagePrefsSchema, pushSubscribeSchema } from '@aibrains/shared-types';
+import { messagePrefsSchema, pushSubscribeSchema, updateMessagePrefsSchema } from '@aibrains/shared-types';
 import { MessagePrefsController } from './message-prefs.controller';
 import { MessagePrefsFlagGuard } from './message-prefs-flag.guard';
 import {
@@ -15,7 +15,9 @@ import {
 } from './message-prefs.service';
 
 const TENANT = 'tenant-a';
-const USER = 'user-1';
+const USER = 'guardian:11111111-1111-4111-8111-111111111111';
+const OTHER = 'guardian:22222222-2222-4222-8222-222222222222';
+const SCHOOL = '33333333-0000-4000-8000-000000000001';
 const KEYS = { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) };
 const fcm = (n: number) => `https://fcm.googleapis.com/fcm/send/device-${n}`;
 
@@ -59,7 +61,7 @@ describe('MessagePrefsService preferences', () => {
     expect(saved.mutedCategories).toEqual(['billing', 'notice']);
     expect(rows.has(`${TENANT}|MSG_PREFS#${USER}`)).toBe(true);
     expect(await svc.get(TENANT, USER)).toEqual(saved);
-    expect(await svc.get(TENANT, 'user-2')).toEqual(DEFAULT_MESSAGE_PREFS);
+    expect(await svc.get(TENANT, OTHER)).toEqual(DEFAULT_MESSAGE_PREFS);
     expect(await svc.get('tenant-b', USER)).toEqual(DEFAULT_MESSAGE_PREFS);
   });
 
@@ -76,12 +78,12 @@ describe('MessagePrefsService push subscriptions', () => {
     const { ddb, rows } = fakeDdb();
     const svc = new MessagePrefsService(ddb as never);
     const t0 = new Date('2026-12-17T10:00:00Z');
-    await svc.subscribe(TENANT, USER, { endpoint: fcm(1), keys: KEYS }, t0);
+    await svc.subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, t0);
     const key = `${TENANT}|PUSH_SUB#${USER}#${endpointHash(fcm(1))}`;
     const row = rows.get(key) as { ttl: number; createdAt: string };
     expect(row.ttl).toBe(Math.floor(t0.getTime() / 1000) + PUSH_SUBSCRIPTION_RETENTION_DAYS * 86_400);
     const t1 = new Date('2026-12-20T10:00:00Z');
-    await svc.subscribe(TENANT, USER, { endpoint: fcm(1), keys: KEYS }, t1);
+    await svc.subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, t1);
     const again = rows.get(key) as { ttl: number; createdAt: string };
     expect(again.createdAt).toBe(row.createdAt);
     expect(again.ttl).toBeGreaterThan(row.ttl);
@@ -90,7 +92,7 @@ describe('MessagePrefsService push subscriptions', () => {
 
   it('refuses an endpoint that is not a push service, before writing anything', async () => {
     const { ddb, rows } = fakeDdb();
-    await expect(new MessagePrefsService(ddb as never).subscribe(TENANT, USER, { endpoint: 'https://evil.example.com/x', keys: KEYS }))
+    await expect(new MessagePrefsService(ddb as never).subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: 'https://evil.example.com/x', keys: KEYS }))
       .rejects.toBeInstanceOf(PushEndpointError);
     expect(rows.size).toBe(0);
   });
@@ -98,25 +100,25 @@ describe('MessagePrefsService push subscriptions', () => {
   it('allows five devices and refuses a sixth, but still lets an existing one refresh', async () => {
     const { ddb } = fakeDdb();
     const svc = new MessagePrefsService(ddb as never);
-    for (let i = 0; i < MAX_PUSH_SUBSCRIPTIONS; i++) await svc.subscribe(TENANT, USER, { endpoint: fcm(i), keys: KEYS });
-    await expect(svc.subscribe(TENANT, USER, { endpoint: fcm(99), keys: KEYS })).rejects.toBeInstanceOf(ConflictException);
-    await expect(svc.subscribe(TENANT, USER, { endpoint: fcm(0), keys: KEYS })).resolves.toEqual({ subscribed: true });
-    await expect(svc.subscribe(TENANT, 'user-2', { endpoint: fcm(99), keys: KEYS })).resolves.toEqual({ subscribed: true });
+    for (let i = 0; i < MAX_PUSH_SUBSCRIPTIONS; i++) await svc.subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: fcm(i), keys: KEYS });
+    await expect(svc.subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: fcm(99), keys: KEYS })).rejects.toBeInstanceOf(ConflictException);
+    await expect(svc.subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: fcm(0), keys: KEYS })).resolves.toEqual({ subscribed: true });
+    await expect(svc.subscribe(TENANT, OTHER, { schoolId: SCHOOL, endpoint: fcm(99), keys: KEYS })).resolves.toEqual({ subscribed: true });
   });
 
   it('unsubscribe removes only the caller\'s own subscription and is idempotent', async () => {
     const { ddb, rows } = fakeDdb();
     const svc = new MessagePrefsService(ddb as never);
-    await svc.subscribe(TENANT, USER, { endpoint: fcm(1), keys: KEYS });
-    await svc.subscribe(TENANT, 'user-2', { endpoint: fcm(1), keys: KEYS });
+    await svc.subscribe(TENANT, USER, { schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS });
+    await svc.subscribe(TENANT, OTHER, { schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS });
     await svc.unsubscribe(TENANT, USER, fcm(1));
     await svc.unsubscribe(TENANT, USER, fcm(1));
-    expect([...rows.keys()]).toEqual([`${TENANT}|PUSH_SUB#user-2#${endpointHash(fcm(1))}`]);
+    expect([...rows.keys()]).toEqual([`${TENANT}|PUSH_SUB#${OTHER}#${endpointHash(fcm(1))}`]);
   });
 
   it('the subscribe schema wants https and both keys', () => {
-    expect(pushSubscribeSchema.safeParse({ endpoint: fcm(1), keys: KEYS }).success).toBe(true);
-    expect(pushSubscribeSchema.safeParse({ endpoint: 'http://fcm.googleapis.com/x', keys: KEYS }).success).toBe(false);
+    expect(pushSubscribeSchema.safeParse({ schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }).success).toBe(true);
+    expect(pushSubscribeSchema.safeParse({ schoolId: SCHOOL, endpoint: 'http://fcm.googleapis.com/x', keys: KEYS }).success).toBe(false);
     expect(pushSubscribeSchema.safeParse({ endpoint: fcm(1), keys: { p256dh: 'x', auth: 'y' } }).success).toBe(false);
   });
 
@@ -154,5 +156,49 @@ describe('MessagePrefsFlagGuard (hidden until acadMessagePrefs is on)', () => {
 
   it('the controller applies the sign-in guard, then the flag guard, to every route', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, MessagePrefsController)).toEqual([JwtAuthGuard, MessagePrefsFlagGuard]);
+  });
+});
+
+describe('MessagePrefsController (the settings are the caller\'s own party, found from the token)', () => {
+  const tenant = { tenantId: TENANT, userId: 'u-1', email: 'a@b.c', emailVerified: true, globalRole: 'User', username: 'u' } as never;
+  const req = { headers: { authorization: 'Bearer jwt' } } as never;
+  function build(party: string | undefined) {
+    const prefs = {
+      get: jest.fn().mockResolvedValue(DEFAULT_MESSAGE_PREFS),
+      put: jest.fn().mockImplementation(async (_t: string, _p: string, v: unknown) => v),
+      subscribe: jest.fn().mockResolvedValue({ subscribed: true }),
+      unsubscribe: jest.fn().mockResolvedValue({ unsubscribed: true }),
+      publicKey: jest.fn(),
+    };
+    const parties = { party: jest.fn().mockResolvedValue(party) };
+    return { ctrl: new MessagePrefsController(prefs as never, parties as never), prefs, parties };
+  }
+
+  it('reads and writes the settings of the party the token resolves to at that school', async () => {
+    const { ctrl, prefs, parties } = build(USER);
+    await ctrl.get({ schoolId: SCHOOL }, tenant, req);
+    expect(parties.party).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ userId: 'u-1', tenantId: TENANT, jwtToken: 'jwt' }));
+    expect(prefs.get).toHaveBeenCalledWith(TENANT, USER);
+    await ctrl.put({ schoolId: SCHOOL, push: false, quietHours: null, mutedCategories: [] }, tenant, req);
+    expect(prefs.put).toHaveBeenCalledWith(TENANT, USER, { push: false, quietHours: null, mutedCategories: [] });
+    await ctrl.subscribe({ schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, tenant, req);
+    expect(prefs.subscribe).toHaveBeenCalledWith(TENANT, USER, expect.objectContaining({ endpoint: fcm(1) }));
+    await ctrl.unsubscribe({ schoolId: SCHOOL, endpoint: fcm(1) }, tenant, req);
+    expect(prefs.unsubscribe).toHaveBeenCalledWith(TENANT, USER, fcm(1));
+  });
+
+  it('404s, touching nothing, when the caller has no messaging profile at the school', async () => {
+    const { ctrl, prefs } = build(undefined);
+    await expect(ctrl.get({ schoolId: SCHOOL }, tenant, req)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(ctrl.subscribe({ schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, tenant, req)).rejects.toBeInstanceOf(NotFoundException);
+    expect(prefs.get).not.toHaveBeenCalled();
+    expect(prefs.subscribe).not.toHaveBeenCalled();
+  });
+
+  it('a refused endpoint is a 400, and the update schema wants the school', async () => {
+    const { ctrl, prefs } = build(USER);
+    prefs.subscribe.mockRejectedValue(new PushEndpointError('PUSH_ENDPOINT_NOT_ALLOWED', 'no'));
+    await expect(ctrl.subscribe({ schoolId: SCHOOL, endpoint: fcm(1), keys: KEYS }, tenant, req)).rejects.toBeInstanceOf(BadRequestException);
+    expect(updateMessagePrefsSchema.safeParse({ push: true, quietHours: null, mutedCategories: [] }).success).toBe(false);
   });
 });
