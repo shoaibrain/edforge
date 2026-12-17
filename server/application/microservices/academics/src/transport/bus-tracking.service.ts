@@ -11,6 +11,7 @@ import type { RequestContext } from '../common/entities/base.entity';
 import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRoute, TransportVehicle } from './transport.service';
 import { BUS_LOCATION_CONSENT_VERSION, BusKeys, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver, type LocationFix } from './bus-tracking-rules';
+import { BusAlertsService } from './bus-alerts.service';
 import type { BoardingScansBody, GrantBusConsentBody, StartTripBody, TripLocationsBody } from './bus-tracking.dto';
 
 export interface BusConsent {
@@ -45,6 +46,8 @@ export interface LiveTrip {
   headingDeg?: number;
   speedKmh?: number;
   recordedAt?: string;
+  /** Stops whose near-stop alert this trip has sent. */
+  alertedStops?: Set<string>;
   ttl: number;
 }
 
@@ -105,6 +108,7 @@ export class BusTrackingService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly identityClient: IdentityClientService,
+    private readonly alerts: BusAlertsService,
   ) {}
 
   // ── the driver's consent ────────────────────────────────────────────────
@@ -246,6 +250,7 @@ export class BusTrackingService {
       if ((error as { name?: string }).name === 'ConditionalCheckFailedException') return { kept: false };
       throw error;
     }
+    await this.alerts.fixKept(client, context, trip, fix);
     return { kept: true };
   }
 
@@ -305,11 +310,13 @@ export class BusTrackingService {
         action: scan.event === 'boarded' ? 'TRANSPORT_STUDENT_BOARDED' : 'TRANSPORT_STUDENT_DROPPED',
         target: { type: 'student', id: studentId }, after: { routeId: trip.routeId, tripId: trip.tripId, direction: trip.direction, at },
       }]);
-      return outcome === 'committed' ? 'recorded' : 'kept';
+      if (outcome !== 'committed') return 'kept';
     } catch (error) {
       if (failedAt(error, 0)) return 'kept';
       throw error;
     }
+    await this.alerts.rideRecorded(client, context, trip, studentId, scan.event, at);
+    return 'recorded';
   }
 
   /** The driver ends the trip, or a transport manager ends a trip left running; the position is deleted. */

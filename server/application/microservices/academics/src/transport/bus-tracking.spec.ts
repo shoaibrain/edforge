@@ -22,6 +22,7 @@ const cancelled = (index: number) => Object.assign(new Error('cancelled'), {
   name: 'TransactionCanceledException',
   CancellationReasons: Array.from({ length: index + 1 }, (_, i) => ({ Code: i === index ? 'ConditionalCheckFailed' : 'None' })),
 });
+const alertsOf = (service: any) => service.alerts;
 const secondsAgo = (s: number) => new Date(Date.parse(NOW) - s * 1000).toISOString();
 
 beforeEach(() => jest.useFakeTimers({ now: new Date(NOW), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }));
@@ -52,7 +53,8 @@ function build(rows: Record<string, any>, opts: { staffId?: string | null; scope
     getOwnStaffId: jest.fn().mockResolvedValue({ failed: false }),
     checkPermission: jest.fn().mockResolvedValue({ allowed: !!opts.manager }),
   };
-  return { service: new BusTrackingService(ddb, scope, audit, identity), ddb, audit, send, identity, scope };
+  const alerts: any = { rideRecorded: jest.fn(async () => undefined), fixKept: jest.fn(async () => undefined) };
+  return { service: new BusTrackingService(ddb, scope, audit, identity, alerts), ddb, audit, send, identity, scope, alerts };
 }
 
 describe('rules and bodies', () => {
@@ -192,6 +194,7 @@ describe('BusTrackingService', () => {
     expect(input.ConditionExpression).toBe('tripId = :trip AND driverUserId = :me AND (attribute_not_exists(recordedAt) OR recordedAt < :at)');
     expect(input.ExpressionAttributeValues).toMatchObject({ ':trip': TRIP, ':me': 'driver-user', ':at': secondsAgo(5), ':accuracyM': 12 });
     expect(audit.commit).not.toHaveBeenCalled();
+    expect(alertsOf(service).fixKept).toHaveBeenCalledWith(expect.anything(), ctx, expect.objectContaining({ tripId: TRIP }), expect.objectContaining({ recordedAt: secondsAgo(5) }));
   });
 
   it('a ping that is older than the kept fix, or has nothing usable, keeps nothing', async () => {
@@ -292,7 +295,7 @@ describe('boarding scans (C4.7)', () => {
 
   it('the trip\'s driver records a rider boarding: first boarding kept, audited, no position, no roll call', async () => {
     on();
-    const { service, audit } = build(riderRows());
+    const { service, audit, alerts: alertsOf } = build(riderRows());
     const out = await service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [scan()] }, ctx);
     expect(out.results).toEqual([{ mutationId: M1, studentId: STUDENT, result: 'recorded' }]);
     const [, , items, events] = audit.commit.mock.calls[0];
@@ -302,6 +305,7 @@ describe('boarding scans (C4.7)', () => {
     expect(update.ConditionExpression).toBe('attribute_not_exists(#f) OR #f > :at');
     expect(update.ExpressionAttributeValues[':ttl']).toBe(rideExpiry(live().startedAt));
     expect(JSON.stringify(items)).not.toMatch(/latitude|longitude/);
+    expect(alertsOf.rideRecorded).toHaveBeenCalledWith(expect.anything(), ctx, expect.objectContaining({ tripId: TRIP }), STUDENT, 'boarded', secondsAgo(60));
     expect(events[0]).toMatchObject({ action: 'TRANSPORT_STUDENT_BOARDED', mutationId: M1, target: { type: 'student', id: STUDENT }, after: { tripId: TRIP, direction: 'to_school' } });
   });
 
@@ -318,6 +322,7 @@ describe('boarding scans (C4.7)', () => {
     const replay = build(riderRows());
     replay.audit.commit.mockResolvedValue('already-recorded');
     expect((await replay.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [scan()] }, ctx)).results[0].result).toBe('kept');
+    expect(replay.alerts.rideRecorded).not.toHaveBeenCalled();
   });
 
   it('a bad card, a child not on this route, or a time outside the trip is refused per scan', async () => {
