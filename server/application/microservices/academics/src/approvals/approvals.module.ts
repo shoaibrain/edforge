@@ -8,6 +8,7 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { ApprovalsController } from './approvals.controller';
 import { ApprovalsInboxService } from './approvals-inbox.service';
 import { IdentityLeaveReader } from './identity-leave-reader';
+import { FinanceApprovalsReader } from './finance-approvals-reader';
 import { ApprovalsNudgesService } from './approvals-nudges.service';
 import { MarksLeftService } from '../dashboard/marks-left.service';
 import { MessagingModule } from '../messaging/messaging.module';
@@ -22,6 +23,7 @@ import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
   providers: [
     ApprovalsInboxService,
     IdentityLeaveReader,
+    FinanceApprovalsReader,
     ApprovalsNudgesService,
     MarksLeftService,
     DataScopeService,

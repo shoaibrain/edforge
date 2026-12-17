@@ -6,7 +6,7 @@ import { z } from 'zod';
  * decision at one school. Each item names the existing route that decides it;
  * the inbox decides nothing itself.
  */
-export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish', 'student_leave', 'guardian_form'] as const;
+export const APPROVAL_INBOX_KINDS = ['staff_leave', 'results_publish', 'student_leave', 'guardian_form', 'finance'] as const;
 export const approvalInboxKindSchema = z.enum(APPROVAL_INBOX_KINDS);
 export type ApprovalInboxKind = z.infer<typeof approvalInboxKindSchema>;
 
@@ -52,6 +52,15 @@ export const approvalInboxItemSchema = z.object({
     dueDate: z.string(),
     /** The existing route that lists the answers in. */
     responsesPath: z.string(),
+  }).optional(),
+  /** A refund or draft agreement waiting in finance; `type` is finance's own kind. */
+  finance: z.object({
+    type: z.string(),
+    summary: z.string().optional(),
+    studentIds: z.array(z.string()).optional(),
+    amount: z.number().optional(),
+    currency: z.string().optional(),
+    requestedAt: z.string().optional(),
   }).optional(),
   results: z.object({
     examName: z.string(),

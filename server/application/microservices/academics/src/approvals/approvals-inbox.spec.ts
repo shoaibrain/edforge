@@ -20,7 +20,7 @@ const exam = (id: string, over: Record<string, unknown> = {}) => ({
   examId: id, schoolId: S, examName: `Exam ${id}`, academicYearId: 'ay-1', endDate: '2026-12-10', status: 'closed', isActive: true, updatedAt: `2026-12-1${id}T00:00:00Z`, ...over,
 });
 
-function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[]; forms?: unknown[] | Error } = {}) {
+function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[]; forms?: unknown[] | Error; finance?: unknown[] | null | Error } = {}) {
   const queryGSI = jest.fn(async (_c: unknown, _i: string, pk: string) => {
     if (opts.exams instanceof Error) throw opts.exams;
     return { items: pk === `tenant#${T}#school#${S}` ? opts.exams ?? [] : [], hasMore: false };
@@ -49,8 +49,14 @@ function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Erro
       return { items: opts.forms ?? [] };
     }),
   };
-  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never, dataScope as never, studentLeaves as never, forms as never);
-  return { svc, ddb, identity, reader, queryGSI, dataScope, studentLeaves, forms };
+  const financeReader = {
+    waiting: jest.fn(async () => {
+      if (opts.finance instanceof Error) throw opts.finance;
+      return opts.finance === undefined ? [] : opts.finance;
+    }),
+  };
+  const svc = new ApprovalsInboxService(ddb as never, identity as never, reader as never, dataScope as never, studentLeaves as never, forms as never, financeReader as never);
+  return { svc, ddb, identity, reader, queryGSI, dataScope, studentLeaves, forms, financeReader };
 }
 
 describe('ApprovalsInboxService', () => {
@@ -77,7 +83,7 @@ describe('ApprovalsInboxService', () => {
     const { svc } = make({ leave: [leave('3'), leave('1')], exams: [exam('2'), exam('9', { status: 'published' }), exam('8', { status: 'in_progress' }), exam('7', { isActive: false })] });
     const out = await svc.inbox(S, ctx());
     expect(out.items.map((i) => [i.kind, i.id])).toEqual([['staff_leave', '1'], ['results_publish', '2'], ['staff_leave', '3']]);
-    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1, student_leave: 0, guardian_form: 0 });
+    expect(out.counts).toEqual({ staff_leave: 2, results_publish: 1, student_leave: 0, guardian_form: 0, finance: 0 });
     expect(out.total).toBe(3);
     expect(out.unavailable).toEqual([]);
     expect(out.items[0]).toMatchObject({
@@ -138,7 +144,7 @@ describe('ApprovalsInboxService', () => {
     const { svc } = make({ leave: new Error('identity down'), exams: [exam('2')] });
     const out = await svc.inbox(S, ctx());
     expect(out.unavailable).toEqual(['staff_leave']);
-    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1, student_leave: 0, guardian_form: 0 });
+    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 1, student_leave: 0, guardian_form: 0, finance: 0 });
   });
 });
 
@@ -281,6 +287,49 @@ describe('ApprovalsController', () => {
       on();
       const { svc } = make({ forms: new Error('boom') });
       expect((await svc.inbox(S, ctx())).unavailable).toEqual(['guardian_form']);
+    });
+  });
+
+  describe('finance (#2229)', () => {
+    const f = (id: string, over: Record<string, unknown> = {}) => ({
+      kind: 'refund', id, summary: 'Paid twice', studentIds: ['st-1'], amount: 1500, currency: 'NPR', requestedBy: 'u-9', requestedAt: `2026-12-1${id}T00:00:00Z`,
+      canApprove: true, canDecline: true,
+      approve: { method: 'POST', path: `/finance/schools/${S}/refunds/${id}/approve` },
+      decline: { method: 'POST', path: `/finance/schools/${S}/refunds/${id}/reject` }, ...over,
+    });
+
+    it('lists what finance says the caller can approve, with its routes; who requested it stays out', async () => {
+      const { svc, financeReader } = make({ finance: [f('1'), f('2', { canApprove: false }), f('3', { canDecline: false })] });
+      const out = await svc.inbox(S, ctx());
+      expect(financeReader.waiting).toHaveBeenCalledWith(S, expect.anything());
+      const items = out.items.filter((i) => i.kind === 'finance');
+      expect(items.map((i) => i.id)).toEqual(['1', '3']);
+      expect(items[0]).toEqual({
+        kind: 'finance', id: '1', title: 'Approve refund: Paid twice', since: '2026-12-11T00:00:00Z',
+        approve: { method: 'POST', path: `/finance/schools/${S}/refunds/1/approve` },
+        reject: { method: 'POST', path: `/finance/schools/${S}/refunds/1/reject` },
+        finance: { type: 'refund', summary: 'Paid twice', studentIds: ['st-1'], amount: 1500, currency: 'NPR', requestedAt: '2026-12-11T00:00:00Z' },
+      });
+      expect(items[1].reject).toBeUndefined();
+      expect(JSON.stringify(out)).not.toContain('u-9');
+    });
+
+    it('drops an action that points outside this school finance routes', async () => {
+      const { svc } = make({ finance: [f('1', { approve: { method: 'POST', path: '/finance/schools/other/refunds/1/approve' } }), f('2', { approve: { method: 'DELETE', path: `/finance/schools/${S}/x` } }), f('3', { decline: { method: 'POST', path: 'https://evil.example/x' } })] });
+      const out = await svc.inbox(S, ctx());
+      expect(out.items.filter((i) => i.kind === 'finance').map((i) => [i.id, i.reject])).toEqual([['3', undefined]]);
+    });
+
+    it('finance refusing the caller or the switch being off leaves it empty, not unavailable', async () => {
+      const { svc } = make({ finance: null });
+      const out = await svc.inbox(S, ctx());
+      expect(out.counts.finance).toBe(0);
+      expect(out.unavailable).toEqual([]);
+    });
+
+    it('a failed finance read marks finance unavailable', async () => {
+      const { svc } = make({ finance: new Error('boom') });
+      expect((await svc.inbox(S, ctx())).unavailable).toEqual(['finance']);
     });
   });
 });

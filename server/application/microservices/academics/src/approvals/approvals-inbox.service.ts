@@ -9,7 +9,9 @@
  * closed exams whose results wait to be published (needs `exams:transition`);
  * pending student leave for a leader, or a teacher for their own students
  * (`acadStudentLeave`, the leave queue's own scope); published guardian forms
- * past their due date, for the roles that may close them (`acadGuardianForms`).
+ * past their due date, for the roles that may close them (`acadGuardianForms`);
+ * refunds and draft agreements finance says the caller can approve (finance's
+ * own read over API-B, switch `finApprovalsRead`).
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -27,6 +29,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
 import { IdentityLeaveReader } from './identity-leave-reader';
+import { FinanceApprovalsReader, type FinanceApprovalAction } from './finance-approvals-reader';
 
 /** Pending leave that ended this long ago is stale; identity caps a range at 400 days. */
 const LEAVE_LOOKBACK_DAYS = 60;
@@ -51,6 +54,7 @@ export class ApprovalsInboxService {
     private readonly dataScope: DataScopeService,
     private readonly studentLeaves: StudentLeaveService,
     private readonly forms: GuardianFormsService,
+    private readonly finance: FinanceApprovalsReader,
   ) {}
 
   async inbox(schoolId: string, context: RequestContext): Promise<ApprovalInboxResponseDto> {
@@ -62,6 +66,7 @@ export class ApprovalsInboxService {
       this.run('results_publish', () => this.resultsToPublish(schoolId, context)),
       this.run('student_leave', () => this.studentLeave(schoolId, context)),
       this.run('guardian_form', () => this.formsToClose(schoolId, context)),
+      this.run('finance', () => this.financeWaiting(schoolId, context)),
     ]);
     const items = results.flatMap((r) => r.items ?? []).sort((a, b) => (a.since ?? '').localeCompare(b.since ?? '') || a.id.localeCompare(b.id));
     const counts = Object.fromEntries(APPROVAL_INBOX_KINDS.map((k) => [k, 0])) as Record<ApprovalInboxKind, number>;
@@ -181,6 +186,35 @@ export class ApprovalsInboxService {
           guardianForm: { title: f.title, dueDate: f.dueDate, responsesPath: `${base}/responses?${school}` },
         };
       });
+  }
+
+  private async financeWaiting(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+    const rows = await this.finance.waiting(schoolId, context);
+    if (!rows) return [];
+    const prefix = `/finance/schools/${encodeURIComponent(schoolId)}/`;
+    const action = (a: FinanceApprovalAction | undefined) =>
+      a && (a.method === 'POST' || a.method === 'PATCH') && typeof a.path === 'string' && a.path.startsWith(prefix) ? { method: a.method, path: a.path } : undefined;
+    return rows.flatMap((f) => {
+      const approve = f.canApprove === true ? action(f.approve) : undefined;
+      if (!approve || typeof f.id !== 'string' || typeof f.kind !== 'string') return [];
+      const reject = f.canDecline === true ? action(f.decline) : undefined;
+      return [{
+        kind: 'finance' as const,
+        id: f.id,
+        title: f.kind === 'refund' ? `Approve refund${f.summary ? `: ${f.summary}` : ''}` : f.kind === 'agreement' ? 'Activate fee agreement' : `Approve ${f.kind}`,
+        ...(f.requestedAt && { since: f.requestedAt }),
+        approve,
+        ...(reject && { reject }),
+        finance: {
+          type: f.kind,
+          ...(f.summary && { summary: f.summary }),
+          ...(Array.isArray(f.studentIds) && { studentIds: f.studentIds }),
+          ...(typeof f.amount === 'number' && { amount: f.amount }),
+          ...(f.currency && { currency: f.currency }),
+          ...(f.requestedAt && { requestedAt: f.requestedAt }),
+        },
+      }];
+    });
   }
 
   private every<T>(client: DynamoDBDocumentClient, pk: string, skPrefix: string): Promise<T[]> {
