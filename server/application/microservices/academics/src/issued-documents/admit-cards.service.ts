@@ -75,11 +75,14 @@ export class AdmitCardsService {
     if (!this.dataScope.isSectionInScope(scope, sectionId)) {
       throw new ForbiddenException({ code: 'SECTION_OUT_OF_SCOPE', message: 'You do not have access to this classroom' });
     }
+    if (!exam.gradeLevels?.length) {
+      throw new ConflictException({ code: 'EXAM_GRADES_UNKNOWN', message: 'Set the exam\'s grades before printing admit cards' });
+    }
     const grade = await this.gradeOf(client, section, context);
     if (!grade) {
       throw new ConflictException({ code: 'SECTION_GRADE_UNKNOWN', message: 'Set the classroom\'s grade before printing admit cards' });
     }
-    if (exam.gradeLevels?.length && !exam.gradeLevels.includes(grade)) {
+    if (!exam.gradeLevels.includes(grade)) {
       throw new ConflictException({ code: 'SECTION_NOT_IN_EXAM', message: 'This classroom\'s grade does not sit this exam', meta: { gradeLevel: grade } });
     }
     const papers = papersForGrade(await this.exams.timetable(examId, schoolId, context), grade);

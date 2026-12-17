@@ -97,4 +97,12 @@ describe('StaffIdCardsService', () => {
     expect(await code(build().svc.render(q({ staff: `${T1},eeeeeeee-0000-4000-8000-000000000009` }), ctx))).toBe('STAFF_NOT_AT_SCHOOL');
     expect(await code(build({ staff: [] }).svc.render(q(), ctx))).toBe('NO_STAFF_TO_PRINT');
   }, 30_000);
+
+  it('refuses rather than print a partial list when the staff list runs past 20 pages', async () => {
+    flags({ acadIdCards: 'enforce' });
+    const page = [{ staffId: T1, firstName: 'Anil', lastSurname: 'KC', role: 'teacher', employmentStatus: 'active' }];
+    const { svc, identity } = build({ pages: Array.from({ length: 21 }, () => page) });
+    expect(await code(svc.render(q(), ctx))).toBe('STAFF_LIST_TOO_LONG');
+    expect(identity.getSchoolStaff).toHaveBeenCalledTimes(20);
+  });
 });
