@@ -25,6 +25,8 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { createZodDto } from 'nestjs-zod';
+import { createStaffTrainingSchema, updateStaffTrainingSchema } from '@aibrains/shared-types';
 import { StaffTrainingsService } from './staff-trainings.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -34,11 +36,12 @@ import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RequestContext, PaginatedResult } from '../common/entities/base.entity';
 import type {
-  CreateStaffTrainingDto,
-  UpdateStaffTrainingDto,
   StaffTrainingResponseDto,
   StaffTrainingFilterDto,
 } from '@aibrains/shared-types';
+
+class CreateStaffTrainingDtoZ extends createZodDto(createStaffTrainingSchema) {}
+class UpdateStaffTrainingDtoZ extends createZodDto(updateStaffTrainingSchema) {}
 
 @Controller('staff/:staffId/trainings')
 @UseGuards(JwtAuthGuard)
@@ -51,7 +54,7 @@ export class StaffTrainingsController {
   @UseGuards(GlobalRoleGuard)
   async createTraining(
     @Param('staffId') staffId: string,
-    @Body() createDto: CreateStaffTrainingDto,
+    @Body() createDto: CreateStaffTrainingDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<StaffTrainingResponseDto> {
@@ -86,7 +89,7 @@ export class StaffTrainingsController {
   async updateTraining(
     @Param('staffId') staffId: string,
     @Param('trainingId') trainingId: string,
-    @Body() updateDto: UpdateStaffTrainingDto,
+    @Body() updateDto: UpdateStaffTrainingDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<StaffTrainingResponseDto> {
