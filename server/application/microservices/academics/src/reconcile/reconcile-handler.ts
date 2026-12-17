@@ -74,23 +74,18 @@ export interface AcademicReconcileRun {
 export async function registeredTenantIds(ssm: Pick<SSMClient, 'send'>): Promise<string[]> {
   const ids: string[] = [];
   let token: string | undefined;
-  try {
-    do {
-      const page = await ssm.send(new GetParametersByPathCommand({ Path: '/edforge/tenant-idp/', Recursive: false, NextToken: token }));
-      for (const p of page.Parameters ?? []) {
-        try {
-          const v = JSON.parse(p.Value ?? '');
-          if (typeof v.tenantId === 'string' && TENANT_ID.test(v.tenantId) && typeof v.userPoolId === 'string' && v.userPoolId) ids.push(v.tenantId);
-        } catch {
-          // not a tenant pool entry
-        }
+  do {
+    const page = await ssm.send(new GetParametersByPathCommand({ Path: '/edforge/tenant-idp/', Recursive: false, NextToken: token }));
+    for (const p of page.Parameters ?? []) {
+      try {
+        const v = JSON.parse(p.Value ?? '');
+        if (typeof v.tenantId === 'string' && TENANT_ID.test(v.tenantId) && typeof v.userPoolId === 'string' && v.userPoolId) ids.push(v.tenantId);
+      } catch {
+        // not a tenant pool entry
       }
-      token = page.NextToken;
-    } while (token);
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AccessDeniedException') return ids;
-    throw err;
-  }
+    }
+    token = page.NextToken;
+  } while (token);
   return ids;
 }
 

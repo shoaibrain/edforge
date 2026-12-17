@@ -89,14 +89,14 @@ describe('nightly IAM reconciliation (CORE-10.B05)', () => {
     expect(memberCalls.map((s) => `${s.input.GroupName}@${s.input.UserPoolId}`).sort()).toEqual([`${T1}@pool-1`, `${T2}@own-pool-2`, `${T3}@own-pool`]);
   });
 
-  it('#1785: the registry maps tenant to pool; no read grant yet means none', async () => {
+  it('#1785: the registry maps tenant to pool; a refused read fails the run', async () => {
     const ssm = { send: jest.fn().mockResolvedValue({ Parameters: [
       { Value: JSON.stringify({ userPoolId: 'shared', appClientId: 'c' }) },
       { Value: JSON.stringify({ userPoolId: 'own', appClientId: 'c', tenantId: T1 }) },
     ] }) };
     expect([...(await registeredTenantPools(ssm)).entries()]).toEqual([[T1, 'own']]);
     const denied = { send: jest.fn().mockRejectedValue(Object.assign(new Error('no'), { name: 'AccessDeniedException' })) };
-    expect((await registeredTenantPools(denied)).size).toBe(0);
+    await expect(registeredTenantPools(denied)).rejects.toThrow('no');
   });
 
   it('publishes one ReconcileFindings line per check, under Check, and one increase line', async () => {

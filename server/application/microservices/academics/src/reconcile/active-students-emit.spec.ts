@@ -79,7 +79,7 @@ describe('runAcademicReconcile — active-student count event (#1958)', () => {
     ] }) };
     expect(await registeredTenantIds(ssm)).toEqual([T3]);
     const denied = { send: jest.fn().mockRejectedValue(Object.assign(new Error('no'), { name: 'AccessDeniedException' })) };
-    expect(await registeredTenantIds(denied)).toEqual([]);
+    await expect(registeredTenantIds(denied)).rejects.toThrow('no');
     const broken = { send: jest.fn().mockRejectedValue(Object.assign(new Error('slow down'), { name: 'ThrottlingException' })) };
     await expect(registeredTenantIds(broken)).rejects.toThrow('slow down');
   });

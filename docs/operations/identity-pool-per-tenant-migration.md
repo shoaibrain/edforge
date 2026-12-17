@@ -71,13 +71,14 @@ What rollback cannot undo:
 
 For the frontend project. Nothing here changes until a tenant is published with its own pool.
 
-1. **Which pool.** Before sign-in the app needs the tenant's `userPoolId` and `appClientId`. The backend does not expose them yet: it needs a public, unauthenticated read of the tenant's sign-in config (by tenant slug or sign-in domain) that returns only `{ userPoolId, appClientId, region, migrating }`, from the same `/edforge/tenant-idp/pool-<tenantId>` parameter, falling back to the shared pool. The backend serves this at `GET /tenants/sign-in-config?subdomain=<slug>` (public, own stage throttle, five-minute cache). `migrate --publish` writes `migrating: true` on the parameter; `finish --retire-shared` rewrites it without the mark, and `finish --undo` after a retire puts the mark back.
-2. **Sign-in flow.** While `migrating` is true, sign in with `USER_PASSWORD_AUTH` (`signIn` with `authFlowType: 'USER_PASSWORD_AUTH'` in Amplify v6, or `InitiateAuth` with that flow). Cognito does not call the migration trigger on an SRP sign-in, so an SRP attempt fails with "user not found" for a user who has not moved. After the move is finished (`--retire-shared` done), switch back to SRP.
-3. **Errors.** A refused move reads exactly like an unknown user or a wrong password (`NotAuthorizedException` / `UserNotFoundException`). Show the usual "email or password is incorrect" and offer "Forgot password"; never say the account exists elsewhere.
-4. **Forgot password.** Unchanged API. For a user who has not moved, Cognito runs the trigger and then sends the reset code from the tenant's pool. For a user created by `--apply`, this is how they set a password.
-5. **MFA.** A user who had TOTP set up is asked to enrol again after moving (`MFA_SETUP` challenge). Check that the sign-in screen handles that challenge (not verified from here).
-6. **Tokens.** Tokens from the tenant's pool carry the same `custom:tenantId`, `custom:userRole` and `custom:edforgeUserId` claims. The API accepts them with no change in the app. Refresh must use the same pool's client that issued the token.
-7. **Rollback.** If the tenant is rolled back, the config read returns the shared pool again. Users signed in with tenant-pool tokens get 401 within about 5 minutes and must sign in again.
+1. **Which pool.** Before sign-in the app needs the tenant's `userPoolId` and `appClientId`. A public read returns only `{ userPoolId, appClientId, region, migrating }`, from the `/edforge/tenant-idp/pool-<tenantId>` parameter, falling back to the shared pool: `GET /tenants/sign-in-config?subdomain=<slug>` (public, own stage throttle, five-minute cache). `migrate --publish` writes `migrating: true` on the parameter; `finish --retire-shared` rewrites it without the mark, and `finish --undo` after a retire puts the mark back.
+2. **Username case.** Lowercase the typed email before sign-in. The shared pool's usernames are lowercased emails, and the migration trigger looks the username up exactly as given.
+3. **Sign-in flow.** While `migrating` is true, sign in with `USER_PASSWORD_AUTH` (`signIn` with `authFlowType: 'USER_PASSWORD_AUTH'` in Amplify v6, or `InitiateAuth` with that flow). Cognito does not call the migration trigger on an SRP sign-in, so an SRP attempt fails with "user not found" for a user who has not moved. After the move is finished (`--retire-shared` done), switch back to SRP.
+4. **Errors.** A refused move reads exactly like an unknown user or a wrong password (`NotAuthorizedException` / `UserNotFoundException`). Show the usual "email or password is incorrect" and offer "Forgot password"; never say the account exists elsewhere.
+5. **Forgot password.** Unchanged API. For a user who has not moved, Cognito runs the trigger and then sends the reset code from the tenant's pool. For a user created by `--apply`, this is how they set a password.
+6. **MFA.** A user who had TOTP set up is asked to enrol again after moving (`MFA_SETUP` challenge). Check that the sign-in screen handles that challenge (not verified from here).
+7. **Tokens.** Tokens from the tenant's pool carry the same `custom:tenantId`, `custom:userRole` and `custom:edforgeUserId` claims. The API accepts them with no change in the app. Refresh must use the same pool's client that issued the token.
+8. **Rollback.** If the tenant is rolled back, the config read returns the shared pool again. Users signed in with tenant-pool tokens get 401 within about 5 minutes and must sign in again.
 
 ## Floci rehearsal (run before any pilot cutover)
 
@@ -98,7 +99,8 @@ Floci limits to keep in mind (from `scripts/floci/FIDELITY.md`): token issuers u
 
 ## Known gaps before the pilot cutover
 
-- The frontend change above is not built. The sign-in config read is cached for five minutes, so allow that long after `--publish` or `--retire-shared` before the new flow is seen everywhere.
+- The frontend change above is not built.
+- Core reconcile's "linked from outside the tenant" check looks in the tenant's own pool only. After the move, a user linked from the shared pool or another tenant's pool can show up there as a finding even when nothing is wrong. That check only reports; it changes nothing. The sign-in config read is cached for five minutes, so allow that long after `--publish` or `--retire-shared` before the new flow is seen everywhere.
 - TOTP secrets cannot be moved. A user whose sign-in needs a second factor is not moved on sign-in (the password alone would get them in); they move through "Forgot password" and set MFA up again.
 - Between publish and `--apply` of the finishing step, identity admin actions on a user who has not moved fail with "user not found". Keep that window short.
 - The nightly reconcile looks guardian ids up in the pool by `sub` (`lookUpInPool`). A moved guardian has a new `sub`, so that informational check can report them until it looks them up by `custom:edforgeUserId` (Cognito cannot filter on a custom attribute; it needs a scan of the pool). Group members are already matched by their stable id.
