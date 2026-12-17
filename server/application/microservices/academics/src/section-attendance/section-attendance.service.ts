@@ -15,7 +15,16 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
 } from '@nestjs/common';
+import {
+  parseStudentCardCode,
+  type AttendanceScanBatchDto,
+  type AttendanceScanBatchResponseDto,
+  type AttendanceScanResultDto,
+} from '@aibrains/shared-types';
+import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import { membershipsOn, scanMutationId, scanTargets } from './attendance-scan';
 import { SECTION_OPEN, assertSectionOpen, sectionLockEnforced } from '../common/section-state';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -44,7 +53,8 @@ import {
   sectionAttendanceRangeQuerySchema,
   SECTION_ATTENDANCE_RANGE_MAX_DAYS,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { CutoverGate } from '../attendance-day/cutover-gate';
 import { AttendanceDayWriter, type DayWriteRequest, type ReplayableOutcome } from '../attendance-day/attendance-day-writer';
 import { recordedContextFor, type RecordedContext } from './recorded-context';
 import { staffOnDate } from '../sections/section-staff';
@@ -122,9 +132,17 @@ export class SectionAttendanceService {
 
   private writer?: AttendanceDayWriter;
 
-  /** ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes through the day-state protocol. */
-  private dayStateOn(context: RequestContext): Promise<boolean> {
-    return academicFlagOn('acadDayState', context.tenantId);
+  private gate?: CutoverGate;
+
+  /**
+   * ATT-S1.03 (#1659): with `acadDayState` on, every roll-call write goes
+   * through the day-state protocol; #1661: only once the tenant's cutover gate
+   * is recorded, so enforcement cannot start before the parity run passes.
+   */
+  private async dayStateOn(context: RequestContext): Promise<boolean> {
+    if (!(await academicFlagOn('acadDayState', context.tenantId))) return false;
+    this.gate ??= new CutoverGate(this.dynamoDBClient);
+    return this.gate.isOpen(await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), context.tenantId);
   }
 
   private async writeDay(
@@ -769,11 +787,15 @@ export class SectionAttendanceService {
     );
 
     await this.refreshTaken(client, context, existing.schoolId, sectionId, date);
-    // Re-derive school attendance after status update (fire-and-forget)
-    this.derivationService.deriveSchoolAttendance(
-      context.tenantId, studentId, existing.schoolId,
-      date, context.jwtToken, context.userId,
-    ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
+    // Re-derive school attendance after a mark change (fire-and-forget). Times
+    // and notified flags do not touch the day; deriving then would also drop a
+    // valid day-state on a tenant on the day-state path (#1661).
+    if (dayFields) {
+      this.derivationService.deriveSchoolAttendance(
+        context.tenantId, studentId, existing.schoolId,
+        date, context.jwtToken, context.userId,
+      ).catch(err => this.logger.error('Failed to derive school attendance after update', err));
+    }
 
     return sectionAttendanceEntityToDto(updated || existing);
   }
@@ -934,6 +956,140 @@ export class SectionAttendanceService {
 
     this.logger.debug(`getStudentSectionAttendance: returning ${items.length} records`);
     return items.map(entity => sectionAttendanceEntityToDto(entity));
+  }
+
+  // ============================================================================
+  // QR SCAN STATION (#1934)
+  // ============================================================================
+
+  /**
+   * #1934 — a scan station's queued scans. Behind `acadQrScan`, and only
+   * through the day-state writer (`acadDayState`), the one write path for a
+   * roll-call mark. Each scan marks the student present in their register
+   * classroom(s) for the day; a mark already there is kept. One result per
+   * scan, in order; a scan refused for its own reason carries `code`.
+   */
+  async recordScans(dto: AttendanceScanBatchDto, context: RequestContext): Promise<AttendanceScanBatchResponseDto> {
+    if (!(await academicFlagOn('acadQrScan', context.tenantId))) {
+      throw new NotFoundException({ code: 'ATTENDANCE_SCAN_OFF', message: 'Scan attendance is not turned on for this school.' });
+    }
+    if (!(await this.dayStateOn(context))) {
+      throw new ConflictException({ code: 'ATTENDANCE_SCAN_NEEDS_DAY_STATE', message: 'Scan attendance needs the daily attendance protocol turned on first.' });
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, dto.schoolId, context);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+
+    // A station clock running ahead must not mark tomorrow; past days stay open so offline queues still drain.
+    const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null) ?? null);
+    const weeks = new Map<string, { week: number[] | null } | { code: string }>();
+    for (const date of new Set(dto.scans.map((s) => s.date))) {
+      if (date > today) {
+        weeks.set(date, { code: 'ATTENDANCE_SCAN_FUTURE_DATE' });
+        continue;
+      }
+      try {
+        weeks.set(date, { week: await this.validateInstructionalDay(dto.schoolId, date, context) });
+      } catch (error) {
+        // A date the calendar refuses is that scan's answer; anything else (an outage) fails the batch so the station retries.
+        if (!(error instanceof HttpException) || error.getStatus() >= 500) throw error;
+        const code = (error.getResponse() as { code?: string })?.code;
+        weeks.set(date, { code: code ?? 'ATTENDANCE_SCAN_NOT_A_SCHOOL_DAY' });
+      }
+    }
+
+    const results: AttendanceScanResultDto[] = [];
+    for (const scan of dto.scans) {
+      const studentId = parseStudentCardCode(scan.code);
+      if (!studentId) {
+        results.push({ mutationId: scan.mutationId, code: 'ATTENDANCE_SCAN_CODE_INVALID', marks: [] });
+        continue;
+      }
+      const day = weeks.get(scan.date)!;
+      if ('code' in day) {
+        results.push({ mutationId: scan.mutationId, studentId, code: day.code, marks: [] });
+        continue;
+      }
+      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+        results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_OUT_OF_SCOPE', marks: [] });
+        continue;
+      }
+      const targets = scanTargets(await this.studentSectionsOn(client, context, dto.schoolId, studentId, scan.date), scan.date, day.week);
+      if (targets.length === 0) {
+        results.push({ mutationId: scan.mutationId, studentId, code: 'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM', marks: [] });
+        continue;
+      }
+      const marks: AttendanceScanResultDto['marks'] = [];
+      for (const section of targets) {
+        marks.push(await this.recordScanMark(client, context, dto.schoolId, section, studentId, scan, scope));
+      }
+      results.push({ mutationId: scan.mutationId, studentId, marks });
+    }
+    return { schoolId: dto.schoolId, results };
+  }
+
+  private async recordScanMark(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    section: CourseSection,
+    studentId: string,
+    scan: AttendanceScanBatchDto['scans'][number],
+    scope: Awaited<ReturnType<DataScopeService['resolveScope']>>,
+  ): Promise<AttendanceScanResultDto['marks'][number]> {
+    const sectionId = section.sectionId;
+    try {
+      await this.dataScopeService.checkSectionWrite(schoolId, sectionId, context, 'sectionAttendance.scan', scope);
+    } catch (error) {
+      if (error instanceof ForbiddenException) return { sectionId, result: 'refused', code: 'ATTENDANCE_SCAN_OUT_OF_SCOPE' };
+      throw error;
+    }
+    try {
+      const academicYearId = await this.attendanceYear(section, undefined, schoolId, scan.date, context);
+      const names = await this.resolveStudentNames(client, context.tenantId, [studentId]);
+      const [outcome] = await this.writeDay(client, context, {
+        schoolId, sectionId, date: scan.date, academicYearId,
+        mutationId: scanMutationId(scan.mutationId, sectionId),
+        recordedContext: this.recordedContext(section, schoolId, scan.date, context),
+        rows: [{
+          studentId, op: 'set', status: 'present', checkInTime: scan.checkInTime,
+          studentName: names.get(studentId), expectedVersion: 'any', source: 'scan',
+        }],
+      });
+      if (outcome.result === 'created') await this.refreshTaken(client, context, schoolId, sectionId, scan.date);
+      return {
+        sectionId,
+        result: outcome.result,
+        ...('code' in outcome && { code: outcome.code }),
+        ...(outcome.replayed && { replayed: true }),
+      };
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() >= 500) throw error;
+      const code = (error.getResponse() as { code?: string })?.code;
+      return { sectionId, result: 'failed', code: code ?? 'ATTENDANCE_WRITE_FAILED' };
+    }
+  }
+
+  /** The student's live classrooms in the school whose membership covers the date (any year). */
+  private async studentSectionsOn(
+    client: DynamoDBDocumentClient,
+    context: RequestContext,
+    schoolId: string,
+    studentId: string,
+    date: string,
+  ): Promise<CourseSection[]> {
+    // gsi2pk is the bare student id, shared across tenants: filter by tenant (CORE-1.B07).
+    const memberships = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<SectionEnrollment>(
+        client, 'GSI2', studentId, 'SEC_ENROLL#', 'begins_with',
+        'tenantId = :tenantId AND schoolId = :schoolId',
+        { ':tenantId': context.tenantId, ':schoolId': schoolId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const sections = await Promise.all(membershipsOn(memberships, context.tenantId, schoolId, date)
+      .map((m) => this.loadSection(client, context.tenantId, schoolId, m.sectionId)));
+    return sections.filter((s): s is CourseSection => !!s);
   }
 
   // ============================================================================
