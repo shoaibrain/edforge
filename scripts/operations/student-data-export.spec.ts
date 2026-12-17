@@ -61,6 +61,8 @@ describe('student data export', () => {
       new Map([['academics', 'a'], ['finance', 'f']]),
     );
     expect(() => parseArgs([...base, '--out', 'export.json'], repo)).toThrow('outside the repository');
+    mkdirSync(join(repo, 'docs'));
+    expect(() => parseArgs([...base, '--out', join(repo, 'docs', 'export.json')], tmpdir())).toThrow('outside the repository');
     expect(() => parseArgs([...base, '--out', outside, '--erase'], repo)).toThrow('never writes');
     expect(() => parseArgs(['--region', 'r', '--tenant', 't', '--student', S, '--out', outside], repo)).toThrow('--table');
     expect(() => parseArgs([...base, '--out', outside, '--table', 'other=x'], repo)).toThrow('academics=<name>');

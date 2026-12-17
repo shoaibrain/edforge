@@ -23,7 +23,8 @@
  *
  * The JSON holds personal data: write it under
  * ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}, never in the repository,
- * and delete it once handed over. Exit 0 found, 3 student not found, 1 error.
+ * and delete it once handed over. It never overwrites an existing file.
+ * Exit 0 found, 3 student not found, 1 error.
  */
 
 import { existsSync, writeFileSync } from 'fs';
@@ -139,7 +140,7 @@ export function parseArgs(argv: string[], cwd = process.cwd()): Args {
   });
   if (tables.size === 0) throw new Error('Give at least one --table');
   const outPath = isAbsolute(out) ? out : resolve(cwd, out);
-  const root = repoRoot(cwd);
+  const root = repoRoot(dirname(outPath));
   if (root && (outPath === root || outPath.startsWith(`${root}${sep}`))) {
     throw new Error('--out must be outside the repository (use /tmp/edforge-deploys)');
   }
@@ -179,7 +180,7 @@ async function main(): Promise<void> {
     tables: Object.fromEntries([...byTable].map(([n, c]) => [n, c.rows])),
     erasePlan: lines,
   };
-  writeFileSync(args.out, JSON.stringify(out, null, 2), { mode: 0o600 });
+  writeFileSync(args.out, JSON.stringify(out, null, 2), { mode: 0o600, flag: 'wx' });
   console.log('table,entityType,action,count');
   for (const l of lines) console.log([l.table, l.entityType, l.action, l.count].join(','));
   process.stderr.write(`[student-export] wrote ${args.out} rows=${lines.reduce((n, l) => n + l.count, 0)}\n`);
