@@ -82,6 +82,7 @@ import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
 import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 import { CalendarFeedsModule } from '../calendar-feeds/calendar-feeds.module';
 import { CalendarFeedsService } from '../calendar-feeds/calendar-feeds.service';
+import { DataExportsModule } from '../data-exports/data-exports.module';
 
 /**
  * Read the `@Module({ providers: [...] })` metadata from a NestJS module
@@ -153,6 +154,8 @@ describe('Module wiring contract — DI graph completeness', () => {
   // ============================================
   describe('Every feature module that uses DynamoDBClientService declares it as a provider', () => {
     const consumerModules = [
+      // #1981 — DataExportsService reads the DATA_EXPORT row through the tenant-scoped client.
+      { module: DataExportsModule, name: 'DataExportsModule' },
       { module: SchoolsModule, name: 'SchoolsModule' },
       { module: AcademicYearsModule, name: 'AcademicYearsModule' },
       { module: CalendarModule, name: 'CalendarModule' },

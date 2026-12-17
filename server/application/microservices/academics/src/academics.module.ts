@@ -36,6 +36,8 @@ import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { TransportModule } from './transport/transport.module';
+import { LibraryModule } from './library/library.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
@@ -69,6 +71,8 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     FamiliesModule,
     StandardsModule,
     MessagingModule,
+    TransportModule,
+    LibraryModule,
     AcademicAuditModule,
     AcademicRepairsModule,
   ],
