@@ -339,6 +339,19 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantConsumeMessages(worker.role);
             serviceErrorFunctions.academicsworker = worker.fn;
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true, enabled: true }));
+            // #1798 — message delivery has its own queue and its own mapping on
+            // this worker, so a 900 s import never holds up a send. Not a new
+            // function: the functions-errors alarm has no free metric slot.
+            // Visibility must cover the worker's timeout, hence workerTimeout.
+            const messaging = new ServiceJobsQueue(this, "MessagingQueue", { serviceName: "messaging", tier: props.tier, workerTimeout });
+            jobDeadLetterQueues.messaging = messaging.deadLetterQueue;
+            jobQueues.messaging = messaging.queue;
+            messaging.queue.grantConsumeMessages(worker.role);
+            messaging.queue.grantSendMessages(worker.role);
+            messaging.queue.grantSendMessages(svc.role);
+            worker.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl);
+            svc.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl);
+            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(messaging.queue, { batchSize: 10, maxConcurrency: 5, reportBatchItemFailures: true, enabled: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
             const academicReconcile = new AcademicReconcile(this, "AcademicReconcile", {
