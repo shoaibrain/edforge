@@ -2,7 +2,8 @@
  * Correlation ID Middleware
  *
  * Runs every HTTP request inside an AsyncLocalStorage log context and writes
- * one summary line when the response finishes.
+ * one summary line when the response finishes. The line is written inside the
+ * request's log context, so it carries tenant, user, ids, method and path.
  *
  * - `correlationId`: the caller's `x-correlation-id` / `x-request-id` when it
  *   is a plain token, else the API Gateway request id of this invocation, else
@@ -75,22 +76,27 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
     requestStartTime,
   };
 
-  res.on('finish', () => {
+  let written = false;
+  const writeSummary = (aborted: boolean) => {
+    if (written) return;
+    written = true;
+    // Tenant, user, ids, method and path come from the log context the logger adds to every
+    // line, so the summary line carries only what the context does not (#2189).
     const line = {
       action: 'request',
       status: res.statusCode,
       durationMs: Date.now() - requestStartTime,
-      correlationId: logContext.correlationId,
-      tenantId: logContext.tenantId,
-      userId: logContext.userId,
-      apiRequestId: logContext.apiRequestId,
-      method: logContext.requestMethod,
-      path: logContext.requestPath,
+      ...(aborted && { aborted: true }),
     };
-    if (res.statusCode >= 500) httpLogger.error(line);
-    else if (res.statusCode >= 400) httpLogger.warn(line);
-    else httpLogger.log(line);
-  });
+    asyncLocalStorage.run(logContext, () => {
+      if (res.statusCode >= 500) httpLogger.error(line);
+      else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
+      else httpLogger.log(line);
+    });
+  };
+  res.on('finish', () => writeSummary(false));
+  // 'close' without 'finish': the connection ended before the response was sent.
+  res.on('close', () => writeSummary(true));
 
   asyncLocalStorage.run(logContext, () => {
     next();

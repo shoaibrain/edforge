@@ -42,11 +42,18 @@ export const ACADEMIC_FLAGS = {
   acadAbsenceTexts: 'academics',
   acadSmsWallet: 'academics',
   acadDayState: 'academics',
+  acadResidential: 'academics',
+  acadHostelFees: 'academics',
+  acadRollCall: 'academics',
+  acadDining: 'academics',
+  acadInquiries: 'academics',
   acadTransport: 'academics',
   acadBusTracking: 'academics',
   acadQrScan: 'academics',
   acadLibrary: 'academics',
+  acadRolloverSections: 'academics',
   acadGradeBandOverlap: 'identity',
+  acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
 } as const;
 

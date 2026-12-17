@@ -48,6 +48,16 @@ describe('attendance RBAC signoff (#1688)', () => {
       expect(h.ddb.transactWrite).not.toHaveBeenCalled();
     });
 
+    it('#1661: a resolution that must seed from the marks refuses when the policy read fails, and writes nothing', async () => {
+      const h = build({ type: 'school', schoolId: SCHOOL }, [{ studentId: 'st', sectionId: 'sec', status: 'present', schoolId: SCHOOL }]);
+      h.ddb.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: string) => (key.startsWith('SCH_ATTEND#') ? { status: 'absent', derivedFrom: 'direct', version: 1 } : null));
+      const resolver = { resolveEffectivePolicy: jest.fn().mockRejectedValue(new Error('identity timeout')) };
+      const service = new AttendanceService(h.ddb, {} as any, {} as any, (h.service as any).dataScopeService, resolver as any, undefined, h.audit);
+      await expect(service.resolveSchoolDay('2026-12-01', 'st', resolution, ctx)).rejects.toMatchObject({ response: { code: 'ATTENDANCE_POLICY_UNAVAILABLE' } });
+      expect(resolver.resolveEffectivePolicy).toHaveBeenCalledWith(SCHOOL, ctx, { strict: true });
+      expect(h.audit.commit).not.toHaveBeenCalled();
+    });
+
     it('a caller with no access to the school is refused by the scope itself, with no reads', async () => {
       const h = build(new ForbiddenException('no access'));
       await expect(h.service.resolveSchoolDay('2026-12-01', 'st', resolution, ctx)).rejects.toBeInstanceOf(ForbiddenException);

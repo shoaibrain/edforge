@@ -27,8 +27,11 @@ production write, without the decider's explicit yes for that step.
    with the time found, who found it, what was seen, and which schools may be
    affected.
 3. Keep evidence before anything changes:
-   - Note the log groups and the time window. Service logs expire after a month,
-     so export the relevant window before then.
+   - Note the log groups and the time window. The API Gateway access log
+     expires after a week and service logs after a month, so export the
+     relevant window before then. Finance logs are kept 7 years. The access
+     log has no tenant or user; the service request line (`action: request`)
+     carries both and joins to it on `apiRequestId`.
    - Note the request ids (`apiRequestId`) and correlation ids involved.
    - Note the affected item keys. Do not copy personal data into the record;
      keys and counts are enough.
