@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { decodeKey, queryEveryPage, academicFlagOn, DocumentObjectStorage, UPLOAD_URL_SECONDS, documentKey, sniffContentType, statusFromScan } from '@app/common-utils';
@@ -41,6 +41,9 @@ export interface StudentDocumentEntity extends BaseEntity {
   legalHold?: boolean;
   legalHoldAt?: string;
   legalHoldBy?: string;
+  /** #1845 — the document this one replaced; the replaced one carries `replacedBy`. */
+  replacesDocumentId?: string;
+  replacedBy?: string;
 }
 
 /** #1850 — only the school's head or the tenant admin places or releases a legal hold. */
@@ -61,6 +64,7 @@ function dto(e: StudentDocumentEntity): StudentDocumentResponseDto {
     uploadedAt: e.createdAt,
     uploadedBy: e.createdBy,
     ...(e.legalHold === true && { legalHold: true as const }),
+    ...(e.replacesDocumentId && { replacesDocumentId: e.replacesDocumentId }),
   };
 }
 
@@ -122,9 +126,80 @@ export class StudentDocumentsService {
     if (!canUploadDocument(studentDocumentCatalogId(body.documentType), [actor.role])) {
       throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot add this kind of document', meta: { documentType: body.documentType } });
     }
+    const entity = this.newDocument(schoolId, studentId, body, context);
+    const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
+    await this.dynamoDb.putItem(client, entity, 'attribute_not_exists(entityKey)');
+    await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.added', target: { type: 'student_document', id: entity.documentId }, after: { studentId, documentType: body.documentType } }]);
+    this.logger.log(`student document added: studentId=${studentId} schoolId=${schoolId} type=${body.documentType}`);
+    return { document: dto(entity), uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
+  }
+
+  /**
+   * #1845 — a new file for the same kind of document. In one transaction the
+   * new document is added `pending` (pointing at the old one) and the old one
+   * is removed, so the retention sweep treats it like any removed document and
+   * `restore` can bring it back within the recycle window. A held document is
+   * not replaced.
+   */
+  async replace(schoolId: string, studentId: string, documentId: string, body: AddStudentDocumentDto, context: RequestContext): Promise<AddStudentDocumentResponseDto> {
+    const { client, actor } = await this.writable(schoolId, studentId, context);
+    const old = await this.load(client, schoolId, studentId, documentId, context);
+    if (body.documentType !== old.documentType) {
+      throw new BadRequestException({ code: 'DOCUMENT_TYPE_MISMATCH', message: 'A replacement is the same kind of document', meta: { documentType: old.documentType } });
+    }
+    if (!canUploadDocument(studentDocumentCatalogId(old.documentType), [actor.role])) {
+      throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot replace this kind of document', meta: { documentType: old.documentType } });
+    }
+    if (old.legalHold === true) {
+      throw new ConflictException({ code: 'DOCUMENT_ON_LEGAL_HOLD', message: 'This document is on legal hold and cannot be replaced', meta: { documentId } });
+    }
+    const entity = { ...this.newDocument(schoolId, studentId, body, context), replacesDocumentId: documentId };
+    const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
+    const table = this.dynamoDb.getTableName();
+    try {
+      await this.audit.commit(client, context, [
+        { Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: old.entityKey },
+            UpdateExpression: 'SET isActive = :off, removedAt = :now, replacedBy = :new, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+            ConditionExpression: '#version = :v AND isActive = :on AND (attribute_not_exists(legalHold) OR legalHold <> :on)',
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':off': false, ':on': true, ':now': entity.createdAt, ':new': entity.documentId, ':by': context.userId, ':one': 1, ':v': old.version },
+          },
+        },
+      ], [{
+        schoolId, action: 'student_document.replaced', target: { type: 'student_document', id: documentId },
+        before: { studentId, documentType: old.documentType }, after: { replacedBy: entity.documentId },
+      }]);
+    } catch (error) {
+      if ((error as { name?: string }).name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The document changed meanwhile; read it again and retry', meta: { documentId } });
+      }
+      throw error;
+    }
+    this.logger.log(`student document replaced: studentId=${studentId} schoolId=${schoolId} type=${body.documentType}`);
+    return { document: dto(entity), uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
+  }
+
+  /** #1845 — brings back a removed document while the retention sweep has not deleted it yet. */
+  async restore(schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentResponseDto> {
+    const { client, actor } = await this.writable(schoolId, studentId, context);
+    const doc = await this.load(client, schoolId, studentId, documentId, context, true);
+    if (!canUploadDocument(studentDocumentCatalogId(doc.documentType), [actor.role])) {
+      throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot restore this kind of document', meta: { documentType: doc.documentType } });
+    }
+    if (doc.isActive !== false) return dto(doc);
+    const restored = await this.set(client, doc, { isActive: true }, context, ['removedAt', 'replacedBy']);
+    await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.restored', target: { type: 'student_document', id: documentId }, after: { studentId, documentType: doc.documentType } }]);
+    return dto(restored);
+  }
+
+  private newDocument(schoolId: string, studentId: string, body: AddStudentDocumentDto, context: RequestContext): StudentDocumentEntity {
     const documentId = randomUUID();
     const now = new Date().toISOString();
-    const entity: StudentDocumentEntity = {
+    return {
       tenantId: context.tenantId,
       entityKey: EntityKeyBuilder.studentDocument(studentId, documentId),
       entityType: 'STUDENT_DOCUMENT',
@@ -140,11 +215,6 @@ export class StudentDocumentsService {
       isActive: true,
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };
-    const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
-    await this.dynamoDb.putItem(client, entity, 'attribute_not_exists(entityKey)');
-    await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.added', target: { type: 'student_document', id: documentId }, after: { studentId, documentType: body.documentType } }]);
-    this.logger.log(`student document added: studentId=${studentId} schoolId=${schoolId} type=${body.documentType}`);
-    return { document: dto(entity), uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
   }
 
   async complete(schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentResponseDto> {
@@ -232,7 +302,7 @@ export class StudentDocumentsService {
     return doc;
   }
 
-  private async set(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, fields: Partial<Pick<StudentDocumentEntity, 'status' | 'isActive' | 'removedAt' | 'legalHold' | 'legalHoldAt' | 'legalHoldBy'>>, context: RequestContext): Promise<StudentDocumentEntity> {
+  private async set(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, fields: Partial<Pick<StudentDocumentEntity, 'status' | 'isActive' | 'removedAt' | 'legalHold' | 'legalHoldAt' | 'legalHoldBy'>>, context: RequestContext, removals: Array<keyof StudentDocumentEntity> = []): Promise<StudentDocumentEntity> {
     const names: Record<string, string> = { '#version': 'version' };
     const values: Record<string, unknown> = { ':now': new Date().toISOString(), ':by': context.userId, ':one': 1, ':v': doc.version };
     const sets = Object.entries(fields).map(([k, v]) => {
@@ -242,7 +312,7 @@ export class StudentDocumentsService {
     });
     try {
       return await this.dynamoDb.updateItem<StudentDocumentEntity>(client, context.tenantId, doc.entityKey,
-        `SET ${[...sets, 'updatedAt = :now', 'updatedBy = :by', '#version = #version + :one'].join(', ')}`, values, '#version = :v', names);
+        `SET ${[...sets, 'updatedAt = :now', 'updatedBy = :by', '#version = #version + :one'].join(', ')}${removals.length ? ` REMOVE ${removals.join(', ')}` : ''}`, values, '#version = :v', names);
     } catch (error) {
       if ((error as { name?: string }).name === 'ConditionalCheckFailedException') {
         throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The document changed meanwhile; read it again and retry', meta: { documentId: doc.documentId } });

@@ -79,6 +79,39 @@ export class StudentDocumentsController {
     return this.documents.setLegalHold(q.schoolId, studentId, documentId, dto, contextOf(tenant, req));
   }
 
+  /** #1845 — POST /academics/students/:studentId/documents/:documentId/replace?schoolId= (a new file for the same kind; the old one is removed). */
+  @Post(':documentId/replace')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(addStudentDocumentSchema, 'students.documents.replace')
+  async replace(
+    @Param('studentId') studentId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @Body() dto: AddStudentDocumentDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<AddStudentDocumentResponseDto> {
+    this.logger.log(`POST /academics/students/${studentId}/documents/${documentId}/replace — schoolId=${q.schoolId} type=${dto.documentType}`);
+    return this.documents.replace(q.schoolId, studentId, documentId, dto, contextOf(tenant, req));
+  }
+
+  /** #1845 — POST /academics/students/:studentId/documents/:documentId/restore?schoolId= (within the recycle window). */
+  @Post(':documentId/restore')
+  @HttpCode(200)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  async restore(
+    @Param('studentId') studentId: string,
+    @Param('documentId') documentId: string,
+    @Query() q: StudentDocumentQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<StudentDocumentResponseDto> {
+    this.logger.log(`POST /academics/students/${studentId}/documents/${documentId}/restore — schoolId=${q.schoolId}`);
+    return this.documents.restore(q.schoolId, studentId, documentId, contextOf(tenant, req));
+  }
+
   /** DELETE /academics/students/:studentId/documents/:documentId?schoolId= */
   @Delete(':documentId')
   @HttpCode(204)
