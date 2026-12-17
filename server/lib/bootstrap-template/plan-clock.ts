@@ -16,7 +16,7 @@ export const PLAN_CLOCK_TIMEZONE = 'Asia/Kathmandu';
 /** Must equal PLAN_CLOCK_EVENT_SOURCE in lambda/plan-clock.ts. */
 const PLAN_CLOCK_SOURCE = 'edforge.plan-clock';
 /** Same shape the sign-up construct scopes its plan write with: tenant ids are UUIDs. */
-const TENANT_UUID_PATTERN = '????????-????-????-????-????????????';
+export const TENANT_UUID_PATTERN = '????????-????-????-????-????????????';
 
 export interface PlanClockProps {
   readonly eventBusName: string;
@@ -29,13 +29,23 @@ export interface PlanClockProps {
   readonly freeTierActiveStudentCap?: string;
   /** Days before the trial end that `TrialEndingSoon` goes out; the function defaults to 7. */
   readonly trialWarningDays?: string;
+  /**
+   * Whole rupees per billable student per year on the paid plan (#1952), from
+   * `CDK_PARAM_PLAN_PRICE_PER_STUDENT_NPR`. Left unset, no invoice is drafted:
+   * ended billing years stay due and the clock logs one info line (no alarm).
+   */
+  readonly pricePerStudentNpr?: string;
+  /** Students a paid school is not charged for (#1952), from `CDK_PARAM_PLAN_FREE_STUDENTS`; the function defaults to 0. */
+  readonly planFreeStudents?: string;
 }
 
 /**
  * #1958 slice 3c — the daily plan clock: ends trials, warns before they end,
  * and moves overdue plans to read-only, through the platform table's GSI1
- * sweep keys. Its rights: query GSI1; update, put and delete tenant-keyed rows
- * (plan, audit, event outbox) on the platform table; and put its own two event types on the bus.
+ * sweep keys, and drafts yearly invoices for paid schools (#1860). Its rights:
+ * query GSI1; query tenant partitions (usage snapshots); update, put and delete
+ * tenant-keyed rows (plan, billing, invoice, audit, event outbox) on the
+ * platform table; and put its own two event types on the bus.
  */
 export class PlanClock extends Construct {
   public readonly fn: lambda.Function;
@@ -47,6 +57,8 @@ export class PlanClock extends Construct {
     const environment: Record<string, string> = { PLATFORM_TABLE_NAME, EVENT_BUS_NAME: props.eventBusName };
     if (props.freeTierActiveStudentCap) environment.FREE_TIER_ACTIVE_STUDENT_CAP = props.freeTierActiveStudentCap;
     if (props.trialWarningDays) environment.TRIAL_WARNING_DAYS = props.trialWarningDays;
+    if (props.pricePerStudentNpr) environment.PLAN_PRICE_PER_STUDENT_NPR = props.pricePerStudentNpr;
+    if (props.planFreeStudents) environment.PLAN_FREE_STUDENTS = props.planFreeStudents;
 
     this.fn = new lambdaNodejs.NodejsFunction(this, 'Fn', {
       functionName: PLAN_CLOCK_FUNCTION_NAME,
@@ -56,7 +68,7 @@ export class PlanClock extends Construct {
       timeout: cdk.Duration.minutes(5),
       memorySize: 256,
       logRetention: logs.RetentionDays.ONE_MONTH,
-      description: '#1958 — daily plan clock: trial end, trial warning, overdue to read-only.',
+      description: '#1958/#1860 — daily plan clock: trial end, trial warning, overdue to read-only, draft yearly invoices.',
       environment,
     });
 
@@ -70,6 +82,13 @@ export class PlanClock extends Construct {
       actions: ['dynamodb:UpdateItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem'],
       resources: [props.table.tableArn],
       // Plan, audit and outbox rows are keyed by the tenant UUID; SIGNUP#, LOCK#, RATE# and PLATFORM# rows stay out of reach.
+      conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } },
+    }));
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'ReadUsageRows',
+      // #1860: a paid school's daily snapshots for its invoice; one tenant partition per query, never a scan or an index.
+      actions: ['dynamodb:Query'],
+      resources: [props.table.tableArn],
       conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } },
     }));
     this.fn.addToRolePolicy(new iam.PolicyStatement({
