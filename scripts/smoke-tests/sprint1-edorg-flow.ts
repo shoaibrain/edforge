@@ -16,6 +16,7 @@
  *   3. Check console output and logs/ for detailed results
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -25,7 +26,7 @@ import * as path from 'path';
 // ============================================
 
 const ID_TOKEN = process.env.ID_TOKEN || 'PASTE_YOUR_TOKEN_HERE';
-const BASE_URL = process.env.BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('BASE_URL');
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
 // ============================================
