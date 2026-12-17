@@ -20,6 +20,9 @@ import {
   Req,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { z } from 'zod';
+import { ZodValidationException } from 'nestjs-zod';
+import { createCalendarDateSchema } from '@aibrains/shared-types';
 import { CalendarDateService } from './calendar-date.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -38,6 +41,11 @@ import type {
 } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
 import { getHolidaysForLocale, hasHolidayData, getSupportedHolidayLocales } from '../data/holidays';
+
+const bulkCreateCalendarDatesSchema = z.object({
+  academicYearId: z.string().min(1),
+  dates: z.array(createCalendarDateSchema).min(1).max(366),
+});
 
 @Controller('schools/:schoolId')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -215,15 +223,17 @@ export class CalendarDateController {
   @RequirePermission({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkCreateCalendarDates(
     @Param('schoolId') schoolId: string,
-    @Body() body: { academicYearId: string; dates: any[] },
+    @Body() rawBody: unknown,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<{ created: number }> {
+    const parsed = bulkCreateCalendarDatesSchema.safeParse(rawBody);
+    if (!parsed.success) throw new ZodValidationException(parsed.error);
     const context = this.buildContext(tenant, req);
     return this.calendarDateService.bulkCreateCalendarDates(
       schoolId,
-      body.academicYearId,
-      body.dates,
+      parsed.data.academicYearId,
+      parsed.data.dates,
       context
     );
   }
