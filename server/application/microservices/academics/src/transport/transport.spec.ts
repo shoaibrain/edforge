@@ -4,6 +4,7 @@
 import { TransportKeys, checkStops, normaliseRegistration } from './transport-rules';
 import { assignTransportSchema, createRouteSchema, createVehicleSchema } from './transport.dto';
 import { TransportService } from './transport.service';
+import { FinanceFeeReader } from './finance-fee-reader';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const ROUTE = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -101,6 +102,7 @@ describe('TransportService', () => {
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[1].Put.Item.entityKey).toBe(TransportKeys.rider(SCHOOL, ROUTE, STUDENT));
     expect(items[2].Update).toMatchObject({ ConditionExpression: 'isActive = :yes AND riderCount < :seats', ExpressionAttributeValues: { ':seats': 30 } });
+    expect(items[3].Update).toMatchObject({ Key: { entityKey: `STUDENT#${STUDENT}` }, UpdateExpression: 'SET transportRouteId = :route', ExpressionAttributeValues: { ':route': ROUTE } });
     expect(audit.commit.mock.calls[0][3][0].action).toBe('transport.rider_assigned');
   });
 
@@ -114,6 +116,8 @@ describe('TransportService', () => {
     expect(await code(build({ ...rows, [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ isActive: false }) }).service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_ROUTE_RETIRED');
     expect(await code(build(rows, { inScope: false }).service.assign(STUDENT, body, ctx))).toBe('STUDENT_NOT_IN_SCOPE');
     expect(await code(build(rows, { timeZone: null }).service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_TIMEZONE_UNAVAILABLE');
+    expect(await code(build(rows, { commitError: cancelled(3) }).service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_STUDENT_NOT_FOUND');
+    expect(await code(build({}).service.unassign(SCHOOL, STUDENT, ctx))).toBe('TRANSPORT_ASSIGNMENT_NOT_FOUND');
   });
 
   it('moving routes leaves the old roster and lowers its count in the same write; a stop change on the same route does not count twice', async () => {
@@ -134,8 +138,11 @@ describe('TransportService', () => {
 
     const same = build({ ...rows, [TransportKeys.assignment(SCHOOL, STUDENT)]: { ...current, routeId: ROUTE } });
     await same.service.assign(STUDENT, { schoolId: SCHOOL, routeId: ROUTE, pickupStopId: 'chowk' }, ctx);
-    expect(same.audit.commit.mock.calls[0][2]).toHaveLength(2);
+    expect(same.audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Put', 'Put', 'Update']);
     expect(same.audit.commit.mock.calls[0][3][0].action).toBe('transport.rider_stops_changed');
+
+    // the old route's count dropped to 0 between the read and the write: a retryable 409, not a 500
+    expect(await code(build(rows, { commitError: cancelled(4) }).service.assign(STUDENT, { schoolId: SCHOOL, routeId: ROUTE, pickupStopId: 'gate' }, ctx))).toBe('TRANSPORT_ASSIGNMENT_CHANGED');
   });
 
   it('unassign removes the rider; a zero count is never lowered', async () => {
@@ -143,7 +150,8 @@ describe('TransportService', () => {
     const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', version: 2 };
     const { service, audit } = build({ [TransportKeys.assignment(SCHOOL, STUDENT)]: current, [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ riderCount: 0 }) });
     await service.unassign(SCHOOL, STUDENT, ctx);
-    expect(audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Delete', 'Delete']);
+    expect(audit.commit.mock.calls[0][2].map((i: any) => Object.keys(i)[0])).toEqual(['Delete', 'Delete', 'Update']);
+    expect(audit.commit.mock.calls[0][2][2].Update).toMatchObject({ UpdateExpression: 'REMOVE transportRouteId', ConditionExpression: 'attribute_exists(entityKey)' });
     expect(await code(build({}).service.unassign(SCHOOL, STUDENT, ctx))).toBe('TRANSPORT_ASSIGNMENT_NOT_FOUND');
   });
 
@@ -180,5 +188,15 @@ describe('TransportService', () => {
     expect((await build(rows, { queryItems: riders }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual(['aaa', 'other', STUDENT]);
     const teacher = { type: 'section', schoolId: SCHOOL, role: 'Teacher', studentIds: [STUDENT] };
     expect((await build(rows, { queryItems: riders, scope: teacher }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual([STUDENT]);
+  });
+});
+
+describe('FinanceFeeReader', () => {
+  const reader = (status: number) => new FinanceFeeReader({ get: jest.fn().mockRejectedValue(Object.assign(new Error('upstream'), { response: { status } })) } as any);
+  it('404 is no fee; 401/403 is a clear forbidden; anything else is rethrown', async () => {
+    expect(await reader(404).feeStructure(SCHOOL, FEE, ctx)).toBeNull();
+    expect(await code(reader(403).feeStructure(SCHOOL, FEE, ctx))).toBe('TRANSPORT_FEE_FORBIDDEN');
+    expect(await code(reader(401).feeStructure(SCHOOL, FEE, ctx))).toBe('TRANSPORT_FEE_FORBIDDEN');
+    expect(await code(reader(500).feeStructure(SCHOOL, FEE, ctx))).toBe('upstream');
   });
 });

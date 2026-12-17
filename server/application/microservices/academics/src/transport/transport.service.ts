@@ -6,9 +6,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import type { RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import { FinanceFeeReader } from './finance-fee-reader';
-import { TransportKeys, checkStops, failedAt, normaliseRegistration, type RouteStop } from './transport-rules';
+import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration, type RouteStop } from './transport-rules';
 import type { AssignTransportBody, CreateRouteBody, CreateVehicleBody, UpdateRouteBody, UpdateVehicleBody } from './transport.dto';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -255,6 +255,7 @@ export class TransportService {
       } });
       if (current) items.push(...(await this.leaveItems(client, context, schoolId, current)));
     }
+    const studentAt = items.push(this.studentRouteItem(context, studentId, routeId)) - 1;
     try {
       await this.audit.commit(client, context, items, [{
         schoolId, action: current ? (joining ? 'transport.rider_moved' : 'transport.rider_stops_changed') : 'transport.rider_assigned',
@@ -265,6 +266,8 @@ export class TransportService {
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
       if (joining && failedAt(error, 2)) throw new ConflictException({ code: 'TRANSPORT_ROUTE_FULL', message: seats === undefined ? 'This route is retired' : `This route's vehicle has ${seats} seats and they are taken`, meta: { routeId, seats } });
+      if (failedAt(error, studentAt)) throw this.studentGone(studentId);
+      if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
       throw error;
     }
     return row;
@@ -275,18 +278,45 @@ export class TransportService {
     const client = await this.open(context);
     const current = await this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true);
     if (!current) throw new NotFoundException({ code: 'TRANSPORT_ASSIGNMENT_NOT_FOUND', message: 'This student has no transport', meta: { studentId } });
+    const items: TransactItem[] = [
+      { Delete: { TableName: this.table(), Key: this.key(context, current.entityKey), ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version } } },
+      ...(await this.leaveItems(client, context, schoolId, current)),
+    ];
+    const studentAt = items.push(this.studentRouteItem(context, studentId, null)) - 1;
     try {
-      await this.audit.commit(client, context, [
-        { Delete: { TableName: this.table(), Key: this.key(context, current.entityKey), ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version } } },
-        ...(await this.leaveItems(client, context, schoolId, current)),
-      ], [{ schoolId, action: 'transport.rider_removed', target: { type: 'transport_assignment', id: studentId }, before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }]);
+      await this.audit.commit(client, context, items, [{ schoolId, action: 'transport.rider_removed', target: { type: 'transport_assignment', id: studentId }, before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }]);
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
+      if (failedAt(error, studentAt)) throw this.studentGone(studentId);
+      if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
       throw error;
     }
   }
 
   // ── helpers ─────────────────────────────────────────────────────────────
+
+  /**
+   * The student record's transportRouteId follows the assignment in the same
+   * write, so group rules (#1948) and the profile see the route the office
+   * assigned. With transport on, the route id replaces any free-text value.
+   */
+  private studentRouteItem(context: RequestContext, studentId: string, routeId: string | null): TransactItem {
+    return { Update: {
+      TableName: this.table(), Key: this.key(context, EntityKeyBuilder.student(studentId)),
+      UpdateExpression: routeId ? 'SET transportRouteId = :route' : 'REMOVE transportRouteId',
+      ConditionExpression: 'attribute_exists(entityKey)',
+      ...(routeId && { ExpressionAttributeValues: { ':route': routeId } }),
+    } };
+  }
+
+  /** The old route's count, read before the write, dropped to 0 meanwhile: retry reads it again. */
+  private assignmentChanged(studentId: string): ConflictException {
+    return new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
+  }
+
+  private studentGone(studentId: string): NotFoundException {
+    return new NotFoundException({ code: 'TRANSPORT_STUDENT_NOT_FOUND', message: 'No such student', meta: { studentId } });
+  }
 
   /**
    * Leaving a route: the roster row goes and the count drops. The count is
