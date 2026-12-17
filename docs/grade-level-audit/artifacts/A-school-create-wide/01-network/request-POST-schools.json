@@ -3,8 +3,8 @@
     "endpoint": "POST https://edforge.app/api/schools",
     "captured_at": "2026-05-08T18:53:26.643Z",
     "headers_relevant": {
-      "x-tenant-id": "21aea5da-511f-4dfa-a6f2-6971f63a719f",
-      "x-correlation-id": "b199d8a7-c737-472f-ba45-91e3d3b7e3c5",
+      "x-tenant-id": "11111111-1111-4111-8111-000000000003",
+      "x-correlation-id": "11111111-1111-4111-8111-000000000015",
       "authorization": "Bearer <jwt elided — id-token, kid zPHjpFzTvM+8dfng/6yNH7viwxE3Fq8cRZj5kNKPWVQ=>"
     },
     "purpose": "School A wide (gradeRange = ECD → 12) — wizard POST body before backend processes it"

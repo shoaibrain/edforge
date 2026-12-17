@@ -190,7 +190,7 @@ These apply to every task in every sprint:
 - **Validation**: 3 inventory docs committed; row counts captured
 
 ### T0.8 — SBT deprovision on `usbasicfoundationtenant` first (lowest risk)
-- Tenant: `34392ed6-2e51-4fc8-ae2c-242eb5710e40` (GENERIC, USA — different archetype than Saraswati)
+- Tenant: `11111111-1111-4111-8111-000000000005` (GENERIC, USA — different archetype than Saraswati)
 - Trigger via existing ControlPlane API (or AdminWeb if accessible)
 - Capture: CodeBuild build ID, log URL, wall-clock duration, post-state DDB scan
 - Output: appended to `usbasicfoundationtenant-cleanup.md`
@@ -205,7 +205,7 @@ These apply to every task in every sprint:
   - `edforge-analytics` (PK=`TENANT#<tenantId>`)
   - `edforge-analytics-landing` (Scan with `contains(rawEvent, :tid)`)
 - For each: Query/Scan → list of (PK, SK) → BatchWriteItem delete in chunks of 25 with retry
-- Saraswati refuse-list constant: `34f49822-ae1d-4188-95f0-04e14bc6c662`
+- Saraswati refuse-list constant: `11111111-1111-4111-8111-000000000006`
 - Whitelist of allowed argv tenantIds: 3 test tenants only
 - Dry-run default; `--apply` to mutate
 - **Validation**: integration test on `usbasic…` survivors after T0.8 → all 5 tables zero rows
@@ -236,18 +236,18 @@ These apply to every task in every sprint:
 - **Validation**: end-to-end test on `usbasic...` after T0.8
 
 ### T0.10 — Apply gap-fill to `usbasicfoundationtenant`
-- Run `cleanup-test-tenant.sh 34392ed6-2e51-4fc8-ae2c-242eb5710e40 --apply`
+- Run `cleanup-test-tenant.sh 11111111-1111-4111-8111-000000000005 --apply`
 - Verify: scan all in-scope tables → zero rows for that tenantId
 - Verify: SNS topic gone; Cognito group gone; tenant-mapping row gone
 - **Validation**: cleanup log + verification scan in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}`
 
 ### T0.11 — Cleanup `rainshoaiborg`
-- Tenant: `fc9ea1c1-1cc2-45b3-b8c4-7e953e8e30d7` (PABSON, NPL)
+- Tenant: `11111111-1111-4111-8111-00000000001a` (PABSON, NPL)
 - Same flow: SBT deprovision → cleanup-test-tenant.sh
 - **Validation**: cleanup log
 
 ### T0.12 — Cleanup `prodtestadmin`
-- Tenant: `04ce4a00-c39a-4185-afd4-6e764ef44647` (PABSON, NPL)
+- Tenant: `11111111-1111-4111-8111-000000000002` (PABSON, NPL)
 - Same flow
 - **Validation**: cleanup log
 

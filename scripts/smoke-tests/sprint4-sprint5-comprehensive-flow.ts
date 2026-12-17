@@ -33,6 +33,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv } from './lib/require-env';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -45,7 +46,7 @@ const ID_TOKEN = process.env.ID_TOKEN || ''; // export ID_TOKEN=<Cognito ID toke
 const BASE_URL =
   requireApiBase('API_BASE_URL');
 const SCHOOL_ID =
-  process.env.SCHOOL_ID || 'd5adb754-9997-42f0-9ee5-98f41e6c4d73';
+  requireEnv('SCHOOL_ID');
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID || '';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
