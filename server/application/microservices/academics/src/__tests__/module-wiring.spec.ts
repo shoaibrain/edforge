@@ -358,10 +358,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'ResidentialModule' &&
-        m.name !== 'StudentLeaveModule',
+        m.name !== 'StudentLeaveModule' &&
         m.name !== 'ExamSetupPreviewModule',
-        m.name !== 'StudentLeaveModule',
-        m.name !== 'ResidentialModule',
     );
 
     it.each(writePathModules)(

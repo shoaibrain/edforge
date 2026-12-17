@@ -122,14 +122,27 @@ describe('ApprovalsNudgesService', () => {
       expect(nudges.nudgeMarks).not.toHaveBeenCalled();
     });
 
-    it('takes schoolId from the query (never the body), the caller token, and only string section ids', async () => {
+    it('takes schoolId from the query (never the body) and the caller token', async () => {
       const nudges = { nudgeMarks: jest.fn().mockResolvedValue({ results: [] }) };
       const c = new ApprovalsController({} as never, nudges as never);
-      await c.nudge(S, { ...body({ schoolId: 'school-2', sectionIds: ['A', 7, { x: 1 }] }) } as never, tenant, req);
+      await c.nudge(S, { ...body({ schoolId: 'school-2', sectionIds: ['A'] }) } as never, tenant, req);
       expect(nudges.nudgeMarks).toHaveBeenCalledWith(
         { schoolId: S, reason: 'marks_not_entered', examId: 'ex-1', academicYearId: 'ay-1', sectionIds: ['A'] },
         expect.objectContaining({ tenantId: T, userId: 'u-1', jwtToken: 'jwt' }),
       );
     });
   });
+});
+
+import { approvalNudgeRequestSchema } from '@aibrains/shared-types';
+describe('approvalNudgeRequestSchema', () => {
+  const ok = { reason: 'marks_not_entered', examId: 'ex-1', academicYearId: 'ay-1', sectionIds: ['A'] };
+  it('accepts the documented body', () => expect(approvalNudgeRequestSchema.safeParse(ok).success).toBe(true));
+  it.each([
+    ['another reason', { reason: 'other' }],
+    ['no sections', { sectionIds: [] }],
+    ['51 sections', { sectionIds: Array.from({ length: 51 }, (_, i) => `s${i}`) }],
+    ['a non-string section', { sectionIds: ['A', 7] }],
+    ['no exam', { examId: '' }],
+  ])('refuses %s', (_n, over) => expect(approvalNudgeRequestSchema.safeParse({ ...ok, ...over }).success).toBe(false));
 });
