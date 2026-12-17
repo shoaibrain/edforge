@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
-import { COPY_BUDGET_MS, SectionCopyYearService, copyYearSchema, copyYearUndoSchema } from './section-copy-year.service';
+import { copyYearSchema, copyYearUndoSchema } from '@aibrains/shared-types';
+import { COPY_BUDGET_MS, SectionCopyYearService } from './section-copy-year.service';
 
 const SCHOOL = '11111111-1111-4111-8111-111111111111';
 const OLD = '22222222-2222-4222-8222-222222222222';
