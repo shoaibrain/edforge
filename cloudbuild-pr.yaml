@@ -23,7 +23,9 @@ substitutions:
   _BASE_BRANCH: main
 
 steps:
-  - name: 'python:3.12'
+  # The trigger's clone uses git's credential-gcloud.sh helper, which only this image ships
+  # (on python:3.12: "'credential-gcloud.sh' is not a git command", build 81e8faeb).
+  - name: 'gcr.io/cloud-builders/git'
     id: 'resolve-base'
     entrypoint: 'bash'
     env:
