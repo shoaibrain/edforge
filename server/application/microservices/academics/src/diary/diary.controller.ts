@@ -4,6 +4,7 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { dateSchema, saveDiaryEntrySchema, type DiaryEntryResponseDto, type DiaryListDto } from '@aibrains/shared-types';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { SectionStaffWrite } from '../common/decorators/section-staff-write.decorator';
 import { StrictBody } from '../common/dto/strict-body';
 import { DiaryQueryDtoZ, DiarySchoolQueryDtoZ, SaveDiaryEntryDtoZ } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
@@ -28,8 +29,9 @@ function dateParam(date: string): string {
 
 /**
  * #1779 — the class daily diary. Reads need `classwork:view` (staff and
- * families); writes need `scheduling:edit`, as classwork edits do. The service
- * then limits writes to the classroom's teachers and school leaders.
+ * families); writes need `scheduling:edit` or, as for classwork, a place on the
+ * classroom's staff (`@SectionStaffWrite()`). The service then limits writes to
+ * the classroom's teachers and school leaders.
  */
 @Controller('academics/sections/:sectionId/diary')
 @UseGuards(JwtAuthGuard)
@@ -53,6 +55,7 @@ export class DiaryController {
   @Put(':date')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   @StrictBody(saveDiaryEntrySchema, 'diary.save')
   async save(
     @Param('sectionId', ParseUUIDPipe) sectionId: string,
@@ -70,6 +73,7 @@ export class DiaryController {
   @HttpCode(204)
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'scheduling', action: 'edit' })
+  @SectionStaffWrite()
   async remove(
     @Param('sectionId', ParseUUIDPipe) sectionId: string,
     @Param('date') date: string,
