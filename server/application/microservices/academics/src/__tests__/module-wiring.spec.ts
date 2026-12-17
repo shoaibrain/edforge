@@ -229,6 +229,7 @@ const consumerModules = [
   { module: StudentLeaveModule, name: 'StudentLeaveModule' },
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
+  { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
