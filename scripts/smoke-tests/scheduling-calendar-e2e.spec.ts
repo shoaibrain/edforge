@@ -3,6 +3,7 @@ import {
   bellBlocks,
   classPeriodBodies,
   dayShift,
+  gradesWithoutOwnBell,
   mappingIssues,
   openGaps,
   p95,
@@ -124,5 +125,29 @@ describe('helpers', () => {
   it('opens every known gap unless strict', () => {
     expect([...openGaps({})].sort()).toEqual(Object.keys(KNOWN_GAPS).sort());
     expect(openGaps({ SCHED_E2E_STRICT: '1' }).size).toBe(0);
+  });
+});
+
+describe('grades the run may use', () => {
+  const today = '2026-12-17';
+  const shift = (gradeLevels: string[], extra: Record<string, unknown> = {}) => ({ dayType: 'regular', gradeLevels, ...extra });
+
+  it('leaves out grades a running regular shift already times', () => {
+    expect(gradesWithoutOwnBell(['1', '2', '3', '4'], [shift(['1', '2']), shift(['3'])], today)).toEqual(['4']);
+  });
+
+  it('keeps grades whose shift is off, ended, not yet started, or not a regular day', () => {
+    const bells = [
+      shift(['1'], { isActive: false }),
+      shift(['2'], { endDate: '2026-12-16' }),
+      shift(['3'], { effectiveDate: '2026-12-18' }),
+      shift(['4'], { dayType: 'testing' }),
+      { dayType: 'regular' },
+    ];
+    expect(gradesWithoutOwnBell(['1', '2', '3', '4'], bells, today)).toEqual(['1', '2', '3', '4']);
+  });
+
+  it('matches grade labels the way the server does', () => {
+    expect(gradesWithoutOwnBell(['Grade 1', '2'], [shift(['1'])], today)).toEqual(['2']);
   });
 });
