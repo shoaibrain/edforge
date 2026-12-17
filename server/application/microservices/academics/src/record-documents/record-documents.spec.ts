@@ -166,4 +166,28 @@ describe('RecordDocumentsService', () => {
     expect((await vp.svc.expiring(SCHOOL, 10, ctx)).items.map((d) => d.documentType)).toEqual(['licence']);
     expect(await code(build({ role: 'Parent' }).svc.expiring(SCHOOL, 10, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
   });
+
+  it('expiring leaves out papers that are not on file: never uploaded, or refused by the scan', async () => {
+    flags({ acadRecordDocuments: 'on' });
+    const rows = [
+      row({ documentType: 'licence', expiresOn: '2000-01-01', status: 'pending', documentId: 'dddddddd-0000-4000-8000-000000000003' }),
+      row({ documentType: 'licence', expiresOn: '2000-01-01', status: 'quarantined', documentId: 'dddddddd-0000-4000-8000-000000000004' }),
+      row({ documentType: 'licence', expiresOn: '2000-01-01', status: 'scanning', documentId: 'dddddddd-0000-4000-8000-000000000005' }),
+      row({ documentType: 'licence', expiresOn: '2000-01-02' }),
+    ];
+    const principal = build({ rows });
+    const res = await principal.svc.expiring(SCHOOL, 10, ctx);
+    const [, , , , , filter, values, names] = principal.ddb.queryGSI.mock.calls[0];
+    expect(filter).toContain('#status IN (:ready, :scanning)');
+    expect(values).toMatchObject({ ':ready': 'ready', ':scanning': 'scanning' });
+    expect(names).toEqual({ '#status': 'status' });
+    expect(res.items.map((d) => d.documentId)).toEqual(['dddddddd-0000-4000-8000-000000000005', 'dddddddd-0000-4000-8000-000000000001']);
+  });
+
+  it('a staff id that is not a uuid is refused before any lookup', async () => {
+    flags({ acadRecordDocuments: 'on' });
+    const { svc, identity } = build();
+    expect(await code(svc.list(SCHOOL, { ownerType: 'staff', ownerId: 'not-a-uuid' }, ctx))).toBe('INVALID_STAFF_ID');
+    expect(identity.getStaffIfExists).not.toHaveBeenCalled();
+  });
 });
