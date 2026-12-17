@@ -93,6 +93,12 @@ export const schoolFeaturesSchema = z.object({
   studentPortal: z.boolean().default(true).optional(),
   /** Staff attendance (hajiri) in People. Off until a school admin turns it on. */
   staffAttendance: z.boolean().default(false).optional(),
+  /**
+   * #2200 (Q16): students aged 13–18 may upload their own profile photo.
+   * Off until an organization admin turns it on; see
+   * `studentSelfPhotoUploadAllowed`.
+   */
+  studentSelfPhotoUpload: z.boolean().default(false).optional(),
 });
 
 export type SchoolFeaturesDto = z.infer<typeof schoolFeaturesSchema>;
