@@ -1,16 +1,15 @@
 /**
  * #1785 — which Cognito user pool holds a tenant's users: the tenant's own
- * pool when one is published at `/edforge/tenant-idp/tenant-<tenantId>` for
+ * pool when one is published at `/edforge/tenant-idp/pool-<tenantId>` for
  * that tenant, otherwise the shared BASIC pool (`COGNITO_USER_POOL_ID`).
  *
- * A missing parameter, or a role that may not read the path (the deployment
- * has no tenant pools yet), means the shared pool. Any other read failure
- * throws: writing a user into the wrong pool is worse than a retried request.
+ * Only a missing parameter means the shared pool. Any other read failure,
+ * AccessDenied included, throws: writing a user into the wrong pool is worse
+ * than a retried request.
  */
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 
 const TENANT_IDP_PATH = '/edforge/tenant-idp/';
-const SHARED_FALLBACK_ERRORS = new Set(['ParameterNotFound', 'AccessDeniedException']);
 
 interface Sender {
   send(command: unknown): Promise<any>;
@@ -48,9 +47,9 @@ export class TenantPoolDirectory {
     if (!tenantId) return undefined;
     let raw: string | undefined;
     try {
-      raw = (await this.ssm.send(new GetParameterCommand({ Name: `${TENANT_IDP_PATH}tenant-${tenantId}` }))).Parameter?.Value;
+      raw = (await this.ssm.send(new GetParameterCommand({ Name: `${TENANT_IDP_PATH}pool-${tenantId}` }))).Parameter?.Value;
     } catch (err) {
-      if (SHARED_FALLBACK_ERRORS.has((err as { name?: string })?.name ?? '')) return undefined;
+      if ((err as { name?: string })?.name === 'ParameterNotFound') return undefined;
       throw err;
     }
     const value = JSON.parse(raw ?? '{}');
