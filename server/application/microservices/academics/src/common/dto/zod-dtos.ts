@@ -519,3 +519,5 @@ export class DecideResidentialLeaveDtoZ extends createZodDto(sharedTypes.decideR
 export class ResidentialLeaveMovementDtoZ extends createZodDto(sharedTypes.residentialLeaveMovementSchema) {}
 export class CancelResidentialLeaveDtoZ extends createZodDto(sharedTypes.cancelResidentialLeaveSchema) {}
 export class ListResidentialLeavesQueryDtoZ extends createZodDto(sharedTypes.listResidentialLeavesQuerySchema) {}
+export class SaveRollCallDtoZ extends createZodDto(sharedTypes.saveRollCallSchema) {}
+export class RollCallAlertsQueryDtoZ extends createZodDto(sharedTypes.rollCallAlertsQuerySchema) {}

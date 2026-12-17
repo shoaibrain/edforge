@@ -471,7 +471,7 @@ export class ResidentialService {
     return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
   }
 
-  private async all<T>(client: Client, prefix: string, context: RequestContext): Promise<T[]> {
+  async all<T>(client: Client, prefix: string, context: RequestContext): Promise<T[]> {
     return queryEveryPage<T>(async (startKey, limit) => {
       const page = await this.dynamoDb.query<T>(client, context.tenantId, prefix, undefined, undefined, undefined, limit, startKey);
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
@@ -624,7 +624,7 @@ export class ResidentialService {
     return rows.map((r) => (done.has(r.residencyId) ? { ...r, feeSync: 'done' as const } : r));
   }
 
-  private async studentNames(client: Client, ids: string[], context: RequestContext): Promise<Map<string, string>> {
+  async studentNames(client: Client, ids: string[], context: RequestContext): Promise<Map<string, string>> {
     if (!ids.length) return new Map();
     const students = await this.dynamoDb.batchGetItems<Student>(client, [...new Set(ids)].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
     return new Map(students.map((s) => [s.studentId, [s.firstName, s.middleName, s.lastName].map((p) => p?.trim()).filter(Boolean).join(' ')]));
