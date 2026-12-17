@@ -407,6 +407,8 @@ export const studentAttendanceSummarySchema = z.object({
   markedRate: z.number().min(0).max(100).nullable().optional(),
   /** #1673 — recorded ÷ expected days. Show beside the rate. */
   coveragePct: z.number().min(0).max(100).nullable().optional(),
+  /** #1891 — the school days counted absent in the range, ascending. */
+  absentDates: z.array(dateSchema).optional(),
   dateRange: z.object({
     start: dateSchema,
     end: dateSchema,
@@ -463,6 +465,24 @@ export const attendanceBreakdownsSchema = z.object({
 });
 
 export type AttendanceBreakdownsDto = z.infer<typeof attendanceBreakdownsSchema>;
+
+/** #1895 — longest window of school days a streak is counted over. */
+export const ATTENDANCE_STREAK_WINDOW_DAYS = 30;
+
+/**
+ * #1895 — a classroom on a true attendance streak: on each of `days`
+ * consecutive school days its register was marked in full, on the day itself
+ * (in the school's time zone). A day not yet marked today does not break it.
+ */
+export const attendanceStreakSchema = z.object({
+  sectionId: z.string(),
+  sectionNumber: z.string().optional(),
+  courseName: z.string().optional(),
+  days: z.number().int().min(2),
+  /** The first school day of the streak. */
+  since: z.string(),
+});
+export type AttendanceStreakDto = z.infer<typeof attendanceStreakSchema>;
 
 export const attendanceOverviewResponseSchema = dayStatusSchema.partial().extend({
   todaySummary: dailyAttendanceSummarySchema.extend({
@@ -525,6 +545,12 @@ export const attendanceOverviewResponseSchema = dayStatusSchema.partial().extend
    * policy cannot be resolved.
    */
   effectiveMode: attendancePolicySchema.optional(),
+  /**
+   * #1895 — the good news: classrooms on a streak of two school days or more,
+   * longest first (at most 5), within the classrooms the caller can see. Real
+   * marks only. Omitted when the markers or the school days cannot be read.
+   */
+  attendanceStreaks: z.array(attendanceStreakSchema).optional(),
 });
 
 export type AttendanceOverviewResponseDto = z.infer<typeof attendanceOverviewResponseSchema>;

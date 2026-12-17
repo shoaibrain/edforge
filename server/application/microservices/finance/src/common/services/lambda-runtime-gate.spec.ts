@@ -51,7 +51,7 @@ describe('finance background work under the Lambda runtime (C1.2)', () => {
 
   const timerServices: Array<[string, () => { onModuleInit(): void; onModuleDestroy?(): void }]> = [
     ['RecurringBillingService', () => new RecurringBillingService({} as never, {} as never)],
-    ['PaymentSweepService', () => new PaymentSweepService({} as never, {} as never, {} as never)],
+    ['PaymentSweepService', () => new PaymentSweepService({} as never, {} as never, {} as never, {} as never)],
     ['OverdueDetectionService', () => new OverdueDetectionService({} as never, {} as never)],
     ['UnbilledAccountsCheckService', () => new UnbilledAccountsCheckService({} as never)],
     ['FinanceMetricsService', () => new FinanceMetricsService()],

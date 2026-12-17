@@ -6,6 +6,9 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { SectionAttendanceService } from './section-attendance.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { academicFlagOn } from '@app/common-utils';
+
+jest.mock('@app/common-utils', () => ({ ...jest.requireActual('@app/common-utils'), academicFlagOn: jest.fn() }));
 
 const SCHOOL = '33333333-3333-3333-3333-333333333333';
 const SECTION = '22222222-2222-2222-2222-222222222222';
@@ -155,5 +158,46 @@ describe('roll call through the day-state protocol (ATT-S1.03, #1659)', () => {
     jest.spyOn(off.service as any, 'validateInstructionalDay').mockResolvedValue([0, 1, 2, 3, 4, 5]);
     jest.spyOn(off.service as any, 'loadSection').mockResolvedValue({ courseId: 'c', academicYearId: 'y', meetings: [{ dayOfWeek: 0, classPeriodId: 'p' }] });
     await off.service.recordBulkSectionAttendance(bulk as any, context);
+  });
+});
+
+describe('a PATCH of times or notified flags only (#1661 review)', () => {
+  it.each([true, false])('updates the mark without re-deriving the day (day-state path: %s)', async (dayState) => {
+    const h = build(dayState);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { checkOutTime: '14:00', parentNotified: true } as any, context);
+    expect(h.ddb.transactWrite.mock.calls.length + h.ddb.updateItem.mock.calls.length).toBeGreaterThan(0);
+    expect(h.writer.write).not.toHaveBeenCalled();
+    expect(h.derivation.deriveSchoolAttendance).not.toHaveBeenCalled();
+  });
+
+  it('a status change on the legacy path still re-derives the day', async () => {
+    const h = build(false);
+    await h.service.updateSectionAttendance(DATE, SECTION, S1, { status: 'absent', excuseReason: 'sick' } as any, context);
+    expect(h.derivation.deriveSchoolAttendance).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('acadDayState takes effect only behind the cutover gate (#1661)', () => {
+  function withFlag(on: boolean, gateRecord: unknown) {
+    const spy = (academicFlagOn as jest.Mock).mockResolvedValue(on);
+    const ddb: any = { getClient: jest.fn().mockResolvedValue({}), getItem: jest.fn().mockResolvedValue(gateRecord) };
+    const service = new SectionAttendanceService(ddb, {} as any, {} as any, {} as any, {} as any, {} as any);
+    return { service, ddb, spy };
+  }
+
+  it('flag off: the gate is not read', async () => {
+    const h = withFlag(false, { parityAt: 'x' });
+    expect(await (h.service as any).dayStateOn(context)).toBe(false);
+    expect(h.ddb.getItem).not.toHaveBeenCalled();
+  });
+
+  it('flag on without a recorded gate: stays on the legacy path', async () => {
+    const h = withFlag(true, null);
+    expect(await (h.service as any).dayStateOn(context)).toBe(false);
+    expect(h.ddb.getItem).toHaveBeenCalledWith({}, 't1', 'ATTEND_CUTOVER', true);
+  });
+
+  it('flag on with the gate recorded: the day-state path', async () => {
+    expect(await (withFlag(true, { parityAt: '2026-12-17T00:00:00Z' }).service as any).dayStateOn(context)).toBe(true);
   });
 });
