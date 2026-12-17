@@ -109,6 +109,9 @@ export class TenantLifecycleLambdas extends Construct {
     const pdfAssetsBucket = `edforge-pdf-assets-${stack.account}-${stack.region}`;
     const documentsBucket = documentsBucketName(stack.account, stack.region);
     const tenantObjectBuckets = [pdfsBucket, pdfAssetsBucket, documentsBucket];
+    // Report CSVs (IEMIS Flash I/II, student rows) live in the analytics-stack
+    // reporting buckets under `tenant=<tid>/`; school deletion empties them too.
+    const tenantReportBuckets = [`edforge-reports-staging-${stack.account}-${stack.region}`, `edforge-reports-archive-${stack.account}-${stack.region}`];
     const bucketArn = (b: string, key?: string) => `arn:${stack.partition}:s3:::${b}${key === undefined ? '' : `/${key}`}`;
     this.deprovisioner = new lambdaNodejs.NodejsFunction(this, 'Deprovisioner', {
       functionName: TENANT_DEPROVISIONER_FUNCTION_NAME,
@@ -129,6 +132,7 @@ export class TenantLifecycleLambdas extends Construct {
         ANALYTICS_TABLE_NAME: analyticsTables[0],
         USER_SESSION_EVENTS_TABLE_NAME: analyticsTables[1],
         TENANT_OBJECT_BUCKETS: tenantObjectBuckets.join(','),
+        TENANT_REPORT_BUCKETS: tenantReportBuckets.join(','),
         PLATFORM_TABLE_NAME: props.platformTable.name,
       },
     });
@@ -182,6 +186,19 @@ export class TenantLifecycleLambdas extends Construct {
       new iam.PolicyStatement({
         actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
         resources: tenantObjectBuckets.map((b) => `arn:${stack.partition}:s3:::${b}/tenants/*`),
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: tenantReportBuckets.map((b) => bucketArn(b)),
+        conditions: { StringLike: { 's3:prefix': ['tenant=*'] } },
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: tenantReportBuckets.map((b) => bucketArn(b, 'tenant=*')),
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
