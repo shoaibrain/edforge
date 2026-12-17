@@ -239,6 +239,21 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
     });
   });
 
+  it('only academics may read the push key pair, and only that one parameter, read-only (#1798)', () => {
+    const vapid = `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/edforge/messaging/vapid`;
+    const { t } = harness('academics', 'lambda');
+    t.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([Match.objectLike({ Action: 'ssm:GetParameter', Effect: 'Allow', Resource: vapid })]),
+      }),
+    });
+    for (const name of ['identity', 'finance']) {
+      expect(JSON.stringify(harness(name, 'lambda').t.findResources('AWS::IAM::Policy'))).not.toContain('edforge/messaging');
+    }
+    expect(JSON.stringify(t.findResources('AWS::IAM::Policy'))).not.toMatch(/parameter\/edforge\/messaging\/\*/);
+    expect(t.findResources('AWS::SSM::Parameter')).toEqual({});
+  });
+
   it('identity additionally gets the Cognito read actions on the tenant pool', () => {
     const { t } = harness('identity', 'lambda');
     t.hasResourceProperties('AWS::IAM::Policy', {

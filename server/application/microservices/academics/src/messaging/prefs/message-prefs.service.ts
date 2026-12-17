@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import type { MessagePrefsDto, PushKeyDto, PushSubscribeDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
+import { VapidKeyStore, vapidKeyStore } from '../push/vapid-keys';
 
 /**
  * #1798 — what one person wants from messages: whether devices get pushes,
@@ -17,7 +18,6 @@ export const MAX_PUSH_SUBSCRIPTIONS = 5;
 /** A subscription not re-confirmed by its browser in this long expires (DynamoDB TTL). */
 export const PUSH_SUBSCRIPTION_RETENTION_DAYS = 180;
 export const DEFAULT_MESSAGE_PREFS: MessagePrefsDto = { push: true, quietHours: null, mutedCategories: [] };
-export const VAPID_PUBLIC_KEY_ENV = 'VAPID_PUBLIC_KEY';
 
 /** Push services a browser hands out endpoints on. An endpoint on any other host is refused, so the sender is never pointed at an arbitrary URL. */
 const PUSH_HOSTS: RegExp[] = [
@@ -52,11 +52,13 @@ export interface PushSubscriptionEntity {
   ttl: number;
 }
 
-interface MessagePrefsEntity extends MessagePrefsDto {
+export interface MessagePrefsEntity extends MessagePrefsDto {
   tenantId: string;
   entityKey: string;
   entityType: 'MSG_PREFS';
   party: string;
+  /** The school's time zone when the person saved quiet hours, so the worker can read the window without a request. */
+  timeZone?: string;
   updatedAt: string;
 }
 
@@ -74,18 +76,20 @@ export class MessagePrefsService {
   }
 
   /** Full replace: the caller sends the whole object. */
-  async put(tenantId: string, party: string, prefs: MessagePrefsDto, now: Date = new Date()): Promise<MessagePrefsDto> {
+  async put(tenantId: string, party: string, prefs: MessagePrefsDto, timeZone?: string, now: Date = new Date()): Promise<MessagePrefsDto> {
     const clean: MessagePrefsDto = { push: prefs.push, quietHours: prefs.quietHours, mutedCategories: [...new Set(prefs.mutedCategories)] };
     await this.ddb.putItem(this.ddb.getSystemClient(), {
-      tenantId, entityKey: EntityKeyBuilder.messagePrefs(party), entityType: 'MSG_PREFS', party, ...clean, updatedAt: now.toISOString(),
+      tenantId, entityKey: EntityKeyBuilder.messagePrefs(party), entityType: 'MSG_PREFS', party, ...clean,
+      ...(clean.quietHours && timeZone ? { timeZone } : {}), updatedAt: now.toISOString(),
     });
     return clean;
   }
 
-  publicKey(env: NodeJS.ProcessEnv = process.env): PushKeyDto {
-    const key = env[VAPID_PUBLIC_KEY_ENV];
-    if (!key) throw new ServiceUnavailableException({ code: 'PUSH_NOT_CONFIGURED', message: 'Push notifications are not set up yet' });
-    return { publicKey: key };
+  /** The public key a browser subscribes with, from the platform key pair; 503 until the owner has created it. */
+  async publicKey(keys: Pick<VapidKeyStore, 'get'> = vapidKeyStore): Promise<PushKeyDto> {
+    const pair = await keys.get();
+    if (!pair) throw new ServiceUnavailableException({ code: 'PUSH_NOT_CONFIGURED', message: 'Push notifications are not set up yet' });
+    return { publicKey: pair.publicKey };
   }
 
   /** Saves the caller's subscription. Re-subscribing the same endpoint refreshes it; a sixth device is refused. */

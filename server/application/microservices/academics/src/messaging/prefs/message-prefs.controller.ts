@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Post, Put, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext, TenantCredentials } from '@app/auth';
@@ -6,6 +6,7 @@ import { pushSubscribeSchema, pushUnsubscribeSchema, updateMessagePrefsSchema, t
 import { StrictBody } from '../../common/dto/strict-body';
 import { MessagePrefsQueryDtoZ, PushSubscribeDtoZ, PushUnsubscribeDtoZ, UpdateMessagePrefsDtoZ } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
+import { IdentityClientService } from '../../common/services/identity-client.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { MessagePrefsFlagGuard } from './message-prefs-flag.guard';
 import { MessagePrefsService, PushEndpointError } from './message-prefs.service';
@@ -19,7 +20,7 @@ import { MessagePrefsService, PushEndpointError } from './message-prefs.service'
 @Controller('messages')
 @UseGuards(JwtAuthGuard, MessagePrefsFlagGuard)
 export class MessagePrefsController {
-  constructor(private readonly prefs: MessagePrefsService, private readonly parties: SystemInboxService) {}
+  constructor(private readonly prefs: MessagePrefsService, private readonly parties: SystemInboxService, private readonly identity: IdentityClientService) {}
 
   private async party(schoolId: string, tenant: TenantContext, req: Request): Promise<string> {
     const party = await this.parties.party(schoolId, contextOf(tenant, req));
@@ -38,12 +39,19 @@ export class MessagePrefsController {
   @StrictBody(updateMessagePrefsSchema, 'messages.preferences.put')
   async put(@Body() dto: UpdateMessagePrefsDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<MessagePrefsDto> {
     const { schoolId, ...prefs } = dto;
-    return this.prefs.put(tenant.tenantId, await this.party(schoolId, tenant, req), prefs);
+    const party = await this.party(schoolId, tenant, req);
+    // Quiet hours are read by the worker with no request, so they are saved with the school's time zone.
+    let timeZone: string | undefined;
+    if (prefs.quietHours) {
+      timeZone = (await this.identity.getTenantTimezone(contextOf(tenant, req))) ?? undefined;
+      if (!timeZone) throw new ServiceUnavailableException({ code: 'TIMEZONE_UNAVAILABLE', message: 'The school time zone could not be read right now. Try again.' });
+    }
+    return this.prefs.put(tenant.tenantId, party, prefs, timeZone);
   }
 
   /** GET /messages/push/key — the public key a browser subscribes with. */
   @Get('push/key')
-  key(): PushKeyDto {
+  key(): Promise<PushKeyDto> {
     return this.prefs.publicKey();
   }
 

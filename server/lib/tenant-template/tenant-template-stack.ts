@@ -38,6 +38,8 @@ import { ContainerInfo } from "../interfaces/container-info";
 export const CORE_FLAGS_PARAM_PREFIX = "/edforge/core-flags";
 /** Must equal GATEWAY_SECRETS_PREFIX in finance gateway-secrets.service.ts. */
 export const GATEWAY_SECRETS_PARAM_PREFIX = "/edforge/payment-gateways";
+/** Must equal VAPID_PARAM_NAME in academics messaging/push/vapid-keys.ts. */
+export const VAPID_PARAM_NAME = "/edforge/messaging/vapid";
 import { EcsDynamoDB } from "./ecs-dynamodb";
 import { PLATFORM_TABLE_NAME, platformTenantReadStatement } from "../bootstrap-template/platform-table";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
@@ -1145,6 +1147,15 @@ export class TenantTemplateStack extends cdk.Stack {
           effect: iam.Effect.ALLOW,
           actions: ["dynamodb:GetItem"],
           resources: [opts.identityTableArn],
+        })
+      );
+      // #1798 — the push sender reads the platform's VAPID key pair (one SecureString,
+      // AWS managed key). The owner creates it once; this stack never writes it.
+      opts.role.addToPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["ssm:GetParameter"],
+          resources: [`arn:aws:ssm:${stack.region}:${stack.account}:parameter${VAPID_PARAM_NAME}`],
         })
       );
     }

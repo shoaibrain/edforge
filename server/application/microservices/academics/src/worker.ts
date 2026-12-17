@@ -21,6 +21,8 @@ import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, Por
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
+import { PushAdapter } from './messaging/push/push-adapter';
+import { vapidKeyStore } from './messaging/push/vapid-keys';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
 
 /**
@@ -224,9 +226,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   };
 }
 
-/** The delivery channels this worker runs (#1798): in-app for system messages. */
+/** The delivery channels this worker runs (#1798): in-app and browser push for system messages. */
 export function productionChannelAdapters(app: INestApplicationContext): Partial<Record<DeliveryChannel, ChannelAdapter>> {
-  return { in_app: new SystemInboxAdapter(app.get(DynamoDBClientService, { strict: false })) };
+  const ddb = app.get(DynamoDBClientService, { strict: false });
+  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore) };
 }
 
 export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers, channelAdapters: productionChannelAdapters });
