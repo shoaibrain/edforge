@@ -80,6 +80,7 @@ import { meetsOn } from '../common/school-calendar';
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
 import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto } from '@aibrains/shared-types';
@@ -387,6 +388,7 @@ export class AttendanceService {
     @Optional() private readonly policyResolver?: AttendancePolicyResolverService,
     @Optional() private readonly schoolCalendar?: SchoolCalendarService,
     @Optional() private readonly audit?: AcademicAuditService,
+    @Optional() private readonly peopleGroups?: PeopleGroupsService,
   ) {}
 
   private academicAudit(): AcademicAuditService {
@@ -547,7 +549,7 @@ export class AttendanceService {
   /** #1628 R4B-3: a day's records with status, classroom, paging and guardian-contact options. */
   async listAttendance(query: AttendanceListQueryDto, context: RequestContext): Promise<PaginatedResult<AttendanceListItemDto>> {
     return listAttendance(
-      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient },
+      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient, peopleGroups: this.peopleGroups },
       query,
       context,
     );
