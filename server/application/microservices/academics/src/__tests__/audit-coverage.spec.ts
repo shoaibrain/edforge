@@ -57,6 +57,7 @@ const covered: Covered[] = [
   // section attendance writes and deletes
   { controller: SectionAttendanceController, handler: 'recordSectionAttendance', service: SectionAttendanceService, method: 'recordSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED', 'SECTION_ATTENDANCE_UPDATED'] },
   { controller: SectionAttendanceController, handler: 'recordBulkSectionAttendance', service: SectionAttendanceService, method: 'recordBulkSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
+  { controller: SectionAttendanceController, handler: 'recordScans', service: SectionAttendanceService, method: 'recordScans', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
   { controller: SectionAttendanceController, handler: 'updateSectionAttendance', service: SectionAttendanceService, method: 'updateSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_UPDATED'] },
   { controller: SectionAttendanceController, handler: 'clearSectionAttendance', service: SectionAttendanceService, method: 'clearSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_CLEARED'] },
   // #1660: the school-level resolution of a direct day (the direct edit itself stays 410)
@@ -108,7 +109,8 @@ const exempt: Record<string, string> = {
 
 const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController];
 const WRITES = new Set([RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE]);
-const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(/;
+// The day-state writer (#1658) audits every transaction it commits (attendance-day-writer.spec.ts).
+const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(|AttendanceDayWriter\(this\.dynamoDBClient, this\.audit\)/;
 
 function source(cls: Class, name: string): string {
   const fn = (cls.prototype as Record<string, unknown>)[name];
