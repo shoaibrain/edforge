@@ -61,3 +61,63 @@ export type AddStudentDocumentResponseDto = z.infer<typeof addStudentDocumentRes
 
 export const studentDocumentListSchema = z.object({ items: z.array(studentDocumentResponseSchema) });
 export type StudentDocumentListDto = z.infer<typeof studentDocumentListSchema>;
+
+/**
+ * #1846 D5 — the bulk scan inbox. The admin drops many scans named like
+ * `SEBS-2026-00001_TC.pdf`; the server proposes a student (by student number
+ * or EMIS id) and a paper type (by a word below) for each name, and files
+ * nothing. A file is filed only by the usual add and complete calls, so a
+ * name that does not match cleanly is never filed on its own.
+ */
+export const DOCUMENT_MATCH_MAX_FILES = 200;
+
+/** Words in a file name that name a paper type, case ignored. */
+export const STUDENT_DOCUMENT_FILE_WORDS: Record<StudentDocumentType, readonly string[]> = {
+  photo: ['PHOTO', 'PIC', 'PICTURE', 'FOTO'],
+  birth_certificate: ['BIRTH', 'BIRTHCERT', 'JANMADARTA'],
+  transfer_certificate: ['TC', 'TRANSFER'],
+  guardian_id: ['GUARDIANID', 'GID', 'CITIZENSHIP', 'NAGARIKTA'],
+  admission_form: ['ADMISSION', 'ADMFORM', 'FORM'],
+  medical: ['MEDICAL'],
+  counselor_note: ['COUNSELOR'],
+  other: ['OTHER'],
+};
+
+export const matchStudentDocumentsSchema = z.object({
+  files: z.array(z.object({ name: documentFileNameSchema }).strict()).min(1).max(DOCUMENT_MATCH_MAX_FILES),
+}).strict();
+export type MatchStudentDocumentsDto = z.infer<typeof matchStudentDocumentsSchema>;
+
+/**
+ * matched: one student and one type the caller may add.
+ * no_student / ambiguous_student: no student, or more than one, has a number in the name.
+ * no_type: the student is found but the name has no type word, or more than one.
+ * duplicate_in_batch: another file in the batch matched the same student and type.
+ */
+export const DOCUMENT_MATCH_STATUSES = ['matched', 'no_student', 'ambiguous_student', 'no_type', 'duplicate_in_batch'] as const;
+
+const matchedStudentSchema = z.object({
+  studentId: z.string().uuid(),
+  studentNumber: z.string(),
+  name: z.string(),
+});
+
+export const studentDocumentMatchSchema = z.object({
+  name: z.string(),
+  status: z.enum(DOCUMENT_MATCH_STATUSES),
+  student: matchedStudentSchema.optional(),
+  matchedBy: z.enum(['studentNumber', 'emisStudentId']).optional(),
+  documentType: studentDocumentTypeSchema.optional(),
+  /** ambiguous_student: every student a number in the name points to. */
+  candidates: z.array(matchedStudentSchema).optional(),
+  /** no_type with more than one type word: the types named. */
+  typeCandidates: z.array(studentDocumentTypeSchema).optional(),
+});
+export type StudentDocumentMatchDto = z.infer<typeof studentDocumentMatchSchema>;
+
+export const studentDocumentMatchListSchema = z.object({
+  items: z.array(studentDocumentMatchSchema),
+  matched: z.number().int(),
+  needsReview: z.number().int(),
+});
+export type StudentDocumentMatchListDto = z.infer<typeof studentDocumentMatchListSchema>;

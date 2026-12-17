@@ -23,6 +23,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentDocumentsController } from './student-documents.controller';
 import { StudentDocumentsService } from './student-documents.service';
+import { StudentDocumentMatchController } from './student-document-match.controller';
+import { StudentDocumentMatchService } from './student-document-match.service';
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { DocumentObjectStorage } from '@app/common-utils';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
@@ -56,7 +58,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, StudentDocumentMatchController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -70,6 +72,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     IdentityClientService,
     DataScopeService,
     StudentDocumentsService,
+    StudentDocumentMatchService,
     { provide: DocumentObjectStorage, useFactory: () => new DocumentObjectStorage(AcademicFileStorageService.vendedClient) },
     PermissionGuard,
     StudentWriteSchoolGuard,
