@@ -204,6 +204,9 @@ interface AgreementAlreadyPriced {
   invoiceNumber: string;
 }
 
+/** One bulk-issue request carries at most this many invoices (#2261 validates the body shape). */
+export const BULK_ISSUE_MAX_INVOICES = 100;
+
 const TRANSACTION_CONFLICT_ATTEMPTS = 3;
 
 /** A cancelled transaction whose every failed item is a TransactionConflict (nothing was written). */
@@ -7020,9 +7023,20 @@ export class InvoicesService {
     let failed = 0;
     const errors: string[] = [];
 
+    // Each invoice is its own issue call (about 4 DynamoDB round trips), run 10 at a time
+    // inside the 29 s API Gateway limit; 100 leaves the request well clear of it.
+    const ids = [...new Set(invoiceIds)];
+    if (ids.length > BULK_ISSUE_MAX_INVOICES) {
+      throw new BadRequestException({
+        code: FinanceErrors.BULK_ISSUE_TOO_MANY,
+        message: `Issue at most ${BULK_ISSUE_MAX_INVOICES} invoices per request; got ${ids.length}. Send the list in smaller parts.`,
+        params: { max: BULK_ISSUE_MAX_INVOICES },
+      });
+    }
+
     const BATCH_SIZE = 10;
-    for (let i = 0; i < invoiceIds.length; i += BATCH_SIZE) {
-      const batch = invoiceIds.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const batch = ids.slice(i, i + BATCH_SIZE);
 
       const results = await Promise.allSettled(
         batch.map(async (invoiceId) => {
