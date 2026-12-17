@@ -407,6 +407,8 @@ export const studentAttendanceSummarySchema = z.object({
   markedRate: z.number().min(0).max(100).nullable().optional(),
   /** #1673 — recorded ÷ expected days. Show beside the rate. */
   coveragePct: z.number().min(0).max(100).nullable().optional(),
+  /** #1891 — the school days counted absent in the range, ascending. */
+  absentDates: z.array(dateSchema).optional(),
   dateRange: z.object({
     start: dateSchema,
     end: dateSchema,

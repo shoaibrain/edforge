@@ -12,6 +12,7 @@ function synth() {
     tenantStackName: 'tenant-template-stack-basic',
     tenantApiUrl: 'https://api.example.com/prod',
     tableNames: { identity: 'edforge-identity-basic', academics: 'edforge-academics-basic', finance: 'edforge-finance-basic' },
+    platformTable: { name: 'edforge-platform-basic', arn: 'arn:aws:dynamodb:us-east-2:111111111111:table/edforge-platform-basic' },
   });
   return Template.fromStack(stack);
 }
@@ -133,6 +134,57 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     });
   });
 
+  type Stmt = { Action: string | string[]; Resource: unknown; Condition?: unknown };
+  const roleStatements = (fnName: string): Stmt[] => {
+    const roleRef = (named(fnName).Properties.Role as { 'Fn::GetAtt': [string, string] })['Fn::GetAtt'][0];
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { Roles: Array<{ Ref: string }>; PolicyDocument: { Statement: Stmt[] } } }>;
+    return policies.filter((p) => p.Properties.Roles.some((r) => r.Ref === roleRef)).flatMap((p) => p.Properties.PolicyDocument.Statement);
+  };
+  const actionsOf = (s: Stmt) => (Array.isArray(s.Action) ? s.Action : [s.Action]);
+
+  it('#1981: the deprovisioner also clears the documents bucket and reads the offboarding gate', () => {
+    expect(named('edforge-tenant-deprovisioner').Properties.Environment.Variables.PLATFORM_TABLE_NAME).toBe('edforge-platform-basic');
+    expect(JSON.stringify(named('edforge-tenant-deprovisioner').Properties.Environment.Variables.TENANT_OBJECT_BUCKETS)).toContain('edforge-documents-');
+    const platform = roleStatements('edforge-tenant-deprovisioner').filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
+    expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
+  });
+
+  it('#1981: platform-table access is bound to tenant-UUID partitions', () => {
+    for (const fnName of ['edforge-tenant-offboarding', 'edforge-tenant-deprovisioner']) {
+      const platform = roleStatements(fnName).filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
+      expect(platform).toHaveLength(1);
+      expect(platform[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
+    }
+  });
+
+  it('#1981: the offboarding function has no trigger and a narrow role', () => {
+    const fn = named('edforge-tenant-offboarding');
+    expect(fn.Properties.Runtime).toBe('nodejs22.x');
+    expect(fn.Properties.Timeout).toBe(900);
+    expect(fn.Properties.Environment.Variables).toMatchObject({ PLATFORM_TABLE_NAME: 'edforge-platform-basic', IDENTITY_TABLE_NAME: 'edforge-identity-basic' });
+    expect(t.findResources('AWS::Lambda::Permission', { Properties: { FunctionName: Match.objectLike({ 'Fn::GetAtt': Match.arrayWith([Match.stringLikeRegexp('Offboarding')]) }) } })).toEqual({});
+
+    const statements = roleStatements('edforge-tenant-offboarding');
+    const actions = statements.flatMap(actionsOf);
+    expect(actions).not.toEqual(expect.arrayContaining(['dynamodb:BatchWriteItem']));
+    expect(actions.some((a) => /^(cognito-idp|events|kms|iam):/.test(a) || a === 's3:DeleteObjectVersion' || a === 'dynamodb:DeleteItem')).toBe(false);
+    expect(statements.some((s) => s.Resource === '*')).toBe(false);
+
+    const writes = statements.filter((s) => actionsOf(s).includes('s3:PutObject'));
+    expect(writes).toHaveLength(1);
+    const writeTargets = JSON.stringify(writes[0].Resource);
+    expect(writeTargets).toContain('/tenants/*/offboarding-export/*');
+    expect(writeTargets).toContain('/tenants/*/data-export/*');
+    expect(writeTargets).not.toContain('edforge-documents-');
+
+    const serviceWrites = statements.filter((s) => actionsOf(s).some((a) => a === 'dynamodb:PutItem'));
+    expect(JSON.stringify(serviceWrites.map((s) => s.Resource))).not.toMatch(/edforge-(identity|academics|finance)-basic/);
+    const list = statements.filter((s) => actionsOf(s).includes('s3:ListBucket'));
+    expect(list[0].Condition).toEqual({ StringLike: { 's3:prefix': ['tenants/*'] } });
+    const reads = statements.filter((s) => actionsOf(s).includes('s3:GetObject'));
+    expect(JSON.stringify(reads[0].Resource)).toContain('/tenants/*/documents/*');
+  });
+
   it('sets the failure retry policy on both rule targets', () => {
     t.hasResourceProperties('AWS::Events::Rule', {
       Targets: Match.arrayWith([Match.objectLike({ RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 900 } })]),
@@ -150,6 +202,7 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
       tenantStackName: 'tenant-template-stack-basic',
       tenantApiUrl: 'https://api.example.com/prod',
       tableNames: { identity: 'i', academics: 'a', finance: 'f' },
+      platformTable: { name: 'edforge-platform-basic', arn: 'arn:aws:dynamodb:us-east-2:111111111111:table/edforge-platform-basic' },
       signup: withSignup
         ? {
             platformTableName: 'edforge-platform-basic',
@@ -171,18 +224,26 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     t.resourceCountIs('AWS::Events::Rule', 2);
   });
 
-  it('listens for SignupApproved, reads only SIGNUP# rows, and never writes the platform table', () => {
+  it('listens for SignupApproved, reads only SIGNUP# rows, and writes only the provisioning claim', () => {
     const t = synthWithSignup(true);
     t.hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-signup-provisioner',
       EventPattern: { source: ['edforge.signup'], 'detail-type': ['SignupApproved'] },
     });
-    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
-    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    const fn = (Object.values(t.findResources('AWS::Lambda::Function')) as Array<{ Properties: Record<string, any> }>).find(
+      (f) => f.Properties.FunctionName === 'edforge-signup-provisioner',
+    )!;
+    const roleRef = fn.Properties.Role['Fn::GetAtt'][0];
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { Roles: Array<{ Ref: string }>; PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
+    const statements = policies.filter((p) => p.Properties.Roles.some((r) => r.Ref === roleRef)).flatMap((p) => p.Properties.PolicyDocument.Statement);
     const platformStatements = statements.filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-    expect(platformStatements).toHaveLength(1);
-    expect(platformStatements[0].Action).toBe('dynamodb:GetItem');
+    expect(platformStatements.map((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
     expect(platformStatements[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } });
+    expect(platformStatements[1].Condition).toEqual({
+      'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] },
+      'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['pk', 'sk', 'provisionClaim', 'provisionClaimedAt'] },
+      StringEqualsIfExists: { 'dynamodb:ReturnValues': 'NONE' },
+    });
   });
 
   it('stores no copy of the machine client secret and reads it from its own user pool only', () => {
