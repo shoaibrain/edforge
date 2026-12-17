@@ -7,9 +7,9 @@ single static page. It adds no paid service and no alarm.
 
 - One file, `status.html`, with the current state inlined and no script that calls the API. It must load when
   the API and the app are both down.
-- Host it on any static origin that is separate from the app origin (the tenant web stack's static bucket
-  under a `/status/` path once that stack is deployed, or a free static host before then). Never serve it
-  from the same Lambda or API Gateway as the app.
+- Host it on a static origin that is separate from the app, with its own address and its own copy of the file. Do not
+  use the tenant web stack's bucket or distribution: they serve the app and go down with it. Never serve it from the
+  same Lambda or API Gateway as the app either.
 - State is one of `operational`, `degraded`, `outage`, `maintenance`, with a time in the school's local
   time zone and one plain sentence. No tenant names, ids, account ids or error text.
 
