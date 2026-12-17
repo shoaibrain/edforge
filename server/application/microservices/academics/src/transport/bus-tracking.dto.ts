@@ -1,5 +1,6 @@
 import { createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
+import { ATTENDANCE_SCAN_MAX } from '@aibrains/shared-types';
 import { BUS_LOCATION_CONSENT_VERSION } from './bus-tracking-rules';
 
 const uuid = z.string().uuid();
@@ -33,11 +34,28 @@ export const tripLocationsSchema = z.object({
   fixes: z.array(locationFixSchema).min(1).max(20),
 }).strict();
 
+/** One card scanned on the bus: `boarded` when the child gets on, `dropped` when they get off. */
+export const boardingScanSchema = z.object({
+  /** The student ID card's QR text (`edforge:student:<id>`), as at the gate. */
+  code: z.string().trim().min(1).max(200),
+  event: z.enum(['boarded', 'dropped']),
+  at: z.string().datetime({ offset: true }),
+  /** One per scan, sent again with every retry of the queued scan. */
+  mutationId: uuid,
+}).strict();
+
+export const boardingScansSchema = z.object({
+  schoolId: uuid,
+  scans: z.array(boardingScanSchema).min(1).max(ATTENDANCE_SCAN_MAX),
+}).strict();
+
 export type GrantBusConsentBody = z.infer<typeof grantBusConsentSchema>;
 export type StartTripBody = z.infer<typeof startTripSchema>;
 export type TripLocationsBody = z.infer<typeof tripLocationsSchema>;
+export type BoardingScansBody = z.infer<typeof boardingScansSchema>;
 
 export class BusSchoolQueryDto extends createZodDto(busSchoolQuerySchema) {}
 export class GrantBusConsentDto extends createZodDto(grantBusConsentSchema) {}
 export class StartTripDto extends createZodDto(startTripSchema) {}
 export class TripLocationsDto extends createZodDto(tripLocationsSchema) {}
+export class BoardingScansDto extends createZodDto(boardingScansSchema) {}
