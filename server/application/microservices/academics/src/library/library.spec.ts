@@ -2,7 +2,7 @@
  * #1936 (C5.1–C5.3) — library rules and the service's writes against a mocked table.
  */
 import { addDaysIso, lateFine, LibraryKeys, normaliseBarcode, normaliseIsbn } from './library-rules';
-import { createLibraryTitleSchema, issueLibraryLoanSchema, librarySettingsSchema, returnLibraryLoanSchema } from './library.dto';
+import { createLibraryTitleSchema, issueLibraryLoanSchema, librarySettingsSchema, returnLibraryLoanSchema } from '@aibrains/shared-types';
 import { LibraryService, failedAt } from './library.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
