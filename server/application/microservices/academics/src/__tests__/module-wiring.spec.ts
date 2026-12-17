@@ -42,6 +42,9 @@ import { FinanceFeeReader } from '../transport/finance-fee-reader';
 import { BusTrackingService } from '../transport/bus-tracking.service';
 import { BusTrackingController } from '../transport/bus-tracking.controller';
 import { LibraryModule } from '../library/library.module';
+import { ExamSetupPreviewModule } from '../exams/setup-preview/exam-setup-preview.module';
+import { ExamSetupPreviewService } from '../exams/setup-preview/exam-setup-preview.service';
+import { ExamSetupPreviewController } from '../exams/setup-preview/exam-setup-preview.controller';
 import { LibraryService } from '../library/library.service';
 import { LibraryController } from '../library/library.controller';
 import { DevicesModule } from '../devices/devices.module';
@@ -206,6 +209,9 @@ const consumerModules = [
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: ResidentialModule, name: 'ResidentialModule' },
+  // #1865 — exam setup preview; read-only
+  // (excluded from the AcademicsEventsService check below).
+  { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -325,7 +331,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
-        m.name !== 'ResidentialModule',
+        m.name !== 'ResidentialModule' &&
+        m.name !== 'ExamSetupPreviewModule',
     );
 
     it.each(writePathModules)(
@@ -730,6 +737,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [LibraryService, FinanceInvoiceReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
       expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceInvoiceReader]);
+    });
+
+    it('ExamSetupPreviewModule provides the read-only preview with its table and identity readers (#1865)', () => {
+      const providers = getModuleProviders(ExamSetupPreviewModule);
+      for (const dep of [ExamSetupPreviewService, DynamoDBClientService, IdentityClientService, PermissionGuard]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', ExamSetupPreviewModule)).toContain(ExamSetupPreviewController);
+      expect(Reflect.getMetadata('design:paramtypes', ExamSetupPreviewService)).toEqual([DynamoDBClientService, IdentityClientService]);
     });
 
     it('DevicesModule provides the devices service with its scope, audit and identity readers (#1934 follow-up)', () => {
