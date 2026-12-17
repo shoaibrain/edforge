@@ -18,13 +18,15 @@
  * old year, and a timetable is set again once the teachers are known.
  * Behind the academics flag `acadRolloverSections`.
  */
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { academicFlag } from '@app/common-utils';
 import type { SectionResponseDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { CourseSection, EntityKeyBuilder, RequestContext } from '../common/entities';
 import { SectionsService } from './sections.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { AcademicsEventsService } from '../common/services/academics-events.service';
 
 /** Stop starting new creates past this, so one call stays under the 29 s API Gateway limit. */
 export const COPY_BUDGET_MS = 18 * 1000;
@@ -99,6 +101,8 @@ export class SectionCopyYearService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly sections: SectionsService,
+    private readonly identityClient: IdentityClientService,
+    private readonly events: AcademicsEventsService,
   ) {}
 
   protected now(): number {
@@ -197,6 +201,7 @@ export class SectionCopyYearService {
   /** Retire classrooms the copy made, each only while it is unedited (version 1), live and has no students. */
   async undo(dto: CopyYearUndoDto, context: RequestContext): Promise<CopyYearUndoResult> {
     await this.assertEnabled(context);
+    await this.assertMayDelete(dto.schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const out: CopyYearUndoResult = { retired: [], refused: [] };
     const now = new Date(this.now()).toISOString();
@@ -216,12 +221,21 @@ export class SectionCopyYearService {
           { '#v': 'version' },
         );
         out.retired.push(sectionId);
+        this.events.publishSectionDeleted(context.tenantId, sectionId, row.courseId, dto.schoolId)
+          .catch((e) => this.logger.error('Failed to publish SectionDeleted event', e));
       } catch (err) {
         if ((err as { name?: string })?.name !== 'ConditionalCheckFailedException') throw err;
         out.refused.push({ sectionId, code: 'SECTION_CHANGED', message: 'The classroom changed during the undo.' });
       }
     }
     return out;
+  }
+
+  /** The route is guarded by scheduling:create; retiring a classroom is a delete, so it needs what DELETE /sections/:id needs. */
+  private async assertMayDelete(schoolId: string, context: RequestContext): Promise<void> {
+    if (context.role === 'TenantAdmin') return;
+    const result = await this.identityClient.checkPermission(context.userId, 'scheduling', 'delete', schoolId, context);
+    if (!result.allowed) throw new ForbiddenException('Permission denied: scheduling:delete');
   }
 
   private async yearSections(schoolId: string, yearId: string, context: RequestContext): Promise<Array<SectionResponseDto & Partial<CourseSection>>> {
