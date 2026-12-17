@@ -229,4 +229,23 @@ describe('correlationMiddleware (#1942)', () => {
     b.emit('finish');
     expect(lines.map((l) => l.level)).toEqual(['error', 'log']);
   });
+
+  it('writes one warn line marked aborted when the connection closes before the response finishes', () => {
+    const res = fakeRes();
+    correlationMiddleware(fakeReq(), res, () => undefined);
+    res.emit('close');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].level).toBe('warn');
+    expect(lines[0].entry).toMatchObject({ action: 'request', aborted: true, path: '/students' });
+  });
+
+  it('writes only the finish line when close follows a finished response', () => {
+    const res = fakeRes();
+    correlationMiddleware(fakeReq(), res, () => undefined);
+    res.emit('finish');
+    res.emit('close');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].level).toBe('log');
+    expect(lines[0].entry.aborted).toBeUndefined();
+  });
 });
