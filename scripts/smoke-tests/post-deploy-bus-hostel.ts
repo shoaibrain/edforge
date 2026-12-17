@@ -31,6 +31,7 @@
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { isOff } from './post-deploy-batch3';
 import { Api, assertRoleToken, assertTestTenant, FetchLike, flagOf, itemsOf, newRunId, ok, Recorder, renderChecks, statusText, tenantOfToken } from './lib/qa-harness';
 
 export interface BusHostelInput {
@@ -74,7 +75,7 @@ async function bus(rec: Recorder, i: BusHostelInput, admin: Api, name: string): 
   const t = '/academics/transport';
 
   const vehicle = await admin.post<{ vehicleId: string; version?: number }>(`${t}/vehicles`, { schoolId: sid, registrationNumber: name.toUpperCase(), label: name, seats: 20, driverStaffId: i.driverStaffId });
-  if (/_DISABLED$/.test(vehicle.code ?? '')) { rec.skip('bus trip', `flag off (${vehicle.code})`); return; }
+  if (isOff(vehicle.code)) { rec.skip('bus trip', `flag off (${vehicle.code})`); return; }
   if (!rec.status('POST /transport/vehicles (create)', vehicle, [200, 201]) || !vehicle.body?.vehicleId) return;
   const vehicleId = vehicle.body.vehicleId;
   const route = await admin.post<{ routeId: string; version?: number }>(`${t}/routes`, {
@@ -149,7 +150,7 @@ async function hostel(rec: Recorder, i: BusHostelInput, admin: Api, name: string
   rec.status('POST /residences linking a non-hostel fee is refused', wrong, 400);
 
   const made = await admin.post<{ residenceId: string }>(`${s}/residences`, { name, notes: 'Post-deploy QA, safe to deactivate', hostelFeeStructureId: feeId });
-  if (/_DISABLED$/.test(made.code ?? '')) {
+  if (isOff(made.code)) {
     rec.skip('hostel fee', `flag off (${made.code})`);
     await admin.patch(`/finance/schools/${sid}/fee-structures/${feeId}`, { isActive: false });
     return;
