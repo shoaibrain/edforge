@@ -39,8 +39,12 @@ describe('CoreReconcile (CORE-10.B05)', () => {
     const statements = (policies[0] as any).Properties.PolicyDocument.Statement;
     const actions = statements.flatMap((s: any) => [].concat(s.Action));
     expect(actions.sort()).toEqual([
-      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'cognito-idp:ListUsers', 'cognito-idp:ListUsersInGroup', 'dynamodb:GetItem', 'dynamodb:Query',
+      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'cognito-idp:ListUsers', 'cognito-idp:ListUsers', 'cognito-idp:ListUsersInGroup', 'cognito-idp:ListUsersInGroup',
+      'dynamodb:GetItem', 'dynamodb:Query', 'ssm:GetParametersByPath',
     ]);
+    const own = statements.find((s: any) => s.Sid === 'ReadTenantOwnPools');
+    expect(own.Condition).toEqual({ Null: { 'aws:ResourceTag/edforge:tenantId': 'false' } });
+    expect(JSON.stringify(own.Resource)).toContain('userpool/*');
     expect(statements.find((s: any) => s.Sid === 'ReadTenantPool').Resource).toEqual({ 'Fn::GetAtt': [poolId, 'Arn'] });
     expect(JSON.stringify(statements.find((s: any) => s.Sid === 'ReadTenantTables').Resource)).toMatch(/table\/edforge-identity-basic.*table\/edforge-academics-basic/);
   });

@@ -1,6 +1,7 @@
 import { CloudWatchClient, GetMetricDataCommand, type MetricDataQuery } from '@aws-sdk/client-cloudwatch';
 import { CognitoIdentityProviderClient, ListGroupsCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { GetParametersByPathCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import type { Context } from 'aws-lambda';
@@ -41,6 +42,8 @@ export interface AcademicReconcileDeps {
   cognito: Pick<CognitoIdentityProviderClient, 'send'>;
   cloudwatch: Pick<CloudWatchClient, 'send'>;
   env: { TABLE_NAME: string; IDENTITY_TABLE_NAME: string; USER_POOL_ID: string };
+  /** #1785: tenants with their own user pool, which have no group in USER_POOL_ID. */
+  tenantsWithOwnPool?: () => Promise<string[]>;
   now: () => Date;
   writeLine: (line: string) => void;
   /** Milliseconds left before the function times out. */
@@ -67,12 +70,36 @@ export interface AcademicReconcileRun {
   increased: ReconcileCheck[];
 }
 
-async function tenantIds(deps: AcademicReconcileDeps): Promise<string[]> {
+/** #1785: tenant ids published in the trusted-IdP registry with their own pool. No grant yet means none. */
+export async function registeredTenantIds(ssm: Pick<SSMClient, 'send'>): Promise<string[]> {
   const ids: string[] = [];
+  let token: string | undefined;
+  try {
+    do {
+      const page = await ssm.send(new GetParametersByPathCommand({ Path: '/edforge/tenant-idp/', Recursive: false, NextToken: token }));
+      for (const p of page.Parameters ?? []) {
+        try {
+          const v = JSON.parse(p.Value ?? '');
+          if (typeof v.tenantId === 'string' && TENANT_ID.test(v.tenantId) && typeof v.userPoolId === 'string' && v.userPoolId) ids.push(v.tenantId);
+        } catch {
+          // not a tenant pool entry
+        }
+      }
+      token = page.NextToken;
+    } while (token);
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AccessDeniedException') return ids;
+    throw err;
+  }
+  return ids;
+}
+
+async function tenantIds(deps: AcademicReconcileDeps): Promise<string[]> {
+  const ids: string[] = deps.tenantsWithOwnPool ? await deps.tenantsWithOwnPool() : [];
   let token: string | undefined;
   do {
     const page = await deps.cognito.send(new ListGroupsCommand({ UserPoolId: deps.env.USER_POOL_ID, NextToken: token }));
-    for (const g of page.Groups ?? []) if (g.GroupName && TENANT_ID.test(g.GroupName)) ids.push(g.GroupName);
+    for (const g of page.Groups ?? []) if (g.GroupName && TENANT_ID.test(g.GroupName) && !ids.includes(g.GroupName)) ids.push(g.GroupName);
     token = page.NextToken;
   } while (token);
   const confirmed: string[] = [];
@@ -176,6 +203,7 @@ export const reconcileHandler = async (_event?: unknown, context?: Pick<Context,
       IDENTITY_TABLE_NAME: process.env.IDENTITY_TABLE_NAME ?? '',
       USER_POOL_ID: process.env.USER_POOL_ID ?? '',
     },
+    tenantsWithOwnPool: () => registeredTenantIds(new SSMClient({ region })),
     now: () => new Date(),
     writeLine: (line) => process.stdout.write(`${line}\n`),
     ...(context && { remainingMs: () => context.getRemainingTimeInMillis() }),

@@ -14,6 +14,7 @@
 import { CloudWatchClient, GetMetricDataCommand, type MetricDataQuery } from '@aws-sdk/client-cloudwatch';
 import { CognitoIdentityProviderClient, ListGroupsCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { GetParametersByPathCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import {
   FINDING_CODES,
@@ -41,6 +42,8 @@ export interface ReconcileDeps {
   cognito: Pick<CognitoIdentityProviderClient, 'send'>;
   cloudwatch: Pick<CloudWatchClient, 'send'>;
   env: { IDENTITY_TABLE: string; ACADEMICS_TABLE: string; USER_POOL_ID: string };
+  /** #1785: tenantId to its own user pool id; tenants without one live in USER_POOL_ID. */
+  tenantPools?: () => Promise<Map<string, string>>;
   now: () => Date;
   writeLine: (line: string) => void;
 }
@@ -51,12 +54,12 @@ export interface ReconcileRun {
   increased: FindingCode[];
 }
 
-async function tenantIds(deps: ReconcileDeps): Promise<string[]> {
-  const ids: string[] = [];
+async function tenantIds(deps: ReconcileDeps, ownPools: Map<string, string>): Promise<string[]> {
+  const ids: string[] = [...ownPools.keys()];
   let token: string | undefined;
   do {
     const page = await deps.cognito.send(new ListGroupsCommand({ UserPoolId: deps.env.USER_POOL_ID, NextToken: token }));
-    for (const g of page.Groups ?? []) if (g.GroupName && TENANT_ID.test(g.GroupName)) ids.push(g.GroupName);
+    for (const g of page.Groups ?? []) if (g.GroupName && TENANT_ID.test(g.GroupName) && !ownPools.has(g.GroupName)) ids.push(g.GroupName);
     token = page.NextToken;
   } while (token);
   const confirmed: string[] = [];
@@ -96,13 +99,39 @@ function emf(metric: string, value: number, dims: Record<string, string>, at: nu
   });
 }
 
+/** #1785: tenants with their own user pool, from the trusted-IdP registry (tenantId to pool id). No grant yet means none. */
+export async function registeredTenantPools(ssm: Pick<SSMClient, 'send'>): Promise<Map<string, string>> {
+  const pools = new Map<string, string>();
+  let token: string | undefined;
+  try {
+    do {
+      const page = await ssm.send(new GetParametersByPathCommand({ Path: '/edforge/tenant-idp/', Recursive: false, NextToken: token }));
+      for (const p of page.Parameters ?? []) {
+        try {
+          const v = JSON.parse(p.Value ?? '');
+          if (typeof v.tenantId === 'string' && TENANT_ID.test(v.tenantId) && typeof v.userPoolId === 'string' && v.userPoolId) pools.set(v.tenantId, v.userPoolId);
+        } catch {
+          // not a tenant pool entry
+        }
+      }
+      token = page.NextToken;
+    } while (token);
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AccessDeniedException') return pools;
+    throw err;
+  }
+  return pools;
+}
+
 export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileRun> {
   const totals = Object.fromEntries(FINDING_CODES.map((c) => [c, 0])) as Record<FindingCode, number>;
   const { IDENTITY_TABLE, ACADEMICS_TABLE, USER_POOL_ID } = deps.env;
   const doc = deps.doc as DynamoDBDocumentClient;
   const cognito = deps.cognito as CognitoIdentityProviderClient;
-  const tenants = await tenantIds(deps);
+  const ownPools = deps.tenantPools ? await deps.tenantPools() : new Map<string, string>();
+  const tenants = await tenantIds(deps, ownPools);
   for (const tenantId of tenants) {
+    const userPoolId = ownPools.get(tenantId) ?? USER_POOL_ID;
     const [users, roles, staff, students, assignments] = await Promise.all([
       queryEntity<UserRow>(doc, IDENTITY_TABLE, tenantId, 'USER'),
       queryEntity<RoleRow>(doc, IDENTITY_TABLE, tenantId, 'ROLE_ASSIGNMENT'),
@@ -110,8 +139,8 @@ export async function runReconcile(deps: ReconcileDeps): Promise<ReconcileRun> {
       queryEntity<StudentRow>(doc, ACADEMICS_TABLE, tenantId, 'STUDENT'),
       queryEntity<AssignmentRow>(doc, IDENTITY_TABLE, tenantId, 'STAFF_ASSIGNMENT'),
     ]);
-    const cognitoMembers = await loadCognitoMembers(cognito, USER_POOL_ID, tenantId);
-    const linkedUsersInPool = await lookUpInPool(cognito, USER_POOL_ID, linkedUserIdsOutsideTenant(students, users));
+    const cognitoMembers = await loadCognitoMembers(cognito, userPoolId, tenantId);
+    const linkedUsersInPool = await lookUpInPool(cognito, userPoolId, linkedUserIdsOutsideTenant(students, users));
     const res = reconcile({ tenantId, users, roles, staff, students, assignments, cognitoMembers, linkedUsersInPool, now: deps.now() });
     for (const code of FINDING_CODES) totals[code] += res.counts[code] ?? 0;
   }
@@ -135,6 +164,7 @@ export const handler = async (): Promise<ReconcileRun> => {
       ACADEMICS_TABLE: process.env.ACADEMICS_TABLE ?? '',
       USER_POOL_ID: process.env.USER_POOL_ID ?? '',
     },
+    tenantPools: () => registeredTenantPools(new SSMClient({ region })),
     now: () => new Date(),
     writeLine: (line) => process.stdout.write(`${line}\n`),
   });

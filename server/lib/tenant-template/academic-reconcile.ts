@@ -87,6 +87,12 @@ export class AcademicReconcile extends Construct {
       actions: ['cognito-idp:ListGroups'],
       resources: [props.userPool.userPoolArn],
     }));
+    // #1785: tenants with their own pool have no group in the shared pool; they are listed in the registry.
+    role.addToPolicy(new iam.PolicyStatement({
+      sid: 'ReadTenantIdpRegistry',
+      actions: ['ssm:GetParametersByPath'],
+      resources: [`arn:aws:ssm:${region}:${account}:parameter/edforge/tenant-idp`, `arn:aws:ssm:${region}:${account}:parameter/edforge/tenant-idp/*`],
+    }));
     role.addToPolicy(new iam.PolicyStatement({
       sid: 'ReadPreviousCounts',
       actions: ['cloudwatch:GetMetricData'],
