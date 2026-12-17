@@ -285,7 +285,7 @@ export const attendanceScanSchema = z.object({
 });
 export type AttendanceScanDto = z.infer<typeof attendanceScanSchema>;
 
-export const ATTENDANCE_SCAN_MAX = 100;
+export const ATTENDANCE_SCAN_MAX = 50;
 
 export const attendanceScanBatchSchema = z.object({
   schoolId: z.string().uuid(),
@@ -297,6 +297,7 @@ export const ATTENDANCE_SCAN_CODES = [
   'ATTENDANCE_SCAN_CODE_INVALID',
   'ATTENDANCE_SCAN_OUT_OF_SCOPE',
   'ATTENDANCE_SCAN_NOT_A_SCHOOL_DAY',
+  'ATTENDANCE_SCAN_FUTURE_DATE',
   'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM',
 ] as const;
 
