@@ -14,6 +14,7 @@ import { Page } from '../primitives/Page';
 import { headerTextLines } from '../primitives/BrandedHeader';
 import { footerTextOf, letterheadOf, pickSignatories, principalSignatureOf, schoolPaperFields, scriptOf, toPdfBranding } from '../core/school-paper';
 import { statementDescriptor } from '../descriptors/statement';
+import { signatoriesFor } from '../documents/CertificatePdf';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -174,7 +175,6 @@ describe('rendering on the school paper', () => {
 });
 
 describe('certificate signatories', () => {
-  const { signatoriesFor } = require('../documents/CertificatePdf');
   const base = { signatories: [
     { id: 'principal', role: 'principal', name: 'A', nameNe: 'ए' },
     { id: 'exam', role: 'exam_controller', name: 'B' },
