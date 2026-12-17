@@ -25,7 +25,7 @@ esac
 compute_flags() {
   local files="$1"
   match() {
-    if [[ "$files" == "ALL" ]] || printf '%s\n' "$files" | grep -qE "$1"; then echo 1; else echo 0; fi
+    if [[ "$files" == "ALL" ]] || grep -qE "$1" <<<"$files"; then echo 1; else echo 0; fi
   }
   F_CDK=$(match '^(server/(bin|lib|tsconfig|package\.json)|package(-lock)?\.json)')
   F_ROUTES=$(match '^(server/(lib/(tenant-api|route-map|shared-infra|utilities|tenant-template)|application/microservices/.+\.controller\.ts)|scripts/(openapi|check-route-drift)|package(-lock)?\.json)')
@@ -125,7 +125,7 @@ else
   echo "WARN: base commit unavailable; running every gate" >&2
 fi
 [[ -z "$FILES" ]] && FILES="NONE"
-if [[ "$FILES" != "ALL" ]] && printf '%s\n' "$FILES" | grep -qE '^(cloudbuild-pr\.yaml|scripts/ci/pr-gates\.sh)$'; then
+if [[ "$FILES" != "ALL" ]] && grep -qE '^(cloudbuild-pr\.yaml|scripts/ci/pr-gates\.sh)$' <<<"$FILES"; then
   echo "CI config changed; running every gate" >&2
   FILES="ALL"
 fi
