@@ -41,7 +41,8 @@ export interface RosterPdf {
 /**
  * The exam's dated sittings in the window, in time order. Papers on one day
  * whose times overlap form one sitting spanning all of them, so nobody is
- * rostered into two rooms at once; papers with no time form one sitting.
+ * rostered into two rooms at once. Papers with no time sit with the day's
+ * first timed sitting, or form one sitting on a day with no times.
  */
 export function sittingsOf(timetable: ExamTimetableDto, from?: string, to?: string): Sitting[] {
   const out: Sitting[] = [];
@@ -51,7 +52,7 @@ export function sittingsOf(timetable: ExamTimetableDto, from?: string, to?: stri
       .filter((p) => p.startTime)
       .map((p) => ({ startTime: p.startTime!, endTime: p.endTime && p.endTime > p.startTime! ? p.endTime : p.startTime! }))
       .sort((a, b) => a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime));
-    if (day.papers.some((p) => !p.startTime)) out.push({ date: day.date });
+    if (!timed.length && day.papers.length) out.push({ date: day.date });
     let open: { startTime: string; endTime: string; hasEnd: boolean } | undefined;
     const close = () => {
       if (open) out.push({ date: day.date, startTime: open.startTime, ...(open.hasEnd && { endTime: open.endTime }) });
