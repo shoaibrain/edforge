@@ -11,11 +11,13 @@ import { TransportService } from './transport.service';
 import { FinanceFeeReader } from './finance-fee-reader';
 import { BusTrackingController } from './bus-tracking.controller';
 import { BusTrackingService } from './bus-tracking.service';
+import { BusAlertsService } from './bus-alerts.service';
+import { MessagingModule } from '../messaging/messaging.module';
 
-/** #1935 (C4) — school transport, and live bus location (C4.8). */
+/** #1935 (C4) — school transport, and live bus location (C4.8) with guardian alerts (C4.5). */
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, MessagingModule],
   controllers: [TransportController, BusTrackingController],
-  providers: [TransportService, BusTrackingService, FinanceFeeReader, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard],
+  providers: [TransportService, BusTrackingService, BusAlertsService, FinanceFeeReader, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard],
 })
 export class TransportModule {}

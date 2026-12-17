@@ -13,7 +13,7 @@
 ## 1. Pre-conditions (must hold before C2.0 starts)
 
 - [x] Sprint C1 closed (PR #90 merged 2026-05-16). `@edforge/pilot-fixtures` exists with `loadPilotFixture` + 6 query helpers.
-- [x] `dev-pabson-primary` tenant live in prod with school `4209e3d8-d2e2-4e0e-9961-790341c264f4` and AY `0167de00-cc49-476b-9654-ef98a8cf9014` (per memory `project_dev_tenant_system_sprint_3_shipped`).
+- [x] `dev-pabson-primary` tenant live in prod with school `11111111-1111-4111-8111-000000000009` and AY `11111111-1111-4111-8111-000000000001` (per memory `project_dev_tenant_system_sprint_3_shipped`).
 - [ ] **Operator deliverable:** fresh prod TenantAdmin JWT for `dev-pabson-primary`, written to `/private/tmp/c0-c-3-prod-jwt.txt` (CLAUDE.md JWT-via-file rule). JWTs expire in ~1 hour; refresh as needed during execution.
 - [ ] **Tenant calendar state:** dev-pabson-primary's AY needs `isCurrent: true` AND `calendar-dates` seeded from the pilot fixture, OR C2.0 seeds it as part of the write-path smoke. The current AY data has `isCurrent: false` per the production CloudWatch reports on 2026-05-16. Decision deferred to PR #2.
 

@@ -40,3 +40,17 @@ describe('tenant routes bound to the token tenant (CORE-3.B11)', () => {
     expect(service[method].mock.calls[0][0]).toBe(OWN);
   });
 });
+
+describe('GET /tenants/my/settings ?include=switches (#2200 decision 5)', () => {
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['switch', false],
+    ['switches', true],
+    ['lockHolders, switches', true],
+  ])('include=%p → includeSwitches %p, always for the token tenant', async (include, expected) => {
+    const { controller, service } = build();
+    await controller.getMyWorkspaceSettings(tenant as never, req as never, include as never);
+    expect(service.getMyWorkspaceSettings).toHaveBeenCalledWith(OWN, expect.objectContaining({ tenantId: OWN }), expected);
+  });
+});

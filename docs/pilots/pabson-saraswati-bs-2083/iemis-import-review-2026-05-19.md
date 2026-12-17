@@ -1,9 +1,9 @@
 # Saraswati IEMIS Import Review — 2026-05-19
 
 > **Read-only post-mortem of the first real operator-led IEMIS XLSX student import in production.**
-> Pilot tenant: `pabson-saraswati-bs-2083` (`34f49822-ae1d-4188-95f0-04e14bc6c662`).
-> School: `61a247a4-44d6-4fc0-a414-062fd4d7e694` — *Shree Saraswati Secondary English Boarding School* (SSSEB), Dhanusha / Madhesh, Nepal.
-> AY in scope: `2026-2027` / BS 2083 (`aa08592b-5202-4cf2-96f9-dd5e8455f4b6`), `isCurrent=true`.
+> Pilot tenant: `pabson-saraswati-bs-2083` (`11111111-1111-4111-8111-000000000006`).
+> School: `11111111-1111-4111-8111-00000000000c` — *Shree Saraswati Secondary English Boarding School* (SSSEB), Dhanusha / Madhesh, Nepal.
+> AY in scope: `2026-2027` / BS 2083 (`11111111-1111-4111-8111-000000000013`), `isCurrent=true`.
 > Reviewer: backend read-only via prod identity API with TenantAdmin JWT, no DDB direct access.
 > Source code reviewed: [`iemis-transform.ts`](../../../server/application/microservices/academics/src/students/iemis-transform.ts), [`students.service.ts`](../../../server/application/microservices/academics/src/students/students.service.ts) (executeIemisImportAsync), [`students.controller.ts`](../../../server/application/microservices/academics/src/students/students.controller.ts).
 
@@ -29,7 +29,7 @@ What is NOT an issue:
 
 ## Evidence (all read-only, prod, 2026-05-19 ~14:50 UTC)
 
-API base: `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod`. JWT carried `custom:tenantId=34f49822-…`, `custom:userRole=TenantAdmin`. All raw responses saved at `/tmp/saraswati-iemis-review/` for replay.
+API base: `https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod`. JWT carried `custom:tenantId=34f49822-…`, `custom:userRole=TenantAdmin`. All raw responses saved at `/tmp/saraswati-iemis-review/` for replay.
 
 ### 1. School + AY state
 
@@ -37,7 +37,7 @@ API base: `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod`. JWT ca
 
 | Field | Value |
 |---|---|
-| schoolId | `61a247a4-44d6-4fc0-a414-062fd4d7e694` |
+| schoolId | `11111111-1111-4111-8111-00000000000c` |
 | name | Shree Saraswati Secondary English Boarding School |
 | emisSchoolCode | `170840012` |
 | gradeRange | PK → 10 |
@@ -50,7 +50,7 @@ API base: `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod`. JWT ca
 
 | Field | Value |
 |---|---|
-| yearId | `aa08592b-5202-4cf2-96f9-dd5e8455f4b6` |
+| yearId | `11111111-1111-4111-8111-000000000013` |
 | name | 2026-2027 (BS 2083/01/15 → 2083/12/30) |
 | status / isCurrent | active / **true** |
 | createdAt → updatedAt | 2026-05-18 12:01 → 21:45 UTC |
@@ -87,7 +87,7 @@ Five distinct batches today, **one per grade** — exactly the workflow the prin
 | #5 | 12:12 | 8 | 48 | 21 (44%) | 40 (83%) | 47 (98%) |
 | | **total** | **5 batches → 4 grades** | **206** | **33 (16%)** | **102 (50%)** | **204 (99%)** |
 
-All 206 share a single `createdBy: 41136dda-a0e1-7083-7cb2-985af50d8280` — the operator's Cognito sub.
+All 206 share a single `createdBy: 11111111-1111-4111-8111-000000000008` — the operator's Cognito sub.
 
 Batches #3 + #4 are one grade-2 upload (75 students) where the worker's parallel dedup batches (size 20) + create batches (size 10) caused row insertion to cross the 05:55 → 05:56 minute boundary. Not two separate uploads.
 

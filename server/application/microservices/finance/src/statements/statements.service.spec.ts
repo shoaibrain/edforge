@@ -105,9 +105,7 @@ describe('StatementsService.getStatement', () => {
         .mockResolvedValue(
           new Map([[STUDENT_ID, { fullName: 'ABISHEK KUMAR THAKUR', gradeLevel: '9' }]]),
         ),
-      getWorkspaceSettings: jest
-        .fn()
-        .mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+      getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
       getTenantTimezone: jest.fn().mockResolvedValue(null),
     };
     service = new StatementsService(
@@ -542,15 +540,12 @@ describe('StatementsService.getStatement', () => {
     expect(res.currency).toBe('NPR');
   });
 
-  it('falls back to the canonical default currency when settings are unavailable', async () => {
-    // `getWorkspaceSettings` is fail-soft and returns null on an identity
-    // outage. The fallback is shared-types' FALLBACK_DEFAULTS, never a
-    // hardcoded country guess.
-    identity.getWorkspaceSettings.mockResolvedValue(null);
+  it('refuses to print a statement when the school currency cannot be read', async () => {
+    identity.getTenantCurrency.mockResolvedValue(null);
 
-    const res = await service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx);
-
-    expect(res.currency).toBe('USD');
+    await expect(service.getStatement(SCHOOL_ID, ACCOUNT_ID, ctx)).rejects.toMatchObject({
+      response: { code: 'TENANT_CURRENCY_UNKNOWN' },
+    });
   });
 
   it('degrades to the stored name when the directory lookup fails', async () => {

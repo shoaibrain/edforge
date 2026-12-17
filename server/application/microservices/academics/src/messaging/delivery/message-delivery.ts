@@ -23,6 +23,8 @@ export const MESSAGING_QUEUE_URL_ENV = 'MESSAGING_QUEUE_URL';
 export const DELIVERY_CHUNK_SIZE = 25;
 /** Keeps the outbox item well under DynamoDB's 400 KB item limit. */
 export const MAX_FANOUT_RECIPIENTS = 3000;
+/** Delivery markers expire with the messages they record (DynamoDB TTL). */
+export const DELIVERY_MARKER_RETENTION_DAYS = 400;
 
 export const DELIVERY_CHANNELS = ['in_app', 'push', 'whatsapp', 'sms'] as const;
 export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
@@ -187,6 +189,7 @@ export interface DeliveryMarkerEntity {
   sendRef: string;
   party: string;
   claimedAt: string;
+  ttl: number;
   outcomes?: Partial<Record<DeliveryChannel, ChannelOutcome & { at: string }>>;
 }
 
@@ -219,6 +222,7 @@ export async function processDeliveryChunk(
     const marker: DeliveryMarkerEntity = {
       tenantId: msg.tenantId, entityKey, entityType: 'MSG_DELIVERY',
       schoolId: msg.schoolId, sendRef: msg.sendRef, party, claimedAt: now().toISOString(),
+      ttl: Math.floor(now().getTime() / 1000) + DELIVERY_MARKER_RETENTION_DAYS * 86_400,
     };
     try {
       await client.send(new PutCommand({ TableName: table, Item: marker, ConditionExpression: 'attribute_not_exists(entityKey)' }));

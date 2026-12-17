@@ -14,12 +14,15 @@ import { GuardianMessagesController } from './guardian-messages.controller';
 import { AbsenceTextsService } from './absence-texts.service';
 import { SmsWalletService } from './sms-wallet.service';
 import { SystemMessagesService } from './system/system-messages.service';
+import { SystemInboxService } from './system/system-inbox.service';
+import { SystemInboxController } from './system/system-inbox.controller';
+import { SystemMessagesFlagGuard } from './system/system-messages-flag.guard';
 
 /** ACAD-S9 (#1251) — messaging. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [MessagesController, GuardianMessagesController],
-  providers: [SystemMessagesService, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
+  controllers: [MessagesController, GuardianMessagesController, SystemInboxController],
+  providers: [SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
   // #1798 — other modules (Today nudges, bus alerts) send through it.
   exports: [SystemMessagesService],
 })
