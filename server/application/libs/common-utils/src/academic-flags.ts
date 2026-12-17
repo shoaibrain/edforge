@@ -43,6 +43,7 @@ export const ACADEMIC_FLAGS = {
   acadSmsWallet: 'academics',
   acadDayState: 'academics',
   acadPtm: 'academics',
+  acadPtmOwnTeachers: 'academics',
   acadGradeBandOverlap: 'identity',
 } as const;
 
