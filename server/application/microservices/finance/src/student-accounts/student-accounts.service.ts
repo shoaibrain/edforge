@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { yearDuesProposal, type YearDuesProposal, type YearDuesQuery } from './year-dues';
 import { queryGSIMatches } from '../common/services/query-gsi-matches';
 import { IdentityClientService, type StudentDirectoryEntry } from '../common/services/identity-client.service';
 import {
@@ -158,6 +159,11 @@ export class StudentAccountsService {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityClient: IdentityClientService,
   ) {}
+
+  /** #1944 ROLL-3: unpaid dues per student on the year being closed. Reads only. */
+  yearDues(schoolId: string, context: RequestContext, query: YearDuesQuery): Promise<YearDuesProposal> {
+    return yearDuesProposal(this.dynamoDBClient, context, schoolId, query);
+  }
 
   /**
    * Get or create a billing account for a student at a school.
