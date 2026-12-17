@@ -57,6 +57,11 @@ export class TenantObjectStorageService {
     }
   }
 
+  async put(jwtToken: string, key: string, body: Buffer, contentType: string): Promise<void> {
+    const client = await this.client(jwtToken);
+    await client.send(new PutObjectCommand({ Bucket: TenantObjectStorageService.bucket(), Key: key, Body: body, ContentType: contentType }));
+  }
+
   async get(jwtToken: string, key: string): Promise<StoredObject | null> {
     const client = await this.client(jwtToken);
     try {
