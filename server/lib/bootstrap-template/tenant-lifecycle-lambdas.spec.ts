@@ -1,7 +1,8 @@
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as sbt from '@cdklabs/sbt-aws';
-import { TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { TENANT_OFFBOARDING_FUNCTION_NAME, TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { DATA_EXPORT_STALE_MINUTES } from './lambda/tenant-lifecycle/offboarding-rules';
 
 function synth() {
   const app = new cdk.App();
@@ -274,5 +275,11 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     const putEvents = policies.flatMap((p) => p.Properties.PolicyDocument.Statement).filter((s) => s.Action === 'events:PutEvents' && s.Condition);
     expect(putEvents).toHaveLength(1);
     expect(putEvents[0].Condition).toEqual({ StringEquals: { 'events:source': 'edforge.signup', 'events:detail-type': 'SignupProvisionRefused' } });
+  });
+
+  it('keeps the export stale cutoff at least 5 minutes past the offboarding function timeout', () => {
+    const fns = Object.values(synth().findResources('AWS::Lambda::Function')) as Array<{ Properties: Record<string, any> }>;
+    const timeoutSeconds = fns.find((f) => f.Properties.FunctionName === TENANT_OFFBOARDING_FUNCTION_NAME)!.Properties.Timeout;
+    expect(timeoutSeconds + 5 * 60).toBeLessThanOrEqual(DATA_EXPORT_STALE_MINUTES * 60);
   });
 });
