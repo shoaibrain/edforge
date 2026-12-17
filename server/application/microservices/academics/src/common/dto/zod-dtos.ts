@@ -129,6 +129,10 @@ import {
   classworkItemScopeQuerySchema,
   addClassworkAttachmentSchema,
   studentDocumentQuerySchema,
+  studentLeaveSchoolQuerySchema,
+  createStudentLeaveSchema,
+  updateStudentLeaveSchema,
+  studentLeaveQueueQuerySchema,
   addStudentDocumentSchema,
   guardianConsentQuerySchema,
   recordGuardianConsentSchema,
@@ -365,6 +369,10 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchoolQuerySchema) {}
+export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchema) {}
+export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
+export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
 export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
 export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}

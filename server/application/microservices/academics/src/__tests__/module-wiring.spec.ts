@@ -62,6 +62,7 @@ import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { StudentLeaveModule } from '../student-leave/student-leave.module';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -212,6 +213,9 @@ const consumerModules = [
   // ACAD-S10 — owner-approved repairs; audited, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
+  // #1778 — student leave requests; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: StudentLeaveModule, name: 'StudentLeaveModule' },
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: ResidentialModule, name: 'ResidentialModule' },
@@ -338,6 +342,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
+        m.name !== 'StudentLeaveModule' &&
         m.name !== 'ResidentialModule' &&
         m.name !== 'ExamSetupPreviewModule',
     );

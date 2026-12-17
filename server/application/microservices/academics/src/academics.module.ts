@@ -44,6 +44,7 @@ import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview
 import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
+import { StudentLeaveModule } from './student-leave/student-leave.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
@@ -84,6 +85,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
+    StudentLeaveModule,
     FeatureSwitchesModule,
   ],
   providers: [
