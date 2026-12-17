@@ -12,7 +12,7 @@
  */
 
 import type * as React from 'react';
-import type { ImageSource } from '../core/fonts';
+import type { ImageSource, Typeface } from '../core/fonts';
 import type { Lang } from '../core/i18n';
 
 /**
@@ -61,8 +61,15 @@ export type Archetype = 'PABSON' | 'GENERIC' | 'CBSE_IN' | 'NAIS_US' | 'GEMS_UAE
 export interface PdfBranding {
   accentColor?: string;
   addressLines?: string[];
+  /** The letterhead address in Devanagari. */
+  addressLinesNe?: string[];
   email?: string;
+  /** Footer line in English and in Nepali; a template's own `footer.text` wins. */
+  footerText?: string;
+  footerTextNe?: string;
   formalName?: string;
+  /** Extra letterhead lines: affiliation, establishment year, registration number. */
+  headerLines?: PdfLetterheadLine[];
   letterheadBackgroundSrc?: ImageSource;
   logoSrc?: ImageSource;
   panNumber?: string;
@@ -70,8 +77,42 @@ export interface PdfBranding {
   primaryColor?: string;
   principalSignatureSrc?: ImageSource;
   schoolName?: string;
+  /** The school's name in Devanagari, printed under the English name. */
+  schoolNameNe?: string;
+  /** The school seal, printed beside the signatures. */
+  sealSrc?: ImageSource;
+  /** The people who sign the school's papers, in the school's order. */
+  signatories?: PdfSignatory[];
   tagline?: string;
+  taglineNe?: string;
+  /** The face of the school's papers; absent means sans. */
+  typeface?: Typeface;
   vatNumber?: string;
+}
+
+export interface PdfLetterheadLine {
+  text: string;
+  textNe?: string;
+}
+
+export type PdfSignatoryRole =
+  | 'principal'
+  | 'vice_principal'
+  | 'exam_controller'
+  | 'class_teacher'
+  | 'accountant'
+  | 'chairperson'
+  | 'other';
+
+export interface PdfSignatory {
+  id: string;
+  role: PdfSignatoryRole;
+  /** The caption under the line, when the role's own wording is not wanted. */
+  title?: string;
+  titleNe?: string;
+  name?: string;
+  nameNe?: string;
+  signatureSrc?: ImageSource;
 }
 
 /**

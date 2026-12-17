@@ -35,3 +35,5 @@ export type {
 
 export { SignatureLine } from './SignatureLine';
 export type { SignatureLineProps } from './SignatureLine';
+export { SignatureBlock, captionsOf, namesOf } from './SignatureBlock';
+export type { SignatureBlockProps } from './SignatureBlock';

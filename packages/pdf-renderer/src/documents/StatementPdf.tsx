@@ -32,7 +32,8 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
-import { BrandedHeader } from '../primitives/BrandedHeader';
+import { footerTextOf, letterheadOf, principalSignatureOf } from '../core/school-paper';
+import { BrandedHeader, headerTextLines } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { KeyValueTable, type KeyValueEntry } from '../components/KeyValueTable';
 import { LedgerTable } from '../components/LedgerTable';
@@ -272,21 +273,7 @@ export const StatementPdf: React.FC<
   const renderMoney = (v: number): string =>
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
-  const headerConfig = {
-    showLogo: template.header.showLogo,
-    showSchoolName: template.header.showSchoolName,
-    showSchoolAddress: template.header.showSchoolAddress,
-    showContact: template.header.showContact,
-    tagline: template.header.tagline,
-    primaryColor: template.brandingOverrides?.primaryColor ?? branding.primaryColor,
-  };
-  const headerBranding = {
-    logoSrc: template.brandingOverrides?.logoSrc ?? branding.logoSrc,
-    schoolName: branding.schoolName,
-    addressLines: template.brandingOverrides?.addressLines ?? branding.addressLines,
-    phone: branding.phone,
-    email: branding.email,
-  };
+  const { branding: headerBranding, config: headerConfig } = letterheadOf(branding, template);
 
   const fmt = (d: string) => formatDate(d, template.dateFormat);
 
@@ -405,10 +392,12 @@ export const StatementPdf: React.FC<
   const visibleMetadata = metadataEntries.filter((e) => e.value != null && String(e.value).trim() !== '');
   const brandedHeaderHeight = (() => {
     if (hasLetterhead) return 0;
+    const lines = headerTextLines(headerBranding, headerConfig.script);
     const text =
-      (headerConfig.showSchoolName !== false && headerBranding.schoolName ? lineHeight(DEFAULT_FONT_SIZE.lg) + 2 : 0) +
+      (headerConfig.showSchoolName !== false ? lines.names.length * (lineHeight(DEFAULT_FONT_SIZE.lg) + 2) : 0) +
       (headerConfig.tagline ? lineHeight(DEFAULT_FONT_SIZE.xs) + 4 : 0) +
-      (headerConfig.showSchoolAddress !== false ? (headerBranding.addressLines?.length ?? 0) * DEFAULT_FONT_SIZE.xs * 1.3 : 0) +
+      lines.extraLines.length * DEFAULT_FONT_SIZE.xs * 1.3 +
+      (headerConfig.showSchoolAddress !== false ? lines.address.length * DEFAULT_FONT_SIZE.xs * 1.3 : 0) +
       (headerConfig.showContact !== false && (headerBranding.phone || headerBranding.email) ? 2 * DEFAULT_FONT_SIZE.xs * 1.3 : 0);
     const logo = headerConfig.showLogo !== false && headerBranding.logoSrc ? 64 : 0;
     return Math.max(logo, text) + DEFAULT_SPACING.md + 1 + DEFAULT_SPACING.lg;
@@ -445,7 +434,7 @@ export const StatementPdf: React.FC<
     (template.showRestatementNotice
       ? noticeHeight([primary('restatementNotice', langs), ...(isDualLang ? [secondary('restatementNotice', langs) ?? ''] : [])])
       : 0) +
-    (template.footer.showSignatureLine ? DEFAULT_SPACING.lg + (branding.principalSignatureSrc ? 34 : 0) + 26 + lineHeight(DEFAULT_FONT_SIZE.xs) : 0) +
+    (template.footer.showSignatureLine ? DEFAULT_SPACING.lg + (principalSignatureOf(branding) ? 34 : 0) + 26 + lineHeight(DEFAULT_FONT_SIZE.xs) : 0) +
     TRAILER_SLACK_PT;
 
   const plan = planLedger(columns, rows, contentWidth);
@@ -500,7 +489,7 @@ export const StatementPdf: React.FC<
       {template.footer.showSignatureLine && (
         <SignatureLine
           caption={branding.formalName ?? branding.schoolName ?? ''}
-          signatureSrc={branding.principalSignatureSrc}
+          signatureSrc={principalSignatureOf(branding)}
           align="right"
         />
       )}
@@ -516,6 +505,7 @@ export const StatementPdf: React.FC<
           orientation={template.orientation}
           margins={margins}
           letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
+          typeface={branding.typeface}
         >
           {pageIndex === 0 && (
             <>
@@ -576,7 +566,7 @@ export const StatementPdf: React.FC<
 
           {!hasLetterhead && (
             <BrandedFooter
-              text={template.footer.text}
+              text={footerTextOf(branding, template)}
               showPageNumbers={template.footer.showPageNumbers}
               lang={langs[0]}
             />
