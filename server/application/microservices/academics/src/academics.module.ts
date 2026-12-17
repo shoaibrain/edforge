@@ -39,6 +39,7 @@ import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { TransportModule } from './transport/transport.module';
 import { LibraryModule } from './library/library.module';
+import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview.module';
 import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
@@ -78,6 +79,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     MessagingModule,
     TransportModule,
     LibraryModule,
+    ExamSetupPreviewModule,
     DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
