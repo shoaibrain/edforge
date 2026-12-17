@@ -36,6 +36,10 @@ function idsFromEnv(name: string, purpose: string): readonly string[] {
 
 const PROTECTED_TENANT_IDS = idsFromEnv('EDFORGE_PROTECTED_TENANT_IDS', 'the production tenant ids that must never be touched (comma-separated)');
 const ALLOWED_TENANTS: readonly string[] = idsFromEnv('EDFORGE_CLEANUP_TENANT_IDS', 'the throwaway test tenant ids this script may act on (comma-separated)');
+if (ALLOWED_TENANTS.some((t) => PROTECTED_TENANT_IDS.includes(t))) {
+  console.error('A tenant id is in both EDFORGE_PROTECTED_TENANT_IDS and EDFORGE_CLEANUP_TENANT_IDS. Fix the lists before running.');
+  process.exit(2);
+}
 
 const REGION = process.env.AWS_REGION || 'ap-south-1';
 

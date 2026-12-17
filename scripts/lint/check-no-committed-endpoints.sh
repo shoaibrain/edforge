@@ -23,6 +23,14 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 IDS_FILE="${NO_COMMITTED_IDS_FILE:-$REPO_ROOT/scripts/lint/no-committed-ids.sha256}"
 
+# The hash list must exist and hold at least one hash, or the id check would pass for nothing.
+require_ids_file() {
+  if ! grep -Eq '^[0-9a-f]{64}$' "$IDS_FILE" 2>/dev/null; then
+    echo "ERROR: $IDS_FILE is missing or holds no SHA-256 hashes, so the id check cannot run." >&2
+    return 1
+  fi
+}
+
 # Prints file:line: <kind> for every hit; exit 1 if any.
 scan_content() {
   IDS_FILE="$IDS_FILE" perl -MDigest::SHA=sha256_hex -ne '
@@ -62,9 +70,15 @@ if [[ "${1:-}" == "--self-test" ]]; then
   for f in clean-host clean-id; do
     if ! scan_content "$tmp/$f.md" > /dev/null; then echo "self-test: $f.md was flagged" >&2; failed=1; fi
   done
+  if IDS_FILE="$tmp/missing.sha256" require_ids_file 2>/dev/null; then echo "self-test: a missing hash file was accepted" >&2; failed=1; fi
+  : > "$tmp/empty.sha256"
+  if IDS_FILE="$tmp/empty.sha256" require_ids_file 2>/dev/null; then echo "self-test: an empty hash file was accepted" >&2; failed=1; fi
+  if ! IDS_FILE="$tmp/ids.sha256" require_ids_file; then echo "self-test: a valid hash file was refused" >&2; failed=1; fi
   [[ "$failed" -eq 0 ]] && echo "self-test: ok"
   exit "$failed"
 fi
+
+require_ids_file || exit 1
 
 files=()
 while IFS= read -r -d '' f; do
