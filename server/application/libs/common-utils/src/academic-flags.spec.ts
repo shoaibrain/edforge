@@ -201,6 +201,9 @@ describe('academic flags: every read passes the verified tenant', () => {
     applyRegisterPolicy: 2,
     checkBandOverlap: 4,
     check: 1,
+    switchesFor: 0,
+    identitySwitches: 0,
+    resolvedSwitches: 0,
   };
   const VERIFIED = /^(?:context|ctx|item|user|tenant)\.tenantId$|^req\?\.user\?\.tenantId$|^tenantId$/;
   const files = sources(MICROSERVICES).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
