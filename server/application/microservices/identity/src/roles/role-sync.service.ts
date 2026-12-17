@@ -200,6 +200,8 @@ export class RoleSyncService {
         `Failed to assign school role for user ${userId} at school ${schoolId}: ${error.message}`,
         error.stack,
       );
+      // Rethrow: callers answer PARENT_ROLE_WRITE_FAILED, or (event consumers) retry.
+      throw error;
     }
   }
 

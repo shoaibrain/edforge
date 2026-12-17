@@ -23,7 +23,7 @@ import { TenantClientCache } from '@app/auth/tenant-client-cache';
 import { invalidStartKeyError } from '@app/common-utils';
 import { PaginatedResult } from '../entities/base.entity';
 
-type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+export type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 // One cache per service process: DynamoDBClientService is provided in many
 // modules, and each provider is a separate instance.
@@ -123,6 +123,8 @@ export class DynamoDBClientService implements OnApplicationShutdown {
     conditionExpression: string | undefined,
     expressionAttributeNames: Record<string, string> | undefined,
     auditPut: TransactItem,
+    /** More writes that commit with this one, or not at all; a failed condition on one of them is the same 409 (the audit row's clash still rethrows). */
+    alsoWrite: TransactItem[] = [],
   ): Promise<T> {
     try {
       await this.transactWrite(client, [
@@ -137,12 +139,13 @@ export class DynamoDBClientService implements OnApplicationShutdown {
           },
         },
         auditPut,
+        ...alsoWrite,
       ]);
     } catch (error) {
       const cancelled = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
       if (
         cancelled?.name === 'TransactionCanceledException'
-        && cancelled.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed'
+        && (cancelled.CancellationReasons ?? []).some((r, i) => i !== 1 && r?.Code === 'ConditionalCheckFailed')
       ) {
         throw new ConflictException('Record was modified by another request. Please retry.');
       }
