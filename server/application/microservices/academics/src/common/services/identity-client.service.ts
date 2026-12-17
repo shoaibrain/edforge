@@ -87,6 +87,8 @@ export interface StaffResponse {
   primarySchoolId?: string;
   department?: string;
   title?: string;
+  /** Set when the staff member has a profile photo (R4B-6). */
+  photoVersion?: string;
   schoolAssignments?: Array<{
     schoolId: string;
     isPrimary: boolean;
@@ -882,11 +884,12 @@ export class IdentityClientService {
   async getSchoolStaff(
     schoolId: string,
     context: RequestContext,
-    filters?: { role?: string; limit?: number; cursor?: string },
+    filters?: { role?: string; employmentStatus?: string; limit?: number; cursor?: string },
   ): Promise<StaffListResponse> {
     try {
       const params: Record<string, any> = {};
       if (filters?.role) params.role = filters.role;
+      if (filters?.employmentStatus) params.employmentStatus = filters.employmentStatus;
       if (filters?.limit) params.limit = filters.limit;
       if (filters?.cursor) params.cursor = filters.cursor;
 
@@ -902,6 +905,28 @@ export class IdentityClientService {
   }
 
   /** The staff member, or null when there is none (404). Other failures throw. */
+  /**
+   * #1777 — a staff member's profile photo bytes through identity's own read
+   * (`GET /staff/:staffId/photo`, StaffPhotoReadGuard decides on the caller's
+   * token); null when there is none or identity refuses.
+   */
+  async getStaffPhoto(staffId: string, version: string | undefined, context: RequestContext): Promise<Buffer | null> {
+    try {
+      const response = await this.httpClient.get<ArrayBuffer>(
+        `${this.identityServiceUrl}/staff/${encodeURIComponent(staffId)}/photo`,
+        // API Gateway passes the image through as bytes only when the request accepts an image type.
+        { params: version ? { v: version } : {}, responseType: 'arraybuffer', headers: { Accept: 'image/*' } },
+        context,
+      );
+      return Buffer.from(response.data);
+    } catch (error: any) {
+      const status = error?.response?.status ?? error?.status;
+      if (status === 404 || status === 403) return null;
+      this.handleError(error, 'getStaffPhoto', staffId);
+      throw error;
+    }
+  }
+
   async getStaffIfExists(staffId: string, context: RequestContext): Promise<StaffResponse | null> {
     try {
       return await this.getStaff(staffId, context);

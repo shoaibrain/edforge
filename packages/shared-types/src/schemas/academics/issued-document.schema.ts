@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import { dateSchema, isoDateSchema } from '../common';
+import { staffRoleSchema } from '../identity/staff.schema';
 
 export const ISSUED_DOCUMENT_TYPES = ['transfer_certificate', 'character_certificate', 'bonafide_certificate'] as const;
 export const issuedDocumentTypeSchema = z.enum(ISSUED_DOCUMENT_TYPES);
@@ -104,3 +105,20 @@ export const idCardsQuerySchema = z.object({
   validUntil: dateSchema.optional(),
 });
 export type IdCardsQueryDto = z.infer<typeof idCardsQuerySchema>;
+
+/** #1777: staff ID cards for a school, as a PDF; active staff of the school unless chosen. */
+export const staffIdCardsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Comma-separated staff ids: print only these. */
+  staff: z
+    .string()
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).min(1).max(ID_CARDS_MAX))
+    .optional(),
+  /** Only staff with this role. */
+  role: staffRoleSchema.optional(),
+  layout: z.enum(['sheet', 'single']).default('sheet'),
+  /** Printed as "Valid until"; default the end of the school's current academic year. */
+  validUntil: dateSchema.optional(),
+});
+export type StaffIdCardsQueryDto = z.infer<typeof staffIdCardsQuerySchema>;

@@ -11,15 +11,17 @@ import { PermissionGuard } from '../common/guards/permission.guard';
 import { IssuedDocumentsService } from './issued-documents.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
-import { IdCardsController } from './id-cards.controller';
+import { IdCardsController, StaffIdCardsController } from './id-cards.controller';
+import { StaffIdCardsService } from './staff-id-cards.service';
 
-/** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards. */
+/** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards; #1777 staff ID cards. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [IssuedDocumentsController, IdCardsController],
+  controllers: [IssuedDocumentsController, IdCardsController, StaffIdCardsController],
   providers: [
     IssuedDocumentsService,
     IdCardsService,
+    StaffIdCardsService,
     DynamoDBClientService,
     IdentityClientService,
     DataScopeService,

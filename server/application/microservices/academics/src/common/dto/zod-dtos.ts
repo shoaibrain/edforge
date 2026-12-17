@@ -131,6 +131,7 @@ import {
   issueDocumentSchema,
   issuedDocumentQuerySchema,
   idCardsQuerySchema,
+  staffIdCardsQuerySchema,
   reissueDocumentSchema,
   revokeDocumentSchema,
   updateSharedContactSchema,
@@ -367,6 +368,7 @@ export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchem
 export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
 export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
 export class IdCardsQueryDtoZ extends createZodDto(idCardsQuerySchema) {}
+export class StaffIdCardsQueryDtoZ extends createZodDto(staffIdCardsQuerySchema) {}
 export class ReissueDocumentDtoZ extends createZodDto(reissueDocumentSchema) {}
 export class RevokeDocumentDtoZ extends createZodDto(revokeDocumentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
