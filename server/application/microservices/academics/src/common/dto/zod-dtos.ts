@@ -536,3 +536,4 @@ export class EndMealSubscriptionDtoZ extends createZodDto(sharedTypes.endMealSub
 export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.listMealSubscriptionsQuerySchema) {}
 export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
 export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}
+export class ApprovalNudgeRequestDtoZ extends createZodDto(sharedTypes.approvalNudgeRequestSchema) {}
