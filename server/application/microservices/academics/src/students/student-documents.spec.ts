@@ -6,7 +6,7 @@
 import { addStudentDocumentSchema, studentDocumentLegalHoldSchema, transferStudentSchema, withdrawStudentSchema } from '@aibrains/shared-types';
 import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { StudentDocumentsController } from './student-documents.controller';
-import { REPLACEMENT_CLAIM_MS, StudentDocumentsService, replacementPending } from './student-documents.service';
+import { REPLACEMENT_CLAIM_MS, StudentDocumentsService, replacementPending, supersededBy } from './student-documents.service';
 import { transferCertificateClaimKey, transferCertificateConflict, transferCertificateWrite } from '../enrollment/transfer-certificate';
 
 const STUDENT = 'cccccccc-0000-4000-8000-000000000001';
@@ -240,6 +240,7 @@ describe('StudentDocumentsService', () => {
     const pendingNew = { ...stored, documentId: 'd2', entityKey: 'STUDENT_DOCUMENT#y', replacesDocumentId: 'd1', status: 'scanning', version: 2 };
     const b = build(pendingNew);
     b.ddb.getTableName = jest.fn(() => 'tbl');
+    b.ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.endsWith('#d1') ? { ...stored, status: 'ready', legalHold: true, pendingReplacementId: 'd2' } : pendingNew));
     b.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] }));
     expect((await b.svc.complete(SCHOOL, STUDENT, 'd2', ctx)).status).toBe('ready');
     expect(b.ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':status': 'ready', ':v': 2 });
@@ -282,6 +283,35 @@ describe('StudentDocumentsService', () => {
     b.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] }));
     expect(await code(b.svc.complete(SCHOOL, STUDENT, 'd2', ctx))).toBe('REPLACEMENT_SUPERSEDED');
     expect(b.ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':status': 'ready', ':isActive': false });
+  });
+
+  it('a late replacement is set aside after another replaced the document, or after another released its claim (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const pendingNew = { ...stored, documentId: 'd2', entityKey: 'STUDENT_DOCUMENT#y', replacesDocumentId: 'd1', status: 'scanning', version: 2 };
+    const cancelled = Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] });
+    for (const oldNow of [
+      { ...stored, status: 'ready', isActive: false, replacedBy: 'd3' },
+      { ...stored, status: 'ready', isActive: true },
+    ]) {
+      const b = build(pendingNew);
+      b.ddb.getTableName = jest.fn(() => 'tbl');
+      b.ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.endsWith('#d1') ? oldNow : pendingNew));
+      b.audit.commit.mockRejectedValue(cancelled);
+      expect(await code(b.svc.complete(SCHOOL, STUDENT, 'd2', ctx))).toBe('REPLACEMENT_SUPERSEDED');
+      expect(b.ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':isActive': false });
+    }
+    expect(supersededBy({ isActive: false }, 'd2')).toBe(false);
+    expect(supersededBy({ isActive: true, pendingReplacementId: 'd2' }, 'd2')).toBe(false);
+    expect(supersededBy({ isActive: false, replacedBy: 'd2' }, 'd2')).toBe(false);
+  });
+
+  it('two replaces racing: the loser is told a replacement is under way (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const b = build({ ...stored, status: 'ready' });
+    b.ddb.getTableName = jest.fn(() => 'tbl');
+    b.ddb.getItem.mockResolvedValueOnce({ ...stored, status: 'ready' }).mockResolvedValueOnce({ ...stored, status: 'ready', pendingReplacementId: 'd9', pendingReplacementAt: new Date().toISOString() });
+    b.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] }));
+    expect(await code(b.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('REPLACEMENT_PENDING');
   });
 
   it('a refused replacement frees the document for another, only if it still holds the claim (#1845)', async () => {

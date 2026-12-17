@@ -52,6 +52,18 @@ export interface StudentDocumentEntity extends BaseEntity {
 /** #1845 — a replacement not finished in this time no longer blocks another; the retention sweep clears its pending row after the same 24 hours. */
 export const REPLACEMENT_CLAIM_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * #1845 — a replacement that finishes without the swap is set aside, not made
+ * live, when the old document was replaced by another one, or is still live
+ * but no longer claimed by it (claim taken over, or released by another
+ * replacement). Only an old document removed without a replacement, or one
+ * on legal hold under this replacement's own claim, lets it go live alone.
+ */
+export function supersededBy(old: Pick<StudentDocumentEntity, 'isActive' | 'replacedBy' | 'pendingReplacementId'>, replacementId: string): boolean {
+  if (old.replacedBy && old.replacedBy !== replacementId) return true;
+  return old.isActive !== false && old.pendingReplacementId !== replacementId;
+}
+
 /** True while another replacement of this document is under way. */
 export function replacementPending(doc: Pick<StudentDocumentEntity, 'pendingReplacementId' | 'pendingReplacementAt'>, now = Date.now()): boolean {
   return !!doc.pendingReplacementId && !!doc.pendingReplacementAt && now - Date.parse(doc.pendingReplacementAt) < REPLACEMENT_CLAIM_MS;
@@ -192,7 +204,14 @@ export class StudentDocumentsService {
         after: { studentId, documentType: old.documentType, replacementId: entity.documentId },
       }]);
     } catch (error) {
-      if ((error as { name?: string }).name === 'TransactionCanceledException') {
+      const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> };
+      if (e.name === 'TransactionCanceledException') {
+        if (e.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed') {
+          const current = await this.dynamoDb.getItem<StudentDocumentEntity>(client, context.tenantId, old.entityKey, true);
+          if (current && replacementPending(current)) {
+            throw new ConflictException({ code: 'REPLACEMENT_PENDING', message: 'A replacement of this document is already under way; finish or remove it first', meta: { documentId, replacementId: current.pendingReplacementId } });
+          }
+        }
         throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The document changed meanwhile; read it again and retry', meta: { documentId } });
       }
       throw error;
@@ -364,10 +383,10 @@ export class StudentDocumentsService {
       const reasons = (error as { name?: string; CancellationReasons?: Array<{ Code?: string }> });
       if (reasons.name === 'TransactionCanceledException' && reasons.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed' && reasons.CancellationReasons?.[0]?.Code !== 'ConditionalCheckFailed') {
         const old = await this.dynamoDb.getItem<StudentDocumentEntity>(client, context.tenantId, oldKey, true);
-        if (old && old.isActive !== false && old.pendingReplacementId && old.pendingReplacementId !== doc.documentId) {
+        if (old && supersededBy(old, doc.documentId)) {
           // A later replacement took over after this one went stale: this one is removed, never live beside it.
           await this.set(client, doc, { status: 'ready', isActive: false, removedAt: now }, context);
-          throw new ConflictException({ code: 'REPLACEMENT_SUPERSEDED', message: 'A newer replacement of this document was started; this upload was set aside', meta: { documentId: doc.documentId, replacementId: old.pendingReplacementId } });
+          throw new ConflictException({ code: 'REPLACEMENT_SUPERSEDED', message: 'This replacement no longer holds the document; this upload was set aside', meta: { documentId: doc.documentId, ...((old.replacedBy ?? old.pendingReplacementId) && { replacementId: old.replacedBy ?? old.pendingReplacementId }) } });
         }
         const ready = await this.set(client, doc, { status: 'ready' }, context);
         await this.releaseClaim(client, doc, context);
