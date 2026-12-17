@@ -493,15 +493,6 @@ export const EntityKeyBuilder = {
     warnIfMissing('guardianConsentEventPrefix', { studentId });
     return `GUARDIAN_CONSENT_EVENT#${studentId}#`;
   },
-  /** #1778 — leave a guardian asked for their child. */
-  studentLeave: (schoolId: string, studentId: string, leaveId: string): string => {
-    warnIfMissing('studentLeave', { schoolId, studentId, leaveId });
-    return `STUDENT_LEAVE#${schoolId}#${studentId}#${leaveId}`;
-  },
-  studentLeavePrefix: (schoolId: string, studentId: string): string => {
-    warnIfMissing('studentLeavePrefix', { schoolId, studentId });
-    return `STUDENT_LEAVE#${schoolId}#${studentId}#`;
-  },
 
   messageSend: (schoolId: string, sendId: string): string => {
     warnIfMissing('messageSend', { schoolId, sendId });
