@@ -142,6 +142,14 @@ GET /finance/payments/verify/:sessionId
 # any caller without a staff role at the school (403
 # ACADEMIC_AGGREGATES_STAFF_ONLY). The audit does not know that guard.
 GET /academics/dashboard/overview
+# The approvals inbox (#1601) has the same guard, and each source answers only
+# for a caller it would answer on its own route: staff leave is read from
+# identity with the caller's token (identity's lead-only rule), results to
+# publish need exams:transition at the school. Flag acadApprovalsInbox.
+GET /academics/approvals/inbox
+# Today nudges (#1601): same guard and flag; the service refuses anyone whose
+# data scope at the school is not school-wide (403 NUDGE_LEADER_ONLY).
+POST /academics/approvals/nudges
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of

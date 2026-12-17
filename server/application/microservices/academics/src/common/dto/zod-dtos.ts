@@ -369,12 +369,12 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
+export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchoolQuerySchema) {}
 export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchema) {}
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
-export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
-export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
@@ -550,3 +550,4 @@ export class EndMealSubscriptionDtoZ extends createZodDto(sharedTypes.endMealSub
 export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.listMealSubscriptionsQuerySchema) {}
 export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
 export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}
+export class ApprovalNudgeRequestDtoZ extends createZodDto(sharedTypes.approvalNudgeRequestSchema) {}
