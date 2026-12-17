@@ -262,9 +262,29 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     delete ALL_FS['fs-term'];
   });
 
-  it('fees that are not termly never read the terms', async () => {
+  it('#1515 follow-up: a term billed under one spelling is refused under another, and the bill claims the term\'s days', async () => {
+    const termFee = { ...FS_ANNUAL, feeStructureId: 'fs-term-flat', name: 'Exam', frequency: 'term', proRateOnMidTermEntry: false };
+    ALL_FS['fs-term-flat'] = termFee;
+    const billed = {
+      invoiceId: 'inv-old', invoiceNumber: 'INV-0009', status: 'issued', studentId: STUDENT_ID,
+      academicYear: '2082-83', billingPeriod: 'First Terminal', lineItems: [{ feeStructureId: 'fs-term-flat' }],
+    };
+    const scan = jest.spyOn(service as any, 'scanStudentInvoices').mockResolvedValue([billed]);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-flat'], billingPeriod: 'Term 1' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'DUPLICATE_PERIOD' } });
+
+    scan.mockResolvedValue([]);
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-flat'], billingPeriod: 'Term 1' }), ctx);
+    const entity = putEntity();
+    expect(entity.billingPeriodRange).toBe('2026-01-01..2026-04-30');
+    expect(entity.periodClaimKeys?.[0]).toContain('#@2026-01-01..2026-04-30');
+    delete ALL_FS['fs-term-flat'];
+  });
+
+  it('fees that are not termly do not need the terms: an unreadable terms read still bills', async () => {
+    identityClient.getTermsForYear.mockResolvedValue(null);
     await service.generate(SCHOOL_ID, makeDto(), ctx);
-    expect(identityClient.getTermsForYear).not.toHaveBeenCalled();
+    expect(lineByFs(putEntity(), 'fs-annual')).toBeDefined();
   });
 
   it('a period that names no month cannot price a joiner: refused in generate, a blocker in preview', async () => {
@@ -424,13 +444,13 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       ctx,
     );
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 3000, proRateDiscount: 3000, total: 9000 });
-    expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+    expect(identityClient.getStudentEnrollmentForYear).not.toHaveBeenCalled();
   });
 
   it('enrollment invoice with no pro-rate given is not looked up again', async () => {
     await service.generate(SCHOOL_ID, makeDto({ enrollmentId: 'enr-2' }), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
-    expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+    expect(identityClient.getStudentEnrollmentForYear).not.toHaveBeenCalled();
   });
 
   it('bulk worker: a refused student is a no_applicable_fees skip, matching the bulk preview', async () => {

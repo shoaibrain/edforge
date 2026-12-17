@@ -20,7 +20,7 @@ import { IdentityClientService, type AcademicYearResponse, type CalendarDateResp
 import { TenantMetadataReaderService } from './tenant-metadata-reader.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { resolveArchetypeOrDegrade } from './resolve-archetype';
-import { addDaysUTC, calendarMonthWindow, classifyDays, feeDueDates, leaveDays, monthsOf, type FeeScheduleRow } from '../school-calendar';
+import { addDaysUTC, calendarMonthWindow, classifyDays, feeDueDates, leaveDays, monthsOf, termFeeDueDates, type FeeScheduleRow } from '../school-calendar';
 import type { RequestContext } from '../entities/base.entity';
 
 const FALLBACK_SCHOOL_WEEK = [1, 2, 3, 4, 5];
@@ -115,7 +115,7 @@ export class SchoolCalendarService {
       query.includeBlocks ? this.blocks(schoolId, year.yearId, startDate, endDate, context) : undefined,
       query.includeTerms ? this.terms(schoolId, year.yearId, startDate, endDate, context) : undefined,
       query.includeExams ? this.exams(schoolId, startDate, endDate, context) : undefined,
-      query.includeFees ? this.fees(schoolId, startDate, endDate, context) : undefined,
+      query.includeFees ? this.fees(schoolId, year.yearId, startDate, endDate, context) : undefined,
       query.includeLeave ? this.leave(schoolId, startDate, endDate, context) : undefined,
     ]);
     return {
@@ -226,7 +226,7 @@ export class SchoolCalendarService {
    * invoices (`billing:view`). Read from the finance table through the
    * tenant-tagged session (TenantTemplateStack.applyAcademicsFinanceReadGrant).
    */
-  private async fees(schoolId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarFeeDue>> {
+  private async fees(schoolId: string, academicYearId: string, startDate: string, endDate: string, context: RequestContext): Promise<Layer<SchoolCalendarFeeDue>> {
     if (!(await this.allowed('billing', 'view', schoolId, context))) return undefined;
     try {
       const rows = await this.queryAll(
@@ -237,9 +237,20 @@ export class SchoolCalendarService {
         'entityType = :entityType AND isActive = :active AND attribute_not_exists(deletedAt) AND attribute_not_exists(duplicateOfFeeStructureId)',
         { ':entityType': 'FEE_STRUCTURE', ':active': true },
       );
+      const fees = rows as unknown as FeeScheduleRow[];
+      // A termly fee falls due once a term, so it needs the school's terms; without them it shows no dates.
+      const terms = fees.some((f) => f.frequency === 'term')
+        ? await this.identityClient.getGradingPeriods(schoolId, academicYearId, this.identityCtx(context))
+          .then((periods) => periods.filter((t) => t.isActive !== false))
+          .catch((err: Error) => {
+            this.logger.warn(`calendar terms for termly fees unavailable for ${schoolId}: ${err.message}`);
+            return [];
+          })
+        : [];
       const out: SchoolCalendarFeeDue[] = [];
-      for (const fee of rows as unknown as FeeScheduleRow[]) {
-        for (const date of feeDueDates(fee, startDate, endDate)) {
+      for (const fee of fees) {
+        const dates = fee.frequency === 'term' ? termFeeDueDates(fee, terms, startDate, endDate) : feeDueDates(fee, startDate, endDate);
+        for (const date of dates) {
           out.push({ date, feeStructureId: fee.feeStructureId, name: fee.name, feeType: fee.feeType, frequency: fee.frequency });
         }
       }
