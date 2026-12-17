@@ -118,7 +118,7 @@ describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)'
 
   it('still reads every custom attribute in use, so tokens keep carrying them', () => {
     expect(client('false').ReadAttributes).toEqual(
-      expect.arrayContaining(['email', 'custom:tenantId', 'custom:userRole', 'custom:tenantTier', 'custom:tenantName']),
+      expect.arrayContaining(['email', 'custom:tenantId', 'custom:userRole', 'custom:tenantTier', 'custom:tenantName', 'custom:edforgeUserId']),
     );
   });
 
