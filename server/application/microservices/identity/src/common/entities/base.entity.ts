@@ -64,6 +64,8 @@ export type EntityType =
   | 'CALENDARBLOCK'           // Sprint C4 — multi-day event blocks
   | 'REPORTING_SNAPSHOT'      // Sprint E.1.1 — CEHRD IEMIS Flash I/II + future external reports
   | 'ACADEMIC_SESSION'
+  | 'ROLLOVER_RUN'            // #1944 ROLL-2 — year rollover run record
+  | 'ROLLOVER_RUN_OPEN'       // #1944 ROLL-2 — live-run pointer per source year
   // Master Schedule (Ed-Fi aligned)
   | 'CLASSPERIOD'
   | 'LOCATION'

@@ -65,13 +65,30 @@ Written **once a day by a job**, never per request: `activeStudents`, `storageBy
 
  in the tenant's own partition, an atomic `ADD` on enrollment create and withdraw. The daily job reads that one item per tenant and copies it into the `USAGE` row. The job must not read tenant academics rows: that would give a platform role read access to every tenant's student data (personal data, Red Line 2 territory). Drift is reconciled periodically by a job running with tenant-scoped credentials. The counter item's key and where enrollment create and withdraw can maintain it atomically are NV; read the enrollment service before building. Enrollment create checks the snapshot against the cap.
 
-### 3.3 Plan invoice (tenant-readable, provisional)
+### 3.3 Plan invoice (tenant-readable, built for #1860)
 
-`pk = {tenantId}`, `sk = INVOICE#{yyyy-mm}#{invoiceId}`. Amounts in whole paisa. `gsi1pk = PLAN_INVOICE#{status}`, `gsi1sk = {dueDate}#{tenantId}#{invoiceId}` for the "who owes" sweep.
+A school is billed yearly, in arrears, for the **peak** daily active-student snapshot of its billing year (3.2), in whole rupees. There is no payment gateway: payments arrive by cash, bank transfer or cheque and the owner records them. Code: `lambda/plan-billing.ts` (rules and owner actions), the plan clock (nightly draft), `scripts/billing/invoices.ts` (owner CLI).
 
-Number sequence: `pk = PLATFORM#SEQ`, `sk = INVOICE#{fiscalYear}`, atomic `ADD` in the same transaction as the invoice put.
+| Row | `pk` / `sk` | Fields |
+|---|---|---|
+| Billing year | `{tenantId}` / `BILLING` | `periodStartsOn`, `periodEndsOn` (exclusive, one calendar year), `version`; `gsi1pk = BILLING#due`, `gsi1sk = {periodEndsOn}#{tenantId}`. Exists only for a school on the paid plan. |
+| Invoice | `{tenantId}` / `INVOICE#{periodStartsOn}` | `status` (`draft`, `issued`, `paid`, `void`), `currency = NPR`, the period, `peakActiveStudents`, `peakOn`, `snapshotDays`, `periodDays`, `coverageComplete`, `freeStudents`, `billableStudents`, `pricePerStudentNpr`, `amountNpr` (whole rupees); after issue `invoiceNumber`, `fiscalYear`, `issuedOn`, `dueOn`; after payment `paidOn`, `paymentMethod`, `paymentReference`; after void `voidReason`. `gsi1pk = PLAN_INVOICE#draft` (`gsi1sk = {draftedOn}#{tenantId}`) or `PLAN_INVOICE#issued` (`gsi1sk = {dueOn}#{tenantId}#{sk}`); removed when paid or void. One invoice per billing year: the key is the year's start. |
+| Number sequence | `PLATFORM#SEQ` / `INVOICE#{fiscalYear}` | `next`. Moved only in the same transaction as the issue, so numbers have no gaps: `EF/2083-84/0001`. The fiscal year starts on 1 Shrawan. |
 
-**Deferred.** #1860 says the owner approves the design before any build, and the owner has not decided the platform invoice home. This shape is a sketch to keep the keys from colliding; do not build it.
+Flow:
+1. **Upgrade** (owner, `invoices.ts upgrade`): the `PLAN` row becomes `PAID`, `active`, with no `activeStudentCap` and no trial sweep keys; the `BILLING` row starts the first year today, or on `trialEndsOn` when the school is still in its trial (the trial stays free).
+2. **Draft** (plan clock, nightly): for each `BILLING#due` row whose year has ended, read that year's `USAGE#{day}` rows, take the highest day, subtract `PLAN_FREE_STUDENTS`, multiply by `PLAN_PRICE_PER_STUDENT_NPR`. One transaction puts the draft, moves the billing row to the next year and writes an audit row. A fully counted year at or under the free students closes with an audit row and no invoice; a partly counted one (below) is drafted at 0 instead, because its partial peak may hide a real peak above the free students: the owner checks the count and either states the real peak with `invoices.ts amend --peak N --reason` (never below the counted peak; the amount is recomputed, the draft counts as covered and an audit row records both peaks) or voids it if the school stayed free (a 0 draft cannot be issued). `amend` corrects a positive draft whose partial peak is too low the same way. A year with no snapshot at all is a failure (the count job did not run) and stays due. A year missing more than 7 daily snapshots is drafted with `coverageComplete: false` and an info line, and cannot be issued unless the owner passes `--accept-incomplete-coverage yes` (recorded on the audit row): its peak may be lower than the year's real peak. Snapshots expire after 400 days, so a year drafted more than about 35 days after it ends (the price set late, or several years caught up at once) is always flagged this way.
+   The usage meter keys snapshots by the UTC day of the count's `asOf`, while billing years run on Nepal days. An edge day can fall in the neighbouring year; a peak is one day's count, so the count itself never shifts.
+3. **Issue** (owner, after review): assigns the number and `dueOn` (30 days by default). Nothing reaches the school before this.
+4. **Mark paid** or **void** (owner): void needs a reason; an issued invoice keeps its number when voided.
+
+Every owner action is a conditional transaction with an `AUDIT#` row (`by = owner:{short name}`, never an e-mail address).
+
+Configuration (owner decision #1952): `CDK_PARAM_PLAN_PRICE_PER_STUDENT_NPR` (whole rupees per billable student per year) and `CDK_PARAM_PLAN_FREE_STUDENTS` (students a paid school is not charged for, default 0). With no price, no invoice is drafted: the ended year stays due, the clock logs one info line and does not fail. The first run after the price is set drafts it; if that is more than about 35 days after the year ended, the oldest snapshots have expired and the draft is flagged as incomplete (step 2).
+
+Not built, owner product calls: moving a school to `overdue` / `readonly` for an unpaid invoice (the plan clock's read-only branch stays idle), VAT on the invoice, a downgrade path, notices to the school, and the tenant-facing invoice screen.
+
+Rights: the plan clock gains `Query` on the table, scoped by `LeadingKeys` to tenant ids, to read a school's snapshots; its existing tenant-scoped write covers the billing, invoice and audit rows. It never touches `PLATFORM#SEQ`. The owner CLI runs with an operator profile.
 
 ### 3.3a Terms consent (tenant-readable)
 
@@ -136,7 +153,7 @@ Not stored: the disposable-e-mail list (a static list shipped with the function)
 | Approval function (not public) | the approval transaction: tenant id, `PLATFORM#CAPS` increment, `PLAN` row, status change. May be the provisioner |
 | Provisioner | write the `PLAN` row; read `SIGNUP#` |
 | Daily job | read and write tenant `PLAN` and `USAGE` rows, `index/GSI1` query; reads the per-tenant student counter, never academics rows |
-| Billing job (#1860, later) | invoice rows and the sequence row |
+| Plan clock, billing step (#1860) | `Query` on tenant partitions (usage snapshots); writes billing, invoice and audit rows through its tenant-scoped write. The sequence row is written only by the owner CLI |
 
 Every principal gets its own statement; none gets `dynamodb:*`. The tenant-role statement must be written exactly like the service-table one: `ForAllValues:StringEquals` on `dynamodb:LeadingKeys` with `${aws:PrincipalTag/tenant}`, actions `GetItem` and `Query`, table ARN only. A synth snapshot test asserts the statement, because an empty `tenant-template-stack-basic` diff would hide a missing grant.
 
@@ -149,7 +166,7 @@ Order (CLAUDE.md change-to-deploy matrix): (1) `controlplane-stack` creates the 
 3. Daily job: usage snapshot and lifecycle advance.
 4. Sign-up function: CAPTCHA, locks, counters, verification, approval list.
 5. Hand-off to the provisioner (blocked on open question 1).
-6. Plan invoice (blocked on #1860 and #1952).
+6. Plan invoice (#1860): built, dormant until the price is configured (#1952). See 3.3.
 
 Slices 1 to 3 need no owner decision beyond approving the Tier 2 deploys. Slice 4 needs the CAPTCHA choice (a free one per #1974) and the quota requests (#1973).
 

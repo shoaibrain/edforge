@@ -34,11 +34,16 @@ import { PromotionModule } from './promotion/promotion.module';
 import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
+import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { TransportModule } from './transport/transport.module';
+import { LibraryModule } from './library/library.module';
+import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
 import { AcademicsEventsService } from './common/services/academics-events.service';
@@ -68,11 +73,16 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ExternalExamsModule,
     BoardExamsModule,
     FamiliesModule,
+    ResidentialModule,
     StandardsModule,
     MessagingModule,
+    TransportModule,
+    LibraryModule,
+    DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
     StudentLeaveModule,
+    FeatureSwitchesModule,
   ],
   providers: [
     DynamoDBClientService,

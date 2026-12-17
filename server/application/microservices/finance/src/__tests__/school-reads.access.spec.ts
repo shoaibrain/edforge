@@ -16,6 +16,7 @@ import { RefundsController } from '../refunds/refunds.controller';
 import { PaymentsController } from '../payments/payments.controller';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { StudentAgreementsController } from '../agreements/agreements.controller';
+import { ApprovalsController } from '../approvals/approvals.controller';
 
 const GUARDED: Array<[any, string[]]> = [
   [StudentAccountsController, ['list', 'summary']],
@@ -28,6 +29,8 @@ const GUARDED: Array<[any, string[]]> = [
   [FamilyBillingController, ['getFamilyOpenInvoices', 'getFamilySummary']],
   // FIN-AG.10 (AG-D7) — the redacted student agreement summary.
   [StudentAgreementsController, ['summaryForStudent']],
+  // #2200 decision 4 — the combined waiting-for-approval read.
+  [ApprovalsController, ['waiting']],
 ];
 
 const routes = GUARDED.flatMap(([controller, names]) =>

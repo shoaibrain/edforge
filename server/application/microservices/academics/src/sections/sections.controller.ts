@@ -38,6 +38,8 @@ import {
 import { ZodValidationPipe } from 'nestjs-zod';
 import type { z } from 'zod';
 import { StrictBody } from '../common/dto/strict-body';
+import { copyYearSchema, copyYearUndoSchema, type CopyYearResult, type CopyYearUndoResult } from '@aibrains/shared-types';
+import { SectionCopyYearService } from './section-copy-year.service';
 import {
   Controller,
   Get,
@@ -134,6 +136,7 @@ export class SectionsController {
     private readonly summaryService: SectionsSummaryService,
     private readonly timetableService: SectionTimetableService,
     private readonly attentionService: SectionAttentionService,
+    private readonly copyYear: SectionCopyYearService,
   ) {}
 
   /**
@@ -149,14 +152,20 @@ export class SectionsController {
     @Query('mode') mode: string | undefined,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
-  ): Promise<SectionResponseDto | BulkCreateSectionsByGradeResponseDto> {
+  ): Promise<SectionResponseDto | BulkCreateSectionsByGradeResponseDto | CopyYearResult | CopyYearUndoResult> {
     this.logger.log(`POST /academics/sections${mode ? `?mode=${mode}` : ''} — bodyKeys=${Object.keys(body ?? {}).join(',')}`);
     const context = this.buildContext(tenant, req);
     if (mode === 'bulk-by-grade') {
       return this.sectionsService.bulkCreateByGrade(parseBody(bulkCreateSectionsByGradeSchema, body), context);
     }
+    if (mode === 'copy-year') {
+      return this.copyYear.copyYear(parseBody(copyYearSchema, body), context);
+    }
+    if (mode === 'copy-year-undo') {
+      return this.copyYear.undo(parseBody(copyYearUndoSchema, body), context);
+    }
     if (mode) {
-      throw new BadRequestException({ code: 'SECTION_CREATE_MODE_UNSUPPORTED', message: "mode must be 'bulk-by-grade' when sent" });
+      throw new BadRequestException({ code: 'SECTION_CREATE_MODE_UNSUPPORTED', message: "mode must be 'bulk-by-grade', 'copy-year' or 'copy-year-undo' when sent" });
     }
     return this.sectionsService.createSection(parseBody(createSectionSchema, body), context);
   }
@@ -194,6 +203,7 @@ export class SectionsController {
     @Res({ passthrough: true }) res?: Response,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('cover') cover?: string,
   ): Promise<SectionListResponseDto | SectionTimetableResponseDto | SectionTimetableRangeResponseDto | SectionAttentionResponseDto> {
     this.logger.log(`GET /academics/sections — schoolId=${schoolId} courseId=${courseId || '[none]'} teacherId=${teacherId || '[none]'} academicYearId=${academicYearId || '[none]'} isActive=${isActive || '[none]'} limit=${limit || '50'} cursor=${cursor ? '[provided]' : '[none]'} teacher=${teacher || '[none]'}`);
     const context = this.buildContext(tenant, req);
@@ -228,7 +238,7 @@ export class SectionsController {
     if (view !== undefined) {
       const parsed = sectionTimetableQuerySchema.safeParse({
         schoolId, view, date, teacher, staffId, studentId, sectionId, academicYearId: academicYearId || undefined,
-        scope, ...(scope === 'school' && { limit: limit || undefined, cursor: cursor || undefined }),
+        scope, ...(scope === 'school' && { limit: limit || undefined, cursor: cursor || undefined }), cover: cover || undefined,
       });
       if (!parsed.success) {
         throw new BadRequestException({
