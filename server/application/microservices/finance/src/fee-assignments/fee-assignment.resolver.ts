@@ -5,6 +5,7 @@ import { EntityKeyBuilder, RequestContext, decodeCursor } from '../common/entiti
 import {
   assignmentCovers,
   feeAssignmentChainId,
+  type FeeAssignmentPeriodEntity,
   type StudentFeeAssignmentEntity,
 } from '../common/entities/student-fee-assignment.entity';
 import { isOptInFee } from '../fee-structures/fee-applicability';
@@ -59,7 +60,8 @@ export class FeeAssignmentResolver {
     );
     const assigned = new Set<string>();
     for (const row of rows) {
-      if (row.studentId !== studentId || !assignmentCovers(row, billingDate)) continue;
+      if (row.studentId !== studentId) continue;
+      if (!assignmentCovers(row, billingDate) && !(row.earlierPeriods && await this.earlierPeriodCovers(client, row, billingDate, context))) continue;
       for (const feeId of byChain.get(row.feeStructureId) ?? []) assigned.add(feeId);
     }
     return assigned;
@@ -88,17 +90,35 @@ export class FeeAssignmentResolver {
     return memo;
   }
 
-  /** Every assignment row stored under the fee chain, ended ones included. */
+  /** #1947 — whether one of the assignment's kept earlier periods covers the date. */
+  private async earlierPeriodCovers(
+    client: DynamoDBDocumentClient,
+    row: StudentFeeAssignmentEntity,
+    billingDate: string,
+    context: RequestContext,
+  ): Promise<boolean> {
+    let cursor: string | undefined;
+    do {
+      const page = await this.dynamoDBClient.query<FeeAssignmentPeriodEntity>(
+        client, context.tenantId, `${row.entityKey}#`, undefined, undefined, undefined, undefined, decodeCursor(cursor),
+      );
+      if (page.items.some(p => p.entityType === 'FEE_ASSIGNMENT_PERIOD' && assignmentCovers(p, billingDate))) return true;
+      cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+    } while (cursor);
+    return false;
+  }
+
+  /** Every assignment row stored under the fee chain, ended ones and kept earlier periods included. */
   async readChain(
     client: DynamoDBDocumentClient,
     schoolId: string,
     chainId: string,
     context: RequestContext,
-  ): Promise<StudentFeeAssignmentEntity[]> {
-    const rows: StudentFeeAssignmentEntity[] = [];
+  ): Promise<Array<StudentFeeAssignmentEntity | FeeAssignmentPeriodEntity>> {
+    const rows: Array<StudentFeeAssignmentEntity | FeeAssignmentPeriodEntity> = [];
     let cursor: string | undefined;
     do {
-      const page = await this.dynamoDBClient.query<StudentFeeAssignmentEntity>(
+      const page = await this.dynamoDBClient.query<StudentFeeAssignmentEntity | FeeAssignmentPeriodEntity>(
         client,
         context.tenantId,
         EntityKeyBuilder.feeAssignmentPrefix(schoolId, chainId),
