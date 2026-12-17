@@ -280,7 +280,7 @@ describe('linkGuardianToUser (#521)', () => {
       expect(rest).toHaveLength(1);
       expect(rest[0].Put.Item).toMatchObject({
         kind: 'PORTAL_ACCESS_CHANGED',
-        payload: { userId: NEW_USER_ID, studentId: STUDENT_ID, role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1' },
+        payload: { userId: NEW_USER_ID, studentId: STUDENT_ID, role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: expect.any(String) },
       });
       expect(rest[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     });

@@ -35,6 +35,7 @@ export function verifyPortalAccessChanged(
     || typeof d.userId !== 'string' || !d.userId || typeof d.studentId !== 'string' || !d.studentId
     || (d.role !== 'Parent' && d.role !== 'Student') || typeof d.fromSchoolId !== 'string' || !d.fromSchoolId
     || (d.toSchoolId !== undefined && (typeof d.toSchoolId !== 'string' || !d.toSchoolId))
+    || (d.linkedAt !== undefined && !Number.isFinite(Date.parse(String(d.linkedAt))))
     || typeof d.timestamp !== 'string'
     || typeof d.remainingLinkedStudentsAtFromSchool !== 'number' || d.remainingLinkedStudentsAtFromSchool < 0) {
     return { ok: false, reason: 'malformed' };
@@ -79,6 +80,16 @@ export class PortalAccessChangedConsumer {
     const context: RequestContext = { tenantId: d.tenantId, userId: PORTAL_ACCESS_ACTOR, email: '', globalRole: 'TenantUser', jwtToken: '' };
     const roleSync = (await this.getApp()).get(RoleSyncService, { strict: false });
     const outcome = await runAsJob(d.tenantId, async () => {
+      // A link at the same school (academics link-guardian) only grants, and only when no
+      // unlink of that child has been recorded since the link was made (events are unordered).
+      if (d.toSchoolId && d.toSchoolId === d.fromSchoolId) {
+        if (d.linkedAt && await roleSync.guardianEndedSince(d.userId, d.toSchoolId, d.studentId, d.linkedAt, context)) {
+          this.logger.log({ action: 'portal_access_changed.stale_grant_dropped' });
+          return { granted: false, ended: 'none' as const };
+        }
+        await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
+        return { granted: true, ended: 'none' as const };
+      }
       if (d.toSchoolId) await roleSync.assignSchoolRole(d.userId, d.toSchoolId, d.role, context, d.studentId);
       // A link at the same school (academics link-guardian) only grants.
       if (d.toSchoolId === d.fromSchoolId) return { granted: true, ended: 'none' as const };
