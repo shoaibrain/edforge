@@ -21,7 +21,7 @@ afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 
 const device = (over: object = {}) => ({ tenantId: 't', entityKey: DeviceKeys.device(SCHOOL, DEVICE), entityType: 'DEVICE', schoolId: SCHOOL, deviceId: DEVICE, label: 'Gate reader', accepts: ['rfid_card'], status: 'active', keyHash: 'h', keyHint: 'abcd', keyIssuedAt: 'x', version: 2, ...over });
 
-function build(rows: Record<string, any>, opts: { inScope?: boolean; staffEdit?: boolean; staff?: boolean; commitError?: Error; queryItems?: unknown[] } = {}) {
+function build(rows: Record<string, any>, opts: { inScope?: boolean; staffEdit?: boolean; staff?: boolean | object; commitError?: Error; queryItems?: unknown[] } = {}) {
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
@@ -32,7 +32,7 @@ function build(rows: Record<string, any>, opts: { inScope?: boolean; staffEdit?:
   const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
   const identity: any = {
     checkPermission: jest.fn().mockResolvedValue({ allowed: opts.staffEdit ?? true }),
-    getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : { staffId: STAFF }),
+    getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : typeof opts.staff === 'object' ? opts.staff : { staffId: STAFF, primarySchoolId: SCHOOL }),
   };
   return { service: new DevicesService(ddb, scope, audit, identity), ddb, audit, identity, scope };
 }
@@ -135,6 +135,8 @@ describe('DevicesService', () => {
     expect(await code(build({}, { inScope: false }).service.setCredential({ ...staffBody, personType: 'student', personId: STUDENT }, ctx))).toBe('STUDENT_NOT_FOUND');
     expect(await code(build({}, { staffEdit: false }).service.setCredential(staffBody, ctx))).toBe('DEVICE_STAFF_NOT_ALLOWED');
     expect(await code(build({}, { staff: false }).service.setCredential(staffBody, ctx))).toBe('STAFF_NOT_FOUND');
+    expect(await code(build({}, { staff: { staffId: STAFF, primarySchoolId: 'other' } }).service.setCredential(staffBody, ctx))).toBe('DEVICE_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build({}, { staff: { staffId: STAFF, primarySchoolId: 'other', schoolAssignments: [{ schoolId: SCHOOL, isPrimary: false }] } }).service.setCredential(staffBody, ctx))).toBe('ok');
     const ok = build({});
     expect(await code(ok.service.setCredential(staffBody, ctx))).toBe('ok');
     expect(ok.identity.checkPermission).toHaveBeenCalledWith('principal', 'staff', 'edit', SCHOOL, ctx);
