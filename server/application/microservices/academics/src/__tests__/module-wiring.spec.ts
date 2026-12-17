@@ -37,6 +37,7 @@ import { DevicesModule } from '../devices/devices.module';
 import { DevicesService } from '../devices/devices.service';
 import { DevicesController } from '../devices/devices.controller';
 import { DeviceEventsService } from '../devices/device-events.service';
+import { FinanceInvoiceReader } from '../library/finance-invoice-reader';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -655,9 +656,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('LibraryModule provides the library service with its scope, audit and identity readers (#1936)', () => {
       const providers = getModuleProviders(LibraryModule);
-      for (const dep of [LibraryService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      for (const dep of [LibraryService, FinanceInvoiceReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
-      expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+      expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceInvoiceReader]);
     });
 
     it('DevicesModule provides the devices service with its scope, audit and identity readers (#1934 follow-up)', () => {

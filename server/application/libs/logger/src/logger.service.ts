@@ -37,6 +37,7 @@ export interface StructuredLogEntry {
   context?: string;
   message: string;
   correlationId?: string;
+  apiRequestId?: string;
   tenantId?: string;
   userId?: string;
   requestMethod?: string;
@@ -135,6 +136,7 @@ export class StructuredLogger implements LoggerService {
     // Auto-inject from AsyncLocalStorage (highest priority)
     if (asyncContext) {
       logEntry.correlationId = asyncContext.correlationId;
+      logEntry.apiRequestId = asyncContext.apiRequestId;
       logEntry.tenantId = asyncContext.tenantId;
       logEntry.userId = asyncContext.userId;
       logEntry.requestMethod = asyncContext.requestMethod;
@@ -151,6 +153,9 @@ export class StructuredLogger implements LoggerService {
     if (metadata?.userId) {
       logEntry.userId = metadata.userId;
     }
+    if (metadata?.apiRequestId) {
+      logEntry.apiRequestId = metadata.apiRequestId;
+    }
 
     // Add error details if present - PRESERVE ORIGINAL STACK TRACE
     if (error) {
@@ -163,7 +168,7 @@ export class StructuredLogger implements LoggerService {
 
     // Add remaining metadata (excluding fields we already extracted)
     if (metadata) {
-      const { correlationId, tenantId, userId, requestId, ...restMetadata } = metadata;
+      const { correlationId, tenantId, userId, requestId, apiRequestId, ...restMetadata } = metadata;
       if (Object.keys(restMetadata).length > 0) {
         logEntry.metadata = restMetadata;
       }
