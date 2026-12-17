@@ -56,6 +56,7 @@ export const ACADEMIC_FLAGS = {
   acadLibrary: 'academics',
   acadRolloverSections: 'academics',
   acadApprovalsInbox: 'academics',
+  acadClassroomMarksLeft: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
