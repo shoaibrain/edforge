@@ -19,19 +19,32 @@ import type { Lang } from '../core/i18n';
  * Document types known to the renderer. Each value corresponds to exactly
  * one descriptor registration. Extend this union when adding a new doc type.
  */
-export type DocType =
-  | 'INVOICE'
-  | 'RECEIPT'
-  | 'REPORT_CARD'
-  | 'ADMIT_CARD'
-  | 'TRANSCRIPT'
-  | 'STUDENT_ID_CARD'
-  | 'BONAFIDE_CERTIFICATE'
-  | 'TRANSFER_CERTIFICATE'
-  | 'HALL_TICKET'
-  | 'FEE_STATEMENT'
-  | 'ATTENDANCE_SHEET'
-  | 'MARK_LIST';
+export const DOC_TYPES = [
+  'INVOICE',
+  'RECEIPT',
+  'REPORT_CARD',
+  'ADMIT_CARD',
+  'TRANSCRIPT',
+  'STUDENT_ID_CARD',
+  'STAFF_ID_CARD',
+  'BONAFIDE_CERTIFICATE',
+  'CHARACTER_CERTIFICATE',
+  'TRANSFER_CERTIFICATE',
+  'HALL_TICKET',
+  'FEE_STATEMENT',
+  'ATTENDANCE_SHEET',
+  'MARK_LIST',
+  'CLASS_LIST',
+  'SEAT_PLAN',
+  'INVIGILATION_ROSTER',
+  'SEE_GRADE_SHEET',
+  'NEB_GRADE_SHEET',
+] as const;
+export type DocType = (typeof DOC_TYPES)[number];
+
+export function isDocType(value: string): value is DocType {
+  return (DOC_TYPES as readonly string[]).includes(value);
+}
 
 /**
  * Tenant archetype the renderer recognizes when computing defaults.
@@ -173,6 +186,29 @@ export interface PdfTemplateConfig {
 
   /** Per-template branding overrides — rare; most templates inherit school branding. */
   brandingOverrides?: Partial<PdfBranding>;
+
+  /** The document's title in the school's own words, in English and Nepali. */
+  title?: string;
+  titleNe?: string;
+  /** The body wording, where a document has one (certificates, letters). */
+  statement?: string;
+  statementNe?: string;
+  /** How the school numbers this document: `TC-2083-0001` is prefix TC, the year, 4 digits. */
+  numbering?: PdfNumbering;
+  /** Signatory ids from the school's branding, in print order. Absent: the principal. */
+  signatories?: readonly string[];
+  /** Print the school seal beside the signatures. */
+  showSeal?: boolean;
+  /** Which optional fields to print, by field name; a field left out keeps the document's default. */
+  fields?: Readonly<Record<string, boolean>>;
+}
+
+export interface PdfNumbering {
+  /** 1 to 8 capitals or digits. */
+  prefix: string;
+  includeYear: boolean;
+  /** Width of the running number, 3 to 6. */
+  digits: number;
 }
 
 /**

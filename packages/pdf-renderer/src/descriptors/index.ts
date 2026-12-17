@@ -10,6 +10,8 @@
  *   - (and so on for the V1.5 doc types)
  */
 
+export { DOC_TYPES, isDocType } from './types';
+export { templateDefaultsFor, genericTemplateDefaults, DEFAULT_NUMBERING_PREFIX, formatSerial } from './generic';
 export {
   registerDescriptor,
   getDescriptor,
@@ -28,6 +30,7 @@ export type {
   PdfSignatory,
   PdfSignatoryRole,
   PdfLocaleSettings,
+  PdfNumbering,
   PdfTemplateConfig,
   ConfigurableField,
   DocumentComponentProps,
