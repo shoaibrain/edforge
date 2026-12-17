@@ -30,6 +30,7 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
 import { SystemInboxController } from '../messaging/system/system-inbox.controller';
@@ -202,6 +203,9 @@ const consumerModules = [
   // ACAD-S9 — messaging; audited sends, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: MessagingModule, name: 'MessagingModule' },
+  // #1778 — guardian forms; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: GuardianFormsModule, name: 'GuardianFormsModule' },
   // #1935 — transport; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: TransportModule, name: 'TransportModule' },
@@ -354,6 +358,10 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
         m.name !== 'GuardianFormsModule' &&
+        m.name !== 'GuardianFormsModule' &&
+        m.name !== 'TransportModule' &&
+        m.name !== 'LibraryModule' &&
+        m.name !== 'DevicesModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'ResidentialModule' &&
