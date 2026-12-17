@@ -23,7 +23,7 @@ import { TENANT_UUID_PATTERN } from './plan-clock';
 
 /** #1981 sibling — identity's event when a TenantAdmin asks for a copy of the school's data. */
 export const DATA_EXPORT_REQUESTED = { source: 'edforge.identity-service', detailType: 'TenantDataExportRequested' } as const;
-/** Platform-table access by the lifecycle functions stay in tenant partitions (bare tenant UUIDs). */
+/** Platform-table access by the lifecycle functions stays in tenant partitions (bare tenant UUIDs). */
 const tenantPartitions = { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } };
 
 /** SNS topic the CodeBuild alarm used and the functions now publish refusals and failures to (core-appplane owns it). */
