@@ -7,12 +7,13 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { ResidentialController } from './residential.controller';
+import { ResidentialLeaveService } from './residential-leave.service';
 import { ResidentialService } from './residential.service';
 
-/** #1947 — residences, rooms and beds, and dated residencies. */
+/** #1947 — residences, rooms and beds, dated residencies, and leaves of absence. */
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [ResidentialController],
-  providers: [ResidentialService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
+  providers: [ResidentialService, ResidentialLeaveService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
 })
 export class ResidentialModule {}

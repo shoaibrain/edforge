@@ -130,3 +130,74 @@ export const residencyResponseSchema = z.object({
   updatedAt: z.string(),
 });
 export type ResidencyResponseDto = z.infer<typeof residencyResponseSchema>;
+
+// ── Leave of absence (out-pass, exeat, home visit: labels only) ─────────────
+
+export const RESIDENTIAL_LEAVE_STATUSES = ['requested', 'approved', 'rejected', 'cancelled', 'out', 'returned'] as const;
+/** A leave that still holds the student: at most one per student. */
+export const RESIDENTIAL_LEAVE_OPEN_STATUSES = ['requested', 'approved', 'out'] as const;
+
+const instant = z.string().datetime({ offset: true });
+const note = z.string().trim().max(500);
+
+export const createResidentialLeaveSchema = z
+  .object({
+    studentId: z.string().uuid(),
+    expectedOut: instant,
+    expectedReturn: instant,
+    reason: z.string().trim().min(1).max(500),
+    destination: z.string().trim().max(200).optional(),
+    /** Who collects the student, as written on the pass. */
+    collectedBy: z.string().trim().max(120).optional(),
+  })
+  .refine((v) => Date.parse(v.expectedReturn) > Date.parse(v.expectedOut), { message: 'The return must be after the exit', path: ['expectedReturn'] });
+export type CreateResidentialLeaveDto = z.infer<typeof createResidentialLeaveSchema>;
+
+export const decideResidentialLeaveSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  note: note.optional(),
+});
+export type DecideResidentialLeaveDto = z.infer<typeof decideResidentialLeaveSchema>;
+
+/** Records the actual exit or return; `at` defaults to now and may not be in the future. */
+export const residentialLeaveMovementSchema = z.object({
+  at: instant.optional(),
+  note: note.optional(),
+});
+export type ResidentialLeaveMovementDto = z.infer<typeof residentialLeaveMovementSchema>;
+
+export const cancelResidentialLeaveSchema = z.object({ note: note.optional() });
+export type CancelResidentialLeaveDto = z.infer<typeof cancelResidentialLeaveSchema>;
+
+export const listResidentialLeavesQuerySchema = z.object({
+  status: z.enum([...RESIDENTIAL_LEAVE_STATUSES, 'open', 'all']).default('open'),
+  studentId: z.string().uuid().optional(),
+  /** Only leaves past their expected return and not yet back. */
+  overdue: z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()).optional(),
+});
+export type ListResidentialLeavesQueryDto = z.infer<typeof listResidentialLeavesQuerySchema>;
+
+export const residentialLeaveResponseSchema = z.object({
+  leaveId: z.string(),
+  schoolId: z.string(),
+  studentId: z.string(),
+  studentName: z.string().optional(),
+  residencyId: z.string(),
+  residenceId: z.string(),
+  status: z.enum(RESIDENTIAL_LEAVE_STATUSES),
+  reason: z.string(),
+  destination: z.string().optional(),
+  collectedBy: z.string().optional(),
+  expectedOut: z.string(),
+  expectedReturn: z.string(),
+  actualOut: z.string().optional(),
+  actualReturn: z.string().optional(),
+  overdue: z.boolean(),
+  requestedBy: z.string(),
+  decidedBy: z.string().optional(),
+  decidedAt: z.string().optional(),
+  decisionNote: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ResidentialLeaveResponseDto = z.infer<typeof residentialLeaveResponseSchema>;

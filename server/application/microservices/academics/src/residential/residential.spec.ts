@@ -4,11 +4,12 @@
  * that honours the conditions the service writes.
  */
 import 'reflect-metadata';
-import { saveResidenceRoomSchema, startResidencySchema, updateResidenceSchema } from '@aibrains/shared-types';
+import { createResidentialLeaveSchema, listResidentialLeavesQuerySchema, saveResidenceRoomSchema, startResidencySchema, updateResidenceSchema } from '@aibrains/shared-types';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
 import { GSIKeyBuilder } from '../common/entities/base.entity';
 import { ResidentialController } from './residential.controller';
 import { ResidentialKeys, ResidentialService } from './residential.service';
+import { ResidentialLeaveService } from './residential-leave.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const OTHER_SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000002';
@@ -77,7 +78,8 @@ function build(opts: { role?: string; scopeType?: string } = {}) {
   const scope: any = { resolveScope: jest.fn().mockResolvedValue({ type: opts.scopeType ?? 'school', schoolId: SCHOOL, role: opts.role ?? 'Principal' }) };
   const events: any[] = [];
   const audit: any = { commit: jest.fn(async (_c: unknown, _ctx: unknown, items: any[], ev: any[]) => { await ddb.transactWrite({}, items); events.push(...ev); return 'committed'; }) };
-  return { svc: new ResidentialService(ddb, scope, audit), ddb, events, student };
+  const svc = new ResidentialService(ddb, scope, audit);
+  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc), ddb, events, student };
 }
 
 async function setUp(svc: ResidentialService, restrictedTo?: Array<'female' | 'male'>) {
@@ -98,7 +100,8 @@ describe('schemas and routes', () => {
   it('reads ask for students:view and writes for students:edit', () => {
     const perm = (h: keyof ResidentialController) => Reflect.getMetadata(PERMISSION_KEY, ResidentialController.prototype[h]);
     for (const h of ['listResidences', 'occupancy', 'listResidencies'] as const) expect(perm(h)).toEqual({ resource: 'students', action: 'view' });
-    for (const h of ['createResidence', 'updateResidence', 'saveRoom', 'start', 'move', 'end'] as const) expect(perm(h)).toEqual({ resource: 'students', action: 'edit' });
+    for (const h of ['listResidences', 'occupancy', 'listResidencies', 'listLeaves'] as const) expect(perm(h)).toEqual({ resource: 'students', action: 'view' });
+    for (const h of ['createResidence', 'updateResidence', 'saveRoom', 'start', 'move', 'end', 'requestLeave', 'decideLeave', 'leaveOut', 'leaveReturn', 'cancelLeave'] as const) expect(perm(h)).toEqual({ resource: 'students', action: 'edit' });
   });
 });
 
@@ -199,5 +202,69 @@ describe('ResidentialService', () => {
 
     expect(ddb.rows.has(ResidentialKeys.bedHold(SCHOOL, residenceId, ROOM_B, 'A'))).toBe(false);
     expect((await svc.move(SCHOOL, stay.residencyId, { residenceId, roomId: ROOM_B, bed: 'A', date: '2026-12-18' }, ctx)).bed).toBe('A');
+  });
+});
+
+describe('leave of absence', () => {
+  const leaveDto = (studentId: string, extra: Record<string, unknown> = {}) => createResidentialLeaveSchema.parse({
+    studentId, expectedOut: '2026-12-19T09:00:00+05:45', expectedReturn: '2026-12-21T17:00:00+05:45', reason: 'Home visit', collectedBy: 'Mother', ...extra,
+  });
+
+  it('the request needs a return after the exit; past leaves are listed per student', () => {
+    expect(createResidentialLeaveSchema.safeParse({ studentId: S1, expectedOut: '2026-12-21T09:00:00Z', expectedReturn: '2026-12-20T09:00:00Z', reason: 'x' }).success).toBe(false);
+    expect(createResidentialLeaveSchema.safeParse({ studentId: S1, expectedOut: '2026-12-21', expectedReturn: '2026-12-22', reason: 'x' }).success).toBe(false);
+    expect(listResidentialLeavesQuerySchema.parse({ overdue: 'true' })).toEqual({ status: 'open', overdue: true });
+  });
+
+  it('runs request, approval, exit and return, holding one open leave per student', async () => {
+    flags({ acadResidential: 'enforce' });
+    const { svc, leaves, ddb, events } = build();
+    const residenceId = await setUp(svc);
+    expect(await code(leaves.create(SCHOOL, leaveDto(S1), ctx))).toBe('NOT_RESIDENT');
+    const stay = await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'A', startDate: '2026-12-10' }, ctx);
+
+    const leave = await leaves.create(SCHOOL, leaveDto(S1, { expectedOut: '2026-11-28T09:00:00+05:45', expectedReturn: '2026-11-30T17:00:00+05:45' }), ctx);
+    expect(leave).toMatchObject({ status: 'requested', residencyId: stay.residencyId, expectedOut: '2026-11-28T03:15:00.000Z', overdue: false });
+    expect(await code(leaves.create(SCHOOL, leaveDto(S1), ctx))).toBe('RESIDENTIAL_LEAVE_OPEN');
+    expect(await code(svc.end(SCHOOL, stay.residencyId, { endDate: '2026-12-20' }, ctx))).toBe('RESIDENTIAL_LEAVE_OPEN');
+    expect(await code(leaves.markOut(SCHOOL, leave.leaveId, {}, ctx))).toBe('RESIDENTIAL_LEAVE_STATE');
+
+    expect(await leaves.decide(SCHOOL, leave.leaveId, { decision: 'approve' }, ctx)).toMatchObject({ status: 'approved', decidedBy: 'u-1' });
+    expect(await code(leaves.markOut(SCHOOL, leave.leaveId, { at: new Date(Date.now() + 3_600_000).toISOString() }, ctx))).toBe('TIME_IN_FUTURE');
+    const out = await leaves.markOut(SCHOOL, leave.leaveId, { at: '2026-12-01T03:00:00Z' }, ctx);
+    expect(out).toMatchObject({ status: 'out', actualOut: '2026-12-01T03:00:00.000Z', overdue: true });
+    expect((await leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({ overdue: 'true' }), ctx)).map((l) => [l.leaveId, l.studentName])).toEqual([[leave.leaveId, 'Kid 1']]);
+    expect(await code(leaves.cancel(SCHOOL, leave.leaveId, {}, ctx))).toBe('RESIDENTIAL_LEAVE_STATE');
+    expect(await code(leaves.markReturned(SCHOOL, leave.leaveId, { at: '2026-11-30T03:00:00Z' }, ctx))).toBe('RETURN_BEFORE_EXIT');
+
+    expect(await leaves.markReturned(SCHOOL, leave.leaveId, { at: '2026-12-02T03:00:00Z' }, ctx)).toMatchObject({ status: 'returned', overdue: false });
+    expect(ddb.rows.has(ResidentialKeys.openLeave(SCHOOL, S1))).toBe(false);
+    expect(await leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({}), ctx)).toEqual([]);
+    expect(await code(leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({ status: 'all' }), ctx))).toBe('STUDENT_REQUIRED');
+    expect((await leaves.list(SCHOOL, listResidentialLeavesQuerySchema.parse({ status: 'all', studentId: S1 }), ctx)).map((l) => l.status)).toEqual(['returned']);
+    expect(events.map((e) => e.action).filter((a) => a.startsWith('residential_leave'))).toEqual([
+      'residential_leave.requested', 'residential_leave.approved', 'residential_leave.out', 'residential_leave.returned',
+    ]);
+    expect(await code(svc.end(SCHOOL, stay.residencyId, { endDate: '2026-12-20' }, ctx))).toBe('ok');
+  });
+
+  it('a rejected or cancelled leave frees the student; a stale status is refused', async () => {
+    flags({ acadResidential: 'enforce' });
+    const { svc, leaves, ddb } = build();
+    const residenceId = await setUp(svc);
+    await svc.start(SCHOOL, { studentId: S1, residenceId, roomId: ROOM_A, bed: 'A', startDate: '2026-12-10' }, ctx);
+    const first = await leaves.create(SCHOOL, leaveDto(S1), ctx);
+    expect(await leaves.decide(SCHOOL, first.leaveId, { decision: 'reject', note: 'Exams on Sunday' }, ctx)).toMatchObject({ status: 'rejected', decisionNote: 'Exams on Sunday' });
+    const second = await leaves.create(SCHOOL, leaveDto(S1), ctx);
+    expect(await leaves.cancel(SCHOOL, second.leaveId, {}, ctx)).toMatchObject({ status: 'cancelled' });
+    const third = await leaves.create(SCHOOL, leaveDto(S1), ctx);
+
+    const key = ResidentialKeys.leave(SCHOOL, third.leaveId);
+    const realGet = ddb.getItem.getMockImplementation();
+    ddb.getItem.mockImplementation(async (c: unknown, t: string, k: string) => (k === key ? { ...(await realGet(c, t, k)), status: 'approved' } : realGet(c, t, k)));
+    expect(await code(leaves.cancel(SCHOOL, third.leaveId, {}, ctx))).toBe('RESIDENTIAL_CHANGED');
+    ddb.getItem.mockImplementation(realGet);
+    expect(ddb.rows.get(ResidentialKeys.openLeave(SCHOOL, S1)).leaveId).toBe(third.leaveId);
+    expect(await code(leaves.create(SCHOOL, leaveDto(S2), ctx))).toBe('NOT_RESIDENT');
   });
 });

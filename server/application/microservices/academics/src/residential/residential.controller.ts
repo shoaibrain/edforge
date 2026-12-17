@@ -6,13 +6,18 @@
  */
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
-import type { ResidenceOccupancyResponseDto, ResidenceResponseDto, ResidencyResponseDto } from '@aibrains/shared-types';
+import type { ResidenceOccupancyResponseDto, ResidenceResponseDto, ResidencyResponseDto, ResidentialLeaveResponseDto } from '@aibrains/shared-types';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities/base.entity';
 import {
+  CancelResidentialLeaveDtoZ,
   CreateResidenceDtoZ,
+  CreateResidentialLeaveDtoZ,
+  DecideResidentialLeaveDtoZ,
+  ListResidentialLeavesQueryDtoZ,
+  ResidentialLeaveMovementDtoZ,
   EndResidencyDtoZ,
   ListResidenciesQueryDtoZ,
   MoveResidencyDtoZ,
@@ -20,6 +25,7 @@ import {
   StartResidencyDtoZ,
   UpdateResidenceDtoZ,
 } from '../common/dto/zod-dtos';
+import { ResidentialLeaveService } from './residential-leave.service';
 import { ResidentialService } from './residential.service';
 
 function contextOf(tenant: TenantContext, req: Request): RequestContext {
@@ -37,7 +43,7 @@ function contextOf(tenant: TenantContext, req: Request): RequestContext {
 @Controller('academics/schools/:schoolId')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class ResidentialController {
-  constructor(private readonly residential: ResidentialService) {}
+  constructor(private readonly residential: ResidentialService, private readonly leaves: ResidentialLeaveService) {}
 
   @Get('residences')
   @RequirePermission({ resource: 'students', action: 'view' })
@@ -109,5 +115,57 @@ export class ResidentialController {
     @Body() dto: EndResidencyDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
   ): Promise<ResidencyResponseDto> {
     return this.residential.end(schoolId, residencyId, dto, contextOf(tenant, req));
+  }
+
+  @Get('residential-leaves')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  listLeaves(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Query() query: ListResidentialLeavesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidentialLeaveResponseDto[]> {
+    return this.leaves.list(schoolId, query, contextOf(tenant, req));
+  }
+
+  @Post('residential-leaves')
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  requestLeave(@Param('schoolId', ParseUUIDPipe) schoolId: string, @Body() dto: CreateResidentialLeaveDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ResidentialLeaveResponseDto> {
+    return this.leaves.create(schoolId, dto, contextOf(tenant, req));
+  }
+
+  @Post('residential-leaves/:leaveId/decide')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  decideLeave(
+    @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
+    @Body() dto: DecideResidentialLeaveDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+  ): Promise<ResidentialLeaveResponseDto> {
+    return this.leaves.decide(schoolId, leaveId, dto, contextOf(tenant, req));
+  }
+
+  @Post('residential-leaves/:leaveId/out')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  leaveOut(
+    @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
+    @Body() dto: ResidentialLeaveMovementDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+  ): Promise<ResidentialLeaveResponseDto> {
+    return this.leaves.markOut(schoolId, leaveId, dto, contextOf(tenant, req));
+  }
+
+  @Post('residential-leaves/:leaveId/return')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  leaveReturn(
+    @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
+    @Body() dto: ResidentialLeaveMovementDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+  ): Promise<ResidentialLeaveResponseDto> {
+    return this.leaves.markReturned(schoolId, leaveId, dto, contextOf(tenant, req));
+  }
+
+  @Post('residential-leaves/:leaveId/cancel')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  cancelLeave(
+    @Param('schoolId', ParseUUIDPipe) schoolId: string, @Param('leaveId', ParseUUIDPipe) leaveId: string,
+    @Body() dto: CancelResidentialLeaveDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request,
+  ): Promise<ResidentialLeaveResponseDto> {
+    return this.leaves.cancel(schoolId, leaveId, dto, contextOf(tenant, req));
   }
 }

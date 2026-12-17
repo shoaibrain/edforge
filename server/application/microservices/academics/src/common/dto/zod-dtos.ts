@@ -514,3 +514,8 @@ export class StartResidencyDtoZ extends createZodDto(sharedTypes.startResidencyS
 export class MoveResidencyDtoZ extends createZodDto(sharedTypes.moveResidencySchema) {}
 export class EndResidencyDtoZ extends createZodDto(sharedTypes.endResidencySchema) {}
 export class ListResidenciesQueryDtoZ extends createZodDto(sharedTypes.listResidenciesQuerySchema) {}
+export class CreateResidentialLeaveDtoZ extends createZodDto(sharedTypes.createResidentialLeaveSchema) {}
+export class DecideResidentialLeaveDtoZ extends createZodDto(sharedTypes.decideResidentialLeaveSchema) {}
+export class ResidentialLeaveMovementDtoZ extends createZodDto(sharedTypes.residentialLeaveMovementSchema) {}
+export class CancelResidentialLeaveDtoZ extends createZodDto(sharedTypes.cancelResidentialLeaveSchema) {}
+export class ListResidentialLeavesQueryDtoZ extends createZodDto(sharedTypes.listResidentialLeavesQuerySchema) {}
