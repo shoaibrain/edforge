@@ -121,3 +121,13 @@ def test_logs_carry_no_claims_or_policy(monkeypatch):
     for value in ('sub-1', 'user-1', 'tenant-1', 'user@example.test', '000000000000', 'TenantAdmin'):
         assert value not in logged
     assert "'decision': 'allow'" in logged
+
+
+def test_policy_allows_every_method_and_path_of_the_stage(monkeypatch):
+    # API-B caches this policy for 30 s per token and routes whole prefixes
+    # through `{proxy+}` catch-alls, so the policy must cover the whole stage.
+    # A path-scoped policy would be reused for other paths and refuse them.
+    policy = call(monkeypatch, dict(CLAIMS))['policyDocument']
+    statements = policy['Statement']
+    assert [s['Effect'] for s in statements] == ['Allow']
+    assert statements[0]['Resource'] == ['arn:aws:execute-api:ap-south-1:000000000000:api123/prod/*/*']

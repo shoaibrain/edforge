@@ -17,9 +17,9 @@
  * - `LIBRARY_INVOICE_LINE#{schoolId}#{invoiceId}#{lineId}`: the finance invoice line a billed
  *   fine was matched to, so one line settles one fine.
  */
+import type { LibrarySettings } from '@aibrains/shared-types';
 
 export const DEFAULT_LIBRARY_SETTINGS = { loanDays: 14, graceDays: 0, finePerDayNpr: 0, maxOpenLoans: 3, maxFineNpr: 0 } as const;
-export type LibrarySettings = { loanDays: number; graceDays: number; finePerDayNpr: number; maxOpenLoans: number; maxFineNpr: number };
 
 export const LibraryKeys = {
   settings: (schoolId: string) => `LIBRARY_SETTINGS#${schoolId}`,
