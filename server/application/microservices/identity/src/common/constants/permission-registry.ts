@@ -213,6 +213,12 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'academic',
   },
   {
+    resource: 'transport',
+    actions: ['view', 'manage', 'edit'],
+    description: 'School transport: vehicles and routes (manage), student pickup and drop assignments (edit)',
+    category: 'academic',
+  },
+  {
     resource: 'staff-assignments',
     actions: ['view', 'create', 'edit', 'delete'],
     description: 'Staff-to-school assignment management',
