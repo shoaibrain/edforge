@@ -156,13 +156,25 @@ export class BusTrackingService {
       tripId: randomUUID(), direction: body.direction, driverStaffId: staffId, driverUserId: context.userId,
       ...(route.vehicleId && { vehicleId: route.vehicleId }), startedAt, ttl: tripExpiry(startedAt),
     };
+    // A trip still running under someone who is no longer the route's driver is handed over:
+    // the route's current driver replaces it, and the old phone's fixes stop matching.
+    const running = await this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, trip.entityKey, true);
+    const handover = running && !tripOver(running.startedAt, new Date(startedAt)) && running.driverStaffId !== staffId ? running : null;
     try {
-      await this.audit.commit(client, context, [{ Put: {
-        TableName: this.table(), Item: trip,
-        ConditionExpression: 'attribute_not_exists(entityKey) OR #ttl <= :now',
-        ExpressionAttributeNames: { '#ttl': 'ttl' },
-        ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) },
-      } }], [{ schoolId, action: 'TRANSPORT_TRIP_STARTED', target: { type: 'transport_route', id: routeId }, after: { tripId: trip.tripId, direction: trip.direction } }]);
+      await this.audit.commit(client, context, [{ Put: handover
+        ? {
+          TableName: this.table(), Item: trip,
+          ConditionExpression: 'tripId = :old',
+          ExpressionAttributeValues: { ':old': handover.tripId },
+        }
+        : {
+          TableName: this.table(), Item: trip,
+          ConditionExpression: 'attribute_not_exists(entityKey) OR #ttl <= :now',
+          ExpressionAttributeNames: { '#ttl': 'ttl' },
+          ExpressionAttributeValues: { ':now': Math.floor(Date.now() / 1000) },
+        } }], [handover
+        ? { schoolId, action: 'TRANSPORT_TRIP_HANDED_OVER', target: { type: 'transport_route', id: routeId }, before: { tripId: handover.tripId, driverStaffId: handover.driverStaffId }, after: { tripId: trip.tripId, direction: trip.direction } }
+        : { schoolId, action: 'TRANSPORT_TRIP_STARTED', target: { type: 'transport_route', id: routeId }, after: { tripId: trip.tripId, direction: trip.direction } }]);
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_TRIP_RUNNING', message: 'A trip is already running on this route; end it first', meta: { routeId } });
       throw error;
