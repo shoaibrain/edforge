@@ -28,22 +28,27 @@
  *
  * Inputs: the same environment as post-deploy-readonly.ts (EDFORGE_API_BASE,
  * SMOKE_USER_POOL_ID, SMOKE_CLIENT_ID, SMOKE_USERNAME, SMOKE_PASSWORD,
- * SMOKE_SCHOOL_ID, SMOKE_TENANT_NAME).
+ * SMOKE_SCHOOL_ID, SMOKE_TENANT_NAME). Optional: SMOKE_PRINCIPAL_USERNAME and
+ * SMOKE_PRINCIPAL_PASSWORD (a Principal of the same tenant, for the principal
+ * checks) and SMOKE_SUBDOMAIN (the tenant's sign-in subdomain).
  */
 import { randomUUID } from 'crypto';
-import { Api, ApiResult, assertTestTenant, sanitizationIssues, Check, FetchLike, itemsOf, newRunId, ok, statusText, tenantOfToken } from './lib/qa-harness';
+import { Api, ApiResult, assertRoleToken, assertTestTenant, sanitizationIssues, Check, FetchLike, itemsOf, newRunId, ok, statusText, tenantOfToken } from './lib/qa-harness';
 import { checkedOutput, signIn } from './post-deploy-readonly';
 
-export type Step = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '9' | '9a' | '11' | '13' | '14' | 'F';
-export const STEP_ORDER: readonly Step[] = ['1', '2', '3', '4', '5', '6', '7', '9', '9a', '11', '13', '14', 'F'];
+export type Step = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '9' | '9a' | '9c' | '9d' | '11' | '13' | '14' | '15' | 'F';
+export const STEP_ORDER: readonly Step[] = ['1', '2', '3', '4', '5', '6', '7', '9', '9a', '9c', '9d', '11', '13', '14', '15', 'F'];
 
 /** What the pack learns about the school before it starts. */
 export interface Ctx {
   schoolId: string;
   studentId?: string;
+  staffId?: string;
   gradeLevel?: string;
   runId: string;
   today: string;
+  /** The test tenant's sign-in subdomain (SMOKE_SUBDOMAIN); a made-up one otherwise. */
+  subdomain?: string;
 }
 
 export interface Probe {
@@ -56,6 +61,12 @@ export interface Probe {
   expect?: number[];
   /** Needs a student on the school; skipped when it has none. */
   needsStudent?: boolean;
+  /** Needs a staff member on the school; skipped when it has none. */
+  needsStaff?: boolean;
+  /** Sent with the Principal's token (SMOKE_PRINCIPAL_*); skipped without one. */
+  asPrincipal?: boolean;
+  /** Sent with no token at all (a public route). */
+  anonymous?: boolean;
   /** A problem with a passing answer's body, or undefined. */
   assert?: (body: any) => string | undefined;
   /** A note on a passing answer's body (shape only), printed after the status. */
@@ -191,6 +202,27 @@ async function noticesWrite(api: Api, c: Ctx): Promise<Check[]> {
   return out;
 }
 
+async function ptmWrite(api: Api, c: Ctx): Promise<Check[]> {
+  const q = { schoolId: c.schoolId };
+  const out: Check[] = [];
+  // A draft a year ahead: families never see a meeting that is not opened.
+  const date = new Date(Date.parse(`${c.today}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10);
+  const created = await api.post<{ ptmId?: string; version?: number }>('/academics/ptm', { title: `QA ${c.runId}`, date, open: false }, q);
+  out.push(check('ptm', 'POST /ptm (draft a year ahead)', created));
+  const id = created.body?.ptmId;
+  if (id) {
+    let version = created.body?.version ?? 1;
+    try {
+      const got = await api.get<{ version?: number }>(`/academics/ptm/${id}`, q);
+      out.push(check('ptm', 'GET /ptm/{ptmId}', got));
+      version = got.body?.version ?? version;
+    } finally {
+      out.push(check('ptm', 'PATCH /ptm/{ptmId} close (clean-up)', await api.patch(`/academics/ptm/${id}`, { action: 'close', version }, q)));
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // The features, by merge-order step
 // ---------------------------------------------------------------------------
@@ -267,6 +299,15 @@ export const FEATURES: readonly Feature[] = [
     write: noticesWrite,
   },
   {
+    key: 'ptm', step: '9c', title: 'Parent-teacher meetings', prs: '#2109', offCodes: ['PTM_DISABLED'],
+    probes: [{ method: 'GET', path: '/academics/ptm', query: school }],
+    write: ptmWrite,
+  },
+  {
+    key: 'guardian-forms', step: '9d', title: 'Guardian forms', prs: '#2115', offCodes: ['FORMS_DISABLED'],
+    probes: [{ method: 'GET', path: '/academics/forms', query: school }],
+  },
+  {
     key: 'student-documents', step: '11', title: 'Document legal hold, replace and restore', prs: '#2074, #2088, #2103',
     // A document that does not exist: 404 proves the route without touching a file.
     probes: [{ method: 'POST', path: '/academics/students/{studentId}/documents/{missing}/restore', body: () => ({}), expect: [400, 404], needsStudent: true }],
@@ -281,6 +322,32 @@ export const FEATURES: readonly Feature[] = [
     probes: [
       { method: 'GET', path: '/academics/school-documents', query: school },
       { method: 'GET', path: '/academics/school-documents/expiring', query: school },
+      { method: 'GET', path: '/academics/staff/{staffId}/documents', query: school, needsStaff: true },
+    ],
+  },
+  {
+    key: 'sign-in-config', step: '15', title: 'Public sign-in config (which pool a school signs in with)', prs: '#1785 (#2110)',
+    probes: [
+      {
+        method: 'GET', path: '/tenants/sign-in-config', query: { subdomain: '{subdomain}' }, anonymous: true,
+        assert: (b) => (['userPoolId', 'appClientId', 'region'].every((k) => typeof b?.[k] === 'string') && b?.tenantId === undefined
+          ? undefined : 'answer is not { userPoolId, appClientId, region } alone'),
+      },
+      { method: 'GET', path: '/tenants/sign-in-config', query: { subdomain: 'Not A Slug!' }, anonymous: true, expect: [400] },
+    ],
+  },
+  {
+    key: 'missing-papers', step: 'F', title: 'Documents on file per student for the missing-papers report', prs: '#2097',
+    probes: [{
+      method: 'GET', path: '/academics/students', query: { ...school, include: 'documents', limit: '5' },
+      assert: (b) => (itemsOf<{ documentTypes?: unknown }>(b).every((st) => Array.isArray(st.documentTypes)) ? undefined : 'a student has no documentTypes list'),
+    }],
+  },
+  {
+    key: 'principal-staff', step: 'F', title: 'Principals add and edit staff at their school (read as the Principal)', prs: '#2105, #2114',
+    probes: [
+      { method: 'GET', path: '/schools/{schoolId}/staff', asPrincipal: true },
+      { method: 'GET', path: '/staff/{staffId}', asPrincipal: true, needsStaff: true },
     ],
   },
   {
@@ -325,7 +392,18 @@ function fill(template: string, c: Ctx): string {
   return template
     .replace('{schoolId}', encodeURIComponent(c.schoolId))
     .replace('{studentId}', encodeURIComponent(c.studentId ?? ''))
+    .replace('{staffId}', encodeURIComponent(c.staffId ?? ''))
+    .replace('{subdomain}', c.subdomain ?? 'qa-pack-check')
     .replace('{missing}', randomUUID());
+}
+
+/** A fetch that sends no Authorization header, for public routes. */
+export function anonymousFetch(fetchImpl: FetchLike): FetchLike {
+  return (url, init) => {
+    const headers = { ...init.headers };
+    delete headers.Authorization;
+    return fetchImpl(url, { ...init, headers });
+  };
 }
 
 /** API Gateway's answer for a path it does not have: the route is not deployed yet. */
@@ -334,9 +412,14 @@ export function notDeployed(r: ApiResult): boolean {
   return r.status === 403 && /Missing Authentication Token|Invalid key=value pair/.test(message);
 }
 
-async function probe(api: Api, f: Feature, p: Probe, c: Ctx): Promise<Check> {
+export interface Apis { admin: Api; principal?: Api; anonymous: Api }
+
+async function probe(apis: Apis, f: Feature, p: Probe, c: Ctx): Promise<Check> {
   const name = `${p.method} ${p.path}${p.query ? `?${Object.keys(p.query).map((k) => (k === 'schoolId' ? k : `${k}=${p.query![k]}`)).join('&')}` : ''}`;
   if (p.needsStudent && !c.studentId) return { area: f.key, name, verdict: 'skip', detail: 'school has no student' };
+  if (p.needsStaff && !c.staffId) return { area: f.key, name, verdict: 'skip', detail: 'school has no staff' };
+  if (p.asPrincipal && !apis.principal) return { area: f.key, name, verdict: 'skip', detail: 'no principal token (SMOKE_PRINCIPAL_*)' };
+  const api = p.anonymous ? apis.anonymous : p.asPrincipal ? apis.principal! : apis.admin;
   const query = p.query ? Object.fromEntries(Object.entries(p.query).map(([k, v]) => [k, fill(v, c)])) : undefined;
   const r = p.method === 'GET' ? await api.get(fill(p.path, c), query) : await api.post(fill(p.path, c), p.body?.(c), query);
   if (notDeployed(r)) return { area: f.key, name, verdict: 'fail', detail: `${r.status} NOT_DEPLOYED` };
@@ -351,18 +434,23 @@ async function probe(api: Api, f: Feature, p: Probe, c: Ctx): Promise<Check> {
 
 /** The school's first student and first grade level, read-only. */
 export async function discover(api: Api, schoolId: string, runId: string, today: string): Promise<Ctx> {
-  const [students, schoolRow] = await Promise.all([
+  const [students, schoolRow, staff] = await Promise.all([
     api.get('/academics/students', { schoolId, limit: 1 }),
     api.get<{ enabledGradeLevels?: string[] }>(`/schools/${encodeURIComponent(schoolId)}`),
+    api.get(`/schools/${encodeURIComponent(schoolId)}/staff`, { limit: 1 }),
   ]);
   const first = itemsOf<{ studentId?: string }>(students.body)[0];
-  return { schoolId, runId, today, studentId: first?.studentId, gradeLevel: schoolRow.body?.enabledGradeLevels?.[0] };
+  const firstStaff = itemsOf<{ staffId?: string }>(staff.body)[0];
+  return { schoolId, runId, today, studentId: first?.studentId, staffId: firstStaff?.staffId, gradeLevel: schoolRow.body?.enabledGradeLevels?.[0] };
 }
 
 export interface FeatureInput extends RunOptions {
   fetchImpl: FetchLike;
   base: string;
   token: string;
+  /** A Principal (TenantUser) of the same tenant, for the principal checks. */
+  principalToken?: string;
+  subdomain?: string;
   schoolId: string;
   tenantName: string;
   runId?: string;
@@ -381,13 +469,19 @@ export async function runFeatures(input: FeatureInput): Promise<FeatureOutcome> 
   assertTestTenant(ok(tenant) ? tenant.body : undefined, input.tenantName);
 
   const features = selected(input);
-  const c = await discover(api, input.schoolId, input.runId ?? newRunId(), input.today ?? new Date().toISOString().slice(0, 10));
+  if (input.principalToken) assertRoleToken(input.principalToken, tenantOfToken(input.token), 'principal');
+  const apis: Apis = {
+    admin: api,
+    anonymous: new Api(anonymousFetch(input.fetchImpl), input.base, ''),
+    ...(input.principalToken && { principal: new Api(input.fetchImpl, input.base, input.principalToken) }),
+  };
+  const c = { ...(await discover(api, input.schoolId, input.runId ?? newRunId(), input.today ?? new Date().toISOString().slice(0, 10))), subdomain: input.subdomain };
   const checks: Check[] = [];
   const lines: string[] = [`run QA ${c.runId}  writes=${input.writes ? 'on' : 'off'}  export=${input.exportRun ? 'on' : 'off'}`];
   for (const f of features) {
     lines.push(`step ${f.step}  ${f.key}  ${f.title} (${f.prs})`);
     const own: Check[] = [];
-    for (const p of f.probes) own.push(await probe(api, f, p, c));
+    for (const p of f.probes) own.push(await probe(apis, f, p, c));
     const readsPassed = own.every((k) => k.verdict === 'pass');
     if (input.writes && f.write) {
       if (readsPassed) own.push(...(await f.write(api, c)));
@@ -423,6 +517,11 @@ export function parseArgs(argv: string[]): RunOptions {
 
 const REQUIRED = ['EDFORGE_API_BASE', 'SMOKE_USER_POOL_ID', 'SMOKE_CLIENT_ID', 'SMOKE_USERNAME', 'SMOKE_PASSWORD', 'SMOKE_SCHOOL_ID', 'SMOKE_TENANT_NAME'] as const;
 
+async function principalToken(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (!env.SMOKE_PRINCIPAL_USERNAME || !env.SMOKE_PRINCIPAL_PASSWORD) return undefined;
+  return signIn(env.SMOKE_USER_POOL_ID!, env.SMOKE_CLIENT_ID!, env.SMOKE_PRINCIPAL_USERNAME, env.SMOKE_PRINCIPAL_PASSWORD);
+}
+
 async function main(): Promise<number> {
   const missing = REQUIRED.filter((k) => !process.env[k]);
   if (missing.length) {
@@ -437,6 +536,8 @@ async function main(): Promise<number> {
     fetchImpl: fetch as unknown as FetchLike,
     base: env.EDFORGE_API_BASE,
     token,
+    principalToken: await principalToken(process.env),
+    subdomain: process.env.SMOKE_SUBDOMAIN,
     schoolId: env.SMOKE_SCHOOL_ID,
     tenantName: env.SMOKE_TENANT_NAME,
   });
