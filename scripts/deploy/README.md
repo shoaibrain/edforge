@@ -266,6 +266,12 @@ this month's top usage types, from Cost Explorer: two requests at USD 0.01 each)
 `DescribeLogGroups` and the `AWS/Logs` metric: no log line is read) need
 `ce:GetCostAndUsage` and `logs:DescribeLogGroups`, another runner-stack IAM change the
 owner deploys from the Mac with `--allow-iam-changes`.
+An inspect build runs on the small build machine and skips `npm ci` (it needs only the
+AWS CLI and python). An inspect of a check that is still running, or that succeeded in the
+last 10 minutes, is not started again: the reply points at that build. A diff with the same
+stacks, ref and allow flags as one still queued is not started either, since the queued one
+diffs the same commit; the reply gives that build's `/deploy run` line.
+
 [inspect.sh](inspect.sh) runs inside the runner with its existing role plus
 `dynamodb:DescribeTable` on `edforge-*` tables and the read-only
 `cloudwatch:ListMetrics` / `GetMetricStatistics`; the explicit deny on item reads
