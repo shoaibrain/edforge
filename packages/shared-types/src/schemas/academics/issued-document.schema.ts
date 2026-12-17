@@ -135,3 +135,22 @@ export const admitCardsQuerySchema = z.object({
     .optional(),
 });
 export type AdmitCardsQueryDto = z.infer<typeof admitCardsQuerySchema>;
+
+export const SEAT_PLAN_MAX_ROOMS = 50;
+
+/**
+ * #1782: an exam seat plan across the chosen rooms, as a PDF. With `date`,
+ * only the grades sitting a paper that day; without it, every grade of the exam.
+ */
+export const seatPlanQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Comma-separated room (location) ids, filled in this order. */
+  rooms: z
+    .string()
+    .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).min(1).max(SEAT_PLAN_MAX_ROOMS)),
+  date: dateSchema.optional(),
+  /** Seats in every room; default each room's recorded capacity. */
+  seatsPerRoom: z.coerce.number().int().min(1).max(500).optional(),
+});
+export type SeatPlanQueryDto = z.infer<typeof seatPlanQuerySchema>;

@@ -3,11 +3,12 @@ import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, StaffIdCardsQueryDtoZ } from '../common/dto/zod-dtos';
+import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
 import { AdmitCardsService } from './admit-cards.service';
+import { SeatPlanService } from './seat-plan.service';
 
 /**
  * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
@@ -103,6 +104,30 @@ export class AdmitCardsController {
   ): Promise<void> {
     this.logger.log(`GET /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
     const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+/** #1782 — the exam seat plan across the rooms the school picks. */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class SeatPlanController {
+  private readonly logger = new Logger(SeatPlanController.name);
+
+  constructor(private readonly plans: SeatPlanService) {}
+
+  /** GET /academics/exams/:examId/seat-plan.pdf?schoolId&rooms=<ids>&date&seatsPerRoom (send `Accept: application/pdf`). */
+  @Get(':examId/seat-plan.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getSeatPlan(
+    @Param('examId') examId: string,
+    @Query() query: SeatPlanQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/seat-plan.pdf — schoolId=${query.schoolId} rooms=${query.rooms.length}`);
+    const { buffer, fileName } = await this.plans.render(examId, query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
   }
 }
