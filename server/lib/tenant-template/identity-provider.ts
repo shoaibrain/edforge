@@ -263,6 +263,8 @@ export class IdentityProvider extends Construct {
         accessTokenValidity: Duration.minutes(props.tokenValidityMinutes),
         idTokenValidity: Duration.minutes(props.tokenValidityMinutes),
       }),
+      // #1906: caps an unattended or copied session at a week; the client is shared by every role, so it cannot be role-based.
+      refreshTokenValidity: Duration.days(7),
       oAuth: {
         callbackUrls: callbackUrls,
         logoutUrls: callbackUrls,
