@@ -17,6 +17,8 @@ import { feeStructureIdentityKey, type FeeStructureIdentityFields } from './fee-
 import { buildFeeFamilies, type FeeFamilies } from './fee-families';
 import { normalizeFeeName } from './fee-structure-identity';
 import { summarizeFeeUsage } from './fee-usage';
+import { billedThrough, pendingPrice, scheduledPriceOn, type ScheduledPrice } from './price-schedule';
+import { sameYear } from './fee-billable';
 import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { BillingAgreementEntity } from '../common/entities/billing-agreement.entity';
@@ -96,6 +98,16 @@ function canonical(value: unknown): unknown {
 
 function notCurrent(feeStructureId: string, message: string): ConflictException {
   return new ConflictException({ code: FinanceErrors.FEE_STRUCTURE_NOT_CURRENT, message, feeStructureId });
+}
+
+function pricePending(feeStructureId: string, pending: ScheduledPrice): ConflictException {
+  return new ConflictException({
+    code: FinanceErrors.FEE_PRICE_CHANGE_PENDING,
+    message: `A new price from ${pending.effectiveFrom} is already waiting. Cancel it (delete version ${pending.feeStructureId}) before changing the price again.`,
+    feeStructureId,
+    pendingFeeStructureId: pending.feeStructureId,
+    effectiveFrom: pending.effectiveFrom,
+  });
 }
 
 function isConditionalCancel(err: unknown): boolean {
@@ -717,12 +729,27 @@ export class FeeStructuresService {
         throw new BadRequestException('Change the amount or tax, or retire the fee, not both in one request.');
       }
 
+      // #1512 — a new price from a later date waits for it; the fee keeps billing at its price until then.
+      const today = await this.schoolToday(context);
+      if (changes.effectiveFrom && changes.effectiveFrom.slice(0, 10) > today) {
+        return this.schedulePriceChange(schoolId, existing, changes, changedFields, dto.reason, today, context);
+      }
+      const pending = pendingPrice(existing, today);
+      if (pending) throw pricePending(feeStructureId, pending);
+      // Fields the change leaves alone keep the price in force today, which may be a scheduled one.
+      const inForce = scheduledPriceOn(existing, today);
+
       // ---- Versioned update: create new entity + deactivate old one atomically ----
       const newId = uuid();
       const now = new Date().toISOString();
+      // The new version is billed at its own price; the schedule stays with the version it priced.
+      const current: FeeStructureEntity = { ...existing };
+      delete current.priceSchedule;
       const newEntity: FeeStructureEntity = {
-        ...existing,
+        ...current,
+        ...(inForce ? { amount: inForce.amount, taxRate: inForce.taxRate, taxType: inForce.taxType } : {}),
         ...changes,
+        ...(dto.reason ? { changeReason: dto.reason } : {}),
         entityKey: EntityKeyBuilder.feeStructure(schoolId, newId),
         feeStructureId: newId,
         versionParentId: existing.versionParentId || existing.feeStructureId,
@@ -871,13 +898,233 @@ export class FeeStructuresService {
    * True when another version in this fee's chain was created after it, i.e.
    * a price change replaced it. Making it active again would bill both.
    */
+  /** Today in the tenant's time zone (UTC when it is unknown; never throws). */
+  private async schoolToday(context: RequestContext): Promise<string> {
+    return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
+  }
+
+  /**
+   * #1512 — a new amount or tax from a later date. The fee keeps its price and
+   * stays the one that is listed and billed; the change is a version row that
+   * waits (inactive, `scheduledForFeeStructureId`) and an entry in the fee's
+   * `priceSchedule`, which billing reads by the bill's period.
+   */
+  private async schedulePriceChange(
+    schoolId: string,
+    existing: FeeStructureEntity,
+    changes: Partial<FeeStructureEntity>,
+    changedFields: string[],
+    reason: string | undefined,
+    today: string,
+    context: RequestContext,
+  ): Promise<FeeStructure> {
+    const from = changes.effectiveFrom!.slice(0, 10);
+    const others = changedFields.filter((f) => !FINANCIAL_FIELDS.includes(f) && f !== 'effectiveFrom');
+    if (others.length > 0) {
+      throw new BadRequestException(`A price change from a later date changes only the amount or tax; change ${others.join(', ')} on its own.`);
+    }
+    if (existing.effectiveTo && from > existing.effectiveTo.slice(0, 10)) {
+      throw new BadRequestException(`The fee ends on ${existing.effectiveTo.slice(0, 10)}, before ${from}.`);
+    }
+    const pending = pendingPrice(existing, today);
+    if (pending) throw pricePending(existing.feeStructureId, pending);
+    await this.assertNotBilledFrom(schoolId, existing, from, context);
+
+    const before = scheduledPriceOn(existing, from) ?? existing;
+    const newId = uuid();
+    const entry: ScheduledPrice = {
+      feeStructureId: newId,
+      effectiveFrom: from,
+      amount: changes.amount ?? before.amount,
+      taxRate: changes.taxRate ?? before.taxRate,
+      taxType: changes.taxType ?? before.taxType,
+    };
+    const schedule = [...(existing.priceSchedule ?? []), entry];
+    const now = new Date().toISOString();
+    const row: FeeStructureEntity = {
+      ...existing,
+      amount: entry.amount,
+      taxRate: entry.taxRate,
+      taxType: entry.taxType,
+      entityKey: EntityKeyBuilder.feeStructure(schoolId, newId),
+      feeStructureId: newId,
+      versionParentId: existing.versionParentId || existing.feeStructureId,
+      version: existing.version + 1,
+      isActive: false,
+      effectiveFrom: from,
+      scheduledForFeeStructureId: existing.feeStructureId,
+      ...(reason ? { changeReason: reason } : {}),
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+    };
+    delete row.priceSchedule;
+
+    const table = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), [
+        { Put: { TableName: table, Item: { ...row }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: existing.entityKey },
+            UpdateExpression: 'SET priceSchedule = :schedule, updatedAt = :now, updatedBy = :userId',
+            // Unchanged since it was read: same version, still active, no other change scheduled meanwhile.
+            ConditionExpression: '#v = :currentVersion AND isActive = :true AND (attribute_not_exists(priceSchedule) OR size(priceSchedule) = :entries)',
+            ExpressionAttributeNames: { '#v': 'version' },
+            ExpressionAttributeValues: {
+              ':schedule': schedule,
+              ':now': now,
+              ':userId': context.userId,
+              ':currentVersion': existing.version,
+              ':true': true,
+              ':entries': existing.priceSchedule?.length ?? 0,
+            },
+          },
+        },
+        buildAuditPut(table, context.tenantId, {
+          action: 'fee_structure.price_scheduled',
+          subjectType: 'FEE_STRUCTURE',
+          subjectId: existing.feeStructureId,
+          schoolId,
+          reason,
+          amount: entry.amount,
+          refs: { newFeeStructureId: newId, versionParentId: row.versionParentId, effectiveFrom: from },
+          before: pickAuditFields(before as FeeStructureEntity, changedFields.filter((f) => f !== 'effectiveFrom')),
+          after: { amount: entry.amount, taxRate: entry.taxRate, taxType: entry.taxType, effectiveFrom: from },
+        }, context),
+      ]);
+    } catch (err) {
+      if (isConditionalCancel(err)) {
+        throw notCurrent(existing.feeStructureId, 'This fee was changed or replaced since it was opened. Reload it and try again.');
+      }
+      throw err;
+    }
+
+    this.eventsService.publishFeeStructureUpdated(context.tenantId, schoolId, existing.feeStructureId, ['priceSchedule'])
+      .catch(err => this.logger.error(`Failed to publish FeeStructureUpdated: ${err.message}`));
+    this.auditLogger.log(
+      AuditAction.FEE_STRUCTURE_VERSIONED,
+      { tenantId: context.tenantId, userId: context.userId, userEmail: context.email, userRole: context.role },
+      { type: 'FEE_STRUCTURE', id: newId, name: row.name },
+      { schoolId, previousId: existing.feeStructureId, effectiveFrom: from, changedFields, reason },
+    );
+    return feeStructureEntityToDto({ ...existing, priceSchedule: schedule, updatedAt: now, updatedBy: context.userId });
+  }
+
+  /**
+   * #1512 — 409 FEE_PRICE_CHANGE_BILLED when the fee (any id of its family)
+   * was billed for a period that ends on or after `from`: that bill would
+   * keep the old price. A period that names no month or term counts as its
+   * bill's date. Cancelled bills do not count.
+   */
+  private async assertNotBilledFrom(schoolId: string, fee: FeeStructureEntity, from: string, context: RequestContext): Promise<void> {
+    const [catalog, invoiceRead, years] = await Promise.all([
+      this.readCatalogForYear(schoolId, fee.academicYear, false, context),
+      this.readYearInvoices(schoolId, fee.academicYear, context),
+      this.identityClient.getAcademicYears(schoolId, context),
+    ]);
+    if (!years) {
+      throw new ServiceUnavailableException({ code: FinanceErrors.IDENTITY_UNAVAILABLE, message: 'The academic year could not be looked up; try again' });
+    }
+    if (invoiceRead.truncated) {
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.BILLING_HISTORY_TOO_LARGE,
+        message: 'Billing history is too large to check right now; try again',
+      });
+    }
+    const year = years.find((y) => y.yearId === fee.academicYearId || sameYear(y.name, fee.academicYear));
+    const range = year?.startDate && year.endDate ? { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) } : undefined;
+    const family = buildFeeFamilies(catalog, [fee.feeStructureId]).get(fee.feeStructureId)!;
+    const billed = invoiceRead.items.filter((inv) => {
+      if (inv.status === 'cancelled' || !(inv.lineItems ?? []).some((line) => family.has(line.feeStructureId))) return false;
+      const billDate = (inv.postedDate ?? inv.issuedDate ?? inv.createdAt).slice(0, 10);
+      return (billedThrough(inv.billingPeriod, billDate, range) ?? billDate) >= from;
+    });
+    if (billed.length > 0) {
+      throw new ConflictException({
+        code: FinanceErrors.FEE_PRICE_CHANGE_BILLED,
+        message: `This fee is already billed for a period that ends on or after ${from} (${billed.slice(0, 5).map((inv) => inv.invoiceNumber).join(', ')}${billed.length > 5 ? ', …' : ''}). Choose a later date, or cancel those bills first.`,
+        feeStructureId: fee.feeStructureId,
+        invoiceCount: billed.length,
+      });
+    }
+  }
+
+  /** #1512 — deleting a version that waits for its date cancels that price change. */
+  private async cancelScheduledPrice(schoolId: string, version: FeeStructureEntity, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const owner = await this.dynamoDBClient.getItem<FeeStructureEntity>(
+      client, context.tenantId, EntityKeyBuilder.feeStructure(schoolId, version.scheduledForFeeStructureId!),
+    );
+    const entry = owner?.priceSchedule?.find((e) => e.feeStructureId === version.feeStructureId);
+    if (owner && entry) {
+      if (entry.effectiveFrom <= await this.schoolToday(context)) {
+        throw notCurrent(version.feeStructureId, `This price is in force since ${entry.effectiveFrom}; change the price again instead.`);
+      }
+      await this.assertNotBilledFrom(schoolId, owner, entry.effectiveFrom, context);
+    }
+    const rest = (owner?.priceSchedule ?? []).filter((e) => e.feeStructureId !== version.feeStructureId);
+    const now = new Date().toISOString();
+    const table = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: version.entityKey },
+            UpdateExpression: 'SET isActive = :inactive, deletedAt = :now, updatedAt = :now, updatedBy = :userId',
+            ConditionExpression: 'attribute_exists(entityKey) AND attribute_not_exists(deletedAt)',
+            ExpressionAttributeValues: { ':inactive': false, ':now': now, ':userId': context.userId },
+          },
+        },
+        ...(owner && entry
+          ? [{
+              Update: {
+                TableName: table,
+                Key: { tenantId: context.tenantId, entityKey: owner.entityKey },
+                UpdateExpression: rest.length > 0
+                  ? 'SET priceSchedule = :schedule, updatedAt = :now, updatedBy = :userId'
+                  : 'REMOVE priceSchedule SET updatedAt = :now, updatedBy = :userId',
+                ConditionExpression: 'size(priceSchedule) = :entries',
+                ExpressionAttributeValues: {
+                  ...(rest.length > 0 ? { ':schedule': rest } : {}),
+                  ':now': now,
+                  ':userId': context.userId,
+                  ':entries': owner.priceSchedule!.length,
+                },
+              },
+            }]
+          : []),
+        buildAuditPut(table, context.tenantId, {
+          action: 'fee_structure.price_change_cancelled',
+          subjectType: 'FEE_STRUCTURE',
+          subjectId: version.scheduledForFeeStructureId!,
+          schoolId,
+          amount: version.amount,
+          refs: { cancelledFeeStructureId: version.feeStructureId, ...(entry ? { effectiveFrom: entry.effectiveFrom } : {}) },
+          before: { priceSchedule: owner?.priceSchedule?.length ?? 0 },
+          after: { priceSchedule: rest.length },
+        }, context),
+      ]);
+    } catch (err) {
+      if (isConditionalCancel(err)) {
+        throw notCurrent(version.feeStructureId, 'This fee was changed since it was opened. Reload it and try again.');
+      }
+      throw err;
+    }
+    this.logger.log(`Cancelled scheduled price ${version.feeStructureId} of fee structure ${version.scheduledForFeeStructureId}`);
+  }
+
   private async isReplaced(
     schoolId: string,
     fee: FeeStructureEntity,
     context: RequestContext,
   ): Promise<boolean> {
     const chain = await this.readVersionChain(schoolId, fee, context);
-    return chain.some((v) => v.feeStructureId !== fee.feeStructureId && v.createdAt > fee.createdAt);
+    // A version waiting for its date (#1512) prices this fee; it does not replace it.
+    return chain.some((v) => v.feeStructureId !== fee.feeStructureId && v.createdAt > fee.createdAt && v.scheduledForFeeStructureId !== fee.feeStructureId);
   }
 
   private async readVersionChain(
@@ -986,6 +1233,7 @@ export class FeeStructuresService {
     }
     // Deleting again keeps the first deletedAt.
     if (entity.deletedAt) return;
+    if (entity.scheduledForFeeStructureId) return this.cancelScheduledPrice(schoolId, entity, context);
 
     // Retire (isActive:false) keeps billing history whole; delete is only for
     // a fee nothing was ever billed from, in any invoice status.
