@@ -175,7 +175,13 @@ function isConflict(e: unknown): boolean {
   return name === 'ConditionalCheckFailedException' || name === 'TransactionCanceledException';
 }
 
-/** Closes one ended billing year: draft invoice (when there is something to charge), next year, audit row; all or nothing. */
+/**
+ * Closes one ended billing year: draft invoice, next year, audit row; all or
+ * nothing. A draft is written when there is something to charge, and also
+ * when coverage is incomplete even at 0: a partial-year peak under the free
+ * allowance may hide a real peak above it, so the owner reviews it (void it
+ * if the school really stayed free) instead of the year closing as free.
+ */
 async function closeYear(deps: BillingDeps, row: Record<string, any>, config: BillingConfig & { pricePerStudentNpr: number }, summary: BillingSummary): Promise<void> {
   const tenantId = row.pk as string;
   const { periodStartsOn, periodEndsOn } = row as { periodStartsOn: string; periodEndsOn: string };
@@ -191,6 +197,7 @@ async function closeYear(deps: BillingDeps, row: Record<string, any>, config: Bi
   const day = nepalDay(now);
   const nextEnds = addYear(periodEndsOn);
   const invoiceSk = `${INVOICE_SK_PREFIX}${periodStartsOn}`;
+  const draft = amount.amountNpr > 0 || !amount.coverageComplete;
   const items: Record<string, unknown>[] = [
     { Update: {
       TableName: deps.table,
@@ -208,11 +215,11 @@ async function closeYear(deps: BillingDeps, row: Record<string, any>, config: Bi
       ConditionExpression: 'attribute_not_exists(pk)',
       Item: {
         pk: tenantId, sk: `AUDIT#${at}#${deps.newId()}`, kind: 'BILLING_YEAR_CLOSED',
-        periodStartsOn, periodEndsOn, ...amount, invoiceSk: amount.amountNpr > 0 ? invoiceSk : null, by: 'system', source: 'plan-clock', at,
+        periodStartsOn, periodEndsOn, ...amount, invoiceSk: draft ? invoiceSk : null, by: 'system', source: 'plan-clock', at,
       },
     } },
   ];
-  if (amount.amountNpr > 0) {
+  if (draft) {
     items.push({ Put: {
       TableName: deps.table,
       ConditionExpression: 'attribute_not_exists(pk)',
@@ -230,11 +237,13 @@ async function closeYear(deps: BillingDeps, row: Record<string, any>, config: Bi
     if (isConflict(e)) { summary.skipped++; return; }
     throw e;
   }
-  if (amount.amountNpr > 0) summary.invoicesDrafted++;
+  if (draft) summary.invoicesDrafted++;
   else summary.periodsClosedFree++;
-  if (amount.amountNpr > 0 && !amount.coverageComplete) {
+  if (!amount.coverageComplete) {
     summary.draftsIncomplete++;
-    deps.log(`plan_billing.info ${tenantId} draft ${invoiceSk} covers ${amount.snapshotDays} of ${amount.periodDays} days; it cannot be issued until the owner accepts the coverage`);
+    deps.log(amount.amountNpr > 0
+      ? `plan_billing.info ${tenantId} draft ${invoiceSk} covers ${amount.snapshotDays} of ${amount.periodDays} days; it cannot be issued until the owner accepts the coverage`
+      : `plan_billing.info ${tenantId} draft ${invoiceSk} is 0: its partial peak (${amount.snapshotDays} of ${amount.periodDays} days) is within the free allowance; check the count and void it if the school stayed free`);
   }
   deps.log(JSON.stringify({ action: 'plan_billing.year_closed', tenantId, periodStartsOn, periodEndsOn, peakActiveStudents: amount.peakActiveStudents, amountNpr: amount.amountNpr }));
 }
@@ -382,6 +391,9 @@ export async function issueInvoice(
   for (let attempt = 0; attempt < 3; attempt++) {
     const inv = await getInvoice(deps, tenantId, invoiceSk);
     if (inv.status !== 'draft') throw new Error(`${invoiceSk} is ${inv.status}; only a draft can be issued`);
+    if (!((inv.amountNpr as number) > 0)) {
+      throw new Error(`${invoiceSk} charges 0 (a partial-year peak within the free allowance); void it if the school stayed free`);
+    }
     if (inv.coverageComplete !== true && !opts.acceptIncompleteCoverage) {
       throw new Error(
         `${invoiceSk}: the peak was taken over ${inv.snapshotDays} of ${inv.periodDays ?? '?'} days, so it may be lower than the year's real peak. ` +

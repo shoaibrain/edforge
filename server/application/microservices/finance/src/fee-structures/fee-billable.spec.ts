@@ -69,6 +69,9 @@ describe('a monthly or quarterly fee needs a billing period (FIN-2.8, F-10)', ()
 
   it('passes with a period, or when no fee is periodic', () => {
     expect(() => assertPeriodForPeriodicFees([monthly], 'Shrawan 2083')).not.toThrow();
+    expect(() => assertPeriodForPeriodicFees([{ feeStructureId: 'fs-t', name: 'Exam', frequency: 'term' }], undefined)).toThrow(
+      expect.objectContaining({ response: expect.objectContaining({ code: 'BILLING_PERIOD_REQUIRED' }) }),
+    );
     expect(() => assertPeriodForPeriodicFees([annual, { ...annual, frequency: 'one_time' }], undefined)).not.toThrow();
   });
 });

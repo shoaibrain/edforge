@@ -16,6 +16,8 @@ import { AsyncLocalStorage } from 'async_hooks';
 export interface LogContext {
   /** Unique ID for tracing request across services */
   correlationId: string;
+  /** API Gateway request id of this invocation (`requestId` in the stage access log) */
+  apiRequestId?: string;
   /** Tenant identifier for multi-tenant isolation */
   tenantId?: string;
   /** Current user ID from JWT */
