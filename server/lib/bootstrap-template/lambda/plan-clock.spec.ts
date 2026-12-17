@@ -106,10 +106,10 @@ describe('plan-rows', () => {
 
 describe('configFromEnv', () => {
   it('reads a whole-number cap and warning window', () => {
-    expect(configFromEnv({ FREE_TIER_ACTIVE_STUDENT_CAP: '50', TRIAL_WARNING_DAYS: '10' })).toEqual({ freeTierCap: 50, trialWarningDays: 10 });
+    expect(configFromEnv({ FREE_TIER_ACTIVE_STUDENT_CAP: '50', TRIAL_WARNING_DAYS: '10' })).toEqual({ freeTierCap: 50, trialWarningDays: 10, billing: { pricePerStudentNpr: undefined, freeStudents: 0 } });
   });
   it('treats a missing or malformed cap as unset and defaults the window to 7', () => {
-    expect(configFromEnv({})).toEqual({ freeTierCap: undefined, trialWarningDays: 7 });
+    expect(configFromEnv({})).toEqual({ freeTierCap: undefined, trialWarningDays: 7, billing: { pricePerStudentNpr: undefined, freeStudents: 0 } });
     expect(configFromEnv({ FREE_TIER_ACTIVE_STUDENT_CAP: '-3' }).freeTierCap).toBeUndefined();
     expect(configFromEnv({ FREE_TIER_ACTIVE_STUDENT_CAP: 'fifty' }).freeTierCap).toBeUndefined();
   });

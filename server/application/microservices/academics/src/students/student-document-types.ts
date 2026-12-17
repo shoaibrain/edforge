@@ -2,8 +2,8 @@
  * #1846 — which kinds of document each student has on file, for the
  * missing-papers view (`GET /academics/students?include=documents`).
  *
- * One paged read of the tenant's `STUDENT_DOCUMENT#` rows, kept to the
- * school and to live documents that the scan has not refused. Only the kinds
+ * One read of `STUDENT_DOCUMENT#<studentId>#` per student on the page, kept
+ * to the school and to live documents that the scan has not refused. Only the kinds
  * the caller's role may read are reported, so the list never reveals that a
  * student has, say, a counselor note.
  */
