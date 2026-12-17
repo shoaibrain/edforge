@@ -10,6 +10,13 @@
  * assignment. The row is stored on that id under `feeStructureId`.
  *
  * Uses the existing table and GSI2 only; no new index.
+ *
+ * #1947 — when a later period replaces a closed one that does not overlap it,
+ * the closed one is kept as a FEE_ASSIGNMENT_PERIOD row under
+ *   SK FEE_ASSIGNMENT#{schoolId}#{feeChainId}#{studentId}#{effectiveFrom}
+ * and the assignment is flagged `earlierPeriods`, so a late invoice dated in
+ * the earlier period still finds it. Periods never overlap, so a billing date
+ * is covered at most once: nothing is billed twice.
  */
 
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity } from './base.entity';
@@ -27,6 +34,8 @@ export interface StudentFeeAssignmentEntity extends BaseEntity {
   status: StudentFeeAssignmentStatus;
   /** #1947 — the residential stay whose period this is, when academics wrote it. */
   residencyId?: string;
+  /** #1947 — earlier closed periods are kept as FEE_ASSIGNMENT_PERIOD rows. */
+  earlierPeriods?: boolean;
   /** Soft-delete axis, orthogonal to `status` (P1d — never in response DTOs). */
   isActive: boolean;
   gsi2pk: string;
@@ -79,5 +88,49 @@ export function createStudentFeeAssignmentEntity(
     updatedAt: now,
     updatedBy: userId,
     version: 1,
+  };
+}
+
+/** #1947 — an earlier, closed period of a student's assignment (see the header). */
+export interface FeeAssignmentPeriodEntity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'FEE_ASSIGNMENT_PERIOD';
+  schoolId: string;
+  /** The fee's version-chain root. */
+  feeStructureId: string;
+  studentId: string;
+  effectiveFrom: string;
+  effectiveTo: string;
+  status: 'ended';
+  isActive: true;
+  residencyId?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export function createFeeAssignmentPeriodEntity(
+  tenantId: string,
+  schoolId: string,
+  feeChainId: string,
+  studentId: string,
+  period: { effectiveFrom: string; effectiveTo: string; residencyId?: string },
+  userId: string,
+  now: string,
+): FeeAssignmentPeriodEntity {
+  return {
+    tenantId,
+    entityKey: EntityKeyBuilder.feeAssignmentPeriod(schoolId, feeChainId, studentId, period.effectiveFrom),
+    entityType: 'FEE_ASSIGNMENT_PERIOD',
+    schoolId,
+    feeStructureId: feeChainId,
+    studentId,
+    effectiveFrom: period.effectiveFrom,
+    effectiveTo: period.effectiveTo,
+    status: 'ended',
+    isActive: true,
+    ...(period.residencyId ? { residencyId: period.residencyId } : {}),
+    createdAt: now,
+    createdBy: userId,
   };
 }
