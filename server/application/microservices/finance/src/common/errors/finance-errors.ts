@@ -161,6 +161,8 @@ export const FinanceErrors = {
   // #1512 — the fee's price changes on a date and the billing period does not
   // name a month or term of the year, so the price in force is unknown (400).
   FEE_PRICE_PERIOD_UNKNOWN: 'FEE_PRICE_PERIOD_UNKNOWN',
+  // The bill's academic year is not one of the school's dated years, so a named month or term cannot be placed in it.
+  FEE_PRICE_YEAR_UNKNOWN: 'FEE_PRICE_YEAR_UNKNOWN',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
