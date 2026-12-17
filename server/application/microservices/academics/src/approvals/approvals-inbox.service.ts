@@ -1,0 +1,115 @@
+/**
+ * #1601 — "Needs you": what waits for the caller's decision at one school.
+ * Read-only: each item names the existing route that decides it, and that
+ * route keeps its own checks. A source answers only for a caller it would
+ * answer on its own route; a source the caller may not read is left out, and
+ * a source whose read fails is listed in `unavailable` (count unknown, not 0).
+ *
+ * Sources: pending staff leave (identity, over API-B with the caller's token);
+ * closed exams whose results wait to be published (needs `exams:transition`).
+ */
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { addDaysUTC } from '../common/school-calendar';
+import type { ApprovalInboxItemDto, ApprovalInboxKind, ApprovalInboxResponseDto } from '@aibrains/shared-types';
+import { APPROVAL_INBOX_KINDS } from '@aibrains/shared-types';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import type { RequestContext } from '../common/entities/base.entity';
+import type { Exam } from '../common/entities/exam.entity';
+import { IdentityLeaveReader } from './identity-leave-reader';
+
+/** Pending leave that ended this long ago is stale; identity caps a range at 400 days. */
+const LEAVE_LOOKBACK_DAYS = 60;
+const LEAVE_LOOKAHEAD_DAYS = 330;
+
+type SourceResult = { kind: ApprovalInboxKind; items: ApprovalInboxItemDto[] | null };
+
+@Injectable()
+export class ApprovalsInboxService {
+  private readonly logger = new Logger(ApprovalsInboxService.name);
+
+  constructor(
+    private readonly ddb: DynamoDBClientService,
+    private readonly identity: IdentityClientService,
+    private readonly leave: IdentityLeaveReader,
+  ) {}
+
+  async inbox(schoolId: string, context: RequestContext): Promise<ApprovalInboxResponseDto> {
+    if (!(await academicFlagOn('acadApprovalsInbox', context.tenantId))) {
+      throw new NotFoundException({ code: 'APPROVALS_INBOX_DISABLED', message: 'The approvals inbox is not turned on for this tenant', meta: { flag: 'acadApprovalsInbox' } });
+    }
+    const results = await Promise.all([
+      this.run('staff_leave', () => this.staffLeave(schoolId, context)),
+      this.run('results_publish', () => this.resultsToPublish(schoolId, context)),
+    ]);
+    const items = results.flatMap((r) => r.items ?? []).sort((a, b) => (a.since ?? '').localeCompare(b.since ?? '') || a.id.localeCompare(b.id));
+    const counts = Object.fromEntries(APPROVAL_INBOX_KINDS.map((k) => [k, 0])) as Record<ApprovalInboxKind, number>;
+    for (const i of items) counts[i.kind] += 1;
+    return {
+      schoolId,
+      total: items.length,
+      counts,
+      items,
+      unavailable: results.filter((r) => r.items === null).map((r) => r.kind),
+    };
+  }
+
+  private async run(kind: ApprovalInboxKind, read: () => Promise<ApprovalInboxItemDto[]>): Promise<SourceResult> {
+    try {
+      return { kind, items: await read() };
+    } catch (error) {
+      this.logger.warn(`approvals inbox: ${kind} unavailable: ${(error as Error).message}`);
+      return { kind, items: null };
+    }
+  }
+
+  private async staffLeave(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+    const today = localIsoDate(await Promise.resolve(this.identity.getTenantTimezone?.(context)).catch(() => null) ?? null);
+    const rows = await this.leave.pending(schoolId, addDaysUTC(today, -LEAVE_LOOKBACK_DAYS), addDaysUTC(today, LEAVE_LOOKAHEAD_DAYS), context);
+    if (!rows) return [];
+    return rows
+      .filter((l) => l.status === 'pending' && l.schoolId === schoolId)
+      .map((l) => {
+        const base = `/staff/${encodeURIComponent(l.staffId)}/leave/${encodeURIComponent(l.leaveId)}`;
+        return {
+          kind: 'staff_leave' as const,
+          id: l.leaveId,
+          title: `${l.staffName}: ${l.leaveType} leave`,
+          since: l.createdAt,
+          approve: { method: 'POST' as const, path: `${base}/approve` },
+          reject: { method: 'POST' as const, path: `${base}/reject` },
+          staffLeave: { staffId: l.staffId, staffName: l.staffName, leaveType: l.leaveType, startDate: l.startDate, endDate: l.endDate, totalDays: l.totalDays },
+        };
+      });
+  }
+
+  private async resultsToPublish(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+    if (context.role !== 'TenantAdmin') {
+      const decision = await this.identity.checkPermission(context.userId, 'exams', 'transition', schoolId, {
+        tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
+      });
+      if (!decision?.allowed) return [];
+    }
+    const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
+    const exams = await this.every<Exam>(client, `tenant#${context.tenantId}#school#${schoolId}`, 'exam#');
+    return exams
+      .filter((e) => e.isActive !== false && e.status === 'closed' && e.schoolId === schoolId)
+      .map((e) => ({
+        kind: 'results_publish' as const,
+        id: e.examId,
+        title: `Publish results: ${e.examName}`,
+        since: e.updatedAt,
+        approve: { method: 'PATCH' as const, path: `/academics/exams/${encodeURIComponent(e.examId)}/status?schoolId=${encodeURIComponent(schoolId)}`, body: { targetStatus: 'published' } },
+        results: { examName: e.examName, academicYearId: e.academicYearId, endDate: e.endDate },
+      }));
+  }
+
+  private every<T>(client: DynamoDBDocumentClient, pk: string, skPrefix: string): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, limit) => {
+      const page = await this.ddb.queryGSI<T>(client, 'GSI1', pk, skPrefix, 'begins_with', undefined, undefined, undefined, limit, true, startKey);
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+  }
+}

@@ -93,6 +93,10 @@ import { SectionsModule } from '../sections/sections.module';
 import { SectionAttendanceModule } from '../section-attendance/section-attendance.module';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
+import { HttpClientModule } from '@app/http-client';
+import { ApprovalsModule } from '../approvals/approvals.module';
+import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
+import { IdentityLeaveReader } from '../approvals/identity-leave-reader';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentsModule } from '../students/students.module';
@@ -159,6 +163,8 @@ const consumerModules = [
   { module: SectionAttendanceModule, name: 'SectionAttendanceModule' },
   { module: ClassworkModule, name: 'ClassworkModule' },
   { module: DashboardModule, name: 'DashboardModule' },
+  // #1601 — the approvals inbox; read-only (excluded from the AcademicsEventsService check below).
+  { module: ApprovalsModule, name: 'ApprovalsModule' },
   { module: StudentsModule, name: 'StudentsModule' },
   // Sprint D.2.2 — new CRUD module under PermissionGuard.
   { module: PromotionRulesModule, name: 'PromotionRulesModule' },
@@ -310,6 +316,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     const writePathModules = consumerModules.filter(
       (m) =>
         m.name !== 'DashboardModule' &&
+        m.name !== 'ApprovalsModule' &&
         m.name !== 'BoardExamsModule' &&
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
@@ -535,6 +542,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(module);
       expect(providers).toContain(AcademicAggregatesStaffOnlyGuard);
       expect(providers).toContain(IdentityClientService);
+    });
+
+    it('ApprovalsModule provides the inbox, its identity leave reader and the staff-only guard (#1601)', () => {
+      const providers = getModuleProviders(ApprovalsModule);
+      for (const p of [ApprovalsInboxService, IdentityLeaveReader, AcademicAggregatesStaffOnlyGuard, IdentityClientService, DynamoDBClientService]) expect(providers).toContain(p);
+      expect(Reflect.getMetadata('imports', ApprovalsModule)).toContain(HttpClientModule);
     });
 
     it('DashboardModule imports AttendanceModule for the AttendanceService its opt-in trend and alerts use (#873)', () => {
