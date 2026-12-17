@@ -564,9 +564,6 @@ export class StudentsController {
     if (!body.students || body.students.length === 0) {
       throw new BadRequestException('No student data provided');
     }
-    if (body.students.length > 1000) {
-      throw new BadRequestException('Maximum 1000 students per IEMIS import');
-    }
 
     const job = await this.iemisImportJobsService.create(
       body.schoolId,
