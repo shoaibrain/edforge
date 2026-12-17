@@ -56,10 +56,10 @@ describe('device event rules', () => {
     expect(localDateTime('2027-01-04T18:20:00Z', 'Asia/Kathmandu')).toEqual({ date: '2027-01-05', time: '00:05' });
   });
 
-  it('a batch carries the device key and 1 to 100 reads with ids', () => {
+  it('a batch carries the device key and 1 to 50 reads with ids', () => {
     expect(deviceEventBatchSchema.safeParse(batch([ev()])).success).toBe(true);
     expect(deviceEventBatchSchema.safeParse(batch([])).success).toBe(false);
-    expect(deviceEventBatchSchema.safeParse(batch(Array(101).fill(ev()))).success).toBe(false);
+    expect(deviceEventBatchSchema.safeParse(batch(Array(51).fill(ev()))).success).toBe(false);
     expect(deviceEventBatchSchema.safeParse(batch([ev({ eventId: 'bad id' })])).success).toBe(false);
     expect(deviceEventBatchSchema.safeParse(batch([ev({ template: 'x' })])).success).toBe(false);
     expect(deviceEventBatchSchema.safeParse(batch([ev()], { deviceKey: undefined })).success).toBe(false);
