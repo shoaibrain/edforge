@@ -42,13 +42,27 @@ describe('StudentsService document kinds read (#1846)', () => {
   }
   const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'User' } as any;
 
-  it('one read of the tenant student-document rows for the school, with the role from the scope', async () => {
+  it('one read per student on the page, kept to the school, with the role from the scope', async () => {
     process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentDocuments: 'on' } });
     const { s, query } = svc([doc('s1', 'birth_certificate')]);
     const out = await s.loadDocumentTypes({}, SCHOOL, new Set(['s1']), { type: 'school', role: 'Principal' }, ctx);
     expect(out.get('s1')).toEqual(['birth_certificate']);
     expect(query).toHaveBeenCalledTimes(1);
-    expect((query.mock.calls[0] as unknown[]).slice(1, 5)).toEqual(['t', 'STUDENT_DOCUMENT#', 'schoolId = :school', { ':school': SCHOOL }]);
+    expect((query.mock.calls[0] as unknown[]).slice(1, 5)).toEqual(['t', 'STUDENT_DOCUMENT#s1#', 'schoolId = :school', { ':school': SCHOOL }]);
+  });
+
+  it('reads only the page students, never the whole tenant partition', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentDocuments: 'on' } });
+    const query = jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
+      items: [doc(prefix.split('#')[1], 'birth_certificate')], hasMore: false,
+    }));
+    const s = Object.create(StudentsService.prototype) as any;
+    s.dynamoDBClient = { query };
+    const ids = Array.from({ length: 23 }, (_, i) => `s${i}`);
+    const out = await s.loadDocumentTypes({}, SCHOOL, new Set(ids), { type: 'school', role: 'Principal' }, ctx);
+    expect(query).toHaveBeenCalledTimes(23);
+    expect(query.mock.calls.map((c) => c[2]).sort()).toEqual(ids.map((id) => `STUDENT_DOCUMENT#${id}#`).sort());
+    expect(out.get('s22')).toEqual(['birth_certificate']);
   });
 
   it('documents off for the tenant: empty kinds and no read', async () => {

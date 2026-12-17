@@ -12,7 +12,7 @@
 
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, QueryCommandOutput } from '@aws-sdk/lib-dynamodb';
 import type { RequestContext } from '../entities/base.entity';
-import type { AcademicYearRow } from './identity-client.service';
+import type { AcademicYearRow, SchoolTermRow } from './identity-client.service';
 
 const MAX_PAGES = 20;
 const academicsTable = () => process.env.ACADEMICS_TABLE_NAME || 'edforge-academics-basic';
@@ -56,6 +56,33 @@ export class DirectReads {
           }]
         : [],
     );
+  }
+
+  /**
+   * #1515 — the live terms of one academic year (identity `TERM` rows under
+   * the year), in sequence order. A deleted or inactive term is left out.
+   * Throws on any failure.
+   */
+  async termsForYear(schoolId: string, yearId: string, context: RequestContext): Promise<SchoolTermRow[]> {
+    const items = await this.queryAll(
+      context,
+      process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
+      `SCHOOL#${schoolId}#YEAR#${yearId}#TERM#`,
+      { filter: 'entityType = :entityType', values: { ':entityType': 'TERM' } },
+    );
+    return items
+      .filter((t) => t.isActive !== false && !t.deletedAt)
+      .flatMap((t) => typeof t.termId === 'string' && typeof t.name === 'string' && typeof t.startDate === 'string' && typeof t.endDate === 'string'
+        ? [{
+            termId: t.termId,
+            name: t.name,
+            ...(typeof t.shortName === 'string' && t.shortName ? { shortName: t.shortName } : {}),
+            sequence: typeof t.sequence === 'number' ? t.sequence : 0,
+            startDate: t.startDate.slice(0, 10),
+            endDate: t.endDate.slice(0, 10),
+          }]
+        : [])
+      .sort((a, b) => a.sequence - b.sequence || a.startDate.localeCompare(b.startDate));
   }
 
   /** `studentId → enrollment type` for every enrollment of the school year. Throws on any failure. */

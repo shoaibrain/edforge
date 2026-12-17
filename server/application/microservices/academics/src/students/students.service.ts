@@ -1145,7 +1145,7 @@ export class StudentsService {
     };
   }
 
-  /** #1846 — one paged read of the tenant's student-document rows; empty kinds when documents are off for the tenant. */
+  /** #1846 — one read of `STUDENT_DOCUMENT#<id>#` per student on the page, ten at a time; empty kinds when documents are off for the tenant. */
   private async loadDocumentTypes(
     client: DynamoDBDocumentClient,
     schoolId: string,
@@ -1154,12 +1154,18 @@ export class StudentsService {
     context: RequestContext,
   ): Promise<Map<string, StudentDocumentType[]>> {
     if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) return documentTypesByStudent([], schoolId, pageStudentIds, undefined);
-    const rows = await queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
-        client, context.tenantId, 'STUDENT_DOCUMENT#', 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
-      );
-      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-    });
+    const ids = [...pageStudentIds];
+    const rows: DocumentPresenceRow[] = [];
+    for (let i = 0; i < ids.length; i += 10) {
+      const batches = await Promise.all(ids.slice(i, i + 10).map((studentId) =>
+        queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
+            client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        })));
+      for (const b of batches) rows.push(...b);
+    }
     const role = context.role === 'TenantAdmin' ? 'TenantAdmin' : scope.role;
     return documentTypesByStudent(rows, schoolId, pageStudentIds, role);
   }

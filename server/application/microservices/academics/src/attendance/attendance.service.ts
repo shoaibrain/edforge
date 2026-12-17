@@ -82,7 +82,8 @@ import { SchoolCalendarService } from '../common/services/school-calendar.servic
 import { listAttendance } from './attendance-list';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
-import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto } from '@aibrains/shared-types';
+import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto, AttendanceStreakDto } from '@aibrains/shared-types';
+import { attendanceStreaks } from './attendance-streaks';
 import { associationCoversDate, enrollmentCoversDate } from '../sections/roster-as-of';
 
 const POLICY_CACHE_TTL_MS = 60_000;
@@ -1802,9 +1803,9 @@ export class AttendanceService {
     context: RequestContext,
   ): Promise<any> {
     const trimmedDate = date?.trim();
-    const effectiveDate = trimmedDate || localIsoDate(
-      await this.identityClient?.getTenantTimezone?.(context).catch(() => null) ?? null,
-    );
+    let zone: Promise<string | null> | undefined;
+    const timeZone = () => (zone ??= Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).then((z) => z ?? null, () => null));
+    const effectiveDate = trimmedDate || localIsoDate(await timeZone());
     if (
       !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) ||
       Number.isNaN(Date.parse(`${effectiveDate}T00:00:00Z`))
@@ -1883,7 +1884,7 @@ export class AttendanceService {
           academicYear: periodMetrics.academicYear.markedRate,
         };
 
-        return { trend, todaySummary, periodAverages, periodMetrics };
+        return { trend, todaySummary, periodAverages, periodMetrics, schoolDays: schoolDays30.filter((d) => !d.offDay).map((d) => d.date) };
       })(),
 
       // Track B: each classroom's own attendance for the day (ACAD-1.B09)
@@ -1909,7 +1910,8 @@ export class AttendanceService {
     ]);
 
     // Destructure parallel results
-    const { trend, todaySummary, periodAverages, periodMetrics } = trendTrack;
+    const { trend, todaySummary, periodAverages, periodMetrics, schoolDays } = trendTrack;
+    const attendanceStreaks = await this.streaks(client, context, schoolId, schoolDays, effectiveDate, scope, timeZone);
     await this.applyRegisterPolicy(sectionCompletion, dayStatus, context.tenantId, effectiveMode);
     const atRiskStudents = alertsResult.alerts;
     const totalAtRiskCount = alertsResult.totalAtRiskCount;
@@ -1964,6 +1966,7 @@ export class AttendanceService {
       ...dayStatus,
       ...(breakdowns && { breakdowns }),
       ...(effectiveMode && { effectiveMode }),
+      ...(attendanceStreaks && { attendanceStreaks }),
     };
 
     // Cache the result
@@ -2043,6 +2046,29 @@ export class AttendanceService {
     } catch (err) {
       this.logger.warn(`overview day status unavailable for ${schoolId} ${date}: ${(err as Error).message}`);
       return {};
+    }
+  }
+
+  /** #1895 — the good news; left out (not empty) when a marker read fails. */
+  private async streaks(
+    client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, schoolDays: readonly string[], today: string, scope: DataScope,
+    zone: () => Promise<string | null>,
+  ): Promise<AttendanceStreakDto[] | undefined> {
+    try {
+      const days = [...new Set(schoolDays)].filter((d) => d <= today);
+      const timeZone = await zone();
+      const perDay = await Promise.all(days.map((date) => queryEveryPage<SectionAttendanceTaken>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<SectionAttendanceTaken>(
+          client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND_TAKEN#', 'begins_with',
+          undefined, undefined, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      })));
+      const markers = perDay.flat().filter((m) => m.entityType === 'SECTION_ATTENDANCE_TAKEN' && m.schoolId === schoolId);
+      return attendanceStreaks(days, markers, today, timeZone, (id) => this.dataScopeService.isSectionInScope(scope, id));
+    } catch (err) {
+      this.logger.warn(`overview attendance streaks unavailable for ${schoolId}: ${(err as Error).message}`);
+      return undefined;
     }
   }
 
