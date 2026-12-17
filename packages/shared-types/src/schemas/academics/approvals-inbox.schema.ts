@@ -64,3 +64,12 @@ export const approvalInboxResponseSchema = z.object({
   unavailable: z.array(approvalInboxKindSchema),
 });
 export type ApprovalInboxResponseDto = z.infer<typeof approvalInboxResponseSchema>;
+
+/** POST /academics/approvals/nudges?schoolId= — the school comes from the query, never the body. */
+export const approvalNudgeRequestSchema = z.object({
+  reason: z.literal('marks_not_entered'),
+  examId: z.string().min(1).max(100),
+  academicYearId: z.string().min(1).max(100),
+  sectionIds: z.array(z.string().min(1).max(100)).min(1).max(50),
+});
+export type ApprovalNudgeRequestDto = z.infer<typeof approvalNudgeRequestSchema>;
