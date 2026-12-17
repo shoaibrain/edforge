@@ -12,11 +12,12 @@ import { IdentityEventsService } from '../common/services/identity-events.servic
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+import { StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 
 @Module({
   controllers: [LeaveController, SchoolLeaveController],
-  providers: [LeaveService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard],
+  providers: [LeaveService, DynamoDBClientService, IdentityEventsService, StaffReadGuard, StaffReadScopeService, StaffRecordScopeGuard, StaffWriteScopeGuard],
   exports: [LeaveService],
 })
 export class LeaveModule {}
