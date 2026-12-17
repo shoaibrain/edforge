@@ -1,0 +1,24 @@
+import { runtimeFlags } from '@app/common-utils';
+
+/**
+ * Finance feature switches read at request time from the finance service's
+ * runtime-flag parameter (the service already holds `ssm:GetParameter` on its
+ * own parameter only). A tenant key `<flag>@tenant:<tenantId>` wins over the
+ * global key, so a switch can go on for the test school first. Only `on`
+ * (or `enforce`) switches a feature on; missing, unknown or failed reads are off.
+ */
+export const FINANCE_FLAGS = ['finApprovalsRead'] as const;
+
+export type FinanceFlag = (typeof FINANCE_FLAGS)[number];
+
+export function financeTenantFlagKey(key: FinanceFlag, tenantId: string): string {
+  return `${key}@tenant:${tenantId}`;
+}
+
+/** Pass the tenant from the verified token, never a header. */
+export async function financeFlagOn(key: FinanceFlag, tenantId: string): Promise<boolean> {
+  const flags = await runtimeFlags().forService('finance');
+  const tenantValue = tenantId ? flags[financeTenantFlagKey(key, tenantId)] : undefined;
+  const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags[key];
+  return raw === 'on' || raw === 'enforce';
+}
