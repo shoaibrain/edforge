@@ -167,9 +167,12 @@ export class TenantLifecycleLambdas extends Construct {
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem'], resources: [tableArn(props.tableNames.identity)] }));
     this.deprovisioner.addToRolePolicy(
+      // The code only deletes. BatchWriteItem also allows puts, so the request may name no attribute but the key:
+      // a put of a key-only row is all that is left, and nothing trusts one.
       new iam.PolicyStatement({
         actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem'],
         resources: [props.tableNames.identity, props.tableNames.academics, props.tableNames.finance].map(tableArn),
+        conditions: { 'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['tenantId', 'entityKey'] } },
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem'], resources: analyticsTables.map(tableArn) }));

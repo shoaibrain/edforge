@@ -434,7 +434,7 @@ async function schoolExport(input: OffboardingInput, tenantId: string, now: () =
     Key: { tenantId: { S: tenantId }, entityKey: { S: `${DATA_EXPORT_REQUEST_PREFIX}${requestId}` } },
     ConsistentRead: true,
   }));
-  if (!marker.Item) throw new Refusal('no matching data export request for this tenant');
+  if (!marker.Item?.requestedBy?.S) throw new Refusal('no matching data export request for this tenant');
   const startedAt = now().toISOString();
   const building: DataExportRecord = {
     pk: tenantId, sk: DATA_EXPORT_SK, state: 'building', requestId,
