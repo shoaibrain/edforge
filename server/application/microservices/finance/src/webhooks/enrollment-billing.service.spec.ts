@@ -45,6 +45,7 @@ const mockEventsService = {
 const mockIdentityClient = {
   getStudentInfo: jest.fn(),
   getAcademicYears: jest.fn(),
+  getTermsForYear: jest.fn(),
 };
 
 const mockContext: RequestContext = {
@@ -400,6 +401,32 @@ describe('EnrollmentBillingService', () => {
       }),
       mockContext,
     );
+  });
+
+  it('a termly fee is pro-rated on the school\'s own term the student joined in (#1515)', async () => {
+    mockIdentityClient.getTermsForYear.mockResolvedValue([
+      { termId: 't1', name: 'First Terminal', sequence: 1, startDate: '2026-01-01', endDate: '2026-04-30' },
+      { termId: 't2', name: 'Second Terminal', sequence: 2, startDate: '2026-05-01', endDate: '2026-08-31' },
+    ]);
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true, frequency: 'term' }]);
+
+    await service.handleEnrollment({ ...baseParams, termStartDate: '2026-01-01', termEndDate: '2026-12-31' }, mockContext);
+
+    // Joined 2026-04-01: 30 of First Terminal's 120 days remain; 5000 × 30 / 120 = 1250 billed, 3750 discounted.
+    expect(mockIdentityClient.getTermsForYear).toHaveBeenCalledWith('school-001', 'year-001', expect.objectContaining({ schoolId: 'school-001' }));
+    expect(mockInvoicesService.generate).toHaveBeenCalledWith(
+      'school-001',
+      expect.objectContaining({ proRateDiscounts: [{ feeStructureId: 'fee-001', amount: 3750, reason: expect.stringContaining('2026-01-01 to 2026-04-30') }] }),
+      mockContext,
+    );
+  });
+
+  it('a failed terms read bills nothing and answers 503 so the event is retried (#1515)', async () => {
+    mockIdentityClient.getTermsForYear.mockResolvedValue(null);
+    mockFeeStructuresService.getEnrollmentFees.mockResolvedValue([{ ...mockFee, proRateOnMidTermEntry: true, frequency: 'term' }]);
+    await expect(service.handleEnrollment({ ...baseParams, termStartDate: '2026-01-01', termEndDate: '2026-12-31' }, mockContext))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    expect(mockInvoicesService.generate).not.toHaveBeenCalled();
   });
 
   it('an imported enrollment is not pro-rated: its date is the import day (review H1)', async () => {
