@@ -38,7 +38,8 @@ import {
 import { ZodValidationPipe } from 'nestjs-zod';
 import type { z } from 'zod';
 import { StrictBody } from '../common/dto/strict-body';
-import { SectionCopyYearService, copyYearSchema, copyYearUndoSchema, type CopyYearResult, type CopyYearUndoResult } from './section-copy-year.service';
+import { copyYearSchema, copyYearUndoSchema, type CopyYearResult, type CopyYearUndoResult } from '@aibrains/shared-types';
+import { SectionCopyYearService } from './section-copy-year.service';
 import {
   Controller,
   Get,
