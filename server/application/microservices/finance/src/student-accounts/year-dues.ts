@@ -10,6 +10,7 @@
  * `dues` step as done; that run record is the once-only marker.
  */
 import { BadRequestException } from '@nestjs/common';
+import { YEAR_DUES_MAX_LIMIT, yearDuesQuerySchema, type YearDuesProposal, type YearDuesQuery, type YearDuesStudent } from '@aibrains/shared-types';
 import { addMoney, cmpMoney } from '../common/utils/money';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
@@ -19,59 +20,27 @@ import { sameYear } from '../fee-structures/fee-billable';
 const OPEN_STATUSES = ['issued', 'partially_paid', 'overdue'] as const;
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 20;
-const DEFAULT_LIMIT = 100;
-const MAX_LIMIT = 500;
 const PROJECTION = '#invoiceId, #invoiceNumber, #studentId, #studentName, #schoolId, #status, #amountDue, #dueDate, #academicYear';
 const PROJECTION_NAMES = Object.fromEntries(PROJECTION.split(', ').map((p) => [p, p.slice(1)]));
 
 type OpenRow = Pick<InvoiceEntity,
   'invoiceId' | 'invoiceNumber' | 'studentId' | 'studentName' | 'schoolId' | 'status' | 'amountDue' | 'dueDate' | 'academicYear'>;
 
-export interface YearDuesStudent {
-  studentId: string;
-  studentName?: string;
-  /** Unpaid on invoices of the year being closed. */
-  yearDue: number;
-  /** Unpaid on invoices of other years, already owed before this one. */
-  otherYearsDue: number;
-  invoices: Array<{ invoiceId: string; invoiceNumber: string; dueDate?: string; amountDue: number; status: string }>;
-}
-
-export interface YearDuesProposal {
-  academicYear: string;
-  writes: 'none';
-  totals: { students: number; yearDue: number; otherYearsDue: number; invoices: number };
-  items: YearDuesStudent[];
-  nextCursor?: string;
-}
-
-export interface YearDuesQuery {
-  academicYear: string;
-  academicYearId?: string;
-  limit?: number;
-  cursor?: string;
-}
+const QUERY_ERRORS: Record<string, { code: string; message: string }> = {
+  academicYear: { code: 'YEAR_DUES_YEAR_REQUIRED', message: 'academicYear (the year being closed) is required.' },
+  academicYearId: { code: 'YEAR_DUES_BAD_YEAR_ID', message: 'academicYearId must be a UUID.' },
+  limit: { code: 'YEAR_DUES_BAD_LIMIT', message: `limit must be 1 to ${YEAR_DUES_MAX_LIMIT}.` },
+  cursor: { code: 'YEAR_DUES_BAD_CURSOR', message: 'cursor is not valid.' },
+};
 
 export function parseYearDuesQuery(query: Record<string, unknown>): YearDuesQuery {
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-  const academicYear = text(query.academicYear);
-  if (!academicYear || academicYear.length > 40) {
-    throw new BadRequestException({ code: 'YEAR_DUES_YEAR_REQUIRED', message: 'academicYear (the year being closed) is required.' });
+  const raw = Object.fromEntries(Object.keys(QUERY_ERRORS).map((k) => [k, text(query[k])]).filter(([, v]) => v !== undefined));
+  const parsed = yearDuesQuerySchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new BadRequestException(QUERY_ERRORS[String(parsed.error.issues[0]?.path[0])] ?? QUERY_ERRORS.academicYear);
   }
-  const academicYearId = text(query.academicYearId);
-  if (academicYearId && !/^[0-9a-f-]{36}$/i.test(academicYearId)) {
-    throw new BadRequestException({ code: 'YEAR_DUES_BAD_YEAR_ID', message: 'academicYearId must be a UUID.' });
-  }
-  const rawLimit = text(query.limit);
-  const limit = rawLimit === undefined ? DEFAULT_LIMIT : Number(rawLimit);
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
-    throw new BadRequestException({ code: 'YEAR_DUES_BAD_LIMIT', message: `limit must be 1 to ${MAX_LIMIT}.` });
-  }
-  const cursor = text(query.cursor);
-  if (cursor && !/^\d{1,6}$/.test(cursor)) {
-    throw new BadRequestException({ code: 'YEAR_DUES_BAD_CURSOR', message: 'cursor is not valid.' });
-  }
-  return { academicYear, ...(academicYearId ? { academicYearId } : {}), limit, ...(cursor ? { cursor } : {}) };
+  return parsed.data;
 }
 
 /** Per student, open invoices split into the closing year and the rest; most owed on the closing year first. */
@@ -127,7 +96,7 @@ export async function yearDuesProposal(
   const rows = (await Promise.all(OPEN_STATUSES.map((s) => readStatus(ddb, client, pk, s)))).flat();
   const all = groupYearDues(rows, schoolId, q);
   const start = q.cursor ? Number(q.cursor) : 0;
-  const limit = q.limit ?? DEFAULT_LIMIT;
+  const limit = q.limit ?? 100;
   const items = all.slice(start, start + limit);
   return {
     academicYear: q.academicYear,
