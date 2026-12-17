@@ -375,8 +375,6 @@ export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchool
 export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchema) {}
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
-export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
-export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
@@ -552,9 +550,3 @@ export class EndMealSubscriptionDtoZ extends createZodDto(sharedTypes.endMealSub
 export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.listMealSubscriptionsQuerySchema) {}
 export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
 export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}
-export class GuardianFormSchoolQueryDtoZ extends createZodDto(sharedTypes.guardianFormSchoolQuerySchema) {}
-export class GuardianFormListQueryDtoZ extends createZodDto(sharedTypes.guardianFormListQuerySchema) {}
-export class CreateGuardianFormDtoZ extends createZodDto(sharedTypes.createGuardianFormSchema) {}
-export class UpdateGuardianFormDtoZ extends createZodDto(sharedTypes.updateGuardianFormSchema) {}
-export class SubmitGuardianFormResponseDtoZ extends createZodDto(sharedTypes.submitGuardianFormResponseSchema) {}
-export class GuardianFormResponsesQueryDtoZ extends createZodDto(sharedTypes.guardianFormResponsesQuerySchema) {}
