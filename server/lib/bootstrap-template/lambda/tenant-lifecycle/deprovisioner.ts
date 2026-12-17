@@ -41,7 +41,7 @@ import {
   tenantAlertTopicName,
   type OffboardingDetail,
 } from './sbt-lifecycle';
-import { removeTenantPool, tenantPoolOf } from './tenant-pool';
+import { removeTenantPool, tenantPoolOf, unpublishedTenantPool } from './tenant-pool';
 
 const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME ?? '';
 const EVENT_SOURCE = process.env.EVENT_SOURCE ?? 'sbt.application.plane';
@@ -362,11 +362,12 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
     itemsDeleted.analytics = await deleteAnalytics(tenantId, userIds);
     for (const [i, bucket] of TENANT_OBJECT_BUCKETS.entries()) itemsDeleted[`objects${i}`] = await deleteTenantObjects(bucket, tenantId);
     await deleteAlertTopic(context, tenantId);
-    const poolRemoval = ownPool ? await removeTenantPool(cognito, ssm, tenantId, ownPool) : undefined;
+    const poolToRemove = ownPool ?? (await unpublishedTenantPool(cognito, tenantId));
+    const poolRemoval = poolToRemove ? await removeTenantPool(cognito, ssm, tenantId, poolToRemove) : undefined;
     if (poolRemoval === 'protected') {
       await alertOperator(`[EdForge] Deprovisioning kept the user pool of ${tenantId}`, {
         ...ctx,
-        userPoolId: ownPool?.userPoolId,
+        userPoolId: poolToRemove?.userPoolId,
         action: 'The pool has deletion protection on. It is no longer trusted by the API authorizer; turn protection off and delete it.',
       }).catch((e) => log('error', `could not publish the operator alert: ${(e as Error).message}`, ctx));
     }
