@@ -124,6 +124,7 @@ GET /school-years/current-all
 GET /archetype-defaults
 GET /tenants/:tenantId
 GET /tenants/my/settings
+GET /academics/flags/my               # #2200: on/off of the caller's own tenant's acad* switches only (tenant from the verified token); no raw values, no other tenant
 GET /education-organizations/sea
 GET /education-organizations/leas
 GET /education-organizations/leas/:leaId
