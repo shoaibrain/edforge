@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn } from '@app/common-utils';
 import type { TransferCertificateDto } from '@aibrains/shared-types';
+import type { TransferCertificateDuesNote } from './transfer-certificate-dues';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -11,7 +12,7 @@ export interface TransferCertificateWrite {
   values: Record<string, string>;
   /** Claims the number at the school in the same transaction. */
   claim: TransactItem;
-  after: { transferCertificateNumber: string; transferCertificateIssueDate: string };
+  after: { transferCertificateNumber: string; transferCertificateIssueDate: string; duesOverrideReason?: string; duesBalance?: number };
 }
 
 export function transferCertificateClaimKey(schoolId: string, number: string): string {
@@ -31,6 +32,7 @@ export async function transferCertificateWrite(
   studentId: string,
   tc: TransferCertificateDto | undefined,
   now: string,
+  dues?: TransferCertificateDuesNote,
 ): Promise<TransferCertificateWrite | undefined> {
   if (!tc) return undefined;
   if (!(await academicFlagOn('acadTransferCertificate', tenantId))) {
@@ -50,7 +52,7 @@ export async function transferCertificateWrite(
         ExpressionAttributeValues: { ':sid': studentId },
       },
     },
-    after: { transferCertificateNumber: tc.transferCertificateNumber, transferCertificateIssueDate: tc.issueDate },
+    after: { transferCertificateNumber: tc.transferCertificateNumber, transferCertificateIssueDate: tc.issueDate, ...dues },
   };
 }
 

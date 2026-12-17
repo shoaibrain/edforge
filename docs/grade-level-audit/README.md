@@ -2,7 +2,7 @@
 title: Grade Level Domain — Audit (Read-only)
 status: ✅ Complete — captures + 8 analysis docs landed 2026-05-08
 date: 2026-05-08
-test-bed: dev-pabson-primary (tenantId 21aea5da-511f-4dfa-a6f2-6971f63a719f)
+test-bed: dev-pabson-primary (tenantId 11111111-1111-4111-8111-000000000003)
 ---
 
 # Grade Level Domain — Audit
@@ -71,9 +71,9 @@ artifacts/
 ## Test bed
 
 - **Tenant:** `dev-pabson-primary`
-- **tenantId:** `21aea5da-511f-4dfa-a6f2-6971f63a719f`
+- **tenantId:** `11111111-1111-4111-8111-000000000003`
 - **Archetype / Country:** PABSON / NPL — exercises the Nepal-specific code paths (BS calendar, NPR, ne-NP, ECD/PPC pre-primary)
-- **Operator email:** `rainshoaib01@gmail.com`
+- **Operator email:** `operator@example.test`
 - **Pre-condition:** zero schools, zero students at audit start
 
 The pilot tenant `saraswatiboardingschool` (tenantId `34f49822-...`) is **read-only-sized in T8 only**. No mutations.

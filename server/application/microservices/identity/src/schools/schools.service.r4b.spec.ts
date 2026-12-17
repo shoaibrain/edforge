@@ -10,7 +10,7 @@ import { schoolAddressDtoToEntity, schoolAddressEntityToDto, type School } from 
 import type { RequestContext } from '../common/entities/base.entity';
 
 const T = 'tenant-1';
-const SID = '3c28654f-c623-449b-8211-67c729784d37';
+const SID = '11111111-1111-4111-8111-000000000007';
 const LOGO_UUID = '9b2f7a7e-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
 
 const admin: RequestContext = { userId: 'admin-1', tenantId: T, email: 'a@example.test', globalRole: 'TenantAdmin', jwtToken: 'jwt' };

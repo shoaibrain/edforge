@@ -189,6 +189,8 @@ export const dashboardSummarySchema = z.object({
   // FB-0.3(b): draft invoices (count + Σ grandTotal), always reported.
   // `byRun` (#1612): the drafts per grade and billing period; absent from an older backend.
   draftTotals: dashboardCountAmountSchema.extend({ byRun: z.array(dashboardDraftRunSchema).optional() }).optional(),
+  /** #1505 — cheques recorded and not yet cleared (count + amount); absent from an older backend or with the switch off. */
+  chequesNotCleared: dashboardCountAmountSchema.optional(),
   agreementCoverage: dashboardAgreementCoverageSchema.optional(),
   cashToday: dashboardCashTodaySchema.optional(),
   // Completed payments per gateway: `paymentsByGateway` counts them,

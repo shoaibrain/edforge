@@ -50,7 +50,7 @@ export type CreditNote = z.infer<typeof creditNoteResponseSchema>;
 export const createCreditNoteSchema = z.object({
   studentId: uuidSchema,
   amount: moneyAmount(),
-  currency: currencyEnum.default('NPR'),
+  currency: currencyEnum.optional(),
   type: creditNoteCreateTypeEnum,
   description: z.string().min(1).max(500),
   fundingSource: z.string().max(200).optional(),
