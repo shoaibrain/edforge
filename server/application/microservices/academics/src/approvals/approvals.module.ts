@@ -13,6 +13,7 @@ import { MarksLeftService } from '../dashboard/marks-left.service';
 import { MessagingModule } from '../messaging/messaging.module';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { StudentLeaveService } from '../student-leave/student-leave.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule, MessagingModule],
@@ -24,6 +25,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
     MarksLeftService,
     DataScopeService,
     AcademicAuditService,
+    StudentLeaveService,
     DynamoDBClientService,
     IdentityClientService,
     PermissionGuard,
