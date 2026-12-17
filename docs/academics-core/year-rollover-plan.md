@@ -64,3 +64,15 @@ ROLL-1, ROLL-2 and ROLL-4 ship in the identity service, off by default. The flag
 | `POST runs/{runId}/undo` | Within 7 days of the start: refuses (409 `ROLLOVER_UNDO_REFUSED`, every reason listed) once promotion or dues ran, sections or fees are not undone, the new year was edited, set current or activated, a new term has exams or marks, the new year has attendance, or the school added terms, holidays or edited days. Otherwise removes only the rows the run made that are still unedited (version 1), audits each removal and frees the year for a new run. |
 
 What is not built yet: the identity service cannot read the academics or finance tables for enrollments, sections or fees, so the plan points the Start screen at their own dry runs instead of folding their counts in; a section carry-over (gap 2) and the dues proposal (ROLL-3) do not exist as endpoints. The undo removes the run's rows outright (not a soft delete) so a later run can write the same deterministic ids again; the audit log keeps each removal.
+
+## 8. Built (2026-12-17): copy classrooms to the new year behind `acadRolloverSections`
+
+Plan gap 2, in the academics service, off by default (academics runtime flag `acadRolloverSections`; 404 `ROLLOVER_SECTIONS_OFF` while off). It reuses `POST /academics/sections` with a `mode`, so no route file changes. Needs `scheduling:create`.
+
+| Call | What it does |
+|---|---|
+| `?mode=copy-year`, `dryRun: true` (default) | Lists every live classroom of `fromYearId` with its course, grade, letter, capacity and class teacher, and whether `toYearId` already has it (same course and letter). Writes nothing. |
+| `?mode=copy-year`, `dryRun: false`, `sections: [{sourceSectionId, keepTeacher}]` | Makes the picked classrooms in the new year through the ordinary create path, so every section rule still runs. The class teacher is copied only when `keepTeacher` is true. Term, timetable, co-teachers and students are never copied. A classroom that already exists comes back under `existing`, so a retry converges; past about 18 seconds the rest come back in `remaining` for the next call. |
+| `?mode=copy-year-undo`, `sectionIds` | Retires (soft delete) classrooms of `toYearId` that are still unedited (version 1) and have no students; every other one is listed under `refused` with its reason. |
+
+The Start screen reports the result to the run record as the `sections` step (`done`, or `undone` after the undo).
