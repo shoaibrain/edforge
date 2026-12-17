@@ -58,7 +58,7 @@ import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
-import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal } from '../common/services/pro-rate.service';
+import { needsProRate, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal, type ProRateTerm } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -201,6 +201,15 @@ interface AgreementAlreadyPriced {
   coveredFeeTypes: string[];
   invoiceId: string;
   invoiceNumber: string;
+}
+
+const TRANSACTION_CONFLICT_ATTEMPTS = 3;
+
+/** A cancelled transaction whose every failed item is a TransactionConflict (nothing was written). */
+function onlyTransactionConflicts(error: { name?: string; CancellationReasons?: Array<{ Code?: string }> } | undefined): boolean {
+  if (error?.name !== 'TransactionCanceledException') return false;
+  const failed = (error.CancellationReasons ?? []).filter((r) => r?.Code && r.Code !== 'None');
+  return failed.length > 0 && failed.every((r) => r.Code === 'TransactionConflict');
 }
 
 interface AgreementDecision {
@@ -1913,6 +1922,28 @@ export class InvoicesService {
    * as is, so the bulk worker's retry applies and a retry writes everything
    * or nothing again.
    */
+  /**
+   * Siblings billed under one family agreement share its row (the agreement
+   * ConditionCheck), so two of their transactions in one bulk batch can
+   * cancel each other with TransactionConflict. A cancellation whose reasons
+   * are only conflicts wrote nothing and is retried, up to 3 attempts with
+   * jitter; any other cancellation is thrown at once.
+   */
+  private async transactWriteRetryingConflicts(
+    client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
+    items: NonNullable<TransactWriteCommandInput['TransactItems']>,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.dynamoDBClient.transactWrite(client, items);
+        return;
+      } catch (error) {
+        if (attempt >= TRANSACTION_CONFLICT_ATTEMPTS || !onlyTransactionConflicts(error as Parameters<typeof onlyTransactionConflicts>[0])) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.floor(Math.random() * 100)));
+      }
+    }
+  }
+
   private async persistInvoice(
     client: Awaited<ReturnType<DynamoDBClientService['getClient']>>,
     entity: InvoiceEntity,
@@ -2095,7 +2126,7 @@ export class InvoicesService {
     }
 
     try {
-      await this.dynamoDBClient.transactWrite(client, items);
+      await this.transactWriteRetryingConflicts(client, items);
     } catch (error: any) {
       if (error?.name !== 'TransactionCanceledException') throw error;
       const reasons: Array<{ Code?: string }> = error.CancellationReasons ?? [];
@@ -2563,12 +2594,26 @@ export class InvoicesService {
       schoolId, year.yearId, dto.studentId, context,
     );
     if (!enrollment) return none;
+    const terms = await this.termsIfTermly(schoolId, year.yearId, feeStructures, context);
     return planProRate(
       feeStructures,
-      { startDate: year.startDate, endDate: year.endDate },
+      { startDate: year.startDate, endDate: year.endDate, ...(terms && { terms }) },
       { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
       { kind: 'label', label: dto.billingPeriod },
     );
+  }
+
+  /** #1515 — the year's terms, read only when a pro-rated termly fee is billed; a failed read is a 503. */
+  private async termsIfTermly(
+    schoolId: string,
+    yearId: string,
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRateTerm[] | undefined> {
+    if (!feeStructures.some(f => f.proRateOnMidTermEntry && f.frequency === 'term')) return undefined;
+    const terms = await this.identityClient.getTermsForYear(schoolId, yearId, context);
+    if (!terms) throw proRateLookupUnavailable('the school\'s terms');
+    return terms;
   }
 
   /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
@@ -3549,7 +3594,7 @@ export class InvoicesService {
       this.readStaffList(schoolId, context, { academicYear: year.name }),
     ]);
     const recurring = catalog.filter((fee) =>
-      (fee.frequency === 'monthly' || fee.frequency === 'quarterly')
+      (fee.frequency === 'monthly' || fee.frequency === 'quarterly' || fee.frequency === 'term')
       && !fee.deletedAt && !fee.isOverride
       && (!month || (fee.effectiveFrom.slice(0, 10) <= month.endDate && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= month.startDate))));
     const active = [...directory].filter(([, d]) => d.status === 'active');

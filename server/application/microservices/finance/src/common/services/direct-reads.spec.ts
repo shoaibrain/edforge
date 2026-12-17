@@ -49,6 +49,24 @@ describe('DirectReads.academicYears (CORE-3.B07)', () => {
   });
 });
 
+describe('DirectReads.termsForYear (#1515)', () => {
+  it('reads the year\'s TERM rows in the caller\'s tenant, leaves out deleted and inactive ones, and orders them', async () => {
+    const term = (termId: string, sequence: number, startDate: string, o: Record<string, unknown> = {}) => ({
+      tenantId: 't1', entityKey: `SCHOOL#school-1#YEAR#ay-1#TERM#${termId}`, entityType: 'TERM', termId, name: termId, sequence, startDate, endDate: startDate, isActive: true, ...o,
+    });
+    const { send, clientFor } = fakeClient([{ Items: [
+      term('final', 3, '2026-12-16T00:00:00.000Z'), term('first', 1, '2026-04-14', { shortName: 'T1' }), term('gone', 2, '2026-08-01', { deletedAt: 'x' }),
+      term('off', 2, '2026-08-02', { isActive: false }), term('second', 2, '2026-08-16'), { entityType: 'TERM', termId: 'broken' },
+    ] }]);
+    const terms = await new DirectReads(clientFor).termsForYear('school-1', 'ay-1', ctx);
+    expect(terms.map((t) => [t.termId, t.sequence, t.startDate])).toEqual([['first', 1, '2026-04-14'], ['second', 2, '2026-08-16'], ['final', 3, '2026-12-16']]);
+    expect(terms[0].shortName).toBe('T1');
+    expect(send.mock.calls[0][0].input ?? send.mock.calls[0][0].params).toMatchObject({
+      ExpressionAttributeValues: { ':tenantId': 't1', ':skPrefix': 'SCHOOL#school-1#YEAR#ay-1#TERM#', ':entityType': 'TERM' },
+    });
+  });
+});
+
 describe('DirectReads enrollment reads (CORE-3.B08)', () => {
   afterEach(() => delete process.env.ACADEMICS_TABLE_NAME);
 

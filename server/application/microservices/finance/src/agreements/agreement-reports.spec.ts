@@ -53,6 +53,16 @@ describe('computeStandard (#1488)', () => {
     expect(out.students[1].lines.map((l) => l.feeStructureId)).toEqual(['annual', 'g9']);
   });
 
+  it('a termly fee is priced once for each school term the agreement touches (#1515)', () => {
+    const schoolTerms = [
+      { startDate: '2026-08-16', endDate: '2026-12-15' }, { startDate: '2026-12-16', endDate: '2027-04-13' }, { startDate: '2027-04-14', endDate: '2027-08-15' },
+    ];
+    const fees = [fee('ex', { feeType: 'examination', frequency: 'term', amount: 600 })];
+    const out = computeStandard({ ...base, studentIds: ['a'], fees, schoolTerms });
+    expect(out.students[0].lines).toEqual([{ feeType: 'examination', feeStructureId: 'ex', rate: 600, frequency: 'term', cycles: 2, amount: 1200 }]);
+    expect(() => computeStandard({ ...base, studentIds: ['a'], fees })).toThrow(/terms/);
+  });
+
   it('a term crossing the year boundary uses each fee only while it runs', () => {
     const fees = [fee('old', { effectiveTo: '2026-12-15' }), fee('new', { effectiveFrom: '2026-12-16', amount: 1200 })];
     const out = computeStandard({ ...base, studentIds: ['a'], fees });

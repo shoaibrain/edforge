@@ -87,7 +87,7 @@ import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCou
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames,
   queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
@@ -1145,7 +1145,7 @@ export class StudentsService {
     };
   }
 
-  /** #1846 — one paged read of the tenant's student-document rows; empty kinds when documents are off for the tenant. */
+  /** #1846 — one read of `STUDENT_DOCUMENT#<id>#` per student on the page, ten at a time; empty kinds when documents are off for the tenant. */
   private async loadDocumentTypes(
     client: DynamoDBDocumentClient,
     schoolId: string,
@@ -1154,12 +1154,18 @@ export class StudentsService {
     context: RequestContext,
   ): Promise<Map<string, StudentDocumentType[]>> {
     if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) return documentTypesByStudent([], schoolId, pageStudentIds, undefined);
-    const rows = await queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
-      const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
-        client, context.tenantId, 'STUDENT_DOCUMENT#', 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
-      );
-      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
-    });
+    const ids = [...pageStudentIds];
+    const rows: DocumentPresenceRow[] = [];
+    for (let i = 0; i < ids.length; i += 10) {
+      const batches = await Promise.all(ids.slice(i, i + 10).map((studentId) =>
+        queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
+            client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        })));
+      for (const b of batches) rows.push(...b);
+    }
     const role = context.role === 'TenantAdmin' ? 'TenantAdmin' : scope.role;
     return documentTypesByStudent(rows, schoolId, pageStudentIds, role);
   }
@@ -2128,20 +2134,23 @@ export class StudentsService {
   ): Promise<void> {
     const gsi1pk = GSIKeyBuilder.schoolScope(tenantId, schoolId);
 
-    // Do NOT add limit: N here. DynamoDB applies Limit BEFORE FilterExpression.
-    // A limit of 1 reads 1 item from the index, filters it, and may return 0
-    // even if matching items exist — producing a false "unique" result.
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      'entityType = :entityType AND studentNumber = :studentNumber',
-      { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
-    );
+    // Every page: DynamoDB stops a Query at 1 MB before the filter runs, and
+    // applies Limit before it too, so one page can miss a match.
+    let taken = false;
+    await forEachQueryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with',
+        'entityType = :entityType AND studentNumber = :studentNumber',
+        { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, (items) => {
+      if (items.length > 0) taken = true;
+      return !taken;
+    });
 
-    if (result.items.length > 0) {
+    if (taken) {
       throw new ConflictException(
         `Student number "${studentNumber}" is already in use at this school`,
       );
