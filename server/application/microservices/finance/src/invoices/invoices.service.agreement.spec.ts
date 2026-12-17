@@ -998,13 +998,49 @@ describe('InvoicesService — agreement pricing (FB-3.3/FB-3.4)', () => {
       const items = dynamoDBClient.transactWrite.mock.calls[0][1] as any[];
       // Lock first so its CancellationReasons index (0) maps deterministically;
       // the standard fee and the fee the agreement replaces each take a period claim.
-      expect(items.map((it) => it.Put.Item.entityType)).toEqual(['AGREEMENT_TERM_LOCK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
-      expect(items.slice(0, 4).every((it) => it.Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
-      expect(items.slice(2, 4).map((it) => it.Put.Item.entityKey).sort()).toEqual([
+      expect(items.map((it) => it.Put?.Item.entityType ?? 'CHECK')).toEqual(['AGREEMENT_TERM_LOCK', 'CHECK', 'INVOICE_NUMBER', 'INVOICE_PERIOD', 'INVOICE_PERIOD', 'INVOICE']);
+      expect([0, 2, 3, 4].every((i) => items[i].Put.ConditionExpression === 'attribute_not_exists(entityKey)')).toBe(true);
+      expect(items.slice(3, 5).map((it) => it.Put.Item.entityKey).sort()).toEqual([
         `INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-1#2083-03`,
         `INVOICE_PERIOD#${SCHOOL_ID}#${STUDENT_ID}#fs-2#2083-03`,
       ]);
-      expect(items[4].Put.Item).toBe(putEntity());
+      expect(items[5].Put.Item).toBe(putEntity());
+    });
+
+    it('checks the pricing agreement row is unchanged in the same transaction', async () => {
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+      const check = (dynamoDBClient.transactWrite.mock.calls[0][1] as any[]).find((it) => it.ConditionCheck)!.ConditionCheck;
+      expect(check.Key.entityKey).toBe(`AGREEMENT#${SCHOOL_ID}#agr-1`);
+      expect(check.ConditionExpression).toBe(
+        'version = :agreementVersion AND #agreementStatus = :agreementStatus AND effectiveTo = :agreementEffectiveTo AND attribute_not_exists(pricesUntil)',
+      );
+      expect(check.ExpressionAttributeValues).toMatchObject({ ':agreementStatus': 'active', ':agreementEffectiveTo': '2027-04-13' });
+    });
+
+    it('a version replaced from a later date is checked on its pricesUntil too', async () => {
+      agreementResolver.getActiveAgreementForStudent.mockResolvedValue({
+        agreement: fixedTotalAgreement({ status: 'superseded', pricesUntil: '2027-01-14' }),
+        allocationForStudent: 12000,
+      });
+
+      await service.generate(SCHOOL_ID, makeDto(), ctx);
+
+      const check = (dynamoDBClient.transactWrite.mock.calls[0][1] as any[]).find((it) => it.ConditionCheck)!.ConditionCheck;
+      expect(check.ConditionExpression).toContain('pricesUntil = :agreementPricesUntil');
+      expect(check.ExpressionAttributeValues).toMatchObject({ ':agreementStatus': 'superseded', ':agreementPricesUntil': '2027-01-14' });
+    });
+
+    it('an agreement edited between the read and the write → 409 AGREEMENT_CHANGED_DURING_BILLING, nothing written', async () => {
+      const cancelErr: any = new Error('transaction cancelled');
+      cancelErr.name = 'TransactionCanceledException';
+      cancelErr.CancellationReasons = [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }];
+      dynamoDBClient.transactWrite.mockRejectedValue(cancelErr);
+
+      await expect(service.generate(SCHOOL_ID, makeDto(), ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AGREEMENT_CHANGED_DURING_BILLING', agreementId: 'agr-1' }),
+      });
+      expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
     });
 
     it('lock key + fields derive from (schoolId, studentId, agreementChainId); TTL is a positive epoch second', async () => {

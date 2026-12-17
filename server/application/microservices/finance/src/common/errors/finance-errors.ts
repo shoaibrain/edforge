@@ -275,6 +275,8 @@ export const FinanceErrors = {
   // #1489 — an agreement change dated on or before a bill the chain already priced.
   CHANGE_BEFORE_LAST_BILL: 'CHANGE_BEFORE_LAST_BILL',
   AGREEMENT_CHANGE_REASON_REQUIRED: 'AGREEMENT_CHANGE_REASON_REQUIRED',
+  // The pricing agreement row changed between the read and the invoice's transaction.
+  AGREEMENT_CHANGED_DURING_BILLING: 'AGREEMENT_CHANGED_DURING_BILLING',
   // A payment list given more than one of studentId, familyId and search.
   PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
