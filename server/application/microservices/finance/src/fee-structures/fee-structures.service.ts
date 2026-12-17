@@ -1126,6 +1126,7 @@ export class FeeStructuresService {
       ]);
     } catch (err) {
       if (isConditionalCancel(err)) {
+        if (raced) this.logger.warn(`Price change rollback lost its condition for fee ${version.feeStructureId}; the raced change stays scheduled`);
         throw notCurrent(version.feeStructureId, 'This fee was changed since it was opened. Reload it and try again.');
       }
       throw err;

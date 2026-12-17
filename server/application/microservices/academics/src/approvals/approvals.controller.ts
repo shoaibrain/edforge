@@ -6,7 +6,8 @@ import type { ApprovalInboxResponseDto } from '@aibrains/shared-types';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import type { RequestContext } from '../common/entities';
 import { ApprovalsInboxService } from './approvals-inbox.service';
-import { ApprovalsNudgesService, type MarksNudgeRequest, type NudgeOutcome } from './approvals-nudges.service';
+import { ApprovalNudgeRequestDtoZ } from '../common/dto/zod-dtos';
+import { ApprovalsNudgesService, type NudgeOutcome } from './approvals-nudges.service';
 
 /** #1601 — GET /academics/approvals/inbox?schoolId= ("Needs you"); staff of the school only, flag `acadApprovalsInbox`. */
 @Controller('academics/approvals')
@@ -34,17 +35,17 @@ export class ApprovalsController {
   @UseGuards(AcademicAggregatesStaffOnlyGuard)
   async nudge(
     @Query('schoolId') schoolId: string,
-    @Body() body: Omit<MarksNudgeRequest, 'schoolId'>,
+    @Body() body: ApprovalNudgeRequestDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<{ results: NudgeOutcome[] }> {
     if (!schoolId) throw new BadRequestException({ code: 'SCHOOL_ID_REQUIRED', message: 'schoolId query parameter is required' });
     return this.nudgesService.nudgeMarks({
       schoolId,
-      reason: body?.reason,
-      examId: body?.examId,
-      academicYearId: body?.academicYearId,
-      sectionIds: Array.isArray(body?.sectionIds) ? body.sectionIds.filter((id): id is string => typeof id === 'string') : [],
+      reason: body.reason,
+      examId: body.examId,
+      academicYearId: body.academicYearId,
+      sectionIds: body.sectionIds,
     }, this.context(tenant, req));
   }
 
