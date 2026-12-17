@@ -50,6 +50,7 @@ function harness(opts: { students?: Record<string, string | null>; today?: strin
     getClient: jest.fn().mockResolvedValue({}),
     getTableName: jest.fn().mockReturnValue('edforge-finance-test'),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (table.has(key) ? { ...table.get(key) } : null)),
+    batchGetItems: jest.fn(async (_c: unknown, keys: { entityKey: string }[]) => keys.filter(k => table.has(k.entityKey)).map(k => ({ ...table.get(k.entityKey) }))),
     putItemWithAudit: jest.fn(async (_c: unknown, item: any, audit: any, condition?: string) => {
       if (condition === 'attribute_not_exists(entityKey)' && table.has(item.entityKey)) throw new Error('ConditionalCheckFailed');
       table.set(item.entityKey, { ...item });
@@ -61,6 +62,16 @@ function harness(opts: { students?: Record<string, string | null>; today?: strin
       applyUpdate(item, expr, values, names);
       audits.push(audit.Put.Item);
       return { ...item };
+    }),
+    transactWrite: jest.fn(async (_c: unknown, items: any[]) => {
+      for (const it of items) {
+        if (it.Update && it.Update.ConditionExpression === '#v = :current' && table.get(it.Update.Key.entityKey)?.version !== it.Update.ExpressionAttributeValues[':current']) throw new Error('Conflict');
+      }
+      for (const it of items) {
+        if (it.Put && String(it.Put.Item.entityKey).startsWith('AUDIT#')) audits.push(it.Put.Item);
+        else if (it.Put) table.set(it.Put.Item.entityKey, { ...it.Put.Item });
+        if (it.Update) applyUpdate(table.get(it.Update.Key.entityKey)!, it.Update.UpdateExpression, it.Update.ExpressionAttributeValues, it.Update.ExpressionAttributeNames);
+      }
     }),
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
       items: [...table.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => ({ ...v })),
@@ -328,7 +339,7 @@ describe('#1947 residential stay periods', () => {
     const { service, row } = harness();
     await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [open('s-1', 'fs-hostel', '2026-09-01', R2)] }, ctx);
     const late = { ...open('s-1', 'fs-hostel', '2026-04-01', R1), effectiveTo: '2026-06-15' };
-    expect(await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [late] }, ctx)).toEqual({ changed: 0, unchanged: 1 });
+    expect(await service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [late] }, ctx)).toEqual({ changed: 1, unchanged: 0 });
     expect(row('s-1', 'fs-hostel')).toMatchObject({ status: 'active', effectiveFrom: '2026-09-01', residencyId: R2 });
   });
 
@@ -338,5 +349,47 @@ describe('#1947 residential stay periods', () => {
     await service.bulk(SCHOOL_ID, 'fs-hostel', { action: 'assign', studentIds: ['s-1'], effectiveFrom: '2026-05-01' } as any, ctx);
     expect(row('s-1', 'fs-hostel')).toMatchObject({ effectiveFrom: '2026-05-01' });
     expect(row('s-1', 'fs-hostel')!.residencyId).toBeUndefined();
+  });
+});
+
+describe('#1947 earlier periods are kept, never overlapped', () => {
+  const p = (residencyId: string, effectiveFrom: string, effectiveTo?: string) => ({ residencyId, studentId: 's-1', feeStructureId: 'fs-hostel', effectiveFrom, ...(effectiveTo ? { effectiveTo } : {}) });
+  const apply = (svc: FeeAssignmentsService, ...periods: any[]) => svc.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods }, ctx);
+  const covered = async (h: ReturnType<typeof harness>, date: string) => {
+    const one = await new FeeAssignmentResolver(h.dynamoDBClient as any).assignedFeeIdsForStudent(SCHOOL_ID, 's-1', [HOSTEL as any], date, ctx);
+    const bulk = await new FeeAssignmentResolver(h.dynamoDBClient as any).seedForFees(SCHOOL_ID, [HOSTEL as any], date, ctx);
+    expect(bulk.get('s-1')?.has('fs-hostel') ?? false).toBe(one.has('fs-hostel'));
+    return one.has('fs-hostel');
+  };
+
+  it('a stay in the same fee after a gap keeps the earlier stay billable for its own dates only', async () => {
+    const h = harness();
+    await apply(h.service, p('r-1', '2026-04-01', '2026-06-30'));
+    await apply(h.service, p('r-3', '2026-09-01'));
+    expect(h.row('s-1', 'fs-hostel')).toMatchObject({ effectiveFrom: '2026-09-01', residencyId: 'r-3', earlierPeriods: true });
+    expect(h.table.get('FEE_ASSIGNMENT#school-a#fs-hostel#s-1#2026-04-01')).toMatchObject({ entityType: 'FEE_ASSIGNMENT_PERIOD', effectiveTo: '2026-06-30', residencyId: 'r-1' });
+    expect(await covered(h, '2026-05-01')).toBe(true);
+    expect(await covered(h, '2026-07-15')).toBe(false);
+    expect(await covered(h, '2026-09-01')).toBe(true);
+    expect((await h.service.listForFee(SCHOOL_ID, 'fs-hostel', 'all', ctx)).items).toHaveLength(1);
+  });
+
+  it('a late send of the earlier stay is kept beside the later one, once', async () => {
+    const h = harness();
+    await apply(h.service, p('r-3', '2026-09-01'));
+    expect(await apply(h.service, p('r-1', '2026-04-01', '2026-06-30'))).toEqual({ changed: 1, unchanged: 0 });
+    expect(await apply(h.service, p('r-1', '2026-04-01', '2026-06-30'))).toEqual({ changed: 0, unchanged: 1 });
+    expect(h.row('s-1', 'fs-hostel')).toMatchObject({ effectiveFrom: '2026-09-01', residencyId: 'r-3' });
+    expect(await covered(h, '2026-05-01')).toBe(true);
+    // An older period that would overlap the later one is stale and dropped.
+    expect(await apply(h.service, p('r-0', '2026-03-01', '2026-09-15'))).toEqual({ changed: 0, unchanged: 1 });
+  });
+
+  it('a hand assignment after an ended one keeps the ended period too', async () => {
+    const h = harness();
+    await h.service.bulk(SCHOOL_ID, 'fs-bus', { action: 'assign', studentIds: ['s-1'], effectiveFrom: '2026-04-01', effectiveTo: '2026-05-31' } as any, ctx);
+    await h.service.bulk(SCHOOL_ID, 'fs-bus', { action: 'assign', studentIds: ['s-1'], effectiveFrom: '2026-08-01' } as any, ctx);
+    expect(h.row('s-1')).toMatchObject({ effectiveFrom: '2026-08-01', earlierPeriods: true });
+    expect(h.table.get('FEE_ASSIGNMENT#school-a#fs-bus#s-1#2026-04-01')).toMatchObject({ effectiveTo: '2026-05-31' });
   });
 });
