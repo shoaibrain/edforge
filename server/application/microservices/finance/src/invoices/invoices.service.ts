@@ -23,6 +23,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { SequenceService } from '../common/services/sequence.service';
 import { FeeStructuresService } from '../fee-structures/fee-structures.service';
+import { billDateOf, withPriceOn } from '../fee-structures/price-schedule';
 import {
   feeRestrictsEnrollmentType,
   isOptInFee,
@@ -58,7 +59,7 @@ import { addMoney, cmpMoney, fromPaisa, round2 as roundMoney, subMoney, sumMoney
 import { requestHash } from '../common/utils/request-hash';
 import { invoiceAmountCredited, invoiceAmountDue, settledStatus } from '../common/utils/invoice-amounts';
 import { reverseCounterDiscount, type CounterDiscountPlan } from './counter-discount';
-import { needsProRate, periodRangeOf, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal, type ProRateTerm } from '../common/services/pro-rate.service';
+import { needsProRate, periodRangeOf, planProRate, type ProRateDiscount, type ProRatePlan, type ProRateRefusal, type ProRateTerm, type ProRateYear } from '../common/services/pro-rate.service';
 import {
   AgreementResolverService,
   AgreementResolutionMemo,
@@ -2259,17 +2260,18 @@ export class InvoicesService {
 
     // 1. Fetch fee structures
     const requestedIds = new Set(dto.feeStructureIds);
-    const feeStructures = opts.feeStructures
+    const loadedFees = opts.feeStructures
       ? opts.feeStructures.filter(fs => requestedIds.has(fs.feeStructureId))
       : await this.feeStructuresService.getByIds(schoolId, dto.feeStructureIds, context);
 
-    if (feeStructures.length !== dto.feeStructureIds.length) {
-      const foundIds = new Set(feeStructures.map(f => f.feeStructureId));
+    if (loadedFees.length !== dto.feeStructureIds.length) {
+      const foundIds = new Set(loadedFees.map(f => f.feeStructureId));
       const missing = dto.feeStructureIds.filter(id => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
     const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
 
     // 1a. Opt-in fees (#1589) bill only a student assigned on the billing
@@ -2611,6 +2613,49 @@ export class InvoicesService {
       { joinDate: enrollment.entryDate, enrollmentType: enrollment.enrollmentType, entrySource: enrollment.entrySource },
       { kind: 'label', label: dto.billingPeriod },
     );
+  }
+
+  /**
+   * #1512 — each fee at the price in force on the bill's period (its first
+   * day; the bill's date when it names no period), so a price that changes
+   * from a date bills the old price before it and the new one from it. Only
+   * fees with a `priceSchedule` are touched; the fee's id stays the same.
+   */
+  private async pricesInForce(
+    schoolId: string,
+    fees: FeeStructureEntity[],
+    dto: { academicYear?: string; billingPeriod?: string; issuedDate?: string },
+    context: RequestContext,
+  ): Promise<FeeStructureEntity[]> {
+    const scheduled = fees.filter(f => f.priceSchedule?.length);
+    if (scheduled.length === 0) return fees;
+    const billDate = (dto.issuedDate || await this.schoolToday(context)).slice(0, 10);
+    let year: ProRateYear | undefined;
+    if (dto.billingPeriod?.trim()) {
+      const years = await this.identityClient.getAcademicYears(schoolId, context);
+      if (!years) throw proRateLookupUnavailable('the school\'s academic years');
+      const label = dto.academicYear ?? scheduled[0].academicYear;
+      const found = years.find(y => y.yearId === label || sameYear(y.name, label));
+      if (found?.startDate && found.endDate) {
+        year = { startDate: found.startDate.slice(0, 10), endDate: found.endDate.slice(0, 10) };
+        if (scheduled.some(f => f.frequency === 'term')) {
+          const terms = await this.identityClient.getTermsForYear(schoolId, found.yearId, context);
+          if (!terms) throw proRateLookupUnavailable('the school\'s terms');
+          year.terms = terms;
+        }
+      }
+    }
+    const on = billDateOf(dto.billingPeriod, billDate, year);
+    if (!on) {
+      throw new BadRequestException({
+        code: FinanceErrors.FEE_PRICE_PERIOD_UNKNOWN,
+        message:
+          `The price of ${scheduled.map(f => `"${f.name}"`).join(', ')} changes on a date, and "${dto.billingPeriod}" ` +
+          'names no month or term of the year. Name the period as a month or term so the right price is billed.',
+        params: { feeStructureIds: scheduled.map(f => f.feeStructureId) },
+      });
+    }
+    return fees.map(f => withPriceOn(f, on));
   }
 
   /** #1515 — the year's terms, read only when a pro-rated termly fee is billed; a failed read is a 503. */
@@ -6746,18 +6791,19 @@ export class InvoicesService {
 
     // 1. Fee structures (caller may have pre-fetched, but we re-validate
     // shape against the dto here; the per-job cache lives in the worker).
-    const feeStructures = await this.feeStructuresService.getByIds(
+    const loadedFees = await this.feeStructuresService.getByIds(
       schoolId,
       dto.feeStructureIds,
       context,
     );
-    if (feeStructures.length !== dto.feeStructureIds.length) {
-      const foundIds = new Set(feeStructures.map((f) => f.feeStructureId));
+    if (loadedFees.length !== dto.feeStructureIds.length) {
+      const foundIds = new Set(loadedFees.map((f) => f.feeStructureId));
       const missing = dto.feeStructureIds.filter((id) => !foundIds.has(id));
       throw new NotFoundException(`Fee structures not found: ${missing.join(', ')}`);
     }
-    await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
-    assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
+    await this.assertBillable(schoolId, loadedFees, dto.academicYear, context);
+    assertPeriodForPeriodicFees(loadedFees, dto.billingPeriod);
+    const feeStructures = await this.pricesInForce(schoolId, loadedFees, dto, context);
     const oversized = discountsExceedingLine(feeStructures, dto.discounts);
     if (oversized) throw oversized.error;
 
