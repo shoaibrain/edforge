@@ -5,7 +5,7 @@
  */
 import { MESSAGE_FANOUT, processDeliveryChunk, type DeliveryChunkMessage } from '../delivery/message-delivery';
 import {
-  SYSTEM_BODY_MAX, SystemInboxAdapter, SystemMessageError, SystemMessagesService, systemSendId, validateSystemMessage,
+  SYSTEM_BODY_MAX, SYSTEM_MESSAGE_RETENTION_DAYS, SystemInboxAdapter, SystemMessageError, SystemMessagesService, systemSendId, validateSystemMessage,
   type SystemMessageInput,
 } from './system-messages.service';
 
@@ -107,6 +107,7 @@ describe('SystemMessagesService.send', () => {
     expect(ddb.transactWrite.mock.calls[0][1]).toHaveLength(2);
     const msg = rows.get(`SYS_MSG#${SCHOOL}#${r.sendId}`)!;
     expect(msg).toMatchObject({ entityType: 'SYS_MSG', title: 'Bus 4 is late', channels: ['in_app'], recipientCount: 2, source: 'transport.bus_alert' });
+    expect(msg.ttl).toBe(Math.floor(NOW.getTime() / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400);
     const outbox = [...rows.values()].find((x) => x.entityType === 'OUTBOX')!;
     expect(outbox).toMatchObject({ kind: MESSAGE_FANOUT, payload: { schoolId: SCHOOL, sendRef: `send:${r.sendId}`, recipients: [G(1), G(2)], channels: ['in_app'] } });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ entityKey: outbox.entityKey }), NOW);
@@ -167,6 +168,9 @@ describe('in-app delivery and the inbox', () => {
 
     const marker = rows.get(`MSG_DELIVERY#${SCHOOL}#send:${first.sendId}#${G(1)}`)!;
     expect(marker.outcomes.in_app.status).toBe('sent');
+    expect(marker.ttl).toBe(Math.floor(Date.parse('2026-12-17T10:01:00.000Z') / 1000) + 400 * 86_400);
+    const inboxRow = [...rows.values()].find((r) => r.entityType === 'SYS_INBOX' && r.sendId === first.sendId && r.party === G(1))!;
+    expect(inboxRow.ttl).toBe(Math.floor(Date.parse('2026-12-17T10:01:00.000Z') / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400);
     expect(marker.outcomes.push).toMatchObject({ status: 'skipped', reason: 'channel_unavailable' });
   });
 

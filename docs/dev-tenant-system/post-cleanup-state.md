@@ -6,21 +6,21 @@ status: Sprint 0.5 closed; prod has only Saraswati live
 
 # T0.13 — Post-Cleanup State Verification
 
-## Final state — prod ap-south-1 (account 257526644020)
+## Final state — prod ap-south-1 (account 000000000000)
 
 ### Active tenants
 
 | Tenant | tenantId | Archetype | Status |
 |---|---|---|---|
-| **saraswatiboardingschool** | `34f49822-ae1d-4188-95f0-04e14bc6c662` | PABSON | **LIVE — pilot** (untouched throughout Sprint 0.5) |
+| **saraswatiboardingschool** | `11111111-1111-4111-8111-000000000006` | PABSON | **LIVE — pilot** (untouched throughout Sprint 0.5) |
 
 ### Deprovisioned tenants (audit rows preserved)
 
 | Tenant | tenantId | DDB data | Cognito | SNS | SBT audit |
 |---|---|---|---|---|---|
-| usbasicfoundationtenant | `34392ed6-2e51-4fc8-ae2c-242eb5710e40` | 0 rows ✓ | group missing ✓ | topic gone ✓ | sbtaws_active=false, registrationStatus="Deleted" ✓ |
-| rainshoaiborg | `fc9ea1c1-1cc2-45b3-b8c4-7e953e8e30d7` | 0 rows ✓ | group missing ✓ | topic gone ✓ | sbtaws_active=false, registrationStatus="" ⚠️ (SBT crashed mid-run) |
-| prodtestadmin | `04ce4a00-c39a-4185-afd4-6e764ef44647` | 0 rows ✓ | group missing ✓ | (never had topic) ✓ | sbtaws_active=false, registrationStatus="" ⚠️ (SBT crashed mid-run) |
+| usbasicfoundationtenant | `11111111-1111-4111-8111-000000000005` | 0 rows ✓ | group missing ✓ | topic gone ✓ | sbtaws_active=false, registrationStatus="Deleted" ✓ |
+| rainshoaiborg | `11111111-1111-4111-8111-00000000001a` | 0 rows ✓ | group missing ✓ | topic gone ✓ | sbtaws_active=false, registrationStatus="" ⚠️ (SBT crashed mid-run) |
+| prodtestadmin | `11111111-1111-4111-8111-000000000002` | 0 rows ✓ | group missing ✓ | (never had topic) ✓ | sbtaws_active=false, registrationStatus="" ⚠️ (SBT crashed mid-run) |
 
 ### Saraswati control check
 
@@ -35,9 +35,9 @@ cognito group users          1                                                  
 ### Surviving SNS topics (correct end state)
 
 ```
-arn:aws:sns:ap-south-1:257526644020:edforge-alerts-operator              (operator-level — preserve)
-arn:aws:sns:ap-south-1:257526644020:edforge-alerts-tenant-34f49822-...   (Saraswati — preserve)
-arn:aws:sns:ap-south-1:257526644020:edforge-provisioning-alerts          (operator-level — preserve)
+arn:aws:sns:ap-south-1:000000000000:edforge-alerts-operator              (operator-level — preserve)
+arn:aws:sns:ap-south-1:000000000000:edforge-alerts-tenant-34f49822-...   (Saraswati — preserve)
+arn:aws:sns:ap-south-1:000000000000:edforge-provisioning-alerts          (operator-level — preserve)
 ```
 
 ## Cleanup tally
@@ -92,7 +92,7 @@ Now trivial. One row to update:
 ```bash
 AWS_PROFILE=prod aws dynamodb update-item \
   --table-name edforge-identity-basic --region ap-south-1 \
-  --key '{"tenantId":{"S":"34f49822-ae1d-4188-95f0-04e14bc6c662"},"entityKey":{"S":"METADATA"}}' \
+  --key '{"tenantId":{"S":"11111111-1111-4111-8111-000000000006"},"entityKey":{"S":"METADATA"}}' \
   --update-expression "SET tenantTag = :t" \
   --condition-expression "attribute_not_exists(tenantTag)" \
   --expression-attribute-values '{":t":{"S":"production"}}'

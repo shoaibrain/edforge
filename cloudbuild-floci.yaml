@@ -3,6 +3,9 @@
 # Floci inside the build and runs scripts/floci/isolation-suite.sh. No AWS
 # account or credential is used: every AWS client is pinned to the emulator.
 #
+# After the suite it runs four Core integration specs against the same emulator;
+# they need an AWS endpoint on LOCALSTACK_ENDPOINT and fail without one.
+#
 # Runs on the default machine type (no machineType), so it stays in the
 # default pool and adds no paid resource. A run takes about 15 to 20 minutes
 # (npm ci, bundles, synth, deploy, suite); nightly, that is about 600 build
@@ -40,6 +43,7 @@ steps:
         npm --workspace=packages/pdf-renderer run build
         bash scripts/floci/up.sh
         bash scripts/floci/isolation-suite.sh
+        LOCALSTACK_ENDPOINT="$$FLOCI_URL" npm --workspace=application run test:integration -- core/email-sync core/staff-assignment-rows core/version-check core/portal-access-lifecycle
 
 options:
   logging: CLOUD_LOGGING_ONLY
