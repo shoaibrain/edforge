@@ -97,6 +97,7 @@ import { SectionAttendanceModule } from '../section-attendance/section-attendanc
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { MarksLeftService } from '../dashboard/marks-left.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentsModule } from '../students/students.module';
 import { PromotionRulesModule } from '../promotion-rules/promotion-rules.module';
@@ -548,6 +549,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('imports', DashboardModule)).toContain(AttendanceModule);
       expect(Reflect.getMetadata('exports', AttendanceModule)).toContain(AttendanceService);
       expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(AttendanceService);
+    });
+
+    it('DashboardModule provides the MarksLeftService its include=marksLeft uses (#1612)', () => {
+      expect(getModuleProviders(DashboardModule)).toContain(MarksLeftService);
+      expect(Reflect.getMetadata('design:paramtypes', DashboardService)).toContain(MarksLeftService);
+      expect(Reflect.getMetadata('design:paramtypes', MarksLeftService)).toEqual([DynamoDBClientService]);
     });
   });
 

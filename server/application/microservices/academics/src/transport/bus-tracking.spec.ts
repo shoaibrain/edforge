@@ -157,6 +157,29 @@ describe('BusTrackingService', () => {
     expect(await code(build({ ...rows, [TransportKeys.route(SCHOOL, ROUTE)]: route({ isActive: false }) }).service.startTrip(ROUTE, body, ctx))).toBe('TRANSPORT_ROUTE_NOT_FOUND');
   });
 
+  it('the route\'s new driver takes over a trip still running under the old one; the same driver gets 409', async () => {
+    on();
+    const rows = { [TransportKeys.route(SCHOOL, ROUTE)]: route(), [BusKeys.consent(SCHOOL, DRIVER)]: consent(), [BusKeys.live(SCHOOL, ROUTE)]: live({ driverStaffId: OTHER, driverUserId: 'old-driver' }) };
+    const { service, audit } = build(rows);
+    const trip = await service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'from_school' }, ctx);
+    expect(trip.tripId).not.toBe(TRIP);
+    const put = audit.commit.mock.calls[0][2][0].Put;
+    expect(put.ConditionExpression).toBe('tripId = :old');
+    expect(put.ExpressionAttributeValues).toEqual({ ':old': TRIP });
+    expect(put.Item).toMatchObject({ driverStaffId: DRIVER, driverUserId: 'driver-user' });
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_TRIP_HANDED_OVER', before: { tripId: TRIP, driverStaffId: OTHER } });
+    // The old driver's phone no longer matches the trip.
+    const after = build({ [BusKeys.live(SCHOOL, ROUTE)]: put.Item });
+    expect(await code(after.service.recordLocations(ROUTE, TRIP, { schoolId: SCHOOL, fixes: [{ latitude: 28, longitude: 80, recordedAt: secondsAgo(5) }] } as any, { ...ctx, userId: 'old-driver' }))).toBe('TRANSPORT_TRIP_ENDED');
+
+    const same = build({ ...rows, [BusKeys.live(SCHOOL, ROUTE)]: live() }, { commitError: cancelled(0) });
+    expect(await code(same.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx))).toBe('TRANSPORT_TRIP_RUNNING');
+    expect(same.audit.commit.mock.calls[0][2][0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey) OR #ttl <= :now');
+    const expired = build({ ...rows, [BusKeys.live(SCHOOL, ROUTE)]: live({ driverStaffId: OTHER, startedAt: secondsAgo(TRIP_MAX_HOURS * 3600 + 5) }) });
+    await expired.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx);
+    expect(expired.audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_TRIP_STARTED' });
+  });
+
   it('a ping keeps only the newest fix, conditioned on the trip, the driver and being newer', async () => {
     on();
     const { service, send, audit } = build({ [BusKeys.live(SCHOOL, ROUTE)]: live() });
