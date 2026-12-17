@@ -54,4 +54,16 @@ describe('PermissionGuard — residence warden access (#1947)', () => {
     wardens.grants.mockRejectedValue(new Error('down'));
     await expect(guard().canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('a cached refusal still meets the archived-school check before any grant', async () => {
+    const g = guard();
+    wardens.grants.mockResolvedValue(false);
+    await expect(g.canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
+    // The refusal is now cached; the school is archived meanwhile, as another write learned.
+    (g as any).rememberSchoolArchived('t1', SCHOOL, true);
+    wardens.grants.mockClear().mockResolvedValue(true);
+    await expect(g.canActivate(ctx())).rejects.toMatchObject({ response: { code: 'SCHOOL_ARCHIVED' } });
+    expect(wardens.grants).not.toHaveBeenCalled();
+    expect(identity.checkPermission).toHaveBeenCalledTimes(1);
+  });
 });
