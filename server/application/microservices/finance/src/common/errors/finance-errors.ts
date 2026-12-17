@@ -131,6 +131,8 @@ export const FinanceErrors = {
   GATEWAY_NOT_ENABLED: 'GATEWAY_NOT_ENABLED',
   GATEWAY_VERIFICATION_FAILED: 'GATEWAY_VERIFICATION_FAILED',
   GATEWAY_AMOUNT_MISMATCH: 'GATEWAY_AMOUNT_MISMATCH',
+  GATEWAY_CONFIG_INVALID: 'GATEWAY_CONFIG_INVALID',
+  GATEWAY_CREDENTIALS_MISSING: 'GATEWAY_CREDENTIALS_MISSING',
 
   // Fee structure errors
   FEE_STRUCTURE_NOT_FOUND: 'FEE_STRUCTURE_NOT_FOUND',
@@ -149,6 +151,15 @@ export const FinanceErrors = {
   // #1518 — no due date typed and none of the billed fees has a dueDateRule (400).
   DUE_DATE_REQUIRED: 'DUE_DATE_REQUIRED',
   BILLING_HISTORY_TOO_LARGE: 'BILLING_HISTORY_TOO_LARGE',
+  // #1512 — a price change from a future date while another is still waiting
+  // for its date; cancel that one first (409).
+  FEE_PRICE_CHANGE_PENDING: 'FEE_PRICE_CHANGE_PENDING',
+  // #1512 — the fee was already billed for a period on or after the new
+  // price's date, so that bill would keep the old price (409).
+  FEE_PRICE_CHANGE_BILLED: 'FEE_PRICE_CHANGE_BILLED',
+  // #1512 — the fee's price changes on a date and the billing period does not
+  // name a month or term of the year, so the price in force is unknown (400).
+  FEE_PRICE_PERIOD_UNKNOWN: 'FEE_PRICE_PERIOD_UNKNOWN',
 
   // Account errors
   ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
@@ -272,6 +283,11 @@ export const FinanceErrors = {
   AGREEMENT_HAS_OPEN_BALANCE: 'AGREEMENT_HAS_OPEN_BALANCE',
   AGREEMENT_MISTAKE_AFTER_BILLING: 'AGREEMENT_MISTAKE_AFTER_BILLING',
   PAID_AHEAD_DECISION_REQUIRED: 'PAID_AHEAD_DECISION_REQUIRED',
+  // #1489 — an agreement change dated on or before a bill the chain already priced.
+  CHANGE_BEFORE_LAST_BILL: 'CHANGE_BEFORE_LAST_BILL',
+  AGREEMENT_CHANGE_REASON_REQUIRED: 'AGREEMENT_CHANGE_REASON_REQUIRED',
+  // The pricing agreement row changed between the read and the invoice's transaction.
+  AGREEMENT_CHANGED_DURING_BILLING: 'AGREEMENT_CHANGED_DURING_BILLING',
   // A payment list given more than one of studentId, familyId and search.
   PAYMENT_FILTER_CONFLICT: 'PAYMENT_FILTER_CONFLICT',
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
