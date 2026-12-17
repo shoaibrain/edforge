@@ -17,6 +17,7 @@ import {
   hasDescriptor,
   type Archetype as PdfArchetype,
   type DocType,
+  type SchoolBrandingSource,
 } from '@aibrains/pdf-renderer';
 // NOTE: `getDescriptor` / `hasDescriptor` are runtime imports, so academics
 // bundles @react-pdf transitively through @aibrains/pdf-renderer (~3 MB).
@@ -232,15 +233,8 @@ export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
 
 /** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
 export interface SchoolBrandingFetchResponse {
-  branding: {
-    formalName?: string;
-    addressLines?: string[];
-    phone?: string;
-    email?: string;
-    tagline?: string;
-    colorPalette?: { primary: string; accent: string };
-  } | null;
-  urls?: { logo?: string; principalSignature?: string };
+  branding: (NonNullable<SchoolBrandingSource['branding']> & { brandingVersionId?: string }) | null;
+  urls?: SchoolBrandingSource['urls'];
 }
 
 /**

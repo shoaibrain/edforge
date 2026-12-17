@@ -140,7 +140,7 @@ export class SeatPlanService {
       after: { ...(date && { date }), roomIds, students: candidates.length },
     }]);
 
-    const look = await this.documents.look(schoolId, context);
+    const look = await this.documents.look(schoolId, context, 'SEAT_PLAN');
     const buffer = await renderSeatPlanPdf({
       data: { examName: exam.examName, ...(date && { date }), rooms: plan },
       template: look.template,

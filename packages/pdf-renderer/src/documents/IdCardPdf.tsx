@@ -12,6 +12,7 @@ import { Page as RpdfPage, View, Text, Image, StyleSheet, renderToBuffer } from 
 import { Document } from '../primitives/Document';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate } from '../core/format';
+import { principalSignatureOf } from '../core/school-paper';
 import { pickFontFamily, type ImageSource } from '../core/fonts';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS } from '../core/theme';
@@ -117,7 +118,7 @@ function Front({ card, data, template, branding, lang, fill }: { card: IdCardDat
 
 function Back({ card, data, template, branding, lang, fill }: { card: IdCardData; lang: Lang; fill?: boolean } & Props) {
   const address = template.brandingOverrides?.addressLines ?? branding.addressLines ?? [];
-  const signature = template.brandingOverrides?.principalSignatureSrc ?? branding.principalSignatureSrc;
+  const signature = template.brandingOverrides?.principalSignatureSrc ?? principalSignatureOf(branding);
   const guardian = [card.guardianName, card.guardianPhone].filter(Boolean).join(', ');
   const signatory = data.signatoryTitle ?? label('principal', lang);
   return (

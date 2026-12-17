@@ -185,7 +185,7 @@ export class InvigilationRosterService {
       after: { roomIds, staffIds: people.map((p) => p.staffId), perRoom: query.perRoom, sittings: sittings.length, staffOnLeave: leave.size, ...(query.from && { from: query.from }), ...(query.to && { to: query.to }) },
     }]);
 
-    const look = await this.documents.look(schoolId, context);
+    const look = await this.documents.look(schoolId, context, 'INVIGILATION_ROSTER');
     const buffer = await renderInvigilationRosterPdf({
       data: { examName: exam.examName, duties, load: people.map((p) => ({ name: p.name, duties: load.get(p.staffId) ?? 0 })) },
       template: look.template,

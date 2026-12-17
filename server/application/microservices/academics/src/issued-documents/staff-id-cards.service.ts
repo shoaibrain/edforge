@@ -74,7 +74,7 @@ export class StaffIdCardsService {
 
     const photos = await this.photos(staff, context);
     const [look, years] = await Promise.all([
-      this.documents.look(schoolId, context),
+      this.documents.look(schoolId, context, 'STAFF_ID_CARD'),
       this.identity.getAcademicYears(schoolId, context).catch(() => []),
     ]);
     const cards: IdCardData[] = staff.map((s) => ({

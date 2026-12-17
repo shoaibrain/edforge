@@ -172,3 +172,22 @@ describe('rendering on the school paper', () => {
     expect(isPdf(buffer)).toBe(true);
   }, 30_000);
 });
+
+describe('certificate signatories', () => {
+  const { signatoriesFor } = require('../documents/CertificatePdf');
+  const base = { signatories: [
+    { id: 'principal', role: 'principal', name: 'A', nameNe: 'ए' },
+    { id: 'exam', role: 'exam_controller', name: 'B' },
+  ] } as any;
+  it('puts a typed name on the first signatory and keeps the rest', () => {
+    const out = signatoriesFor(base, { signatories: ['principal', 'exam'] } as any, 'Typed');
+    expect(out.map((s: any) => s.name)).toEqual(['Typed', 'B']);
+    expect(out[0].nameNe).toBeUndefined();
+  });
+  it('gives a typed name its own principal line when none is on file', () => {
+    expect(signatoriesFor({} as any, {} as any, 'Typed')).toEqual([{ id: 'principal', role: 'principal', name: 'Typed' }]);
+  });
+  it('uses the template order', () => {
+    expect(signatoriesFor(base, { signatories: ['exam'] } as any).map((s: any) => s.id)).toEqual(['exam']);
+  });
+});
