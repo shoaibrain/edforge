@@ -31,6 +31,11 @@
  * `RIDE_RETENTION_DAYS`, long enough to answer a guardian's question about a
  * term's trips, short enough not to become a travel history.
  *
+ * Alerts (C4.5): in-app notes to a child's linked guardians when the bus is
+ * near their stop (`NEAR_STOP_METERS`, once per stop per trip), when the child
+ * boards and when they get off. A guardian with a contact restriction gets
+ * none. An alert names the route, the stop or the child, never coordinates.
+ *
  * Rows in the tenant's partition of the academics table; no index:
  * - `TRANSPORT_LOC_CONSENT#{schoolId}#{staffId}`: the driver's current answer;
  * - `TRANSPORT_LIVE#{schoolId}#{routeId}`: the route's trip in progress and its latest fix;
@@ -118,4 +123,27 @@ export function tripOver(startedAt: string, now: Date): boolean {
 
 export function fixStale(recordedAt: string | undefined, now: Date): boolean {
   return !recordedAt || now.getTime() - Date.parse(recordedAt) > STALE_AFTER_SECONDS * 1000;
+}
+
+/** The bus is "near" a stop within this distance of it. */
+export const NEAR_STOP_METERS = 500;
+
+/** Great-circle distance in metres. */
+export function distanceMeters(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLng = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+
+/** The stops with coordinates within `NEAR_STOP_METERS` of the fix. */
+export function stopsNear<S extends { stopId: string; latitude?: number; longitude?: number }>(stops: readonly S[], fix: LocationFix): S[] {
+  return stops.filter((s) => s.latitude !== undefined && s.longitude !== undefined
+    && distanceMeters(fix, { latitude: s.latitude, longitude: s.longitude }) <= NEAR_STOP_METERS);
+}
+
+/** Party keys of the guardians who get a child's bus alerts: linked to a portal user, with no contact restriction. */
+export function alertGuardians(student: { guardians?: Array<{ userId?: string; contactRestricted?: boolean }> }): string[] {
+  return [...new Set((student.guardians ?? []).filter((g) => g.userId && !g.contactRestricted).map((g) => `guardian:${g.userId}`))];
 }

@@ -32,6 +32,7 @@ import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { TransportModule } from '../transport/transport.module';
+import { BusAlertsService } from '../transport/bus-alerts.service';
 import { TransportService } from '../transport/transport.service';
 import { TransportController } from '../transport/transport.controller';
 import { FinanceFeeReader } from '../transport/finance-fee-reader';
@@ -699,7 +700,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
-      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+      expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService]);
+    });
+
+    it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(BusAlertsService);
+      expect(Reflect.getMetadata('imports', TransportModule)).toContain(MessagingModule);
+      expect(Reflect.getMetadata('design:paramtypes', BusAlertsService)).toEqual([DynamoDBClientService, IdentityClientService, SystemMessagesService]);
     });
 
     it('LibraryModule provides the library service with its scope, audit and identity readers (#1936)', () => {
