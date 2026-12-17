@@ -1,7 +1,7 @@
 import { App, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import { EcsDynamoDB } from './ecs-dynamodb';
+import { EcsDynamoDB, TENANT_PREFIXED_INDEXES } from './ecs-dynamodb';
 
 /**
  * The ABAC role of every table-backed service carries the EcsDynamoDB policy
@@ -44,5 +44,25 @@ describe('ABAC table policy', () => {
     expect(s.Action).toEqual(expect.arrayContaining(['dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:ConditionCheckItem']));
     expect(s.Resource).toEqual({ 'Fn::GetAtt': [expect.stringMatching(new RegExp(`^${name}Storage`)), 'Arn'] });
     expect(s.Condition).toEqual(TENANT_BOUND);
+  });
+
+  const indexOf = (r: unknown) => /\/index\/(\w+)"/.exec(JSON.stringify(r))![1];
+
+  it.each(['identity', 'academics', 'finance'])('%s: tenant-prefixed indexes are denied any key outside the tenant prefix', (name) => {
+    const statements = abacStatements(name);
+    const denies = statements.filter((s) => s.Effect === 'Deny');
+    expect(denies).toHaveLength(1);
+    const [deny] = denies;
+    expect(deny.Action).toBe('dynamodb:Query');
+    expect(([] as unknown[]).concat(deny.Resource).map(indexOf).sort()).toEqual([...TENANT_PREFIXED_INDEXES[name]].sort());
+    expect(deny.Condition).toEqual({
+      'ForAnyValue:StringNotLike': {
+        'dynamodb:LeadingKeys': ['TENANT#${aws:PrincipalTag/tenant}', 'TENANT#${aws:PrincipalTag/tenant}#*', 'tenant#${aws:PrincipalTag/tenant}#*'],
+      },
+    });
+  });
+
+  it('a table with no audited index gets no deny', () => {
+    expect(abacStatements('platform').filter((s) => s.Effect === 'Deny')).toHaveLength(0);
   });
 });

@@ -117,6 +117,10 @@ result-cards:publish | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 transport:view | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗
 transport:manage | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 transport:edit | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+library:view | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗
+library:manage | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+library:edit | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+library:approve | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:create | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗

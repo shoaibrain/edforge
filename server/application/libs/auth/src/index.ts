@@ -11,5 +11,6 @@ export * from './tenant-context.interface';
 export * from './decorators/require-permission.decorator';
 export * from './internal-claim-tenant.guard';
 export * from './session-revocation';
+export * from './stable-user-id';
 export * from './plan-gate';
 export * from './student-cap';
