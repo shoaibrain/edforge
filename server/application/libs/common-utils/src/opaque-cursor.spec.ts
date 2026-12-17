@@ -21,7 +21,7 @@ describe('opaque cursors (CORE-13.B09)', () => {
   });
 
   it.each([
-    ['a changed character', (s: string) => s.slice(0, -2) + (s.endsWith('A') ? 'B' : 'A') + s.slice(-1)],
+    ['a changed character', (s: string) => s.slice(0, -2) + (s.at(-2) === 'A' ? 'B' : 'A') + s.slice(-1)],
     ['a truncated cursor', (s: string) => s.slice(0, 20)],
     ['garbage after the prefix', () => 'c1.!!!'],
   ])('%s is a 400 INVALID_CURSOR', (_n, mangle) => {
