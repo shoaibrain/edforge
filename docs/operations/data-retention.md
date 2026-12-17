@@ -22,6 +22,7 @@ past what the school agreed to.
 | Sessions, login history | TTL: session expiry; login history 180 days | Same | Already bounded |
 | Idempotency keys, job rows, locks | TTL (hours to days) | Same | Already bounded |
 | Messaging: system messages (`SYS_MSG#`), in-app inbox rows (`SYS_INBOX#`), delivery markers (`MSG_DELIVERY#`) (#1798) | TTL 400 days from writing | Same | A school year plus a term covers "what did we tell this family"; nudges and bus alerts are written daily and must not pile up |
+| Messaging: staff conversations (`CONV#`, `CONV_MSG#`, `MY_CONV#`, `CONV_CLIENT#`, `CONV_DIRECT#`) (#1798) | TTL 400 days from the last write to each row | Same | A conversation older than the school year plus a term is out of the inbox (idle 90 days is already hidden); rows are written on every message, so a live thread keeps itself |
 
 ## Files (S3)
 

@@ -106,6 +106,11 @@ import {
   messageInboxQuerySchema,
   markSystemMessageReadSchema,
   messagePrefsQuerySchema,
+  conversationListQuerySchema,
+  startConversationSchema,
+  sendConversationMessageSchema,
+  markConversationReadSchema,
+  conversationMessagesQuerySchema,
   updateMessagePrefsSchema,
   pushSubscribeSchema,
   pushUnsubscribeSchema,
@@ -349,6 +354,11 @@ export class SendStaffMessageDtoZ extends createZodDto(sendStaffMessageSchema) {
 export class MessageInboxQueryDtoZ extends createZodDto(messageInboxQuerySchema) {}
 export class SystemInboxQueryDtoZ extends createZodDto(systemInboxQuerySchema) {}
 export class MarkSystemMessageReadDtoZ extends createZodDto(markSystemMessageReadSchema) {}
+export class ConversationListQueryDtoZ extends createZodDto(conversationListQuerySchema) {}
+export class StartConversationDtoZ extends createZodDto(startConversationSchema) {}
+export class SendConversationMessageDtoZ extends createZodDto(sendConversationMessageSchema) {}
+export class MarkConversationReadDtoZ extends createZodDto(markConversationReadSchema) {}
+export class ConversationMessagesQueryDtoZ extends createZodDto(conversationMessagesQuerySchema) {}
 export class MessagePrefsQueryDtoZ extends createZodDto(messagePrefsQuerySchema) {}
 export class UpdateMessagePrefsDtoZ extends createZodDto(updateMessagePrefsSchema) {}
 export class PushSubscribeDtoZ extends createZodDto(pushSubscribeSchema) {}

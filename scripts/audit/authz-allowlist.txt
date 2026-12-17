@@ -212,3 +212,11 @@ PUT /messages/preferences
 GET /messages/push/key
 POST /messages/push/subscriptions
 POST /messages/push/unsubscribe
+# Conversations (#1798): staff-to-staff threads. Authn-only by design: the
+# service resolves the caller's staff party and 404s anyone outside a
+# conversation. Flag acadConversations hides all five (404).
+GET /messages/conversations
+POST /messages/conversations
+GET /messages/conversations/:conversationId/messages
+POST /messages/conversations/:conversationId/messages
+POST /messages/conversations/:conversationId/read

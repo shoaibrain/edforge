@@ -297,3 +297,124 @@ export type PushUnsubscribeDto = z.infer<typeof pushUnsubscribeSchema>;
 
 export const pushKeySchema = z.object({ publicKey: z.string() });
 export type PushKeyDto = z.infer<typeof pushKeySchema>;
+
+/**
+ * #1798 — conversations: direct and group messages at a school. A person in a
+ * conversation is a party: `staff` (a staff id), `guardian` (the guardian's
+ * user id), `student` (a student id) or `office` (the school id). The server
+ * decides who may message whom from live school records, never from the request.
+ */
+export const CONVERSATION_PARTY_KINDS = ['staff', 'guardian', 'student', 'office'] as const;
+export const conversationPartySchema = z.object({
+  kind: z.enum(CONVERSATION_PARTY_KINDS),
+  id: z.string().uuid(),
+});
+export type ConversationPartyDto = z.infer<typeof conversationPartySchema>;
+
+export const CONVERSATION_KINDS = ['direct', 'group'] as const;
+export const MAX_GROUP_PARTIES = 50;
+export const MAX_CONVERSATION_MESSAGE_LENGTH = 4000;
+const conversationTextSchema = z.string().trim().min(1).max(MAX_CONVERSATION_MESSAGE_LENGTH);
+
+export const conversationListQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  cursor: z.string().optional(),
+});
+export type ConversationListQueryDto = z.infer<typeof conversationListQuerySchema>;
+
+export const startConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  kind: z.enum(CONVERSATION_KINDS),
+  /** Everyone except the caller. A direct conversation names exactly one. */
+  parties: z.array(conversationPartySchema).min(1).max(MAX_GROUP_PARTIES - 1),
+  /** A group's name; a direct conversation has none. */
+  title: z.string().trim().min(1).max(120).optional(),
+  /** Sent with the start, so a conversation is never empty. */
+  text: conversationTextSchema,
+  /** Retrying with the same id returns the first result instead of sending again. */
+  clientMessageId: z.string().uuid(),
+}).superRefine((v, ctx) => {
+  if (v.kind === 'direct' && v.parties.length !== 1) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A direct conversation names exactly one other party' });
+  if (v.kind === 'direct' && v.title) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'A direct conversation has no title' });
+  if (v.kind === 'group' && !v.title) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'A group needs a title' });
+  const keys = v.parties.map((p) => `${p.kind}:${p.id}`);
+  if (new Set(keys).size !== keys.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A party is named twice' });
+});
+export type StartConversationDto = z.infer<typeof startConversationSchema>;
+
+export const sendConversationMessageSchema = z.object({
+  schoolId: z.string().uuid(),
+  text: conversationTextSchema,
+  clientMessageId: z.string().uuid(),
+  /** Quote an earlier message by its number. */
+  replyToSeq: z.number().int().min(1).optional(),
+});
+export type SendConversationMessageDto = z.infer<typeof sendConversationMessageSchema>;
+
+export const markConversationReadSchema = z.object({
+  schoolId: z.string().uuid(),
+  /** The newest message number the reader has seen. */
+  seq: z.number().int().min(1),
+});
+export type MarkConversationReadDto = z.infer<typeof markConversationReadSchema>;
+
+export const conversationMessagesQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Messages numbered below this one; omitted, the newest page. */
+  before: z.coerce.number().int().min(2).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+export type ConversationMessagesQueryDto = z.infer<typeof conversationMessagesQuerySchema>;
+
+export const conversationMemberSchema = z.object({
+  party: conversationPartySchema,
+  /** A display name captured when the party joined. */
+  label: z.string().optional(),
+});
+export type ConversationMemberDto = z.infer<typeof conversationMemberSchema>;
+
+export const conversationSummarySchema = z.object({
+  conversationId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  kind: z.enum(CONVERSATION_KINDS),
+  title: z.string().optional(),
+  members: z.array(conversationMemberSchema),
+  lastSeq: z.number().int(),
+  lastMessageAt: isoDateSchema,
+  lastMessagePreview: z.string(),
+  /** Messages the caller has not read. */
+  unread: z.number().int(),
+  createdAt: isoDateSchema,
+});
+export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
+
+export const conversationListSchema = z.object({
+  items: z.array(conversationSummarySchema),
+  /** Pass back as `cursor` for the next page; absent on the last page. */
+  cursor: z.string().optional(),
+});
+export type ConversationListDto = z.infer<typeof conversationListSchema>;
+
+export const conversationMessageSchema = z.object({
+  seq: z.number().int(),
+  sender: conversationPartySchema,
+  text: z.string(),
+  replyToSeq: z.number().int().optional(),
+  sentAt: isoDateSchema,
+});
+export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;
+
+export const conversationMessagesSchema = z.object({
+  items: z.array(conversationMessageSchema),
+  /** The newest message number each member has read: read receipts. */
+  reads: z.array(z.object({ party: conversationPartySchema, lastReadSeq: z.number().int() })),
+  /** Pass as `before` for older messages; absent at the first message. */
+  nextBefore: z.number().int().optional(),
+});
+export type ConversationMessagesDto = z.infer<typeof conversationMessagesSchema>;
+
+export const startConversationResultSchema = z.object({
+  conversation: conversationSummarySchema,
+  message: conversationMessageSchema,
+});
+export type StartConversationResultDto = z.infer<typeof startConversationResultSchema>;
