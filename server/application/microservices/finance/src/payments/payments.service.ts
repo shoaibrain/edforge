@@ -57,6 +57,7 @@ import type {
   PaymentTarget,
   Receipt,
   RecordManualPaymentDto,
+  SetChequeClearanceDto,
   CreateRefundWithModeDto,
   InvoiceAdjustment,
   InitiatePaymentRequest,
@@ -77,6 +78,7 @@ import { gatewayDisplayName } from './gateway-display';
 import { requestHash } from '../common/utils/request-hash';
 import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
 import { FinanceErrors } from '../common/errors/finance-errors';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { invoiceAmountCredited, invoiceAmountDue } from '../common/utils/invoice-amounts';
 import { planCounterDiscount, type CounterDiscountPlan } from '../invoices/counter-discount';
@@ -321,6 +323,19 @@ function normaliseApplications(applications: NonNullable<RecordManualPaymentDto[
     );
 }
 
+/** What a payment applied to, as the legs a reversal gives back. */
+function reversalLegsOf(existing: PaymentEntity): { invoiceLegs: InvoiceLeg[]; openingLegs: OpeningLeg[] } {
+  const invoiceLegs: InvoiceLeg[] = existing.applications
+    ? existing.applications.filter((a): a is InvoiceLeg => a.targetType === 'invoice')
+    : existing.invoiceId
+      ? [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: existing.amount }]
+      : [];
+  const openingLegs: OpeningLeg[] = (existing.applications ?? [])
+    .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
+    .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount }));
+  return { invoiceLegs, openingLegs };
+}
+
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
@@ -364,6 +379,7 @@ export class PaymentsService {
     context: RequestContext,
   ): Promise<Payment> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const chequePending = dto.gateway === 'cheque' && (await financeFlagOn('finCheques', context.tenantId));
 
     // 1. Idempotency check
     const paymentRequestHash = manualPaymentRequestHash(dto);
@@ -557,6 +573,7 @@ export class PaymentsService {
         gradeLevel: invoice.gradeLevel,
         gradeLevelResolutionStatus: invoice.gradeLevelResolutionStatus,
         applications,
+        ...(chequePending ? { clearance: 'pending' as const } : {}),
       },
       context.userId,
     );
@@ -1084,6 +1101,8 @@ export class PaymentsService {
       ? await this.snapshotGradeWithin(soleOpeningAccount.studentId, schoolId, context)
       : undefined;
 
+    const chequePending = dto.gateway === 'cheque' && (await financeFlagOn('finCheques', context.tenantId));
+
     const paymentEntity = createPaymentEntity(
       context.tenantId,
       schoolId,
@@ -1104,6 +1123,7 @@ export class PaymentsService {
             ? (soleOpeningGrade ? 'resolved' : 'unresolved')
             : undefined,
         applications,
+        ...(chequePending ? { clearance: 'pending' as const } : {}),
       },
       context.userId,
     );
@@ -2981,16 +3001,77 @@ export class PaymentsService {
     // paid, the reversing ledger entries and the opening-balance counter move
     // together or not at all. A payment written before `applications` existed
     // paid exactly one invoice in full.
-    const invoiceLegs: InvoiceLeg[] = existing.applications
-      ? existing.applications.filter((a): a is InvoiceLeg => a.targetType === 'invoice')
-      : existing.invoiceId
-        ? [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: existing.amount }]
-        : [];
-    const openingLegs: OpeningLeg[] = (existing.applications ?? [])
-      .filter((a): a is Extract<PaymentApplication, { targetType: 'opening_balance' }> => a.targetType === 'opening_balance')
-      .map(a => ({ studentId: a.studentId ?? existing.studentId, amount: a.amount }));
-
+    const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
     return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, reason, context);
+  }
+
+  /**
+   * #1505 — the bank's answer on a cheque. `cleared` marks it paid; `bounced`
+   * reverses it through the void path (invoice, ledger and opening-balance
+   * counter in one transaction) and records the reason. Needs `finCheques` on
+   * (the route's flag guard); a cheque is settled once and not reopened.
+   */
+  async setChequeClearance(
+    schoolId: string,
+    paymentId: string,
+    dto: SetChequeClearanceDto,
+    context: RequestContext,
+  ): Promise<Payment> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const existing = await this.dynamoDBClient.getItem<PaymentEntity>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.payment(schoolId, paymentId),
+    );
+    if (!existing) throw new NotFoundException({ code: FinanceErrors.PAYMENT_NOT_FOUND, message: `Payment ${paymentId} not found` });
+    if (existing.gateway !== 'cheque') {
+      throw new BadRequestException({ code: FinanceErrors.PAYMENT_NOT_A_CHEQUE, message: 'Only a cheque payment has a clearance.' });
+    }
+    if (existing.clearance === 'cleared' || existing.clearance === 'bounced') {
+      throw new ConflictException({
+        code: FinanceErrors.CHEQUE_ALREADY_SETTLED,
+        message: `This cheque is already ${existing.clearance}.`,
+        params: { clearance: existing.clearance },
+      });
+    }
+    if (existing.status !== 'completed') {
+      throw new BadRequestException({ code: FinanceErrors.PAYMENT_VOID_NOT_COMPLETED, message: `A ${existing.status} payment has no clearance to set` });
+    }
+
+    if (dto.outcome === 'bounced') {
+      const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
+      return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, dto.reason!, context, true);
+    }
+
+    const now = new Date().toISOString();
+    await this.dynamoDBClient.updateItemWithAudit(
+      client,
+      context.tenantId,
+      existing.entityKey,
+      'SET clearance = :cleared, clearanceAt = :now, clearanceBy = :by, updatedAt = :now, #v = #v + :one',
+      { ':cleared': 'cleared', ':now': now, ':by': context.userId, ':one': 1, ':currentVersion': existing.version },
+      '#v = :currentVersion',
+      { '#v': 'version' },
+      buildAuditPut(this.dynamoDBClient.getTableName(), context.tenantId, {
+        action: 'payment.cheque_cleared',
+        subjectType: 'PAYMENT',
+        subjectId: existing.paymentId,
+        schoolId,
+        ...(existing.studentId ? { studentId: existing.studentId } : {}),
+        amount: existing.amount,
+        refs: { receiptNumber: existing.receiptNumber ?? undefined },
+        before: { clearance: existing.clearance ?? null },
+        after: { clearance: 'cleared' },
+      }, context),
+    );
+    return paymentEntityToDto({
+      ...existing,
+      clearance: 'cleared',
+      clearanceAt: now,
+      clearanceBy: context.userId,
+      version: existing.version + 1,
+      updatedAt: now,
+    });
   }
 
   /**
@@ -3015,6 +3096,7 @@ export class PaymentsService {
     openingLegs: OpeningLeg[],
     reason: string,
     context: RequestContext,
+    bounce = false,
   ): Promise<Payment> {
     if (invoiceLegs.length === 0 && openingLegs.length === 0) {
       throw new BadRequestException({
@@ -3057,7 +3139,8 @@ export class PaymentsService {
           TableName: this.dynamoDBClient.getTableName(),
           Key: { tenantId: existing.tenantId, entityKey: existing.entityKey },
           UpdateExpression:
-            'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, metadata.voidedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk',
+            'SET #status = :newStatus, updatedAt = :now, metadata.voidReason = :reason, metadata.voidedAt = :now, #v = #v + :one, gsi1sk = :newGsi1sk'
+            + (bounce ? ', clearance = :bounced, clearanceAt = :now, clearanceBy = :by, bounceReason = :reason' : ''),
           ExpressionAttributeValues: {
             ':newStatus': 'cancelled',
             ':now': now,
@@ -3065,18 +3148,20 @@ export class PaymentsService {
             ':one': 1,
             ':currentVersion': existing.version,
             ':newGsi1sk': GSIKeyBuilder.entitySort('PAYMENT', `cancelled#${now}`),
+            ...(bounce ? { ':bounced': 'bounced', ':by': context.userId } : {}),
           },
           ExpressionAttributeNames: { '#status': 'status', '#v': 'version' },
           ConditionExpression: '#v = :currentVersion',
         },
       },
       ...reversal.items,
-      this.reversalAuditPut('payment.voided', schoolId, existing, reversal.shares, {
+      this.reversalAuditPut(bounce ? 'payment.cheque_bounced' : 'payment.voided', schoolId, existing, reversal.shares, {
         reason,
         refs: { receiptNumber: existing.receiptNumber ?? undefined },
         before: { status: existing.status },
         after: {
           status: 'cancelled',
+          ...(bounce ? { clearance: 'bounced' } : {}),
           ...(reversal.discountsRestored.length > 0 ? { discountsRestored: reversal.discountsRestored } : {}),
         },
       }, context),
@@ -3118,6 +3203,7 @@ export class PaymentsService {
       ...existing,
       status: 'cancelled',
       metadata: { ...existing.metadata, voidReason: reason },
+      ...(bounce ? { clearance: 'bounced' as const, clearanceAt: now, clearanceBy: context.userId, bounceReason: reason } : {}),
       version: existing.version + 1,
       updatedAt: now,
     });
@@ -3346,7 +3432,7 @@ export class PaymentsService {
    * the studentId, so it appears in that student's audit feed.
    */
   private reversalAuditPut(
-    action: 'payment.voided' | 'payment.refunded',
+    action: 'payment.voided' | 'payment.refunded' | 'payment.cheque_bounced',
     schoolId: string,
     payment: PaymentEntity,
     shares: { studentId: string; amount: number; invoiceIds: string[] }[],
