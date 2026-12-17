@@ -9,6 +9,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { resolvedSwitches } from './feature-switches';
 import { forEachQueryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -243,8 +244,13 @@ export class TenantsService {
   async getMyWorkspaceSettings(
     tenantId: string,
     context: RequestContext,
+    includeSwitches = false,
   ): Promise<WorkspaceSettingsResponseDto> {
+    // #2200 decision 5: opt-in, so finance's own settings reads never wait on academics.
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const switches = includeSwitches ? resolvedSwitches(context.tenantId, context.jwtToken) : undefined;
+    // Started after the client exists; if a read below throws first, the unread promise must not reject unhandled.
+    switches?.catch(() => undefined);
     const [found, tenant] = await Promise.all([
       this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings()),
       this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()).then(
@@ -258,7 +264,8 @@ export class TenantsService {
     const settings = await this.workspaceSettingsResponse(client, tenantId, context, found, () =>
       tenant.read ? Promise.resolve(tenant.row) : this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()),
     );
-    return { ...settings, isInternalTenant: tenant.row?.tenantTag?.startsWith('internal-') === true };
+    const isInternalTenant = tenant.row?.tenantTag?.startsWith('internal-') === true;
+    return switches ? { ...settings, isInternalTenant, featureSwitches: await switches } : { ...settings, isInternalTenant };
   }
 
   /**
