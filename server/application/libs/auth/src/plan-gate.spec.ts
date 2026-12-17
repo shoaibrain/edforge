@@ -164,6 +164,16 @@ describe('PlatformPlanReader', () => {
   });
 });
 
+describe('#1981 data export while read-only', () => {
+  it('a read-only school may still start its own data export; an offboarding one may not (it has its offboarding archive)', () => {
+    expect(planRefusal('readonly', 'POST', '/data-exports')).toBeNull();
+    expect(planRefusal('readonly', 'POST', '/identity/data-exports')).toBeNull();
+    expect(planRefusal('readonly', 'POST', '/data-exports/other')).toMatchObject({ code: 'PLAN_READ_ONLY' });
+    expect(planRefusal('suspended', 'POST', '/data-exports')).toMatchObject({ code: 'PLAN_SUSPENDED' });
+    expect(planRefusal(null, 'POST', '/data-exports', true)).toMatchObject({ code: 'PLAN_READ_ONLY' });
+  });
+});
+
 describe('#1981 offboarding read-only', () => {
   it('refuses every write, fee payments included, and allows reads and sign-in upkeep', () => {
     for (const state of [null, 'trial', 'active', 'readonly'] as const) {

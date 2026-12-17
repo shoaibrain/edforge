@@ -433,6 +433,11 @@ case "$*" in
   "cloudwatch list-metrics --namespace AWS/Lambda"*) echo '{"Metrics":[{"Dimensions":[{"Name":"FunctionName","Value":"edforge-identity-prod"}]},{"Dimensions":[{"Name":"FunctionName","Value":"unrelated"}]}]}' ;;
   "cloudwatch list-metrics --namespace AWS/ApiGateway"*) echo '{"Metrics":[{"Dimensions":[{"Name":"ApiName","Value":"edforge-api-prod"}]}]}' ;;
   "cloudwatch list-metrics --namespace AWS/SQS"*) echo '{"Metrics":[{"Dimensions":[{"Name":"QueueName","Value":"edforge-analytics-aggregator-dlq"}]},{"Dimensions":[{"Name":"QueueName","Value":"edforge-jobs"}]}]}' ;;
+  "ce get-cost-and-usage"*"Key=SERVICE"*) echo '{"ResultsByTime":[{"TimePeriod":{"Start":"2026-11-01"},"Groups":[{"Keys":["Amazon DynamoDB"],"Metrics":{"UnblendedCost":{"Amount":"1.234"}}},{"Keys":["AWS Lambda"],"Metrics":{"UnblendedCost":{"Amount":"0.001"}}}]},{"TimePeriod":{"Start":"2026-12-01"},"Groups":[{"Keys":["AmazonCloudWatch"],"Metrics":{"UnblendedCost":{"Amount":"2.5"}}}]}]}' ;;
+  "ce get-cost-and-usage"*"Key=USAGE_TYPE"*) echo '{"ResultsByTime":[{"TimePeriod":{"Start":"2026-12-01"},"Groups":[{"Keys":["APS3-CW:AlarmMonitorUsage"],"Metrics":{"UnblendedCost":{"Amount":"0.80"}}}]}]}' ;;
+  "logs describe-log-groups --next-token"*) echo '{"logGroups":[{"logGroupName":"/aws/lambda/edforge-finance-basic-api","storedBytes":5000000,"retentionInDays":2557}]}' ;;
+  "logs describe-log-groups"*) echo '{"logGroups":[{"logGroupName":"/aws/lambda/edforge-identity-basic-api","storedBytes":12000000},{"logGroupName":"bad name$x","storedBytes":1}],"nextToken":"t2"}' ;;
+  "cloudwatch get-metric-statistics --namespace AWS/Logs"*) echo '{"Datapoints":[{"Sum":3000000.0}]}' ;;
   "cloudwatch get-metric-statistics --namespace AWS/SQS"*) echo '{"Datapoints":[{"Timestamp":"2026-12-10T00:00:00+00:00","Sum":24.0},{"Timestamp":"2026-12-11T00:00:00+00:00","Sum":0.0},{"Timestamp":"2026-12-12T00:00:00+00:00","Sum":3.0}]}' ;;
   "cloudwatch get-metric-statistics"*) echo '{"Datapoints":[{"Sum":2.0},{"Sum":1.0}]}' ;;
   *) echo "unexpected aws call: $*" >&2; exit 1 ;;
@@ -458,6 +463,10 @@ IN_BAD="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" scan-everything)" && IN_
 check "MODE=inspect refuses a check outside the allowlist" '[[ "$IN_BRC" -ne 0 ]] && grep -q "INSPECT_CHECK must be" <<< "$IN_BAD"'
 IN_ERR="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" errors)" && IN_ERC=0 || IN_ERC=$?
 check "MODE=inspect errors reports per-function and API counts from metrics only" '[[ "$IN_ERC" -eq 0 ]] && grep -q "^lambda edforge-identity-prod invocations=3 errors=3 throttles=3" <<< "$IN_ERR" && grep -q "^api edforge-api-prod 4xx=3 5xx=3" <<< "$IN_ERR" && ! grep -q "unrelated" <<< "$IN_ERR" && ! grep -q "filter-log-events\|get-log-events" "$FX/inspect-aws-calls"'
+IN_COST="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" cost)" && IN_CRC=0 || IN_CRC=$?
+check "MODE=inspect cost reports the bill by service and usage type from Cost Explorer only" '[[ "$IN_CRC" -eq 0 ]] && grep -q "^month 2026-11 total usd=1.23 services=1" <<< "$IN_COST" && grep -q "^cost 2026-11 Amazon DynamoDB usd=1.23" <<< "$IN_COST" && ! grep -q "AWS Lambda" <<< "$IN_COST" && grep -q "^usage .* APS3-CW:AlarmMonitorUsage usd=0.80" <<< "$IN_COST" && [[ "$(grep -c "^ce get-cost-and-usage --region us-east-1" "$FX/inspect-aws-calls")" -eq 2 ]]'
+IN_LOGS="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" logs)" && IN_LRC=0 || IN_LRC=$?
+check "MODE=inspect logs reports log-group sizes and retention without reading any log line" '[[ "$IN_LRC" -eq 0 ]] && grep -q "^log groups=2 stored mb=17.0 without retention=1" <<< "$IN_LOGS" && grep -q "^group /aws/lambda/edforge-identity-basic-api stored mb=12.0 in7d mb=3.0 keep=never" <<< "$IN_LOGS" && grep -q "keep=2557" <<< "$IN_LOGS" && ! grep -q "bad name" <<< "$IN_LOGS" && ! grep -q "filter-log-events\|get-log-events" "$FX/inspect-aws-calls"'
 IN_HIST="$(inspect_run "$(mktemp -d "$WORK/state.XXXX")" dlq-history)" && IN_HRC=0 || IN_HRC=$?
 check "MODE=inspect dlq-history reports daily sent counts for dead-letter queues only, without receiving anything" '[[ "$IN_HRC" -eq 0 ]] && grep -q "^sent edforge-analytics-aggregator-dlq 2026-12-12 messages=3" <<< "$IN_HIST" && grep -q "2026-12-10 messages=24" <<< "$IN_HIST" && ! grep -q "2026-12-11" <<< "$IN_HIST" && ! grep -q "edforge-jobs" <<< "$IN_HIST" && ! grep -q "receive-message\|purge" "$FX/inspect-aws-calls"'
 
