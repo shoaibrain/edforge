@@ -30,6 +30,10 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { TransportModule } from '../transport/transport.module';
+import { TransportService } from '../transport/transport.service';
+import { TransportController } from '../transport/transport.controller';
+import { FinanceFeeReader } from '../transport/finance-fee-reader';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -164,6 +168,9 @@ const consumerModules = [
   // ACAD-S9 — messaging; audited sends, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: MessagingModule, name: 'MessagingModule' },
+  // #1935 — transport; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: TransportModule, name: 'TransportModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -284,6 +291,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
+        m.name !== 'TransportModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule',
     );
@@ -633,6 +641,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
       expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+    });
+
+    it('TransportModule provides the transport service with its scope, audit, identity and finance readers (#1935)', () => {
+      const providers = getModuleProviders(TransportModule);
+      for (const dep of [TransportService, FinanceFeeReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(TransportController);
+      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader]);
     });
 
     it('AcademicAuditModule provides the audit reader with its scope and registers its controller (ACAD-10.B01)', () => {

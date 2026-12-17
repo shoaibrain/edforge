@@ -256,6 +256,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:*',
     'exam-scores:*',
     'result-cards:*',
+    'transport:*',  // #1935
   ],
   VicePrincipal: [
     'calendar:view,edit',
@@ -290,6 +291,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:view,create,update,transition',  // D2 — no exams:delete
     'exam-scores:enter',
     'result-cards:view,update,publish',
+    'transport:view,manage,edit',
   ],
   Teacher: [
     'calendar:view',
@@ -303,6 +305,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:view',
     'enrollment:view',  // exam mark sheet roster (FE#1141); students:view already lists every student
     'exam-scores:enter',  // D1 — academics limits it to the teacher's own course sections
+    'transport:view',  // a teacher's own students only
   ],
   Accountant: [
     'calendar:view',
@@ -311,6 +314,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'payroll:view',
     'expenses:*',
     'reports:finance',
+    'transport:view',
   ],
   Staff: [
     'calendar:view',
@@ -320,6 +324,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'scheduling:view',
     'billing:view',
     'gradelevels:view',  // Phase 1 — Staff reads grade levels for filters
+    'transport:view,edit',  // #1935 — the transport office assigns riders
   ],
   Counselor: [
     'calendar:view',
