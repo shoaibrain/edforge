@@ -20,6 +20,7 @@ import type { Guardian, Student } from '../common/entities/student.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import { normalisePhone } from '../students/contacts/contact-match';
 import { conditionFailedAt, countOutcomes, requireMessaging, sendIdFor } from './messaging-common';
+import { insufficient, SmsWalletService } from './sms-wallet.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -43,6 +44,11 @@ export interface MessageConsentEntity extends BaseEntity, Omit<MessageConsentDto
 function phoneDigest(tenantId: string, phone: string | undefined): string | undefined {
   const digits = normalisePhone(phone);
   return digits && createHash('sha256').update(`${tenantId}\u0000${digits}`).digest('hex');
+}
+
+/** The text one guardian would receive: the template with this student's first name and the day. */
+export function renderAbsenceText(body: string, student: Pick<Student, 'firstName'>, date: string): string {
+  return body.replace(/\{studentFirstName\}/g, student.firstName ?? '').replace(/\{date\}/g, date);
 }
 
 function sendDto(e: AbsenceTextSendEntity, dryRun = false): AbsenceTextSendDto {
@@ -83,6 +89,7 @@ export class AbsenceTextsService {
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
+    private readonly wallet: SmsWalletService,
   ) {}
 
   async send(dto: SendAbsenceTextDto, context: RequestContext, now = new Date()): Promise<AbsenceTextSendDto> {
@@ -141,13 +148,22 @@ export class AbsenceTextsService {
     };
     if (dryRun) return sendDto(entity, true);
 
+    // #1933: once a provider can take texts, the prepaid wallet pays for every part of every text in this same transaction.
+    const texts = recipients
+      .filter((r) => r.status === 'not_sent' && r.reason === 'channel_unavailable')
+      .map((r) => renderAbsenceText(template.body, students.get(r.studentId)!, date));
+    const charge = await this.wallet.planCharge(client, context, { sendId, schoolId, texts }, now);
+
     const put: TransactItem = { Put: { TableName: this.dynamoDb.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } };
     try {
-      await this.audit.commit(client, context, [put], [{
+      await this.audit.commit(client, context, [put, ...(charge?.items ?? [])], [{
         schoolId,
         action: 'ABSENCE_TEXT_SENT',
         target: { type: 'MessageSend', id: sendId },
-        after: { date, studentCount: studentIds.length, templateVersion: template.version, counts: entity.counts },
+        after: {
+          date, studentCount: studentIds.length, templateVersion: template.version, counts: entity.counts,
+          ...(charge && { smsCharge: { messages: charge.messages, segments: charge.segments, amountPaisa: charge.amountPaisa } }),
+        },
         mutationId: `message-send:${sendId}`,
       }]);
     } catch (error) {
@@ -155,6 +171,7 @@ export class AbsenceTextsService {
         const earlier = await this.load(client, schoolId, sendId, context);
         if (earlier) return sendDto(earlier);
       }
+      if (charge && conditionFailedAt(error, 1)) throw insufficient(charge.amountPaisa);
       throw error;
     }
     this.logger.log(`absence text send: schoolId=${schoolId} sendId=${sendId} date=${date} students=${studentIds.length} notSent=${entity.counts.notSent} suppressed=${entity.counts.suppressed}`);

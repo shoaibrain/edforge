@@ -26,6 +26,9 @@ import { GatewayAdapterRegistryService } from '../../payment-gateways/adapters/g
 import { SequenceService } from './sequence.service';
 import { PaymentEntity } from '../entities/payment.entity';
 import { GatewayConfigEntity } from '../entities/gateway-config.entity';
+import { GatewaySecretsService } from '../../payment-gateways/gateway-secrets.service';
+import { resolveGatewayConfig } from '../../payment-gateways/payment-gateways.service';
+
 import { EntityKeyBuilder, GSIKeyBuilder } from '../entities/base.entity';
 import type { GatewayVerifyResult } from '../../payment-gateways/adapters/gateway-adapter.interface';
 import { isLambdaRuntime } from '@app/common-utils';
@@ -42,6 +45,13 @@ const GATEWAY_VERIFY_TIMEOUT_MS = 10_000;
 /** Maximum items to process per run — safety guard against runaway scans */
 const MAX_ITEMS = 50_000;
 
+export class CredentialsUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(`Gateway credentials unavailable: ${(cause as Error)?.message ?? String(cause)}`);
+    this.name = 'CredentialsUnavailableError';
+  }
+}
+
 @Injectable()
 export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PaymentSweepService.name);
@@ -51,6 +61,7 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly gatewayRegistry: GatewayAdapterRegistryService,
     private readonly sequenceService: SequenceService,
+    private readonly gatewaySecrets: GatewaySecretsService,
   ) {}
 
   onModuleInit() {
@@ -250,9 +261,20 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
         return null;
       }
 
-      const gatewayConfig = configResult.Item as GatewayConfigEntity;
-      if (!gatewayConfig.isEnabled) {
+      const row = configResult.Item as GatewayConfigEntity;
+      if (!row.isEnabled) {
         return null;
+      }
+      let gatewayConfig;
+      try {
+        gatewayConfig = resolveGatewayConfig(
+          row,
+          row.credentialsRef
+            ? await this.gatewaySecrets.getForJob(payment.tenantId, payment.schoolId, payment.gateway, row.credentialsRef)
+            : {},
+        );
+      } catch (err) {
+        throw new CredentialsUnavailableError(err);
       }
 
       const adapter = this.gatewayRegistry.getAdapter(payment.gateway);
@@ -271,6 +293,9 @@ export class PaymentSweepService implements OnModuleInit, OnModuleDestroy {
 
       return verifyResult;
     } catch (err: any) {
+      // #1943 — without credentials the gateway was never asked, so the payment
+      // may be paid: leave it pending for the next sweep instead of expiring it.
+      if (err instanceof CredentialsUnavailableError) throw err;
       this.logger.warn({
         action: 'payment.sweep_gateway_check_failed',
         paymentId: payment.paymentId,
