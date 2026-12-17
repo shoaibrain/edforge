@@ -382,6 +382,9 @@ describe('school-export (the school asks for its own copy)', () => {
       .toMatchObject({ ok: false, refused: 'no matching data export request for this tenant' });
     expect(calls(ddbSend, 'PutItemCommand')).toHaveLength(0);
     expect(s3Send).not.toHaveBeenCalled();
+    world.marker = {};
+    expect(await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ }, deps))
+      .toMatchObject({ ok: false, refused: 'no matching data export request for this tenant' });
     world.marker = { requestedBy: 'user-1' };
     await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ, requestedBy: 'someone-else' }, deps);
     expect(unmarshall(calls(ddbSend, 'PutItemCommand')[0].input.Item)).toMatchObject({ requestedBy: 'user-1' });

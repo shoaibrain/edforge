@@ -127,6 +127,15 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
   });
 
+  it('the deprovisioner may name only key attributes in a service-table write, so it can delete but not put a row with data', () => {
+    const policies = t.findResources('AWS::IAM::Policy');
+    const statements = Object.values(policies).flatMap((p: any) => p.Properties.PolicyDocument.Statement);
+    const writes = statements.filter((st: any) => ([] as string[]).concat(st.Action).includes('dynamodb:BatchWriteItem')
+      && JSON.stringify(st.Resource).includes('edforge-identity'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].Condition).toEqual({ 'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['tenantId', 'entityKey'] } });
+  });
+
   it('#1981: the offboarding function is triggered only by the school data-export rule, with the tenant id from the event', () => {
     const rules = Object.values(t.findResources('AWS::Events::Rule')) as Array<{ Properties: Record<string, any> }>;
     const rule = rules.find((r) => r.Properties.Name === 'edforge-tenant-data-export')!;
