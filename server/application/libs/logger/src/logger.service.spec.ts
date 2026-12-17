@@ -21,6 +21,11 @@
  */
 
 import { StructuredLogger } from './logger.service';
+import { EventEmitter } from 'events';
+import { Logger } from '@nestjs/common';
+import { correlationMiddleware, setInvocationRequestId } from './correlation.middleware';
+import { safeRequestPath } from './mask';
+import { getLogContext, updateLogContext } from './async-context';
 
 describe('#519 — StructuredLogger normalizes structured input', () => {
   let out: string[];
@@ -126,5 +131,102 @@ describe('#519 — StructuredLogger normalizes structured input', () => {
     // a plain string today; pin that normalization cannot disturb it.
     prodLogger().error('iemis.audit.emit_failure type=student.descriptor.edited tenant=t1 error=boom');
     expect(out[0]).toContain('iemis.audit.emit_failure');
+  });
+});
+
+function fakeReq(headers: Record<string, string> = {}, url = '/students?name=Asha') {
+  return { headers, method: 'GET', originalUrl: url, url } as any;
+}
+
+function fakeRes() {
+  const res = new EventEmitter() as any;
+  res.headers = {} as Record<string, string>;
+  res.statusCode = 200;
+  res.setHeader = (k: string, v: string) => { res.headers[k] = v; };
+  return res;
+}
+
+describe('correlationMiddleware (#1942)', () => {
+  let lines: Array<{ level: string; entry: any }>;
+
+  beforeEach(() => {
+    lines = [];
+    setInvocationRequestId(undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(function (m: any) { lines.push({ level: 'log', entry: m }); });
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(function (m: any) { lines.push({ level: 'warn', entry: m }); });
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(function (m: any) { lines.push({ level: 'error', entry: m }); });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('uses the API Gateway request id when the caller sends none, and keeps it as apiRequestId', () => {
+    setInvocationRequestId({ requestContext: { requestId: 'apigw-123' } });
+    const req = fakeReq();
+    const res = fakeRes();
+    let seen: any;
+    correlationMiddleware(req, res, () => { seen = { ...getLogContext() }; });
+    expect(seen.correlationId).toBe('apigw-123');
+    expect(seen.apiRequestId).toBe('apigw-123');
+    expect(res.headers['x-correlation-id']).toBe('apigw-123');
+  });
+
+  it("prefers a well-formed caller id and ignores one that is not a plain token", () => {
+    setInvocationRequestId({ requestContext: { requestId: 'apigw-1' } });
+    let seen: any;
+    correlationMiddleware(fakeReq({ 'x-correlation-id': 'browser-abc' }), fakeRes(), () => { seen = getLogContext(); });
+    expect(seen.correlationId).toBe('browser-abc');
+    expect(seen.apiRequestId).toBe('apigw-1');
+
+    correlationMiddleware(fakeReq({ 'x-correlation-id': 'bad id\n{"level":"error"}' }), fakeRes(), () => { seen = getLogContext(); });
+    expect(seen.correlationId).toBe('apigw-1');
+  });
+
+  it('never takes tenant or user from request headers', () => {
+    let seen: any;
+    correlationMiddleware(fakeReq({ 'x-tenant-id': 'other-tenant', 'x-user-id': 'someone' }), fakeRes(), () => { seen = getLogContext(); });
+    expect(seen.tenantId).toBeUndefined();
+    expect(seen.userId).toBeUndefined();
+  });
+
+  it('drops the query string from the logged path', () => {
+    let seen: any;
+    correlationMiddleware(fakeReq({}, '/students?name=Asha'), fakeRes(), () => { seen = getLogContext(); });
+    expect(seen.requestPath).toBe('/students');
+    expect(safeRequestPath('/a/b')).toBe('/a/b');
+  });
+
+  it('masks the calendar feed token, the only credential of that route, in the logged path', () => {
+    let seen: any;
+    correlationMiddleware(fakeReq({}, '/calendar-feeds/s3cr3t-token.ics?x=1'), fakeRes(), () => { seen = getLogContext(); });
+    expect(seen.requestPath).toBe('/calendar-feeds/***');
+    expect(safeRequestPath('/identity/calendar-feeds/abc/extra#h')).toBe('/identity/calendar-feeds/***/extra');
+    expect(safeRequestPath('/calendar-feeds')).toBe('/calendar-feeds');
+  });
+
+  it('writes one summary line on finish with the verified tenant and user added after sign-in', () => {
+    setInvocationRequestId({ requestContext: { requestId: 'apigw-9' } });
+    const res = fakeRes();
+    correlationMiddleware(fakeReq(), res, () => {
+      updateLogContext({ tenantId: 't-1', userId: 'u-1' });
+    });
+    res.statusCode = 404;
+    res.emit('finish');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].level).toBe('warn');
+    expect(lines[0].entry).toMatchObject({
+      action: 'request', status: 404, correlationId: 'apigw-9', apiRequestId: 'apigw-9',
+      tenantId: 't-1', userId: 'u-1', method: 'GET', path: '/students',
+    });
+    expect(typeof lines[0].entry.durationMs).toBe('number');
+  });
+
+  it('logs 5xx at error and 2xx at info', () => {
+    const a = fakeRes();
+    correlationMiddleware(fakeReq(), a, () => undefined);
+    a.statusCode = 502;
+    a.emit('finish');
+    const b = fakeRes();
+    correlationMiddleware(fakeReq(), b, () => undefined);
+    b.emit('finish');
+    expect(lines.map((l) => l.level)).toEqual(['error', 'log']);
   });
 });
