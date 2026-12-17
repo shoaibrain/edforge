@@ -73,6 +73,17 @@ describe('assignInvigilators', () => {
     }
   });
 
+  it('skips anyone away that day and refuses a sitting that cannot be staffed', () => {
+    const sittings = [{ date: '2026-12-20' }, { date: '2026-12-21' }];
+    const away = (id: string, date: string) => id === 's0' && date === '2026-12-20';
+    const { duties, load } = assignInvigilators(sittings, ['A'], people(2), 1, away);
+    expect(duties.map((d) => `${d.date} ${d.invigilators.join('+')}`)).toEqual(['2026-12-20 T1', '2026-12-21 T0']);
+    expect([...load.values()]).toEqual([1, 1]);
+    expect(() => assignInvigilators(sittings, ['A', 'B'], people(2), 1, away)).toThrow(expect.objectContaining({
+      response: expect.objectContaining({ code: 'NOT_ENOUGH_INVIGILATORS', meta: { needed: 2, staff: 2, available: 1, date: '2026-12-20' } }),
+    }));
+  });
+
   it('puts perRoom people in each room and refuses when there are too few staff', () => {
     expect(assignInvigilators([{ date: '2026-12-20' }], ['A', 'B'], people(4), 2).duties.map((d) => d.invigilators)).toEqual([['T0', 'T1'], ['T2', 'T3']]);
     expect(() => assignInvigilators([{ date: '2026-12-20' }], ['A', 'B'], people(3), 2)).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'NOT_ENOUGH_INVIGILATORS' }) }));
@@ -81,7 +92,7 @@ describe('assignInvigilators', () => {
 
 describe('InvigilationRosterService', () => {
   const STAFF = [1, 2, 3].map((n) => ({ staffId: T(n), firstName: `Teacher`, lastSurname: `${n}`, email: '', role: 'teacher', employmentStatus: 'active' }));
-  function build(opts: { role?: string; scopeType?: string; exam?: any; rooms?: Record<string, any> } = {}) {
+  function build(opts: { role?: string; scopeType?: string; exam?: any; rooms?: Record<string, any>; leave?: any[]; truncated?: boolean } = {}) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getItem: jest.fn(async () => (opts.exam === undefined ? EXAM_ROW : opts.exam)),
@@ -95,6 +106,7 @@ describe('InvigilationRosterService', () => {
     const identity: any = {
       getLocation: jest.fn(async (_s: string, id: string) => rooms[id] ?? null),
       getSchoolStaff: jest.fn().mockResolvedValue({ items: STAFF, hasMore: false }),
+      listApprovedLeave: jest.fn().mockResolvedValue({ rows: opts.leave ?? [], truncated: !!opts.truncated }),
       getBranding: jest.fn().mockResolvedValue({ branding: { formalName: 'Sample School' }, urls: {} }),
       getCurrentTemplate: jest.fn().mockRejectedValue(new Error('none')),
       getSchool: jest.fn().mockResolvedValue({ name: 'Sample School' }),
@@ -135,7 +147,21 @@ describe('InvigilationRosterService', () => {
     expect(identity.getSchoolStaff).toHaveBeenCalledWith(SCHOOL, ctx, expect.objectContaining({ role: 'teacher', employmentStatus: 'active' }));
     expect(audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({
       action: 'exam.invigilation_roster_printed', target: { type: 'exam', id: EXAM },
-      after: { roomIds: [R1, R2], staffIds: [T(1), T(2), T(3)], perRoom: 1, sittings: 3 },
+      after: { roomIds: [R1, R2], staffIds: [T(1), T(2), T(3)], perRoom: 1, sittings: 3, staffOnLeave: 0 },
     })]);
+  }, 30_000);
+
+  it('reads approved leave over the sittings and leaves people on leave off those days', async () => {
+    flags({ acadInvigilationRoster: 'enforce' });
+    const leave = [
+      { staffId: T(1), startDate: '2026-12-19', endDate: '2026-12-20' },
+      { staffId: 'someone-else', startDate: '2026-12-20', endDate: '2026-12-22' },
+    ];
+    const { svc, identity, audit } = build({ leave });
+    await svc.render(EXAM, q(), ctx);
+    expect(identity.listApprovedLeave).toHaveBeenCalledWith(SCHOOL, { from: '2026-12-20', to: '2026-12-22' }, ctx);
+    expect(audit.commit.mock.calls[0][3][0].after.staffOnLeave).toBe(1);
+    expect(await code(build({ leave, rooms: undefined }).svc.render(EXAM, q({ perRoom: '1', staff: `${T(1)},${T(2)}` }), ctx))).toBe('NOT_ENOUGH_INVIGILATORS');
+    expect(await code(build({ truncated: true }).svc.render(EXAM, q(), ctx))).toBe('LEAVE_LIST_TOO_LONG');
   }, 30_000);
 });

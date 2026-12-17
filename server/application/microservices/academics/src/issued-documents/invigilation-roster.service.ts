@@ -59,28 +59,31 @@ export function sittingsOf(timetable: ExamTimetableDto, from?: string, to?: stri
 
 /**
  * Fills every room of every sitting with `perRoom` people, nobody twice in a
- * sitting: the person with the fewest duties so far goes first, preferring
- * someone who was not in that room last time, then staff order.
+ * sitting and nobody `away` that day: the person with the fewest duties so
+ * far goes first, preferring someone who was not in that room last time,
+ * then staff order.
  */
 export function assignInvigilators(
   sittings: Sitting[],
   rooms: string[],
   staff: Invigilator[],
   perRoom: number,
+  away: (staffId: string, date: string) => boolean = () => false,
 ): { duties: InvigilationDuty[]; load: Map<string, number> } {
   const need = rooms.length * perRoom;
-  if (staff.length < need) {
-    throw new ConflictException({
-      code: 'NOT_ENOUGH_INVIGILATORS', message: `Each sitting needs ${need} invigilators but ${staff.length} staff are chosen`,
-      meta: { needed: need, staff: staff.length },
-    });
-  }
   const load = new Map(staff.map((s) => [s.staffId, 0]));
   const lastRoom = new Map<string, string>();
   const rank = new Map(staff.map((s, i) => [s.staffId, i]));
   const duties: InvigilationDuty[] = [];
   for (const sitting of sittings) {
-    const free = new Set(staff.map((s) => s.staffId));
+    const free = new Set(staff.filter((s) => !away(s.staffId, sitting.date)).map((s) => s.staffId));
+    if (free.size < need) {
+      throw new ConflictException({
+        code: 'NOT_ENOUGH_INVIGILATORS',
+        message: `The sitting on ${sitting.date} needs ${need} invigilators but ${free.size} of the ${staff.length} chosen staff are available`,
+        meta: { needed: need, staff: staff.length, available: free.size, date: sitting.date },
+      });
+    }
     for (const room of rooms) {
       const picked = staff
         .filter((s) => free.has(s.staffId))
@@ -158,11 +161,13 @@ export class InvigilationRosterService {
     const people: Invigilator[] = staff
       .map((s) => ({ staffId: s.staffId, name: [s.firstName, s.lastSurname].map((p) => p?.trim()).filter(Boolean).join(' ') || s.staffUniqueId || s.staffId }))
       .sort((a, b) => a.name.localeCompare(b.name));
-    const { duties, load } = assignInvigilators(sittings, rooms, people, query.perRoom);
+    const leave = await this.approvedLeave(schoolId, sittings, people, context);
+    const { duties, load } = assignInvigilators(sittings, rooms, people, query.perRoom,
+      (staffId, date) => (leave.get(staffId) ?? []).some((l) => l.startDate <= date && date <= l.endDate));
 
     await this.audit.commit(client, context, [], [{
       schoolId, action: 'exam.invigilation_roster_printed', target: { type: 'exam', id: examId },
-      after: { roomIds, staffIds: people.map((p) => p.staffId), perRoom: query.perRoom, sittings: sittings.length, ...(query.from && { from: query.from }), ...(query.to && { to: query.to }) },
+      after: { roomIds, staffIds: people.map((p) => p.staffId), perRoom: query.perRoom, sittings: sittings.length, staffOnLeave: leave.size, ...(query.from && { from: query.from }), ...(query.to && { to: query.to }) },
     }]);
 
     const look = await this.documents.look(schoolId, context);
@@ -175,5 +180,25 @@ export class InvigilationRosterService {
     this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'INVIGILATION_ROSTER', schoolId, examId, sittings: sittings.length, rooms: rooms.length, staff: people.length, sizeBytes: buffer.length }));
     const slug = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
     return { buffer, fileName: `${slug(exam.examName) || 'exam'}_invigilation.pdf` };
+  }
+
+  /**
+   * Approved leave of the chosen staff across the sittings, by staff id, read
+   * through identity's own school leave list (the leaders' read). A cut-off
+   * list is refused rather than risk rostering someone on leave.
+   */
+  private async approvedLeave(schoolId: string, sittings: Sitting[], people: Invigilator[], context: RequestContext): Promise<Map<string, Array<{ startDate: string; endDate: string }>>> {
+    const dates = sittings.map((s) => s.date).sort();
+    const { rows, truncated } = await this.identity.listApprovedLeave(schoolId, { from: dates[0], to: dates[dates.length - 1] }, context);
+    if (truncated) {
+      throw new ConflictException({ code: 'LEAVE_LIST_TOO_LONG', message: 'Too much staff leave in this window to check; print a shorter window with from and to' });
+    }
+    const chosen = new Set(people.map((p) => p.staffId));
+    const out = new Map<string, Array<{ startDate: string; endDate: string }>>();
+    for (const r of rows) {
+      if (!chosen.has(r.staffId)) continue;
+      out.set(r.staffId, [...(out.get(r.staffId) ?? []), { startDate: r.startDate, endDate: r.endDate }]);
+    }
+    return out;
   }
 }
