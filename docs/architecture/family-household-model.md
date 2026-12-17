@@ -98,4 +98,4 @@ None of this is built by Lane G. Each item is one PR behind a flag that is off, 
 
 ## 8. Review
 
-R3 verdict: pending.
+R3 verdict: safe to merge at 2da261b (facts checked against main 12f102f). This line is the only change since that verdict.
