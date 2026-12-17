@@ -90,6 +90,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadStaffMessages | academics | — (dry run and reads are ungated, ACAD-REVIEW-86) | Send | Parked (POL-A2); keep off |
 | acadAbsenceTexts | academics | — | Send | Parked (POL-A2); keep off |
 | acadQrScan | academics | — | QR scan station marks (`POST /academics/section-attendance/scans`, #1934). Needs `acadDayState` on | Yes. Scanned marks stay and read like any other |
+| acadDevices | academics | — | Attendance devices: register RFID readers, biometric terminals and QR stations with a per-device key, and map card UIDs or enrolment numbers to students and staff (`/academics/devices`, #1934 follow-up). No biometric data is stored | Yes |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 
