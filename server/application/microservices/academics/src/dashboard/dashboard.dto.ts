@@ -6,7 +6,7 @@
 
 import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
 
-export const DASHBOARD_INCLUDES = ['trend', 'alerts', 'setup', 'readiness'] as const;
+export const DASHBOARD_INCLUDES = ['trend', 'alerts', 'setup'] as const;
 export type DashboardInclude = (typeof DASHBOARD_INCLUDES)[number];
 
 export interface DashboardEnrollmentSummary {
@@ -51,18 +51,6 @@ export interface DashboardSetup {
   complete: boolean;
 }
 
-/**
- * School readiness counts for the year (#1892). Timetable blockers are
- * GET /academics/sections?view=attention; staff sign-in counts are
- * GET /users/summary. Each count is null when its read failed.
- */
-export interface DashboardReadiness {
-  /** Enrolled students whose record lists no guardian. */
-  studentsWithoutGuardian: number | null;
-  /** Active teachers on no open classroom of the year. */
-  teachersWithoutClasses: number | null;
-}
-
 export interface DashboardOverviewDto {
   schoolId: string;
   academicYearId: string;
@@ -85,9 +73,6 @@ export interface DashboardOverviewDto {
 
   /** include=setup: the first-day setup steps (school-wide callers only). */
   setup?: DashboardSetup;
-
-  /** include=readiness: students with no guardian and teachers with no classes (school-wide callers only). */
-  readiness?: DashboardReadiness;
 
   /** Internal: whether this response was served from cache */
   _cached: boolean;
