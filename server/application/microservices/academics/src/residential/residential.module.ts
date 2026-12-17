@@ -14,11 +14,13 @@ import { ResidentialRollCallController } from './residential-roll-call.controlle
 import { ResidentialRollCallService } from './residential-roll-call.service';
 import { ResidentialDiningController } from './residential-dining.controller';
 import { ResidentialDiningService } from './residential-dining.service';
+import { ResidentialWardensService } from './residential-wardens.service';
+import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warden-access.decorator';
 
-/** #1947 — residences, rooms and beds, dated residencies, leaves of absence, hostel fees, roll call and dining. */
+/** #1947 — residences, rooms and beds, dated residencies, leaves of absence, hostel fees, roll call, dining and wardens. */
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [ResidentialController, ResidentialRollCallController, ResidentialDiningController],
-  providers: [ResidentialService, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, ResidentialDiningService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
+  providers: [ResidentialService, ResidentialWardensService, { provide: RESIDENCE_WARDEN_AUTHORITY, useExisting: ResidentialWardensService }, ResidentialLeaveService, ResidentialFeesService, ResidentialRollCallService, ResidentialDiningService, DynamoDBClientService, IdentityClientService, DataScopeService, AcademicAuditService, PermissionGuard],
 })
 export class ResidentialModule {}
