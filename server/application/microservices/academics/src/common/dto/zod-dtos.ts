@@ -375,6 +375,8 @@ export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchool
 export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchema) {}
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
+export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
+export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
@@ -523,6 +525,12 @@ export class UpdateClassworkItemDtoZ extends createZodDto(sharedTypes.updateClas
 export class ReorderClassworkItemsDtoZ extends createZodDto(sharedTypes.reorderClassworkItemsSchema) {}
 export class CreateClassworkTopicDtoZ extends createZodDto(sharedTypes.createClassworkTopicSchema) {}
 export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateClassworkTopicSchema) {}
+export class GuardianFormSchoolQueryDtoZ extends createZodDto(sharedTypes.guardianFormSchoolQuerySchema) {}
+export class GuardianFormListQueryDtoZ extends createZodDto(sharedTypes.guardianFormListQuerySchema) {}
+export class CreateGuardianFormDtoZ extends createZodDto(sharedTypes.createGuardianFormSchema) {}
+export class UpdateGuardianFormDtoZ extends createZodDto(sharedTypes.updateGuardianFormSchema) {}
+export class SubmitGuardianFormResponseDtoZ extends createZodDto(sharedTypes.submitGuardianFormResponseSchema) {}
+export class GuardianFormResponsesQueryDtoZ extends createZodDto(sharedTypes.guardianFormResponsesQuerySchema) {}
 export class CreateResidenceDtoZ extends createZodDto(sharedTypes.createResidenceSchema) {}
 export class UpdateResidenceDtoZ extends createZodDto(sharedTypes.updateResidenceSchema) {}
 export class SaveResidenceRoomDtoZ extends createZodDto(sharedTypes.saveResidenceRoomSchema) {}
