@@ -924,13 +924,17 @@ export class InvoicesController {
     @TenantCredentials() tenant: any,
     @Req() req: Request,
     @Res() res: Response,
+    // #1948 — only a saved group's students (at most 500), resolved before any byte is sent.
+    @Query('groupId') groupIdRaw?: string,
   ): Promise<void> {
     const context = buildRequestContext(tenant, req, schoolId);
+    const groupId = groupIdRaw?.trim() || undefined;
+    const only = groupId ? new Set(await this.groupStudentIds(schoolId, groupId, context)) : undefined;
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="invoices.csv"');
 
-    const stream = Readable.from(this.invoicesService.streamInvoicesCsvRows(schoolId, context));
+    const stream = Readable.from(this.invoicesService.streamInvoicesCsvRows(schoolId, context, only));
     stream.pipe(res);
   }
 

@@ -69,3 +69,24 @@ describe('invoice list by saved group (#1948)', () => {
     expect(invoicesService.listForStudents.mock.calls[0][1]).toEqual([S1]);
   });
 });
+
+describe('invoice CSV export by saved group (#1948)', () => {
+  const res = () => ({ setHeader: jest.fn(), on: jest.fn(), once: jest.fn(), emit: jest.fn(), write: jest.fn(), end: jest.fn() }) as any;
+
+  it('resolves the group before any header and passes its students to the export', async () => {
+    const { controller, invoicesService } = build({ kind: 'ok', studentIds: [S1] });
+    invoicesService.streamInvoicesCsvRows = jest.fn(async function* () { yield 'h\n'; });
+    const r = res();
+    await controller.exportCsv(SCHOOL, tenant('User'), req, r, GROUP);
+    expect(invoicesService.streamInvoicesCsvRows).toHaveBeenCalledWith(SCHOOL, expect.anything(), new Set([S1]));
+  });
+
+  it('a missing group is a 404 with no CSV headers sent', async () => {
+    const { controller, invoicesService } = build({ kind: 'not_found' });
+    invoicesService.streamInvoicesCsvRows = jest.fn();
+    const r = res();
+    expect(await code(controller.exportCsv(SCHOOL, tenant('User'), req, r, GROUP))).toBe('FEE_GROUP_NOT_FOUND');
+    expect(r.setHeader).not.toHaveBeenCalled();
+    expect(invoicesService.streamInvoicesCsvRows).not.toHaveBeenCalled();
+  });
+});
