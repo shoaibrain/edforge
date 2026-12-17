@@ -3,7 +3,7 @@
  * certificate: the bodies, the document lifecycle, the scope check, the TC
  * claim and the role table. Over DynamoDB Local: student-documents.integration.spec.ts.
  */
-import { addStudentDocumentSchema, transferStudentSchema, withdrawStudentSchema } from '@aibrains/shared-types';
+import { addStudentDocumentSchema, studentDocumentLegalHoldSchema, transferStudentSchema, withdrawStudentSchema } from '@aibrains/shared-types';
 import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
 import { StudentDocumentsController } from './student-documents.controller';
 import { StudentDocumentsService } from './student-documents.service';
@@ -128,6 +128,42 @@ describe('StudentDocumentsService', () => {
     const values = b.ddb.updateItem.mock.calls[0][4];
     expect(values[':isActive']).toBe(false);
     expect(Date.parse(values[':removedAt'])).not.toBeNaN();
+  });
+
+  it('#1850 legal hold: a reason to place it; the principal or tenant admin only; works on a removed document; audited', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    expect(studentDocumentLegalHoldSchema.safeParse({ legalHold: true }).success).toBe(false);
+    expect(studentDocumentLegalHoldSchema.safeParse({ legalHold: true, reason: 'Court request' }).success).toBe(true);
+    expect(studentDocumentLegalHoldSchema.safeParse({ legalHold: false }).success).toBe(true);
+    expect(studentDocumentLegalHoldSchema.safeParse({ legalHold: false, extra: 1 }).success).toBe(false);
+    const hold = { legalHold: true, reason: 'Court request' };
+    for (const role of ['VicePrincipal', 'Teacher', 'Accountant']) {
+      const b = build({ ...stored, status: 'ready' }, true, role);
+      expect(await code(b.svc.setLegalHold(SCHOOL, STUDENT, 'd1', hold, ctx))).toBe('LEGAL_HOLD_NOT_ALLOWED');
+      expect(b.ddb.updateItem).not.toHaveBeenCalled();
+    }
+    const removed = build({ ...stored, status: 'ready', isActive: false, removedAt: '2026-11-25T00:00:00.000Z' }, true, 'TenantAdmin');
+    await removed.svc.setLegalHold(SCHOOL, STUDENT, 'd1', hold, ctx);
+    const [, , , expr, values] = removed.ddb.updateItem.mock.calls[0];
+    expect(expr).toContain('#legalHold = :legalHold');
+    expect(values).toMatchObject({ ':legalHold': true, ':legalHoldBy': 'office-1', ':v': 1 });
+    expect(removed.audit.commit).toHaveBeenCalledWith(expect.anything(), ctx, [], [expect.objectContaining({
+      action: 'student_document.legal_hold_placed', after: { legalHold: true, reason: 'Court request' },
+    })]);
+    const already = build({ ...stored, status: 'ready', legalHold: true });
+    expect(await already.svc.setLegalHold(SCHOOL, STUDENT, 'd1', hold, ctx)).toMatchObject({ legalHold: true });
+    expect(already.ddb.updateItem).not.toHaveBeenCalled();
+    const release = build({ ...stored, status: 'ready', legalHold: true });
+    await release.svc.setLegalHold(SCHOOL, STUDENT, 'd1', { legalHold: false }, ctx);
+    expect(release.ddb.updateItem.mock.calls[0][4][':legalHold']).toBe(false);
+    expect(release.audit.commit.mock.calls[0][3][0].action).toBe('student_document.legal_hold_released');
+  });
+
+  it('#1850 a held document cannot be removed', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const b = build({ ...stored, status: 'ready', legalHold: true });
+    expect(await code(b.svc.remove(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_ON_LEGAL_HOLD');
+    expect(b.ddb.updateItem).not.toHaveBeenCalled();
   });
 
   it('no audit row, no link: a failed audit write refuses the list', async () => {

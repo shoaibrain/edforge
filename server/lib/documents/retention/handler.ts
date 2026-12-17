@@ -12,11 +12,13 @@
  * bucket is versioned, so the object stays recoverable as a noncurrent version
  * until the bucket's 90-day noncurrent expiry.
  *
- * Tenants are the `tenants/<id>/` prefixes of the documents bucket; each
- * tenant's rows are read by a Query on its own partition and re-checked.
+ * Tenants are the `tenants/<id>/` prefixes of the documents bucket plus every
+ * tenant METADATA row in the identity table, so a tenant whose only rows are
+ * uploads that never reached the bucket is swept too. Each tenant's rows are
+ * read by a Query on its own partition and re-checked.
  */
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { DeleteObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 
 export const PENDING_HOURS = 24;
@@ -95,6 +97,7 @@ export interface Deps {
   ddb: Pick<DynamoDBDocumentClient, 'send'>;
   s3: Pick<S3Client, 'send'>;
   table: string;
+  identityTable: string;
   bucket: string;
   mode: RetentionMode;
   recycleDays: number;
@@ -115,7 +118,19 @@ async function listTenants(deps: Deps): Promise<string[]> {
     }
     token = out.NextContinuationToken;
   } while (token);
-  return ids;
+  let start: Record<string, unknown> | undefined;
+  do {
+    const out = await deps.ddb.send(new ScanCommand({
+      TableName: deps.identityTable,
+      FilterExpression: 'entityKey = :m',
+      ExpressionAttributeValues: { ':m': 'METADATA' },
+      ProjectionExpression: 'tenantId',
+      ExclusiveStartKey: start,
+    })) as { Items?: Array<{ tenantId?: unknown }>; LastEvaluatedKey?: Record<string, unknown> };
+    for (const item of out.Items ?? []) if (typeof item.tenantId === 'string' && TENANT_ID.test(item.tenantId)) ids.push(item.tenantId);
+    start = out.LastEvaluatedKey;
+  } while (start);
+  return [...new Set(ids)];
 }
 
 async function tenantRows(deps: Deps, tenantId: string): Promise<DocumentRow[]> {
@@ -205,12 +220,13 @@ let cached: Deps | undefined;
 function defaultDeps(): Deps {
   if (cached) return cached;
   const table = process.env.ACADEMICS_TABLE_NAME;
+  const identityTable = process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic';
   const bucket = process.env.DOCUMENTS_BUCKET;
   if (!table || !bucket) throw new Error('ACADEMICS_TABLE_NAME and DOCUMENTS_BUCKET are required');
   cached = {
     ddb: DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } }),
     s3: new S3Client({}),
-    table, bucket,
+    table, identityTable, bucket,
     mode: parseMode(process.env.DOCUMENT_RETENTION_MODE),
     recycleDays: parseRecycleDays(process.env.DOCUMENT_RECYCLE_DAYS),
     now: () => new Date(),
