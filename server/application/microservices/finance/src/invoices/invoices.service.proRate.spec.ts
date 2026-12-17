@@ -264,6 +264,67 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     delete ALL_FS['fs-priced'];
   });
 
+  describe('#1512: skipZeroTotal tests each fee at the price in force for the period', () => {
+    const schedule = (amount: number) => [{ feeStructureId: 'fs-bus-v2', effectiveFrom: '2026-08-01', amount, taxRate: 0, taxType: 'none' as const }];
+    const BUS_FREE_THEN_PAID = { ...FS_FLAT, feeStructureId: 'fs-bus', name: 'Bus', frequency: 'monthly', amount: 0, priceSchedule: schedule(3000) };
+    const BUS_PAID_THEN_FREE = { ...FS_FLAT, feeStructureId: 'fs-bus', name: 'Bus', frequency: 'monthly', amount: 1500, priceSchedule: schedule(0) };
+    const batch = (fees: any[], o: Record<string, unknown> = {}) =>
+      service.isZeroTotalBatch(SCHOOL_ID, fees, { academicYear: '2082-83', billingPeriod: '2083-05', ...o }, ctx);
+
+    it('a fee listed at 0 is not a zero batch for a period its scheduled price covers, and is one before it', async () => {
+      // Bhadra 2083 starts after the change date; Asar 2083 is before it.
+      expect(await batch([BUS_FREE_THEN_PAID])).toBe(false);
+      expect(await batch([BUS_FREE_THEN_PAID], { billingPeriod: '2083-03' })).toBe(true);
+      // The period decides, not the day the run is made (no issued date on a bulk run).
+      expect(await batch([BUS_FREE_THEN_PAID], { billingPeriod: 'Bhadra' })).toBe(false);
+    });
+
+    it('a fee whose price drops to 0 is a zero batch from the change, and is billed before it', async () => {
+      expect(await batch([BUS_PAID_THEN_FREE])).toBe(true);
+      expect(await batch([BUS_PAID_THEN_FREE], { billingPeriod: '2083-03' })).toBe(false);
+    });
+
+    it('adds custom lines and every fee of the batch; fees with no schedule keep their listed price', async () => {
+      const freeOrientation = { ...FS_FLAT, feeStructureId: 'fs-free', amount: 0 };
+      expect(await batch([BUS_PAID_THEN_FREE, freeOrientation])).toBe(true);
+      expect(await batch([BUS_PAID_THEN_FREE, freeOrientation], { customLineItems: [{ name: 'Picnic', amount: 200, feeType: 'miscellaneous' }] })).toBe(false);
+      expect(await batch([BUS_PAID_THEN_FREE, FS_FLAT])).toBe(false);
+      expect(await batch([freeOrientation])).toBe(true);
+      // No schedule anywhere: no academic-year read, as before #1512.
+      identityClient.getAcademicYears.mockClear();
+      expect(await batch([freeOrientation, FS_FLAT])).toBe(false);
+      expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+    });
+
+    it('a price that cannot be settled never skips the batch: each student is refused with the reason instead', async () => {
+      expect(await batch([BUS_PAID_THEN_FREE], { billingPeriod: 'Bus round' })).toBe(false);
+      identityClient.getAcademicYears.mockResolvedValue(null);
+      expect(await batch([BUS_PAID_THEN_FREE])).toBe(false);
+      identityClient.getAcademicYears.mockRejectedValue(new Error('identity down'));
+      expect(await batch([BUS_PAID_THEN_FREE])).toBe(false);
+    });
+
+    it('generateBulk: a 0-listed fee with a price for the period is billed, not skipped; before the change the batch is skipped', async () => {
+      ALL_FS['fs-bus'] = BUS_FREE_THEN_PAID;
+      const generate = jest.spyOn(service, 'generate').mockResolvedValue({ invoiceId: 'inv-1' } as any);
+      const run = (billingPeriod: string) => service.generateBulk(SCHOOL_ID, {
+        selectionMode: 'students', studentIds: [STUDENT_ID], feeStructureIds: ['fs-bus'], academicYear: '2082-83',
+        billingPeriod, dueDate: '2026-09-15', skipZeroTotal: true,
+      }, ctx);
+
+      const after = await run('2083-05');
+      expect(after.skipped).toBe(0);
+      expect(generate).toHaveBeenCalledTimes(1);
+
+      generate.mockClear();
+      const before = await run('2083-03');
+      expect(before).toMatchObject({ generated: 0, skipped: 1, skippedStudents: [{ studentId: STUDENT_ID, reason: 'zero_total' }] });
+      expect(generate).not.toHaveBeenCalled();
+      generate.mockRestore();
+      delete ALL_FS['fs-bus'];
+    });
+  });
+
   it('a period that names no month cannot price a joiner: refused in generate, a blocker in preview', async () => {
     const dto = makeDto({ feeStructureIds: ['fs-monthly'], billingPeriod: 'Lab top-up' });
     await expect(service.generate(SCHOOL_ID, dto, ctx)).rejects.toMatchObject({ response: { code: 'BILLING_PERIOD_NOT_MAPPED' } });

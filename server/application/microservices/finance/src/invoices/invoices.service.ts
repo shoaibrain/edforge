@@ -2576,6 +2576,33 @@ export class InvoicesService {
     return fees.map(f => withPriceOn(f, on));
   }
 
+  /**
+   * The skipZeroTotal batch test, shared by bulk generation (sync and the
+   * async worker) and the bulk preview: custom lines plus each fee at the
+   * price in force for the bill's period (#1512), untaxed. The projection is
+   * the same for every student in the batch. A fee listed at 0 with a later
+   * price is therefore not skipped, and one whose price drops to 0 is. When the
+   * price cannot be settled the batch is not skipped: each student's
+   * generation refuses with the reason instead.
+   */
+  async isZeroTotalBatch(
+    schoolId: string,
+    fees: FeeStructureEntity[],
+    dto: { academicYear?: string; billingPeriod?: string; customLineItems?: Array<{ amount: number }> },
+    context: RequestContext,
+  ): Promise<boolean> {
+    const customSum = (dto.customLineItems ?? []).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    let priced: FeeStructureEntity[];
+    try {
+      priced = await this.pricesInForce(schoolId, fees, dto, context);
+    } catch (err) {
+      this.logger.warn(`skipZeroTotal: price for the period not settled, batch not skipped: ${(err as Error).message}`);
+      return false;
+    }
+    const feeSum = priced.reduce((s, fs) => s + (Number(fs.amount) || 0), 0);
+    return customSum + feeSum === 0;
+  }
+
   /** The bulk worker's pro-rating: a refusal throws, and the worker records it as a skip. */
   private async proRateOrRefuse(
     schoolId: string,
@@ -6041,9 +6068,7 @@ export class InvoicesService {
     assignmentMemo: FeeAssignmentMemo,
   ): Promise<{ rows: BulkPreviewStudentDetail[]; totals: BulkPreviewTotals }> {
     // Same batch-level test as generation's skipZeroTotal pre-filter.
-    const customSum = (dto.customLineItems ?? []).reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
-    const feeSum = feeStructures.reduce((sum, fs) => sum + (Number(fs.amount) || 0), 0);
-    const zeroTotalBatch = dto.skipZeroTotal === true && customSum + feeSum === 0;
+    const zeroTotalBatch = dto.skipZeroTotal === true && await this.isZeroTotalBatch(schoolId, feeStructures, dto, context);
 
     const agreementMemo: AgreementResolutionMemo = new Map();
     const siblingMemo = createSiblingDiscountMemo();
@@ -6486,23 +6511,11 @@ export class InvoicesService {
     await this.assertBillable(schoolId, feeStructures, dto.academicYear, context);
     assertPeriodForPeriodicFees(feeStructures, dto.billingPeriod);
 
-    // Sprint C Phase 1 — skipZeroTotal pre-filter. Compute the projected
-    // grand total per fee-structure set (custom lines + fee structures, no
-    // tax math — that's the gross floor) and short-circuit students whose
-    // projected total = 0. Counted as skipped, no `generate()` call made,
-    // no DDB write. Today's fee structures have flat `amount` (no per-grade
-    // band logic — that lands Phase 2), so the projection is the same for
-    // every student in the batch; we compute it once.
+    // Sprint C Phase 1 — skipZeroTotal pre-filter: a batch whose projected
+    // gross is 0 is skipped whole. Counted as skipped, no `generate()` call
+    // made, no DDB write. See `isZeroTotalBatch`.
     if (dto.skipZeroTotal) {
-      const customSum = (dto.customLineItems ?? []).reduce(
-        (s, l) => s + (Number(l.amount) || 0),
-        0,
-      );
-      const projectedFeeSum = feeStructures.reduce(
-        (s, fs) => s + (Number(fs.amount) || 0),
-        0,
-      );
-      if (customSum + projectedFeeSum === 0) {
+      if (await this.isZeroTotalBatch(schoolId, feeStructures, dto, context)) {
         this.logger.log(
           `Bulk generation skipped all ${studentIds.length} students — ` +
             `projected total = 0 and skipZeroTotal:true.`,
