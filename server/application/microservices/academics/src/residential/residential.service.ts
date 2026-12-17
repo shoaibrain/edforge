@@ -280,6 +280,7 @@ export class ResidentialService {
         this.holdPut(row),
         this.stayPut(row),
         ...unchanged,
+        this.markStudent(dto.studentId, 'boarder', now, context),
       ], [{
         schoolId, action: 'residency.started', target: { type: 'student', id: dto.studentId },
         after: { residencyId: row.residencyId, residenceId: row.residenceId, roomId: row.roomId, bed: row.bed, startDate: row.startDate },
@@ -350,6 +351,7 @@ export class ResidentialService {
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.bedHold(schoolId, current.residenceId, current.roomId, current.bed) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
         { Delete: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.studentStay(current.studentId) }, ConditionExpression: 'residencyId = :id', ExpressionAttributeValues: { ':id': current.residencyId } } },
         { ConditionCheck: { TableName: this.table, Key: { tenantId: context.tenantId, entityKey: ResidentialKeys.openLeave(schoolId, current.studentId) }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        this.markStudent(current.studentId, 'day_scholar', now, context),
       ], [{
         schoolId, action: 'residency.ended', target: { type: 'student', id: current.studentId },
         before: { residencyId: current.residencyId, residenceId: current.residenceId, roomId: current.roomId, bed: current.bed },
@@ -463,6 +465,20 @@ export class ResidentialService {
         TableName: this.table,
         Item: { tenantId: row.tenantId, entityKey: ResidentialKeys.studentStay(row.studentId), entityType: 'RESIDENCE_STUDENT_STAY', studentId: row.studentId, schoolId: row.schoolId, residencyId: row.residencyId, updatedAt: row.createdAt },
         ConditionExpression: 'attribute_not_exists(entityKey)',
+      },
+    };
+  }
+
+  /** Keeps the student's own boarder or day-scholar field in step with the stay, bumping its version like any student write. */
+  private markStudent(studentId: string, residency: 'boarder' | 'day_scholar', now: string, context: RequestContext) {
+    return {
+      Update: {
+        TableName: this.table,
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(studentId) },
+        UpdateExpression: 'SET residency = :r, updatedAt = :now, updatedBy = :by, #version = if_not_exists(#version, :zero) + :inc',
+        ConditionExpression: 'attribute_exists(entityKey)',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: { ':r': residency, ':now': now, ':by': context.userId, ':zero': 0, ':inc': 1 },
       },
     };
   }

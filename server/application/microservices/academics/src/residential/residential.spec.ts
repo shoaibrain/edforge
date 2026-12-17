@@ -26,6 +26,7 @@ afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 function conditionHolds(cond: string | undefined, current: any, values: Record<string, unknown> = {}, names: Record<string, string> = {}): boolean {
   if (!cond) return true;
   if (cond === 'attribute_not_exists(entityKey)') return !current;
+  if (cond === 'attribute_exists(entityKey)') return !!current;
   const m = /^(#?\w+) = (:\w+)$/.exec(cond);
   if (!m) throw new Error(`unhandled condition ${cond}`);
   const field = names[m[1]] ?? m[1];
@@ -48,9 +49,11 @@ function memoryTable() {
       if (it.Update) {
         const u = it.Update;
         const row = { ...(rows.get(u.Key.entityKey) ?? { tenantId: 't', entityKey: u.Key.entityKey }) };
-        for (const part of u.UpdateExpression.replace(/^SET /, '').split(', ')) {
+        for (const part of u.UpdateExpression.replace(/^SET /, '').split(/, (?=[#\w]+ = )/)) {
           const [lhs, rhs] = part.split(' = ');
-          row[u.ExpressionAttributeNames?.[lhs] ?? lhs] = u.ExpressionAttributeValues[rhs];
+          const field = u.ExpressionAttributeNames?.[lhs] ?? lhs;
+          const counter = /^if_not_exists\(#?\w+, (:\w+)\) \+ (:\w+)$/.exec(rhs);
+          row[field] = counter ? (row[field] ?? u.ExpressionAttributeValues[counter[1]]) + u.ExpressionAttributeValues[counter[2]] : u.ExpressionAttributeValues[rhs];
         }
         rows.set(u.Key.entityKey, row);
       }
@@ -167,7 +170,9 @@ describe('ResidentialService', () => {
     expect(await code(svc.updateResidence(SCHOOL, residenceId, { isActive: false }, ctx))).toBe('RESIDENCE_OCCUPIED');
     expect(await code(svc.end(SCHOOL, second.residencyId, { endDate: '2026-12-11' }, ctx))).toBe('END_BEFORE_START');
 
+    expect(ddb.rows.get(`STUDENT#${S1}`)).toMatchObject({ residency: 'boarder', version: 1 });
     const ended = await svc.end(SCHOOL, second.residencyId, { endDate: '2026-12-20', reason: 'left school' }, ctx);
+    expect(ddb.rows.get(`STUDENT#${S1}`)).toMatchObject({ residency: 'day_scholar', version: 2 });
     expect(ended).toMatchObject({ status: 'ended', endDate: '2026-12-20', endReason: 'left school' });
     expect(ddb.rows.has(ResidentialKeys.studentStay(S1))).toBe(false);
     expect(await svc.listResidencies(SCHOOL, { status: 'active' }, ctx)).toEqual([]);
