@@ -167,6 +167,23 @@ export interface SchoolBrandingResponse {
   panNumber?: string;
   vatNumber?: string;
   tagline?: string;
+  formalNameNe?: string;
+  addressLinesNe?: string[];
+  taglineNe?: string;
+  headerLines?: Array<{ text: string; textNe?: string }>;
+  sealS3Key?: string;
+  signatories?: Array<{
+    id: string;
+    role: 'principal' | 'vice_principal' | 'exam_controller' | 'class_teacher' | 'accountant' | 'chairperson' | 'other';
+    title?: string;
+    titleNe?: string;
+    name?: string;
+    nameNe?: string;
+    signatureS3Key?: string;
+  }>;
+  footerText?: string;
+  footerTextNe?: string;
+  typeface?: 'sans' | 'serif';
   brandingVersionId?: string;
 }
 
@@ -179,6 +196,8 @@ export interface BrandingAssetUrls {
   logo?: string;
   principalSignature?: string;
   letterheadBackground?: string;
+  seal?: string;
+  signatories?: Record<string, string>;
 }
 
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */

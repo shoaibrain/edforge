@@ -28,5 +28,13 @@
   "grandTotal": "Grand Total",
   "amountPaid": "Amount Paid",
   "amountDue": "Amount Due",
-  "notes": "Notes"
+  "notes": "Notes",
+  "role_principal": "Principal",
+  "role_vice_principal": "Vice Principal",
+  "role_exam_controller": "Exam Controller",
+  "role_class_teacher": "Class Teacher",
+  "role_accountant": "Accountant",
+  "role_chairperson": "Chairperson",
+  "role_other": "Authorised Signatory",
+  "seal": "School Seal"
 }

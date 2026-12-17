@@ -27,6 +27,19 @@ export {
   pickFontFamily,
   FONT_FAMILY_LATIN,
   FONT_FAMILY_DEVANAGARI,
+  FONT_FAMILY_SERIF_LATIN,
+  FONT_FAMILY_SERIF_DEVANAGARI,
   MIXED_SCRIPT_FONT_STACK,
 } from './fonts';
-export type { ImageSource, PdfFontFamily } from './fonts';
+export type { ImageSource, PdfFontFamily, Typeface } from './fonts';
+
+export {
+  toPdfBranding,
+  schoolPaperFields,
+  letterheadOf,
+  footerTextOf,
+  pickSignatories,
+  principalSignatureOf,
+  scriptOf,
+} from './school-paper';
+export type { SchoolBrandingSource } from './school-paper';
