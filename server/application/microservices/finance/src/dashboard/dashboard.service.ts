@@ -15,7 +15,7 @@ import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/commo
 import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, type AcademicYearRow } from '../common/services/identity-client.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
@@ -28,6 +28,7 @@ import { addDays, daysBetween } from '../common/utils/school-days';
 import { resolvePaymentTargets, targetSummary } from '../payments/payment-targets';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
 import { dailyCollections, type DailyCollection } from './daily-collections';
+import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -246,6 +247,8 @@ export interface DashboardSummary {
   months: DashboardMonth[];
   /** #1501 — discounts given on the invoices counted in `totalInvoiced`. */
   discounts: number;
+  /** #1501 — absent when there is no previous year with bills by the matching day. */
+  lastYearSameDate?: LastYearSameDate;
   recentPayments: Array<{
     id: string;
     amount: number;
@@ -683,6 +686,18 @@ export class DashboardService {
         )
       : [];
 
+    const years = await this.academicYears(schoolId, context);
+    const lastYear = years
+      ? lastYearSameDate({
+          years,
+          academicYearId: filters.academicYearId,
+          today: todayLocal,
+          invoices: allInvoices,
+          payments: allPayments,
+          dayOf: (value) => schoolDayOf(value, tz),
+        })
+      : null;
+
     const summary: DashboardSummary = {
       totalInvoiced: roundMoney(totalInvoiced),
       totalCollected: fromPaisa(collectedPaisa),
@@ -776,6 +791,7 @@ export class DashboardService {
           byMethod: roundMethods(m.byMethod),
         })),
       discounts: roundMoney(discountsGiven),
+      ...(lastYear ? { lastYearSameDate: lastYear } : {}),
       recentPayments,
       recentInvoices,
     };
@@ -825,6 +841,15 @@ export class DashboardService {
       }
     }
     return out;
+  }
+
+  /** The school's academic years, or null when they cannot be read: the comparison is left out, never the summary. */
+  private async academicYears(schoolId: string, context: RequestContext): Promise<AcademicYearRow[] | null> {
+    try {
+      return (await this.identityClient?.getAcademicYears(schoolId, context)) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private async displayNames(userIds: Array<string | null | undefined>, context: RequestContext): Promise<Map<string, string>> {
