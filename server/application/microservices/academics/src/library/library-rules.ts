@@ -13,7 +13,9 @@
  * - `LIBRARY_HOLDS#{schoolId}#{borrowerId}`: the borrower's open-loan count, raised under a
  *   condition so two desks at once cannot pass the loan limit;
  * - `LIBRARY_FINE#{schoolId}#{loanId}`: the late fine assessed at return (whole rupees),
- *   pending until the office puts it on a finance invoice as a `library` line or waives it.
+ *   pending until the office puts it on a finance invoice as a `library` line or waives it;
+ * - `LIBRARY_INVOICE_LINE#{schoolId}#{invoiceId}#{lineId}`: the finance invoice line a billed
+ *   fine was matched to, so one line settles one fine.
  */
 
 export const DEFAULT_LIBRARY_SETTINGS = { loanDays: 14, graceDays: 0, finePerDayNpr: 0, maxOpenLoans: 3, maxFineNpr: 0 } as const;
@@ -32,6 +34,7 @@ export const LibraryKeys = {
   borrower: (schoolId: string, borrowerId: string, loanId: string) => `LIBRARY_BORROWER#${schoolId}#${borrowerId}#${loanId}`,
   borrowerPrefix: (schoolId: string, borrowerId: string) => `LIBRARY_BORROWER#${schoolId}#${borrowerId}#`,
   holds: (schoolId: string, borrowerId: string) => `LIBRARY_HOLDS#${schoolId}#${borrowerId}`,
+  invoiceLine: (schoolId: string, invoiceId: string, lineId: string) => `LIBRARY_INVOICE_LINE#${schoolId}#${invoiceId}#${lineId}`,
   fine: (schoolId: string, loanId: string) => `LIBRARY_FINE#${schoolId}#${loanId}`,
   finePrefix: (schoolId: string) => `LIBRARY_FINE#${schoolId}#`,
 };
