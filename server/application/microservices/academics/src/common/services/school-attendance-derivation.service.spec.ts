@@ -267,15 +267,17 @@ describe('#1661: the policy read for an attendance write is strict', () => {
     await expect(service.requiredPolicy('sch-2', 'ten-1', 'user-1', 'jwt')).rejects.toMatchObject({ response: { code: 'ATTENDANCE_POLICY_UNAVAILABLE' } });
   });
 
-  it('a legacy derive reads strictly, so a failed read is never cached as the school policy', async () => {
+  it('a legacy derive whose strict read fails writes nothing, caches nothing, and the next save derives', async () => {
     const { service, ddb, policyResolver } = makeService({ policy: 'daily_presence' });
     ddb.queryGSI.mockResolvedValue(sectionRecords('present', 'absent', 'absent'));
-    ddb.getItem.mockResolvedValue(null);
+    ddb.getItem.mockResolvedValue(schoolRow({ status: 'absent', derivedFrom: 'section_attendance' }));
     policyResolver.resolveEffectivePolicy.mockRejectedValueOnce(new Error('identity timeout'));
-    await service.deriveSchoolAttendance(...args);
+    await expect(service.deriveSchoolAttendance(...args)).resolves.toBeNull();
     expect(policyResolver.resolveEffectivePolicy).toHaveBeenLastCalledWith('sch-1', expect.anything(), { strict: true });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.updateItem).not.toHaveBeenCalled();
     await service.deriveSchoolAttendance(...args);
     expect(policyResolver.resolveEffectivePolicy).toHaveBeenCalledTimes(2);
-    expect((ddb.putItem.mock.calls[1][1] as any).status).toBe('present');
+    expect(ddb.updateItem).toHaveBeenCalledTimes(1);
   });
 });
