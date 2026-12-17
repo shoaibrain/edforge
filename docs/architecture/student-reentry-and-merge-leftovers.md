@@ -29,10 +29,10 @@ Reason: the current-stint readers are the hot path and stay untouched; only read
 
 Rules:
 1. Re-entry is allowed only when the existing row is `withdrawn` or `transferred` with an `exitWithdrawDate` before the new `entryDate`, in the same school and year. `graduated`, `expelled` and `completed` stay refused.
-2. One conditional update moves the current dates into `stints[]`, sets `status: enrolled`, the new `entryDate`, a new `enrollmentId`, clears the exit fields, and bumps `version` (condition: status and version as read). The student row update and the audit row (`STUDENT_REENTERED`, before/after of the dates only) go in the same transaction, like the returning-student path.
-3. The new `enrollmentId` keeps the `gsi10` key unique per stint (`ENROLLMENT#{yearId}#{enrollmentId}`), so reads by enrollment id see the current stint; old stint ids resolve through `stints[]`.
+2. One conditional update moves the current dates into `stints[]`, sets `status: enrolled` and the new `entryDate`, keeps the same `enrollmentId`, clears the exit fields, and bumps `version` (condition: status and version as read). The student row update and the audit row (`STUDENT_REENTERED`, before/after of the dates only) go in the same transaction, like the returning-student path.
+3. **`enrollmentId` stays stable across stints.** Each stint gets its own `stintId` inside `stints[]`, and the row carries `currentStintId`. Reason: other rows point at `enrollmentId` and a new id would orphan them: rows on GSI2 under `enrollment#{enrollmentId}` (read by the merge sweep), a later year's `priorEnrollmentId` and its sparse GSI10 key (`gsi10pk = prior-enrollment#{priorEnrollmentId}`, `gsi10sk = ENROLLMENT#{yearId}#{enrollmentId}`, present only on promoted rows), and finance records that keep the `enrollmentId` from the enrollment-completed event. None of them changes.
 4. Section memberships are not restored. The school places the child again (the withdrawal ended them, and the classroom may have changed).
-5. Finance: the enrollment-completed event is published again with the new `enrollmentId` and `entryDate`; billing starts from the new entry date under the existing pro-rate rules. Lane A checks that an agreement ended at withdrawal is not silently revived (it must be a new agreement or an explicit resume).
+5. Finance: the enrollment-completed event is published again with the same `enrollmentId`, the new `entryDate` and the `stintId`; billing starts from the new entry date under the existing pro-rate rules. Lane A checks that an agreement ended at withdrawal is not silently revived (it must be a new agreement or an explicit resume).
 6. Day-counting readers use stints: the active-student count (`enrollment/active-students.ts`, latest stint only, so unchanged), monthly attendance percentages and the IEMIS days-enrolled column must treat the gap as not enrolled. The PR lists every reader of `exitWithdrawDate` (8 non-spec files on `12f102f`) and states for each whether it changes.
 7. Ed-Fi read: one StudentSchoolAssociation per stint, each with its own `entryDate`.
 8. Behind a flag `acadSameYearReentry`, off; when off the current 409s stay.
@@ -90,4 +90,4 @@ The `acadStudentMerge` flag already gates merges (default off); items 2 to 5 shi
 
 ## Review
 
-R3 verdict: pending.
+R3 verdict at c3d16a8: not safe to merge, one design fix (rule A3.3 minted a new `enrollmentId` and misread GSI10). Fixed in this commit: `enrollmentId` stays stable and stints carry their own `stintId`.
