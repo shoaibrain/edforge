@@ -118,6 +118,11 @@ export class IdentityProvider extends Construct {
         }),
         tenantName: new aws_cognito.StringAttribute({
           mutable: true
+        }),
+        // #1785: the user's first sub, kept when the user moves to a pool of
+        // their tenant's own. Written only by admin APIs.
+        edforgeUserId: new aws_cognito.StringAttribute({
+          mutable: true
         })
 
       },
@@ -230,7 +235,7 @@ export class IdentityProvider extends Construct {
     // fallbacks require it (FIN-H.4).
     const readAttributes = new aws_cognito.ClientAttributes()
       .withStandardAttributes({ email: true, emailVerified: true })
-      .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName');
+      .withCustomAttributes('tenantId', 'userRole', 'apiKey', 'tenantTier', 'tenantName', 'edforgeUserId');
 
     // Build callback URLs from CORS allowed origins
     // Each origin gets a trailing slash appended for Cognito compatibility

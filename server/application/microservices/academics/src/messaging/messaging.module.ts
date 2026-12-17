@@ -11,11 +11,12 @@ import { MessagesController } from './messages.controller';
 import { StaffMessagesService } from './staff-messages.service';
 import { GuardianMessagesController } from './guardian-messages.controller';
 import { AbsenceTextsService } from './absence-texts.service';
+import { SmsWalletService } from './sms-wallet.service';
 
 /** ACAD-S9 (#1251) — messaging. */
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [MessagesController, GuardianMessagesController],
-  providers: [StaffMessagesService, AbsenceTextsService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard],
+  providers: [StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard],
 })
 export class MessagingModule {}

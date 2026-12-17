@@ -125,6 +125,7 @@ describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)'
         'custom:apiKey',
         'custom:tenantTier',
         'custom:tenantName',
+        'custom:edforgeUserId',
       ]),
     );
   });
