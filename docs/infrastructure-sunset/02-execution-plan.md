@@ -28,7 +28,7 @@ Add the following at the very top of the script, immediately after the shebang a
 
 1. Resolve `ACCOUNT_ID` via `aws sts get-caller-identity --query Account --output text`.
 2. Resolve `REGION` via `aws ec2 describe-availability-zones --output text --query 'AvailabilityZones[0].[RegionName]'`.
-3. Define `ALLOWED_ACCOUNT="715860911762"` and `ALLOWED_REGION="us-east-2"` and `BLOCKLIST_ACCOUNT="257526644020"` and `BLOCKLIST_PROFILE="prod"`.
+3. Define `ALLOWED_ACCOUNT="715860911762"` and `ALLOWED_REGION="us-east-2"` and `BLOCKLIST_ACCOUNT="000000000000"` and `BLOCKLIST_PROFILE="prod"`.
 4. If `$ACCOUNT_ID` equals `$BLOCKLIST_ACCOUNT`, abort with a banner that reads "REFUSING TO RUN — this is the production account."
 5. If `$AWS_PROFILE` equals `$BLOCKLIST_PROFILE`, abort with the same banner.
 6. If `$ACCOUNT_ID` does not equal `$ALLOWED_ACCOUNT` OR `$REGION` does not equal `$ALLOWED_REGION`, abort with a banner showing the resolved values.
@@ -63,7 +63,7 @@ Pattern `rds_proxy_multitenant` matches no EdForge resources. Delete the file. I
 
 ## 0.4 Enable production stack termination protection
 
-Edit `server/bin/ecs-saas-ref-template.ts` to add `terminationProtection: true` to the props of every stack instantiation that runs in the prod account. The setting must be conditional so UAT teardown is unaffected. **Use an account-id check (e.g. `app.account === '257526644020'` or equivalent reading from `cdk.Stack.of(...).account` after stack instantiation), NOT a string match on `EDFORGE_ENV`.** Account-id is the strongest signal and survives shell-environment mistakes; a developer who fat-fingers `EDFORGE_ENV=prod` while pointing at the UAT profile would otherwise enable termination protection on stacks scheduled for teardown.
+Edit `server/bin/ecs-saas-ref-template.ts` to add `terminationProtection: true` to the props of every stack instantiation that runs in the prod account. The setting must be conditional so UAT teardown is unaffected. **Use an account-id check (e.g. `app.account === '000000000000'` or equivalent reading from `cdk.Stack.of(...).account` after stack instantiation), NOT a string match on `EDFORGE_ENV`.** Account-id is the strongest signal and survives shell-environment mistakes; a developer who fat-fingers `EDFORGE_ENV=prod` while pointing at the UAT profile would otherwise enable termination protection on stacks scheduled for teardown.
 
 **Stacks to protect (prod only):**
 - `shared-infra-stack`
@@ -232,7 +232,7 @@ Account `715860911762` is the **AWS Organizations management account**. It canno
 
 **Goal:** Land all no-downtime, no-data-risk changes first. These compound to roughly $20–25/month savings before any maintenance window is required.
 **Prerequisite:** Phase 0 complete. Phase 1 not strictly required but reduces operator distraction.
-**Profile:** `prod`. Verify `AWS_PROFILE=prod` and `aws sts get-caller-identity` returns `257526644020` before each step.
+**Profile:** `prod`. Verify `AWS_PROFILE=prod` and `aws sts get-caller-identity` returns `000000000000` before each step.
 
 ## 2.1 CloudWatch log retention
 
@@ -292,7 +292,7 @@ If the AdminWeb CloudFront access-log bucket isn't actively being analyzed, the 
 
 ## 2.5 Verify Phase 2 cost reduction
 
-Wait 48 hours after deploys settle. Check Cost Explorer in account `257526644020`. Daily run-rate should drop by ~$0.50–0.80 (which is the prorated daily cost of the changes above). If not, investigate which line item didn't move.
+Wait 48 hours after deploys settle. Check Cost Explorer in account `000000000000`. Daily run-rate should drop by ~$0.50–0.80 (which is the prorated daily cost of the changes above). If not, investigate which line item didn't move.
 
 ---
 
@@ -455,7 +455,7 @@ Walk that list file by file. Once empty, run the same grep across the whole repo
 
 Archive `server/.env.uat`. Either delete it or rename to `server/.env.uat.archived` to break the `source server/.env.uat` reflex. The deploy wrapper's preflight check will catch a stale shell environment, but archiving the file is a stronger guard.
 
-Verify `server/.env.prod` still resolves to `257526644020` / `ap-south-1`. Verify `server/.env` (shared baseline) has no UAT-specific values.
+Verify `server/.env.prod` still resolves to `000000000000` / `ap-south-1`. Verify `server/.env` (shared baseline) has no UAT-specific values.
 
 **Files affected:** `server/.env.uat`.
 
@@ -485,7 +485,7 @@ Optionally rename `scripts/deploy-analytics.sh` to `scripts/deploy.sh` (B0.1.T1 
 
 ## 5.7 Update `edforge-pilot-rehearsal.ts`
 
-Hardcoded default URL (`https://1hq87iv6i3.execute-api.us-east-2.amazonaws.com/prod`) and API key in this file will dangle after teardown. Either:
+Hardcoded default URL (`https://<api-id>.execute-api.us-east-2.amazonaws.com/prod`) and API key in this file will dangle after teardown. Either:
 
 - Update both defaults to ap-south-1 prod values (and rotate the API key — embedded keys are bad practice regardless), or
 - Remove the file from the repo if it is no longer needed (it was a UAT-only orchestrator).
@@ -498,7 +498,7 @@ Hardcoded default URL (`https://1hq87iv6i3.execute-api.us-east-2.amazonaws.com/p
 
 ## 6.1 7-day post-Phase-3 check
 
-Cost Explorer for account `257526644020`, ap-south-1, last 7 days:
+Cost Explorer for account `000000000000`, ap-south-1, last 7 days:
 
 - Daily run-rate should be ~$3.00–3.30 (= $90–100/month).
 - If above $3.50/day, identify the line item driving the deviation and decide whether to accept (e.g., DDB write-heavy day) or investigate (e.g., a NAT charge that should not exist).
