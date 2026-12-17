@@ -214,6 +214,15 @@ describe('IdentityProvider — token lifetime (CORE-9.B03, POL-09)', () => {
     expect(client.Properties).not.toHaveProperty('IdTokenValidity');
   });
 
+  it('#1906: refresh tokens last 7 days whether or not the access lifetime is set', () => {
+    for (const t of [synth(15), synth()]) {
+      t.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+        RefreshTokenValidity: 10080,
+        TokenValidityUnits: Match.objectLike({ RefreshToken: 'minutes' }),
+      });
+    }
+  });
+
   it('the user pool is identical either way, so the change cannot replace it', () => {
     expect(synth(15).findResources('AWS::Cognito::UserPool')).toEqual(synth().findResources('AWS::Cognito::UserPool'));
   });

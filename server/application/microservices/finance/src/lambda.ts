@@ -8,7 +8,7 @@ import type { Handler } from 'aws-lambda';
 import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import * as express from 'express';
-import { StructuredLogger } from '@app/logger';
+import { StructuredLogger, setInvocationRequestId } from '@app/logger';
 import { flushPendingWork } from '@app/common-utils';
 import { FinanceModule } from './finance.module';
 import { configureApp } from './app-setup';
@@ -47,6 +47,7 @@ export async function buildHandler(): Promise<ProxyHandler> {
 
 export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
+  setInvocationRequestId(event);
   try {
     return await cached(event, context, callback);
   } finally {

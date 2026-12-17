@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
@@ -7,6 +7,8 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
+import type { DataScope } from '../common/services/data-scope.service';
+import { FinanceInvoiceReader } from './finance-invoice-reader';
 import {
   DEFAULT_LIBRARY_SETTINGS, LibraryKeys, addDaysIso, lateFine, normaliseBarcode, normaliseIsbn,
   type LibrarySettings,
@@ -58,7 +60,9 @@ export interface LibraryLoan extends Row {
   borrowerId: string;
   issuedOn: string;
   dueOn: string;
-  status: 'open' | 'returned';
+  status: 'open' | 'returned' | 'lost';
+  /** The fine terms in force at issue; a later settings change does not reach a loan already out. */
+  terms?: Pick<LibrarySettings, 'graceDays' | 'finePerDayNpr' | 'maxFineNpr'>;
   returnedOn?: string;
   daysLate?: number;
   fineNpr?: number;
@@ -73,11 +77,15 @@ export interface LibraryFine extends Row {
   dueOn: string;
   returnedOn: string;
   chargeableDays: number;
+  lateFineNpr: number;
+  /** Charged when the borrower lost the copy (set by the desk at the time). */
+  replacementNpr: number;
   amountNpr: number;
   status: 'pending' | 'billed' | 'waived';
   /** What the office adds to the student's finance invoice (`customLineItems`). */
   invoiceLine: { feeType: 'library'; name: string; amount: number };
   invoiceId?: string;
+  invoiceLineId?: string;
   waivedReason?: string;
 }
 
@@ -106,6 +114,7 @@ export class LibraryService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly identityClient: IdentityClientService,
+    private readonly financeInvoices: FinanceInvoiceReader,
   ) {}
 
   // ── settings ────────────────────────────────────────────────────────────
@@ -237,6 +246,9 @@ export class LibraryService {
     const { schoolId, borrowerType, borrowerId } = body;
     const barcode = this.barcodeOf(body.barcode);
     if (borrowerType === 'student') await this.studentInScope(schoolId, borrowerId, context);
+    else if (!(await this.identityClient.getStaffIfExists(borrowerId, context))) {
+      throw new NotFoundException({ code: 'LIBRARY_BORROWER_NOT_FOUND', message: 'No staff member has this id', meta: { borrowerId } });
+    }
     const [copy, settings, today] = await Promise.all([
       this.copyByBarcode(client, schoolId, barcode, context),
       this.readSettings(client, schoolId, context),
@@ -251,7 +263,8 @@ export class LibraryService {
     const loanId = randomUUID();
     const loan: LibraryLoan = {
       tenantId: context.tenantId, entityKey: LibraryKeys.loan(schoolId, loanId), entityType: 'LIBRARY_LOAN', schoolId, loanId,
-      titleId: copy.titleId, copyId: copy.copyId, barcode, title: title.title, borrowerType, borrowerId, issuedOn: today, dueOn, status: 'open', ...this.stamp(context),
+      titleId: copy.titleId, copyId: copy.copyId, barcode, title: title.title, borrowerType, borrowerId, issuedOn: today, dueOn, status: 'open',
+      terms: { graceDays: settings.graceDays, finePerDayNpr: settings.finePerDayNpr, maxFineNpr: settings.maxFineNpr }, ...this.stamp(context),
     };
     const marker = { tenantId: context.tenantId, schoolId, loanId, dueOn, barcode, title: title.title, borrowerType, borrowerId, issuedOn: today };
     try {
@@ -282,8 +295,13 @@ export class LibraryService {
     return loan;
   }
 
-  /** Returns the copy behind a scanned barcode; a late return records the fine in the same write. */
-  async returnCopy(schoolId: string, rawBarcode: string, context: RequestContext): Promise<{ loan: LibraryLoan; fine?: LibraryFine }> {
+  /**
+   * Closes the loan on the copy behind a scanned barcode. A late return records
+   * the fine, with the terms in force when the loan was issued, in the same
+   * write. `lost` closes the loan without the book: the copy becomes lost and
+   * the fine adds the replacement charge the desk states.
+   */
+  async returnCopy(schoolId: string, rawBarcode: string, context: RequestContext, lost?: { replacementNpr: number }): Promise<{ loan: LibraryLoan; fine?: LibraryFine }> {
     const client = await this.open(context);
     const barcode = this.barcodeOf(rawBarcode);
     const [copy, settings, today] = await Promise.all([
@@ -294,79 +312,137 @@ export class LibraryService {
     if (copy.status !== 'on_loan' || !copy.loanId) throw new ConflictException({ code: 'LIBRARY_COPY_NOT_ON_LOAN', message: 'This copy is not on loan', meta: { barcode, status: copy.status } });
     const loan = await this.dynamoDb.getItem<LibraryLoan>(client, context.tenantId, LibraryKeys.loan(schoolId, copy.loanId), true);
     if (!loan || loan.status !== 'open') throw new ConflictException({ code: 'LIBRARY_LOAN_NOT_OPEN', message: 'The loan on this copy is not open', meta: { barcode, loanId: copy.loanId } });
-    const assessed = lateFine(loan.dueOn, today, settings);
+    const counter = await this.dynamoDb.getItem<{ openLoans?: number }>(client, context.tenantId, LibraryKeys.holds(schoolId, loan.borrowerId), true);
+    const assessed = lateFine(loan.dueOn, today, loan.terms ?? settings);
+    const replacementNpr = lost?.replacementNpr ?? 0;
+    const amountNpr = assessed.amountNpr + replacementNpr;
     const now = new Date().toISOString();
-    const returned: LibraryLoan = { ...loan, status: 'returned', returnedOn: today, daysLate: assessed.daysLate, fineNpr: assessed.amountNpr, updatedAt: now, updatedBy: context.userId, version: loan.version + 1 };
-    const fine: LibraryFine | undefined = assessed.amountNpr > 0 ? {
+    const closed: LibraryLoan = {
+      ...loan, status: lost ? 'lost' : 'returned', returnedOn: today, daysLate: assessed.daysLate, fineNpr: amountNpr,
+      updatedAt: now, updatedBy: context.userId, version: loan.version + 1,
+    };
+    const fine: LibraryFine | undefined = amountNpr > 0 ? {
       tenantId: context.tenantId, entityKey: LibraryKeys.fine(schoolId, loan.loanId), entityType: 'LIBRARY_FINE', schoolId, loanId: loan.loanId,
       borrowerType: loan.borrowerType, borrowerId: loan.borrowerId, title: loan.title, dueOn: loan.dueOn, returnedOn: today,
-      chargeableDays: assessed.chargeableDays, amountNpr: assessed.amountNpr, status: 'pending',
-      invoiceLine: { feeType: 'library', name: `Library fine: ${loan.title}`.slice(0, 120), amount: assessed.amountNpr },
+      chargeableDays: assessed.chargeableDays, lateFineNpr: assessed.amountNpr, replacementNpr, amountNpr, status: 'pending',
+      invoiceLine: { feeType: 'library', name: `${lost ? 'Library book lost' : 'Library fine'}: ${loan.title}`.slice(0, 120), amount: amountNpr },
       ...this.stamp(context),
     } : undefined;
+    // The counter only goes down when it is above 0, so a missing or zeroed counter (inconsistent data) never blocks a return.
+    const decrement = (counter?.openLoans ?? 0) > 0;
     try {
       await this.audit.commit(client, context, [
         { Update: {
           TableName: this.table(), Key: this.key(context, copy.entityKey),
-          UpdateExpression: 'SET #s = :available, updatedAt = :now, updatedBy = :by REMOVE loanId ADD #v :one',
+          UpdateExpression: 'SET #s = :next, updatedAt = :now, updatedBy = :by REMOVE loanId ADD #v :one',
           ConditionExpression: '#s = :onLoan AND loanId = :loanId',
           ExpressionAttributeNames: { '#s': 'status', '#v': 'version' },
-          ExpressionAttributeValues: { ':available': 'available', ':onLoan': 'on_loan', ':loanId': loan.loanId, ':now': now, ':by': context.userId, ':one': 1 },
+          ExpressionAttributeValues: { ':next': lost ? 'lost' : 'available', ':onLoan': 'on_loan', ':loanId': loan.loanId, ':now': now, ':by': context.userId, ':one': 1 },
         } },
-        { Put: { TableName: this.table(), Item: returned, ConditionExpression: '#s = :open', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':open': 'open' } } },
+        { Put: { TableName: this.table(), Item: closed, ConditionExpression: '#s = :open', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':open': 'open' } } },
         { Delete: { TableName: this.table(), Key: this.key(context, LibraryKeys.due(schoolId, loan.dueOn, loan.loanId)) } },
         { Delete: { TableName: this.table(), Key: this.key(context, LibraryKeys.borrower(schoolId, loan.borrowerId, loan.loanId)) } },
-        { Update: { TableName: this.table(), Key: this.key(context, LibraryKeys.holds(schoolId, loan.borrowerId)), UpdateExpression: 'ADD openLoans :minus', ConditionExpression: 'openLoans > :zero', ExpressionAttributeValues: { ':minus': -1, ':zero': 0 } } },
         ...(fine ? [{ Put: { TableName: this.table(), Item: fine, ConditionExpression: 'attribute_not_exists(entityKey)' } }] : []),
-      ], [{ schoolId, action: 'library.loan_returned', target: { type: 'library_loan', id: loan.loanId }, after: { barcode, returnedOn: today, daysLate: assessed.daysLate, fineNpr: assessed.amountNpr } }]);
+        ...(decrement ? [{ Update: { TableName: this.table(), Key: this.key(context, LibraryKeys.holds(schoolId, loan.borrowerId)), UpdateExpression: 'ADD openLoans :minus', ConditionExpression: 'openLoans > :zero', ExpressionAttributeValues: { ':minus': -1, ':zero': 0 } } }] : []),
+      ], [{
+        schoolId, action: lost ? 'library.loan_lost' : 'library.loan_returned', target: { type: 'library_loan', id: loan.loanId },
+        after: { barcode, returnedOn: today, daysLate: assessed.daysLate, lateFineNpr: assessed.amountNpr, replacementNpr, fineNpr: amountNpr },
+      }]);
     } catch (error) {
       if (failedAt(error, 0) || failedAt(error, 1)) throw new ConflictException({ code: 'LIBRARY_LOAN_NOT_OPEN', message: 'This copy was returned meanwhile', meta: { barcode } });
+      if (failedAt(error, fine ? 5 : 4)) throw new ConflictException({ code: 'LIBRARY_LOAN_CHANGED', message: 'The borrower\'s loans changed meanwhile; scan the copy again', meta: { barcode } });
       throw error;
     }
-    return { loan: returned, ...(fine && { fine }) };
+    return { loan: closed, ...(fine && { fine }) };
   }
 
   /** Open loans whose due date is before the school's today, oldest first. */
   async overdue(schoolId: string, context: RequestContext): Promise<{ today: string; items: LibraryLoanSummary[] }> {
     const client = await this.open(context);
     const today = await this.today(context);
-    const markers = await this.every<LoanMarker>(client, context, LibraryKeys.duePrefix(schoolId), 'dueOn < :today', { ':today': today });
-    return { today, items: markers.map((m) => ({ ...summary(m), daysOverdue: lateFine(m.dueOn, today, { graceDays: 0, finePerDayNpr: 0, maxFineNpr: 0 }).daysLate })) };
+    const [markers, visible] = await Promise.all([
+      this.every<LoanMarker>(client, context, LibraryKeys.duePrefix(schoolId), 'dueOn < :today', { ':today': today }),
+      this.visibleBorrowers(schoolId, context),
+    ]);
+    return { today, items: markers.filter(visible).map((m) => ({ ...summary(m), daysOverdue: lateFine(m.dueOn, today, { graceDays: 0, finePerDayNpr: 0, maxFineNpr: 0 }).daysLate })) };
   }
 
   async borrowerLoans(schoolId: string, borrowerId: string, context: RequestContext): Promise<{ items: LibraryLoanSummary[] }> {
     const client = await this.open(context);
-    const markers = await this.every<LoanMarker>(client, context, LibraryKeys.borrowerPrefix(schoolId, borrowerId));
-    return { items: markers.map(summary).sort((a, b) => a.dueOn.localeCompare(b.dueOn)) };
+    const [markers, visible] = await Promise.all([
+      this.every<LoanMarker>(client, context, LibraryKeys.borrowerPrefix(schoolId, borrowerId)),
+      this.visibleBorrowers(schoolId, context),
+    ]);
+    return { items: markers.filter(visible).map(summary).sort((a, b) => a.dueOn.localeCompare(b.dueOn)) };
   }
 
   // ── fines ───────────────────────────────────────────────────────────────
 
   async fines(schoolId: string, status: LibraryFine['status'] | undefined, context: RequestContext): Promise<{ items: LibraryFine[] }> {
     const client = await this.open(context);
-    const items = await this.every<LibraryFine>(client, context, LibraryKeys.finePrefix(schoolId), status && '#s = :s', status && { ':s': status }, status && { '#s': 'status' });
-    return { items: items.sort((a, b) => b.returnedOn.localeCompare(a.returnedOn)) };
+    const [items, visible] = await Promise.all([
+      this.every<LibraryFine>(client, context, LibraryKeys.finePrefix(schoolId), status && '#s = :s', status && { ':s': status }, status && { '#s': 'status' }),
+      this.visibleBorrowers(schoolId, context),
+    ]);
+    return { items: items.filter(visible).sort((a, b) => b.returnedOn.localeCompare(a.returnedOn)) };
   }
 
   async waiveFine(schoolId: string, loanId: string, reason: string, context: RequestContext): Promise<LibraryFine> {
-    return this.settleFine(schoolId, loanId, context, 'waived', { waivedReason: reason }, 'library.fine_waived', reason);
-  }
-
-  async billFine(schoolId: string, loanId: string, invoiceId: string, context: RequestContext): Promise<LibraryFine> {
-    return this.settleFine(schoolId, loanId, context, 'billed', { invoiceId }, 'library.fine_billed');
-  }
-
-  private async settleFine(schoolId: string, loanId: string, context: RequestContext, status: 'billed' | 'waived', fields: Partial<LibraryFine>, action: string, reason?: string): Promise<LibraryFine> {
     const client = await this.open(context);
+    const fine = await this.pendingFine(client, schoolId, loanId, context);
+    return this.settle(client, schoolId, fine, context, 'waived', { waivedReason: reason }, 'library.fine_waived', reason);
+  }
+
+  /**
+   * Marks a student's fine billed against the finance invoice that carries it:
+   * finance must show the invoice (read with the caller's own token), for this
+   * student, not cancelled or written off, with a `library` line for exactly
+   * the fine's amount. Each invoice line settles one fine (a claim row in the
+   * same write), so one line cannot be counted for two fines.
+   */
+  async billFine(schoolId: string, loanId: string, invoiceId: string, context: RequestContext): Promise<LibraryFine> {
+    const client = await this.open(context);
+    const fine = await this.pendingFine(client, schoolId, loanId, context);
+    if (fine.borrowerType !== 'student') {
+      throw new ConflictException({ code: 'LIBRARY_FINE_NOT_INVOICEABLE', message: 'A staff fine is not billed on a student invoice; waive it once it is settled', meta: { loanId } });
+    }
+    const invoice = await this.financeInvoices.invoice(schoolId, invoiceId, context);
+    if (!invoice || invoice.studentId !== fine.borrowerId) {
+      throw new NotFoundException({ code: 'LIBRARY_INVOICE_NOT_FOUND', message: 'Finance has no such invoice for this student at the school', meta: { invoiceId } });
+    }
+    if (invoice.status === 'cancelled' || invoice.status === 'written_off') {
+      throw new ConflictException({ code: 'LIBRARY_INVOICE_CLOSED', message: `The invoice is ${invoice.status}`, meta: { invoiceId, status: invoice.status } });
+    }
+    const line = (invoice.lineItems ?? []).find((l) => l.feeType === 'library' && Math.round(l.total * 100) === fine.amountNpr * 100);
+    if (!line) {
+      throw new ConflictException({ code: 'LIBRARY_INVOICE_LINE_MISSING', message: `The invoice has no library line for NPR ${fine.amountNpr}`, meta: { invoiceId, amountNpr: fine.amountNpr } });
+    }
+    return this.settle(client, schoolId, fine, context, 'billed', { invoiceId, invoiceLineId: line.id }, 'library.fine_billed', undefined, [{
+      Put: {
+        TableName: this.table(), ConditionExpression: 'attribute_not_exists(entityKey)',
+        Item: { tenantId: context.tenantId, entityKey: LibraryKeys.invoiceLine(schoolId, invoiceId, line.id), entityType: 'LIBRARY_INVOICE_LINE', schoolId, loanId, invoiceId, ...this.stamp(context) },
+      },
+    }]);
+  }
+
+  private async pendingFine(client: DynamoDBDocumentClient, schoolId: string, loanId: string, context: RequestContext): Promise<LibraryFine> {
     const fine = await this.dynamoDb.getItem<LibraryFine>(client, context.tenantId, LibraryKeys.fine(schoolId, loanId), true);
     if (!fine) throw new NotFoundException({ code: 'LIBRARY_FINE_NOT_FOUND', message: 'No fine for this loan', meta: { loanId } });
     if (fine.status !== 'pending') throw new ConflictException({ code: 'LIBRARY_FINE_SETTLED', message: `This fine is already ${fine.status}`, meta: { loanId, status: fine.status } });
+    return fine;
+  }
+
+  private async settle(client: DynamoDBDocumentClient, schoolId: string, fine: LibraryFine, context: RequestContext, status: 'billed' | 'waived', fields: Partial<LibraryFine>, action: string, reason?: string, extra: TransactItem[] = []): Promise<LibraryFine> {
+    const { loanId } = fine;
     const next: LibraryFine = { ...fine, ...fields, status, updatedAt: new Date().toISOString(), updatedBy: context.userId, version: fine.version + 1 };
     try {
-      await this.audit.commit(client, context, [{ Put: { TableName: this.table(), Item: next, ConditionExpression: '#s = :pending', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pending': 'pending' } } }],
-        [{ schoolId, action, target: { type: 'library_fine', id: loanId }, before: { status: 'pending', amountNpr: fine.amountNpr }, after: { status, ...fields }, ...(reason && { reason }) }]);
+      await this.audit.commit(client, context, [
+        { Put: { TableName: this.table(), Item: next, ConditionExpression: '#s = :pending', ExpressionAttributeNames: { '#s': 'status' }, ExpressionAttributeValues: { ':pending': 'pending' } } },
+        ...extra,
+      ], [{ schoolId, action, target: { type: 'library_fine', id: loanId }, before: { status: 'pending', amountNpr: fine.amountNpr }, after: { status, ...fields }, ...(reason && { reason }) }]);
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'LIBRARY_FINE_SETTLED', message: 'This fine was settled meanwhile', meta: { loanId } });
+      if (failedAt(error, 1)) throw new ConflictException({ code: 'LIBRARY_INVOICE_LINE_USED', message: 'That invoice line already settles another fine', meta: { loanId, invoiceId: fields.invoiceId } });
       throw error;
     }
     return next;
@@ -412,8 +488,26 @@ export class LibraryService {
     }
   }
 
+  /**
+   * The school's own day. Due dates and fines must not quietly shift by the
+   * UTC offset, so a missing time zone (identity unreachable) refuses the call.
+   */
   private async today(context: RequestContext): Promise<string> {
-    return localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null));
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    if (!timeZone) throw new ServiceUnavailableException({ code: 'LIBRARY_TIMEZONE_UNAVAILABLE', message: 'The school\'s time zone could not be read; try again', meta: {} });
+    return localIsoDate(timeZone);
+  }
+
+  /**
+   * Which loans and fines the caller may list: everything with a school-wide
+   * scope; otherwise only their own students' (a teacher's sections), and no
+   * staff borrowers.
+   */
+  private async visibleBorrowers(schoolId: string, context: RequestContext): Promise<(row: { borrowerType: string; borrowerId: string }) => boolean> {
+    const scope: DataScope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'school') return () => true;
+    const students = new Set(scope.studentIds ?? []);
+    return (row) => row.borrowerType === 'student' && students.has(row.borrowerId);
   }
 
   private async every<T>(client: DynamoDBDocumentClient, context: RequestContext, prefix: string, filter?: string, values?: Record<string, unknown>, names?: Record<string, string>): Promise<T[]> {

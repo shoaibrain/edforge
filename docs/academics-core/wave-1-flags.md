@@ -89,6 +89,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadImportReturningMatch | academics | — | Import re-enrolls leavers | Yes |
 | acadStaffMessages | academics | — (dry run and reads are ungated, ACAD-REVIEW-86) | Send | Parked (POL-A2); keep off |
 | acadAbsenceTexts | academics | — | Send | Parked (POL-A2); keep off |
+| acadQrScan | academics | — | QR scan station marks (`POST /academics/section-attendance/scans`, #1934). Needs `acadDayState` on | Yes. Scanned marks stay and read like any other |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 
