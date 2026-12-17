@@ -76,3 +76,9 @@ Plan gap 2, in the academics service, off by default (academics runtime flag `ac
 | `?mode=copy-year-undo`, `sectionIds` | Retires (soft delete) classrooms of `toYearId` that are still unedited (version 1) and have no students; every other one is listed under `refused` with its reason. |
 
 The Start screen reports the result to the run record as the `sections` step (`done`, or `undone` after the undo).
+
+## 9. Built (2026-12-17): dues proposal (ROLL-3), read-only
+
+`GET /finance/schools/{schoolId}/student-accounts?view=year-dues&academicYear=<label>[&academicYearId=<id>][&limit=&cursor=]` (existing route, `billing:view` plus finance staff). Per student with money still owed on the closing year's invoices (issued, partially paid or overdue): the amount, the invoices behind it, and what the student owes from other years. Most owed first, 100 students a page (500 at most). Past 20,000 open invoices of one status it refuses rather than give short figures.
+
+Decision (agent, 2026-12-17): it writes nothing, and there is no "carry" write. A billing account runs across years and an unpaid invoice stays open on it, so the money already follows the student: the next invoice prints it as balance brought forward and payments settle it oldest first. A separate carry-forward charge would bill it twice. The accountant confirms by reporting the run's `dues` step as done, and the run record is the once-only marker. No runtime flag: the view only reads finance's own table under the existing permission.
