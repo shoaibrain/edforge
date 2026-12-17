@@ -38,6 +38,9 @@ export type EntityType =
   | 'STUDENT'
   // CORE-5.B03 — a guardian's portal account linked to a student
   | 'GUARDIAN_LINK'
+  // #1976 — a guardian's consent in force, and each change to it
+  | 'GUARDIAN_CONSENT'
+  | 'GUARDIAN_CONSENT_EVENT'
   | 'ENROLLMENT'
   | 'ATTENDANCE'
   | 'SCHOOL_ATTENDANCE'
@@ -471,6 +474,23 @@ export const EntityKeyBuilder = {
   studentLeavePrefix: (schoolId: string, studentId: string): string => {
     warnIfMissing('studentLeavePrefix', { schoolId, studentId });
     return `STUDENT_LEAVE#${schoolId}#${studentId}#`;
+  /** #1976 — the consent in force for one guardian of a student at one school (each school is its own controller) and one consent type. */
+  guardianConsent: (studentId: string, schoolId: string, guardianId: string, consentType: string): string => {
+    warnIfMissing('guardianConsent', { studentId, schoolId, guardianId, consentType });
+    return `GUARDIAN_CONSENT#${studentId}#${schoolId}#${guardianId}#${consentType}`;
+  },
+  guardianConsentPrefix: (studentId: string): string => {
+    warnIfMissing('guardianConsentPrefix', { studentId });
+    return `GUARDIAN_CONSENT#${studentId}#`;
+  },
+  /** #1976 — one change to a guardian's consent, never rewritten; sorted by time within the student. */
+  guardianConsentEvent: (studentId: string, schoolId: string, guardianId: string, consentType: string, at: string, eventId: string): string => {
+    warnIfMissing('guardianConsentEvent', { studentId, schoolId, guardianId, consentType, at, eventId });
+    return `GUARDIAN_CONSENT_EVENT#${studentId}#${schoolId}#${guardianId}#${consentType}#${at}#${eventId}`;
+  },
+  guardianConsentEventPrefix: (studentId: string): string => {
+    warnIfMissing('guardianConsentEventPrefix', { studentId });
+    return `GUARDIAN_CONSENT_EVENT#${studentId}#`;
   },
 
   messageSend: (schoolId: string, sendId: string): string => {
@@ -489,6 +509,25 @@ export const EntityKeyBuilder = {
   reminderMarker: (schoolId: string, reason: string, sectionId: string, date: string): string => {
     warnIfMissing('reminderMarker', { schoolId, reason, sectionId, date });
     return `MESSAGE_REMINDER#${schoolId}#${reason}#${sectionId}#${date}`;
+  },
+  /** #1798 — a system message to families or staff (nudge, alert, reminder). */
+  systemMessage: (schoolId: string, sendId: string): string => {
+    warnIfMissing('systemMessage', { schoolId, sendId });
+    return `SYS_MSG#${schoolId}#${sendId}`;
+  },
+  /** One person's in-app copy of a system message, newest first. */
+  systemInbox: (party: string, schoolId: string, at: string, sendId: string): string => {
+    warnIfMissing('systemInbox', { party, schoolId, at, sendId });
+    return `SYS_INBOX#${party}#${schoolId}#${String(9_999_999_999_999 - Date.parse(at)).padStart(13, '0')}#${sendId}`;
+  },
+  systemInboxPrefix: (party: string, schoolId: string): string => {
+    warnIfMissing('systemInboxPrefix', { party, schoolId });
+    return `SYS_INBOX#${party}#${schoolId}#`;
+  },
+  /** One person's delivery marker for one send; written with attribute_not_exists before any channel step. */
+  messageDelivery: (schoolId: string, sendRef: string, party: string): string => {
+    warnIfMissing('messageDelivery', { schoolId, sendRef, party });
+    return `MSG_DELIVERY#${schoolId}#${sendRef}#${party}`;
   },
   messagingSettings: (schoolId: string): string => {
     warnIfMissing('messagingSettings', { schoolId });

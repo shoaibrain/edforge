@@ -33,8 +33,8 @@ describe('PdfTemplatesService', () => {
     getItem: jest.Mock;
   };
 
-  const TENANT_ID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
-  const SCHOOL_ID = '3c28654f-c623-449b-8211-67c729784d37';
+  const TENANT_ID = '11111111-1111-4111-8111-000000000003';
+  const SCHOOL_ID = '11111111-1111-4111-8111-000000000007';
   const USER_ID = 'admin-user-id';
 
   const mockContext: RequestContext = {

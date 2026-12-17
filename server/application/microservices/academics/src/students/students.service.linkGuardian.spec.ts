@@ -236,6 +236,25 @@ describe('linkGuardianToUser (#521)', () => {
 
   describe('CORE-5.B03 — the link row is written in the same transaction', () => {
     const tx = (db: any) => db.transactWrite.mock.calls[0][1];
+    beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadGuardianLinkGrant: 'on' } }); });
+    afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+    it('acadGuardianLinkGrant off: the link writes no grant item (old behaviour)', async () => {
+      delete process.env.CORE_FLAGS_JSON;
+      const { svc, dynamoDBClient } = build();
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
+      expect(tx(dynamoDBClient).map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put']);
+    });
+
+    it('the grant item is dispatched after the transaction commits', async () => {
+      const { svc, dynamoDBClient } = build();
+      const real = (svc as any).outbox;
+      (svc as any).outbox = { transactPut: (i: any) => real.transactPut(i), dispatch: jest.fn().mockResolvedValue(undefined) };
+      await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
+      const dispatched = (svc as any).outbox.dispatch.mock.calls.map((c: any[]) => c[0].kind);
+      expect(dispatched).toEqual(['PORTAL_ACCESS_CHANGED']);
+      expect(dynamoDBClient.transactWrite.mock.invocationCallOrder[0]).toBeLessThan((svc as any).outbox.dispatch.mock.invocationCallOrder[0]);
+    });
 
     it('the student update is conditioned on the student existing and the link row is put beside it', async () => {
       const { svc, dynamoDBClient } = build();
@@ -257,7 +276,13 @@ describe('linkGuardianToUser (#521)', () => {
         linkedBy: 'user-admin',
         linkedAt: expect.any(String),
       });
-      expect(rest).toEqual([]);
+      // Lane H bug: the link also asks identity for this child's Parent grant, in the same transaction.
+      expect(rest).toHaveLength(1);
+      expect(rest[0].Put.Item).toMatchObject({
+        kind: 'PORTAL_ACCESS_CHANGED',
+        payload: { userId: NEW_USER_ID, studentId: STUDENT_ID, role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: expect.any(String) },
+      });
+      expect(rest[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     });
 
     it('relinking a guardian to another user deletes the old user\'s link row', async () => {
@@ -267,6 +292,7 @@ describe('linkGuardianToUser (#521)', () => {
         Delete: { TableName: 'edforge-academics-basic', Key: { tenantId: TENANT, entityKey: `GUARDIAN_LINK#old-user#${STUDENT_ID}` } },
       });      // CORE-5.B14 — the old user's unlink is announced in the same transaction.
       expect(tx(dynamoDBClient)[3].Put.Item).toMatchObject({ kind: 'GUARDIAN_UNLINKED', payload: { userId: 'old-user', schoolId: 'school-1', studentId: STUDENT_ID } });
+      expect(tx(dynamoDBClient)[4].Put.Item).toMatchObject({ kind: 'PORTAL_ACCESS_CHANGED', payload: { userId: NEW_USER_ID, studentId: STUDENT_ID } });
       // CORE-5.B05 — both users' cached parent scope is dropped.
       expect((svc as any).dataScopeService.invalidateScope.mock.calls).toEqual([[NEW_USER_ID, 'school-1'], ['old-user', 'school-1']]);
     });
@@ -276,13 +302,15 @@ describe('linkGuardianToUser (#521)', () => {
         guardians: [guardian({ userId: 'old-user' }), guardian({ guardianId: GUARDIAN_B, email: 'b@example.test', userId: 'old-user' })],
       });
       await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
-      expect(tx(dynamoDBClient)).toHaveLength(2);
+      expect(tx(dynamoDBClient).map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put', 'Put']);
+      expect(tx(dynamoDBClient)[2].Put.Item.kind).toBe('PORTAL_ACCESS_CHANGED');
     });
 
     it('relinking to the same user rewrites the row and deletes nothing', async () => {
       const { svc, dynamoDBClient } = build({ guardians: [guardian({ userId: NEW_USER_ID, hasPortalAccess: true })] });
       await svc.linkGuardianToUser(STUDENT_ID, NEW_USER_ID, GUARDIAN_A, undefined, ctx);
-      expect(tx(dynamoDBClient).map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put']);
+      expect(tx(dynamoDBClient).map((i: any) => Object.keys(i)[0])).toEqual(['Update', 'Put', 'Put']);
+      expect(tx(dynamoDBClient)[2].Put.Item.kind).toBe('PORTAL_ACCESS_CHANGED');
     });
 
     it('a failed transaction fails the call: no half-written link is reported as linked', async () => {

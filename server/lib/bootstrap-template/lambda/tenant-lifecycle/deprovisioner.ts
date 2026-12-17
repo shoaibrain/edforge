@@ -16,6 +16,12 @@
  * `confirmProduction: true`, which only scripts/tenant/offboard.ts sets. A
  * refusal emits `sbt_aws_deprovisionFailure`, alerts the operator and
  * returns; unexpected errors are emitted as failures and thrown.
+ *
+ * #1981 — a school with a METADATA row is also refused until its offboarding
+ * export is done and its retention window has passed (a production school
+ * must have an offboarding record; an internal one only if it has started
+ * one). On success the deletion counts are kept on that record as the
+ * school's deletion receipt and sent to the operator.
  */
 import type { Context, EventBridgeEvent } from 'aws-lambda';
 import {
@@ -26,7 +32,7 @@ import {
   ListUsersInGroupCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { S3Client, DeleteObjectsCommand, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
-import { DynamoDBClient, GetItemCommand, QueryCommand, BatchWriteItemCommand, type AttributeValue, type QueryCommandInput, type WriteRequest } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, GetItemCommand, QueryCommand, BatchWriteItemCommand, UpdateItemCommand, type AttributeValue, type QueryCommandInput, type WriteRequest } from '@aws-sdk/client-dynamodb';
 import { SNSClient, DeleteTopicCommand, PublishCommand } from '@aws-sdk/client-sns';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
@@ -40,6 +46,8 @@ import {
   tenantAlertTopicName,
   type OffboardingDetail,
 } from './sbt-lifecycle';
+import { OFFBOARDING_SK, deletionRefusal, receiptText, type OffboardingRecord } from './offboarding-rules';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
 
 const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME ?? '';
 const EVENT_SOURCE = process.env.EVENT_SOURCE ?? 'sbt.application.plane';
@@ -52,7 +60,10 @@ const PROVISIONING_ALERT_TOPIC_ARN = process.env.PROVISIONING_ALERT_TOPIC_ARN ??
 const TENANT_ALERT_TOPIC_PREFIX = process.env.TENANT_ALERT_TOPIC_PREFIX ?? 'edforge-alerts-tenant-';
 const ANALYTICS_TABLE = process.env.ANALYTICS_TABLE_NAME ?? 'edforge-analytics';
 const USER_SESSION_EVENTS_TABLE = process.env.USER_SESSION_EVENTS_TABLE_NAME ?? 'edforge-user-session-events';
+const PLATFORM_TABLE = process.env.PLATFORM_TABLE_NAME ?? 'edforge-platform-basic';
 const TENANT_OBJECT_BUCKETS = (process.env.TENANT_OBJECT_BUCKETS ?? '').split(',').map((b) => b.trim()).filter(Boolean);
+/** IEMIS report CSVs (staging + archive) are keyed `tenant=<tid>/…`, not `tenants/<tid>/`. */
+const TENANT_REPORT_BUCKETS = (process.env.TENANT_REPORT_BUCKETS ?? '').split(',').map((b) => b.trim()).filter(Boolean);
 
 const cognito = new CognitoIdentityProviderClient({});
 const ddb = new DynamoDBClient({});
@@ -99,6 +110,37 @@ async function readMetadata(tenantId: string): Promise<{ tenantTag?: string } | 
   );
   if (!res.Item) return undefined;
   return { tenantTag: res.Item.tenantTag?.S };
+}
+
+async function readOffboarding(tenantId: string): Promise<OffboardingRecord | undefined> {
+  const res = await ddb.send(
+    new GetItemCommand({ TableName: PLATFORM_TABLE, Key: { pk: { S: tenantId }, sk: { S: OFFBOARDING_SK } }, ConsistentRead: true }),
+  );
+  return res.Item ? (unmarshall(res.Item) as OffboardingRecord) : undefined;
+}
+
+/** #1981 — the deletion receipt on the offboarding record. A failure here does not undo the deletion; it is logged and alerted. */
+async function recordDeletion(record: OffboardingRecord, tenantId: string, usersDeleted: number, itemsDeleted: Record<string, number>): Promise<void> {
+  const deletion = { deletedAt: new Date().toISOString(), usersDeleted, itemsDeleted };
+  await ddb.send(
+    new UpdateItemCommand({
+      TableName: PLATFORM_TABLE,
+      Key: { pk: { S: tenantId }, sk: { S: OFFBOARDING_SK } },
+      UpdateExpression: 'SET #s = :deleted, deletion = :d, updatedAt = :at, #v = #v + :one',
+      ExpressionAttributeNames: { '#s': 'state', '#v': 'version' },
+      ExpressionAttributeValues: {
+        ':deleted': { S: 'deleted' },
+        ':d': { M: { deletedAt: { S: deletion.deletedAt }, usersDeleted: { N: String(usersDeleted) }, itemsDeleted: { M: Object.fromEntries(Object.entries(itemsDeleted).map(([k, v]) => [k, { N: String(v) }])) } } },
+        ':at': { S: deletion.deletedAt },
+        ':one': { N: '1' },
+      },
+    }),
+  );
+  await alertOperator(`[EdForge] Deletion receipt: ${record.tenantName ?? tenantId}`, {
+    tenantId,
+    receipt: receiptText({ ...record, deletion }, tenantId),
+    action: 'Send the receipt to the school (scripts/tenant/offboarding.ts receipt prints it again).',
+  });
 }
 
 /** EMF line (namespace EdForge/Core, no extra IAM) for a group member skipped because it belongs to another tenant. */
@@ -265,9 +307,8 @@ async function deleteAnalytics(tenantId: string, userIds: Iterable<string>): Pro
   return deleted;
 }
 
-/** CORE-13.B06 — every object version and delete marker under `tenants/<tid>/`; a missing bucket deletes nothing. */
-async function deleteTenantObjects(bucket: string, tenantId: string): Promise<number> {
-  const prefix = `tenants/${tenantId}/`;
+/** CORE-13.B06 — every object version and delete marker under the tenant's prefix; a missing bucket deletes nothing. */
+async function deleteTenantObjects(bucket: string, prefix: string): Promise<number> {
   let deleted = 0;
   let keyMarker: string | undefined;
   let versionMarker: string | undefined;
@@ -338,6 +379,9 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
     const metadata = await readMetadata(tenantId);
     const refusal = deprovisionRefusal(metadata, detail.confirmProduction);
     if (refusal) throw new PermanentFailure(refusal);
+    const offboarding = metadata ? await readOffboarding(tenantId) : undefined;
+    const offboardingRefusal = metadata ? deletionRefusal(offboarding, metadata.tenantTag, new Date()) : null;
+    if (offboardingRefusal) throw new PermanentFailure(offboardingRefusal);
 
     const userPoolId = await tenantUserPoolId();
     const { deleted: groupUsersDeleted, foreignSkipped, subs } = await deleteUsersAndGroup(userPoolId, tenantId);
@@ -356,8 +400,14 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
       itemsDeleted[table] = await deleteTenantPartition(table, tenantId, table === IDENTITY_TABLE ? userIds : undefined);
     }
     itemsDeleted.analytics = await deleteAnalytics(tenantId, userIds);
-    for (const [i, bucket] of TENANT_OBJECT_BUCKETS.entries()) itemsDeleted[`objects${i}`] = await deleteTenantObjects(bucket, tenantId);
+    for (const [i, bucket] of TENANT_OBJECT_BUCKETS.entries()) itemsDeleted[`objects${i}`] = await deleteTenantObjects(bucket, `tenants/${tenantId}/`);
+    for (const [i, bucket] of TENANT_REPORT_BUCKETS.entries()) itemsDeleted[`reports${i}`] = await deleteTenantObjects(bucket, `tenant=${tenantId}/`);
     await deleteAlertTopic(context, tenantId);
+    if (offboarding) {
+      await recordDeletion(offboarding, tenantId, usersDeleted, itemsDeleted).catch((e) =>
+        log('error', `could not record the deletion receipt: ${(e as Error).message}`, ctx),
+      );
+    }
     await putLifecycleEvent(SUCCESS_DETAIL_TYPE, deprovisionSuccessDetail(tenantRegistrationId, tenantId));
     log('info', 'tenant deprovisioned', { ...ctx, tenantTag: metadata?.tenantTag, usersDeleted, claimUsersDeleted: claimUsers.deleted, foreignSkipped, itemsDeleted });
   } catch (err) {
