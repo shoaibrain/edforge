@@ -130,8 +130,14 @@ export async function runBatch3(input: BatchInput): Promise<Recorder> {
       if (rcOn && stayOk) {
         const sheet = await api.get<{ version?: number }>(`${s}/residences/${residenceId}/roll-calls/${today}/night`);
         rec.status('GET roll call sheet', sheet, 200);
-        const save = await api.put(`${s}/residences/${residenceId}/roll-calls/${today}/night`, { version: sheet.body?.version ?? 0, marks: [{ studentId: students[0].studentId, mark: 'present' }] });
-        rec.status('PUT roll call (first save)', save, [200, 201]);
+        const save = await api.put<{ version?: number }>(`${s}/residences/${residenceId}/roll-calls/${today}/night`, { version: sheet.body?.version ?? 0, marks: [{ studentId: students[0].studentId, mark: 'absent', note: `QA ${runId}` }] });
+        rec.status('PUT roll call (first save, one absent)', save, [200, 201]);
+        const alerts = await api.get(`${s}/residential-roll-call-alerts`, { date: today, session: 'night' });
+        rec.expect('roll-call alerts list the absent boarder', ok(alerts) && JSON.stringify(alerts.body ?? {}).includes(students[0].studentId), statusText(alerts));
+        const fixed = await api.put(`${s}/residences/${residenceId}/roll-calls/${today}/night`, { version: save.body?.version ?? 1, marks: [{ studentId: students[0].studentId, mark: 'present' }] });
+        rec.status('PUT roll call (correct to present)', fixed, [200, 201]);
+        const after = await api.get(`${s}/residential-roll-call-alerts`, { date: today, session: 'night' });
+        rec.expect('roll-call alerts no longer list the corrected boarder', ok(after) && !JSON.stringify(after.body ?? {}).includes(students[0].studentId), statusText(after));
         const stale = await api.put(`${s}/residences/${residenceId}/roll-calls/${today}/night`, { version: 0, marks: [{ studentId: students[0].studentId, mark: 'absent' }] });
         rec.status('PUT roll call with a stale version is refused', stale, [409, 400]);
       } else {
