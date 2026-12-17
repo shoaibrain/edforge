@@ -30,6 +30,7 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { TransportModule } from '../transport/transport.module';
 import { TransportService } from '../transport/transport.service';
 import { TransportController } from '../transport/transport.controller';
@@ -687,6 +688,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
       expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+    });
+
+    it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {
+      expect(getModuleProviders(MessagingModule)).toContain(SystemMessagesService);
+      expect(Reflect.getMetadata('exports', MessagingModule)).toContain(SystemMessagesService);
+      expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
     });
 
     it('TransportModule provides the transport service with its scope, audit, identity and finance readers (#1935)', () => {
