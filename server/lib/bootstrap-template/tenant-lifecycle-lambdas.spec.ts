@@ -101,10 +101,15 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(json).toContain('table/edforge-analytics');
     expect(json).toContain('table/edforge-user-session-events');
     const list = has('s3:ListBucketVersions');
-    expect(list).toHaveLength(1);
+    expect(list).toHaveLength(2);
     expect(list[0].Condition).toEqual({ StringLike: { 's3:prefix': ['tenants/*'] } });
+    expect(list[1].Condition).toEqual({ StringLike: { 's3:prefix': ['tenant=*'] } });
+    expect(JSON.stringify(list[1].Resource)).toMatch(/edforge-reports-staging-.*edforge-reports-archive-/);
     const del = has('s3:DeleteObjectVersion');
+    expect(del).toHaveLength(2);
     expect(JSON.stringify(del[0].Resource)).toContain('/tenants/*');
+    expect(JSON.stringify(del[1].Resource)).toContain('/tenant=*');
+    expect(JSON.stringify(del[1].Resource)).not.toMatch(/\/\*"/);
     t.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: 'edforge-tenant-deprovisioner',
       Timeout: 600,
