@@ -119,7 +119,7 @@ export class StudentLeaveService {
       version: 1,
     };
     await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }], [{
-      schoolId, action: 'student_leave.requested', target: { type: 'student_leave', id: leaveId },
+      schoolId, action: 'STUDENT_LEAVE_REQUESTED', target: { type: 'student_leave', id: leaveId },
       after: { studentId, fromDate: dto.fromDate, toDate: dto.toDate, category: dto.category, requestedVia: row.requestedVia },
     }]);
     return toDto(row);
@@ -190,7 +190,7 @@ export class StudentLeaveService {
           ExpressionAttributeValues: values,
         },
       }], [{
-        schoolId, action: `student_leave.${to}`, target: { type: 'student_leave', id: leaveId },
+        schoolId, action: `STUDENT_LEAVE_${to.toUpperCase()}`, target: { type: 'student_leave', id: leaveId },
         before: { studentId, status: leave.status }, after: { studentId, status: to },
       }]);
     } catch (error) {

@@ -72,7 +72,7 @@ describe('StudentLeaveService (#1778)', () => {
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[0].Put.Item.gsi1sk).toBe(`STUDENT_LEAVE#2026-12-20#${out.leaveId}`);
     expect(items[0].Put.Item.entityKey).toBe(`STUDENT_LEAVE#${SCHOOL}#${CHILD}#${out.leaveId}`);
-    expect(events[0].action).toBe('student_leave.requested');
+    expect(events[0].action).toBe('STUDENT_LEAVE_REQUESTED');
   });
 
   it('answers 404 for a student who is not the guardian\'s', async () => {
