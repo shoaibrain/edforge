@@ -1,7 +1,10 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { renderCertificatePdf, type CertificateDocumentData, type PdfTemplateConfig } from '@aibrains/pdf-renderer';
+import {
+  formatSerial as formatTemplateSerial, genericTemplateDefaults, renderCertificatePdf, toPdfBranding,
+  type CertificateDocumentData, type DocType, type PdfNumbering, type PdfTemplateConfig,
+} from '@aibrains/pdf-renderer';
 import {
   ISSUED_DOCUMENT_SERIAL_PREFIX, gregorianToBs,
   type IssueDocumentDto, type IssuedDocumentDownloadDto, type IssuedDocumentListDto, type IssuedDocumentResponseDto,
@@ -40,31 +43,53 @@ export interface IssuedDocumentEntity extends BaseEntity {
   revokedAt?: string;
   revokedBy?: string;
   revokeReason?: string;
+  /** Which branding and template version printed this paper. */
+  look?: LookStamp;
   isActive: boolean;
+}
+
+/** The branding and template versions a paper was printed with. */
+export interface LookStamp {
+  docType: DocType;
+  brandingVersionId?: string;
+  templateId?: string;
+  configVersion?: number;
 }
 
 /** The school roles that issue, reissue, revoke and read certificates. */
 const ISSUERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 
-const FALLBACK_TEMPLATE: PdfTemplateConfig = {
-  pageSize: 'A4',
-  orientation: 'portrait',
-  margins: { top: 15, right: 15, bottom: 15, left: 15 },
-  header: { showLogo: true, showSchoolName: true, showSchoolAddress: true, showContact: true },
-  footer: { showPageNumbers: false },
-  dateFormat: 'dual',
-  numberFormat: 'auto-from-workspace',
-  currencyDisplay: 'symbol',
-  labelLanguages: ['en'],
+/** The school's own template for each certificate. */
+export const CERTIFICATE_DOC_TYPE: Record<IssuedDocumentType, DocType> = {
+  transfer_certificate: 'TRANSFER_CERTIFICATE',
+  character_certificate: 'CHARACTER_CERTIFICATE',
+  bonafide_certificate: 'BONAFIDE_CERTIFICATE',
 };
+
+/** Printing when identity cannot answer: the type's defaults with dual dates and no page numbers. */
+export function fallbackTemplate(docType: DocType): PdfTemplateConfig {
+  return {
+    ...genericTemplateDefaults(docType, 'GENERIC'),
+    dateFormat: 'dual',
+    numberFormat: 'auto-from-workspace',
+    currencyDisplay: 'symbol',
+    footer: { showPageNumbers: false },
+  };
+}
 
 export const issuedDocumentKey = (studentId: string, id: string) => `ISSUED_DOCUMENT#${studentId}#${id}`;
 export const issuedDocumentPrefix = (studentId: string) => `ISSUED_DOCUMENT#${studentId}#`;
 export const serialCounterKey = (schoolId: string, type: IssuedDocumentType, year: number) => `ISSUED_DOCUMENT_SERIAL#${schoolId}#${type}#${year}`;
 export const activeTransferCertificateKey = (studentId: string) => `ISSUED_DOCUMENT_ACTIVE#${studentId}#transfer_certificate`;
 
-export function formatSerial(type: IssuedDocumentType, year: number, n: number): string {
-  return `${ISSUED_DOCUMENT_SERIAL_PREFIX[type]}-${year}-${String(n).padStart(4, '0')}`;
+/** The serial in the school's numbering for the kind, else `TC-2083-0001`. */
+export function formatSerial(type: IssuedDocumentType, year: number, n: number, numbering?: PdfNumbering): string {
+  return formatTemplateSerial(numbering ?? { prefix: ISSUED_DOCUMENT_SERIAL_PREFIX[type], includeYear: true, digits: 4 }, year, n);
+}
+
+/** The counter's year: one running count across years when the school's numbering leaves the year out. */
+export function counterYear(issuedOn: string, template: PdfTemplateConfig): number {
+  return template.numbering?.includeYear === false ? 0 : serialYear(issuedOn, template);
 }
 
 /** The serial's year: the Bikram Sambat year, unless the school prints Gregorian dates only. */
@@ -149,7 +174,7 @@ export class IssuedDocumentsService {
         throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first', meta: { issuedDocumentId: active.issuedDocumentId } });
       }
     }
-    const look = await this.look(schoolId, context);
+    const look = await this.look(schoolId, context, CERTIFICATE_DOC_TYPE[body.documentType]);
     const today = schoolToday(look.timezone);
     const issuedOn = body.issuedOn ?? today;
     if (issuedOn > today) {
@@ -158,7 +183,7 @@ export class IssuedDocumentsService {
     if (body.leavingDate && body.leavingDate > issuedOn) {
       throw new BadRequestException({ code: 'LEAVING_DATE_AFTER_ISSUE', message: 'The leaving date cannot be after the issue date', meta: { leavingDate: body.leavingDate, issuedOn } });
     }
-    const year = serialYear(issuedOn, look.template);
+    const year = counterYear(issuedOn, look.template);
     const counterKey = serialCounterKey(schoolId, body.documentType, year);
     const table = this.dynamoDb.getTableName();
 
@@ -167,7 +192,7 @@ export class IssuedDocumentsService {
     for (let attempt = 0; attempt < 3; attempt++) {
       const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
       const last = counter?.last ?? 0;
-      const serialNumber = formatSerial(body.documentType, year, last + 1);
+      const serialNumber = formatSerial(body.documentType, year, last + 1, look.template.numbering);
       const content = this.content(student, body, serialNumber, issuedOn);
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId);
       const isTc = body.documentType === 'transfer_certificate';
@@ -206,7 +231,7 @@ export class IssuedDocumentsService {
       throw new ConflictException({ code: 'DOCUMENT_REVOKED', message: 'A revoked certificate cannot be reissued; issue a new one', meta: { issuedDocumentId: original.issuedDocumentId } });
     }
     const duplicateNumber = (original.duplicates ?? 0) + 1;
-    const look = await this.look(schoolId, context);
+    const look = await this.look(schoolId, context, CERTIFICATE_DOC_TYPE[original.documentType]);
     const content: CertificateDocumentData = { ...original.content, duplicateNumber };
     const doc = await this.store(schoolId, studentId, original.documentType, content, look, context, {
       serialNumber: original.serialNumber, issuedOn: original.issuedOn, duplicateOf: original.issuedDocumentId, duplicateNumber, reissueReason: body.reason,
@@ -345,38 +370,45 @@ export class IssuedDocumentsService {
       status: 'scanning',
       storageKey,
       sha256: createHash('sha256').update(buffer).digest('hex'),
+      look: look.stamp,
       isActive: true,
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };
   }
 
-  /** The school's letterhead pieces for printing; each falls back when identity cannot answer. */
-  async look(schoolId: string, context: RequestContext): Promise<Look> {
-    const [branding, template, school, timezone] = await Promise.all([
+  /**
+   * The school's paper for one document type: its branding (letterhead,
+   * Nepali text, seal, signatories, typeface) and its own template for that
+   * type. Each piece falls back when identity cannot answer.
+   */
+  async look(schoolId: string, context: RequestContext, docType: DocType): Promise<Look> {
+    const [branding, current, school, timezone] = await Promise.all([
       this.identity.getBranding(schoolId, context).catch((err: unknown) => {
         this.logger.warn(`issued document: branding unavailable (${err instanceof Error ? err.message : String(err)}); printing without it`);
         return { branding: null, urls: undefined };
       }),
-      this.identity.getCurrentTemplate(schoolId, 'INVOICE', context)
-        .then((r) => ({ ...(r.templateConfig as unknown as PdfTemplateConfig), footer: { ...(r.templateConfig as unknown as PdfTemplateConfig).footer, showPageNumbers: false } }))
-        .catch(() => FALLBACK_TEMPLATE),
+      this.identity.getCurrentTemplate(schoolId, docType, context).catch((err: unknown) => {
+        this.logger.warn(`issued document: ${docType} template unavailable (${err instanceof Error ? err.message : String(err)}); printing on defaults`);
+        return null;
+      }),
       this.identity.getSchool(schoolId, context).catch(() => null),
       this.identity.getTenantTimezone(context).catch(() => null),
     ]);
+    const stored = current?.templateConfig as unknown as PdfTemplateConfig | undefined;
+    const template: PdfTemplateConfig = stored
+      ? { ...stored, footer: { ...stored.footer, showPageNumbers: false } }
+      : fallbackTemplate(docType);
     return {
       template,
       timezone: timezone ?? undefined,
-      branding: {
-        schoolName: branding.branding?.formalName || school?.name,
-        addressLines: branding.branding?.addressLines,
-        phone: branding.branding?.phone,
-        email: branding.branding?.email,
-        primaryColor: branding.branding?.colorPalette?.primary,
-        accentColor: branding.branding?.colorPalette?.accent,
-        logoSrc: branding.urls?.logo,
-        principalSignatureSrc: branding.urls?.principalSignature,
-      },
+      branding: toPdfBranding(branding, school?.name),
       settings: { defaultLocale: 'en-US', defaultCurrency: '', defaultCalendarSystem: template.dateFormat === 'gregorian' ? 'gregorian' : 'bikram_sambat' },
+      stamp: {
+        docType,
+        ...(branding.branding?.brandingVersionId && { brandingVersionId: branding.branding.brandingVersionId }),
+        ...(current?.templateId && { templateId: current.templateId }),
+        ...(current?.configVersion !== undefined && { configVersion: current.configVersion }),
+      },
     };
   }
 
@@ -426,4 +458,5 @@ export interface Look {
   timezone?: string;
   branding: Parameters<typeof renderCertificatePdf>[0]['branding'];
   settings: Parameters<typeof renderCertificatePdf>[0]['settings'];
+  stamp: LookStamp;
 }

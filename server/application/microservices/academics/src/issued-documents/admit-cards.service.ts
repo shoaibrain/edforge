@@ -101,7 +101,7 @@ export class AdmitCardsService {
 
     const [photos, look] = await Promise.all([
       this.idCards.photos(client, members.map((m) => m.studentId), schoolId, context),
-      this.documents.look(schoolId, context),
+      this.documents.look(schoolId, context, 'ADMIT_CARD'),
     ]);
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
     const cards: AdmitCardData[] = members.map((m) => {

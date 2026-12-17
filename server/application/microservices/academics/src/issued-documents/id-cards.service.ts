@@ -97,7 +97,7 @@ export class IdCardsService {
 
     const photos = await this.photos(client, members.map((m) => m.studentId), schoolId, context);
     const [look, years] = await Promise.all([
-      this.documents.look(schoolId, context),
+      this.documents.look(schoolId, context, 'STUDENT_ID_CARD'),
       this.identity.getAcademicYears(schoolId, context).catch(() => []),
     ]);
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');

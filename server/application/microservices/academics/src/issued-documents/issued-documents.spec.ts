@@ -6,7 +6,7 @@ import 'reflect-metadata';
 import { issueDocumentSchema } from '@aibrains/shared-types';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
 import {
-  IssuedDocumentsService, activeTransferCertificateKey, formatSerial, issuedDocumentKey, schoolToday, serialCounterKey, serialYear,
+  IssuedDocumentsService, activeTransferCertificateKey, counterYear, fallbackTemplate, formatSerial, issuedDocumentKey, schoolToday, serialCounterKey, serialYear,
 } from './issued-documents.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
 
@@ -48,6 +48,10 @@ describe('serials and dates', () => {
     expect(formatSerial('bonafide_certificate', 2083, 12345)).toBe('BC-2083-12345');
     expect(serialYear('2026-12-17', { dateFormat: 'bikram_sambat' } as any)).toBe(2083);
     expect(serialYear('2026-12-17', { dateFormat: 'gregorian' } as any)).toBe(2026);
+    expect(formatSerial('transfer_certificate', 2083, 7, { prefix: 'SXTC', includeYear: false, digits: 5 })).toBe('SXTC-00007');
+    expect(counterYear('2026-12-17', { dateFormat: 'gregorian', numbering: { prefix: 'TC', includeYear: false, digits: 4 } } as any)).toBe(0);
+    expect(counterYear('2026-12-17', { dateFormat: 'gregorian', numbering: { prefix: 'TC', includeYear: true, digits: 4 } } as any)).toBe(2026);
+    expect(fallbackTemplate('TRANSFER_CERTIFICATE')).toMatchObject({ dateFormat: 'dual', signatories: ['principal'], showSeal: true, numbering: { prefix: 'TC' }, footer: { showPageNumbers: false } });
     expect(serialCounterKey(SCHOOL, 'character_certificate', 2083)).toBe(`ISSUED_DOCUMENT_SERIAL#${SCHOOL}#character_certificate#2083`);
   });
 
