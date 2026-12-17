@@ -51,7 +51,7 @@ import type { SchoolBrandingDto } from '@aibrains/shared-types';
 
 const PRESIGN_PUT_EXPIRY_SECONDS = 300;
 
-/** Branding fields that only `docSchoolPaper` lets a school set. */
+/** Branding fields that only `acadSchoolPaper` lets a school set. */
 export const SCHOOL_PAPER_FIELDS = [
   'formalNameNe',
   'addressLinesNe',
@@ -343,7 +343,7 @@ export class BrandingService {
   }
 
   private async assertSchoolPaperOn(tenantId: string): Promise<void> {
-    if (await academicFlagOn('docSchoolPaper', tenantId)) return;
+    if (await academicFlagOn('acadSchoolPaper', tenantId)) return;
     throw new ForbiddenException({
       errorCode: 'SCHOOL_PAPER_DISABLED',
       message: 'School paper settings (seal, signatories, Nepali letterhead, footer, typeface) are not switched on for this school yet.',

@@ -447,11 +447,11 @@ describe('BrandingService', () => {
       typeface: 'serif' as const,
     };
     const flagOn = () => {
-      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [tenantFlagKey('docSchoolPaper', TENANT_ID)]: 'on' } });
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [tenantFlagKey('acadSchoolPaper', TENANT_ID)]: 'on' } });
     };
     afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 
-    it('refuses the new fields while docSchoolPaper is off, before any read or write', async () => {
+    it('refuses the new fields while acadSchoolPaper is off, before any read or write', async () => {
       await expect(service.updateBranding(SCHOOL_ID, { sealS3Key: sealKey }, mockContext)).rejects.toThrow(ForbiddenException);
       await expect(service.updateBranding(SCHOOL_ID, { typeface: 'serif' }, mockContext))
         .rejects.toMatchObject({ response: { errorCode: 'SCHOOL_PAPER_DISABLED' } });
