@@ -70,10 +70,10 @@ export function assertFeesBillable(
   });
 }
 
-const PERIODIC = new Set(['monthly', 'quarterly']);
+const PERIODIC = new Set(['monthly', 'quarterly', 'term']);
 
 /**
- * F-10: a monthly or quarterly fee billed with no billing period escapes the
+ * F-10: a monthly, quarterly or termly fee billed with no billing period escapes the
  * period duplicate guard (it compares periods), so the same month could be
  * billed again. 400 BILLING_PERIOD_REQUIRED when such a fee has no period.
  */
