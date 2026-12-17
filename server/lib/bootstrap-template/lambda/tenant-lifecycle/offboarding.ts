@@ -287,6 +287,8 @@ export async function buildExport(
     if (BRANDING_BUCKET) sources.push({ bucket: BRANDING_BUCKET, prefix: `tenants/${tenantId}/`, folder: 'branding', scanGate: false });
     for (const src of sources) {
       for (const obj of await listObjects(src.bucket, src.prefix)) {
+        // The scanner's 96px copies (#1844 D3) are not the school's papers.
+        if (src.scanGate && obj.key.includes('/derived/')) continue;
         if (src.scanGate && !(await isScanClean(src.bucket, obj.key))) continue;
         const data = await objectBytes(src.bucket, obj.key);
         const path = `${src.folder}/${obj.key.slice(src.prefix.length)}`;

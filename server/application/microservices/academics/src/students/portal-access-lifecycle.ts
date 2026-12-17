@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
-import { QueryCommand, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, QueryCommand, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
   ACADEMICS_EVENT_SOURCE,
   newOutboxItem,
@@ -43,6 +43,8 @@ export interface PortalAccessChangedPayload extends Record<string, unknown> {
   role: 'Parent' | 'Student';
   fromSchoolId: string;
   toSchoolId?: string;
+  /** Grant-only items: when the link was made, so identity can order it against an unlink. */
+  linkedAt?: string;
 }
 
 export interface AccessExpiryPayload extends Record<string, unknown> {
@@ -91,6 +93,19 @@ export function transferAccessItems(
   return [...linkMoves, ...changes];
 }
 
+/**
+ * Lane H bug (link-guardian): a guardian linked to a child gets the Parent
+ * grant for that child at the school. Sent as a `PortalAccessChanged` with
+ * `toSchoolId === fromSchoolId`, which identity reads as grant-only, so the
+ * existing event route carries it. Each child's grant is its own, so an
+ * unlink later ends only that child's grant.
+ */
+export function guardianGrantItem(tenantId: string, userId: string, studentId: string, schoolId: string, now: Date = new Date()): OutboxItem<PortalAccessChangedPayload> {
+  return newOutboxItem<PortalAccessChangedPayload>(
+    tenantId, PORTAL_ACCESS_CHANGED, { userId, studentId, role: 'Parent', fromSchoolId: schoolId, toSchoolId: schoolId, linkedAt: now.toISOString() }, now,
+  );
+}
+
 /** An expiry item due when the POL-05 window closes after `effectiveDate`. */
 export function accessExpiryItem(tenantId: string, payload: AccessExpiryPayload, effectiveDate: string, now: Date = new Date()): OutboxItem<AccessExpiryPayload> {
   const item = newOutboxItem<AccessExpiryPayload>(tenantId, GUARDIAN_ACCESS_EXPIRY, payload, now);
@@ -128,6 +143,12 @@ export class PortalAccessChangedPublisher {
     const busName = this.env.EVENT_BUS_NAME;
     if (!busName) throw new Error('EVENT_BUS_NAME is not set');
     const p = item.payload;
+    const grantOnly = p.toSchoolId === p.fromSchoolId;
+    // A grant for a link that no longer exists is not sent.
+    if (grantOnly && !(await this.linked(item.tenantId, p.userId, p.studentId))) {
+      this.logger.log({ action: 'portal_access_changed.skipped', reason: 'link-gone' });
+      return undefined;
+    }
     const detail = signDetail(
       {
         eventType: PORTAL_ACCESS_CHANGED_DETAIL_TYPE,
@@ -138,7 +159,8 @@ export class PortalAccessChangedPublisher {
         role: p.role,
         fromSchoolId: p.fromSchoolId,
         ...(p.toSchoolId && { toSchoolId: p.toSchoolId }),
-        remainingLinkedStudentsAtFromSchool: p.role === 'Parent' ? await this.remaining(item.tenantId, p.userId, p.fromSchoolId) : 0,
+        ...(grantOnly && p.linkedAt && { linkedAt: p.linkedAt }),
+        remainingLinkedStudentsAtFromSchool: p.role === 'Parent' && !grantOnly ? await this.remaining(item.tenantId, p.userId, p.fromSchoolId) : 0,
       },
       this.env.JOB_CONTEXT_KEY,
     ) as PortalAccessChangedDetail;
@@ -149,6 +171,15 @@ export class PortalAccessChangedPublisher {
     if (out.FailedEntryCount) throw new Error(`PortalAccessChanged not accepted: ${out.Entries?.[0]?.ErrorCode ?? 'unknown'}`);
     this.logger.log({ action: 'portal_access_changed.published', role: p.role, moved: !!p.toSchoolId });
     return detail;
+  }
+
+  private async linked(tenantId: string, userId: string, studentId: string): Promise<boolean> {
+    const row = await this.ddb.getSystemClient().send(new GetCommand({
+      TableName: this.ddb.getTableName(),
+      Key: { tenantId, entityKey: EntityKeyBuilder.guardianLink(userId, studentId) },
+      ConsistentRead: true,
+    }));
+    return !!row.Item;
   }
 
   private async remaining(tenantId: string, userId: string, schoolId: string): Promise<number> {

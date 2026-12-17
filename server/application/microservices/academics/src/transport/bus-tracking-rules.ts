@@ -23,19 +23,50 @@
  *   the live position: a class teacher has no task that needs where the bus
  *   (and so its driver) is right now, and fewer readers is less exposure.
  *
+ * Boarding (C4.7): the driver scans a rider's student ID card QR (the same
+ * code as the gate scan, #1934) when the child gets on and off. A ride row
+ * holds the trip, the child and two times, never a position. It does not mark
+ * the roll call: the register is still taken at school. The child's guardian
+ * and their teachers see the two times of the running trip (no position). Ride rows go after
+ * `RIDE_RETENTION_DAYS`, long enough to answer a guardian's question about a
+ * term's trips, short enough not to become a travel history.
+ *
+ * Alerts (C4.5): in-app notes to a child's linked guardians when the bus is
+ * near their stop (`NEAR_STOP_METERS`, once per stop per trip), when the child
+ * boards and when they get off. A guardian with a contact restriction gets
+ * none. An alert names the route, the stop or the child, never coordinates.
+ *
  * Rows in the tenant's partition of the academics table; no index:
  * - `TRANSPORT_LOC_CONSENT#{schoolId}#{staffId}`: the driver's current answer;
- * - `TRANSPORT_LIVE#{schoolId}#{routeId}`: the route's trip in progress and its latest fix.
+ * - `TRANSPORT_LIVE#{schoolId}#{routeId}`: the route's trip in progress and its latest fix;
+ * - `TRANSPORT_RIDE#{schoolId}#{tripId}#{studentId}`: when a rider got on and off on a trip.
  */
+
+import type { LocationFix } from '@aibrains/shared-types';
 
 export const BusKeys = {
   consent: (schoolId: string, staffId: string) => `TRANSPORT_LOC_CONSENT#${schoolId}#${staffId}`,
   live: (schoolId: string, routeId: string) => `TRANSPORT_LIVE#${schoolId}#${routeId}`,
   livePrefix: (schoolId: string) => `TRANSPORT_LIVE#${schoolId}#`,
+  ride: (schoolId: string, tripId: string, studentId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#${studentId}`,
 };
 
-/** The consent text the driver accepted; a new text needs a new yes. */
-export const BUS_LOCATION_CONSENT_VERSION = 'bus-location-v1';
+/** A ride row is removed this many days after its trip started. */
+export const RIDE_RETENTION_DAYS = 90;
+
+export function rideExpiry(tripStartedAt: string): number {
+  return Math.floor(Date.parse(tripStartedAt) / 1000) + RIDE_RETENTION_DAYS * 86400;
+}
+
+/**
+ * A boarding scan's time is usable when it falls inside the trip and is not
+ * from a clock running ahead; a phone that was offline sends its queue late,
+ * so there is no maximum age while the trip runs.
+ */
+export function scanTimeUsable(at: string, tripStartedAt: string, now: Date): boolean {
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) && ms >= Date.parse(tripStartedAt) - FIX_MAX_AHEAD_SECONDS * 1000 && ms <= now.getTime() + FIX_MAX_AHEAD_SECONDS * 1000;
+}
 
 /** A trip longer than this is over, whether or not the phone ended it. */
 export const TRIP_MAX_HOURS = 4;
@@ -49,14 +80,6 @@ export const FIX_MAX_AHEAD_SECONDS = 60;
 /** Readers mark the position stale when the newest fix is older than this. */
 export const STALE_AFTER_SECONDS = 120;
 
-export interface LocationFix {
-  latitude: number;
-  longitude: number;
-  accuracyM?: number;
-  headingDeg?: number;
-  speedKmh?: number;
-  recordedAt: string;
-}
 
 /**
  * The newest fix of a batch worth keeping, or undefined: a fix from before the
@@ -91,4 +114,27 @@ export function tripOver(startedAt: string, now: Date): boolean {
 
 export function fixStale(recordedAt: string | undefined, now: Date): boolean {
   return !recordedAt || now.getTime() - Date.parse(recordedAt) > STALE_AFTER_SECONDS * 1000;
+}
+
+/** The bus is "near" a stop within this distance of it. */
+export const NEAR_STOP_METERS = 500;
+
+/** Great-circle distance in metres. */
+export function distanceMeters(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLng = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+
+/** The stops with coordinates within `NEAR_STOP_METERS` of the fix. */
+export function stopsNear<S extends { stopId: string; latitude?: number; longitude?: number }>(stops: readonly S[], fix: LocationFix): S[] {
+  return stops.filter((s) => s.latitude !== undefined && s.longitude !== undefined
+    && distanceMeters(fix, { latitude: s.latitude, longitude: s.longitude }) <= NEAR_STOP_METERS);
+}
+
+/** Party keys of the guardians who get a child's bus alerts: linked to a portal user, with no contact restriction. */
+export function alertGuardians(student: { guardians?: Array<{ userId?: string; contactRestricted?: boolean }> }): string[] {
+  return [...new Set((student.guardians ?? []).filter((g) => g.userId && !g.contactRestricted).map((g) => `guardian:${g.userId}`))];
 }

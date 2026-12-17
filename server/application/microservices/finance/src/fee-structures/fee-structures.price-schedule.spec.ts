@@ -135,6 +135,27 @@ describe('FeeStructuresService.update — a new price from a later date', () => 
     await expect(fine.service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx)).resolves.toBeDefined();
   });
 
+  it('takes the change back out when a bill for a later period slipped in between the check and the write', async () => {
+    const { ddb, service } = harness(FEE);
+    const slipped = [invoice({ billingPeriod: '2083-10' })];
+    let invoiceReads = 0;
+    const original = ddb.queryGSI.getMockImplementation()!;
+    ddb.queryGSI.mockImplementation(async (...args: unknown[]) => {
+      if (args[3] === 'INVOICE#') return { items: invoiceReads++ === 0 ? [] : slipped, hasMore: false };
+      return original(...args);
+    });
+
+    await expect(service.update('school-1', 'fs-1', { amount: 5000, effectiveFrom: '2027-01-15' } as any, ctx))
+      .rejects.toMatchObject({ response: { code: 'FEE_PRICE_CHANGE_BILLED', invoiceCount: 1 } });
+
+    expect(ddb.transactWrite).toHaveBeenCalledTimes(2);
+    const scheduledId = ddb.transactWrite.mock.calls[0][1][0].Put.Item.entityKey;
+    const [, undo] = ddb.transactWrite.mock.calls[1];
+    expect(undo[0].Update).toMatchObject({ Key: { entityKey: scheduledId } });
+    expect(undo[0].Update.UpdateExpression).toContain('isActive = :inactive');
+    expect(undo[undo.length - 1].Put.Item).toMatchObject({ action: 'fee_structure.price_change_cancelled' });
+  });
+
   it('reads a termly fee\'s bills on the school\'s terms: a term billed through April blocks a change from January', async () => {
     const termly = { ...FEE, frequency: 'term' };
     const billed = [invoice({ billingPeriod: 'Second Terminal', issuedDate: '2026-09-05' })];
