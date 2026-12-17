@@ -18,6 +18,8 @@ import { DataScopeService, type DataScope } from '../common/services/data-scope.
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import type { CourseSection } from '../common/entities/course.entity';
+import { teachingRoleOnDate } from '../sections/section-staff';
 
 export interface StudentLeaveEntity extends BaseEntity {
   entityType: 'STUDENT_LEAVE';
@@ -41,8 +43,8 @@ export interface StudentLeaveEntity extends BaseEntity {
   isActive: boolean;
 }
 
-/** School roles that may approve, reject and record leave; a Teacher only for their own students. */
-const DECIDER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Teacher']);
+/** School roles that may approve, reject and record leave for any student; a Teacher only as the teacher of record of the child's classroom. */
+const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 /** Guardians may ask for leave this many days back (a sick note after the fact) and this far ahead. */
 const PAST_DAYS = 30;
 const FUTURE_DAYS = 180;
@@ -118,19 +120,43 @@ export class StudentLeaveService {
       updatedBy: context.userId,
       version: 1,
     };
-    await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }], [{
-      schoolId, action: 'STUDENT_LEAVE_REQUESTED', target: { type: 'student_leave', id: leaveId },
-      after: { studentId, fromDate: dto.fromDate, toDate: dto.toDate, category: dto.category, requestedVia: row.requestedVia },
-    }]);
-    return toDto(row);
+    const table = this.dynamoDb.getTableName();
+    // One claim row per day, written with the request: two requests racing for the same day cannot both land.
+    const claims = daysOf(dto.fromDate, dto.toDate).map((date) => ({
+      Put: {
+        TableName: table,
+        Item: {
+          tenantId: context.tenantId,
+          entityKey: EntityKeyBuilder.studentLeaveDay(schoolId, studentId, date),
+          entityType: 'STUDENT_LEAVE_DAY',
+          schoolId, studentId, date, leaveId,
+          createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
+        },
+        ConditionExpression: 'attribute_not_exists(entityKey)',
+      },
+    }));
+    try {
+      await this.audit.commit(client, context, [{ Put: { TableName: table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }, ...claims], [{
+        schoolId, action: 'STUDENT_LEAVE_REQUESTED', target: { type: 'student_leave', id: leaveId },
+        after: { studentId, fromDate: dto.fromDate, toDate: dto.toDate, category: dto.category, requestedVia: row.requestedVia },
+      }]);
+    } catch (error) {
+      const reasons = (error as { CancellationReasons?: Array<{ Code?: string }> }).CancellationReasons ?? [];
+      if (reasons.slice(1, 1 + claims.length).some((r) => r?.Code === 'ConditionalCheckFailed')) {
+        throw new ConflictException({ code: 'LEAVE_OVERLAPS', message: 'This student already has leave asked or approved on some of these days' });
+      }
+      throw error;
+    }
+    return toDto(row, true);
   }
 
   async listForStudent(schoolId: string, studentId: string, context: RequestContext): Promise<StudentLeaveListDto> {
     await this.assertOn(context);
-    await this.callerFor(schoolId, studentId, context);
+    const caller = await this.callerFor(schoolId, studentId, context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const rows = await this.forStudent(client, schoolId, studentId, context.tenantId);
-    return { items: rows.sort((a, b) => b.fromDate.localeCompare(a.fromDate)).map(toDto) };
+    const reasons = caller.kind === 'guardian' || caller.kind === 'decider';
+    return { items: rows.sort((a, b) => b.fromDate.localeCompare(a.fromDate)).map((l) => toDto(l, reasons)) };
   }
 
   async update(schoolId: string, studentId: string, leaveId: string, dto: UpdateStudentLeaveDto, context: RequestContext): Promise<StudentLeaveResponseDto> {
@@ -155,7 +181,7 @@ export class StudentLeaveService {
       to = 'cancelled';
     } else {
       if (caller.kind !== 'decider') {
-        throw new ForbiddenException({ code: 'LEAVE_DECISION_NOT_ALLOWED', message: 'Only school leaders or the student\'s teacher can approve or reject leave' });
+        throw new ForbiddenException({ code: 'LEAVE_DECISION_NOT_ALLOWED', message: 'Only the principal, the vice principal or the child\'s class teacher can approve or reject leave' });
       }
       from = ['pending'];
       to = dto.action === 'approve' ? 'approved' : 'rejected';
@@ -179,17 +205,27 @@ export class StudentLeaveService {
       values[':note'] = dto.note;
     }
     const condition = `#version = :v AND #status IN (${from.map((_, i) => `:from${i}`).join(', ')})`;
+    const table = this.dynamoDb.getTableName();
+    // A cancelled or rejected request frees its days for a new one.
+    const releases = to === 'approved' ? [] : daysOf(leave.fromDate, leave.toDate).map((date) => ({
+      Delete: {
+        TableName: table,
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.studentLeaveDay(schoolId, studentId, date) },
+        ConditionExpression: 'attribute_not_exists(entityKey) OR leaveId = :leaveId',
+        ExpressionAttributeValues: { ':leaveId': leaveId },
+      },
+    }));
     try {
       await this.audit.commit(client, context, [{
         Update: {
-          TableName: this.dynamoDb.getTableName(),
+          TableName: table,
           Key: { tenantId: context.tenantId, entityKey: leave.entityKey },
           UpdateExpression: `SET ${sets.join(', ')}`,
           ConditionExpression: condition,
           ExpressionAttributeNames: names,
           ExpressionAttributeValues: values,
         },
-      }], [{
+      }, ...releases], [{
         schoolId, action: `STUDENT_LEAVE_${to.toUpperCase()}`, target: { type: 'student_leave', id: leaveId },
         before: { studentId, status: leave.status }, after: { studentId, status: to },
       }]);
@@ -207,7 +243,7 @@ export class StudentLeaveService {
       version: leave.version + 1,
       ...(to === 'cancelled' ? { cancelledBy: context.userId, cancelledAt: now } : { decidedBy: context.userId, decidedAt: now }),
       ...(dto.note !== undefined && { decisionNote: dto.note }),
-    });
+    }, caller.kind === 'guardian' || caller.kind === 'decider');
   }
 
   /**
@@ -253,13 +289,15 @@ export class StudentLeaveService {
       return false;
     });
     const seen = scope.type === 'school' ? undefined : new Set(scope.studentIds ?? []);
+    const ownClass = role === 'Teacher' ? await this.classTeacherOf(client, scope, today, context) : undefined;
+    const reasonsFor = (l: StudentLeaveEntity) => LEADER_ROLES.has(role) || !!ownClass?.has(l.studentId);
     const items = rows
       .filter((l) => l.entityType === 'STUDENT_LEAVE' && l.isActive !== false && l.schoolId === query.schoolId)
       .filter((l) => l.fromDate <= to && l.toDate >= from)
       .filter((l) => !query.status || l.status === query.status)
       .filter((l) => !seen || seen.has(l.studentId))
       .sort((a, b) => a.fromDate.localeCompare(b.fromDate) || a.leaveId.localeCompare(b.leaveId))
-      .map(toDto);
+      .map((l) => toDto(l, reasonsFor(l)));
     return { items, ...(partial && { partial: true }) };
   }
 
@@ -276,8 +314,30 @@ export class StudentLeaveService {
     const role = scope.role ?? context.role;
     if (role === 'Parent') return { scope, kind: 'guardian' };
     if (role === 'Student') return { scope, kind: 'student' };
-    if (role && DECIDER_ROLES.has(role)) return { scope, kind: 'decider' };
+    if (role && LEADER_ROLES.has(role)) return { scope, kind: 'decider' };
+    if (role === 'Teacher') {
+      const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+      const own = await this.classTeacherOf(client, scope, await this.today(context), context, studentId);
+      if (own.has(studentId)) return { scope, kind: 'decider' };
+    }
     return { scope, kind: 'reader' };
+  }
+
+  /**
+   * The students of the classrooms where the teacher is teacher of record
+   * today: the child's class teacher. A co-teacher or assistant is not.
+   */
+  private async classTeacherOf(client: DynamoDBDocumentClient, scope: DataScope, today: string, context: RequestContext, onlyStudentId?: string): Promise<Set<string>> {
+    const own = new Set<string>();
+    if (!scope.staffId) return own;
+    for (const section of scope.sections ?? []) {
+      if (onlyStudentId && !section.studentIds.includes(onlyStudentId)) continue;
+      const row = await this.dynamoDb.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(scope.schoolId, section.sectionId));
+      if (row && teachingRoleOnDate(row, scope.staffId, today) === 'primary') {
+        for (const id of section.studentIds) own.add(id);
+      }
+    }
+    return own;
   }
 
   private async forStudent(client: DynamoDBDocumentClient, schoolId: string, studentId: string, tenantId: string): Promise<StudentLeaveEntity[]> {
@@ -307,7 +367,8 @@ function dayCount(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 }
 
-function toDto(l: StudentLeaveEntity): StudentLeaveResponseDto {
+/** The reason and the decision note are for the family and the deciders only. */
+function toDto(l: StudentLeaveEntity, reasons: boolean): StudentLeaveResponseDto {
   return {
     leaveId: l.leaveId,
     schoolId: l.schoolId,
@@ -316,16 +377,22 @@ function toDto(l: StudentLeaveEntity): StudentLeaveResponseDto {
     toDate: l.toDate,
     days: dayCount(l.fromDate, l.toDate),
     category: l.category,
-    reason: l.reason,
+    ...(reasons && { reason: l.reason }),
     status: l.status,
     requestedVia: l.requestedVia,
     requestedBy: l.requestedBy,
     requestedAt: l.createdAt,
     ...(l.decidedBy && { decidedBy: l.decidedBy }),
     ...(l.decidedAt && { decidedAt: l.decidedAt }),
-    ...(l.decisionNote && { decisionNote: l.decisionNote }),
+    ...(reasons && l.decisionNote && { decisionNote: l.decisionNote }),
     ...(l.cancelledBy && { cancelledBy: l.cancelledBy }),
     ...(l.cancelledAt && { cancelledAt: l.cancelledAt }),
     version: l.version,
   };
+}
+
+function daysOf(from: string, to: string): string[] {
+  const days: string[] = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
+  return days;
 }
