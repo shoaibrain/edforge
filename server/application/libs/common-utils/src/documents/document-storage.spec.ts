@@ -1,4 +1,4 @@
-import { DOWNLOAD_URL_SECONDS, DocumentObjectStorage, documentKey, sniffContentType, statusFromScan } from './document-storage';
+import { DOWNLOAD_URL_SECONDS, DocumentObjectStorage, documentKey, sniffContentType, statusFromScan, uploadedLength } from './document-storage';
 
 const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
 const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]);
@@ -55,9 +55,29 @@ describe('DocumentObjectStorage.inspect', () => {
     expect(seen).not.toContain('HeadObjectCommand');
   });
 
+  it('a clean image the scanner rewrote reports its uploaded length', async () => {
+    const s = new DocumentObjectStorage(async () => clientWith((c) => (c.constructor.name === 'HeadObjectCommand'
+      ? { ContentType: 'image/jpeg', ContentLength: 700, Metadata: { 'edforge-processed': '1', 'edforge-source-length': '1000' } }
+      : { TagSet: [{ Key: 'scan', Value: 'clean' }] })) as never);
+    expect(await s.inspect('j', 'k')).toEqual({ contentType: 'image/jpeg', contentLength: 1000, scan: 'clean' });
+  });
+
   it('fails when the bucket is not configured', async () => {
     delete process.env.DOCUMENTS_BUCKET;
     await expect(new DocumentObjectStorage(async () => ({} as never)).uploadUrl('j', 'k', 'application/pdf', 1)).rejects.toThrow('DOCUMENTS_BUCKET');
     process.env.DOCUMENTS_BUCKET = 'docs-test';
+  });
+});
+
+describe('uploadedLength (#1844 D3)', () => {
+  it('a rewritten image reports the length the upload announced', () => {
+    expect(uploadedLength(900, { 'edforge-processed': '1', 'edforge-source-length': '1200' })).toBe(1200);
+  });
+
+  it('without the processed marker, or with a bad value, the stored length stands', () => {
+    expect(uploadedLength(900, { 'edforge-source-length': '1200' })).toBe(900);
+    expect(uploadedLength(900, { 'edforge-processed': '1', 'edforge-source-length': 'abc' })).toBe(900);
+    expect(uploadedLength(900, { 'edforge-processed': '1', 'edforge-source-length': '-4' })).toBe(900);
+    expect(uploadedLength(900, undefined)).toBe(900);
   });
 });
