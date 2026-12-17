@@ -82,11 +82,13 @@ describe('ResidentialDiningService', () => {
   it('a closure that raced a new subscription is refused rather than leaving a member on a closed plan', async () => {
     const t = kitchen();
     const plan = await t.dining.createPlan(SCHOOL, { name: 'Full board', meals: ['lunch'] }, ctx);
-    const getItem = t.ddb.getItem.getMockImplementation();
-    t.ddb.getItem.mockImplementationOnce(async (...args: any[]) => {
-      const row = await getItem(...args);
+    // The subscription lands after the plan and its subscriptions were read: only the member counter can catch it.
+    const svc = t.dining as any;
+    const eating = svc.eatingFromToday.bind(svc);
+    jest.spyOn(svc, 'eatingFromToday').mockImplementationOnce(async (...args: any[]) => {
+      const n = await eating(...args);
       await t.dining.setSubscription(SCHOOL, S1, { mealPlanId: plan.mealPlanId, from: '2026-04-01' }, ctx);
-      return row;
+      return n;
     });
     expect(await code(t.dining.updatePlan(SCHOOL, plan.mealPlanId, updateMealPlanSchema.parse({ isActive: false }), ctx))).toBe('DINING_CHANGED');
     expect(t.ddb.rows.get(DiningKeys.plan(SCHOOL, plan.mealPlanId))).toMatchObject({ isActive: true, members: 1 });
@@ -133,5 +135,41 @@ describe('ResidentialDiningService', () => {
     const lunch = count.meals.find((m) => m.meal === 'lunch')!;
     expect(lunch).toMatchObject({ expected: 1, onLeave: 1, allergies: 1, served: 1, guests: 1 });
     expect(lunch.byDiet).toMatchObject({ non_vegetarian: 1, vegetarian: 0 });
+  });
+
+  it('#2180: a replaced subscription is kept, so earlier sittings keep their diners, once each', async () => {
+    const t = kitchen();
+    const full = await t.dining.createPlan(SCHOOL, { name: 'Full board', meals: ['breakfast', 'dinner'] }, ctx);
+    const day = await t.dining.createPlan(SCHOOL, { name: 'Lunch only', meals: ['lunch'] }, ctx);
+    await t.dining.setSubscription(SCHOOL, S1, { mealPlanId: full.mealPlanId, from: '2026-04-01' }, ctx);
+    await t.dining.setSubscription(SCHOOL, S1, { mealPlanId: day.mealPlanId, from: '2026-09-01' }, ctx);
+    expect(t.ddb.rows.get(DiningKeys.earlierSubscription(SCHOOL, S1, '2026-04-01'))).toMatchObject({ mealPlanId: full.mealPlanId, to: '2026-08-31', entityType: 'MEAL_SUBSCRIPTION_PERIOD' });
+    expect((await t.dining.sheet(SCHOOL, '2026-08-31', 'dinner', ctx)).diners.map((d) => d.studentId)).toEqual([S1]);
+    expect((await t.dining.sheet(SCHOOL, '2026-08-31', 'lunch', ctx)).diners).toHaveLength(0);
+    expect((await t.dining.sheet(SCHOOL, '2026-09-01', 'dinner', ctx)).diners).toHaveLength(0);
+    expect((await t.dining.sheet(SCHOOL, '2026-09-01', 'lunch', ctx)).diners.map((d) => d.studentId)).toEqual([S1]);
+    // A correction that starts inside the kept one: the student is still listed once a day.
+    await t.dining.setSubscription(SCHOOL, S1, { mealPlanId: full.mealPlanId, from: '2026-06-01' }, ctx);
+    expect((await t.dining.sheet(SCHOOL, '2026-07-01', 'dinner', ctx)).diners).toHaveLength(1);
+    const listed = await t.dining.listSubscriptions(SCHOOL, listMealSubscriptionsQuerySchema.parse({ all: 'true' }), ctx);
+    expect(listed).toHaveLength(1);
+  });
+
+  it('#2180: a plan cannot close while a subscription ended with a later date still eats on it', async () => {
+    const t = kitchen();
+    const plan = await t.dining.createPlan(SCHOOL, { name: 'Full board', meals: ['lunch'] }, ctx);
+    const other = await t.dining.createPlan(SCHOOL, { name: 'Lunch only', meals: ['lunch'] }, ctx);
+    await t.dining.setSubscription(SCHOOL, S1, { mealPlanId: plan.mealPlanId, from: '2026-04-01' }, ctx);
+    await t.dining.endSubscription(SCHOOL, S1, { to: tomorrow(t.today) }, ctx);
+    const close = updateMealPlanSchema.parse({ isActive: false });
+    expect(await code(t.dining.updatePlan(SCHOOL, plan.mealPlanId, close, ctx))).toBe('MEAL_PLAN_IN_USE');
+    // Moving to another plan from tomorrow keeps today on the old one: still in use.
+    await t.dining.setSubscription(SCHOOL, S2, { mealPlanId: plan.mealPlanId, from: '2026-04-01' }, ctx);
+    await t.dining.setSubscription(SCHOOL, S2, { mealPlanId: other.mealPlanId, from: tomorrow(t.today) }, ctx);
+    await t.dining.setSubscription(SCHOOL, S1, { mealPlanId: other.mealPlanId, from: '2026-04-01' }, ctx);
+    expect(await code(t.dining.updatePlan(SCHOOL, plan.mealPlanId, close, ctx))).toBe('MEAL_PLAN_IN_USE');
+    // Once every subscription on it has run out, it closes.
+    await t.dining.setSubscription(SCHOOL, S2, { mealPlanId: other.mealPlanId, from: '2026-04-01' }, ctx);
+    expect((await t.dining.updatePlan(SCHOOL, plan.mealPlanId, close, ctx)).isActive).toBe(false);
   });
 });
