@@ -25,6 +25,7 @@ import { FinanceReconciliation, parseTenantList } from "../finance-reconciliatio
 import { FinanceErrorRateAlarm } from "./finance-alarms";
 import { CoreIamAlarm } from "./core-iam-alarm";
 import { CoreReconcile } from "../core-reconcile/core-reconcile";
+import { PlatformHealthCheck } from "../platform-health/platform-health";
 import { AcademicReconcile, AcademicReconcileAlarm } from "./academic-reconcile";
 import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
@@ -154,6 +155,11 @@ export class TenantTemplateStack extends cdk.Stack {
     // signal feeds the alarm above.
     new CoreReconcile(this, "CoreReconcile", { tier: props.tier, userPool: identityProvider.tenantUserPool });
 
+    // #1522 B — nightly read-only check of SQS triggers and tables; emails the operator topic, adds no alarm.
+    if (process.env.CDK_PARAM_OPERATOR_TOPIC_ARN) {
+      new PlatformHealthCheck(this, "PlatformHealthCheck", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+    }
+
     // Deploy services configured in service-info.json
     {
       const data = fs.readFileSync(
@@ -195,7 +201,7 @@ export class TenantTemplateStack extends cdk.Stack {
           code: lambda.Code.fromAsset(this.lambdaAssetPath("layers/sharp")),
           compatibleRuntimes: [lambda.Runtime.NODEJS_22_X],
           compatibleArchitectures: [lambda.Architecture.X86_64],
-          description: "sharp (linux-x64) for the finance logo optimiser",
+          description: "sharp (linux-x64) for the finance logo optimiser and identity profile photos",
         });
         const jobDeadLetterQueues: Record<string, sqs.IQueue> = {};
         const jobQueues: Record<string, sqs.IQueue> = {};
@@ -221,7 +227,7 @@ export class TenantTemplateStack extends cdk.Stack {
               },
               cdk.Fn.importValue(API_B_URL_EXPORT),
             ),
-            layers: info.name === "finance" ? [sharpLayer] : undefined,
+            layers: TenantTemplateStack.usesSharp(info.name) ? [sharpLayer] : undefined,
             logRetention: serviceLogRetention(info.name),
           });
           // C2.5 — API-B reaches the function through a stage variable, which
@@ -946,6 +952,11 @@ export class TenantTemplateStack extends cdk.Stack {
    * Cost-redesign C1.6 — the AdditionalPolicy JSON from service-info with the
    * tenant pool id substituted. Shared by the ECS task role and the Lambda role.
    */
+  /** The HTTP functions that get the sharp layer: finance (logo optimiser) and identity (#1777 profile photos). */
+  static usesSharp(serviceName: string): boolean {
+    return serviceName === "finance" || serviceName === "identity";
+  }
+
   /**
    * Document storage (#1842): identity (staff and school papers) and
    * academics (student papers) read and write the documents bucket with
