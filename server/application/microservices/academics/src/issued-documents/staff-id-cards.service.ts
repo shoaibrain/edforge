@@ -62,7 +62,7 @@ export class StaffIdCardsService {
       throw new NotFoundException({ code: 'NO_STAFF_TO_PRINT', message: 'No active staff at this school match' });
     }
     if (staff.length > ID_CARDS_MAX) {
-      throw new ConflictException({ code: 'ID_CARDS_TOO_MANY', message: `Print at most ${ID_CARDS_MAX} cards at a time; choose the staff or a role`, meta: { count: staff.length, max: ID_CARDS_MAX } });
+      throw new ConflictException({ code: 'ID_CARDS_TOO_MANY', message: `Print at most ${ID_CARDS_MAX} cards at a time; narrow the list to one role`, meta: { count: staff.length, max: ID_CARDS_MAX } });
     }
     staff.sort((a, b) => `${a.firstName} ${a.lastSurname}`.localeCompare(`${b.firstName} ${b.lastSurname}`));
 
@@ -106,7 +106,7 @@ export class StaffIdCardsService {
       cursor = res.lastEvaluatedKey;
     }
     throw new ConflictException({
-      code: 'STAFF_LIST_TOO_LONG', message: `The school has more than ${LIST_PAGES_MAX * 100} staff to list; choose the staff or a role`,
+      code: 'STAFF_LIST_TOO_LONG', message: `The school has more than ${LIST_PAGES_MAX * 100} staff to list; narrow the list to one role`,
       meta: { max: LIST_PAGES_MAX * 100 },
     });
   }

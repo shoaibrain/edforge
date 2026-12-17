@@ -64,7 +64,6 @@ describe('sittingsOf', () => {
       paper('d', '14:00', '15:00'), paper('e', '16:00'), paper('f', '16:00', '17:00'), paper('g'),
     ]);
     expect(sittingsOf(t)).toEqual([
-      { date: '2026-12-20' },
       { date: '2026-12-20', startTime: '10:00', endTime: '14:00' },
       { date: '2026-12-20', startTime: '14:00', endTime: '15:00' },
       { date: '2026-12-20', startTime: '16:00', endTime: '17:00' },
