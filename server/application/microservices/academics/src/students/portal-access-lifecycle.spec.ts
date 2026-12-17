@@ -158,9 +158,10 @@ describe('PortalAccessChanged publisher (CORE-11.B01)', () => {
     const { p, query, send } = publisher(3);
     query.mockResolvedValueOnce({ Item: { entityKey: 'GUARDIAN_LINK#mother#student-1' } });
     const item = guardianGrantItem(T, 'mother', S, 'school-1');
-    expect(item.payload).toEqual({ userId: 'mother', studentId: S, role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1' });
+    expect(item.payload).toMatchObject({ userId: 'mother', studentId: S, role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1' });
     const d = await p.handle(item);
-    expect(d).toMatchObject({ role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1', remainingLinkedStudentsAtFromSchool: 0 });
+    expect(d).toMatchObject({ role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1', remainingLinkedStudentsAtFromSchool: 0, linkedAt: item.payload.linkedAt });
+    expect(Number.isFinite(Date.parse(String(item.payload.linkedAt)))).toBe(true);
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][0].input ?? query.mock.calls[0][0].params).toMatchObject({ Key: { tenantId: T, entityKey: 'GUARDIAN_LINK#mother#student-1' }, ConsistentRead: true });
     expect(send).toHaveBeenCalledTimes(1);

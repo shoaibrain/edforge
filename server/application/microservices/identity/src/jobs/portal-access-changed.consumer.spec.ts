@@ -26,6 +26,7 @@ const envelope = (d: unknown) => ({ source: 'edforge.academics-service', 'detail
 
 function roleSyncMock(order: string[] = []) {
   return {
+    guardianEndedSince: jest.fn(async () => false),
     assignSchoolRole: jest.fn(async (...a: unknown[]) => { order.push(`grant:${a[1]}:${a[2]}`); }),
     endGuardianGrant: jest.fn(async (...a: unknown[]) => { order.push(`end-guardian:${a[1]}`); return 'removed'; }),
     endStudentGrant: jest.fn(async (...a: unknown[]) => { order.push(`end-student:${a[1]}`); return 'removed'; }),
@@ -91,6 +92,20 @@ describe('PortalAccessChanged consumer (CORE-11.B01)', () => {
     expect(order).toEqual(['grant:school-1:Parent']);
     expect(roleSync.assignSchoolRole).toHaveBeenCalledWith('u1', 'school-1', 'Parent', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }), 's1');
     expect(roleSync.endGuardianGrant).not.toHaveBeenCalled();
+  });
+
+  it('a link grant older than the recorded unlink is dropped, not applied', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.guardianEndedSince.mockResolvedValueOnce(true);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    const linkedAt = '2026-12-17T10:00:00.000Z';
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt })))).resolves.toEqual({ granted: false, ended: 'none' });
+    expect(roleSync.guardianEndedSince).toHaveBeenCalledWith('u1', 'school-1', 's1', linkedAt, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+    expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
+  });
+
+  it('a malformed linkedAt is refused', () => {
+    expect(verifyPortalAccessChanged(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: 'soon' }), KEY)).toEqual({ ok: false, reason: 'malformed' });
   });
 
   it('a failed grant throws, so the event retries and the old school is not ended first', async () => {
