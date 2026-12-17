@@ -222,6 +222,23 @@ describe('GlobalExceptionFilter', () => {
       });
     });
 
+    it('answers 400 when a controller already joined the issue paths into strings', () => {
+      const { status, body } = runFilter(new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid repair request',
+        errors: [{ path: 'schoolId', message: 'Required' }, { path: 'a.b', message: 'Bad' }, { message: 'No path' }],
+      }));
+
+      expect(status).toBe(400);
+      expect(body.code).toBe('VALIDATION_ERROR');
+      expect(body.errors).toEqual([
+        expect.objectContaining({ path: ['schoolId'] }),
+        expect.objectContaining({ path: ['a', 'b'] }),
+        expect.objectContaining({ path: [] }),
+      ]);
+      expect(body.details.validationErrors.map((e: { path: string }) => e.path)).toEqual(['schoolId', 'a.b', '']);
+    });
+
     it('keeps the BusinessException shape (errorCode + details)', () => {
       const { status, body } = runFilter(
         new BusinessException('EMIS code required', 400, 'EMIS_CODE_REQUIRED', { country: 'NPL' }),

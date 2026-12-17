@@ -2,8 +2,8 @@
  * #1935 (C4.8) — live bus location: consent, trips, location ingest and who reads it.
  */
 import { TransportKeys } from './transport-rules';
-import { BUS_LOCATION_CONSENT_VERSION, BusKeys, TRIP_MAX_HOURS, fixStale, newestUsableFix, tripExpiry, tripOver } from './bus-tracking-rules';
-import { grantBusConsentSchema, tripLocationsSchema } from './bus-tracking.dto';
+import { BusKeys, TRIP_MAX_HOURS, fixStale, newestUsableFix, tripExpiry, tripOver } from './bus-tracking-rules';
+import { BUS_LOCATION_CONSENT_VERSION, grantBusConsentSchema, tripLocationsSchema } from '@aibrains/shared-types';
 import { BusTrackingService } from './bus-tracking.service';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';

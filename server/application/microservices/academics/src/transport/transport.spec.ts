@@ -2,7 +2,7 @@
  * #1935 (C4.2, slice 1) — transport rules and the service's writes against a mocked table.
  */
 import { TransportKeys, checkStops, normaliseRegistration } from './transport-rules';
-import { assignTransportSchema, createRouteSchema, createVehicleSchema } from './transport.dto';
+import { assignTransportSchema, createRouteSchema, createVehicleSchema } from '@aibrains/shared-types';
 import { TransportService } from './transport.service';
 import { FinanceFeeReader } from './finance-fee-reader';
 

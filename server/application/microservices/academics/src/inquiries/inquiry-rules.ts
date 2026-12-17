@@ -1,13 +1,8 @@
 /**
- * #1938 (C7) — admissions inquiry rules: keys, stages and the likely-duplicate test.
+ * #1938 (C7) — admissions inquiry rules: keys, stage changes and the likely-duplicate test (stages: @aibrains/shared-types).
  */
 
-export const INQUIRY_STAGES = ['inquiry', 'visit', 'test', 'offer', 'admitted', 'lost'] as const;
-export type InquiryStage = (typeof INQUIRY_STAGES)[number];
-export const OPEN_STAGES: readonly InquiryStage[] = ['inquiry', 'visit', 'test', 'offer'];
-
-export const INQUIRY_SOURCES = ['walk_in', 'phone', 'referral', 'social', 'website', 'event', 'other'] as const;
-export const ACTIVITY_KINDS = ['call', 'message', 'visit', 'test', 'meeting', 'note'] as const;
+import { INQUIRY_OPEN_STAGES, type InquiryStage } from '@aibrains/shared-types';
 
 export const InquiryKeys = {
   inquiry: (schoolId: string, inquiryId: string) => `INQUIRY#${schoolId}#${inquiryId}`,
@@ -47,7 +42,7 @@ export interface DuplicateCandidate { inquiryId: string; stage: InquiryStage; ch
 export function likelyDuplicates(existing: DuplicateCandidate[], givenName: string, phone: string): DuplicateCandidate[] {
   const name = givenName.trim().toLocaleLowerCase();
   const key = phoneMatchKey(phone);
-  return existing.filter((e) => OPEN_STAGES.includes(e.stage)
+  return existing.filter((e) => INQUIRY_OPEN_STAGES.includes(e.stage)
     && phoneMatchKey(e.guardianPhone) === key
     && e.childGivenName.trim().toLocaleLowerCase() === name);
 }
