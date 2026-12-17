@@ -35,6 +35,20 @@ function partsOf(score: ResultCardCourseScore): GradeSheetSubject['parts'] {
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
+ * Credit-weighted over every graded subject when each one has credit hours,
+ * as NEB states a cumulative GPA; otherwise the mean of the yearly GPAs.
+ */
+export function cumulativeGpaOf(terms: GradeSheetTerm[]): number | undefined {
+  const graded = terms.flatMap((t) => t.subjects.filter((s) => !s.notGraded && typeof s.gradePoint === 'number'));
+  if (graded.length > 0 && graded.every((s) => typeof s.creditHours === 'number' && s.creditHours > 0)) {
+    const credits = graded.reduce((n, s) => n + s.creditHours!, 0);
+    return round2(graded.reduce((n, s) => n + s.gradePoint! * s.creditHours!, 0) / credits);
+  }
+  const gpas = terms.map((t) => t.gpa).filter((g): g is number => typeof g === 'number');
+  return gpas.length > 0 ? round2(gpas.reduce((a, b) => a + b, 0) / gpas.length) : undefined;
+}
+
+/**
  * #1858 B7 — what a grade-sheet or a transcript prints, read from the
  * student's published result cards at this school. Read only: it never
  * changes a card, an exam or a score, so the exam flow is untouched.
@@ -72,8 +86,8 @@ export class ResultPapersService {
     const ordered = [...byYear.values()].sort((a, b) => start(a.academicYearId).localeCompare(start(b.academicYearId)) || (a.publishedAt ?? '').localeCompare(b.publishedAt ?? ''));
     const terms: GradeSheetTerm[] = [];
     for (const c of ordered) terms.push(await this.termOf(client, schoolId, c, years, context));
-    const gpas = terms.map((t) => t.gpa).filter((g): g is number => typeof g === 'number');
-    return { years: terms, ...(gpas.length > 0 && { cumulativeGpa: round2(gpas.reduce((a, b) => a + b, 0) / gpas.length) }) };
+    const cumulativeGpa = cumulativeGpaOf(terms);
+    return { years: terms, ...(cumulativeGpa !== undefined && { cumulativeGpa }) };
   }
 
   private async termOf(
