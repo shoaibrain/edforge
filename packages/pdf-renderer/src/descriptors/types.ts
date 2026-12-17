@@ -12,26 +12,39 @@
  */
 
 import type * as React from 'react';
-import type { ImageSource } from '../core/fonts';
+import type { ImageSource, Typeface } from '../core/fonts';
 import type { Lang } from '../core/i18n';
 
 /**
  * Document types known to the renderer. Each value corresponds to exactly
  * one descriptor registration. Extend this union when adding a new doc type.
  */
-export type DocType =
-  | 'INVOICE'
-  | 'RECEIPT'
-  | 'REPORT_CARD'
-  | 'ADMIT_CARD'
-  | 'TRANSCRIPT'
-  | 'STUDENT_ID_CARD'
-  | 'BONAFIDE_CERTIFICATE'
-  | 'TRANSFER_CERTIFICATE'
-  | 'HALL_TICKET'
-  | 'FEE_STATEMENT'
-  | 'ATTENDANCE_SHEET'
-  | 'MARK_LIST';
+export const DOC_TYPES = [
+  'INVOICE',
+  'RECEIPT',
+  'REPORT_CARD',
+  'ADMIT_CARD',
+  'TRANSCRIPT',
+  'STUDENT_ID_CARD',
+  'STAFF_ID_CARD',
+  'BONAFIDE_CERTIFICATE',
+  'CHARACTER_CERTIFICATE',
+  'TRANSFER_CERTIFICATE',
+  'HALL_TICKET',
+  'FEE_STATEMENT',
+  'ATTENDANCE_SHEET',
+  'MARK_LIST',
+  'CLASS_LIST',
+  'SEAT_PLAN',
+  'INVIGILATION_ROSTER',
+  'SEE_GRADE_SHEET',
+  'NEB_GRADE_SHEET',
+] as const;
+export type DocType = (typeof DOC_TYPES)[number];
+
+export function isDocType(value: string): value is DocType {
+  return (DOC_TYPES as readonly string[]).includes(value);
+}
 
 /**
  * Tenant archetype the renderer recognizes when computing defaults.
@@ -61,8 +74,15 @@ export type Archetype = 'PABSON' | 'GENERIC' | 'CBSE_IN' | 'NAIS_US' | 'GEMS_UAE
 export interface PdfBranding {
   accentColor?: string;
   addressLines?: string[];
+  /** The letterhead address in Devanagari. */
+  addressLinesNe?: string[];
   email?: string;
+  /** Footer line in English and in Nepali; a template's own `footer.text` wins. */
+  footerText?: string;
+  footerTextNe?: string;
   formalName?: string;
+  /** Extra letterhead lines: affiliation, establishment year, registration number. */
+  headerLines?: PdfLetterheadLine[];
   letterheadBackgroundSrc?: ImageSource;
   logoSrc?: ImageSource;
   panNumber?: string;
@@ -70,8 +90,42 @@ export interface PdfBranding {
   primaryColor?: string;
   principalSignatureSrc?: ImageSource;
   schoolName?: string;
+  /** The school's name in Devanagari, printed under the English name. */
+  schoolNameNe?: string;
+  /** The school seal, printed beside the signatures. */
+  sealSrc?: ImageSource;
+  /** The people who sign the school's papers, in the school's order. */
+  signatories?: PdfSignatory[];
   tagline?: string;
+  taglineNe?: string;
+  /** The face of the school's papers; absent means sans. */
+  typeface?: Typeface;
   vatNumber?: string;
+}
+
+export interface PdfLetterheadLine {
+  text: string;
+  textNe?: string;
+}
+
+export type PdfSignatoryRole =
+  | 'principal'
+  | 'vice_principal'
+  | 'exam_controller'
+  | 'class_teacher'
+  | 'accountant'
+  | 'chairperson'
+  | 'other';
+
+export interface PdfSignatory {
+  id: string;
+  role: PdfSignatoryRole;
+  /** The caption under the line, when the role's own wording is not wanted. */
+  title?: string;
+  titleNe?: string;
+  name?: string;
+  nameNe?: string;
+  signatureSrc?: ImageSource;
 }
 
 /**
@@ -132,6 +186,29 @@ export interface PdfTemplateConfig {
 
   /** Per-template branding overrides — rare; most templates inherit school branding. */
   brandingOverrides?: Partial<PdfBranding>;
+
+  /** The document's title in the school's own words, in English and Nepali. */
+  title?: string;
+  titleNe?: string;
+  /** The body wording, where a document has one (certificates, letters). */
+  statement?: string;
+  statementNe?: string;
+  /** How the school numbers this document: `TC-2083-0001` is prefix TC, the year, 4 digits. */
+  numbering?: PdfNumbering;
+  /** Signatory ids from the school's branding, in print order. Absent: the principal. */
+  signatories?: readonly string[];
+  /** Print the school seal beside the signatures. */
+  showSeal?: boolean;
+  /** Which optional fields to print, by field name; a field left out keeps the document's default. */
+  fields?: Readonly<Record<string, boolean>>;
+}
+
+export interface PdfNumbering {
+  /** 1 to 8 capitals or digits. */
+  prefix: string;
+  includeYear: boolean;
+  /** Width of the running number, 3 to 6. */
+  digits: number;
 }
 
 /**

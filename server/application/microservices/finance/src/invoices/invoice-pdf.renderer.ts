@@ -33,6 +33,7 @@ import {
   type DocumentProps,
 } from '@react-pdf/renderer';
 import {
+  schoolPaperFields,
   InvoicePdf,
   type InvoiceTemplateConfig,
   type InvoiceDocumentData,
@@ -228,6 +229,7 @@ export async function renderInvoiceToPdfBuffer(input: RenderInvoiceInput): Promi
     // fetched-at-render-time). Raw S3 keys never reach the renderer.
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
+    ...schoolPaperFields({ branding, urls }),
     // **V1 letterhead-deferred** (Path E decision 2026-05-27 PM):
     // operator-uploaded letterhead PNGs do not get forwarded to the
     // renderer. Real-world letterheads designed by operators rarely

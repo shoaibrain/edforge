@@ -137,6 +137,8 @@ import {
   invigilationRosterQuerySchema,
   reissueDocumentSchema,
   revokeDocumentSchema,
+  guardianConsentQuerySchema,
+  recordGuardianConsentSchema,
   updateSharedContactSchema,
   movementsQuerySchema,
   admissionSchema,
@@ -377,6 +379,8 @@ export class SeatPlanQueryDtoZ extends createZodDto(seatPlanQuerySchema) {}
 export class InvigilationRosterQueryDtoZ extends createZodDto(invigilationRosterQuerySchema) {}
 export class ReissueDocumentDtoZ extends createZodDto(reissueDocumentSchema) {}
 export class RevokeDocumentDtoZ extends createZodDto(revokeDocumentSchema) {}
+export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
+export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
