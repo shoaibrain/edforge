@@ -110,7 +110,7 @@ export function build(opts: { role?: string; scopeType?: string } = {}) {
   const audit: any = { commit: jest.fn(async (_c: unknown, _ctx: unknown, items: any[], ev: any[]) => { await ddb.transactWrite({}, items); events.push(...ev); return 'committed'; }) };
   const fees = feesDouble();
   const svc = new ResidentialService(ddb, scope, audit, fees as any);
-  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc), ddb, events, student, fees };
+  return { svc, leaves: new ResidentialLeaveService(ddb, audit, svc), ddb, events, student, fees, audit };
 }
 
 export async function setUp(svc: ResidentialService, restrictedTo?: Array<'female' | 'male'>) {
