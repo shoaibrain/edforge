@@ -59,6 +59,8 @@ describe('serials and dates', () => {
 });
 
 describe('IssuedDocumentsService', () => {
+  beforeEach(() => { jest.useFakeTimers({ now: new Date('2026-12-17T06:00:00Z'), doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'nextTick', 'queueMicrotask', 'hrtime', 'performance'] }); });
+  afterEach(() => { jest.useRealTimers(); });
   const row = (patch: Record<string, unknown> = {}) => ({
     entityType: 'ISSUED_DOCUMENT', issuedDocumentId: DOC, studentId: STUDENT, schoolId: SCHOOL, documentType: 'transfer_certificate',
     serialNumber: 'TC-2083-0001', issuedOn: '2026-12-17', content: { kind: 'transfer_certificate', serialNumber: 'TC-2083-0001', issuedOn: '2026-12-17', student: { name: 'Asha Rai' } },
@@ -130,7 +132,7 @@ describe('IssuedDocumentsService', () => {
   it('takes the next serial under a condition on the last one, and retries when another issue took it', async () => {
     flags({ acadIssuedDocuments: 'enforce' });
     const counter = serialCounterKey(SCHOOL, 'character_certificate', 2083);
-    const { svc, audit } = build({ items: { [counter]: { last: 41 } } });
+    const { svc, audit, storage } = build({ items: { [counter]: { last: 41 } } });
     const busy = Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }] });
     audit.commit.mockRejectedValueOnce(busy);
     const out = await svc.issue(SCHOOL, STUDENT, { documentType: 'character_certificate', issuedOn: '2026-12-17', conduct: 'Good' }, ctx);
@@ -139,7 +141,17 @@ describe('IssuedDocumentsService', () => {
     expect(update.ConditionExpression).toBe('#last = :last');
     expect(update.ExpressionAttributeValues).toMatchObject({ ':last': 41, ':next': 42 });
     expect(audit.commit.mock.calls[1][2]).toHaveLength(2);
+    expect(storage.put).toHaveBeenCalledTimes(2);
+    expect(storage.put.mock.calls[1][1]).toBe(storage.put.mock.calls[0][1]);
+    expect(storage.put.mock.calls[0][1]).toContain(out.issuedDocumentId);
   }, 30_000);
+
+  it('refuses an issue date later than today at the school', async () => {
+    flags({ acadIssuedDocuments: 'enforce' });
+    const { svc, storage } = build();
+    expect(await code(svc.issue(SCHOOL, STUDENT, { ...tc, issuedOn: '2026-12-18' }, ctx))).toBe('ISSUE_DATE_IN_FUTURE');
+    expect(storage.put).not.toHaveBeenCalled();
+  });
 
   it('refuses a second live TC and a leaving date after the issue date', async () => {
     flags({ acadIssuedDocuments: 'enforce' });

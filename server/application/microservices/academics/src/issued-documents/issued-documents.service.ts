@@ -150,7 +150,11 @@ export class IssuedDocumentsService {
       }
     }
     const look = await this.look(schoolId, context);
-    const issuedOn = body.issuedOn ?? schoolToday(look.timezone);
+    const today = schoolToday(look.timezone);
+    const issuedOn = body.issuedOn ?? today;
+    if (issuedOn > today) {
+      throw new BadRequestException({ code: 'ISSUE_DATE_IN_FUTURE', message: 'The issue date cannot be later than today at the school', meta: { issuedOn, today } });
+    }
     if (body.leavingDate && body.leavingDate > issuedOn) {
       throw new BadRequestException({ code: 'LEAVING_DATE_AFTER_ISSUE', message: 'The leaving date cannot be after the issue date', meta: { leavingDate: body.leavingDate, issuedOn } });
     }
@@ -158,12 +162,14 @@ export class IssuedDocumentsService {
     const counterKey = serialCounterKey(schoolId, body.documentType, year);
     const table = this.dynamoDb.getTableName();
 
+    // One id for every attempt: a retry re-renders over the same object key, so a clash leaves no extra file.
+    const issuedDocumentId = randomUUID();
     for (let attempt = 0; attempt < 3; attempt++) {
       const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
       const last = counter?.last ?? 0;
       const serialNumber = formatSerial(body.documentType, year, last + 1);
       const content = this.content(student, body, serialNumber, issuedOn);
-      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn });
+      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId);
       const isTc = body.documentType === 'transfer_certificate';
       const items: TransactItem[] = [
         counter
@@ -323,9 +329,9 @@ export class IssuedDocumentsService {
   private async store(
     schoolId: string, studentId: string, documentType: IssuedDocumentType, content: CertificateDocumentData, look: Look, context: RequestContext,
     fields: { serialNumber: string; issuedOn: string; duplicateOf?: string; duplicateNumber?: number; reissueReason?: string },
+    issuedDocumentId: string = randomUUID(),
   ): Promise<IssuedDocumentEntity> {
     const buffer = await renderCertificatePdf({ data: content, template: look.template, branding: look.branding, settings: look.settings });
-    const issuedDocumentId = randomUUID();
     const storageKey = documentKey({ tenantId: context.tenantId, schoolId, ownerType: 'issued', ownerId: studentId, documentId: issuedDocumentId, version: 1 });
     await this.storage.put(context.jwtToken, storageKey, buffer, 'application/pdf');
     const now = new Date().toISOString();
