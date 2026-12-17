@@ -34,7 +34,6 @@ export * from './student-document.schema';
 export * from './student-leave.schema';
 export * from './residential.schema';
 export * from './guardian-consent.schema';
-export * from './student-leave.schema';
 export * from './inquiry.schema';
 export * from './transport.schema';
 export * from './device.schema';
