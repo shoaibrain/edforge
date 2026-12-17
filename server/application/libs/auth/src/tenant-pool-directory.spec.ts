@@ -11,12 +11,19 @@ describe('#1785 tenant pool directory', () => {
     expect(await dir.poolFor('t1')).toEqual({ userPoolId: 'own-pool', appClientId: 'own-client' });
     expect(await dir.userPoolIdFor('t1')).toBe('own-pool');
     expect(ssm.send).toHaveBeenCalledTimes(1);
-    expect((ssm.send.mock.calls[0] as unknown as [{ input: { Name: string } }])[0].input.Name).toBe('/edforge/tenant-idp/tenant-t1');
+    expect((ssm.send.mock.calls[0] as unknown as [{ input: { Name: string } }])[0].input.Name).toBe('/edforge/tenant-idp/pool-t1');
   });
 
-  it('uses the shared pool when no parameter exists or the role may not read the path', async () => {
+  it('uses the shared pool only when no parameter exists', async () => {
     expect(await new TenantPoolDirectory(SHARED, failing('ParameterNotFound')).poolFor('t1')).toEqual(SHARED());
-    expect(await new TenantPoolDirectory(SHARED, failing('AccessDeniedException')).userPoolIdFor('t1')).toBe('shared-pool');
+  });
+
+  it('fails closed when the role may not read the path, and does not cache the failure', async () => {
+    const ssm = failing('AccessDeniedException');
+    const dir = new TenantPoolDirectory(SHARED, ssm);
+    await expect(dir.userPoolIdFor('t1')).rejects.toThrow('AccessDeniedException');
+    await expect(dir.userPoolIdFor('t1')).rejects.toThrow('AccessDeniedException');
+    expect(ssm.send).toHaveBeenCalledTimes(2);
   });
 
   it('throws rather than guess on any other failure or a parameter naming another tenant', async () => {
