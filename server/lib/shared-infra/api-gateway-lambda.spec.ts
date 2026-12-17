@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
@@ -86,6 +87,20 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
     }
     expect({ aws, http, mock }).toEqual({ aws: 58, http: 0, mock: 55 });
     expect(body).toContain("'https://app.example.test'");
+  });
+
+  it('gives every generated OPTIONS preflight the CORS origin placeholder, credentials, and no wildcard origin', () => {
+    const generated = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tenant-api-lambda.json'), 'utf8'));
+    const blocks = Object.entries(generated.paths as Record<string, { options?: unknown }>).filter(([, item]) => item.options);
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const [p, item] of blocks) {
+      const rp = (item.options as { 'x-amazon-apigateway-integration': { responses: { default: { responseParameters: Record<string, string> } } } })
+        ['x-amazon-apigateway-integration'].responses.default.responseParameters;
+      const origin = rp['method.response.header.Access-Control-Allow-Origin'];
+      expect({ p, origin }).toEqual({ p, origin: "'{{CORS_ALLOWED_ORIGIN}}'" });
+      expect({ p, creds: rp['method.response.header.Access-Control-Allow-Credentials'] }).toEqual({ p, creds: "'true'" });
+      expect(origin).not.toContain('*');
+    }
   });
 
   it('exposes a base URL without a trailing slash (callers append /path)', () => {

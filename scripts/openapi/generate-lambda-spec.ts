@@ -65,13 +65,13 @@ function convertOperation(op: Operation, fn: string): Operation {
   return out;
 }
 
+const OPTIONS_DONOR_PATH = '/academics/flags/my';
+
 function optionsMockFor(source: Spec, p: string, methods: string[]): Operation {
-  // Clone the OPTIONS mock of a source path with the same number of path
-  // parameters; only the parameter names differ.
+  const donor = source.paths[OPTIONS_DONOR_PATH]?.options;
+  if (!donor) throw new Error(`OPTIONS donor ${OPTIONS_DONOR_PATH} is missing from the source spec; cannot build the preflight for ${p}`);
   const wanted = pathParams(p).length;
-  const donor = Object.entries(source.paths).find(([sp, item]) => item.options && pathParams(sp).length === wanted);
-  if (!donor) throw new Error(`no OPTIONS mock in the source spec with ${wanted} path parameter(s) to clone for ${p}`);
-  const clone = JSON.parse(JSON.stringify(donor[1].options)) as Operation;
+  const clone = JSON.parse(JSON.stringify(donor)) as Operation;
   if (wanted) clone.parameters = pathParams(p).map((name) => ({ name, in: 'path', required: true, type: 'string' }));
   else delete clone.parameters;
   // The donor's Allow-Methods describes the donor; advertise this path's own.
