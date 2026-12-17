@@ -135,11 +135,12 @@ export class StudentDocumentsService {
   }
 
   /**
-   * #1845 — a new file for the same kind of document. In one transaction the
-   * new document is added `pending` (pointing at the old one) and the old one
-   * is removed, so the retention sweep treats it like any removed document and
-   * `restore` can bring it back within the recycle window. A held document is
-   * not replaced.
+   * #1845 — a new file for the same kind of document. The new document is
+   * added `pending`, pointing at the old one, while the old one stays live; the
+   * old one is removed only when the new file passes its checks (`settle`), so
+   * an upload that never finishes leaves the student's document as it was and
+   * the sweep clears the abandoned pending row. A held document is not
+   * replaced. The upload link is signed only once the row exists.
    */
   async replace(schoolId: string, studentId: string, documentId: string, body: AddStudentDocumentDto, context: RequestContext): Promise<AddStudentDocumentResponseDto> {
     const { client, actor } = await this.writable(schoolId, studentId, context);
@@ -154,24 +155,22 @@ export class StudentDocumentsService {
       throw new ConflictException({ code: 'DOCUMENT_ON_LEGAL_HOLD', message: 'This document is on legal hold and cannot be replaced', meta: { documentId } });
     }
     const entity = { ...this.newDocument(schoolId, studentId, body, context), replacesDocumentId: documentId };
-    const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
     const table = this.dynamoDb.getTableName();
     try {
       await this.audit.commit(client, context, [
         { Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         {
-          Update: {
+          ConditionCheck: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: old.entityKey },
-            UpdateExpression: 'SET isActive = :off, removedAt = :now, replacedBy = :new, updatedAt = :now, updatedBy = :by, #version = #version + :one',
             ConditionExpression: '#version = :v AND isActive = :on AND (attribute_not_exists(legalHold) OR legalHold <> :on)',
             ExpressionAttributeNames: { '#version': 'version' },
-            ExpressionAttributeValues: { ':off': false, ':on': true, ':now': entity.createdAt, ':new': entity.documentId, ':by': context.userId, ':one': 1, ':v': old.version },
+            ExpressionAttributeValues: { ':on': true, ':v': old.version },
           },
         },
       ], [{
-        schoolId, action: 'student_document.replaced', target: { type: 'student_document', id: documentId },
-        before: { studentId, documentType: old.documentType }, after: { replacedBy: entity.documentId },
+        schoolId, action: 'student_document.replacement_added', target: { type: 'student_document', id: documentId },
+        after: { studentId, documentType: old.documentType, replacementId: entity.documentId },
       }]);
     } catch (error) {
       if ((error as { name?: string }).name === 'TransactionCanceledException') {
@@ -179,11 +178,16 @@ export class StudentDocumentsService {
       }
       throw error;
     }
-    this.logger.log(`student document replaced: studentId=${studentId} schoolId=${schoolId} type=${body.documentType}`);
+    const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
+    this.logger.log(`student document replacement added: studentId=${studentId} schoolId=${schoolId} type=${body.documentType}`);
     return { document: dto(entity), uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
   }
 
-  /** #1845 — brings back a removed document while the retention sweep has not deleted it yet. */
+  /**
+   * #1845 — brings back a removed document while the retention sweep has not
+   * deleted it yet. A document whose replacement is live is refused, so a
+   * student never holds two live copies of one paper.
+   */
   async restore(schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentResponseDto> {
     const { client, actor } = await this.writable(schoolId, studentId, context);
     const doc = await this.load(client, schoolId, studentId, documentId, context, true);
@@ -191,6 +195,12 @@ export class StudentDocumentsService {
       throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot restore this kind of document', meta: { documentType: doc.documentType } });
     }
     if (doc.isActive !== false) return dto(doc);
+    if (doc.replacedBy) {
+      const replacement = await this.dynamoDb.getItem<StudentDocumentEntity>(client, context.tenantId, EntityKeyBuilder.studentDocument(studentId, doc.replacedBy), true);
+      if (replacement && replacement.isActive !== false) {
+        throw new ConflictException({ code: 'DOCUMENT_REPLACED', message: 'This document was replaced; remove the replacement before restoring it', meta: { documentId, replacedBy: doc.replacedBy } });
+      }
+    }
     const restored = await this.set(client, doc, { isActive: true }, context, ['removedAt', 'replacedBy']);
     await this.audit.commit(client, context, [], [{ schoolId, action: 'student_document.restored', target: { type: 'student_document', id: documentId }, after: { studentId, documentType: doc.documentType } }]);
     return dto(restored);
@@ -274,7 +284,60 @@ export class StudentDocumentsService {
       const announced = stored.contentType === doc.fileType && stored.contentLength === doc.fileSize;
       if (!announced || sniffContentType(await this.storage.firstBytes(context.jwtToken, doc.storageKey)) !== doc.fileType) status = 'quarantined';
     }
-    return status === doc.status ? doc : this.set(client, doc, { status }, context);
+    if (status === doc.status) return doc;
+    if (status === 'ready' && doc.replacesDocumentId) return this.swap(client, doc, context);
+    return this.set(client, doc, { status }, context);
+  }
+
+  /**
+   * #1845 — a replacement passed its checks: in one transaction it becomes
+   * `ready` and the document it replaces is removed (with `replacedBy`), so
+   * the retention sweep and `restore` treat the old one like any removed
+   * document. If the old one was removed, restored over, or put on legal hold
+   * meanwhile, the replacement still becomes ready and the old one is left as
+   * it is.
+   */
+  private async swap(client: DynamoDBDocumentClient, doc: StudentDocumentEntity, context: RequestContext): Promise<StudentDocumentEntity> {
+    const table = this.dynamoDb.getTableName();
+    const now = new Date().toISOString();
+    const oldKey = EntityKeyBuilder.studentDocument(doc.studentId, doc.replacesDocumentId!);
+    try {
+      await this.audit.commit(client, context, [
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: doc.entityKey },
+            UpdateExpression: 'SET #status = :ready, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+            ConditionExpression: '#version = :v',
+            ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+            ExpressionAttributeValues: { ':ready': 'ready', ':now': now, ':by': context.userId, ':one': 1, ':v': doc.version },
+          },
+        },
+        {
+          Update: {
+            TableName: table,
+            Key: { tenantId: context.tenantId, entityKey: oldKey },
+            UpdateExpression: 'SET isActive = :off, removedAt = :now, replacedBy = :new, updatedAt = :now, updatedBy = :by, #version = #version + :one',
+            ConditionExpression: 'isActive = :on AND attribute_not_exists(replacedBy) AND (attribute_not_exists(legalHold) OR legalHold <> :on)',
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':off': false, ':on': true, ':now': now, ':new': doc.documentId, ':by': context.userId, ':one': 1 },
+          },
+        },
+      ], [{
+        schoolId: doc.schoolId, action: 'student_document.replaced', target: { type: 'student_document', id: doc.replacesDocumentId! },
+        before: { studentId: doc.studentId, documentType: doc.documentType }, after: { replacedBy: doc.documentId },
+      }]);
+    } catch (error) {
+      const reasons = (error as { name?: string; CancellationReasons?: Array<{ Code?: string }> });
+      if (reasons.name === 'TransactionCanceledException' && reasons.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed' && reasons.CancellationReasons?.[0]?.Code !== 'ConditionalCheckFailed') {
+        return this.set(client, doc, { status: 'ready' }, context);
+      }
+      if (reasons.name === 'TransactionCanceledException') {
+        throw new ConflictException({ code: 'DOCUMENT_CHANGED', message: 'The document changed meanwhile; read it again and retry', meta: { documentId: doc.documentId } });
+      }
+      throw error;
+    }
+    return { ...doc, status: 'ready', updatedAt: now, updatedBy: context.userId, version: doc.version + 1 };
   }
 
   private async inScope(schoolId: string, studentId: string, context: RequestContext): Promise<DataScope> {

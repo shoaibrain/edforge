@@ -194,21 +194,56 @@ describe('StudentDocumentsService', () => {
     expect(await code(build(undefined, true, 'Parent', 'student').svc.add(SCHOOL, STUDENT, body, ctx))).toBe('DOCUMENT_TYPE_NOT_ALLOWED');
   });
 
-  it('replace adds the new file pending and removes the old one in one transaction with its audit row (#1845)', async () => {
+  it('replace adds the new file pending beside the live old one, under a check on the old one, and signs the upload after (#1845)', async () => {
     flags({ acadStudentDocuments: 'on' });
     const b = build({ ...stored, status: 'ready' });
     b.ddb.getTableName = jest.fn(() => 'tbl');
+    const order: string[] = [];
+    b.audit.commit.mockImplementation(async () => { order.push('commit'); return 'committed'; });
+    b.storage.uploadUrl.mockImplementation(async () => { order.push('sign'); return 'https://upload.example.test/put'; });
     const res = await b.svc.replace(SCHOOL, STUDENT, 'd1', body, ctx);
+    expect(order).toEqual(['commit', 'sign']);
     expect(res.document).toMatchObject({ status: 'pending', replacesDocumentId: 'd1', documentType: 'birth_certificate' });
     expect(res.document.documentId).not.toBe('d1');
     const [, , items, events] = b.audit.commit.mock.calls[0];
     expect(items[0].Put).toMatchObject({ TableName: 'tbl', ConditionExpression: 'attribute_not_exists(entityKey)', Item: expect.objectContaining({ replacesDocumentId: 'd1' }) });
-    expect(items[1].Update.Key).toEqual({ tenantId: 't', entityKey: 'STUDENT_DOCUMENT#x' });
-    expect(items[1].Update.UpdateExpression).toContain('isActive = :off, removedAt = :now, replacedBy = :new');
-    expect(items[1].Update.ConditionExpression).toContain('#version = :v AND isActive = :on');
-    expect(items[1].Update.ExpressionAttributeValues).toMatchObject({ ':v': 1, ':new': res.document.documentId });
-    expect(events).toEqual([expect.objectContaining({ action: 'student_document.replaced', target: { type: 'student_document', id: 'd1' } })]);
+    expect(items[1].ConditionCheck.Key).toEqual({ tenantId: 't', entityKey: 'STUDENT_DOCUMENT#x' });
+    expect(items[1].ConditionCheck.ConditionExpression).toContain('#version = :v AND isActive = :on');
+    expect(items[1].Update).toBeUndefined();
+    expect(events).toEqual([expect.objectContaining({ action: 'student_document.replacement_added', target: { type: 'student_document', id: 'd1' } })]);
     expect(b.ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('a replacement that passes its checks becomes ready and removes the old one in one transaction (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const pendingNew = { ...stored, documentId: 'd2', entityKey: 'STUDENT_DOCUMENT#y', replacesDocumentId: 'd1', status: 'scanning', version: 2 };
+    const b = build(pendingNew);
+    b.ddb.getTableName = jest.fn(() => 'tbl');
+    const done = await b.svc.complete(SCHOOL, STUDENT, 'd2', ctx);
+    expect(done.status).toBe('ready');
+    const [, , items, events] = b.audit.commit.mock.calls[0];
+    expect(items[0].Update).toMatchObject({ Key: { tenantId: 't', entityKey: 'STUDENT_DOCUMENT#y' }, ConditionExpression: '#version = :v' });
+    expect(items[0].Update.ExpressionAttributeValues).toMatchObject({ ':ready': 'ready', ':v': 2 });
+    expect(items[1].Update.Key.entityKey).toContain('d1');
+    expect(items[1].Update.UpdateExpression).toContain('isActive = :off, removedAt = :now, replacedBy = :new');
+    expect(items[1].Update.ConditionExpression).toContain('attribute_not_exists(replacedBy)');
+    expect(items[1].Update.ExpressionAttributeValues[':new']).toBe('d2');
+    expect(events).toEqual([expect.objectContaining({ action: 'student_document.replaced', target: { type: 'student_document', id: 'd1' } })]);
+    expect(b.ddb.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('if the old document changed meanwhile (held, removed), the replacement still becomes ready and the old one is left (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const pendingNew = { ...stored, documentId: 'd2', entityKey: 'STUDENT_DOCUMENT#y', replacesDocumentId: 'd1', status: 'scanning', version: 2 };
+    const b = build(pendingNew);
+    b.ddb.getTableName = jest.fn(() => 'tbl');
+    b.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }] }));
+    expect((await b.svc.complete(SCHOOL, STUDENT, 'd2', ctx)).status).toBe('ready');
+    expect(b.ddb.updateItem.mock.calls[0][4]).toMatchObject({ ':status': 'ready', ':v': 2 });
+    const raced = build(pendingNew);
+    raced.ddb.getTableName = jest.fn(() => 'tbl');
+    raced.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }] }));
+    expect(await code(raced.svc.complete(SCHOOL, STUDENT, 'd2', ctx))).toBe('DOCUMENT_CHANGED');
   });
 
   it('replace refuses another kind, a held document, a role that cannot upload the kind, and a race (#1845)', async () => {
@@ -223,9 +258,20 @@ describe('StudentDocumentsService', () => {
     expect(await code(build({ ...stored, isActive: false }).svc.replace(SCHOOL, STUDENT, 'd1', body, ctx))).toBe('DOCUMENT_NOT_FOUND');
   });
 
+  it('restore is refused while the replacement is live (#1845)', async () => {
+    flags({ acadStudentDocuments: 'on' });
+    const old = { ...stored, status: 'ready', isActive: false, removedAt: '2026-12-01T00:00:00.000Z', replacedBy: 'd2' };
+    const b = build(old);
+    b.ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.includes('d2') ? { ...stored, documentId: 'd2', isActive: true } : old));
+    expect(await code(b.svc.restore(SCHOOL, STUDENT, 'd1', ctx))).toBe('DOCUMENT_REPLACED');
+    expect(b.ddb.updateItem).not.toHaveBeenCalled();
+  });
+
   it('restore brings back a removed document, drops removedAt and replacedBy, and audits it; a live one is returned as is (#1845)', async () => {
     flags({ acadStudentDocuments: 'on' });
-    const b = build({ ...stored, status: 'ready', isActive: false, removedAt: '2026-12-01T00:00:00.000Z', replacedBy: 'd2' });
+    const removed = { ...stored, status: 'ready', isActive: false, removedAt: '2026-12-01T00:00:00.000Z', replacedBy: 'd2' };
+    const b = build(removed);
+    b.ddb.getItem.mockImplementation(async (_c: unknown, _t: string, key: string) => (key.includes('d2') ? { ...stored, documentId: 'd2', isActive: false } : removed));
     await b.svc.restore(SCHOOL, STUDENT, 'd1', ctx);
     const [, , , expr, values] = b.ddb.updateItem.mock.calls[0];
     expect(expr).toMatch(/^SET #isActive = :isActive, .* REMOVE removedAt, replacedBy$/);
