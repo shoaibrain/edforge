@@ -32,7 +32,7 @@ import type {
   SectionAttentionQueryDto,
   SectionAttentionResponseDto,
 } from '@aibrains/shared-types';
-import { READINESS_NAMED_LIMIT, sectionMeetings } from '@aibrains/shared-types';
+import { READINESS_NAMED_LIMIT, sectionMeetings, type StaffRole } from '@aibrains/shared-types';
 import { decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService, type ShiftDay } from '../common/services/identity-client.service';
@@ -315,13 +315,16 @@ export function findAttention(input: AttentionInputs): AttentionItemDto[] {
  * Teacher and who are on no open classroom of the year (current staff, any
  * position). Named up to READINESS_NAMED_LIMIT, by name.
  */
+/** Identity's staff role value (lower case, as `staffRoleSchema` stores it). */
+const TEACHER_ROLE: StaffRole = 'teacher';
+
 export function teachersWithoutClasses(
   sections: readonly CourseSection[],
   staff: ReadonlyMap<string, StaffFacts>,
 ): NonNullable<AttentionReadinessDto['teachersWithoutClasses']> {
   const onClasses = new Set(sections.filter(isOpen).flatMap((s) => currentStaff(s).map((a) => a.staffId)));
   const idle = [...staff]
-    .filter(([id, f]) => f.role === 'Teacher' && f.employmentStatus === 'active' && !onClasses.has(id))
+    .filter(([id, f]) => f.role === TEACHER_ROLE && f.employmentStatus === 'active' && !onClasses.has(id))
     .map(([staffId, f]) => ({ staffId, name: f.name }))
     .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || a.staffId.localeCompare(b.staffId));
   return { count: idle.length, staff: idle.slice(0, READINESS_NAMED_LIMIT) };
