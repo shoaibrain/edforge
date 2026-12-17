@@ -511,3 +511,11 @@ export class NoticeSchoolQueryDtoZ extends createZodDto(sharedTypes.noticeSchool
 export class NoticeListQueryDtoZ extends createZodDto(sharedTypes.noticeListQuerySchema) {}
 export class CreateNoticeDtoZ extends createZodDto(sharedTypes.createNoticeSchema) {}
 export class UpdateNoticeDtoZ extends createZodDto(sharedTypes.updateNoticeSchema) {}
+
+// #1948 — tags and saved groups
+export class CreatePeopleTagDtoZ extends createZodDto(sharedTypes.createPeopleTagSchema) {}
+export class UpdatePeopleTagDtoZ extends createZodDto(sharedTypes.updatePeopleTagSchema) {}
+export class UpdatePeopleTagMembersDtoZ extends createZodDto(sharedTypes.updatePeopleTagMembersSchema) {}
+export class CreatePeopleGroupDtoZ extends createZodDto(sharedTypes.createPeopleGroupSchema) {}
+export class UpdatePeopleGroupDtoZ extends createZodDto(sharedTypes.updatePeopleGroupSchema) {}
+export class PreviewPeopleGroupDtoZ extends createZodDto(sharedTypes.previewPeopleGroupSchema) {}
