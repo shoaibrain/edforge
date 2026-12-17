@@ -6,7 +6,7 @@
 
 import { z } from 'zod';
 import { isoDateSchema, createPaginatedResponseSchema } from '../common';
-import { attendancePolicySchema } from '../common-policies';
+import { attendancePolicySchema, schoolAttendanceCountingSchema } from '../common-policies';
 import { academicCalendarTypeSchema, calendarSystemSchema } from './school.schema';
 
 // ============================================
@@ -134,6 +134,8 @@ export const updateSchoolConfigSchema = z.object({
   municipalityConfig: municipalityConfigSchema.optional(),
   /** #1628 R4B-4: school days before today checked for missing attendance. The one field a Principal may edit. */
   attendanceBacklogDays: z.number().int().min(1).max(30).optional(),
+  /** #1791: how excused absences and half days count for this school (replaces the whole object). */
+  attendanceCounting: schoolAttendanceCountingSchema.optional(),
 });
 
 export type UpdateSchoolConfigDto = z.infer<typeof updateSchoolConfigSchema>;
@@ -167,6 +169,8 @@ export const schoolConfigResponseSchema = z.object({
   municipalityConfig: municipalityConfigSchema.optional(),
   /** #1628 R4B-4: the attendance backlog window in school days (default 5, 1–30). */
   attendanceBacklogDays: z.number().int().optional(),
+  /** #1791: the school's own counting choices; absent means the archetype default. */
+  attendanceCounting: schoolAttendanceCountingSchema.optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });

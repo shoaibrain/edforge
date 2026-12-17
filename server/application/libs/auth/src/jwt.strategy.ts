@@ -9,6 +9,7 @@ import { passportJwtSecret } from 'jwks-rsa';
 import { AuthConfig } from './auth-config';
 import { TenantContext, TenantTier, GlobalRole } from './tenant-context.interface';
 import { stableUserId } from './stable-user-id';
+import { updateLogContext } from '@app/logger';
 
 /**
  * JWT Cognito Payload Interface
@@ -152,6 +153,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       appClientId: payload.aud,
     };
 
+    updateLogContext({ tenantId: context.tenantId, userId: context.userId });
     this.logger.debug(`JWT validated for user ${context.userId} in tenant ${context.tenantId}`);
     
     return context;
