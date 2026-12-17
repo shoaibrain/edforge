@@ -75,7 +75,10 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
     requestStartTime,
   };
 
-  res.on('finish', () => {
+  let written = false;
+  const writeSummary = (aborted: boolean) => {
+    if (written) return;
+    written = true;
     const line = {
       action: 'request',
       status: res.statusCode,
@@ -86,11 +89,15 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
       apiRequestId: logContext.apiRequestId,
       method: logContext.requestMethod,
       path: logContext.requestPath,
+      ...(aborted && { aborted: true }),
     };
     if (res.statusCode >= 500) httpLogger.error(line);
-    else if (res.statusCode >= 400) httpLogger.warn(line);
+    else if (aborted || res.statusCode >= 400) httpLogger.warn(line);
     else httpLogger.log(line);
-  });
+  };
+  res.on('finish', () => writeSummary(false));
+  // 'close' without 'finish': the connection ended before the response was sent.
+  res.on('close', () => writeSummary(true));
 
   asyncLocalStorage.run(logContext, () => {
     next();
