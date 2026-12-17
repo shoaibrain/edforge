@@ -73,7 +73,10 @@ export function seedItems(tenantId: string, table: string, rows: number): Item[]
     label: { S: `drill row ${i}` },
     amount: { N: String((i * 37) % 10000) },
     ...(i % 4 === 0 && { tags: { L: [{ S: 'a' }, { S: `t${i % 7}` }] } }),
-    ...(i % 5 === 0 && { gsi1pk: { S: `TENANT#${tenantId}#SCHOOL#s1` }, gsi1sk: { S: `ROW#${i}` } }),
+    ...(i % 5 === 0 && {
+      gsi1pk: { S: `TENANT#${tenantId}#SCHOOL#s1` },
+      gsi1sk: { S: `ROW#${i}` },
+    }),
   }));
 }
 
