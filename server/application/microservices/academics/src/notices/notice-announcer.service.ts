@@ -18,8 +18,11 @@ const SEND_CAP = 3000;
  * is every student; a grade, classroom, tag or group filter is any of them).
  * A staff notice is not announced here. The message carries the notice's own
  * title and text, which the school wrote for families; it is sent once per
- * notice (the dedupe key is the notice), a notice scheduled for later is held
- * until its publish time, and a failure here never fails the publish.
+ * notice (the dedupe key is the notice), and a failure here never fails the
+ * publish. A notice scheduled for later is NOT announced: a queued message
+ * would keep the text as it stood at scheduling and could not be called back
+ * if the school withdrew or edited the notice first. It shows on the board
+ * when its time comes.
  */
 @Injectable()
 export class NoticeAnnouncerService {
@@ -33,15 +36,15 @@ export class NoticeAnnouncerService {
 
   async announce(notice: NoticeEntity, context: RequestContext, now: Date = new Date()): Promise<void> {
     if (notice.audience === 'staff' || notice.status !== 'published') return;
+    if (notice.publishAt && new Date(notice.publishAt) > now) return;
     try {
       const recipients = await this.recipients(notice, context, now);
-      const publishAt = notice.publishAt ? new Date(notice.publishAt) : undefined;
       for (let i = 0; i * SEND_CAP < recipients.length; i++) {
         await this.systemMessages.send({ tenantId: context.tenantId }, {
           schoolId: notice.schoolId, source: 'notices.published', dedupeKey: `${notice.noticeId}:${i}`, category: 'notice',
           recipients: recipients.slice(i * SEND_CAP, (i + 1) * SEND_CAP),
           title: notice.title.slice(0, 120), body: notice.body.slice(0, 1000), link: `/notices/${notice.noticeId}`,
-          channels: ['in_app', 'push'], ...(publishAt && publishAt > now ? { notBefore: publishAt } : {}),
+          channels: ['in_app', 'push'],
         });
       }
     } catch (err) {
