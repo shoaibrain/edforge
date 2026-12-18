@@ -534,6 +534,40 @@ export const EntityKeyBuilder = {
     warnIfMissing('systemInboxPrefix', { party, schoolId });
     return `SYS_INBOX#${party}#${schoolId}#`;
   },
+  /** #1798 — a conversation (direct or group) at a school. */
+  conversation: (schoolId: string, conversationId: string): string => {
+    warnIfMissing('conversation', { schoolId, conversationId });
+    return `CONV#${schoolId}#${conversationId}`;
+  },
+  /** One message of a conversation, newest first (a countdown of the message number). */
+  conversationMessage: (schoolId: string, conversationId: string, seq: number): string => {
+    warnIfMissing('conversationMessage', { schoolId, conversationId, seq });
+    return `CONV_MSG#${schoolId}#${conversationId}#${String(999_999_999 - seq).padStart(9, '0')}`;
+  },
+  conversationMessagePrefix: (schoolId: string, conversationId: string): string => {
+    warnIfMissing('conversationMessagePrefix', { schoolId, conversationId });
+    return `CONV_MSG#${schoolId}#${conversationId}#`;
+  },
+  /** A party's link to a conversation they are in: its read position, and how the inbox finds it. */
+  conversationLink: (party: string, schoolId: string, conversationId: string): string => {
+    warnIfMissing('conversationLink', { party, schoolId, conversationId });
+    return `MY_CONV#${party}#${schoolId}#${conversationId}`;
+  },
+  conversationLinkPrefix: (party: string, schoolId: string): string => {
+    warnIfMissing('conversationLinkPrefix', { party, schoolId });
+    return `MY_CONV#${party}#${schoolId}#`;
+  },
+  /** Makes a retried send (same client message id) answer the first result. */
+  conversationClient: (schoolId: string, party: string, clientMessageId: string): string => {
+    warnIfMissing('conversationClient', { schoolId, party, clientMessageId });
+    return `CONV_CLIENT#${schoolId}#${party}#${clientMessageId}`;
+  },
+  /** The one direct conversation between two parties; the two are in sorted order. */
+  conversationDirect: (schoolId: string, a: string, b: string): string => {
+    warnIfMissing('conversationDirect', { schoolId, a, b });
+    const [x, y] = [a, b].sort();
+    return `CONV_DIRECT#${schoolId}#${x}#${y}`;
+  },
   /** #1798 — one party's message preferences (`guardian:{userId}`, `student:{id}` or `staff:{id}`, per tenant). */
   messagePrefs: (party: string): string => {
     warnIfMissing('messagePrefs', { party });
