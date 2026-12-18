@@ -3,30 +3,42 @@ import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler, absenceWhatsappItem } f
 const SCHOOL = '33333333-0000-4000-8000-000000000001';
 const S1 = '11111111-0000-4000-8000-000000000001';
 const S2 = '11111111-0000-4000-8000-000000000002';
-const item = () => absenceWhatsappItem('tenant-a', { schoolId: SCHOOL, sendId: 'abc', families: [{ studentId: S1, text: 'one' }, { studentId: S2, text: 'two' }] });
+const item = () => absenceWhatsappItem('tenant-a', { schoolId: SCHOOL, sendId: 'abc', date: '2026-12-18', body: 'Hi {studentFirstName} {date}', studentIds: [S1, S2] });
+
+const ddb = (rows: Array<Record<string, unknown>> = [{ studentId: S1, firstName: 'Anu', status: 'active' }, { studentId: S2, firstName: 'Bina', status: 'active' }]) =>
+  ({ getSystemClient: () => ({}), batchGetItems: jest.fn().mockResolvedValue(rows) });
 
 describe('AbsenceWhatsappHandler', () => {
+  it('renders each text from the student at delivery time and skips a missing or inactive student', async () => {
+    const send = jest.fn().mockResolvedValue({ status: 'queued' });
+    const h = new AbsenceWhatsappHandler(ddb([{ studentId: S1, firstName: 'Anu', status: 'inactive' }, { studentId: S2, firstName: 'Bina', status: 'active' }]) as never, { send } as never);
+    expect(await h.handle(item())).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(item().payload).not.toHaveProperty('families');
+    expect(JSON.stringify(item().payload)).not.toContain('Bina');
+  });
+
   it('queues one whatsapp-only message per family with a dedupe key per student', async () => {
     const send = jest.fn().mockResolvedValue({ status: 'queued' });
     expect(item().kind).toBe(ABSENCE_WHATSAPP_QUEUE);
-    expect(await new AbsenceWhatsappHandler({ send } as never).handle(item())).toBe(2);
+    expect(await new AbsenceWhatsappHandler(ddb() as never, { send } as never).handle(item())).toBe(2);
     expect(send.mock.calls[0][0]).toEqual({ tenantId: 'tenant-a' });
-    expect(send.mock.calls[1][1]).toMatchObject({ source: 'attendance.absence_text', dedupeKey: `abc:${S2}`, recipients: [`family:${S2}`], channels: ['whatsapp'], body: 'two', category: 'attendance' });
+    expect(send.mock.calls[1][1]).toMatchObject({ source: 'attendance.absence_text', dedupeKey: `abc:${S2}`, recipients: [`family:${S2}`], channels: ['whatsapp'], body: 'Hi Bina 2026-12-18', category: 'attendance' });
   });
 
   it('counts a duplicate as already queued', async () => {
     const send = jest.fn().mockResolvedValueOnce({ status: 'duplicate' }).mockResolvedValueOnce({ status: 'queued' });
-    expect(await new AbsenceWhatsappHandler({ send } as never).handle(item())).toBe(1);
+    expect(await new AbsenceWhatsappHandler(ddb() as never, { send } as never).handle(item())).toBe(1);
   });
 
   it('tries every family, then throws so the outbox retries (dedupe keeps a retry safe)', async () => {
     const send = jest.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({ status: 'queued' });
-    await expect(new AbsenceWhatsappHandler({ send } as never).handle(item())).rejects.toThrow('1 of 2 families');
+    await expect(new AbsenceWhatsappHandler(ddb() as never, { send } as never).handle(item())).rejects.toThrow('1 of 2 families');
     expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('skips a malformed item', async () => {
     const bad = { ...item(), payload: { schoolId: SCHOOL } };
-    expect(await new AbsenceWhatsappHandler({ send: jest.fn() } as never).handle(bad as never)).toBe(0);
+    expect(await new AbsenceWhatsappHandler(ddb() as never, { send: jest.fn() } as never).handle(bad as never)).toBe(0);
   });
 });

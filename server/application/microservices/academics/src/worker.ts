@@ -202,7 +202,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const letters = new GradeLetterRederiver(ddb);
   const scheduledClasswork = new ScheduledClassworkPublisher(ddb);
   const fanout = new MessageFanout(new MessagingQueue());
-  const absenceWhatsapp = new AbsenceWhatsappHandler(app.get(SystemMessagesService, { strict: false }));
+  const absenceWhatsapp = new AbsenceWhatsappHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
