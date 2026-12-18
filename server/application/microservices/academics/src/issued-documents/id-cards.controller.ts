@@ -1,11 +1,14 @@
-import { Controller, Get, Logger, Param, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Logger, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
-import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
+import { StrictBody } from '../common/dto/strict-body';
+import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto } from '@aibrains/shared-types';
+import { BulkGradeSheetsDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
+import { GradeSheetBatchService } from './grade-sheet-batch.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
 import { AdmitCardsService } from './admit-cards.service';
 import { SeatPlanService } from './seat-plan.service';
@@ -21,7 +24,7 @@ import { InvigilationRosterService } from './invigilation-roster.service';
 export class IdCardsController {
   private readonly logger = new Logger(IdCardsController.name);
 
-  constructor(private readonly cards: IdCardsService) {}
+  constructor(private readonly cards: IdCardsService, private readonly sheets: GradeSheetBatchService) {}
 
   /**
    * GET /academics/sections/:id/id-cards.pdf?schoolId&layout=sheet|single&students=<ids>&validUntil=
@@ -40,6 +43,26 @@ export class IdCardsController {
     this.logger.log(`GET /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
     const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
+  }
+
+  /**
+   * POST /academics/sections/:id/grade-sheets?schoolId= { examId, limit? } — #1932 C1.5: issues
+   * the classroom's grade-sheets for one exam, up to `limit` new ones per call; repeat until
+   * `remaining` is 0. Flag acadResultPapers; TenantAdmin, Principal and VicePrincipal only.
+   */
+  @Post(':id/grade-sheets')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(bulkGradeSheetsSchema, 'sections.grade-sheets.bulk')
+  async bulkGradeSheets(
+    @Param('id') sectionId: string,
+    @Query() query: IssuedDocumentQueryDtoZ,
+    @Body() dto: BulkGradeSheetsDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<BulkGradeSheetsResponseDto> {
+    this.logger.log(`POST /academics/sections/${sectionId}/grade-sheets — schoolId=${query.schoolId}`);
+    return this.sheets.run(sectionId, query.schoolId, dto, contextOf(tenant, req));
   }
 }
 
