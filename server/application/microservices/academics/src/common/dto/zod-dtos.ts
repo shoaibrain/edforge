@@ -144,6 +144,7 @@ import {
   updateStudentLeaveSchema,
   studentLeaveQueueQuerySchema,
   addStudentDocumentSchema,
+  bulkGradeSheetsSchema,
   issueDocumentSchema,
   issuedDocumentQuerySchema,
   idCardsQuerySchema,
@@ -399,6 +400,7 @@ export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachm
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
 export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
+export class BulkGradeSheetsDtoZ extends createZodDto(bulkGradeSheetsSchema) {}
 export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
 export class IdCardsQueryDtoZ extends createZodDto(idCardsQuerySchema) {}
 export class StaffIdCardsQueryDtoZ extends createZodDto(staffIdCardsQuerySchema) {}
