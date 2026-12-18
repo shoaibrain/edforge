@@ -3,7 +3,7 @@
  *
  * Walks a brand-new PABSON school through the entire academic setup
  * lifecycle via API. Records observable behavior to inform:
- *   (a) pilot greenlight readiness for Saraswati real-prod
+ *   (a) pilot greenlight readiness for the real-prod school
  *   (b) S2 sprint scope (UI/UX + presentation layer)
  *
  * This is NOT a smoke test (pass/fail). It is a FACT-GATHERING run
@@ -11,12 +11,12 @@
  *
  * Target tenant + school
  * ======================
- *   Tenant: dev-pabson-primary (21aea5da-511f-4dfa-a6f2-6971f63a719f)
- *   School: Sunshine Private Academy (SPA983)
- *             3c28654f-c623-449b-8211-67c729784d37
+ *   Tenant: TENANT_ID (<tenant-id>)
+ *   School: SCHOOL_ID (<school-id>)
  *   Status: Setup Mode (0 of 4 setup tasks complete)
  *
- * Hard-rejects real-prod Saraswati school 61a247a4-... at startup.
+ * Hard-rejects any school listed in EDFORGE_PROTECTED_SCHOOL_IDS at startup.
+ * Requires SCHOOL_ID, TENANT_ID and EDFORGE_PROTECTED_SCHOOL_IDS.
  *
  * Scenarios executed
  * ==================
@@ -39,6 +39,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError } from 'axios';
 import * as fs from 'fs';
@@ -52,13 +53,14 @@ const BASE_URL =
   requireApiBase('SMOKE_BASE_URL');
 const JWT_PATH = process.env.SMOKE_JWT_PATH || '/tmp/dev-jwt.txt';
 
-const SCHOOL_ID: string = '3c28654f-c623-449b-8211-67c729784d37'; // Sunshine Private Academy
-const REAL_PROD_SARASWATI: string = '61a247a4-44d6-4fc0-a414-062fd4d7e694';
+const PROTECTED_SCHOOL_IDS = requireEnvList('EDFORGE_PROTECTED_SCHOOL_IDS', 'the production school ids that must never be touched');
+const SCHOOL_ID: string = requireEnv('SCHOOL_ID');
+const TENANT_ID: string = requireEnv('TENANT_ID');
 
 const FINDINGS_PATH = '/tmp/v1-validation-findings.json';
 
-if (SCHOOL_ID === REAL_PROD_SARASWATI) {
-  console.error('FATAL: would not target real-prod Saraswati.');
+if (PROTECTED_SCHOOL_IDS.includes(SCHOOL_ID)) {
+  console.error('FATAL: would not target a protected production school.');
   process.exit(2);
 }
 if (!fs.existsSync(JWT_PATH)) {
@@ -137,11 +139,11 @@ const run: ValidationRun = {
   startedAt: new Date().toISOString(),
   testSubstrate: {
     tenant: 'dev-pabson-primary',
-    tenantId: '21aea5da-511f-4dfa-a6f2-6971f63a719f',
+    tenantId: TENANT_ID,
     school: 'Sunshine Private Academy',
     schoolId: SCHOOL_ID,
     schoolShortCode: 'SPA983',
-    user: 'rainshoaib01@gmail.com',
+    user: 'operator@example.test',
     baseUrl: BASE_URL,
   },
   scenarios: [],

@@ -95,11 +95,11 @@ describe('iemis-job-janitor handler', () => {
       .mockResolvedValueOnce({
         Items: [
           {
-            tenantId: '21aea5da-511f-4dfa-a6f2-6971f63a719f',
+            tenantId: '11111111-1111-4111-8111-000000000003',
             entityKey:
               'IEMIS_IMPORT_JOB#9abdfc8f-f3a7-4364-b548-69d0953d3000',
             jobId: '9abdfc8f-f3a7-4364-b548-69d0953d3000',
-            schoolId: '4209e3d8-d2e2-4e0e-9961-790341c264f4',
+            schoolId: '11111111-1111-4111-8111-000000000009',
             createdAt: '2026-05-12T10:00:00.000Z',
             startedAt: '2026-05-12T10:00:01.000Z',
           },

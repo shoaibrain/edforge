@@ -31,7 +31,7 @@ import * as path from 'path';
 
 const ID_TOKEN = process.env.ID_TOKEN || ''; // export ID_TOKEN=<Cognito ID token>; never paste a token into this file;
 const BASE_URL = requireApiBase('API_BASE_URL');
-const SCHOOL_ID = process.env.SCHOOL_ID || 'fdbe4ee6-eb52-428a-a818-5e7c534c12a4';  // If empty, uses first school from listing
+const SCHOOL_ID = process.env.SCHOOL_ID ?? '';  // If empty, uses first school from listing
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
 if (!ID_TOKEN) {

@@ -1,8 +1,9 @@
 /**
  * #1628 R4B-3: `GET /academics/attendance` — a day's records, optionally only
  * some statuses (absent, late, …), one classroom's or the caller's classrooms,
- * paged, with the guardian to call. Leaders see the school; a teacher's scope
- * (DataScopeService) keeps them to their own students.
+ * paged, with the guardian to call, or only a saved group's students (#1948).
+ * Leaders see the school; a teacher's scope (DataScopeService) keeps them to
+ * their own students.
  */
 import { BadRequestException } from '@nestjs/common';
 import { decodeKey, queryEveryPage } from '@app/common-utils';
@@ -22,11 +23,14 @@ import type { IdentityClientService } from '../common/services/identity-client.s
 import { attendanceEntityToDto } from '../common/mappers/attendance.mapper';
 import { teachesOnDate } from '../sections/section-staff';
 import { guardianContacts } from './guardian-contact';
+import type { PeopleGroupsService } from '../people-tags/people-groups.service';
 
 export interface AttendanceListDeps {
   dynamoDBClient: DynamoDBClientService;
   dataScope: DataScopeService;
   identityClient: IdentityClientService;
+  /** #1948 — resolves `groupId`; absent where the module does not provide it. */
+  peopleGroups?: Pick<PeopleGroupsService, 'resolveGroupStudentIds'>;
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -95,6 +99,12 @@ export async function listAttendance(
   const { dynamoDBClient: ddb, dataScope } = deps;
   const client = await ddb.getClient(context.tenantId, context.jwtToken);
   const scope = await dataScope.resolveScope(context.userId, schoolId, context);
+  let groupMembers: Set<string> | undefined;
+  if (query.groupId) {
+    if (!deps.peopleGroups) throw new BadRequestException({ code: 'GROUP_FILTER_UNAVAILABLE', message: 'groupId is not supported here', meta: { fields: ['groupId'] } });
+    groupMembers = new Set(await deps.peopleGroups.resolveGroupStudentIds(schoolId, query.groupId, context, date));
+    if (groupMembers.size === 0) return { items: [], hasMore: false };
+  }
 
   const values: Record<string, unknown> = {};
   const names: Record<string, string> = {};
@@ -125,7 +135,8 @@ export async function listAttendance(
     ? await ddb.queryGSIFilled<Row>(client, 'GSI3', pk, sk, 'begins_with', filter, values, Object.keys(names).length ? names : undefined, limit, true, startKey)
     : await ddb.queryGSI<Row>(client, 'GSI3', pk, sk, 'begins_with', undefined, undefined, undefined, limit, true, startKey);
 
-  const live = page.items.filter((r) => (r as { isActive?: boolean }).isActive !== false);
+  // A group narrows after the read, so a page can come back short while `hasMore` is still true.
+  const live = page.items.filter((r) => (r as { isActive?: boolean }).isActive !== false && (!groupMembers || groupMembers.has(r.studentId)));
   const scoped = dataScope.filterByStudentScope(scope, live);
   const items: AttendanceListItemDto[] = scoped.map((r) =>
     bySection ? sectionRecordToDto(r as SectionAttendance) : attendanceEntityToDto(r as SchoolAttendance),
