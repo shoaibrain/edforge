@@ -107,6 +107,8 @@ export type EntityType =
   | 'FORM_RESPONSE'
   // #1779 — one student a tag or group notice reached, per audience generation
   | 'NOTICE_AUDIENCE'
+  // #1779 — a lesson planned for a classroom, marked covered when taught
+  | 'LESSON'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -715,6 +717,10 @@ export const EntityKeyBuilder = {
   noticeAudiencePrefix: (schoolId: string, noticeId: string): string => {
     warnIfMissing('noticeAudiencePrefix', { schoolId, noticeId });
     return `NOTICE_AUDIENCE#${schoolId}#${noticeId}#`;
+  },
+  lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
+    warnIfMissing('lesson', { schoolId, sectionId, lessonId });
+    return `LESSON#${schoolId}#${sectionId}#${lessonId}`;
   },
 };
 
