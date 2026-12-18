@@ -20,6 +20,8 @@ import { AdmissionsService } from '../students/admissions.service';
 import { StudentsController } from '../students/students.controller';
 import { StudentsService } from '../students/students.service';
 import { StudentMergeService } from '../students/student-merge.service';
+import { ApprovalsController } from '../approvals/approvals.controller';
+import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
 
 /**
  * ACAD-10.B01 (#1266.1) — every academic write on the audit list reaches the
@@ -46,6 +48,8 @@ interface Covered {
 
 const SRC = path.join(__dirname, '..');
 const covered: Covered[] = [
+  // Today nudges (#1601)
+  { controller: ApprovalsController, handler: 'nudge', service: ApprovalsNudgesService, method: 'nudgeMarks', file: 'approvals/approvals-nudges.service.ts', actions: ['TODAY_NUDGE_SENT'] },
   // grade records, finalize and unfinalize
   { controller: GradesController, handler: 'recordGrade', service: GradesService, method: 'recordAssignmentGrade', file: 'grades/grades.service.ts', actions: ['GRADE_RECORDED'] },
   { controller: GradesController, handler: 'recordBulkGrades', service: GradesService, method: 'recordBulkGrades', file: 'grades/grades.service.ts', actions: ['GRADE_RECORDED'] },
@@ -57,6 +61,7 @@ const covered: Covered[] = [
   // section attendance writes and deletes
   { controller: SectionAttendanceController, handler: 'recordSectionAttendance', service: SectionAttendanceService, method: 'recordSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED', 'SECTION_ATTENDANCE_UPDATED'] },
   { controller: SectionAttendanceController, handler: 'recordBulkSectionAttendance', service: SectionAttendanceService, method: 'recordBulkSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
+  { controller: SectionAttendanceController, handler: 'recordScans', service: SectionAttendanceService, method: 'recordScans', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_RECORDED'] },
   { controller: SectionAttendanceController, handler: 'updateSectionAttendance', service: SectionAttendanceService, method: 'updateSectionAttendance', file: 'section-attendance/mark-event.ts', actions: ['SECTION_ATTENDANCE_UPDATED'] },
   { controller: SectionAttendanceController, handler: 'clearSectionAttendance', service: SectionAttendanceService, method: 'clearSectionAttendance', file: 'section-attendance/section-attendance.service.ts', actions: ['SECTION_ATTENDANCE_CLEARED'] },
   // #1660: the school-level resolution of a direct day (the direct edit itself stays 410)
@@ -107,9 +112,10 @@ const exempt: Record<string, string> = {
   'StudentsController.undoGenericImport': 'undo of an import job; each removal is the one-student removal (deleteStudent, exempt above) and each enrollment it ends goes through withdrawStudent',
 };
 
-const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController];
+const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController];
 const WRITES = new Set([RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE]);
-const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(/;
+// The day-state writer (#1658) audits every transaction it commits (attendance-day-writer.spec.ts).
+const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(|AttendanceDayWriter\(this\.dynamoDBClient, this\.audit\)/;
 
 function source(cls: Class, name: string): string {
   const fn = (cls.prototype as Record<string, unknown>)[name];

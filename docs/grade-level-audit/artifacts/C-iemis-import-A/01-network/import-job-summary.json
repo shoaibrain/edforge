@@ -4,8 +4,8 @@
     "fixture_path": "/Users/shoaibrain/edforge/iemis-grade-audit-fixture-201-rows.xlsx",
     "fixture_size": "201 rows (header + 200 student rows). User expanded fixture from the spec'd 14-row to 201-row Saraswati-shape data to exercise real CEHRD-shaped column layout and volume.",
     "captured_at": "2026-05-08",
-    "school_id": "4209e3d8-d2e2-4e0e-9961-790341c264f4",
-    "academic_year_id": "0167de00-cc49-476b-9654-ef98a8cf9014",
+    "school_id": "11111111-1111-4111-8111-000000000009",
+    "academic_year_id": "11111111-1111-4111-8111-000000000001",
     "endpoint_post": "POST https://edforge.app/api/academics/students/import/iemis (returns 202 + jobId per Sprint C4)",
     "endpoint_poll": "GET  https://edforge.app/api/academics/students/import/iemis/jobs/<jobId>",
     "job_id": "9abdfc8f-f3a7-4364-b548-69d0953d3..."

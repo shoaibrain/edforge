@@ -29,6 +29,36 @@ operator-specific deployment evidence. The entries below preserve durable public
 status without raw log links, account IDs, ARNs, tenant UUIDs, operator emails,
 JWT claims, or environment-specific hostnames.
 
+### 2026-12-16 — Release 8b (staged, not deployed)
+
+- **Held** until the pilot school finishes its third-term exams. Merged on `main` and waiting: `#1993`, `#2002`, `#2006`, `#2007`, `#2014`, `#2025`, `#2027`, `#2031`, `#2032`, `#2037`, `#2041`, and the tenant-stack parts of `#2000`, `#2009`, `#2028`, `#2029`.
+- **Order:** `shared-infra-stack` first (new import routes from `#2031`; `#2037` removes one unused role and updates the authorizer in place), then `tenant-template-stack-basic` (carries an IAM grant, so the owner approves the run).
+- `#2040` (plan-clock outbox) is control-plane code and goes with the next `controlplane-stack` deploy.
+
+### 2026-12-16 — Release 8c: plan clock, sign-up service (off), AdminWeb build fix — Green
+
+- **Scope:** `#2029` plan clock (new function, daily schedule, IAM) and its analytics alarm term; `#2015`, `#2028`, `#2033`, `#2035` sign-up service code, inert while the sign-up flag is off; `#2022` AdminWeb production build; `#2016` runner build ids and `dlq-history` inspect.
+- **Deploys:** deploy runner; `controlplane-stack` (diff at `793d908` matched the expected list, deployed with `--exclusively` so the `#2031` routes stay in 8b); `analytics-stack` after it.
+- **Checks:** runner inspect builds 146–148: tables active, 0 function errors, 0 alarms; plan-clock schedule enabled; AdminWeb pipeline green for the first time since September; `controlplane-stack` shows no sign-up resources with the flag unset.
+
+### 2026-12-16 — Release 8a: platform table, sign-up provisioner, usage meter — Green
+
+- **Scope:** `#1998` platform table; `#2000`, `#2003`, `#2009` sign-up provisioner, usage meter and their dead-letter queues (folded into the existing control-plane alarm); `#2019` machine client secret read from Cognito, no stored copy; `#1854` tenant seeder BASIC-only; `#2021` `deploy.sh` on macOS bash 3.2; `#2008`, `#2011` runner approvals and CI reporter.
+- **Deploys:** deploy runner; `analytics-stack` (`--exclusively`); `controlplane-stack` at `e915694`. Additions only, no replacements.
+- **Checks:** platform table active and empty; 0 alarms in ALARM; 0 errors across 19 functions and 0 API 5xx in the following hour. The AdminWeb pipeline failed at Build as expected without `#2022` (fixed in 8c); the live admin site was not replaced.
+
+### 2026-12-16 — Release 7, runner diff 132 / deploy 133 (`865e051`): time zone, isolation gates, instalment plans — Green
+
+- **Scope:** `#1986`, `#2001` school time zone and school-day dates (`#1966`, `#1967`); `#1988`, `#1989`, `#1990` calendar shift profile and exam day off; `#1994` tenant isolation gates; `#1992`, `#1999` instalment plans (3 new routes) and reminders; `#1997` tenant status can no longer change through `PATCH /tenants/:tenantId`.
+- **Deploys:** `tenant-template-stack-basic` (+0 ~10 −0) and `shared-infra-stack` (new API deployment for the 3 routes).
+- **Checks:** runner verdict green, health ok, smoke 7/7; function errors checked after the deploy (inspect 137).
+
+### 2026-12-16 — Release 6, runner diff 130 / deploy 131 (`bf8c71f`): exam grading policy, daily collections — Green
+
+- **Scope:** `#1929` optional `gradingPolicyId` on an exam, used by result generation; `#1930` shared-types 0.121.0; `#1931` runner names why a publish build fails.
+- **Deploys:** `tenant-template-stack-basic`, function code only.
+- **Checks:** runner verdict green, health ok, smoke 7/7.
+
 ### 2026-12-13 — Runner deploy build 47 (`1fb2e8a7`): `#1712` release of the 2026-12-13 validation-run fixes — Green
 
 - **Scope** (`#1712` combines `#1691`, `#1696`, `#1700`–`#1711`):

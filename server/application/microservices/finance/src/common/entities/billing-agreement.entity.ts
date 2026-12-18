@@ -77,6 +77,14 @@ export interface BillingAgreementEntity extends BaseEntity {
    */
   termsVersion?: number;
   notes?: string;
+  /**
+   * #1489 — on a version superseded by a change from a later date: the last
+   * day it still prices bills. Superseded rows without it never price.
+   */
+  pricesUntil?: string;
+  /** #1489 — on the version that replaced it: the earlier version still pricing bills before this one starts. */
+  predecessorId?: string;
+  predecessorPricesUntil?: string;
   /** Soft-delete axis, orthogonal to `status` (P1d — never in response DTOs). */
   isActive: boolean;
   statusHistory: StatusHistoryEntry[];
