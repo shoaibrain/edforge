@@ -348,10 +348,46 @@ export const startConversationSchema = z.object({
 });
 export type StartConversationDto = z.infer<typeof startConversationSchema>;
 
+/** #1798 M6 — a file on a conversation message: PDF or image, up to 5 MB, three to a message. */
+export const MESSAGE_ATTACHMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png'] as const;
+export const MESSAGE_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+export const MESSAGE_MAX_ATTACHMENTS = 3;
+export const messageAttachmentSchema = z.object({
+  attachmentId: z.string().uuid(),
+  fileName: z.string(),
+  fileType: z.enum(MESSAGE_ATTACHMENT_TYPES),
+  fileSize: z.number().int(),
+});
+export type MessageAttachmentDto = z.infer<typeof messageAttachmentSchema>;
+
+/** Announce a file before uploading it; then send a message naming its `attachmentId`. */
+export const createConversationAttachmentSchema = z.object({
+  schoolId: z.string().uuid(),
+  fileName: z.string().trim().min(1).max(200).refine((n) => ![...n].some((c) => c === '/' || c === '\\' || c.charCodeAt(0) < 32), 'A file name has no slashes or control characters'),
+  fileType: z.enum(MESSAGE_ATTACHMENT_TYPES),
+  fileSize: z.number().int().min(1).max(MESSAGE_ATTACHMENT_MAX_BYTES),
+});
+export type CreateConversationAttachmentDto = z.infer<typeof createConversationAttachmentSchema>;
+
+export const conversationAttachmentUploadSchema = z.object({
+  attachmentId: z.string().uuid(),
+  uploadUrl: z.string(),
+  uploadExpiresIn: z.number().int(),
+});
+export type ConversationAttachmentUploadDto = z.infer<typeof conversationAttachmentUploadSchema>;
+
+export const conversationAttachmentQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type ConversationAttachmentQueryDto = z.infer<typeof conversationAttachmentQuerySchema>;
+
+export const conversationAttachmentDownloadSchema = messageAttachmentSchema.extend({ downloadUrl: z.string() });
+export type ConversationAttachmentDownloadDto = z.infer<typeof conversationAttachmentDownloadSchema>;
+
 export const sendConversationMessageSchema = z.object({
   schoolId: z.string().uuid(),
   text: conversationTextSchema,
   clientMessageId: z.string().uuid(),
+  /** Files announced with the attachments route and uploaded by the sender. */
+  attachmentIds: z.array(z.string().uuid()).max(MESSAGE_MAX_ATTACHMENTS).optional(),
   /** Quote an earlier message by its number. */
   replyToSeq: z.number().int().min(1).optional(),
 });
@@ -414,6 +450,7 @@ export const conversationMessageSchema = z.object({
   replyToSeq: z.number().int().optional(),
   /** For a reply sent as the school office: the staff member who wrote it. Shown to staff only, never to families. */
   sentBy: conversationPartySchema.optional(),
+  attachments: z.array(messageAttachmentSchema).optional(),
   sentAt: isoDateSchema,
 });
 export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;

@@ -821,7 +821,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('MessagingModule registers the conversation routes with the readers they need (#1798)', () => {
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(ConversationsController);
       expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([ConversationsService, ConversationsFlagGuard, SystemInboxService, SystemMessagesService, DynamoDBClientService]));
-      expect(Reflect.getMetadata('design:paramtypes', ConversationsService)).toEqual([DynamoDBClientService, SystemInboxService, IdentityClientService, SystemMessagesService, DataScopeService, ChildTeachersService, AcademicAuditService]);
+      expect(Reflect.getMetadata('design:paramtypes', ConversationsService)).toEqual([DynamoDBClientService, SystemInboxService, IdentityClientService, SystemMessagesService, DataScopeService, ChildTeachersService, AcademicAuditService, AcademicFileStorageService]);
       expect(getModuleProviders(MessagingModule)).toContain(ChildTeachersService);
       expect(Reflect.getMetadata('design:paramtypes', ChildTeachersService)).toEqual([DynamoDBClientService, IdentityClientService]);
       expect(Reflect.getMetadata('design:paramtypes', ConversationsController)).toEqual([ConversationsService]);

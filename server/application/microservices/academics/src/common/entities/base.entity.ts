@@ -620,6 +620,11 @@ export const EntityKeyBuilder = {
     warnIfMissing('conversationLinkPrefix', { party, schoolId });
     return `MY_CONV#${party}#${schoolId}#`;
   },
+  /** #1798 M6 — a file announced for a conversation message; `attState` pending until a message carries it. */
+  conversationAttachment: (schoolId: string, conversationId: string, attachmentId: string): string => {
+    warnIfMissing('conversationAttachment', { schoolId, conversationId, attachmentId });
+    return `CONV_ATT#${schoolId}#${conversationId}#${attachmentId}`;
+  },
   /** #1798 — a staff member who reads the school office inbox: they are pushed when a family writes. ttl 30 days from their last visit. */
   officeWatch: (schoolId: string, staffId: string): string => {
     warnIfMissing('officeWatch', { schoolId, staffId });

@@ -113,6 +113,8 @@ import {
   startConversationSchema,
   sendConversationMessageSchema,
   markConversationReadSchema,
+  createConversationAttachmentSchema,
+  conversationAttachmentQuerySchema,
   conversationMessagesQuerySchema,
   updateMessagePrefsSchema,
   pushSubscribeSchema,
@@ -376,6 +378,8 @@ export class MarkSystemMessageReadDtoZ extends createZodDto(markSystemMessageRea
 export class ConversationListQueryDtoZ extends createZodDto(conversationListQuerySchema) {}
 export class StartConversationDtoZ extends createZodDto(startConversationSchema) {}
 export class SendConversationMessageDtoZ extends createZodDto(sendConversationMessageSchema) {}
+export class CreateConversationAttachmentDtoZ extends createZodDto(createConversationAttachmentSchema) {}
+export class ConversationAttachmentQueryDtoZ extends createZodDto(conversationAttachmentQuerySchema) {}
 export class MarkConversationReadDtoZ extends createZodDto(markConversationReadSchema) {}
 export class ConversationMessagesQueryDtoZ extends createZodDto(conversationMessagesQuerySchema) {}
 export class WhatsappQueueQueryDtoZ extends createZodDto(whatsappQueueQuerySchema) {}
