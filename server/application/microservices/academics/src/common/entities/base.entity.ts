@@ -650,6 +650,7 @@ export const EntityKeyBuilder = {
   diaryEntry: (schoolId: string, sectionId: string, date: string): string => {
     warnIfMissing('diaryEntry', { schoolId, sectionId, date });
     return `DIARY#${schoolId}#${sectionId}#${date}`;
+  },
   notice: (schoolId: string, noticeId: string): string => {
     warnIfMissing('notice', { schoolId, noticeId });
     return `NOTICE#${schoolId}#${noticeId}`;
