@@ -331,9 +331,13 @@ export const startConversationSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   /** Sent with the start, so a conversation is never empty. */
   text: conversationTextSchema,
+  /** The child a family conversation is about: required when a guardian or student is on either side. */
+  studentId: z.string().uuid().optional(),
   /** Retrying with the same id returns the first result instead of sending again. */
   clientMessageId: z.string().uuid(),
 }).superRefine((v, ctx) => {
+  if (v.kind === 'group' && v.parties.some((p) => p.kind !== 'staff')) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A group is for school staff' });
+  if (v.kind === 'group' && v.studentId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['studentId'], message: 'A group is not about a child' });
   if (v.kind === 'direct' && v.parties.length !== 1) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A direct conversation names exactly one other party' });
   if (v.kind === 'direct' && v.title) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'A direct conversation has no title' });
   if (v.kind === 'group' && !v.title) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'A group needs a title' });
@@ -370,6 +374,8 @@ export const conversationMemberSchema = z.object({
   party: conversationPartySchema,
   /** A display name captured when the party joined. */
   label: z.string().optional(),
+  /** A guardian watching a child's conversation with a teacher: reads, never writes. */
+  readOnly: z.boolean().optional(),
 });
 export type ConversationMemberDto = z.infer<typeof conversationMemberSchema>;
 
@@ -379,6 +385,10 @@ export const conversationSummarySchema = z.object({
   kind: z.enum(CONVERSATION_KINDS),
   title: z.string().optional(),
   members: z.array(conversationMemberSchema),
+  /** Set on a conversation about a child (student or family with a teacher). */
+  studentId: z.string().uuid().optional(),
+  /** The caller may read but not write (a guardian watching a child's conversation). */
+  readOnly: z.boolean().optional(),
   lastSeq: z.number().int(),
   lastMessageAt: isoDateSchema,
   lastMessagePreview: z.string(),
