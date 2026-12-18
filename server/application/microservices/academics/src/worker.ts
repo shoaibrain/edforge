@@ -20,6 +20,10 @@ import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardia
 import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
+import { SystemInboxAdapter } from './messaging/system/system-messages.service';
+import { PushAdapter } from './messaging/push/push-adapter';
+import { vapidKeyStore } from './messaging/push/vapid-keys';
+import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
 
 /**
  * Cost-redesign C3.11 — the SQS worker entry for the IEMIS import.
@@ -46,14 +50,21 @@ import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './clas
  * it (5.B08: `PROVISION_GUARDIAN_PORTAL`; 5.B14: `GUARDIAN_UNLINKED`). The outbox keeps its own attempts and backoff, so a failed delivery is
  * acknowledged here and retried by the sweep when due. The scheduled
  * `{ outboxSweep: true }` event runs that sweep.
+ *
+ * #1798 — a `messaging_chunk` message (from the messaging queue, its own event
+ * source mapping) delivers one chunk of a send. A marker-write failure is a
+ * batch item failure, so SQS redelivers the chunk; people already marked are
+ * skipped.
  */
 export interface WorkerDeps {
   getApp: () => Promise<INestApplicationContext>;
   logger?: Logger;
   /** Outbox handlers by kind. */
   outboxHandlers?: (app: INestApplicationContext) => Record<string, OutboxHandler>;
+  /** Delivery channels by name; a channel with none records `channel_unavailable`. */
+  channelAdapters?: (app: INestApplicationContext) => Partial<Record<DeliveryChannel, ChannelAdapter>>;
 }
-export type RecordOutcome = 'ran' | 'delivered' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown' | 'outbox';
+export type RecordOutcome = 'ran' | 'delivered' | 'dropped-duplicate' | 'dropped-finished' | 'dropped-unknown' | 'outbox' | 'messaging_chunk';
 export interface OutboxSweepEvent { outboxSweep: true }
 
 export class JobOutcomeError extends Error {}
@@ -86,8 +97,20 @@ export function createWorkerHandler(deps: WorkerDeps) {
     return 'outbox';
   }
 
+  async function deliverChunk(msg: DeliveryChunkMessage): Promise<RecordOutcome> {
+    const app = await deps.getApp();
+    const adapters = deps.channelAdapters?.(app) ?? {};
+    const result = await processDeliveryChunk(app.get(DynamoDBClientService, { strict: false }), msg, adapters);
+    logger.log({ action: 'worker.messaging_chunk', sendRef: msg.sendRef, chunk: msg.chunk, ...result });
+    return 'messaging_chunk';
+  }
+
   async function processRecord(record: SQSRecord): Promise<RecordOutcome> {
     const parsed: unknown = JSON.parse(record.body);
+    if ((parsed as { jobType?: string } | null)?.jobType === 'messaging_chunk') {
+      if (!isDeliveryChunkMessage(parsed)) throw new Error(`malformed messaging_chunk message ${record.messageId}`);
+      return deliverChunk(parsed);
+    }
     if ((parsed as { jobType?: string } | null)?.jobType === 'outbox') {
       if (!isOutboxDispatchMessage(parsed)) throw new Error(`malformed outbox message ${record.messageId}`);
       return deliverOutbox(parsed);
@@ -173,6 +196,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const accessExpiry = new AccessExpiryHandler(ddb);
   const letters = new GradeLetterRederiver(ddb);
   const scheduledClasswork = new ScheduledClassworkPublisher(ddb);
+  const fanout = new MessageFanout(new MessagingQueue());
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -195,7 +219,17 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     [PUBLISH_SCHEDULED_CLASSWORK]: async (item) => {
       await scheduledClasswork.handle(item);
     },
+    // #1798 — one send becomes its delivery chunks on the messaging queue.
+    [MESSAGE_FANOUT]: async (item) => {
+      await fanout.handle(item);
+    },
   };
 }
 
-export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers });
+/** The delivery channels this worker runs (#1798): in-app and browser push for system messages. */
+export function productionChannelAdapters(app: INestApplicationContext): Partial<Record<DeliveryChannel, ChannelAdapter>> {
+  const ddb = app.get(DynamoDBClientService, { strict: false });
+  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore) };
+}
+
+export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers, channelAdapters: productionChannelAdapters });
