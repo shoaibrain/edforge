@@ -144,7 +144,8 @@ describe('AbsenceTextsService.send', () => {
     const items = asked.audit.commit.mock.calls[0][2];
     const jobs = items.filter((i: any) => i.Put?.Item?.entityType === 'OUTBOX').map((i: any) => i.Put.Item);
     expect(jobs).toHaveLength(1);
-    expect(jobs[0]).toMatchObject({ kind: 'ABSENCE_WHATSAPP_QUEUE', payload: { schoolId: SCHOOL, families: [{ studentId: sid(1), text: `S1 was absent on ${DATE}.` }] } });
+    expect(jobs[0]).toMatchObject({ kind: 'ABSENCE_WHATSAPP_QUEUE', payload: { schoolId: SCHOOL, date: DATE, studentIds: [sid(1)] } });
+    expect(JSON.stringify(jobs[0])).not.toContain('S1 was absent');
 
     const outboxCount = async (extra: Record<string, unknown>, mode = 'on') => {
       process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: mode } });
