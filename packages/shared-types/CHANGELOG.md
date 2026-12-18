@@ -6,6 +6,15 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.126.0] — prepared 2026-12-18 (publish is an owner action)
+
+Contracts for batches 4 to 7 (handshake #2200). Additive only; no existing field changes shape.
+
+### Added
+- Academics: approvals inbox and nudges; guardian forms; student leave; parent-teacher meetings; staff and family messaging (system inbox, preferences, web push, conversations); device events and punches; bus boarding scans and the student `ride` view; student import additions; student document legal hold and replacement.
+- Finance: approvals read; cheque clearance on payments; audit and dashboard additions.
+- Identity: `featureSwitches` on the tenant settings response; school-branded PDF template schemas.
+
 ## [0.125.0] — prepared 2026-12-17 (publish is an owner action)
 
 Batch 3 contracts for the frontend (handshake #2200). Additive only; no existing field changes shape.
