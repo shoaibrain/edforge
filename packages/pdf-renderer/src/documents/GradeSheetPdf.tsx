@@ -34,6 +34,9 @@ export interface GradeSheetSubjectPart {
   label: string;
   grade?: string;
   gradePoint?: number;
+  /** Marks the card already holds for this part (theory, practical, internal, ...). */
+  obtained?: number;
+  fullMarks?: number;
 }
 
 export interface GradeSheetSubject {
@@ -148,7 +151,7 @@ function TermTable({ term, lang, font }: { term: GradeSheetTerm; lang: Lang; fon
             {(s.parts ?? []).map((p) => (
               <View key={p.label} style={styles.tr}>
                 {cell('', styles.sn)}
-                {cell(p.label, [styles.subject, styles.part])}
+                {cell(p.obtained === undefined ? p.label : `${p.label}  ${p.obtained}${p.fullMarks === undefined ? '' : ` / ${p.fullMarks}`}`, [styles.subject, styles.part])}
                 {cell('', styles.num)}
                 {cell(p.grade ?? '', styles.num)}
                 {cell(gp(p.gradePoint), styles.num)}
