@@ -108,6 +108,8 @@ import { ClassworkAttachmentsController } from '../classwork/classwork-attachmen
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { DocumentObjectStorage } from '@app/common-utils';
 import { StudentDocumentsService } from '../students/student-documents.service';
+import { StudentDocumentPhotoService } from '../students/student-document-photo.service';
+import { StudentDocumentPhotoController } from '../students/student-document-photo.controller';
 import { GuardianConsentService } from '../students/guardian-consent.service';
 import { GuardianConsentController } from '../students/guardian-consent.controller';
 import { StudentDocumentsController } from '../students/student-documents.controller';
@@ -929,6 +931,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(providers).toContain(AcademicAuditService);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(StudentDocumentsController);
       expect(Reflect.getMetadata('design:paramtypes', StudentDocumentsService)).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService]);
+      expect(providers).toContain(StudentDocumentPhotoService);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(StudentDocumentPhotoController);
+      expect(Reflect.getMetadata('design:paramtypes', StudentDocumentPhotoService)).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService]);
     });
 
     it('StudentsModule provides the guardian consent service and its controller (#1976)', () => {
