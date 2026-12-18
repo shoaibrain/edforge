@@ -970,33 +970,40 @@ export class EducationOrganizationsService {
   // Hierarchy Assembly
   // ============================================
 
-  async getHierarchy(context: RequestContext): Promise<OrganizationHierarchyResponseDto> {
+  /**
+   * #1569 BA16: every page of each read (one page stopped at 1 MB and dropped
+   * agencies or schools without saying so), and an optional status filter
+   * (case-insensitive, comma list) on agencies, centers and schools.
+   */
+  async getHierarchy(context: RequestContext, statuses?: readonly string[]): Promise<OrganizationHierarchyResponseDto> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const wanted = statuses?.length ? new Set(statuses.map((s) => s.toLowerCase())) : undefined;
+    const keep = (status: unknown) => !wanted || wanted.has(String(status ?? '').toLowerCase());
 
     // Query all EdOrg entities for tenant in parallel
-    const [seaResult, leaResult, escResult, schoolResult] = await Promise.all([
-      this.dynamoDBClient.query<StateEducationAgency>(
-        client, context.tenantId, 'SEA#',
+    const [seaRows, leaRows, escRows, schoolRows] = await Promise.all([
+      queryEveryPage<StateEducationAgency>(
+        this.dynamoDBClient, client, context.tenantId, 'SEA#',
         'entityType = :entityType', { ':entityType': 'STATE_EDUCATION_AGENCY' },
       ),
-      this.dynamoDBClient.query<LocalEducationAgency>(
-        client, context.tenantId, 'LEA#',
+      queryEveryPage<LocalEducationAgency>(
+        this.dynamoDBClient, client, context.tenantId, 'LEA#',
         'entityType = :entityType', { ':entityType': 'LOCAL_EDUCATION_AGENCY' },
       ),
-      this.dynamoDBClient.query<EducationServiceCenter>(
-        client, context.tenantId, 'ESC#',
+      queryEveryPage<EducationServiceCenter>(
+        this.dynamoDBClient, client, context.tenantId, 'ESC#',
         'entityType = :entityType', { ':entityType': 'EDUCATION_SERVICE_CENTER' },
       ),
-      this.dynamoDBClient.query<School>(
-        client, context.tenantId, 'SCHOOL#',
+      queryEveryPage<School>(
+        this.dynamoDBClient, client, context.tenantId, 'SCHOOL#',
         'entityType = :entityType', { ':entityType': 'SCHOOL' },
       ),
     ]);
 
-    const sea = seaResult.items[0] || null;
-    const leas = leaResult.items;
-    const escs = escResult.items;
-    const schools = schoolResult.items;
+    const sea = seaRows[0] || null;
+    const leas = leaRows.filter((l) => keep(l.operationalStatusDescriptor));
+    const escs = escRows.filter((e) => keep(e.operationalStatusDescriptor));
+    const schools = schoolRows.filter((s) => keep(s.status ?? 'inactive'));
 
     // Build school nodes grouped by LEA
     const schoolsByLea = new Map<string, HierarchyNode[]>();

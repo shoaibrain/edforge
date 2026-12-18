@@ -128,3 +128,24 @@ describe('listAttendance (R4B-3)', () => {
     expect(guardianToCall(undefined)).toBeUndefined();
   });
 });
+
+describe('listAttendance by saved group (#1948)', () => {
+  it('keeps only the group\'s students on that day, resolved under the caller', async () => {
+    const { deps } = make({ rows: [schoolRow(1, 'absent'), schoolRow(2, 'absent'), schoolRow(3, 'present')] });
+    const resolveGroupStudentIds = jest.fn().mockResolvedValue([U(1), U(3)]);
+    deps.peopleGroups = { resolveGroupStudentIds };
+    const out = await listAttendance(deps, { schoolId: 's', date: DATE, groupId: U(50) }, ctx);
+    expect(resolveGroupStudentIds).toHaveBeenCalledWith('s', U(50), ctx, DATE);
+    expect(out.items.map((i) => i.studentId)).toEqual([U(1), U(3)]);
+    expect(out.hasMore).toBe(true);
+  });
+
+  it('an empty group reads nothing; without the resolver the filter is refused', async () => {
+    const { deps, ddb } = make({ rows: [schoolRow(1, 'absent')] });
+    deps.peopleGroups = { resolveGroupStudentIds: jest.fn().mockResolvedValue([]) };
+    expect(await listAttendance(deps, { schoolId: 's', date: DATE, groupId: U(50) }, ctx)).toEqual({ items: [], hasMore: false });
+    expect(ddb.queryGSI).not.toHaveBeenCalled();
+    const bare = make().deps;
+    await expect(listAttendance(bare, { schoolId: 's', date: DATE, groupId: U(50) }, ctx)).rejects.toBeInstanceOf(BadRequestException);
+  });
+});

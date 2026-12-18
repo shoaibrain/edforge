@@ -16,7 +16,7 @@ import {
   resolveAdDate,
 } from './calendar-date.schema';
 
-const VALID_AY_ID = '0167de00-cc49-476b-9654-ef98a8cf9014';
+const VALID_AY_ID = '11111111-1111-4111-8111-000000000001';
 
 describe('generateCalendarSchema — mode default + value', () => {
   it("defaults mode to 'merge' when omitted", () => {

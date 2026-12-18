@@ -71,6 +71,36 @@ export const attendanceCountingPolicySchema = z.object({
 });
 export type AttendanceCountingPolicy = z.infer<typeof attendanceCountingPolicySchema>;
 
+/**
+ * #1791: a school's own choice on the two counting points where IEMIS guidance
+ * leaves room. Unset fields keep the archetype default (excused is not an
+ * attended day; a half day counts 0.5). Both the monthly return and Flash II
+ * read the same resolved policy, so they always agree for a school.
+ */
+export const schoolAttendanceCountingSchema = z.object({
+  excusedTreatment: excusedTreatmentSchema.optional(),
+  halfDayWeight: z.union([z.literal(0), z.literal(0.5), z.literal(1)]).optional(),
+}).strict();
+export type SchoolAttendanceCounting = z.infer<typeof schoolAttendanceCountingSchema>;
+
+/** The archetype's counting policy with the school's choices applied; an invalid stored value is ignored. */
+export function applySchoolAttendanceCounting(base: AttendanceCountingPolicy, raw: unknown): AttendanceCountingPolicy {
+  const parsed = schoolAttendanceCountingSchema.safeParse(raw ?? {});
+  if (!parsed.success) return base;
+  const o = parsed.data;
+  return {
+    ...base,
+    ...(o.excusedTreatment && { excusedTreatment: o.excusedTreatment }),
+    ...(o.halfDayWeight !== undefined && { partialDayWeights: { ...base.partialDayWeights, half_day: o.halfDayWeight } }),
+  };
+}
+
+/** Whether the school has made either counting choice. */
+export function hasSchoolAttendanceCounting(raw: unknown): boolean {
+  const parsed = schoolAttendanceCountingSchema.safeParse(raw ?? {});
+  return parsed.success && (parsed.data.excusedTreatment !== undefined || parsed.data.halfDayWeight !== undefined);
+}
+
 /** The platform-default counting policy (schema defaults materialized once). */
 export const PLATFORM_ATTENDANCE_COUNTING_POLICY: AttendanceCountingPolicy =
   attendanceCountingPolicySchema.parse({});

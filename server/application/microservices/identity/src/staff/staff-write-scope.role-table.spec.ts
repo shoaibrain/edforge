@@ -1,0 +1,106 @@
+/**
+ * #2038 — adding and editing staff, and recording and deciding leave: the
+ * tenant admin, or a Principal at the school concerned, through the real
+ * StaffWriteScopeGuard over identity's real role rows.
+ */
+import { ExecutionContext } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { createAccessHarness, OTHER_SCHOOL, PERSONAS, roleTable, SCHOOL, TENANT } from '../../../../test/access-harness';
+import { StaffController, SchoolStaffController } from './staff.controller';
+import { LeaveController } from '../leave/leave.controller';
+import { StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
+import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
+
+const STAFF_ID = '33333333-3333-4333-8333-333333333333';
+const LEAVE_ID = '44444444-4444-4444-8444-444444444444';
+const noop = async () => undefined;
+
+function harness(staffSchool = SCHOOL, leaveSchool = staffSchool) {
+  const ref: { table?: any } = {};
+  const h = createAccessHarness({
+    service: 'identity',
+    includeClassGuards: true,
+    guards: new Map<any, any>([
+      [StaffWriteScopeGuard, () => ({ canActivate: (ctx: ExecutionContext) => new StaffWriteScopeGuard(new Reflector(), ref.table, new StaffReadScopeService(ref.table)).canActivate(ctx) })],
+    ]),
+  });
+  ref.table = h.table;
+  h.table.rows.set(`${TENANT}|STAFF#${STAFF_ID}`, {
+    tenantId: TENANT, entityKey: `STAFF#${STAFF_ID}`, staffId: STAFF_ID, userId: 'target-user', email: 'target@example.test', primarySchoolId: staffSchool, schoolAssignments: [],
+  });
+  h.table.rows.set(`${TENANT}|STAFF#${STAFF_ID}#LEAVE#${LEAVE_ID}`, {
+    tenantId: TENANT, entityKey: `STAFF#${STAFF_ID}#LEAVE#${LEAVE_ID}`, staffId: STAFF_ID, leaveId: LEAVE_ID, schoolId: leaveSchool,
+  });
+  return h;
+}
+
+const p = { staffId: STAFF_ID };
+const l = { ...p, leaveId: LEAVE_ID };
+const ROUTES = [
+  ['POST /staff', StaffController, StaffController.prototype.createStaff, {}, { primarySchoolId: SCHOOL }],
+  ['POST /schools/:schoolId/staff', SchoolStaffController, SchoolStaffController.prototype.createStaff, { schoolId: SCHOOL }, {}],
+  ['PATCH /staff/:staffId', StaffController, StaffController.prototype.updateStaff, p, {}],
+  ['POST /staff/:staffId/leave', LeaveController, LeaveController.prototype.createLeaveRequest, p, {}],
+  ['PATCH /staff/:staffId/leave/:leaveId/approve', LeaveController, LeaveController.prototype.approveLeaveRequest, l, {}],
+  ['PATCH /staff/:staffId/leave/:leaveId/reject', LeaveController, LeaveController.prototype.rejectLeaveRequest, l, {}],
+  ['PATCH /staff/:staffId/leave/:leaveId/cancel', LeaveController, LeaveController.prototype.cancelLeaveRequest, l, {}],
+] as const;
+
+const ENFORCED = Object.fromEntries(PERSONAS.map((x) => [x, x === 'TenantAdmin' || x === 'Principal' ? 'allow' : 403]));
+const route = (r: (typeof ROUTES)[number], body: Record<string, unknown> = r[4]) => ({ controller: r[1], handler: r[2], params: r[3] as Record<string, string>, body });
+
+describe('staff and leave writes role table (#2038)', () => {
+  it.each(ROUTES)('%s — TenantAdmin and the school\'s Principal; not the Vice Principal', async (...r) => {
+    expect(await roleTable(harness(), route(r as any), noop)).toEqual(ENFORCED);
+  });
+
+  it.each(ROUTES)('%s — a Principal of another school is refused', async (...r) => {
+    const h = harness();
+    const other = await h.user('other-principal', [[OTHER_SCHOOL, 'Principal']]);
+    expect(await h.call(other, route(r as any), noop)).toEqual({ allowed: false, status: 403, code: 'STAFF_WRITE_FORBIDDEN' });
+  });
+
+  it('a new staff member at another school is refused; so is linking a login', async () => {
+    const h = harness();
+    const principal = await h.persona('Principal');
+    expect(await h.call(principal, route(ROUTES[0], { primarySchoolId: OTHER_SCHOOL }), noop)).toMatchObject({ allowed: false, code: 'STAFF_WRITE_FORBIDDEN' });
+    expect(await h.call(principal, route(ROUTES[0], { primarySchoolId: SCHOOL, userId: 'someone' }), noop)).toMatchObject({ allowed: false, code: 'STAFF_LOGIN_ADMIN_ONLY' });
+    expect(await h.call(principal, route(ROUTES[2], { userId: 'someone' }), noop)).toMatchObject({ allowed: false, code: 'STAFF_LOGIN_ADMIN_ONLY' });
+    expect(await h.call(h.tenantAdmin(), route(ROUTES[0], { primarySchoolId: OTHER_SCHOOL, userId: 'someone' }), noop)).toEqual({ allowed: true });
+  });
+
+  it('a leave is decided by the principal of the leave\'s school', async () => {
+    const h = harness(OTHER_SCHOOL, SCHOOL);
+    const principal = await h.persona('Principal');
+    expect(await h.call(principal, route(ROUTES[4]), noop)).toEqual({ allowed: true });
+    expect(await h.call(principal, route(ROUTES[3]), noop)).toMatchObject({ allowed: false, code: 'STAFF_WRITE_FORBIDDEN' });
+  });
+
+  it('a principal does not approve or turn down their own leave, but may record or cancel it', async () => {
+    const h = harness();
+    const principal = await h.persona('Principal');
+    h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.userId = principal.userId;
+    expect(await h.call(principal, route(ROUTES[4]), noop)).toMatchObject({ allowed: false, code: 'LEAVE_SELF_DECISION' });
+    expect(await h.call(principal, route(ROUTES[5]), noop)).toMatchObject({ allowed: false, code: 'LEAVE_SELF_DECISION' });
+    expect(await h.call(principal, route(ROUTES[3]), noop)).toEqual({ allowed: true });
+    expect(await h.call(principal, route(ROUTES[6]), noop)).toEqual({ allowed: true });
+  });
+
+  it('principal and vice principal records stay with the tenant admin; their leave does not', async () => {
+    const h = harness();
+    const principal = await h.persona('Principal');
+    const LEAD = 'STAFF_LEADERSHIP_ADMIN_ONLY';
+    for (const role of ['principal', 'vice_principal']) {
+      expect(await h.call(principal, route(ROUTES[0], { primarySchoolId: SCHOOL, role }), noop)).toMatchObject({ allowed: false, code: LEAD });
+      expect(await h.call(principal, route(ROUTES[1], { role }), noop)).toMatchObject({ allowed: false, code: LEAD });
+      expect(await h.call(principal, route(ROUTES[2], { role }), noop)).toMatchObject({ allowed: false, code: LEAD });
+      expect(await h.call(h.tenantAdmin(), route(ROUTES[0], { primarySchoolId: SCHOOL, role }), noop)).toEqual({ allowed: true });
+    }
+    expect(await h.call(principal, route(ROUTES[0], { primarySchoolId: SCHOOL, role: 'teacher' }), noop)).toEqual({ allowed: true });
+
+    h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.role = 'vice_principal';
+    expect(await h.call(principal, route(ROUTES[2], { phone: '9800000000' }), noop)).toMatchObject({ allowed: false, code: LEAD });
+    expect(await h.call(h.tenantAdmin(), route(ROUTES[2], { phone: '9800000000' }), noop)).toEqual({ allowed: true });
+    expect(await h.call(principal, route(ROUTES[4]), noop)).toEqual({ allowed: true });
+  });
+});

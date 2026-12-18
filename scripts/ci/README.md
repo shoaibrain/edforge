@@ -20,15 +20,15 @@ authority (the deploy runner also ignores any comment holding the `ci-gate-failu
 
 1. **Trigger comment control (do this before anything else).** `COMMENTS_DISABLED` means every PR
    build runs automatically, including PRs from forks and outside contributors, and a PR build can read
-   what the build service account can read. Use
-   `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY`, so a build from a non-writer needs a `/gcbrun`
-   comment from you. For the existing trigger and the new one:
+   what the build service account can read. The backend trigger uses `COMMENTS_ENABLED` (Shoaib,
+   2026-12-17): a build starts only when a writer comments `/gcbrun` on the PR, so agents' fix-up pushes
+   don't queue 35-minute builds or spend the free build minutes. Comment `/gcbrun` once a PR is ready
+   for review, and again after the last push before merge. The `superseded` step also stops a queued
+   build within a minute when the PR has a newer commit or is closed.
 
 ```bash
 gcloud builds triggers update github be-pr-gates --project=edforge-technologies --region=us-south1 \
-  --comment-control=COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY
-gcloud builds triggers update github fe-pr-full-suite --project=edforge-technologies --region=us-south1 \
-  --comment-control=COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY
+  --comment-control=COMMENTS_ENABLED
 ```
 
 2. **Create a GitHub App** (GitHub, Settings, Developer settings, GitHub Apps, New): name it

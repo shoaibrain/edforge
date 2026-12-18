@@ -27,7 +27,7 @@ When the tenant-template ABAC role's tag-based condition denies a DynamoDB call 
 
 ### Bug 2 (frontend) — `/finance/invoices` makes cross-tenant settings request
 
-**Source:** TBD. Symptom: the `/finance/invoices` page makes `GET /tenants/<otherTenantId>/settings` while the user is authenticated to a different tenant. Specifically observed: user JWT-authenticated to `dev-pabson-primary` (`21aea5da-511f-4dfa-a6f2-6971f63a719f`), and the page requested settings for tenant `34f49822-ae1d-4188-95f0-04e14bc6c662` (a registered prod PABSON tenant, distinct identity).
+**Source:** TBD. Symptom: the `/finance/invoices` page makes `GET /tenants/<otherTenantId>/settings` while the user is authenticated to a different tenant. Specifically observed: user JWT-authenticated to `dev-pabson-primary` (`11111111-1111-4111-8111-000000000003`), and the page requested settings for tenant `11111111-1111-4111-8111-000000000006` (a registered prod PABSON tenant, distinct identity).
 
 **Probable causes:**
 - Stale `localStorage` from a prior cross-tenant session

@@ -67,6 +67,7 @@ import { checkedExitType, exitTypeEntry } from './exit-reasons';
 import { createHash } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { transferCertificateConflict, transferCertificateWrite } from './transfer-certificate';
+import { StudentDuesReader, transferCertificateDues } from './transfer-certificate-dues';
 import { YEAR_END_EXIT_TYPE, exitAssociation, exitAuditEvent } from './exit-association';
 import { endStudentSectionAssociations } from '../sections/section-association-end';
 
@@ -134,6 +135,7 @@ export class EnrollmentService {
   /** CORE-3.B06 — finance billing webhooks, queued or inline by flag (finance-webhooks.ts). */
   financeWebhooks: FinanceWebhooks;
   private readonly studentCap: StudentCapGate;
+  private readonly duesReader: StudentDuesReader;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -144,6 +146,7 @@ export class EnrollmentService {
     @Optional() private readonly audit?: AcademicAuditService,
   ) {
     this.financeWebhooks = new FinanceWebhooks(httpClient);
+    this.duesReader = new StudentDuesReader(httpClient);
     this.studentCap = new StudentCapGate(new PlatformStudentCapReader((tenantId, bearer) => dynamoDBClient.getClient(tenantId, bearer)), 'StudentCap');
     this.logger.log({
       action: 'enrollment_service.init',
@@ -1092,7 +1095,8 @@ export class EnrollmentService {
 
     const exitType = await checkedExitType('enrollment.withdraw', withdrawDto.exitWithdrawTypeDescriptor, withdrawDto.exitWithdrawTypeDescriptor, context.tenantId);
     const table = this.dynamoDBClient.getTableName();
-    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, withdrawDto.transferCertificate, now);
+    const dues = await transferCertificateDues(this.duesReader, schoolId, studentId, withdrawDto.transferCertificate, scope.role, context);
+    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, withdrawDto.transferCertificate, now, dues);
     // ACAD-5.B11 (ADR-07) — the association's exit, the student's status and
     // the audit row commit together; a concurrent change of the association
     // refuses instead of overwriting it.
@@ -1261,7 +1265,8 @@ export class EnrollmentService {
       ? await this.transferAccessMoves(client, context.tenantId, student, schoolId, transferData.toSchoolId)
       : [];
     const exitType = await checkedExitType('enrollment.transfer', transferDto.exitWithdrawTypeDescriptor, 'Transferred', context.tenantId);
-    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, transferDto.transferCertificate, now);
+    const dues = await transferCertificateDues(this.duesReader, schoolId, studentId, transferDto.transferCertificate, scope.role, context);
+    const tc = await transferCertificateWrite(table, context.tenantId, schoolId, studentId, transferDto.transferCertificate, now, dues);
     const tcIndex = 3 + accessMoves.length;
     try {
       await this.auditService().commit(client, context, [

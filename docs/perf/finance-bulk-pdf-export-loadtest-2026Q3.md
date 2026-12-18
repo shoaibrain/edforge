@@ -8,9 +8,9 @@ Validate that the Sprint F bulk-PDF-export pipeline — post-hotfixes #361, #362
 
 | Component | Value |
 |---|---|
-| Environment | prod (`257526644020` / `ap-south-1`) |
+| Environment | prod (`000000000000` / `ap-south-1`) |
 | Tenant | `dev-pabson-primary` (PABSON archetype) |
-| School | Scoggins Middle (`4209e3d8-d2e2-4e0e-9961-790341c264f4`), 50 invoices, real 2026 dates |
+| School | Scoggins Middle (`11111111-1111-4111-8111-000000000009`), 50 invoices, real 2026 dates |
 | Finance ECS task | `finance-TaskDef:7`, 1 vCPU / 2 GB, single-task per tenant |
 | `BULK_PDF_CONCURRENCY` env | 8 (post-#366) |
 | Image tag | `finance:aa386bb-20260701034401` |
