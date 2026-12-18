@@ -22,6 +22,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PdfTemplatesService } from './pdf-templates.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { AuditedWriteService } from '../common/services/audited-write.service';
 import { RequestContext, GlobalRole, EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Tenant } from '../common/entities/tenant.entity';
 import { PdfTemplate } from './pdf-templates.types';
@@ -86,6 +87,7 @@ describe('PdfTemplatesService', () => {
       providers: [
         PdfTemplatesService,
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
+        { provide: AuditedWriteService, useValue: { emit: jest.fn() } },
       ],
     }).compile();
 

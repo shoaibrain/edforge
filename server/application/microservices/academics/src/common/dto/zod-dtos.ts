@@ -144,6 +144,15 @@ import {
   updateStudentLeaveSchema,
   studentLeaveQueueQuerySchema,
   addStudentDocumentSchema,
+  issueDocumentSchema,
+  issuedDocumentQuerySchema,
+  idCardsQuerySchema,
+  staffIdCardsQuerySchema,
+  admitCardsQuerySchema,
+  seatPlanQuerySchema,
+  invigilationRosterQuerySchema,
+  reissueDocumentSchema,
+  revokeDocumentSchema,
   studentDocumentLegalHoldSchema,
   guardianConsentQuerySchema,
   recordGuardianConsentSchema,
@@ -389,6 +398,15 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
+export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
+export class IdCardsQueryDtoZ extends createZodDto(idCardsQuerySchema) {}
+export class StaffIdCardsQueryDtoZ extends createZodDto(staffIdCardsQuerySchema) {}
+export class AdmitCardsQueryDtoZ extends createZodDto(admitCardsQuerySchema) {}
+export class SeatPlanQueryDtoZ extends createZodDto(seatPlanQuerySchema) {}
+export class InvigilationRosterQueryDtoZ extends createZodDto(invigilationRosterQuerySchema) {}
+export class ReissueDocumentDtoZ extends createZodDto(reissueDocumentSchema) {}
+export class RevokeDocumentDtoZ extends createZodDto(revokeDocumentSchema) {}
 export class StudentDocumentLegalHoldDtoZ extends createZodDto(studentDocumentLegalHoldSchema) {}
 export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
 export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}

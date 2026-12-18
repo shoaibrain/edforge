@@ -69,6 +69,18 @@ import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
+import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
+import { DocVerifyIndexService } from '../issued-documents/doc-verify-index.service';
+import { ResultPapersService } from '../issued-documents/result-papers.service';
+import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
+import { IdCardsService } from '../issued-documents/id-cards.service';
+import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
+import { InvigilationRosterService } from '../issued-documents/invigilation-roster.service';
+import { SeatPlanService } from '../issued-documents/seat-plan.service';
+import { AdmitCardsService } from '../issued-documents/admit-cards.service';
+import { ExamProgressService } from '../exams/exam-progress.service';
+import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service';
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
@@ -244,6 +256,9 @@ const consumerModules = [
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
+  // #1858 B3 — issued certificates; audited, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: IssuedDocumentsModule, name: 'IssuedDocumentsModule' },
 ];
 
 describe('Academic audit writer wiring (ACAD-1.B13)', () => {
@@ -366,6 +381,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'GuardianFormsModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
+        m.name !== 'IssuedDocumentsModule' &&
         m.name !== 'StudentLeaveModule' &&
         m.name !== 'ResidentialModule' &&
         m.name !== 'ExamSetupPreviewModule',
@@ -841,6 +857,56 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', AcademicRepairsService)).toEqual([
         DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService, SectionEnrollmentService, StudentsService, StudentMergeService,
       ]);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, DocVerifyIndexService, ResultPapersService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
+      expect(providers).toContain(PermissionGuard);
+      expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController]);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the staff ID cards service (#1777)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', StaffIdCardsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService]);
+      for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the admit cards service and the timetable it reads (#1782)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', AdmitCardsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdCardsService, IssuedDocumentsService, ExamProgressService]);
+      for (const dep of [...deps, ...(Reflect.getMetadata('design:paramtypes', ExamProgressService) as unknown[])]) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the seat plan service (#1782)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', SeatPlanService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService, ExamProgressService]);
+      for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the invigilation roster service (#1782)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', InvigilationRosterService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, IssuedDocumentsService, ExamProgressService, StaffIdCardsService]);
+      for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the ID cards service (#1858 B6)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IdCardsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, IssuedDocumentsService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {
