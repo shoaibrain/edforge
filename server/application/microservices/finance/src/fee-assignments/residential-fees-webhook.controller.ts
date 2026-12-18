@@ -17,9 +17,12 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export const residentialFeesSchema = z.object({
   schoolId: z.string().uuid(),
+  /** Which opt-in fee the periods bill: a stay's hostel fee, or a rider's transport fee. */
+  feeType: z.enum(['hostel', 'transport']).default('hostel'),
   /** Fees to confirm before a residence links them; nothing is written for these. */
   checkFeeStructureIds: z.array(z.string().uuid()).max(5).default([]),
   periods: z.array(z.object({
+    /** The stay, or for a transport fee the rider's billing period: the source of this period. */
     residencyId: z.string().uuid(),
     studentId: z.string().uuid(),
     feeStructureId: z.string().uuid(),
