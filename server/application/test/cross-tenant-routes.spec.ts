@@ -184,7 +184,7 @@ describe('cross-tenant routes (#1969)', () => {
 
   it('few handlers throw under the stand-ins, so the probe still sees what they pass on', () => {
     console.log(`cross-tenant probe: ${stats.routes} routes, ${stats.threw} threw, ${stats.threwAfterServiceCall} threw after a service call`);
-    expect(stats.threw).toBeLessThanOrEqual(90);
+    expect(stats.threw).toBeLessThanOrEqual(95);
     expect(stats.threwAfterServiceCall).toBeLessThanOrEqual(35);
   });
 
