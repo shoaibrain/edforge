@@ -15,6 +15,7 @@ import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
+import { footerTextOf, letterheadOf } from '../core/school-paper';
 import { resolveLabelLanguages, t, type Lang } from '../core/i18n';
 import { formatDate } from '../core/format';
 import { pickFontFamily } from '../core/fonts';
@@ -81,24 +82,8 @@ export const ClassListPdf: React.FC<DocumentComponentProps<ClassListDocumentData
 
   return (
     <Document title={`${label('title', lang)} ${data.classroomName}`} subject="Class list">
-      <Page size={template.pageSize} orientation={template.orientation} margins={template.margins}>
-        <BrandedHeader
-          branding={{
-            logoSrc: template.brandingOverrides?.logoSrc ?? branding.logoSrc,
-            schoolName: branding.schoolName,
-            addressLines: template.brandingOverrides?.addressLines ?? branding.addressLines,
-            phone: branding.phone,
-            email: branding.email,
-          }}
-          config={{
-            showLogo: template.header.showLogo,
-            showSchoolName: template.header.showSchoolName,
-            showSchoolAddress: template.header.showSchoolAddress,
-            showContact: template.header.showContact,
-            tagline: template.header.tagline,
-            primaryColor: template.brandingOverrides?.primaryColor ?? branding.primaryColor,
-          }}
-        />
+      <Page size={template.pageSize} orientation={template.orientation} margins={template.margins} typeface={branding.typeface}>
+        <BrandedHeader {...letterheadOf(branding, template)} />
 
         <View style={styles.titleBlock}>
           <Text style={[styles.title, font(data.classroomName)]}>{toPrintable(`${label('title', lang)}: ${data.classroomName}`)}</Text>
@@ -132,7 +117,7 @@ export const ClassListPdf: React.FC<DocumentComponentProps<ClassListDocumentData
           </View>
         )}
 
-        <BrandedFooter text={template.footer.text} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
+        <BrandedFooter text={footerTextOf(branding, template)} showPageNumbers={template.footer.showPageNumbers} lang={lang} />
       </Page>
     </Document>
   );

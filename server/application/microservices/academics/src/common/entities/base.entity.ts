@@ -78,6 +78,10 @@ export type EntityType =
   // #1778 — one day of a student's pending or approved leave, claimed so two requests cannot overlap
   | 'STUDENT_LEAVE_DAY'
   | 'TRANSFER_CERTIFICATE_NUMBER'
+  // #1858 B3 — a certificate the school issued; its serial counter; the one live TC per student
+  | 'ISSUED_DOCUMENT'
+  | 'ISSUED_DOCUMENT_SERIAL'
+  | 'ISSUED_DOCUMENT_ACTIVE'
   // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
   | 'MESSAGE_SEND'
   | 'MESSAGE_INBOX'
