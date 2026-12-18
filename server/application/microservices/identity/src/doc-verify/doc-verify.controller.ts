@@ -1,3 +1,4 @@
+import { PublicRoute } from '@app/auth';
 import { Controller, Get, Header, Param } from '@nestjs/common';
 import { DocVerifyService, type DocVerifyAnswer } from './doc-verify.service';
 
@@ -10,6 +11,7 @@ import { DocVerifyService, type DocVerifyAnswer } from './doc-verify.service';
 export class DocVerifyController {
   constructor(private readonly docVerify: DocVerifyService) {}
 
+  @PublicRoute()
   @Get('verify/:token')
   @Header('Cache-Control', 'public, max-age=60')
   verify(@Param('token') token: string): Promise<DocVerifyAnswer> {

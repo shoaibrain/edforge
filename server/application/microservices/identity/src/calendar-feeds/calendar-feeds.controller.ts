@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Query
 import type { Request, Response } from 'express';
 import { createZodDto } from 'nestjs-zod';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { TenantCredentials, TenantContext } from '@app/auth';
+import { TenantCredentials, TenantContext, PublicRoute } from '@app/auth';
 import {
   createCalendarFeedSchema,
   revokeCalendarFeedQuerySchema,
@@ -58,6 +58,7 @@ export class CalendarFeedsController {
    * 404, answered here rather than thrown, so the exception filter never logs
    * the path (which holds the secret). A read failure is a 503 the same way.
    */
+  @PublicRoute()
   @Get(':token')
   async feed(@Param('token') segment: string, @Res() res: Response): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff');
