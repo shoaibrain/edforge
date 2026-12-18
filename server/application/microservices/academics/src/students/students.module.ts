@@ -48,6 +48,8 @@ import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
 import { InquiriesController } from '../inquiries/inquiries.controller';
 import { InquiriesService } from '../inquiries/inquiries.service';
+import { InquiryPublicLinkService } from '../inquiries/inquiry-public-link.service';
+import { PublicInquiriesController } from '../inquiries/public-inquiries.controller';
 import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { ContactsService } from './contacts/contacts.service';
@@ -69,7 +71,7 @@ import { ImportUndoService } from './import-undo.service';
     // #1948 — tag and group filters on the student list.
     PeopleTagsModule,
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, StudentDocumentPhotoController, GuardianConsentController, InquiriesController, StudentDocumentMatchController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, StudentDocumentPhotoController, GuardianConsentController, InquiriesController, PublicInquiriesController, StudentDocumentMatchController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -98,6 +100,7 @@ import { ImportUndoService } from './import-undo.service';
     AdmissionsService,
     // #1938 (C7) — admissions inquiries; admits through AdmissionsService.
     InquiriesService,
+    InquiryPublicLinkService,
     AcademicAuditService,
     // ACAD-5.B06 — merge two records of one child.
     StudentMergeService,

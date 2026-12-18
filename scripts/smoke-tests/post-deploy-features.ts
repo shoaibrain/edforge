@@ -160,6 +160,21 @@ async function tagsWrite(api: Api, c: Ctx): Promise<Check[]> {
   return out;
 }
 
+async function inquiryLinkWrite(api: Api, c: Ctx): Promise<Check[]> {
+  const q = { schoolId: c.schoolId };
+  const status = await api.get<{ active?: boolean }>('/academics/inquiries/public-link', q);
+  if (!ok(status)) return [check('inquiry-public-link', 'GET /inquiries/public-link', status)];
+  // A live link may already be printed or shared by the school: never rotate it from here.
+  if (status.body?.active) return [{ area: 'inquiry-public-link', name: 'make and revoke a link', verdict: 'skip', detail: 'the school already has a live link' }];
+  const out: Check[] = [];
+  const made = await api.post<{ path?: string }>('/academics/inquiries/public-link', q);
+  out.push(check('inquiry-public-link', 'POST /inquiries/public-link (make)', made));
+  if (made.body?.path) {
+    out.push(check('inquiry-public-link', 'DELETE /inquiries/public-link (clean-up)', await api.delete('/academics/inquiries/public-link', q), [204]));
+  }
+  return out;
+}
+
 async function transportWrite(api: Api, c: Ctx): Promise<Check[]> {
   const q = { schoolId: c.schoolId };
   const out: Check[] = [];
@@ -287,8 +302,8 @@ async function ptmOwnTeachersWrite(api: Api, c: Ctx): Promise<Check[]> {
     }
   } finally {
     const got = await api.get<{ version?: number }>(`/academics/ptm/${id}`, q);
-    out.push(check('ptm-own-teachers', 'PATCH /ptm/{ptmId} close (clean-up)',
-      await api.patch(`/academics/ptm/${id}`, { action: 'close', version: got.body?.version ?? created.body?.version ?? 1 }, q)));
+    out.push(check('ptm-own-teachers', 'PATCH /ptm/{ptmId} retire the draft (clean-up)',
+      await api.patch(`/academics/ptm/${id}`, { title: `QA ${c.runId} retired`, version: got.body?.version ?? created.body?.version ?? 1 }, q)));
   }
   return out;
 }
@@ -383,6 +398,19 @@ export const FEATURES: readonly Feature[] = [
       { method: 'GET', path: '/academics/inquiries/summary', query: school },
     ],
     write: inquiriesWrite,
+  },
+  {
+    key: 'inquiry-public-link', step: 'F', title: 'Inquiry public link, follow-up reminders and one-click admit (#1938)', prs: '#2320, #2321, #2325',
+    offCodes: ['INQUIRIES_DISABLED', 'INQUIRY_PUBLIC_LINK_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/inquiries/public-link', query: school, expect: [200, 409] },
+      // Unknown tokens: the public routes are deployed with no authorizer and answer a bare 404.
+      { method: 'GET', path: '/public-inquiries/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', anonymous: true, expect: [404] },
+      { method: 'POST', path: '/public-inquiries/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', anonymous: true, body: () => ({}), expect: [404] },
+      // fromLead is accepted by the admit body: an unknown inquiry is 404 (409 while inquiries are off), never 400.
+      { method: 'POST', path: '/academics/inquiries/{missing}/admit', query: school, body: () => ({ academicYearId: '00000000-0000-4000-8000-000000000000', fromLead: { enrollmentDate: '2026-04-14' } }), expect: [404, 409] },
+    ],
+    write: inquiryLinkWrite,
   },
   {
     key: 'onboarding', step: '4', title: 'Import undo and first-day setup steps', prs: '#2047',
@@ -697,11 +725,12 @@ export async function discover(api: Api, schoolId: string, runId: string, today:
   const [students, schoolRow, staff, sections] = await Promise.all([
     api.get('/academics/students', { schoolId, limit: 1 }),
     api.get<{ enabledGradeLevels?: string[] }>(`/schools/${encodeURIComponent(schoolId)}`),
-    api.get(`/schools/${encodeURIComponent(schoolId)}/staff`, { limit: 1 }),
+    api.get(`/schools/${encodeURIComponent(schoolId)}/staff`, { limit: 100 }),
     api.get('/academics/sections', { schoolId, limit: 1 }),
   ]);
   const first = itemsOf<{ studentId?: string }>(students.body)[0];
-  const firstStaff = itemsOf<{ staffId?: string }>(staff.body)[0];
+  const staffRows = itemsOf<{ staffId?: string; status?: string }>(staff.body);
+  const firstStaff = staffRows.find((r) => r.status === 'active') ?? staffRows[0];
   const firstSection = itemsOf<{ sectionId?: string }>(sections.body)[0];
   return {
     schoolId, runId, today, studentId: first?.studentId, staffId: firstStaff?.staffId, sectionId: firstSection?.sectionId,

@@ -79,17 +79,35 @@ export const addInquiryActivitySchema = z.object({
   nextFollowUpOn: isoDate.nullable().optional(),
 }).strict();
 
+/**
+ * One-click admission from the lead: the server builds the one-call admission
+ * body from the inquiry (child, grade sought, guardian as the family's payer),
+ * and these fields fill or override what the lead lacks.
+ */
+export const admitFromLeadSchema = z.object({
+  enrollmentDate: isoDate,
+  sectionId: z.string().uuid().optional(),
+  /** Defaults to the grade sought. */
+  gradeLevel: z.string().trim().min(1).max(10).optional(),
+  dateOfBirth: isoDate.optional(),
+  gender: z.enum(['male', 'female', 'other', 'prefer_not_to_say']).optional(),
+  /** Join an existing family (a sibling's) instead of creating one from the guardian. */
+  familyId: z.string().uuid().optional(),
+}).strict();
+
 export const admitInquirySchema = z.object({
   academicYearId: z.string().uuid(),
   /** The one-call admission body (#1259); its requestId is the inquiry id, so a retry admits once. */
-  admission: admissionSchema,
-}).strict();
+  admission: admissionSchema.optional(),
+  fromLead: admitFromLeadSchema.optional(),
+}).strict().refine((b) => !!b.admission !== !!b.fromLead, { message: 'Send either admission (the full body) or fromLead', path: ['fromLead'] });
 
 export type InquiryListQueryDto = z.infer<typeof inquiryListQuerySchema>;
 export type CreateInquiryDto = z.infer<typeof createInquirySchema>;
 export type UpdateInquiryDto = z.infer<typeof updateInquirySchema>;
 export type AddInquiryActivityDto = z.infer<typeof addInquiryActivitySchema>;
 export type AdmitInquiryDto = z.infer<typeof admitInquirySchema>;
+export type AdmitFromLeadDto = z.infer<typeof admitFromLeadSchema>;
 
 export const inquiryResponseSchema = z.object({
   schoolId: z.string(),
@@ -150,3 +168,48 @@ export const admitInquiryResponseSchema = z.object({
   admission: admissionResponseSchema,
 });
 export type AdmitInquiryResponseDto = z.infer<typeof admitInquiryResponseSchema>;
+
+/**
+ * #1938 — the school's public inquiry link. Staff make, rotate or revoke it
+ * (`/academics/inquiries/public-link`, behind `acadInquiryPublicLink`); the
+ * token is shown once, only its hash is kept. Families open
+ * `/public-inquiries/{token}` without signing in: GET shows the school name and
+ * grades, POST records an inquiry with source `website`.
+ */
+export const inquiryPublicLinkStatusSchema = z.object({
+  active: z.boolean(),
+  createdAt: z.string().optional(),
+  lastRotatedAt: z.string().optional(),
+  grades: z.array(z.string()).optional(),
+});
+export type InquiryPublicLinkStatusDto = z.infer<typeof inquiryPublicLinkStatusSchema>;
+
+export const inquiryPublicLinkCreatedSchema = z.object({
+  /** Shown only in this answer: 43 characters, base64url. */
+  token: z.string(),
+  path: z.string(),
+  grades: z.array(z.string()),
+});
+export type InquiryPublicLinkCreatedDto = z.infer<typeof inquiryPublicLinkCreatedSchema>;
+
+export const publicInquiryFormSchema = z.object({
+  schoolName: z.string(),
+  grades: z.array(z.string()),
+});
+export type PublicInquiryFormDto = z.infer<typeof publicInquiryFormSchema>;
+
+export const publicInquirySubmitSchema = z.object({
+  child: z.object({
+    givenName: z.string().trim().min(1).max(80),
+    familyName: z.string().trim().min(1).max(80),
+    dateOfBirth: isoDate.optional(),
+  }).strict(),
+  gradeSought: z.string().trim().min(1).max(20),
+  guardian: inquiryGuardianSchema,
+  note: z.string().trim().min(1).max(1000).optional(),
+  /** Hidden field: people leave it empty; a filled one is dropped without saying so. */
+  website: z.string().max(200).optional(),
+  /** Milliseconds the form was open before sending; under 3 s is dropped without saying so. */
+  elapsedMs: z.number().int().min(0).max(86_400_000).optional(),
+}).strict();
+export type PublicInquirySubmitDto = z.infer<typeof publicInquirySubmitSchema>;
