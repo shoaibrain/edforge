@@ -297,6 +297,10 @@ describe('TransportService', () => {
       const reopen = items.find((i: any) => i.Update?.Key?.entityKey === closed.entityKey).Update;
       expect(reopen.UpdateExpression).toContain('REMOVE #to');
       expect(a.fee).toEqual({ periodId: PERIOD, feeStructureId: FEE, from: '2026-12-17' });
+      const early = build(rows(withFee()), { queryItems: [pendingRow({ sync: 'done', from: '2026-12-25', to: '2026-12-24' })] });
+      const e = await early.service.assign(STUDENT, { ...body, startsOn: '2026-12-20' }, ctx);
+      expect(e.fee).toEqual({ periodId: PERIOD, feeStructureId: FEE, from: '2026-12-20' });
+      expect(early.audit.commit.mock.calls[0][2].find((i: any) => i.Update?.Key?.entityKey === closed.entityKey).Update.ExpressionAttributeValues[':from']).toBe('2026-12-20');
       const gap = build(rows(withFee()), { queryItems: [{ ...closed, to: '2026-12-10' }] });
       await gap.service.assign(STUDENT, body, ctx);
       expect(gap.audit.commit.mock.calls[0][2].some((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE')).toBe(true);

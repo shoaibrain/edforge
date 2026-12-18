@@ -333,14 +333,15 @@ export class TransportService {
     await this.fees.check(schoolId, wanted, context);
     const reopened = current ? undefined : await this.reopenable(client, schoolId, studentId, wanted, startsOn, context);
     if (reopened) {
+      const from = startsOn < reopened.from ? startsOn : reopened.from;
       items.push({ Update: {
         TableName: this.table(), Key: this.key(context, reopened.entityKey),
-        UpdateExpression: 'SET #sync = :pending, routeId = :route, updatedAt = :now REMOVE #to',
+        UpdateExpression: 'SET #sync = :pending, routeId = :route, #from = :from, updatedAt = :now REMOVE #to',
         ConditionExpression: 'attribute_exists(entityKey)',
-        ExpressionAttributeNames: { '#to': 'to', '#sync': 'sync' },
-        ExpressionAttributeValues: { ':pending': 'pending', ':route': route.routeId, ':now': new Date().toISOString() },
+        ExpressionAttributeNames: { '#to': 'to', '#sync': 'sync', '#from': 'from' },
+        ExpressionAttributeValues: { ':pending': 'pending', ':route': route.routeId, ':from': from, ':now': new Date().toISOString() },
       } });
-      return { items, fee: { periodId: reopened.periodId, feeStructureId: wanted, from: reopened.from } };
+      return { items, fee: { periodId: reopened.periodId, feeStructureId: wanted, from } };
     }
     const now = new Date().toISOString();
     const periodId = randomUUID();
