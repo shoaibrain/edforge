@@ -105,6 +105,15 @@ describe('WhatsappQueueService.list', () => {
     expect(items[0].link).toContain('https://wa.me/9779800000000');
   });
 
+  it('falls back from a contact-restricted primary guardian to another guardian for a family: party', async () => {
+    const restricted = guardian({ isPrimary: true, contactRestricted: true });
+    const other = guardian({ guardianId: 'g-2', isPrimary: false, phone: '+977 9822222222', userId: undefined });
+    const rows = base(restricted, { [EntityKeyBuilder.messageConsent(STUDENT, 'g-2', 'whatsapp')]: consent({ phoneDigest: digest('9779822222222') }) }, `family:${STUDENT}`);
+    (rows[EntityKeyBuilder.student(STUDENT)] as any).guardians = [restricted, other];
+    const { items } = await service(rows).svc.list(SCHOOL, undefined, ctx);
+    expect(items[0].link).toContain('https://wa.me/9779822222222');
+  });
+
   it.each([
     ['no consent', guardian(), {}, 'no_consent'],
     ['withdrawn consent', guardian(), { [consentKey]: consent({ status: 'withdrawn' }) }, 'consent_withdrawn'],
@@ -128,29 +137,48 @@ describe('WhatsappQueueService.list', () => {
 });
 
 describe('WhatsappQueueService.mark', () => {
-  const dto = { schoolId: SCHOOL, sendId: SEND, party: `guardian:${USER}`, queuedAt: NOW.toISOString(), status: 'opened' as const };
+  const party = `guardian:${USER}`;
+  const dto = { schoolId: SCHOOL, sendId: SEND, party, queuedAt: NOW.toISOString(), status: 'opened' as const };
+  const q = queued(party);
+  const consentKey = EntityKeyBuilder.messageConsent(STUDENT, 'g-1', 'whatsapp');
+  const linkable = (g = guardian(), extra: Record<string, any> = { [consentKey]: consent() }) => ({
+    [q.entityKey]: q,
+    [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: message,
+    [EntityKeyBuilder.student(STUDENT)]: student(g),
+    [EntityKeyBuilder.guardianLink(USER, STUDENT)]: { studentId: STUDENT },
+    ...extra,
+  });
 
-  it('moves the family from the queue to the done record in one transaction and audits it', async () => {
-    const { svc, sent, audit } = service({});
+  it('moves the family from the queue to the done record and audits it in the same transaction', async () => {
+    const { svc, audit } = service(linkable());
     expect(await svc.mark(dto, ctx, NOW)).toEqual({ status: 'opened', alreadyDone: false });
-    const items = sent[0].params.TransactItems;
+    const [, , items, events] = audit.commit.mock.calls[0];
     expect(items[0].Put.Item).toMatchObject({ entityType: 'WA_DONE', status: 'opened', by: 'staff-user' });
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
-    expect(items[1].Delete.Key.entityKey).toBe(EntityKeyBuilder.waQueue(SCHOOL, NOW.toISOString(), SEND, dto.party));
+    expect(items[1].Delete.Key.entityKey).toBe(q.entityKey);
     expect(items[1].Delete.ConditionExpression).toBe('attribute_exists(entityKey)');
-    expect(audit.commit).toHaveBeenCalledTimes(1);
+    expect(events[0]).toMatchObject({ action: 'WHATSAPP_QUEUE_MARKED', after: { status: 'opened', party } });
+  });
+
+  it('refuses to record "opened" for a family that has no link, but lets staff skip it', async () => {
+    const blocked = linkable(guardian(), {});
+    await expect(service(blocked).svc.mark(dto, ctx, NOW)).rejects.toMatchObject({ response: { code: 'WHATSAPP_NOT_LINKABLE', meta: { blockedReason: 'no_consent' } } });
+    const r = service(blocked);
+    expect(await r.svc.mark({ ...dto, status: 'skipped' }, ctx, NOW)).toEqual({ status: 'skipped', alreadyDone: false });
   });
 
   it('answers a repeat tap with what was recorded and changes nothing', async () => {
-    const { svc, sent } = service({ [EntityKeyBuilder.waDone(SCHOOL, SEND, dto.party)]: { status: 'skipped' } });
+    const { svc, audit } = service({ [EntityKeyBuilder.waDone(SCHOOL, SEND, party)]: { status: 'skipped' } });
     expect(await svc.mark(dto, ctx, NOW)).toEqual({ status: 'skipped', alreadyDone: true });
-    expect(sent).toHaveLength(0);
+    expect(audit.commit).not.toHaveBeenCalled();
   });
 
-  it('refuses a family that is not on the queue and non-office roles', async () => {
-    const { ddb } = service({});
-    const failing = new WhatsappQueueService({ ...ddb, getClient: async () => ({ send: async () => { throw Object.assign(new Error('x'), { name: 'TransactionCanceledException' }); } }) } as never, { resolveScope: async () => ({ role: 'Principal' }) } as never, { commit: jest.fn() } as never);
-    await expect(failing.mark(dto, ctx, NOW)).rejects.toMatchObject({ response: { code: 'WHATSAPP_NOT_QUEUED' } });
-    await expect(service({}, 'Teacher').svc.mark(dto, ctx, NOW)).rejects.toBeInstanceOf(ForbiddenException);
+  it('refuses a family that is not on the queue, a lost race with another tap, and non-office roles', async () => {
+    await expect(service({}).svc.mark(dto, ctx, NOW)).rejects.toMatchObject({ response: { code: 'WHATSAPP_NOT_QUEUED' } });
+    const raced = service({ ...linkable(), });
+    raced.audit.commit.mockRejectedValue(Object.assign(new Error('x'), { name: 'TransactionCanceledException' }));
+    raced.ddb.getItem.mockImplementationOnce(async () => null).mockImplementationOnce(async () => q);
+    await expect(raced.svc.mark({ ...dto, status: 'skipped' }, ctx, NOW)).rejects.toMatchObject({ response: { code: 'WHATSAPP_NOT_QUEUED' } });
+    await expect(service(linkable(), 'Teacher').svc.mark(dto, ctx, NOW)).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

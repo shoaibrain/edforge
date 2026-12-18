@@ -169,7 +169,7 @@ describe('absence send with the wallet', () => {
     const wallet = new SmsWalletService(ddb);
     jest.spyOn(wallet, 'deliveryAvailable').mockReturnValue(true);
     // A granted consent for the guardian's number, written through the real consent path.
-    const svc = new AbsenceTextsService(ddb, dataScope, audit, wallet);
+    const svc = new AbsenceTextsService(ddb, dataScope, audit, wallet, { send: jest.fn() } as never);
     await svc.recordConsent({ schoolId: SCHOOL, studentId: sid(1), guardianId: 'g-1', channel: 'sms', status: 'granted', evidence: { method: 'signed_form' } }, ctx);
     const consentRow = audit.commit.mock.calls[0]?.[2][0].Put.Item;
     const consents = consentRow ? [consentRow, { ...consentRow, studentId: sid(2) }] : [];
