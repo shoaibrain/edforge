@@ -192,6 +192,14 @@ GET /calendar-feeds/:token
 PATCH /schools/:schoolId/configuration
 GET /academics/audit                   # AcademicAuditAccessGuard delegates to PermissionGuard (reports:view); only ?scope=mine skips it, and the reader then resolves the caller scope at the school and filters changedBy = caller
 
+# #1847 — staff and school documents. Reads are decided in RecordDocumentsService
+# by the D0 document catalog (canReadDocument): the caller's school role from
+# DataScopeService.resolveScope (Parent/Student refused), plus the `self`
+# relation so a teacher or staff member reads their own papers; the accountant
+# reads the tax registration. Writes on these paths carry @RequirePermission.
+GET /academics/staff/:staffId/documents        # catalog read + self relation in the service
+GET /academics/school-documents                # catalog read in the service; owner must be the queried school
+GET /academics/school-documents/expiring       # catalog read in the service; filters to kinds the caller may read
 # ── The caller's own inbox (#1798): acts only on the caller ───────────────────
 # SystemInboxService.party() resolves the caller's role at the school through
 # DataScopeService (403 without one) and reads only the inbox of the party
