@@ -85,6 +85,15 @@ describe('resolver stay windows', () => {
     expect((await r.stayWindowsForFees(S, fees, ctx)).size).toBe(0);
   });
 
+  it('a hand-made earlier period beside a live stay still counts its days', async () => {
+    const r = resolverOver([
+      mk('fs-hostel', 'st1', '2027-01-15', undefined, { residencyId: 'res-2', earlierPeriods: true }),
+      period('fs-hostel', 'st1', '2026-06-01', '2027-01-14'),
+    ]);
+    expect((await r.stayWindowsForStudent(S, 'st1', fees, ctx)).get('fs-hostel')).toEqual([{ from: '2027-01-15' }, { from: '2026-06-01', to: '2027-01-14' }]);
+    expect((await r.stayWindowsForFees(S, fees, ctx)).get('st1')?.get('fs-hostel')).toHaveLength(2);
+  });
+
   it('a soft-deleted row and a row of another student count for nothing', async () => {
     const r = resolverOver([mk('fs-hostel', 'st1', '2027-01-01', undefined, { residencyId: 'x', isActive: false })]);
     expect((await r.stayWindowsForStudent(S, 'st1', fees, ctx)).size).toBe(0);
