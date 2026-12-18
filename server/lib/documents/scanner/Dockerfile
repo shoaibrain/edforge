@@ -19,10 +19,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* /var/lib/clamav/*
 # Build-time self-check: the binaries run, and a definitions set fetched the way the refresh function
 # does (freshclam into a scratch directory) loads, verifies and detects the EICAR test string.
+# The build runs as root, so freshclam must not drop to the clamav user (the scratch dir is root's).
 # The scratch directory and the test file are removed afterwards.
 RUN clamscan --version && freshclam --version \
  && mkdir -p /tmp/selfcheck \
- && printf 'DatabaseDirectory /tmp/selfcheck\nDatabaseMirror database.clamav.net\nMaxAttempts 3\nScriptedUpdates yes\n' > /tmp/selfcheck.conf \
+ && printf 'DatabaseOwner root\nDatabaseDirectory /tmp/selfcheck\nDatabaseMirror database.clamav.net\nMaxAttempts 3\nScriptedUpdates yes\n' > /tmp/selfcheck.conf \
  && freshclam --config-file=/tmp/selfcheck.conf --stdout \
  && printf '%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR' '-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > /tmp/selfcheck.txt \
  && { clamscan --database /tmp/selfcheck --no-summary /tmp/selfcheck.txt > /tmp/selfcheck.out 2>&1; code=$?; cat /tmp/selfcheck.out; \
