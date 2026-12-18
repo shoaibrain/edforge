@@ -16,6 +16,8 @@
 GET /auth/health              # liveness probe
 GET /tenants/lookup           # subdomain -> tenant resolution, used before login
 GET /tenants/verify/:token     # #1858 B4: public paper check from a QR code; signed token, answers school/type/date/status only
+GET /public-inquiries/:token   # public admissions form: unguessable token (only its hash is stored), refused as a bare 404 when revoked or the school is retired, per-school and per-caller caps
+POST /public-inquiries/:token  # public admissions submit: same token gate, honeypot and minimum fill time, 8 KB body limit, per-link, per-school and per-caller caps
 
 # ── Authenticated-only by design (acts only on the caller, no resource to authz) ─
 POST /auth/logout             # ends the caller's own session
