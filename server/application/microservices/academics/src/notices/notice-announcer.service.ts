@@ -19,10 +19,10 @@ const SEND_CAP = 3000;
  * A staff notice is not announced here. The message carries the notice's own
  * title and text, which the school wrote for families; it is sent once per
  * notice (the dedupe key is the notice), and a failure here never fails the
- * publish. A notice scheduled for later is NOT announced: a queued message
- * would keep the text as it stood at scheduling and could not be called back
- * if the school withdrew or edited the notice first. It shows on the board
- * when its time comes.
+ * publish. A notice scheduled for later is announced when its time comes by
+ * the go-live job (notice-go-live.ts), from the notice as it stands then: a
+ * message queued at scheduling time would keep stale text and could not be
+ * called back if the school withdrew or edited the notice first.
  */
 @Injectable()
 export class NoticeAnnouncerService {
@@ -34,21 +34,27 @@ export class NoticeAnnouncerService {
     private readonly systemMessages: SystemMessagesService,
   ) {}
 
+  /** Announces a notice that is live now. A failure is logged and never thrown: it must not fail a publish. */
   async announce(notice: NoticeEntity, context: RequestContext, now: Date = new Date()): Promise<void> {
-    if (notice.audience === 'staff' || notice.status !== 'published') return;
-    if (notice.publishAt && new Date(notice.publishAt) > now) return;
     try {
-      const recipients = await this.recipients(notice, context, now);
-      for (let i = 0; i * SEND_CAP < recipients.length; i++) {
-        await this.systemMessages.send({ tenantId: context.tenantId }, {
-          schoolId: notice.schoolId, source: 'notices.published', dedupeKey: `${notice.noticeId}:${i}`, category: 'notice',
-          recipients: recipients.slice(i * SEND_CAP, (i + 1) * SEND_CAP),
-          title: notice.title.slice(0, 120), body: notice.body.slice(0, 1000), link: `/notices/${notice.noticeId}`,
-          channels: ['in_app', 'push'],
-        });
-      }
+      await this.announceOrThrow(notice, context, now);
     } catch (err) {
       this.logger.warn({ action: 'notices.announce_failed', noticeId: notice.noticeId, error: err instanceof Error ? err.message : 'unknown' });
+    }
+  }
+
+  /** The same, but a failure throws so the go-live job is retried; the dedupe key makes a retry safe. */
+  async announceOrThrow(notice: NoticeEntity, context: RequestContext, now: Date = new Date()): Promise<void> {
+    if (notice.audience === 'staff' || notice.status !== 'published') return;
+    if (notice.publishAt && new Date(notice.publishAt) > now) return;
+    const recipients = await this.recipients(notice, context, now);
+    for (let i = 0; i * SEND_CAP < recipients.length; i++) {
+      await this.systemMessages.send({ tenantId: context.tenantId }, {
+        schoolId: notice.schoolId, source: 'notices.published', dedupeKey: `${notice.noticeId}:${i}`, category: 'notice',
+        recipients: recipients.slice(i * SEND_CAP, (i + 1) * SEND_CAP),
+        title: notice.title.slice(0, 120), body: notice.body.slice(0, 1000), link: `/notices/${notice.noticeId}`,
+        channels: ['in_app', 'push'],
+      });
     }
   }
 

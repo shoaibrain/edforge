@@ -22,6 +22,8 @@ import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-re
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PushAdapter } from './messaging/push/push-adapter';
+import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
+import { NoticeAnnouncerService } from './notices/notice-announcer.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
 
@@ -197,6 +199,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const letters = new GradeLetterRederiver(ddb);
   const scheduledClasswork = new ScheduledClassworkPublisher(ddb);
   const fanout = new MessageFanout(new MessagingQueue());
+  const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -218,6 +221,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // ACAD-8.B08 — a scheduled classwork item is published when due.
     [PUBLISH_SCHEDULED_CLASSWORK]: async (item) => {
       await scheduledClasswork.handle(item);
+    },
+    // #1798 — a scheduled notice is announced to families when it goes live.
+    [NOTICE_GO_LIVE]: async (item) => {
+      await noticeGoLive.handle(item);
     },
     // #1798 — one send becomes its delivery chunks on the messaging queue.
     [MESSAGE_FANOUT]: async (item) => {

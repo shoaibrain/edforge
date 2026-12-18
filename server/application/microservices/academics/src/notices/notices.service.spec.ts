@@ -93,6 +93,45 @@ describe('NoticesService (#1779)', () => {
     expect(announcer.announce).not.toHaveBeenCalled();
   });
 
+  describe('go-live announcement for a scheduled notice', () => {
+    const later = '2026-12-30T03:00:00.000Z';
+    const outboxOf = (items: any[]) => items.filter((i) => i.Put?.Item?.entityType === 'OUTBOX').map((i) => i.Put.Item);
+
+    it('writes the go-live job with the notice, due at its publish time, and announces nothing now', async () => {
+      const { service, audit, announcer } = setup(principalScope);
+      const out = await service.create(SCHOOL, { ...post, publishAt: later }, ctx('Principal', 'principal-1'));
+      const jobs = outboxOf(audit.commit.mock.calls[0][2]);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toMatchObject({ kind: 'NOTICE_GO_LIVE', nextAttemptAt: later, payload: { schoolId: SCHOOL, noticeId: out.noticeId, publishAt: later } });
+      expect(announcer.announce).toHaveBeenCalledTimes(1);
+    });
+
+    it('writes no job for a notice live now, a draft, or a staff notice', async () => {
+      const a = setup(principalScope);
+      await a.service.create(SCHOOL, post, ctx('Principal', 'principal-1'));
+      const b = setup(principalScope);
+      await b.service.create(SCHOOL, { ...post, publish: false, publishAt: later }, ctx('Principal', 'principal-1'));
+      const c = setup(principalScope);
+      await c.service.create(SCHOOL, { ...post, audience: 'staff', publishAt: later }, ctx('Principal', 'principal-1'));
+      for (const t of [a, b, c]) expect(outboxOf(t.audit.commit.mock.calls[0][2])).toHaveLength(0);
+    });
+
+    it('writes a job when a draft is published for later or a scheduled time changes, not on a plain edit', async () => {
+      const draft = setup(principalScope, { stored: notice({ status: 'draft', publishAt: undefined }) });
+      await draft.service.update(SCHOOL, NOTICE, { action: 'publish', publishAt: later, version: 1 }, ctx('Principal'));
+      expect(outboxOf(draft.audit.commit.mock.calls[0][2])).toHaveLength(1);
+
+      const scheduled = notice({ status: 'published', publishAt: later });
+      const resched = setup(principalScope, { stored: scheduled });
+      await resched.service.update(SCHOOL, NOTICE, { publishAt: '2026-12-31T03:00:00.000Z', version: 1 }, ctx('Principal'));
+      expect(outboxOf(resched.audit.commit.mock.calls[0][2])[0].payload.publishAt).toBe('2026-12-31T03:00:00.000Z');
+
+      const edit = setup(principalScope, { stored: scheduled });
+      await edit.service.update(SCHOOL, NOTICE, { title: 'Fixed typo', version: 1 }, ctx('Principal'));
+      expect(outboxOf(edit.audit.commit.mock.calls[0][2])).toHaveLength(0);
+    });
+  });
+
   it('refuses a guardian or a teacher who tries to post', async () => {
     await expect(setup(guardianScope).service.create(SCHOOL, post, ctx('Parent'))).rejects.toBeInstanceOf(ForbiddenException);
     await expect(setup(teacherScope).service.create(SCHOOL, post, ctx('Teacher'))).rejects.toBeInstanceOf(ForbiddenException);
