@@ -42,6 +42,7 @@ import {
   getSchoolRegionForCountry,
 } from '../common/entities/department.entity';
 import { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
+import type { AcademicYear } from '../common/entities/academic-year.entity';
 import {
   EntityKeyBuilder,
   RequestContext,
@@ -686,6 +687,7 @@ export class SchoolsService {
     limit: number = 50,
     leaId?: string,
     statuses?: readonly SchoolStatus[],
+    options: { cursor?: string; includeCurrentYear?: boolean } = {},
   ): Promise<PaginatedResult<SchoolResponseDto>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
@@ -697,9 +699,16 @@ export class SchoolsService {
       filterParts.push('localEducationAgencyId = :leaId');
       exprValues[':leaId'] = leaId;
     }
+    // #1569 BA15: the year rows come from the same partition read, so a current-year
+    // summary per school costs no extra queries.
+    let filterExpression = filterParts.join(' AND ');
+    if (options.includeCurrentYear) {
+      filterExpression = `(${filterExpression}) OR entityType = :yearType`;
+      exprValues[':yearType'] = 'ACADEMIC_YEAR';
+    }
 
     // Paginate through all DynamoDB pages to collect every school.
-    const allSchools: School[] = [];
+    const allRows: Array<School | AcademicYear> = [];
     let exclusiveStartKey: Record<string, any> | undefined;
 
     do {
@@ -707,13 +716,13 @@ export class SchoolsService {
         client,
         context.tenantId,
         'SCHOOL#',
-        filterParts.join(' AND '),
+        filterExpression,
         exprValues,
         undefined,
         undefined, // no DynamoDB Limit — avoids filter starvation
         exclusiveStartKey
       );
-      allSchools.push(...result.items);
+      allRows.push(...(result.items as Array<School | AcademicYear>));
       exclusiveStartKey = result.lastEvaluatedKey
         ? JSON.parse(Buffer.from(result.lastEvaluatedKey, 'base64').toString())
         : undefined;
@@ -723,6 +732,13 @@ export class SchoolsService {
     // and `hasMore` describe what this caller may actually see. Filtering
     // after the slice would leak the existence of other schools through the
     // counts even while withholding their rows.
+    const allSchools = allRows.filter((r): r is School => r.entityType === 'SCHOOL');
+    const currentYears = new Map<string, AcademicYear>();
+    for (const row of allRows) {
+      if (row.entityType === 'ACADEMIC_YEAR' && (row as AcademicYear).isCurrent === true && (row as { isActive?: boolean }).isActive !== false) {
+        currentYears.set((row as AcademicYear).schoolId, row as AcademicYear);
+      }
+    }
     const readable = await this.resolveReadableSchoolIds(context);
     // R4B-8 — archived schools are hidden unless `?status=` names them.
     const wanted = (status: SchoolStatus | undefined) =>
@@ -731,13 +747,34 @@ export class SchoolsService {
       s => (readable === null || readable.has(s.schoolId)) && wanted(s.status),
     );
 
-    // Application-level pagination
-    const hasMore = visibleSchools.length > limit;
-    const returnSchools = hasMore ? visibleSchools.slice(0, limit) : visibleSchools;
+    // Application-level pagination. The cursor is the last school id returned, over the
+    // list in school-id order, so a page boundary survives schools being added or removed.
+    visibleSchools.sort((a, b) => (a.schoolId < b.schoolId ? -1 : a.schoolId > b.schoolId ? 1 : 0));
+    let after = 0;
+    if (options.cursor) {
+      let lastId: string;
+      try {
+        lastId = Buffer.from(options.cursor, 'base64').toString('utf8');
+      } catch {
+        lastId = '';
+      }
+      if (!lastId) throw new BadRequestException({ code: 'INVALID_CURSOR', message: 'cursor is not valid' });
+      after = visibleSchools.findIndex((s) => s.schoolId > lastId);
+      if (after < 0) after = visibleSchools.length;
+    }
+    const rest = visibleSchools.slice(after);
+    const hasMore = rest.length > limit;
+    const returnSchools = hasMore ? rest.slice(0, limit) : rest;
+    const withYear = (s: School): SchoolResponseDto => {
+      const dto = withListLogo(s);
+      if (!options.includeCurrentYear) return dto;
+      const y = currentYears.get(s.schoolId);
+      return { ...dto, currentYear: y ? { yearId: y.yearId, name: y.name, status: y.status, startDate: y.startDate, endDate: y.endDate } : null };
+    };
 
     return {
-      items: returnSchools.map(s => withListLogo(s)),
-      lastEvaluatedKey: undefined,
+      items: returnSchools.map(withYear),
+      lastEvaluatedKey: hasMore ? Buffer.from(returnSchools[returnSchools.length - 1].schoolId, 'utf8').toString('base64') : undefined,
       hasMore,
     };
   }

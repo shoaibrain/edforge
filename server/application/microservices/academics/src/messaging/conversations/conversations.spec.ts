@@ -5,6 +5,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, type ExecutionContext } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import { ConversationsController } from './conversations.controller';
 import { ConversationsFlagGuard } from './conversations-flag.guard';
 import { CONVERSATION_IDLE_HIDE_DAYS, CONVERSATION_PAGE, ConversationsService } from './conversations.service';
@@ -71,16 +72,34 @@ function fakeDdb() {
   return { ddb, rows };
 }
 
-function build(opts: { party?: string; staffAtSchool?: Set<string> } = {}) {
+const STUDENT = sid(50);
+const OTHER_CHILD = sid(51);
+const G1 = sid(60);
+const G2 = sid(61);
+
+function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?: string[]; teachers?: Set<string> } = {}) {
   const { ddb, rows } = fakeDdb();
+  const k = (e: string) => `${TENANT}|${e}`;
+  const student = (id: string, firstName: string) => ({
+    tenantId: TENANT, entityKey: EntityKeyBuilder.student(id), studentId: id, firstName, lastName: 'Rai', status: 'active',
+    guardians: [{ userId: G1, firstName: 'Gita', lastName: 'Rai' }, { userId: G2, firstName: 'Hari', lastName: 'Rai' }, { firstName: 'No', lastName: 'Login' }],
+  });
+  rows.set(k(EntityKeyBuilder.student(STUDENT)), student(STUDENT, 'Sam') as never);
+  rows.set(k(EntityKeyBuilder.student(OTHER_CHILD)), student(OTHER_CHILD, 'Tia') as never);
   const party = { party: jest.fn().mockResolvedValue(opts.party ?? ME) };
+  const scope = { studentIds: opts.studentIds ?? [] };
+  const dataScope = { resolveScope: jest.fn(async () => scope) };
+  const teachers = { set: opts.teachers ?? new Set<string>() };
+  const childTeachers = { teachingStaffIds: jest.fn(async () => teachers.set) };
   const staffAt = opts.staffAtSchool ?? new Set([sid(1), sid(2), sid(3), sid(4)]);
   const identity = {
     getStaffIfExists: jest.fn(async (id: string) => (staffAt.has(id) ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Teacher', primarySchoolId: SCHOOL, employmentStatus: 'Active' } : null)),
   };
   const systemMessages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
-  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never);
-  return { svc, rows, ddb, party, identity, systemMessages };
+  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never);
+  /** Acts as someone else on the next calls. */
+  const as = (p: string, studentIds: string[] = []) => { party.party.mockResolvedValue(p); scope.studentIds = studentIds; };
+  return { svc, rows, ddb, party, identity, systemMessages, scope, teachers, childTeachers, as };
 }
 
 const startDirect = (svc: ConversationsService, other = 2, n = 1, now = T0) =>
@@ -130,9 +149,9 @@ describe('starting a conversation', () => {
     const { svc } = build();
     await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(1) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
     await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(99) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
-    await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'guardian', id: sid(5) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(ForbiddenException);
-    const parent = build({ party: `guardian:${sid(7)}` });
-    await expect(startDirect(parent.svc)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'guardian', id: G1 }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
+    const parent = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+    await expect(startDirect(parent.svc)).rejects.toBeInstanceOf(BadRequestException);
     const none = build();
     none.party.party.mockResolvedValue(undefined);
     await expect(startDirect(none.svc)).rejects.toBeInstanceOf(NotFoundException);
@@ -290,5 +309,93 @@ describe('ConversationsFlagGuard', () => {
 
   it('the controller applies the sign-in guard, then the flag guard, to every route', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, ConversationsController)).toEqual([JwtAuthGuard, ConversationsFlagGuard]);
+  });
+});
+
+describe('families and students', () => {
+  const T = sid(2); // a teacher of the child
+  const startFamily = (svc: ConversationsService, other: { kind: 'staff' | 'guardian' | 'student'; id: string }, studentId: string | undefined, n = 1) =>
+    svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [other], studentId, text: 'Hello', clientMessageId: cid(n) }, context(), T0);
+  const family = () => build({ party: `guardian:${G1}`, studentIds: [STUDENT], teachers: new Set([T]) });
+
+  it('a guardian messages a teacher of their child, about that child; the child is not added', async () => {
+    const { svc, systemMessages } = family();
+    const r = await startFamily(svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.studentId).toBe(STUDENT);
+    expect(r.conversation.members.map((m) => m.party)).toEqual([{ kind: 'guardian', id: G1 }, { kind: 'staff', id: T }]);
+    expect(systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`staff:${T}`], body: 'New message' });
+  });
+
+  it('refuses a child who is not theirs, a teacher who does not teach the child, and a missing child', async () => {
+    const { svc, teachers } = family();
+    await expect(startFamily(svc, { kind: 'staff', id: T }, OTHER_CHILD)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_YOUR_CHILD' } });
+    await expect(startFamily(svc, { kind: 'staff', id: T }, undefined)).rejects.toMatchObject({ response: { code: 'CONVERSATION_STUDENT_REQUIRED' } });
+    teachers.set = new Set([sid(3)]);
+    await expect(startFamily(svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+  });
+
+  it('a student messages their own teacher; each guardian with a login watches read-only and is not pushed', async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
+    const r = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id).sort()).toEqual([G1, G2].sort());
+    expect(h.systemMessages.send.mock.calls[0][1].recipients).toEqual([`staff:${T}`]);
+    const id = r.conversation.conversationId;
+    h.as(`guardian:${G2}`, [STUDENT]);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('g2'), T0)).items[0]).toMatchObject({ readOnly: true, unread: 1 });
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('g2'))).items).toHaveLength(1);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context('g2'));
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context('g2'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_READ_ONLY' } });
+    h.as(`staff:${T}`);
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'Hi Sam', clientMessageId: cid(10) }, context('t'), T0);
+    expect(h.systemMessages.send.mock.calls[1][1].recipients).toEqual([`student:${STUDENT}`]);
+  });
+
+  it('a teacher of the child messages the child or one of their guardians, and no one else', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    expect((await startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).conversation.members[1].label).toBe('Gita Rai');
+    await startFamily(h.svc, { kind: 'student', id: STUDENT }, STUDENT, 2);
+    await expect(startFamily(h.svc, { kind: 'guardian', id: sid(77) }, STUDENT, 3)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(h.svc, { kind: 'student', id: OTHER_CHILD }, STUDENT, 4)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    h.teachers.set = new Set();
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 5)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+  });
+
+  it('families and students never message each other, a group is staff only, and office is not open yet', async () => {
+    const g = family();
+    await expect(startFamily(g.svc, { kind: 'student', id: STUDENT }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(g.svc, { kind: 'guardian', id: G2 }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(g.svc.start({ schoolId: SCHOOL, kind: 'group', title: 'x', parties: [{ kind: 'staff', id: T }, { kind: 'staff', id: sid(3) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATIONS_STAFF_ONLY' } });
+    const s = build({ party: `student:${STUDENT}`, studentIds: [STUDENT] });
+    await expect(startFamily(s.svc, { kind: 'guardian', id: G1 }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(s.svc, { kind: 'student', id: STUDENT }, STUDENT)).rejects.toBeDefined();
+  });
+
+  it('is one conversation per pair and child: a second start adds to it, another child starts another', async () => {
+    const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT, OTHER_CHILD], teachers: new Set([T]) });
+    const a = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT, 1);
+    const b = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT, 2);
+    const c = await startFamily(h.svc, { kind: 'staff', id: T }, OTHER_CHILD, 3);
+    expect(b.conversation.conversationId).toBe(a.conversation.conversationId);
+    expect(c.conversation.conversationId).not.toBe(a.conversation.conversationId);
+  });
+
+  it('a guardian who is no longer linked to the child loses the list entry, the history and the right to write', async () => {
+    const h = family();
+    const id = (await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).conversation.conversationId;
+    h.as(`guardian:${G1}`, []);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context(), T0)).items).toEqual([]);
+    await expect(h.svc.messages(id, { schoolId: SCHOOL }, context())).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context(), T0)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context())).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('a teacher who stops teaching the child can read the history but not write', async () => {
+    const h = family();
+    const id = (await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).conversation.conversationId;
+    h.as(`staff:${T}`);
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'reply', clientMessageId: cid(8) }, context('t'), T0);
+    h.teachers.set = new Set();
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context('t'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('t'))).items).toHaveLength(2);
   });
 });

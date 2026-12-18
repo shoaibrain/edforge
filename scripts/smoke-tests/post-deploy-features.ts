@@ -205,7 +205,7 @@ async function noticesWrite(api: Api, c: Ctx): Promise<Check[]> {
 async function ptmWrite(api: Api, c: Ctx): Promise<Check[]> {
   const q = { schoolId: c.schoolId };
   const out: Check[] = [];
-  // A draft a year ahead: families never see a meeting that is not opened.
+  // A draft a year ahead: families never see a meeting that is not opened. A draft cannot be closed and there is no delete, so clean-up retitles it and leaves it a draft.
   const date = new Date(Date.parse(`${c.today}T00:00:00Z`) + 365 * 86_400_000).toISOString().slice(0, 10);
   const created = await api.post<{ ptmId?: string; version?: number }>('/academics/ptm', { title: `QA ${c.runId}`, date, open: false }, q);
   out.push(check('ptm', 'POST /ptm (draft a year ahead)', created));
@@ -217,7 +217,7 @@ async function ptmWrite(api: Api, c: Ctx): Promise<Check[]> {
       out.push(check('ptm', 'GET /ptm/{ptmId}', got));
       version = got.body?.version ?? version;
     } finally {
-      out.push(check('ptm', 'PATCH /ptm/{ptmId} close (clean-up)', await api.patch(`/academics/ptm/${id}`, { action: 'close', version }, q)));
+      out.push(check('ptm', 'PATCH /ptm/{ptmId} retire the draft (clean-up)', await api.patch(`/academics/ptm/${id}`, { title: `QA ${c.runId} retired`, version }, q)));
     }
   }
   return out;
@@ -335,6 +335,19 @@ export const FEATURES: readonly Feature[] = [
       },
       { method: 'GET', path: '/tenants/sign-in-config', query: { subdomain: 'Not A Slug!' }, anonymous: true, expect: [400] },
     ],
+  },
+  {
+    key: 'student-photo', step: 'F', title: 'Student photo read and own-photo upload (routes only; no file is sent)', prs: '#2241, #2269',
+    // 404 (no photo yet) and 409 (flag off) are fine; a body that is refused proves the upload route is deployed.
+    probes: [
+      { method: 'GET', path: '/academics/students/{studentId}/photo', query: { ...school, size: '96' }, expect: [200, 302, 404, 409], needsStudent: true },
+      { method: 'POST', path: '/academics/students/{studentId}/photo', query: school, body: () => ({}), expect: [400, 403, 409], needsStudent: true },
+    ],
+  },
+  {
+    key: 'grade-sheet-batch', step: 'F', title: 'Class grade-sheet print (an empty body is refused; nothing is issued)', prs: '#2296',
+    offCodes: ['RESULT_PAPERS_DISABLED'],
+    probes: [{ method: 'POST', path: '/academics/sections/{missing}/grade-sheets', query: school, body: () => ({}), expect: [400, 403] }],
   },
   {
     key: 'missing-papers', step: 'F', title: 'Documents on file per student for the missing-papers report', prs: '#2097',
