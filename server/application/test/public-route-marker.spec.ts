@@ -16,15 +16,24 @@ function controllers(dir: string): string[] {
   });
 }
 
-function markedRoutes(): string[] {
-  const out: string[] = [];
+interface Marked { routes: string[]; markers: number; classLevel: boolean }
+
+// Reads each run of consecutive decorators, in either order, and pairs a
+// @PublicRoute() with the HTTP method decorator in the same run.
+function markedRoutes(): Marked {
+  const out: Marked = { routes: [], markers: 0, classLevel: false };
   for (const file of controllers(path.join(APP, 'microservices'))) {
     const src = fs.readFileSync(file, 'utf8');
+    out.markers += (src.match(/@PublicRoute\(/g) ?? []).length;
     const prefix = /@Controller\(\s*'([^']*)'\s*\)/.exec(src)?.[1] ?? '';
-    const re = /@PublicRoute\(\)\s*((?:@\w+\([^)]*\)\s*)*?)@(Get|Post|Put|Patch|Delete)\(\s*(?:'([^']*)')?\s*\)/g;
-    for (let m = re.exec(src); m; m = re.exec(src)) {
-      const route = ['', prefix, m[3] ?? ''].join('/').replace(/\/+/g, '/').replace(/\/$/, '').replace(/:(\w+)/g, '{$1}');
-      out.push(`${m[2].toLowerCase()} ${route}`);
+    const run = /(?:@\w+\((?:[^()]|\([^()]*\))*\)\s*)+/g;
+    for (let r = run.exec(src); r; r = run.exec(src)) {
+      if (!r[0].includes('@PublicRoute(')) continue;
+      if (/^\s*(?:export\s+)?(?:abstract\s+)?class\b/.test(src.slice(r.index + r[0].length))) out.classLevel = true;
+      const m = /@(Get|Post|Put|Patch|Delete)\(\s*(?:'([^']*)')?\s*\)/.exec(r[0]);
+      if (!m) continue;
+      const route = ['', prefix, m[2] ?? ''].join('/').replace(/\/+/g, '/').replace(/\/$/, '').replace(/:(\w+)/g, '{$1}');
+      out.routes.push(`${m[1].toLowerCase()} ${route}`);
     }
   }
   return out;
@@ -41,11 +50,15 @@ function noSecurityOps(): Set<string> {
 }
 
 describe('@PublicRoute only marks routes served without an authorizer', () => {
-  const marked = markedRoutes();
+  const found = markedRoutes();
   it('finds the marked routes', () => {
-    expect(marked.length).toBeGreaterThanOrEqual(3);
+    expect(found.routes.length).toBeGreaterThanOrEqual(3);
   });
-  it.each(marked)('%s has no security in tenant-api-prod.json', (route) => {
+  it('every marker is paired with a route method, and none is class-level', () => {
+    expect(found.classLevel).toBe(false);
+    expect(found.routes.length).toBe(found.markers);
+  });
+  it.each(found.routes)('%s has no security in tenant-api-prod.json', (route) => {
     expect(noSecurityOps().has(route)).toBe(true);
   });
 });
