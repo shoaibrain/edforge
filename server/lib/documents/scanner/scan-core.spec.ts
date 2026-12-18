@@ -1,4 +1,4 @@
-import { decodeS3Key, isScannable, tagFor, verdictFromExit, MAX_SCAN_BYTES, isPatchedDatabase } from './scan-core';
+import { taggingStringFor, tagSetFor, decodeS3Key, isScannable, tagFor, verdictFromExit, MAX_SCAN_BYTES, isPatchedDatabase } from './scan-core';
 
 describe('document scan decisions (#1842)', () => {
   it('scans originals under a tenant documents prefix only', () => {
@@ -35,5 +35,19 @@ describe('isPatchedDatabase', () => {
     expect(isPatchedDatabase(head('X', 'X'))).toBe(true);
     expect(isPatchedDatabase(head('0123456789abcdef0123456789abcdef', 'MEUCIQ'))).toBe(false);
     expect(isPatchedDatabase(Buffer.from('not a database'))).toBe(false);
+  });
+});
+
+describe('message attachment tags (#1798 M6)', () => {
+  const msg = 'tenants/t1/documents/messages/s/c/a';
+  it('a conversation attachment, and its derived files, carry the lifecycle tag with the scan result', () => {
+    expect(tagSetFor(msg, 'clean')).toEqual([{ Key: 'scan', Value: 'clean' }, { Key: 'lifecycle', Value: 'conv-attachments' }]);
+    expect(taggingStringFor(`${msg.replace('/a', '')}/derived/a/thumb.jpg`, 'clean')).toBe('scan=clean&lifecycle=conv-attachments');
+    expect(taggingStringFor(msg, 'clean', { len: '5' })).toBe('scan=clean&lifecycle=conv-attachments&len=5');
+  });
+
+  it('any other document gets the scan tag alone', () => {
+    expect(tagSetFor('tenants/t1/documents/staff/x', 'infected')).toEqual([{ Key: 'scan', Value: 'infected' }]);
+    expect(taggingStringFor('tenants/t1/documents/staff/x', 'clean')).toBe('scan=clean');
   });
 });

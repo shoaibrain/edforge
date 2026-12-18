@@ -362,6 +362,18 @@ describe('#1947 residential stay periods', () => {
     expect(row('s-1', 'fs-transport')).toMatchObject({ status: 'active', effectiveFrom: '2026-04-01' });
   });
 
+  it('a transport period sent again with an earlier start moves the row\'s start and reopens it', async () => {
+    const { service, row } = harness();
+    const base = { feeType: 'transport' as const, checkFeeStructureIds: [] };
+    await service.applyStayPeriods(SCHOOL_ID, { ...base, periods: [{ ...open('s-1', 'fs-transport', '2027-01-05', 'p-1'), effectiveTo: '2027-01-04' }] }, ctx);
+    expect(row('s-1', 'fs-transport')).toMatchObject({ status: 'ended', effectiveFrom: '2027-01-05', effectiveTo: '2027-01-04' });
+    expect(await service.applyStayPeriods(SCHOOL_ID, { ...base, periods: [open('s-1', 'fs-transport', '2026-12-28', 'p-1')] }, ctx)).toEqual({ changed: 1, unchanged: 0 });
+    const r: any = row('s-1', 'fs-transport');
+    expect(r).toMatchObject({ status: 'active', effectiveFrom: '2026-12-28' });
+    expect(r.effectiveTo).toBeUndefined();
+    expect(assignmentCovers(r, '2027-01-01')).toBe(true);
+  });
+
   it('refuses to open a period for a student the school does not have, writing nothing', async () => {
     const { service, row } = harness();
     await expect(service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: [], periods: [open('s-1', 'fs-hostel', '2026-04-01'), open('s-other', 'fs-hostel', '2026-04-01', R2)] }, ctx))
