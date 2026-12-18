@@ -252,8 +252,9 @@ export class ConversationsService {
             Update: {
               TableName: this.ddb.getTableName(),
               Key: { tenantId, entityKey: conv.entityKey },
-              UpdateExpression: 'SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, ttl = :ttl',
+              UpdateExpression: 'SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl',
               ConditionExpression: 'lastSeq = :cur',
+              ExpressionAttributeNames: { '#ttl': 'ttl' },
               ExpressionAttributeValues: { ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ttl': expiresAt(at) },
             },
           },
@@ -263,8 +264,9 @@ export class ConversationsService {
             Update: {
               TableName: this.ddb.getTableName(),
               Key: { tenantId, entityKey: own.entityKey },
-              UpdateExpression: 'SET lastReadSeq = :next, ttl = :ttl',
+              UpdateExpression: 'SET lastReadSeq = :next, #ttl = :ttl',
               ConditionExpression: 'attribute_exists(entityKey)',
+              ExpressionAttributeNames: { '#ttl': 'ttl' },
               ExpressionAttributeValues: { ':next': seq, ':ttl': expiresAt(at) },
             },
           },
@@ -307,10 +309,12 @@ export class ConversationsService {
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(dto.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     if (dto.seq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_SEQ_INVALID', message: 'That message does not exist' });
+    const ttl = expiresAt(new Date().toISOString());
     try {
-      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET lastReadSeq = :seq', { ':seq': dto.seq }, 'lastReadSeq < :seq');
+      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET lastReadSeq = :seq, #ttl = :ttl', { ':seq': dto.seq, ':ttl': ttl }, 'lastReadSeq < :seq', { '#ttl': 'ttl' });
     } catch (err) {
-      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') throw err; // already at or past this message
+      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') throw err;
+      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET #ttl = :ttl', { ':ttl': ttl }, 'attribute_exists(entityKey)', { '#ttl': 'ttl' });
     }
     return { read: true };
   }

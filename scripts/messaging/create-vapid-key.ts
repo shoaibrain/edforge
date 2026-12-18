@@ -13,6 +13,9 @@
  * (`push_not_configured`) and the in-app inbox is unaffected.
  */
 import { spawnSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { generateVapidKeyPair } from '../../server/application/microservices/academics/src/messaging/push/web-push';
 import { VAPID_PARAM_NAME } from '../../server/application/microservices/academics/src/messaging/push/vapid-keys';
 
@@ -26,19 +29,28 @@ export function putParameterInput(pair: { publicKey: string; privateKey: string 
   });
 }
 
-function main(): number {
+export function main(): number {
   const pair = generateVapidKeyPair();
-  // The value goes to the AWS CLI on stdin, never on the command line or the screen.
-  const res = spawnSync('aws', ['ssm', 'put-parameter', '--cli-input-json', 'file:///dev/stdin'], { input: putParameterInput(pair), encoding: 'utf8' });
+  // The value goes to the AWS CLI through a private temp file (mode 0600 in a 0700 directory), never on
+  // the command line or the screen. /dev/stdin is refused by the CLI's file reader on macOS.
+  const dir = mkdtempSync(join(tmpdir(), 'edforge-vapid-'));
+  const file = join(dir, 'put-parameter.json');
+  let res: ReturnType<typeof spawnSync>;
+  try {
+    writeFileSync(file, putParameterInput(pair), { mode: 0o600 });
+    res = spawnSync('aws', ['ssm', 'put-parameter', '--cli-input-json', `file://${file}`], { encoding: 'utf8' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   if (res.status === 0) {
     console.log(`Created ${VAPID_PARAM_NAME}. Public key (safe to share): ${pair.publicKey}`);
     return 0;
   }
-  if (/ParameterAlreadyExists/.test(res.stderr ?? '')) {
+  if (/ParameterAlreadyExists/.test(String(res.stderr ?? ''))) {
     console.error(`${VAPID_PARAM_NAME} already exists. Not replaced: replacing it would stop every subscribed device.`);
     return 2;
   }
-  console.error((res.stderr ?? '').split('\n').filter((l) => !/Value/i.test(l)).join('\n') || 'aws ssm put-parameter failed');
+  console.error(String(res.stderr ?? '').split('\n').filter((l) => !/Value/i.test(l)).join('\n') || 'aws ssm put-parameter failed');
   return 1;
 }
 
