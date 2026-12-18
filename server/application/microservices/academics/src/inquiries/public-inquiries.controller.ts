@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpStatus, Param, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { PublicRoute } from '@app/auth';
 import { publicInquirySubmitSchema } from '@aibrains/shared-types';
 import { InquiryPublicLinkService } from './inquiry-public-link.service';
 
@@ -20,6 +21,7 @@ export class PublicInquiriesController {
   constructor(private readonly publicLink: InquiryPublicLinkService) {}
 
   @Get(':token')
+  @PublicRoute()
   async form(@Param('token') token: string, @Res() res: Response): Promise<void> {
     headers(res);
     try {
@@ -32,6 +34,7 @@ export class PublicInquiriesController {
   }
 
   @Post(':token')
+  @PublicRoute()
   async submit(@Param('token') token: string, @Body() body: unknown, @Req() req: Request, @Res() res: Response): Promise<void> {
     headers(res);
     if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES) {

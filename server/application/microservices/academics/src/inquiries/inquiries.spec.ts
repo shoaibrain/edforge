@@ -6,6 +6,7 @@ import { addInquiryActivitySchema, createInquirySchema, publicInquirySubmitSchem
 import { InquiriesService, type Inquiry } from './inquiries.service';
 import { InquiryPublicLinkService, INQLINK_PARTITION, PUBLIC_FORM_ACTOR, hashToken } from './inquiry-public-link.service';
 import { PublicInquiriesController } from './public-inquiries.controller';
+import { PUBLIC_ROUTE_KEY } from '@app/auth';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler, followUpDueAt, inquiryFollowUpItem } from './inquiry-follow-up';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -407,6 +408,10 @@ describe('#1938 public inquiry link', () => {
     expect(await none.svc.submit(TOKEN, body, 'ip')).toBe('not-found');
     expect(none.ddb.atomicIncrement).not.toHaveBeenCalled();
     expect(publicInquirySubmitSchema.safeParse({ ...body, source: 'x' }).success).toBe(false);
+  });
+
+  it('both public handlers carry @PublicRoute so the token-derived guards skip them', () => {
+    for (const m of ['form', 'submit']) expect(Reflect.getMetadata(PUBLIC_ROUTE_KEY, PublicInquiriesController.prototype[m])).toBe(true);
   });
 
   it('the public controller answers by hand: bare 404, 400 fields, 429, 202, no-store', async () => {
