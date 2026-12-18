@@ -296,7 +296,7 @@ describe('#1938 public inquiry link', () => {
   const tokenRow = (over: Record<string, unknown> = {}) => ({ tenantId: INQLINK_PARTITION, entityKey: `TOKEN#${hashToken(TOKEN)}`, entityType: 'INQUIRY_LINK_TOKEN', linkTenantId: 't', schoolId: SCHOOL, schoolName: 'Scoggins', grades: ['1', '2', '3'], createdAt: 'x', ...over });
   const body = { child: { givenName: 'Aarav', familyName: 'Shrestha' }, gradeSought: '3', guardian: { name: 'Sita', phone: '980-000-0001' }, elapsedMs: 20_000 };
 
-  function build(rows: Record<string, any>, opts: { counts?: [number, number]; open?: unknown[]; school?: any; scope?: any } = {}) {
+  function build(rows: Record<string, any>, opts: { counts?: [number, number, number]; open?: unknown[]; school?: any; scope?: any; identity?: Record<string, any> } = {}) {
     let n = 0;
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({ tenant: true }),
@@ -305,13 +305,16 @@ describe('#1938 public inquiry link', () => {
       getItem: jest.fn(async (_c: unknown, pk: string, key: string) => rows[`${pk}|${key}`] ?? null),
       putItem: jest.fn().mockResolvedValue(undefined),
       updateItem: jest.fn().mockResolvedValue(undefined),
-      atomicIncrement: jest.fn(async () => (opts.counts ?? [1, 1])[n++ % 2]),
+      atomicIncrement: jest.fn(async () => (opts.counts ?? [1, 1, 1])[n++ % 3]),
       query: jest.fn().mockResolvedValue({ items: opts.open ?? [], hasMore: false }),
     };
     const scope: any = { resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'school' }) };
     const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
     const identity: any = { getSchool: jest.fn().mockResolvedValue(opts.school === undefined ? { name: 'Scoggins', enabledGradeLevels: ['1', '2'], status: 'active' } : opts.school) };
-    return { svc: new InquiryPublicLinkService(ddb, scope, audit, identity), ddb, audit, identity };
+    const svc = new InquiryPublicLinkService(ddb, scope, audit, identity);
+    const identityRows = { [`SCHOOL#${SCHOOL}`]: { status: 'active' }, METADATA: { status: 'active' }, ...opts.identity };
+    svc.identityRead = jest.fn(async (_t: string, key: string) => identityRows[key]);
+    return { svc, ddb, audit, identity };
   }
 
   it('makes a link storing only the hash, rotates it and revokes it; flag off or a class-only caller is refused', async () => {
@@ -354,6 +357,24 @@ describe('#1938 public inquiry link', () => {
     expect(await build({ [key]: tokenRow() }).svc.form(TOKEN)).toBeNull();
   });
 
+  it('a school archived or gone after the link was made, or a deprovisioned tenant, reads as not found', async () => {
+    flags(ON);
+    const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
+    const live = build({ [key]: tokenRow() });
+    expect(await live.svc.form(TOKEN)).not.toBeNull();
+    expect(live.svc.identityRead).toHaveBeenCalledWith('t', `SCHOOL#${SCHOOL}`);
+    for (const identity of [{ [`SCHOOL#${SCHOOL}`]: { status: 'archived' } }, { [`SCHOOL#${SCHOOL}`]: { status: 'active', archivedAt: '2026-12-01' } }, { [`SCHOOL#${SCHOOL}`]: undefined }, { METADATA: undefined }]) {
+      const b = build({ [key]: tokenRow() }, { identity });
+      expect(await b.svc.form(TOKEN)).toBeNull();
+      expect(await b.svc.submit(TOKEN, body, 'ip')).toBe('not-found');
+      expect(b.ddb.atomicIncrement).not.toHaveBeenCalled();
+      expect(b.audit.commit).not.toHaveBeenCalled();
+    }
+    const down = build({ [key]: tokenRow() });
+    down.svc.identityRead = jest.fn().mockRejectedValue(new Error('ddb down'));
+    await expect(down.svc.form(TOKEN)).rejects.toThrow('ddb down');
+  });
+
   it('records a website inquiry under the system actor, joins a likely duplicate, drops bots quietly and limits per caller and link', async () => {
     flags(ON);
     const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
@@ -378,8 +399,9 @@ describe('#1938 public inquiry link', () => {
       expect(await b.svc.submit(TOKEN, bot, 'ip')).toBe('accepted');
       expect(b.audit.commit).not.toHaveBeenCalled();
     }
-    expect(await build({ [key]: tokenRow() }, { counts: [1, 6] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
-    expect(await build({ [key]: tokenRow() }, { counts: [61, 1] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
+    expect(await build({ [key]: tokenRow() }, { counts: [1, 1, 6] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
+    expect(await build({ [key]: tokenRow() }, { counts: [61, 1, 1] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
+    expect(await build({ [key]: tokenRow() }, { counts: [1, 121, 1] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
     expect(await build({ [key]: tokenRow() }).svc.submit(TOKEN, { ...body, guardian: { name: 'S', phone: 'abcdefg' } }, 'ip')).toBe('bad-phone');
     const none = build({});
     expect(await none.svc.submit(TOKEN, body, 'ip')).toBe('not-found');
