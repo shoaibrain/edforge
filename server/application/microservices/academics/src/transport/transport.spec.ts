@@ -277,6 +277,31 @@ describe('TransportService', () => {
       expect(feeSync.send).toHaveBeenCalled();
     });
 
+    it('taking a student off before the period begins bills no day at all', async () => {
+      flags({ acadTransport: 'on' });
+      at('2026-12-16T20:00:00Z');
+      const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-12-25', createdAt: 'c', createdBy: 'u', version: 1, fee: { periodId: PERIOD, feeStructureId: FEE, from: '2026-12-25' } };
+      const { service, audit } = build({ ...rows(withFee()), [TransportKeys.assignment(SCHOOL, STUDENT)]: current });
+      await service.unassign(SCHOOL, STUDENT, ctx);
+      const close = audit.commit.mock.calls[0][2].find((i: any) => i.Update?.Key?.entityKey === TransportKeys.feePeriod(SCHOOL, STUDENT, PERIOD)).Update;
+      expect(close.ExpressionAttributeValues[':to']).toBe('2026-12-24');
+    });
+
+    it('putting a student back on the same fee reopens the closed period instead of starting a second one', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const closed = pendingRow({ sync: 'done', from: '2026-12-17', to: '2026-12-17' });
+      const { service, audit } = build(rows(withFee()), { queryItems: [closed] });
+      const a = await service.assign(STUDENT, body, ctx);
+      const items = audit.commit.mock.calls[0][2];
+      expect(items.some((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE')).toBe(false);
+      const reopen = items.find((i: any) => i.Update?.Key?.entityKey === closed.entityKey).Update;
+      expect(reopen.UpdateExpression).toContain('REMOVE #to');
+      expect(a.fee).toEqual({ periodId: PERIOD, feeStructureId: FEE, from: '2026-12-17' });
+      const gap = build(rows(withFee()), { queryItems: [{ ...closed, to: '2026-12-10' }] });
+      await gap.service.assign(STUDENT, body, ctx);
+      expect(gap.audit.commit.mock.calls[0][2].some((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE')).toBe(true);
+    });
+
     it('reading an assignment retries a pending period', async () => {
       flags({ acadTransport: 'on', acadTransportFees: 'on' });
       const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, fee: { periodId: PERIOD, feeStructureId: FEE, from: '2026-12-17' } };

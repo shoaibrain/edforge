@@ -239,7 +239,7 @@ export class TransportService {
     const startsOn = body.startsOn ?? today;
     const seats = route.vehicleId ? (await this.loadVehicle(client, schoolId, route.vehicleId, context)).seats : undefined;
     const joining = current?.routeId !== routeId;
-    const billing = await this.billing(schoolId, studentId, route, current, joining, startsOn, context);
+    const billing = await this.billing(client, schoolId, studentId, route, current, joining, startsOn, context);
     const row: TransportAssignment = {
       tenantId: context.tenantId, entityKey: TransportKeys.assignment(schoolId, studentId), entityType: 'TRANSPORT_ASSIGN', schoolId, studentId,
       routeId, pickupStopId, dropStopId, startsOn, ...(billing.fee && { fee: billing.fee }),
@@ -292,7 +292,7 @@ export class TransportService {
       ...(await this.leaveItems(client, context, schoolId, current)),
     ];
     const studentAt = items.push(this.studentRouteItem(context, studentId, null)) - 1;
-    if (current.fee) items.push(this.closePeriod(context, schoolId, studentId, current.fee.periodId, later(current.fee.from, await this.today(context))));
+    if (current.fee) items.push(this.closePeriod(context, schoolId, studentId, current.fee.periodId, lastBilledDay(current.fee.from, await this.today(context))));
     try {
       await this.audit.commit(client, context, items, [{ schoolId, action: 'transport.rider_removed', target: { type: 'transport_assignment', id: studentId }, before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }]);
     } catch (error) {
@@ -314,7 +314,7 @@ export class TransportService {
    * never needs the flag, so turning it off cannot leave a student billed.
    */
   private async billing(
-    schoolId: string, studentId: string, route: TransportRoute, current: TransportAssignment | null, joining: boolean, startsOn: string, context: RequestContext,
+    client: DynamoDBDocumentClient, schoolId: string, studentId: string, route: TransportRoute, current: TransportAssignment | null, joining: boolean, startsOn: string, context: RequestContext,
   ): Promise<{ items: TransactItem[]; fee?: TransportAssignment['fee'] }> {
     if (!joining) return { items: [], ...(current?.fee && { fee: current.fee }) };
     const wanted = route.feeStructureId && (await academicFlagOn('acadTransportFees', context.tenantId)) ? route.feeStructureId : undefined;
@@ -331,6 +331,17 @@ export class TransportService {
     }
     if (!wanted) return { items };
     await this.fees.check(schoolId, wanted, context);
+    const reopened = current ? undefined : await this.reopenable(client, schoolId, studentId, wanted, startsOn, context);
+    if (reopened) {
+      items.push({ Update: {
+        TableName: this.table(), Key: this.key(context, reopened.entityKey),
+        UpdateExpression: 'SET #sync = :pending, routeId = :route, updatedAt = :now REMOVE #to',
+        ConditionExpression: 'attribute_exists(entityKey)',
+        ExpressionAttributeNames: { '#to': 'to', '#sync': 'sync' },
+        ExpressionAttributeValues: { ':pending': 'pending', ':route': route.routeId, ':now': new Date().toISOString() },
+      } });
+      return { items, fee: { periodId: reopened.periodId, feeStructureId: wanted, from: reopened.from } };
+    }
     const now = new Date().toISOString();
     const periodId = randomUUID();
     const period: Row & TransportFeePeriod & { entityType: 'TRANSPORT_FEE' } = {
@@ -339,6 +350,18 @@ export class TransportService {
     };
     items.push({ Put: { TableName: this.table(), Item: period, ConditionExpression: 'attribute_not_exists(entityKey)' } });
     return { items, fee: { periodId, feeStructureId: wanted, from: startsOn } };
+  }
+
+  /**
+   * Taking a student off and putting them back on the same fee must not make
+   * a second period that starts where the closed one started: the closed
+   * period that ended the day before the new start (or later) is reopened.
+   */
+  private async reopenable(client: DynamoDBDocumentClient, schoolId: string, studentId: string, feeStructureId: string, startsOn: string, context: RequestContext) {
+    const rows = await this.every<TransportFeePeriod & { entityKey: string }>(client, context, TransportKeys.feePrefix(schoolId, studentId));
+    return rows
+      .filter((r) => r.feeStructureId === feeStructureId && !!r.to && r.to >= dayBefore(startsOn))
+      .sort((a, b) => b.from.localeCompare(a.from))[0];
   }
 
   private closePeriod(context: RequestContext, schoolId: string, studentId: string, periodId: string, to: string): TransactItem {
@@ -538,8 +561,9 @@ function pick(row: object, keys: string[]): Record<string, unknown> {
   return Object.fromEntries(keys.filter((k) => k !== 'version').map((k) => [k, (row as Record<string, unknown>)[k]]));
 }
 
-function later(a: string, b: string): string {
-  return a > b ? a : b;
+/** The last day a period is billed when the student is taken off: today, or no day at all (the day before it began) if it has not begun. */
+function lastBilledDay(from: string, today: string): string {
+  return today >= from ? today : dayBefore(from);
 }
 
 function withFeeSync<T extends TransportAssignment>(row: T, periods: TransportFeePeriod[]): T & { feeSync?: 'pending' | 'done' } {
