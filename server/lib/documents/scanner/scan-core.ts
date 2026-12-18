@@ -15,6 +15,23 @@ export function isScannable(key: string): boolean {
   return /^tenants\/[^/]+\/documents\//.test(key) && !key.includes('/derived/');
 }
 
+/** #1798 M6: files on conversation messages live under documents/messages/ and carry a lifecycle tag, which the bucket's rule expires with the conversation. */
+export const LIFECYCLE_TAG_KEY = 'lifecycle';
+export const MESSAGE_ATTACHMENT_LIFECYCLE = 'conv-attachments';
+export function isMessageAttachment(key: string): boolean {
+  return /^tenants\/[^/]+\/documents\/messages\//.test(key);
+}
+
+/** The tags an object gets for a scan result: the result itself, plus the lifecycle tag for a message attachment. */
+export function tagSetFor(key: string, scan: string): Array<{ Key: string; Value: string }> {
+  return [{ Key: SCAN_TAG_KEY, Value: scan }, ...(isMessageAttachment(key) ? [{ Key: LIFECYCLE_TAG_KEY, Value: MESSAGE_ATTACHMENT_LIFECYCLE }] : [])];
+}
+
+/** The same tags as an x-amz-tagging string, with any extra pairs (for a PutObject). */
+export function taggingStringFor(key: string, scan: string, extra: Record<string, string> = {}): string {
+  return [...tagSetFor(key, scan).map((t) => [t.Key, t.Value]), ...Object.entries(extra)].map(([k, v]) => `${k}=${v}`).join('&');
+}
+
 /** S3 event keys arrive URL-encoded with spaces as plus signs. */
 export function decodeS3Key(raw: string): string {
   return decodeURIComponent(raw.replace(/\+/g, ' '));
