@@ -74,6 +74,7 @@ export type EntityType =
   | 'LEARNING_STANDARD_EQUIVALENCE'
   // ACAD-8.B09 — a student's stored document; a claimed transfer certificate number
   | 'STUDENT_DOCUMENT'
+  | 'RECORD_DOCUMENT'
   | 'STUDENT_LEAVE'
   // #1778 — one day of a student's pending or approved leave, claimed so two requests cannot overlap
   | 'STUDENT_LEAVE_DAY'

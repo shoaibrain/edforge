@@ -71,6 +71,9 @@ import { AcademicAuditModule } from '../audit/academic-audit.module';
 import { AcademicAuditController } from '../audit/academic-audit.controller';
 import { AcademicAuditReaderService } from '../audit/academic-audit-reader.service';
 import { AcademicRepairsModule } from '../repairs/academic-repairs.module';
+import { RecordDocumentsModule } from '../record-documents/record-documents.module';
+import { RecordDocumentsService } from '../record-documents/record-documents.service';
+import { SchoolDocumentsController, StaffDocumentsController } from '../record-documents/record-documents.controller';
 import { IssuedDocumentsModule } from '../issued-documents/issued-documents.module';
 import { IssuedDocumentsService } from '../issued-documents/issued-documents.service';
 import { DocVerifyIndexService } from '../issued-documents/doc-verify-index.service';
@@ -260,6 +263,9 @@ const consumerModules = [
   // ACAD-S10 — owner-approved repairs; audited, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicRepairsModule, name: 'AcademicRepairsModule' },
+  // #1847 — staff and school documents; audited, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: RecordDocumentsModule, name: 'RecordDocumentsModule' },
   // #1947 — residential life; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: ResidentialModule, name: 'ResidentialModule' },
@@ -396,6 +402,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'GuardianFormsModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
+        m.name !== 'RecordDocumentsModule' &&
         m.name !== 'IssuedDocumentsModule' &&
         m.name !== 'StudentLeaveModule' &&
         m.name !== 'ResidentialModule' &&
@@ -874,6 +881,18 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', AcademicRepairsService)).toEqual([
         DynamoDBClientService, DataScopeService, AcademicAuditService, TenantMetadataReaderService, SectionEnrollmentService, StudentsService, StudentMergeService,
       ]);
+    });
+
+    it('RecordDocumentsModule provides every dependency of the staff and school documents service and registers both controllers (#1847)', () => {
+      const providers = getModuleProviders(RecordDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', RecordDocumentsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, DocumentObjectStorage, AcademicAuditService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
+      expect(providers).toContain(PermissionGuard);
+      expect(Reflect.getMetadata('controllers', RecordDocumentsModule)).toEqual([StaffDocumentsController, SchoolDocumentsController]);
     });
 
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
