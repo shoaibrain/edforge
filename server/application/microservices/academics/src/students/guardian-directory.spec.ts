@@ -114,3 +114,39 @@ describe('guardian directory role table (CORE-11.B05)', () => {
     expect(Object.keys(out).sort()).toEqual([...PERSONAS].sort());
   });
 });
+
+describe('guardian directory by tag and saved group (#1948)', () => {
+  const a = student({ firstName: 'A', guardians: [g({ firstName: 'GA', email: 'ga@example.test' })] as never });
+  const b = student({ firstName: 'B', guardians: [g({ firstName: 'GB', email: 'gb@example.test' })] as never });
+  const c = student({ firstName: 'C', guardians: [g({ firstName: 'GC', email: 'gc@example.test' })] as never });
+  const principal = { type: 'school', schoolId: SCHOOL, role: 'Principal' } as DataScope;
+
+  function withPeople(tagHolders: string[], groupMembers: string[]) {
+    const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: [a, b, c] }) };
+    const dataScope = { resolveScope: jest.fn().mockResolvedValue(principal) };
+    const tags = { tagStudentIds: jest.fn().mockResolvedValue(new Set(tagHolders)) };
+    const groups = { resolveGroupStudentIds: jest.fn().mockResolvedValue(groupMembers) };
+    return { svc: new GuardianDirectoryService(ddb as never, dataScope as never, tags as never, groups as never), tags, groups };
+  }
+
+  it('keeps the guardians of students holding any of the tags', async () => {
+    const { svc, tags } = withPeople([a.studentId, c.studentId], []);
+    const page = await svc.list(SCHOOL, { tagId: 't1, t2,t1' }, ctx);
+    expect(tags.tagStudentIds).toHaveBeenCalledWith(SCHOOL, ['t1', 't2'], ctx);
+    expect(page.items.map((i) => i.firstName)).toEqual(['GA', 'GC']);
+  });
+
+  it('a group and a tag together keep only students in both', async () => {
+    const { svc } = withPeople([a.studentId, c.studentId], [b.studentId, c.studentId]);
+    const page = await svc.list(SCHOOL, { tagId: 't1', groupId: '66666666-6666-4666-8666-666666666666' }, ctx);
+    expect(page.items.map((i) => i.firstName)).toEqual(['GC']);
+    expect(page.total).toBe(1);
+  });
+
+  it('with no filter the tag and group services are not read', async () => {
+    const { svc, tags, groups } = withPeople([], []);
+    expect((await svc.list(SCHOOL, {}, ctx)).total).toBe(3);
+    expect(tags.tagStudentIds).not.toHaveBeenCalled();
+    expect(groups.resolveGroupStudentIds).not.toHaveBeenCalled();
+  });
+});

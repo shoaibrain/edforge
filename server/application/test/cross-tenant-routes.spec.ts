@@ -23,6 +23,7 @@ const ROOT = path.resolve(__dirname, '..', 'microservices');
 const TENANT_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const TENANT_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
 const FOREIGN_ID = 'cccccccc-0000-4000-8000-00000000000c';
+const VALID_SHAPE: Record<string, string> = { personType: 'student', asOf: '2026-01-01' };
 
 /** `Class.method` routes known to pass a request-supplied tenant to a service. */
 export const KNOWN_REQUEST_TENANT = new Set<string>([]);
@@ -104,7 +105,7 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
     else if (type === RouteParamtypes.RESPONSE) args[entry.index] = responseStandIn();
     else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     else if (type === RouteParamtypes.QUERY || type === RouteParamtypes.PARAM) {
-      args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
+      args[entry.index] = entry.data && VALID_SHAPE[entry.data] ? VALID_SHAPE[entry.data] : entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     }
     else if (type === RouteParamtypes.HEADERS) {
       args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : { 'x-tenant-id': TENANT_B };
