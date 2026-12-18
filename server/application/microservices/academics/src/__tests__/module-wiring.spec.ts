@@ -118,6 +118,8 @@ import { StudentSelfPhotoService } from '../students/student-self-photo.service'
 import { GuardianConsentService } from '../students/guardian-consent.service';
 import { GuardianConsentController } from '../students/guardian-consent.controller';
 import { StudentDocumentsController } from '../students/student-documents.controller';
+import { StudentDocumentMatchService } from '../students/student-document-match.service';
+import { StudentDocumentMatchController } from '../students/student-document-match.controller';
 import { ExamsModule } from '../exams/exams.module';
 import { ExamScoresService } from '../exams/exam-scores.service';
 import { ResultsModule } from '../results/results.module';
@@ -970,6 +972,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StudentsModule)).toContain(GuardianConsentService);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(GuardianConsentController);
       expect(Reflect.getMetadata('design:paramtypes', GuardianConsentService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService]);
+    });
+
+    it('StudentsModule provides the bulk scan matcher and its controller (#1846 D5)', () => {
+      expect(getModuleProviders(StudentsModule)).toContain(StudentDocumentMatchService);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(StudentDocumentMatchController);
+      expect(Reflect.getMetadata('design:paramtypes', StudentDocumentMatchService)).toEqual([DynamoDBClientService, DataScopeService]);
     });
 
     it('ClassworkModule and ExamsModule provide the alignment check their services inject (ACAD-8.B05)', () => {
