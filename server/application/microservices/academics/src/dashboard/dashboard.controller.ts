@@ -38,7 +38,7 @@ export class DashboardController {
    * attendance summary in a single response.
    *
    * GET /academics/dashboard/overview?schoolId=X&academicYearId=Y&date=Z&include=trend,alerts
-   * `include` (opt-in, needs attendance:view) adds the attendance trend and the at-risk count.
+   * `include` (opt-in): trend and alerts (need attendance:view) add the attendance trend and the at-risk count; setup (school-wide staff only) adds the first-day setup steps.
    */
   @Get('overview')
   @UseGuards(AcademicAggregatesStaffOnlyGuard)

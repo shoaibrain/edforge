@@ -9,6 +9,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { resolvedSwitches } from './feature-switches';
+import { forEachQueryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
   Tenant,
@@ -224,10 +226,10 @@ export class TenantsService {
       this.logger.log(`Created default workspace settings for tenant: ${tenantId}`);
     }
 
-    // Only resolve lockHolders when the workspace is actually locked — saves
-    // two DDB round-trips per read on the majority path (tenants without an
-    // active year).
-    const lockHolders = settings.isLocked
+    // Only resolve lockHolders when the workspace is actually locked, and
+    // (#1569 BA3) only for an organization admin: the holders read walks the
+    // tenant's school rows, and only an admin can act on them.
+    const lockHolders = settings.isLocked && context.globalRole === 'TenantAdmin'
       ? await this.queryWorkspaceLockHolders(tenantId, context)
       : [];
 
@@ -242,8 +244,13 @@ export class TenantsService {
   async getMyWorkspaceSettings(
     tenantId: string,
     context: RequestContext,
+    includeSwitches = false,
   ): Promise<WorkspaceSettingsResponseDto> {
+    // #2200 decision 5: opt-in, so finance's own settings reads never wait on academics.
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const switches = includeSwitches ? resolvedSwitches(context.tenantId, context.jwtToken) : undefined;
+    // Started after the client exists; if a read below throws first, the unread promise must not reject unhandled.
+    switches?.catch(() => undefined);
     const [found, tenant] = await Promise.all([
       this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings()),
       this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()).then(
@@ -257,7 +264,8 @@ export class TenantsService {
     const settings = await this.workspaceSettingsResponse(client, tenantId, context, found, () =>
       tenant.read ? Promise.resolve(tenant.row) : this.dynamoDBClient.getItem<Tenant>(client, tenantId, EntityKeyBuilder.tenantMetadata()),
     );
-    return { ...settings, isInternalTenant: tenant.row?.tenantTag?.startsWith('internal-') === true };
+    const isInternalTenant = tenant.row?.tenantTag?.startsWith('internal-') === true;
+    return switches ? { ...settings, isInternalTenant, featureSwitches: await switches } : { ...settings, isInternalTenant };
   }
 
   /**
@@ -279,36 +287,25 @@ export class TenantsService {
   ): Promise<WorkspaceLockHolder[]> {
     try {
       const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-
-      const [yearsResult, schoolsResult] = await Promise.all([
-        this.dynamoDBClient.query<AcademicYear>(
-          client,
-          tenantId,
-          'SCHOOL#',
-          'entityType = :et AND #s = :active',
-          { ':et': 'ACADEMIC_YEAR', ':active': 'active' },
-          { '#s': 'status' },
-        ),
-        this.dynamoDBClient.query<School>(
-          client,
-          tenantId,
-          'SCHOOL#',
-          'entityType = :et',
-          { ':et': 'SCHOOL' },
-        ),
-      ]);
-
-      const schoolNameById = new Map<string, string>();
-      for (const school of schoolsResult.items) {
-        schoolNameById.set(school.schoolId, school.name);
-      }
-
-      return yearsResult.items.map((year) => ({
-        schoolId: year.schoolId,
-        schoolName: schoolNameById.get(year.schoolId) ?? year.schoolId,
-        yearId: year.yearId,
-        yearName: year.name,
-      }));
+      // #1569 BA3: every page (one page stopped at 1 MB and could miss
+      // holders), and only years whose school still exists and is live.
+      const schools = new Map<string, School>();
+      const years: AcademicYear[] = [];
+      await forEachQueryPage<AcademicYear | School>(
+        this.dynamoDBClient, client, tenantId, 'SCHOOL#',
+        'entityType = :school OR entityType = :year', { ':school': 'SCHOOL', ':year': 'ACADEMIC_YEAR' },
+        (items) => {
+          for (const row of items) {
+            if (row.entityType === 'SCHOOL') schools.set((row as School).schoolId, row as School);
+            else if ((row as AcademicYear).status === 'active') years.push(row as AcademicYear);
+          }
+        },
+      );
+      return years.flatMap((year) => {
+        const school = schools.get(year.schoolId);
+        if (!school || (school as { isActive?: boolean }).isActive === false) return [];
+        return [{ schoolId: year.schoolId, schoolName: school.name, yearId: year.yearId, yearName: year.name }];
+      });
     } catch (err) {
       this.logger.warn(
         `Failed to resolve workspace lock holders for tenant ${tenantId}: ${(err as Error).message}. Returning empty list.`,
@@ -577,6 +574,8 @@ export class TenantsService {
       features: settings.features,
       isLocked: settings.isLocked,
       lockReason: settings.lockReason,
+      ...(settings.firstLockedAt ? { firstLockedAt: settings.firstLockedAt } : {}),
+      ...(settings.firstLockedBy ? { firstLockedBy: settings.firstLockedBy } : {}),
       lockHolders,
       workspaceConfirmedAt: settings.workspaceConfirmedAt,
       onboardingCompletedAt: settings.onboardingCompletedAt,

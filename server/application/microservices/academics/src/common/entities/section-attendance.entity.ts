@@ -54,6 +54,8 @@ export interface SectionAttendance extends BaseEntity {
 
   // Times
   checkInTime?: string;
+  /** #1934: `scan` when a scan station wrote the mark; removed when a person corrects it. */
+  source?: 'scan';
   checkOutTime?: string;
   sectionAttendanceDuration?: number; // minutes
 

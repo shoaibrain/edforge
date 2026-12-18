@@ -21,11 +21,12 @@ import {
   UpdateAbsenceTemplateDtoZ,
 } from '../common/dto/zod-dtos';
 import type { RequestContext } from '../common/entities';
+import { AbsenceTextsFlagGuard } from './absence-texts-flag.guard';
 import { AbsenceTextsService } from './absence-texts.service';
 
 /** ACAD-9.B02 (#1251.2) — texts to the guardians of absent students, the school's template and guardians' consent. */
 @Controller('messages')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, AbsenceTextsFlagGuard)
 export class GuardianMessagesController {
   private readonly logger = new Logger(GuardianMessagesController.name);
 

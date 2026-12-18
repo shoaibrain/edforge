@@ -57,7 +57,7 @@ Course codes in Allen ISD are dense, structured strings that embed multiple dime
 * `7`: Denotes the Grade Level.
 * `A`: Denotes the semester (A for Fall, B for Spring).
 This allows the SIS to extract the subject dynamically via string prefix parsing rather than a relational join.
-*(Source: [Allen ISD Academic Planning Guide 21-22](https://files-backend.assets.thrillshare.com/documents/asset/uploaded_file/3952/Fms/d127552e-ef59-481c-b703-b150aafae233/Academic_Planning_Guide_2021-2022.pdf?disposition=inline))*
+*(Source: [Allen ISD Academic Planning Guide 21-22](https://files-backend.assets.thrillshare.com/documents/asset/uploaded_file/3952/Fms/11111111-1111-4111-8111-000000000016/Academic_Planning_Guide_2021-2022.pdf?disposition=inline))*
 
 
 * **3.3 No Separate Subject Entity for Standards:**

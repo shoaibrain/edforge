@@ -27,7 +27,7 @@ If you are picking this up cold:
 
 **C4-FE follow-on shipped 2026-05-18 🟢** — server PR [#128](https://github.com/shoaibrain/edforge/pull/128) (shared-types schema fix + serializer projection of 4 block fields), frontend PR [#60](https://github.com/shoaibrain/edforge-saas-frontend/pull/60) (Calendar Blocks CRUD UI + curated single-day dropdown + grid overlay + Playwright spec), and server PR [#129](https://github.com/shoaibrain/edforge/pull/129) (Saraswati follow-up — `createSession` auto-pairs GradingPeriod + `createAcademicYear` auto-promotes `isCurrent` on first AY). Closeout in [`c4-fe-sprint-closeout.md`](c4-fe-sprint-closeout.md).
 
-**🎯 Real-pilot milestone — Saraswati activated school in prod 2026-05-18.** The pilot tenant `pabson-saraswati-bs-2083` (`34f49822-ae1d-4188-95f0-04e14bc6c662`) completed operator-led setup through the UI: AY 2083 created and current, 4 PABSON sessions + 4 paired GradingPeriods, calendar generated with PABSON holiday seed, Sun–Fri bell schedule applied, **school activated** (`canActivate: true`). This is a de-facto early Phase H rehearsal that took place in production, not on a dev tenant. Operator track is currently mid-setup (per user: "Academic Year configured, School Calendar partially configured"). Next operator step is IEMIS XLSX student import.
+**🎯 Real-pilot milestone — Saraswati activated school in prod 2026-05-18.** The pilot tenant `pabson-saraswati-bs-2083` (`11111111-1111-4111-8111-000000000006`) completed operator-led setup through the UI: AY 2083 created and current, 4 PABSON sessions + 4 paired GradingPeriods, calendar generated with PABSON holiday seed, Sun–Fri bell schedule applied, **school activated** (`canActivate: true`). This is a de-facto early Phase H rehearsal that took place in production, not on a dev tenant. Operator track is currently mid-setup (per user: "Academic Year configured, School Calendar partially configured"). Next operator step is IEMIS XLSX student import.
 
 **Next engineering pickup:** Phase D (operational surface — C5 Exam → C6 Period Attendance → C7 Result Subsystem) per §7 critical path. C6 is the highest-yield-for-Saraswati pickup since it's daily-use; C5 is the first-term-end-of-cycle blocker. Order per §7 stays C5 → C6 → C7. See "Then unlocks" below for the full work queue.
 
@@ -562,7 +562,7 @@ All tests parametrize over `listPilots()` so adding pilot 2 expands coverage aut
 
 - **C0.b.1** Fix Leave cancel 500 (surfaced in S3.2 smoke; 2 requestIds captured in deploy log).
   - Files: `server/application/microservices/identity/src/leave/leave.service.ts` `cancelLeave` path.
-  - Diagnose: CloudWatch logs from `dabba06f-d62e-496c-b867-fb66cfec4293` and `7478b136-6b0a-4211-a24d-491e0e69bf94`.
+  - Diagnose: CloudWatch logs from `11111111-1111-4111-8111-000000000018` and `11111111-1111-4111-8111-00000000000f`.
   - Validation: re-run S3.2 smoke → 33/33 green.
   - AC: PATCH `/staff/:staffId/leave/:leaveId/cancel` returns 2xx + audit row + event.
 

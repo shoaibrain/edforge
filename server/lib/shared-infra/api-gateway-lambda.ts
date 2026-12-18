@@ -13,6 +13,16 @@ export const TENANT_API_LAMBDA_NAME = 'TenantAPILambda';
 /** R4B-9 — the unauthenticated ICS feed route's method-settings key and stage throttle. */
 export const CALENDAR_FEED_THROTTLE_KEY = '/calendar-feeds/{token}/GET';
 export const CALENDAR_FEED_THROTTLE = { rateLimit: 5, burstLimit: 10 };
+/** #1858 B4 — the unauthenticated document verify read (QR on printed papers). Per stage, not per caller; answers are cacheable for a minute. */
+export const DOC_VERIFY_THROTTLE_KEY = '/tenants/verify/{token}/GET';
+export const DOC_VERIFY_THROTTLE = { rateLimit: 20, burstLimit: 40 };
+
+/**
+ * Stage-wide default throttle: a flood on any route is cut at API Gateway before it can take
+ * the account's Lambda concurrency (and every school) with it. The busiest sampled hour was
+ * about 2,700 requests, under 1 a second, so this leaves wide headroom for real use.
+ */
+export const STAGE_DEFAULT_THROTTLE = { rateLimit: 100, burstLimit: 200 };
 
 export interface ApiGatewayLambdaProps {
   stageName: string;
@@ -90,7 +100,12 @@ export class ApiGatewayLambda extends Construct {
           resourcePath: true, responseLength: true, status: true, user: false,
         }),
         methodOptions: {
-          '/*/*': { dataTraceEnabled: false, loggingLevel: apigateway.MethodLoggingLevel.ERROR },
+          '/*/*': {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: STAGE_DEFAULT_THROTTLE.rateLimit,
+            throttlingBurstLimit: STAGE_DEFAULT_THROTTLE.burstLimit,
+          },
           // R4B-9 — the calendar feed has no authorizer (its secret is in the path), so it
           // gets its own method throttle against token guessing and runaway subscribers.
           [CALENDAR_FEED_THROTTLE_KEY]: {
@@ -98,6 +113,12 @@ export class ApiGatewayLambda extends Construct {
             loggingLevel: apigateway.MethodLoggingLevel.ERROR,
             throttlingRateLimit: CALENDAR_FEED_THROTTLE.rateLimit,
             throttlingBurstLimit: CALENDAR_FEED_THROTTLE.burstLimit,
+          },
+          [DOC_VERIFY_THROTTLE_KEY]: {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: DOC_VERIFY_THROTTLE.rateLimit,
+            throttlingBurstLimit: DOC_VERIFY_THROTTLE.burstLimit,
           },
         },
         variables: {

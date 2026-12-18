@@ -39,7 +39,7 @@ describe('route-map.json (C2.1)', () => {
     expect(routeMap.prefixes['finance']).toEqual({ target: 'lambda', fn: 'financeFn' });
     expect(Object.values(routeMap.prefixes).some((e) => e.target === 'vpclink')).toBe(false);
     const identity = Object.entries(routeMap.prefixes).filter(([, e]) => e.target === 'lambda' && e.fn === 'identityFn').map(([p]) => p);
-    expect(identity).toHaveLength(19);
+    expect(identity).toHaveLength(20);
     expect(identity).toContain('');
   });
 });
@@ -75,12 +75,13 @@ describe('tenant-api-additions.json (C2.1)', () => {
     const linter = fs.readFileSync(path.join(REPO, 'scripts/check-route-drift.ts'), 'utf8');
     const exemptBlock = linter.slice(linter.indexOf('const EXEMPT_PATHS'), linter.indexOf('const KNOWN_DRIFT'));
     expect([...exemptBlock.matchAll(/'(\/internal\/[^']+)'/g)]).toHaveLength(0);
-    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/'))).toHaveLength(3);
+    expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/'))).toHaveLength(4);
   });
 
   it('sends the finance webhooks to financeFn and internal enrollments-closed stamp to identityFn; the internal reads are gone (CORE-4.B14)', () => {
     expect(additions.paths['/internal/webhooks/enrollment-completed']).toEqual({ fn: 'financeFn', methods: ['post'] });
     expect(additions.paths['/internal/webhooks/student-withdrawn']).toEqual({ fn: 'financeFn', methods: ['post'] });
+    expect(additions.paths['/internal/webhooks/residential-fees']).toEqual({ fn: 'financeFn', methods: ['post'] });
     expect(additions.paths['/internal/academic-years/{yearId}/enrollments-closed']).toEqual({ fn: 'identityFn', methods: ['post'] });
     expect(Object.keys(additions.paths).filter((p) => p.startsWith('/internal/schools/'))).toEqual([]);
   });

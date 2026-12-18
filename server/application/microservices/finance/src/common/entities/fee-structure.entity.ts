@@ -11,6 +11,7 @@
 import { v4 as uuid } from 'uuid';
 import { BaseEntity, EntityKeyBuilder, GSIKeyBuilder } from './base.entity';
 import type { FeeType, FeeFrequency, TaxType, FeeAssignmentMode } from '@aibrains/shared-types';
+import type { ScheduledPrice } from '../../fee-structures/price-schedule';
 
 export interface DueDateRule {
   type: 'days_after_enrollment' | 'fixed_day_of_month' | 'on_enrollment' | 'days_after_issue' | 'fixed_day_of_next_month';
@@ -49,6 +50,12 @@ export interface FeeStructureEntity extends BaseEntity {
   effectiveTo?: string;
   dueDateRule?: DueDateRule;
   enrollmentTypes?: ('new_admission' | 'transfer' | 'returning' | 're_enrollment')[];
+  /** #1512 — prices this fee takes from later dates, in date order; billing picks the one in force on the bill's period. */
+  priceSchedule?: ScheduledPrice[];
+  /** #1512 — on a version a price change created: the fee it changes the price of, when the change waits for a date. */
+  scheduledForFeeStructureId?: string;
+  /** #1512 — why this version's price was changed. */
+  changeReason?: string;
 
   // GSI keys
   gsi1pk: string;
@@ -65,7 +72,7 @@ export function createFeeStructureEntity(
     academicYearId: string;
     feeType: FeeType;
     amount: number;
-    currency?: string;
+    currency: string;
     taxRate?: number;
     taxType?: TaxType;
     frequency: FeeFrequency;
@@ -95,7 +102,7 @@ export function createFeeStructureEntity(
     academicYearId: data.academicYearId,
     feeType: data.feeType,
     amount: data.amount,
-    currency: data.currency || 'NPR',
+    currency: data.currency,
     taxRate: data.taxRate ?? 0,
     taxType: data.taxType || 'none',
     frequency: data.frequency,

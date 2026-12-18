@@ -8,7 +8,8 @@
  * scope, so a leaked token cannot reach the user routes.
  */
 import type { EventBridgeEvent } from 'aws-lambda';
-import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
+import { randomUUID } from 'node:crypto';
+import { ConditionalCheckFailedException, DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CognitoIdentityProviderClient, DescribeUserPoolClientCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { SNSClient, PublishCommand } from '@aws-sdk/client-sns';
@@ -91,6 +92,8 @@ async function controlPlane(path: string, init: { method: string; body?: string 
   return res;
 }
 
+const signupKey = (signupId: string) => ({ pk: { S: `SIGNUP#${signupId}` }, sk: { S: 'REQUEST' } });
+
 const str = (v: { S?: string } | undefined): string | undefined => v?.S;
 
 export const deps: SignupDeps = {
@@ -98,7 +101,7 @@ export const deps: SignupDeps = {
     const res = await ddb.send(
       new GetItemCommand({
         TableName: PLATFORM_TABLE_NAME,
-        Key: { pk: { S: `SIGNUP#${signupId}` }, sk: { S: 'REQUEST' } },
+        Key: signupKey(signupId),
         ConsistentRead: true,
       }),
     );
@@ -126,6 +129,46 @@ export const deps: SignupDeps = {
       next = page.next_token || undefined;
     } while (next);
     return undefined;
+  },
+
+  newClaim: () => randomUUID(),
+
+  async claimProvision(signupId, claim, nowMs, leaseMs): Promise<boolean> {
+    try {
+      await ddb.send(
+        new UpdateItemCommand({
+          TableName: PLATFORM_TABLE_NAME,
+          Key: signupKey(signupId),
+          UpdateExpression: 'SET provisionClaim = :claim, provisionClaimedAt = :now',
+          ConditionExpression: 'attribute_exists(pk) AND (attribute_not_exists(provisionClaimedAt) OR provisionClaimedAt < :stale)',
+          ExpressionAttributeValues: {
+            ':claim': { S: claim },
+            ':now': { N: String(nowMs) },
+            ':stale': { N: String(nowMs - leaseMs) },
+          },
+        }),
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof ConditionalCheckFailedException) return false;
+      throw err;
+    }
+  },
+
+  async releaseProvision(signupId, claim): Promise<void> {
+    try {
+      await ddb.send(
+        new UpdateItemCommand({
+          TableName: PLATFORM_TABLE_NAME,
+          Key: signupKey(signupId),
+          UpdateExpression: 'REMOVE provisionClaim, provisionClaimedAt',
+          ConditionExpression: 'provisionClaim = :claim',
+          ExpressionAttributeValues: { ':claim': { S: claim } },
+        }),
+      );
+    } catch (err) {
+      if (!(err instanceof ConditionalCheckFailedException)) throw err;
+    }
   },
 
   async createTenant(body: CreateTenantBody): Promise<CreateTenantResult> {
