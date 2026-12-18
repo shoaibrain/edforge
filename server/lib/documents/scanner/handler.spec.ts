@@ -31,3 +31,47 @@ describe('scanner handler: versions it wrote itself', () => {
     expect(inputs[1]).toEqual({ name: 'GetObjectTaggingCommand', input: { Bucket: 'b', Key: KEY, VersionId: 'v9' } });
   });
 });
+
+describe('scanner handler: definition databases keep their own extension', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('loads the newest of daily.cvd and daily.cld under its real name and drops the other', async () => {
+    const { Readable } = await import('node:stream');
+    const { readdir, rm, mkdir, writeFile } = await import('node:fs/promises');
+    const { ensureDefinitions, forgetLoadedDefinitions } = await import('./handler');
+    forgetLoadedDefinitions();
+    await rm('/tmp/clamdb', { recursive: true, force: true });
+    await mkdir('/tmp/clamdb', { recursive: true });
+    await writeFile('/tmp/clamdb/daily.cvd', 'stale');
+    const stored: Record<string, number> = { 'main.cvd': 5, 'bytecode.cvd': 5, 'daily.cvd': 1, 'daily.cld': 9 };
+    const downloaded: string[] = [];
+    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async (cmd: { constructor: { name: string }; input: { Key: string } }) => {
+      const name = cmd.input.Key.replace('_system/clamav/', '');
+      if (cmd.constructor.name === 'HeadObjectCommand') {
+        if (!(name in stored)) throw Object.assign(new Error('nf'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
+        return { LastModified: new Date(stored[name]), ETag: `"${name}"` };
+      }
+      downloaded.push(name);
+      return { Body: Readable.from([Buffer.from('db')]), ETag: `"${name}"` };
+    }) as never);
+    await ensureDefinitions('b');
+    expect(downloaded.sort()).toEqual(['bytecode.cvd', 'daily.cld', 'main.cvd']);
+    expect((await readdir('/tmp/clamdb')).sort()).toEqual(['bytecode.cvd', 'daily.cld', 'main.cvd']);
+  });
+
+  it('a database stored under neither name stops the scan', async () => {
+    const { ensureDefinitions, forgetLoadedDefinitions } = await import('./handler');
+    forgetLoadedDefinitions();
+    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async () => {
+      throw Object.assign(new Error('nf'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
+    }) as never);
+    await expect(ensureDefinitions('b')).rejects.toThrow('no main definitions stored');
+  });
+
+  it('a real S3 error is not mistaken for "not stored"', async () => {
+    const { ensureDefinitions, forgetLoadedDefinitions } = await import('./handler');
+    forgetLoadedDefinitions();
+    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async () => { throw Object.assign(new Error('denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); }) as never);
+    await expect(ensureDefinitions('b')).rejects.toThrow('denied');
+  });
+});
