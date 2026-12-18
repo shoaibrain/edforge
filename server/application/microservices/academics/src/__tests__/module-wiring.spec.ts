@@ -886,6 +886,14 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const providers = getModuleProviders(RecordDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', RecordDocumentsService);
       expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, DocumentObjectStorage, AcademicAuditService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
+      expect(providers).toContain(PermissionGuard);
+      expect(Reflect.getMetadata('controllers', RecordDocumentsModule)).toEqual([StaffDocumentsController, SchoolDocumentsController]);
+    });
+
     it('IssuedDocumentsModule provides every dependency of the issued certificates service and registers its controller (#1858)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IssuedDocumentsService);
@@ -895,7 +903,6 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         else expect(providers).toContain(dep);
       }
       expect(providers).toContain(PermissionGuard);
-      expect(Reflect.getMetadata('controllers', RecordDocumentsModule)).toEqual([StaffDocumentsController, SchoolDocumentsController]);
       expect(Reflect.getMetadata('controllers', IssuedDocumentsModule)).toEqual([IssuedDocumentsController, IdCardsController, StaffIdCardsController, AdmitCardsController, SeatPlanController, InvigilationRosterController]);
     });
 
