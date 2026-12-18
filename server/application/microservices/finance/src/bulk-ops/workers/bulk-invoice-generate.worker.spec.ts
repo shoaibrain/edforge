@@ -94,6 +94,7 @@ interface MockCollaborators {
     seedEnrollmentTypeMemo: jest.Mock;
     seedFeeAssignmentMemo: jest.Mock;
     resolveBulkStudent: jest.Mock;
+    isZeroTotalBatch: jest.Mock;
   };
   sequenceService: {
     incrementSequenceBy: jest.Mock;
@@ -158,6 +159,11 @@ function makeWorker(overrides: Partial<{
     seedStudentGradeMemo: jest.fn().mockResolvedValue(undefined),
     seedEnrollmentTypeMemo: jest.fn().mockResolvedValue(undefined),
     seedFeeAssignmentMemo: jest.fn().mockResolvedValue(new Map()),
+    // The service's test at list prices (no fee here has a price schedule).
+    isZeroTotalBatch: jest.fn(
+      async (_s: string, fees: Array<{ amount?: number }>, dto: { customLineItems?: Array<{ amount: number }> }) =>
+        [...fees, ...(dto.customLineItems ?? [])].reduce((sum, x) => sum + (Number(x.amount) || 0), 0) === 0,
+    ),
     // Same composition as InvoicesService.resolveBulkStudent.
     resolveBulkStudent: jest.fn(
       async (
@@ -1010,6 +1016,34 @@ describe('BulkInvoiceGenerateWorker — Sprint E.4', () => {
     // Custom lines push projected gross > 0 → batch runs normally.
     expect(mocks.sequenceService.incrementSequenceBy).toHaveBeenCalledTimes(1);
     expect(mocks.invoicesService.generateForBulkWorker).toHaveBeenCalledTimes(3);
+  });
+
+  it('#1512: the zero-total test is the service\'s (prices for the period), given the job\'s school, fees, period and year', async () => {
+    const listedFree = { feeStructureId: 'fs-bus', amount: 0, priceSchedule: [{ feeStructureId: 'fs-bus-v2', effectiveFrom: '2026-08-01', amount: 3000, taxRate: 0, taxType: 'none' }] };
+    const { worker, mocks } = makeWorker({
+      feeStructuresService: { getFeeFamilies: jest.fn().mockResolvedValue(new Map()), getByIds: jest.fn().mockResolvedValue([listedFree]) },
+      // The scheduled price is in force for the period: not a zero batch.
+      invoicesService: { isZeroTotalBatch: jest.fn().mockResolvedValue(false) },
+    });
+    const input = {
+      schoolId: SCHOOL, resolvedStudentIds: studentIds(2), feeStructureIds: ['fs-bus'], academicYear: '2026-2027',
+      billingPeriod: '2083-05', dueDate: '2026-08-15', skipZeroTotal: true,
+    };
+    await worker.run(JOB_ID, input as any, ctx());
+
+    expect(mocks.invoicesService.isZeroTotalBatch).toHaveBeenCalledTimes(1);
+    const [school, fees, dto] = mocks.invoicesService.isZeroTotalBatch.mock.calls[0];
+    expect(school).toBe(SCHOOL);
+    expect(fees).toEqual([listedFree]);
+    expect(dto).toMatchObject({ billingPeriod: '2083-05', academicYear: '2026-2027' });
+    expect(mocks.sequenceService.incrementSequenceBy).toHaveBeenCalledTimes(1);
+    expect(mocks.invoicesService.generateForBulkWorker).toHaveBeenCalledTimes(2);
+  });
+
+  it('#1512: without skipZeroTotal the zero-total test is not run', async () => {
+    const { worker, mocks } = makeWorker();
+    await worker.run(JOB_ID, { schoolId: SCHOOL, resolvedStudentIds: studentIds(1), feeStructureIds: ['fs-1'], academicYear: '2026-2027', dueDate: '2026-08-15' } as any, ctx());
+    expect(mocks.invoicesService.isZeroTotalBatch).not.toHaveBeenCalled();
   });
 
   // ────────────────────────────────────────────────────────────────────

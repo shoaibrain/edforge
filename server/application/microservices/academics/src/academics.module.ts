@@ -39,6 +39,7 @@ import { PeopleTagsModule } from './people-tags/people-tags.module';
 import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { DiaryModule } from './diary/diary.module';
 import { NoticesModule } from './notices/notices.module';
 import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
@@ -48,6 +49,7 @@ import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview
 import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
+import { RecordDocumentsModule } from './record-documents/record-documents.module';
 import { IssuedDocumentsModule } from './issued-documents/issued-documents.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
@@ -85,6 +87,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ResidentialModule,
     StandardsModule,
     MessagingModule,
+    DiaryModule,
     NoticesModule,
     PtmModule,
     GuardianFormsModule,
@@ -94,6 +97,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
+    RecordDocumentsModule,
     IssuedDocumentsModule,
     StudentLeaveModule,
     FeatureSwitchesModule,

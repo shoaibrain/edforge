@@ -107,6 +107,8 @@ import {
   messageInboxQuerySchema,
   markSystemMessageReadSchema,
   messagePrefsQuerySchema,
+  whatsappQueueQuerySchema,
+  markWhatsappSchema,
   conversationListQuerySchema,
   startConversationSchema,
   sendConversationMessageSchema,
@@ -144,6 +146,11 @@ import {
   updateStudentLeaveSchema,
   studentLeaveQueueQuerySchema,
   addStudentDocumentSchema,
+  matchStudentDocumentsSchema,
+  recordDocumentQuerySchema,
+  addStaffDocumentSchema,
+  addSchoolDocumentSchema,
+  expiringDocumentsQuerySchema,
   bulkGradeSheetsSchema,
   issueDocumentSchema,
   issuedDocumentQuerySchema,
@@ -371,6 +378,8 @@ export class StartConversationDtoZ extends createZodDto(startConversationSchema)
 export class SendConversationMessageDtoZ extends createZodDto(sendConversationMessageSchema) {}
 export class MarkConversationReadDtoZ extends createZodDto(markConversationReadSchema) {}
 export class ConversationMessagesQueryDtoZ extends createZodDto(conversationMessagesQuerySchema) {}
+export class WhatsappQueueQueryDtoZ extends createZodDto(whatsappQueueQuerySchema) {}
+export class MarkWhatsappDtoZ extends createZodDto(markWhatsappSchema) {}
 export class MessagePrefsQueryDtoZ extends createZodDto(messagePrefsQuerySchema) {}
 export class UpdateMessagePrefsDtoZ extends createZodDto(updateMessagePrefsSchema) {}
 export class PushSubscribeDtoZ extends createZodDto(pushSubscribeSchema) {}
@@ -399,6 +408,11 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class MatchStudentDocumentsDtoZ extends createZodDto(matchStudentDocumentsSchema) {}
+export class RecordDocumentQueryDtoZ extends createZodDto(recordDocumentQuerySchema) {}
+export class AddStaffDocumentDtoZ extends createZodDto(addStaffDocumentSchema) {}
+export class AddSchoolDocumentDtoZ extends createZodDto(addSchoolDocumentSchema) {}
+export class ExpiringDocumentsQueryDtoZ extends createZodDto(expiringDocumentsQuerySchema) {}
 export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
 export class BulkGradeSheetsDtoZ extends createZodDto(bulkGradeSheetsSchema) {}
 export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
@@ -565,6 +579,9 @@ export class UpdateClassworkItemDtoZ extends createZodDto(sharedTypes.updateClas
 export class ReorderClassworkItemsDtoZ extends createZodDto(sharedTypes.reorderClassworkItemsSchema) {}
 export class CreateClassworkTopicDtoZ extends createZodDto(sharedTypes.createClassworkTopicSchema) {}
 export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateClassworkTopicSchema) {}
+export class DiaryQueryDtoZ extends createZodDto(sharedTypes.diaryQuerySchema) {}
+export class DiarySchoolQueryDtoZ extends createZodDto(sharedTypes.diarySchoolQuerySchema) {}
+export class SaveDiaryEntryDtoZ extends createZodDto(sharedTypes.saveDiaryEntrySchema) {}
 export class NoticeSchoolQueryDtoZ extends createZodDto(sharedTypes.noticeSchoolQuerySchema) {}
 export class NoticeListQueryDtoZ extends createZodDto(sharedTypes.noticeListQuerySchema) {}
 export class CreateNoticeDtoZ extends createZodDto(sharedTypes.createNoticeSchema) {}

@@ -80,6 +80,8 @@ export type PtmListDto = z.infer<typeof ptmListSchema>;
 export const createPtmSlotsSchema = z.object({
   /** The teacher the slots are for; the caller when left out. Managers may open slots for anyone. */
   teacherUserId: userIdSchema.optional(),
+  /** The teacher's staff record; a manager opening slots for a teacher whose login it cannot read names it. */
+  teacherStaffId: z.string().uuid().optional(),
   from: timeSchema,
   to: timeSchema,
   slotMinutes: z.number().int().min(5).max(60),
