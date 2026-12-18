@@ -158,7 +158,7 @@ export const recordMessageConsentSchema = z.object({
   schoolId: z.string().uuid(),
   studentId: z.string().uuid(),
   guardianId: z.string().min(1),
-  channel: z.literal('sms'),
+  channel: z.enum(['sms', 'whatsapp']),
   status: z.enum(['granted', 'withdrawn']),
   evidence: z.object({
     method: z.enum(CONSENT_EVIDENCE_METHODS),
@@ -174,7 +174,7 @@ export type MessageConsentQueryDto = z.infer<typeof messageConsentQuerySchema>;
 export const messageConsentSchema = z.object({
   studentId: z.string(),
   guardianId: z.string(),
-  channel: z.literal('sms'),
+  channel: z.enum(['sms', 'whatsapp']),
   status: z.enum(['granted', 'withdrawn']),
   /** Whether the guardian's number today is the one the consent was given for. */
   coversCurrentPhone: z.boolean(),
@@ -428,3 +428,37 @@ export const startConversationResultSchema = z.object({
   message: conversationMessageSchema,
 });
 export type StartConversationResultDto = z.infer<typeof startConversationResultSchema>;
+
+
+/** #1798 — the WhatsApp tap queue: staff open one family's chat with the message ready, the guardian's own phone does the rest. */
+export const whatsappQueueQuerySchema = z.object({ schoolId: z.string().uuid(), limit: z.coerce.number().int().min(1).max(25).optional() });
+export type WhatsappQueueQueryDto = z.infer<typeof whatsappQueueQuerySchema>;
+
+export const WHATSAPP_BLOCK_REASONS = ['no_phone', 'phone_needs_country_code', 'contact_restricted', 'no_consent', 'consent_withdrawn', 'consent_phone_changed', 'guardian_not_found'] as const;
+
+export const whatsappQueueItemSchema = z.object({
+  sendId: z.string(),
+  party: z.string(),
+  queuedAt: isoDateSchema,
+  title: z.string(),
+  guardianName: z.string().optional(),
+  studentName: z.string().optional(),
+  /** The wa.me address with the message filled in. Absent when the family cannot be messaged: see `blockedReason`. */
+  link: z.string().optional(),
+  blockedReason: z.enum(WHATSAPP_BLOCK_REASONS).optional(),
+});
+export type WhatsappQueueItemDto = z.infer<typeof whatsappQueueItemSchema>;
+
+export const whatsappQueueSchema = z.object({ items: z.array(whatsappQueueItemSchema), pending: z.number().int().optional() });
+export type WhatsappQueueDto = z.infer<typeof whatsappQueueSchema>;
+
+export const markWhatsappSchema = z.object({
+  schoolId: z.string().uuid(),
+  sendId: z.string().regex(/^[0-9a-f]{32}$/),
+  party: z.string().regex(/^(guardian|family):[0-9a-f-]{36}$/i),
+  /** The `queuedAt` the queue item came with. */
+  queuedAt: isoDateSchema,
+  /** `opened`: staff opened the chat. `skipped`: staff chose not to message this family. Never "delivered". */
+  status: z.enum(['opened', 'skipped']),
+});
+export type MarkWhatsappDto = z.infer<typeof markWhatsappSchema>;
