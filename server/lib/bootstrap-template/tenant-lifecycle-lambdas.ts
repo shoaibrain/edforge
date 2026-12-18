@@ -208,6 +208,11 @@ export class TenantLifecycleLambdas extends Construct {
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'], resources: [props.platformTable.arn], conditions: tenantPartitions,
     }));
+    // #1858 B4 — the school's public QR verify rows; each delete is conditioned on the row's tenantId.
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:DeleteItem'], resources: [props.platformTable.arn],
+      conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['DOC_VERIFY#*'] } },
+    }));
 
     this.offboarding = this.createOffboarding(props, { pdfsBucket, pdfAssetsBucket, documentsBucket }, provisioningAlertTopicArn, tableArn, bucketArn);
     // The school's own export: identity puts the request on the SBT bus; the tenant id comes from the caller's verified token there.
@@ -215,7 +220,7 @@ export class TenantLifecycleLambdas extends Construct {
       ruleName: 'edforge-tenant-data-export',
       description: `${DATA_EXPORT_REQUESTED.detailType} → ${TENANT_OFFBOARDING_FUNCTION_NAME} (school-export)`,
       eventBus: bus,
-      eventPattern: { source: [DATA_EXPORT_REQUESTED.source], detailType: [DATA_EXPORT_REQUESTED.detailType] },
+      eventPattern: { source: [DATA_EXPORT_REQUESTED.source], detailType: [DATA_EXPORT_REQUESTED.detailType], account: [stack.account] },
       targets: [new targets.LambdaFunction(this.offboarding, {
         retryAttempts: 2,
         maxEventAge: cdk.Duration.minutes(15),

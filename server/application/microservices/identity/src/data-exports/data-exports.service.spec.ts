@@ -1,5 +1,5 @@
 import { HttpException, InternalServerErrorException } from '@nestjs/common';
-import { DataExportsService, cooldownUntil, type DataExportDeps, type DataExportRow } from './data-exports.service';
+import { DataExportsService, cooldownUntil, effectiveState, type DataExportDeps, type DataExportRow } from './data-exports.service';
 import { GlobalRoleGuard } from '../common/guards/global-role.guard';
 import { DataExportsController } from './data-exports.controller';
 
@@ -12,12 +12,12 @@ function setup(row?: Partial<DataExportRow>, opts: { failedEntries?: number } = 
   const busSend = jest.fn(async () => ({ FailedEntryCount: opts.failedEntries ?? 0 }));
   const presign = jest.fn(async () => 'https://signed.example/x');
   const deps: DataExportDeps = {
-    platformClient: jest.fn(async () => ({ send: ddbSend }) as never),
+    tenantDb: jest.fn(async () => ({ send: ddbSend }) as never),
     s3Client: jest.fn(async () => ({}) as never),
     eventBridge: () => ({ send: busSend }) as never,
     presign: presign as never,
     now: () => NOW,
-    env: { EVENT_BUS_NAME: 'sbt-bus', DATA_EXPORT_BUCKET: 'pdfs-bucket', PLATFORM_TABLE_NAME: 'edforge-platform-basic' },
+    env: { EVENT_BUS_NAME: 'sbt-bus', DATA_EXPORT_BUCKET: 'pdfs-bucket', PLATFORM_TABLE_NAME: 'edforge-platform-basic', TABLE_NAME: 'edforge-identity-basic' },
   };
   return { svc: DataExportsService.withDeps(deps), deps, ddbSend, busSend, presign };
 }
@@ -27,7 +27,14 @@ describe('cooldownUntil', () => {
     expect(cooldownUntil(undefined, NOW)).toBeNull();
     expect(cooldownUntil({ state: 'failed', startedAt: '2026-12-16T04:00:00.000Z' }, NOW)).toBeNull();
     expect(cooldownUntil({ state: 'ready', startedAt: '2026-12-15T05:00:00.000Z' }, NOW)).toBeNull();
-    expect(cooldownUntil({ state: 'building', startedAt: '2026-12-15T05:00:00.001Z' }, NOW)).toBe('2026-12-16T05:00:00.001Z');
+    expect(cooldownUntil({ state: 'building', startedAt: '2026-12-16T04:45:00.000Z' }, NOW)).toBe('2026-12-17T04:45:00.000Z');
+  });
+
+  it('a building row past the function timeout is a dead run: no cooldown, shown as failed', () => {
+    expect(cooldownUntil({ state: 'building', startedAt: '2026-12-16T04:39:59.000Z' }, NOW)).toBeNull();
+    expect(effectiveState({ state: 'building', startedAt: '2026-12-16T04:39:59.000Z' }, NOW)).toBe('failed');
+    expect(effectiveState({ state: 'building', startedAt: '2026-12-16T04:40:00.000Z' }, NOW)).toBe('building');
+    expect(effectiveState({ state: 'ready', startedAt: '2026-12-15T04:00:00.000Z' }, NOW)).toBe('ready');
   });
 });
 
@@ -36,8 +43,17 @@ describe('DataExportsService.request', () => {
     const { svc, deps, ddbSend, busSend } = setup();
     const res = await svc.request(CALLER);
     expect(res.state).toBe('requested');
-    expect(deps.platformClient).toHaveBeenCalledWith(CALLER.tenantId, 'jwt');
+    expect(deps.tenantDb).toHaveBeenCalledWith(CALLER.tenantId, 'jwt');
     expect((ddbSend.mock.calls[0] as unknown[])[0]).toMatchObject({ params: { TableName: 'edforge-platform-basic', Key: { pk: CALLER.tenantId, sk: 'DATA_EXPORT' } } });
+    expect((ddbSend.mock.calls[1] as unknown[])[0]).toMatchObject({
+      type: 'PutCommand',
+      params: {
+        TableName: 'edforge-identity-basic',
+        Item: { tenantId: CALLER.tenantId, entityKey: `DATA_EXPORT_REQUEST#${res.requestId}`, requestId: res.requestId, requestedBy: 'user-1', requestedAt: NOW.toISOString() },
+        ConditionExpression: 'attribute_not_exists(entityKey)',
+      },
+    });
+    expect(ddbSend.mock.invocationCallOrder[1]).toBeLessThan(busSend.mock.invocationCallOrder[0]);
     // jest.setup.js stands AWS commands in as { type, params }.
     const cmd = (busSend.mock.calls[0] as unknown as [{ type: string; params: { Entries: Array<Record<string, string>> } }])[0];
     expect(cmd.type).toBe('PutEventsCommand');
@@ -69,8 +85,11 @@ describe('DataExportsService.latest', () => {
 
   it('none, building and failed carry no link', async () => {
     expect(await setup().svc.latest(CALLER)).toEqual({ state: 'none' });
+    expect(await setup({ state: 'building', startedAt: '2026-12-16T04:50:00.000Z' }).svc.latest(CALLER)).toEqual({
+      state: 'building', startedAt: '2026-12-16T04:50:00.000Z', nextAllowedAt: '2026-12-17T04:50:00.000Z',
+    });
     expect(await setup({ state: 'building', startedAt: '2026-12-16T04:00:00.000Z' }).svc.latest(CALLER)).toEqual({
-      state: 'building', startedAt: '2026-12-16T04:00:00.000Z', nextAllowedAt: '2026-12-17T04:00:00.000Z',
+      state: 'failed', startedAt: '2026-12-16T04:00:00.000Z', nextAllowedAt: undefined,
     });
     const failed = await setup({ state: 'failed', startedAt: '2026-12-16T04:00:00.000Z' }).svc.latest(CALLER);
     expect(failed).toEqual({ state: 'failed', startedAt: '2026-12-16T04:00:00.000Z', nextAllowedAt: undefined });
