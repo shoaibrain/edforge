@@ -57,7 +57,7 @@ aws iam detach-user-policy \
 
 1. **Three tenants in prod, not one.** Worth a 5-minute investigation by operator to confirm all three are pilot schools (vs. test residue).
 2. **TenantMappingTable shows 2 items but 3 tenants in identity** — possible off-by-one. Not blocking.
-3. **Advanced cluster `prod-advanced-257526644020` deployed but unused** (0 services). Cost ~$0; future cleanup item.
+3. **Advanced cluster `prod-advanced-000000000000` deployed but unused** (0 services). Cost ~$0; future cleanup item.
 4. **Sprint 1 follow-up** for cleanup.sh TenantMapping name pattern (above).
 5. **Cost target re-anchored.** $100/month is achievable only with Sprint 7.5 stretch optimization. $115–120/month is the realistic Sprint 5+6 outcome.
 
@@ -79,7 +79,7 @@ aws iam detach-user-policy \
 
 PRs merged: #35 (Sprint 1, `7389634`), #36 (Sprint 2, `d214871`). HEAD = `7389634`.
 
-Deploys executed against `AWS_PROFILE=prod` (account 257526644020, ap-south-1):
+Deploys executed against `AWS_PROFILE=prod` (account 000000000000, ap-south-1):
 
 | # | Stack | Wrapper time | Result | Notable |
 |---|---|---:|---|---|
@@ -410,7 +410,7 @@ Expected: daily run-rate drops to ≤$0.10 within 24h. The release of 3 NAT Gate
 2. **Account-level cleanup of UAT (715860911762)** — per execution-plan §1.7: account is the AWS Organizations management account and CANNOT be closed. Leave as empty shell. Optionally: remove the local `[uat]` profile from `~/.aws/credentials` to prevent muscle-memory mistakes (`AWS_PROFILE=uat` would no longer be valid for any operation since the account is empty).
 3. **Watch Cost Explorer for both accounts:**
    - 715860911762: should drop to ≤$0.10/day within 24h
-   - 257526644020: should reflect Sprint 5/6 savings (~$85/month) over the next 7d
+   - 000000000000: should reflect Sprint 5/6 savings (~$85/month) over the next 7d
 
 ### What's next
 
@@ -429,7 +429,7 @@ Repository-wide cleanup: every reference to the deleted us-east-2 UAT environmen
 
 | Key | Value |
 |---|---|
-| API Gateway URL | `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod` |
+| API Gateway URL | `https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod` |
 | Cognito Region | `ap-south-1` |
 | Cognito User Pool ID (basic tenant) | `ap-south-1_spYeNvNJt` |
 | Cognito Client ID | `5bqleabcb6j9aeu4uipfppgb94` |
@@ -441,7 +441,7 @@ Repository-wide cleanup: every reference to the deleted us-east-2 UAT environmen
 
 ### Smoke-test URL substitution (T4.5–T4.8)
 
-44 stale us-east-2 URL references reduced to 0 in `scripts/smoke-tests/*.ts` (34 source files updated; 10 historical log files in `scripts/smoke-tests/logs/` left intact as audit trail per runbook). Substitution: any `https://<id>.execute-api.us-east-2.amazonaws.com` → `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com`.
+44 stale us-east-2 URL references reduced to 0 in `scripts/smoke-tests/*.ts` (34 source files updated; 10 historical log files in `scripts/smoke-tests/logs/` left intact as audit trail per runbook). Substitution: any `https://<id>.execute-api.us-east-2.amazonaws.com` → `https://<api-id>.execute-api.ap-south-1.amazonaws.com`.
 
 ### Operational scripts (T4.9 + T4.10)
 

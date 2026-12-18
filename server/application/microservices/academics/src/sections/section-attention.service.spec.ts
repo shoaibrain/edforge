@@ -1,15 +1,29 @@
 /** FE#1050 (#1735, #1736): `GET /academics/sections?view=attention` — the school's setup problems, identity responses mocked. */
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { staffResponseSchema, type StaffResponseDto } from '@aibrains/shared-types';
 import {
   SectionAttentionService,
   datesToCheck,
   findAttention,
+  studentsWithoutGuardian,
   taxIdState,
+  teachersWithoutClasses,
   type AttentionInputs,
 } from './section-attention.service';
 import { SectionsController } from './sections.controller';
 
 const SCHOOL = '00000000-0000-4000-8000-000000000001';
+const OTHER_SCHOOL = '00000000-0000-4000-8000-000000000002';
+const [T1, T2, T3] = ['00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000c2', '00000000-0000-4000-8000-0000000000c3'];
+
+/** A staff record exactly as identity answers it: parsed by identity's own response schema, so a fixture cannot drift from it. */
+const identityStaff = (o: Partial<StaffResponseDto> & Pick<StaffResponseDto, 'staffId' | 'firstName' | 'lastSurname' | 'role' | 'employmentStatus'>): StaffResponseDto =>
+  staffResponseSchema.parse({
+    staffUniqueId: `S-${o.staffId}`, tenantId: '00000000-0000-4000-8000-0000000000ee', email: `${o.staffId}@example.test`,
+    primarySchoolId: SCHOOL, employmentType: 'full_time', hireDate: '2025-04-14', status: 'active',
+    createdAt: '2025-04-14T00:00:00.000Z', updatedAt: '2025-04-14T00:00:00.000Z',
+    ...o,
+  });
 const YEAR = '00000000-0000-4000-8000-0000000000aa';
 const SUN_FRI = [0, 1, 2, 3, 4, 5];
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j' } as any;
@@ -194,6 +208,44 @@ describe('school-owned settings', () => {
   });
 });
 
+describe('readiness counts (#1892)', () => {
+  const facts = (role: string, employmentStatus = 'active', name: string | null = role) => ({ role, employmentStatus, name });
+  it('counts active teachers on no open classroom; a closed or inactive classroom does not count as a class', () => {
+    const staff = new Map([
+      ['t1', facts('teacher', 'active', 'Asha')],
+      ['t2', facts('teacher', 'active', 'Bina')],
+      ['t3', facts('teacher', 'active', 'Chandra')],
+      ['t4', facts('teacher', 'on_leave', 'Dev')],
+      ['p1', facts('Principal')],
+    ]);
+    const sections = [
+      section('A'),
+      section('B', { staff: [{ staffId: 't2', classroomPosition: 'AssistantTeacher' }], primaryTeacherId: undefined }),
+      section('C', { staff: [{ staffId: 't3', classroomPosition: 'TeacherOfRecord' }], status: 'closed' }),
+    ];
+    expect(teachersWithoutClasses(sections, staff)).toEqual({ count: 1, staff: [{ staffId: 't3', name: 'Chandra' }] });
+  });
+
+  it('names at most 50 teachers but counts all of them', () => {
+    const staff = new Map(Array.from({ length: 60 }, (_, i) => [`t${i}`, facts('teacher', 'active', `T${String(i).padStart(2, '0')}`)] as const));
+    const out = teachersWithoutClasses([], staff);
+    expect(out.count).toBe(60);
+    expect(out.staff).toHaveLength(50);
+    expect(out.staff[0].name).toBe('T00');
+  });
+
+  it('counts only active, real, unmerged students with no guardian', () => {
+    expect(studentsWithoutGuardian([
+      { status: 'active', guardians: [] } as any,
+      { status: 'active' } as any,
+      { status: 'active', guardians: [{}] } as any,
+      { status: 'active', guardians: [], isTestRecord: true } as any,
+      { status: 'active', guardians: [], mergedIntoStudentId: 'x' } as any,
+      { status: 'withdrawn', guardians: [] } as any,
+    ])).toBe(2);
+  });
+});
+
 describe('datesToCheck', () => {
   it('takes the next school day of each weekday within two weeks, skipping holidays', () => {
     const days = ['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21'].map((date) => {
@@ -206,7 +258,7 @@ describe('datesToCheck', () => {
 
 describe('SectionAttentionService', () => {
   const year = { yearId: YEAR, schoolId: SCHOOL, name: '2083', startDate: '2026-04-28', endDate: '2027-04-13', status: 'active', isCurrent: true };
-  function make(o: { scope?: string; staff?: Error; shift?: Error; legacyDefault?: boolean } = {}) {
+  function make(o: { scope?: string; staff?: Error; shift?: Error; legacyDefault?: boolean; students?: Error } = {}) {
     const sections = [section('A', { meetings: [] })];
     const dynamo = {
       getClient: jest.fn().mockResolvedValue({}),
@@ -215,15 +267,28 @@ describe('SectionAttentionService', () => {
       query: jest.fn().mockResolvedValue({
         items: o.legacyDefault ? [{ policyId: 'p-old', policyName: 'School scale', isActive: true, isDefault: true, minimumPassingGrade: 32, version: 1, createdAt: 'x', updatedAt: 'x' }] : [],
       }),
-      queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => ({
+      queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, prefix: string) => {
+        if (prefix === 'STUDENT#') {
+          if (o.students) throw o.students;
+          return { items: [{ status: 'active', guardians: [] }, { status: 'active', guardians: [{ guardianId: 'g' }] }], hasMore: false };
+        }
+        return {
         items: prefix.startsWith('exam#') ? [{ entityType: 'EXAM', examId: 'e1', examName: 'Second Term', startDate: '2026-12-20', endDate: '2026-12-28', status: 'scheduled', isActive: true }] : [],
         hasMore: false,
-      })),
+        };
+      }),
     };
     const identity = {
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
       listClassPeriods: jest.fn().mockResolvedValue([]),
-      getSchoolStaff: o.staff ? jest.fn().mockRejectedValue(o.staff) : jest.fn().mockResolvedValue({ items: [{ staffId: 't1', firstName: 'T', lastSurname: 'One', employmentStatus: 'resigned' }], hasMore: false }),
+      getSchoolStaff: o.staff ? jest.fn().mockRejectedValue(o.staff) : jest.fn().mockResolvedValue({ items: [
+        identityStaff({ staffId: T1, firstName: 'T', lastSurname: 'One', employmentStatus: 'resigned', role: 'teacher' }),
+        identityStaff({
+          staffId: T2, firstName: 'Sita', lastSurname: 'Rai', employmentStatus: 'active', role: 'admin_staff',
+          schoolAssignments: [{ schoolId: SCHOOL, isPrimary: true, role: 'teacher', beginDate: '2025-04-14' }, { schoolId: OTHER_SCHOOL, isPrimary: false, role: 'admin_staff', beginDate: '2025-04-14' }],
+        }),
+        identityStaff({ staffId: T3, firstName: 'Office', lastSurname: 'Clerk', employmentStatus: 'active', role: 'admin_staff' }),
+      ], hasMore: false }),
       getShiftDay: o.shift ? jest.fn().mockRejectedValue(o.shift) : jest.fn().mockResolvedValue(null),
       getBranding: jest.fn().mockResolvedValue({ branding: { panNumber: '0000000000000' } }),
     };
@@ -235,7 +300,7 @@ describe('SectionAttentionService', () => {
       days: jest.fn().mockResolvedValue([{ date: '2026-12-15', weekday: 2, calendarDate: '2026-12-15', isInstructionalDay: true, source: 'week' }]),
     };
     const service = new SectionAttentionService(dynamo as never, identity as never, scope as never, rules as never, calendar as never);
-    return { service, identity };
+    return { service, identity, dynamo };
   }
 
   it('reports the problems for a school-wide role, with the dates it checked', async () => {
@@ -262,6 +327,23 @@ describe('SectionAttentionService', () => {
     expect(out.checkedDates).toEqual([]);
   });
 
+  it('#1892 adds the readiness counts: active students with no guardian, and teachers on no class (school role wins)', async () => {
+    const { service, dynamo } = make();
+    const out = await service.attention({ schoolId: SCHOOL, view: 'attention', date: '2026-12-14' }, ctx);
+    expect(out.readiness).toEqual({ studentsWithoutGuardian: 1, teachersWithoutClasses: { count: 1, staff: [{ staffId: T2, name: 'Sita Rai' }] } });
+    const studentRead = (dynamo.queryGSI.mock.calls as unknown as unknown[][]).find((c) => c[3] === 'STUDENT#')!;
+    expect(studentRead[2]).toBe(`TENANT#t#SCHOOL#${SCHOOL}`);
+    expect(studentRead[6]).toEqual({ ':entityType': 'STUDENT', ':active': 'active' });
+  });
+
+  it('#1892 a failed read leaves its readiness count null and keeps the rest', async () => {
+    const students = await make({ students: new Error('down') }).service.attention({ schoolId: SCHOOL, view: 'attention', date: '2026-12-14' }, ctx);
+    expect(students.readiness).toMatchObject({ studentsWithoutGuardian: null, teachersWithoutClasses: { count: 1 } });
+    expect(students.items.length).toBeGreaterThan(0);
+    const staff = await make({ staff: new Error('down') }).service.attention({ schoolId: SCHOOL, view: 'attention', date: '2026-12-14' }, ctx);
+    expect(staff.readiness).toEqual({ studentsWithoutGuardian: 1, teachersWithoutClasses: null });
+  });
+
   it('refuses a teacher, and a date after the year', async () => {
     await expect(make({ scope: 'section' }).service.attention({ schoolId: SCHOOL, view: 'attention' }, ctx)).rejects.toThrow(ForbiddenException);
     await expect(make().service.attention({ schoolId: SCHOOL, view: 'attention', date: '2027-05-01' }, ctx)).rejects.toThrow(BadRequestException);
@@ -276,7 +358,7 @@ describe('attention query on GET /academics/sections', () => {
 
   it('validates the date, passes the query through and is never cached', async () => {
     const attention = { attention: jest.fn().mockResolvedValue({ items: [] }) };
-    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, attention as never);
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, attention as never, {} as never);
     await expect(call(controller, '14-12-2026')).rejects.toThrow(BadRequestException);
     const res = { setHeader: jest.fn() };
     await call(controller, '2026-12-14', res);

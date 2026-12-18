@@ -128,6 +128,7 @@ function school(): World {
       'documents-bucket': [
         { key: `tenants/${T}/documents/st1/birth.pdf`, body: 'PDF-1' },
         { key: `tenants/${T}/documents/st2/bad.pdf`, body: 'EVIL', clean: false },
+        { key: `tenants/${T}/documents/st1/d1/v1/derived/w96.jpg`, body: 'THUMB' },
       ],
       'assets-bucket': [{ key: `tenants/${T}/schools/s1/branding/logo/a.png`, body: 'PNG' }],
     },

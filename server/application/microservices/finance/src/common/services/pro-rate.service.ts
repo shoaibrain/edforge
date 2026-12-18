@@ -49,6 +49,15 @@ export interface ProRateFee {
 export interface ProRateYear {
   startDate: string;
   endDate: string;
+  /** #1515 — the school's terms of the year, in order; needed only for a `term` fee. */
+  terms?: ReadonlyArray<ProRateTerm>;
+}
+
+export interface ProRateTerm {
+  name: string;
+  shortName?: string;
+  startDate: string;
+  endDate: string;
 }
 
 /** The student's enrollment for the invoice's academic year. */
@@ -180,7 +189,7 @@ const ORDINALS: Record<string, number> = {
 };
 
 /**
- * A term or quarter label: "Q1", "Quarter 2", "Term III", "Term-1",
+ * A term or quarter label: "Q1", "T1", "Quarter 2", "Term III", "Term-1",
  * "First Term", "1st Terminal", "Third Quarter", optionally followed by a year
  * ("Q1 2082", "First Term 2082/83") or the months it covers ("Q3 (Jul-Sep)").
  */
@@ -189,7 +198,7 @@ function quarterOf(text: string): number | undefined {
   let index: number | undefined;
   let rest: string[] = [];
   const [w0, w1] = words;
-  const q = /^q([1-4])$/.exec(w0 ?? '');
+  const q = /^[qt]([1-4])$/.exec(w0 ?? '');
   if (q) {
     index = Number(q[1]);
     rest = words.slice(1);
@@ -277,6 +286,35 @@ export function billedPeriodOf(label: string | undefined, year: ProRateYear): Bi
  * The month that contains a date, in the calendar the academic year is kept
  * in: a year that starts on the first of a BS month is a BS-calendar year.
  */
+/**
+ * #1515 — the school term a billing-period label names: the term's own name
+ * or short name ("First Terminal", "T1"), an ordinal ("First Term", "Term 2",
+ * "Q3" counts terms in order), or a month, which falls in the term holding
+ * its first day.
+ */
+export function termOfLabel(label: string | undefined, terms: ReadonlyArray<ProRateTerm>, year: ProRateYear): DateRange | undefined {
+  const text = label ? normaliseBillingPeriod(label) : '';
+  if (!text) return undefined;
+  const range = (t: ProRateTerm): DateRange => ({ start: t.startDate.slice(0, 10), end: t.endDate.slice(0, 10) });
+  const named = terms.find(t => [t.name, t.shortName].some(n => n && normaliseBillingPeriod(n) === text));
+  if (named) return range(named);
+  const ordinal = quarterOf(text);
+  if (ordinal) return terms[ordinal - 1] && range(terms[ordinal - 1]);
+  const month = billedPeriodOf(label, year);
+  if (month?.kind === 'month') {
+    const holding = terms.find(t => t.startDate.slice(0, 10) <= month.range.start && month.range.start <= t.endDate.slice(0, 10));
+    return holding && range(holding);
+  }
+  return undefined;
+}
+
+/** The term holding the join date or, when the student joined between terms, the next one. */
+function termOfJoining(joinDate: string, terms: ReadonlyArray<ProRateTerm>): DateRange | undefined {
+  const holding = terms.find(t => t.startDate.slice(0, 10) <= joinDate && joinDate <= t.endDate.slice(0, 10))
+    ?? terms.find(t => t.startDate.slice(0, 10) > joinDate);
+  return holding && { start: holding.startDate.slice(0, 10), end: holding.endDate.slice(0, 10) };
+}
+
 function monthContaining(date: string, year: ProRateYear): DateRange {
   const startsBs = isBsYearSupported(gregorianToBs(year.startDate).year) && gregorianToBs(year.startDate).day === 1;
   const startsAd = year.startDate.slice(8, 10) === '01';
@@ -365,6 +403,18 @@ export function planProRate(
       if (period.kind === 'joining') window = quarters.find(q => q.start <= joinDate && joinDate <= q.end);
       else if (labelled?.kind === 'quarter') window = labelled.range;
       else if (labelled?.kind === 'month') window = quarters.find(q => q.start <= labelled.range.start && labelled.range.start <= q.end);
+    } else if (fee.frequency === 'term') {
+      const terms = year.terms ?? [];
+      if (terms.length === 0) {
+        refuse(
+          'PERIOD_NOT_MAPPED',
+          fee,
+          `A termly fee is pro-rated for the school term it bills, but no terms are set for this academic year. `
+            + `Add the year's terms in the school's academic setup, then bill again.`,
+        );
+        continue;
+      }
+      window = period.kind === 'joining' ? termOfJoining(joinDate, terms) : termOfLabel(period.label, terms, year);
     } else if (fee.frequency === 'monthly') {
       if (period.kind === 'joining') window = monthContaining(joinDate, year);
       else if (labelled?.kind === 'month') window = labelled.range;
@@ -430,4 +480,28 @@ export class ProRateService {
   ): ProRatePlan {
     return planProRate(fees, year, join, period);
   }
+}
+
+/**
+ * The days a billing-period label covers, as "YYYY-MM-DD..YYYY-MM-DD", so the
+ * duplicate guard compares periods rather than spellings: "First Terminal",
+ * "Term 1" and "T1" are one term, "Shrawan" and "2082-04" one month. With
+ * `year.terms` (pass them only for a fee billed per term) a term or ordinal
+ * label is that term (never the term holding a month, which would make every
+ * month of a term the same period); without them, a quarter of the year.
+ * Undefined when the label names no period.
+ */
+export function periodRangeOf(label: string | undefined, year: ProRateYear): string | undefined {
+  const text = label ? normaliseBillingPeriod(label) : '';
+  if (!text) return undefined;
+  const terms = year.terms ?? [];
+  if (terms.length > 0) {
+    const named = terms.find(t => [t.name, t.shortName].some(n => n && normaliseBillingPeriod(n) === text));
+    const ordinal = named ? undefined : quarterOf(text);
+    const term = named ?? (ordinal ? terms[ordinal - 1] : undefined);
+    if (term) return `${term.startDate.slice(0, 10)}..${term.endDate.slice(0, 10)}`;
+    if (ordinal) return undefined;
+  }
+  const period = billedPeriodOf(label, year);
+  return period && `${period.range.start}..${period.range.end}`;
 }

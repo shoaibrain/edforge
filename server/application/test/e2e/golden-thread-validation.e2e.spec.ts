@@ -8,7 +8,7 @@
  * all Sprint 1–7 backend APIs through the API Gateway.
  *
  * Usage:
- *   API_GATEWAY_URL=https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod \
+ *   API_GATEWAY_URL=https://example.execute-api.ap-south-1.amazonaws.com/prod \
  *   JWT_TOKEN=<your-jwt-token> \
  *   TEST_SCHOOL_ID=<schoolId> \
  *   npm run test:e2e -- --testPathPattern=golden-thread
@@ -31,7 +31,7 @@ import * as request from 'supertest';
 
 const BASE_URL =
   process.env.API_GATEWAY_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  'https://example.execute-api.ap-south-1.amazonaws.com/prod';
 const JWT_TOKEN = process.env.JWT_TOKEN ?? '';
 const TEST_SCHOOL_ID = process.env.TEST_SCHOOL_ID ?? '';
 

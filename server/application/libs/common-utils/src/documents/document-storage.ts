@@ -13,7 +13,6 @@ export const UPLOAD_URL_SECONDS = 300;
 /** A signed read is short because every issue is audited and a leaked link should die fast. */
 export const DOWNLOAD_URL_SECONDS = 120;
 export const SCAN_TAG = 'scan';
-
 export type DocumentScanState = 'clean' | 'infected' | 'rejected' | 'pending';
 export type StoredDocumentStatus = 'pending' | 'scanning' | 'ready' | 'quarantined';
 
@@ -69,6 +68,12 @@ export class DocumentObjectStorage {
     return getSignedUrl(client, new PutObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, ContentType: contentType, ContentLength: contentLength }), { expiresIn: UPLOAD_URL_SECONDS });
   }
 
+  /** Stores a file the service made itself (an issued certificate); the scanner tags it like any upload. */
+  async put(jwtToken: string, key: string, body: Uint8Array, contentType: string): Promise<void> {
+    const client = await this.clientFactory(jwtToken);
+    await client.send(new PutObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, Body: body, ContentType: contentType, ContentLength: body.length }));
+  }
+
   async downloadUrl(jwtToken: string, key: string, fileName: string, inline = false): Promise<string> {
     const client = await this.clientFactory(jwtToken);
     const disposition = `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(fileName)}`;
@@ -97,7 +102,18 @@ export class DocumentObjectStorage {
     const scan: DocumentScanState = value === 'clean' || value === 'infected' || value === 'rejected' ? value : 'pending';
     if (scan !== 'clean') return { scan };
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    return { contentType: head.ContentType, contentLength: head.ContentLength, scan };
+    return { contentType: head.ContentType, contentLength: uploadedLength(head.ContentLength, tags.TagSet), scan };
+  }
+
+  /** A clean object's bytes, or null when it is larger than `maxBytes` (S3 refuses an unscanned one). */
+  async read(jwtToken: string, key: string, maxBytes: number): Promise<Uint8Array | null> {
+    const client = await this.clientFactory(jwtToken);
+    const out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key }));
+    if (!out.Body || (out.ContentLength ?? 0) > maxBytes) {
+      (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
+      return null;
+    }
+    return out.Body.transformToByteArray();
   }
 
   /** The first bytes of a clean object (S3 refuses an unscanned one), for the type check. */
@@ -106,6 +122,17 @@ export class DocumentObjectStorage {
     const out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, Range: `bytes=0-${count - 1}` }));
     return out.Body ? out.Body.transformToByteArray() : new Uint8Array();
   }
+}
+
+/**
+ * #1844 D3: the scanner rewrites an image without its location metadata and
+ * tags the new version with the uploaded length, so the size the upload
+ * announced still matches. Only the scanner can write tags; object metadata is
+ * never trusted here because an uploader can set it.
+ */
+export function uploadedLength(stored: number | undefined, tags: ReadonlyArray<{ Key?: string; Value?: string }> | undefined): number | undefined {
+  const source = Number(tags?.find((t) => t.Key === 'edforge-source-length')?.Value);
+  return Number.isSafeInteger(source) && source > 0 ? source : stored;
 }
 
 function isMissing(error: unknown): boolean {

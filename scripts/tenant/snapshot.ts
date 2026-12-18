@@ -115,7 +115,7 @@ export function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-async function exportTable(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
+export async function exportTable(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
   const items: Item[] = [];
   let startKey: Item | undefined;
   do {
@@ -132,7 +132,7 @@ async function exportTable(db: DynamoDBClient, table: string, tenantId: string):
   return items;
 }
 
-async function currentKeys(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
+export async function currentKeys(db: DynamoDBClient, table: string, tenantId: string): Promise<Item[]> {
   const keys: Item[] = [];
   let startKey: Item | undefined;
   do {
@@ -150,7 +150,7 @@ async function currentKeys(db: DynamoDBClient, table: string, tenantId: string):
   return keys;
 }
 
-async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Promise<void> {
+export async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Promise<void> {
   for (const batch of chunk(keys, 25)) {
     let pending: Record<string, { DeleteRequest: { Key: Item } }[]> = { [table]: batch.map((Key) => ({ DeleteRequest: { Key } })) };
     for (let attempt = 0; attempt < 6 && Object.keys(pending).length > 0; attempt++) {
@@ -162,7 +162,7 @@ async function deleteKeys(db: DynamoDBClient, table: string, keys: Item[]): Prom
   }
 }
 
-async function importItems(db: DynamoDBClient, table: string, items: Item[]): Promise<void> {
+export async function importItems(db: DynamoDBClient, table: string, items: Item[]): Promise<void> {
   for (const batch of chunk(items, 25)) {
     let pending: Record<string, { PutRequest: { Item: Item } }[]> = { [table]: batch.map((Item) => ({ PutRequest: { Item } })) };
     for (let attempt = 0; attempt < 6 && Object.keys(pending).length > 0; attempt++) {
@@ -174,20 +174,38 @@ async function importItems(db: DynamoDBClient, table: string, items: Item[]): Pr
   }
 }
 
+/** Writes one `<table>.jsonl` per table and `manifest.json` (private modes); returns the counts. */
+export function writeSnapshotDir(dir: string, tenantId: string, tables: Record<string, Item[]>): Record<string, number> {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const counts: Record<string, number> = {};
+  for (const [table, items] of Object.entries(tables)) {
+    fs.writeFileSync(path.join(dir, `${table}.jsonl`), items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : ''), { mode: 0o600 });
+    counts[table] = items.length;
+  }
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ tenantId, takenAt: new Date().toISOString(), counts }, null, 2), { mode: 0o600 });
+  return counts;
+}
+
+/** Reads a snapshot directory, refusing another tenant's lines or a manifest that does not match the files. */
+export function readSnapshotDir(dir: string, tenantId: string, tables: string[]): Record<string, Item[]> {
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Manifest;
+  const snapshots: Record<string, Item[]> = {};
+  for (const table of tables) {
+    snapshots[table] = parseSnapshotLines(fs.readFileSync(path.join(dir, `${table}.jsonl`), 'utf8'), tenantId);
+  }
+  checkManifest(manifest, tenantId, Object.fromEntries(Object.entries(snapshots).map(([t, items]) => [t, items.length])));
+  return snapshots;
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const db = new DynamoDBClient({});
-  fs.mkdirSync(args.dir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(args.dir, 0o700);
 
   if (args.mode === 'export') {
-    const counts: Record<string, number> = {};
-    for (const table of args.tables) {
-      const items = await exportTable(db, table, args.tenantId);
-      fs.writeFileSync(path.join(args.dir, `${table}.jsonl`), items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : ''), { mode: 0o600 });
-      counts[table] = items.length;
-    }
-    fs.writeFileSync(path.join(args.dir, 'manifest.json'), JSON.stringify({ tenantId: args.tenantId, takenAt: new Date().toISOString(), counts }, null, 2), { mode: 0o600 });
+    const exported: Record<string, Item[]> = {};
+    for (const table of args.tables) exported[table] = await exportTable(db, table, args.tenantId);
+    const counts = writeSnapshotDir(args.dir, args.tenantId, exported);
     console.error(`exported ${JSON.stringify(counts)} to ${args.dir}`);
     if (args.bucket) {
       const { S3Client, PutObjectCommand } = await import('@aws-sdk/client-s3');
@@ -201,12 +219,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const manifest = JSON.parse(fs.readFileSync(path.join(args.dir, 'manifest.json'), 'utf8')) as Manifest;
-  const snapshots: Record<string, Item[]> = {};
-  for (const table of args.tables) {
-    snapshots[table] = parseSnapshotLines(fs.readFileSync(path.join(args.dir, `${table}.jsonl`), 'utf8'), args.tenantId);
-  }
-  checkManifest(manifest, args.tenantId, Object.fromEntries(Object.entries(snapshots).map(([t, items]) => [t, items.length])));
+  const snapshots = readSnapshotDir(args.dir, args.tenantId, args.tables);
 
   for (const table of args.tables) {
     const items = snapshots[table];
