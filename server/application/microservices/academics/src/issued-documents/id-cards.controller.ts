@@ -5,10 +5,11 @@ import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StrictBody } from '../common/dto/strict-body';
 import { bulkGradeSheetsSchema, type BulkGradeSheetsResponseDto } from '@aibrains/shared-types';
-import { BulkGradeSheetsDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
+import { BulkGradeSheetsDtoZ, ClassGradeSheetsQueryDtoZ, IssuedDocumentQueryDtoZ, AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
 import { contextOf } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { GradeSheetBatchService } from './grade-sheet-batch.service';
+import { GradeSheetMergeService } from './grade-sheet-merge.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
 import { AdmitCardsService } from './admit-cards.service';
 import { SeatPlanService } from './seat-plan.service';
@@ -24,7 +25,7 @@ import { InvigilationRosterService } from './invigilation-roster.service';
 export class IdCardsController {
   private readonly logger = new Logger(IdCardsController.name);
 
-  constructor(private readonly cards: IdCardsService, private readonly sheets: GradeSheetBatchService) {}
+  constructor(private readonly cards: IdCardsService, private readonly sheets: GradeSheetBatchService, private readonly merged: GradeSheetMergeService) {}
 
   /**
    * GET /academics/sections/:id/id-cards.pdf?schoolId&layout=sheet|single&students=<ids>&validUntil=
@@ -42,6 +43,25 @@ export class IdCardsController {
   ): Promise<void> {
     this.logger.log(`GET /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
     const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+
+  /**
+   * GET /academics/sections/:id/grade-sheets.pdf?schoolId&examId&offset&limit — #1932 C1.5: the
+   * classroom's already-issued grade-sheets for the exam as one PDF, a window of the roster at a
+   * time (send `Accept: application/pdf`). Flag acadResultPapers; school administration only.
+   */
+  @Get(':id/grade-sheets.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getGradeSheets(
+    @Param('id') sectionId: string,
+    @Query() query: ClassGradeSheetsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/sections/${sectionId}/grade-sheets.pdf — schoolId=${query.schoolId}`);
+    const { buffer, fileName } = await this.merged.render(sectionId, query, contextOf(tenant, req));
     sendPdf(res, buffer, fileName);
   }
 
