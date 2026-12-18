@@ -6,6 +6,19 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.127.0] — prepared 2026-12-18 (publish is an owner action)
+
+Contracts for batches 8 to 11 (handshake #2200). Additive except for the two items under Changed.
+
+### Changed
+- Academics inquiries: the admit body (`admitInquirySchema`) now takes either `admission` (the full body) or `fromLead` (the server builds the admission from the lead). `admission` went from required to optional, so the parsed type is `admission | undefined`, and the schema refuses a body with both or neither. Callers that read `body.admission` must handle `undefined`.
+- Academics messaging: `channel` on `recordMessageConsentSchema` and `messageConsentSchema` widened from the literal `'sms'` to `'sms' | 'whatsapp'`. Code that narrows on `channel === 'sms'` or switches exhaustively must handle `'whatsapp'`.
+
+### Added
+- Academics: notices to a tag or saved group and notice announcements; staff and school documents with an expiry list; class daily diary; lesson plan and syllabus-coverage log; public inquiry link and follow-up reminders; family and student conversations, school office inbox, conversation attachments, WhatsApp tap queue and `WHATSAPP_BLOCK_REASONS`; student photo 96px copy and own-photo upload; class grade-sheet print and merged PDF; bulk scan inbox matcher; parent-teacher teacher links.
+- Identity: school list cursor and the opt-in current-year summary; education-organization hierarchy status filter.
+
+
 ## [0.126.0] — prepared 2026-12-18 (publish is an owner action)
 
 Contracts for batches 4 to 7 (handshake #2200). Additive except for the currency change under Changed.
