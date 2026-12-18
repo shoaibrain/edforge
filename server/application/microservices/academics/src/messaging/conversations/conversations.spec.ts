@@ -28,6 +28,7 @@ function fakeDdb() {
     if (!expr) return true;
     if (expr === 'attribute_not_exists(entityKey)') return !row;
     if (expr === 'attribute_exists(entityKey)') return !!row;
+    if (expr === 'attState = :pending') return !!row && row.attState === values[':pending'];
     if (expr === 'lastSeq = :cur') return !!row && row.lastSeq === values[':cur'];
     if (expr === 'lastReadSeq < :seq') return !!row && (row.lastReadSeq as number) < (values[':seq'] as number);
     throw new Error(`unsupported condition ${expr}`);
@@ -98,10 +99,15 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
   };
   const systemMessages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
-  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never);
+  const storage = {
+    uploadUrl: jest.fn(async () => 'https://upload.example/x'),
+    downloadUrl: jest.fn(async () => 'https://download.example/x'),
+    head: jest.fn(async () => ({ contentType: 'application/pdf', contentLength: 1000 }) as { contentType?: string; contentLength?: number } | null),
+  };
+  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never, storage as never);
   /** Acts as someone else on the next calls. */
   const as = (p: string, studentIds: string[] = []) => { party.party.mockResolvedValue(p); scope.studentIds = studentIds; };
-  return { svc, rows, ddb, party, identity, systemMessages, scope, teachers, childTeachers, audit, as };
+  return { svc, rows, ddb, party, identity, systemMessages, scope, teachers, childTeachers, audit, storage, as };
 }
 
 const startDirect = (svc: ConversationsService, other = 2, n = 1, now = T0) =>
@@ -592,3 +598,80 @@ describe('the school office inbox for families', () => {
     expect(h.systemMessages.send).not.toHaveBeenCalled();
   });
 });
+
+describe('attachments on messages', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flag = (on: boolean) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadMessageAttachments@tenant:${TENANT}`]: on ? 'on' : 'off' } }); };
+  beforeEach(() => flag(true));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const file = { schoolId: SCHOOL, fileName: 'note.pdf', fileType: 'application/pdf' as const, fileSize: 1000 };
+  const start = async () => {
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    return { h, id };
+  };
+
+  it('announce, upload, send: the message carries the file and the other member downloads it once sent', async () => {
+    const { h, id } = await start();
+    const up = await h.svc.createAttachment(id, file, context());
+    expect(up).toMatchObject({ uploadUrl: 'https://upload.example/x', uploadExpiresIn: 300 });
+    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', expect.stringContaining(`/academics/messages/${SCHOOL}/${id}/${up.attachmentId}`), 'application/pdf', 1000);
+    await expect(h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    const sent = await h.svc.send(id, { schoolId: SCHOOL, text: 'See attached', clientMessageId: cid(30), attachmentIds: [up.attachmentId] }, context(), T0);
+    expect(sent.attachments).toEqual([{ attachmentId: up.attachmentId, fileName: 'note.pdf', fileType: 'application/pdf', fileSize: 1000 }]);
+    h.as(`staff:${sid(2)}`);
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('u2'))).items[0].attachments).toHaveLength(1);
+    expect(await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toMatchObject({ downloadUrl: 'https://download.example/x', fileName: 'note.pdf' });
+  });
+
+  it('a file goes on one message only, and only its uploader can send it', async () => {
+    const { h, id } = await start();
+    const up = await h.svc.createAttachment(id, file, context());
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'one', clientMessageId: cid(31), attachmentIds: [up.attachmentId] }, context(), T0);
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'two', clientMessageId: cid(32), attachmentIds: [up.attachmentId] }, context(), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+    const second = await h.svc.createAttachment(id, file, context());
+    h.as(`staff:${sid(2)}`);
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'steal', clientMessageId: cid(33), attachmentIds: [second.attachmentId] }, context('u2'), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'ghost', clientMessageId: cid(34), attachmentIds: [cid(99)] }, context('u2'), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+  });
+
+  it('refuses a file that was not uploaded or is not what was announced, and sends nothing', async () => {
+    const { h, id } = await start();
+    const up = await h.svc.createAttachment(id, file, context());
+    h.storage.head.mockResolvedValueOnce(null);
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(35), attachmentIds: [up.attachmentId] }, context(), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_UPLOADED' } });
+    h.storage.head.mockResolvedValueOnce({ contentType: 'application/pdf', contentLength: 5 });
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(36), attachmentIds: [up.attachmentId] }, context(), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_UPLOAD_MISMATCH' } });
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context())).items).toHaveLength(1);
+  });
+
+  it('is off with the flag, closed to outsiders and watchers, and a retried send does not need the file again', async () => {
+    const { h, id } = await start();
+    const up = await h.svc.createAttachment(id, file, context());
+    const args = { schoolId: SCHOOL, text: 'x', clientMessageId: cid(37), attachmentIds: [up.attachmentId] };
+    const first = await h.svc.send(id, args, context(), T0);
+    expect(await h.svc.send(id, args, context(), T0)).toMatchObject({ seq: first.seq });
+    h.as(`staff:${sid(4)}`);
+    await expect(h.svc.createAttachment(id, file, context('u4'))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('u4'))).rejects.toBeInstanceOf(NotFoundException);
+    flag(false);
+    h.as(ME);
+    await expect(h.svc.createAttachment(id, file, context())).rejects.toMatchObject({ response: { code: 'MESSAGE_ATTACHMENTS_DISABLED' } });
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'y', clientMessageId: cid(38), attachmentIds: [up.attachmentId] }, context(), T0)).rejects.toMatchObject({ response: { code: 'MESSAGE_ATTACHMENTS_DISABLED' } });
+  });
+
+  it('a watching guardian can read and download but not announce a file', async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([sid(2)]) });
+    const r = await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(2) }], studentId: STUDENT, text: 'Hello', clientMessageId: cid(1) }, context(), T0);
+    const id = r.conversation.conversationId;
+    const up = await h.svc.createAttachment(id, file, context());
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'homework', clientMessageId: cid(40), attachmentIds: [up.attachmentId] }, context(), T0);
+    h.as(`guardian:${G1}`, [STUDENT]);
+    expect((await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('g1'))).downloadUrl).toBe('https://download.example/x');
+    await expect(h.svc.createAttachment(id, file, context('g1'))).rejects.toMatchObject({ response: { code: 'CONVERSATION_READ_ONLY' } });
+  });
+});
+
