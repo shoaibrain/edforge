@@ -21,7 +21,8 @@ import type { SchoolAttendance } from '../common/entities/school-attendance.enti
 import { normalisePhone } from '../students/contacts/contact-match';
 import { conditionFailedAt, countOutcomes, requireMessaging, sendIdFor } from './messaging-common';
 import { insufficient, SmsWalletService } from './sms-wallet.service';
-import { SystemMessagesService } from './system/system-messages.service';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { absenceWhatsappItem } from './absence-whatsapp';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -91,7 +92,6 @@ export class AbsenceTextsService {
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
     private readonly wallet: SmsWalletService,
-    private readonly systemMessages: SystemMessagesService,
   ) {}
 
   async send(dto: SendAbsenceTextDto, context: RequestContext, now = new Date()): Promise<AbsenceTextSendDto> {
@@ -156,9 +156,15 @@ export class AbsenceTextsService {
       .map((r) => renderAbsenceText(template.body, students.get(r.studentId)!, date));
     const charge = await this.wallet.planCharge(client, context, { sendId, schoolId, texts }, now);
 
+    // #1798 — an opted-in send also queues each absent student's family on the WhatsApp tap queue, from the outbox, in the same transaction.
+    const families = dto.whatsapp && (await academicFlagOn('acadWhatsappQueue', context.tenantId))
+      ? [...absent].filter((id) => students.get(id)?.guardians?.length).map((studentId) => ({ studentId, text: renderAbsenceText(template.body, students.get(studentId)!, date) }))
+      : [];
+    const whatsapp: TransactItem[] = families.length ? [new AcademicsOutbox(this.dynamoDb).transactPut(absenceWhatsappItem(context.tenantId, { schoolId, sendId, families }, now))] : [];
+
     const put: TransactItem = { Put: { TableName: this.dynamoDb.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } };
     try {
-      await this.audit.commit(client, context, [put, ...(charge?.items ?? [])], [{
+      await this.audit.commit(client, context, [put, ...(charge?.items ?? []), ...whatsapp], [{
         schoolId,
         action: 'ABSENCE_TEXT_SENT',
         target: { type: 'MessageSend', id: sendId },
@@ -176,31 +182,8 @@ export class AbsenceTextsService {
       if (charge && conditionFailedAt(error, 1)) throw insufficient(charge.amountPaisa);
       throw error;
     }
-    if (dto.whatsapp) await this.queueWhatsapp(schoolId, sendId, date, [...absent], students, template.body, context);
     this.logger.log(`absence text send: schoolId=${schoolId} sendId=${sendId} date=${date} students=${studentIds.length} notSent=${entity.counts.notSent} suppressed=${entity.counts.suppressed}`);
     return sendDto(entity);
-  }
-
-  /**
-   * #1798 — puts each absent student's family on the WhatsApp tap queue, one
-   * system message per student (the text names the child). Staff still open each
-   * chat themselves, and the queue withholds the link unless the guardian's
-   * WhatsApp consent covers the number. A failure here never undoes the send.
-   */
-  private async queueWhatsapp(schoolId: string, sendId: string, date: string, absentIds: string[], students: Map<string, Student>, body: string, context: RequestContext): Promise<void> {
-    if (!(await academicFlagOn('acadWhatsappQueue', context.tenantId))) return;
-    for (const studentId of absentIds) {
-      const student = students.get(studentId);
-      if (!student?.guardians?.length) continue;
-      try {
-        await this.systemMessages.send({ tenantId: context.tenantId }, {
-          schoolId, source: 'attendance.absence_text', dedupeKey: `${sendId}:${studentId}`, category: 'attendance',
-          recipients: [`family:${studentId}`], title: 'Absence notice', body: renderAbsenceText(body, student, date), channels: ['whatsapp'],
-        });
-      } catch (err) {
-        this.logger.warn(`absence whatsapp queue failed: schoolId=${schoolId} sendId=${sendId} error=${err instanceof Error ? err.message : 'unknown'}`);
-      }
-    }
   }
 
   async get(schoolId: string, sendId: string, context: RequestContext): Promise<AbsenceTextSendDto> {
