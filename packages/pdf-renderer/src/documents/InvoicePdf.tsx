@@ -19,6 +19,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from '@react-pdf/renderer';
 import { Document } from '../primitives/Document';
 import { Page } from '../primitives/Page';
+import { footerTextOf, letterheadOf, principalSignatureOf } from '../core/school-paper';
 import { BrandedHeader } from '../primitives/BrandedHeader';
 import { BrandedFooter } from '../primitives/BrandedFooter';
 import { Watermark } from '../primitives/Watermark';
@@ -339,21 +340,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
     formatCurrency(v, data.currency, { locale: settings.defaultLocale, showSymbol: false });
 
   // Header label resolution — uses BrandedHeader's own config shape
-  const headerConfig = {
-    showLogo: template.header.showLogo,
-    showSchoolName: template.header.showSchoolName,
-    showSchoolAddress: template.header.showSchoolAddress,
-    showContact: template.header.showContact,
-    tagline: template.header.tagline,
-    primaryColor: template.brandingOverrides?.primaryColor ?? branding.primaryColor,
-  };
-  const headerBranding = {
-    logoSrc: template.brandingOverrides?.logoSrc ?? branding.logoSrc,
-    schoolName: branding.schoolName,
-    addressLines: template.brandingOverrides?.addressLines ?? branding.addressLines,
-    phone: branding.phone,
-    email: branding.email,
-  };
+  const { branding: headerBranding, config: headerConfig } = letterheadOf(branding, template);
 
   // Watermark on draft / cancelled invoices
   const watermarkLabel =
@@ -420,6 +407,7 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
         orientation={template.orientation}
         margins={margins}
         letterheadBackgroundSrc={branding.letterheadBackgroundSrc}
+        typeface={branding.typeface}
       >
         {watermarkLabel && <Watermark text={watermarkLabel} />}
 
@@ -546,14 +534,14 @@ export const InvoicePdf: React.FC<DocumentComponentProps<InvoiceDocumentData, In
         {template.footer.showSignatureLine && (
           <SignatureLine
             caption={branding.formalName ?? branding.schoolName ?? ''}
-            signatureSrc={branding.principalSignatureSrc}
+            signatureSrc={principalSignatureOf(branding)}
             align="right"
           />
         )}
 
         {!hasLetterhead && (
           <BrandedFooter
-            text={template.footer.text}
+            text={footerTextOf(branding, template)}
             showPageNumbers={template.footer.showPageNumbers}
             lang={langs[0]}
           />

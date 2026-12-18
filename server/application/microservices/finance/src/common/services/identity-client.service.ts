@@ -115,6 +115,16 @@ export interface AcademicYearRow {
   endDate?: string;
 }
 
+/** #1515 — one of the school's terms (grading periods) in an academic year, as identity stores it. */
+export interface SchoolTermRow {
+  termId: string;
+  name: string;
+  shortName?: string;
+  sequence: number;
+  startDate: string;
+  endDate: string;
+}
+
 /**
  * Identity-side response for `GET /schools/:schoolId/pdf-templates/:docType/current`.
  *
@@ -157,6 +167,23 @@ export interface SchoolBrandingResponse {
   panNumber?: string;
   vatNumber?: string;
   tagline?: string;
+  formalNameNe?: string;
+  addressLinesNe?: string[];
+  taglineNe?: string;
+  headerLines?: Array<{ text: string; textNe?: string }>;
+  sealS3Key?: string;
+  signatories?: Array<{
+    id: string;
+    role: 'principal' | 'vice_principal' | 'exam_controller' | 'class_teacher' | 'accountant' | 'chairperson' | 'other';
+    title?: string;
+    titleNe?: string;
+    name?: string;
+    nameNe?: string;
+    signatureS3Key?: string;
+  }>;
+  footerText?: string;
+  footerTextNe?: string;
+  typeface?: 'sans' | 'serif';
   brandingVersionId?: string;
 }
 
@@ -169,6 +196,8 @@ export interface BrandingAssetUrls {
   logo?: string;
   principalSignature?: string;
   letterheadBackground?: string;
+  seal?: string;
+  signatories?: Record<string, string>;
 }
 
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */
@@ -193,6 +222,8 @@ export class IdentityClientService {
     string,
     { years: AcademicYearRow[]; cachedAt: number }
   >();
+  /** #1515 — `${tenantId}:${schoolId}:${yearId}` → the year's terms. Failures never cached. */
+  private readonly termsCache = new Map<string, { terms: SchoolTermRow[]; cachedAt: number }>();
   /**
    * In-memory cache for per-(tenant,school,docType) PDF template lookups
    * (60s TTL, 100-entry LRU). Sprint C.1.4 — see `getCurrentTemplate`.
@@ -209,6 +240,7 @@ export class IdentityClientService {
    */
   private readonly pendingPdfTemplateRequests = new Map<string, Promise<PdfTemplateCurrentResponse>>();
   private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
+  private readonly tenantCurrencyCache = new Map<string, { currency: string; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
   /** CORE-3.B07/3.B08 — finance's direct reads of identity and academics rows (see direct-reads.ts). */
@@ -521,6 +553,25 @@ export class IdentityClientService {
   }
 
   /**
+   * #1515 — the school's live terms of one academic year, in order. Null when
+   * the read failed (the caller refuses rather than bill a term it cannot
+   * place); an empty list when the school has set no terms.
+   */
+  async getTermsForYear(schoolId: string, yearId: string, context: RequestContext): Promise<SchoolTermRow[] | null> {
+    const cacheKey = `${context.tenantId}:${schoolId}:${yearId}`;
+    const cached = this.termsCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < ACADEMIC_YEARS_CACHE_TTL_MS) return cached.terms;
+    try {
+      const terms = await this.directReads.termsForYear(schoolId, yearId, context);
+      this.termsCache.set(cacheKey, { terms, cachedAt: Date.now() });
+      return terms;
+    } catch (error: unknown) {
+      this.logger.warn(`getTermsForYear: failed schoolId=${schoolId} yearId=${yearId}: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  /**
    * SH.1 (PR #338 review fix-up) — discriminating school-existence probe.
    *
    * Used by `PermissionGuard.assertSchoolExists`. Returns a definitive
@@ -772,6 +823,37 @@ export class IdentityClientService {
         `getStudentFamily: failed studentId=${studentId} schoolId=${schoolId}: ${error?.message ?? error}`,
       );
       return null;
+    }
+  }
+
+  /**
+   * #1948 — a saved academics group's students on `asOf`, through
+   * `GET /academics/schools/{sid}/groups/{gid}/members` under the caller's
+   * token, so academics applies the caller's role and scope. 404 (no such
+   * group, or one the caller may not see) is `not_found`; any other failure
+   * throws, so a fee is never applied to a guessed list.
+   */
+  async getGroupStudentIds(
+    groupId: string,
+    schoolId: string,
+    asOf: string | undefined,
+    context: RequestContext,
+  ): Promise<{ kind: 'ok'; studentIds: string[] } | { kind: 'not_found' }> {
+    const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+    try {
+      const response = await this.httpClient.get<{ items: Array<{ studentId: string }> }>(
+        `${academicsUrl}/academics/schools/${encodeURIComponent(schoolId)}/groups/${encodeURIComponent(groupId)}/members`,
+        { params: asOf ? { asOf } : {} },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      return { kind: 'ok', studentIds: (response.data?.items ?? []).map((m) => m.studentId) };
+    } catch (error: any) {
+      if (error?.response?.status === 404) return { kind: 'not_found' };
+      this.logger.warn({ action: 'academics.group_lookup_failed', groupId, schoolId, status: error?.response?.status, reason: error?.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The group could not be read; try again',
+      });
     }
   }
 
@@ -1315,6 +1397,40 @@ export class IdentityClientService {
       this.logger.warn(
         `getTenantTimezone: identity settings unavailable for tenant ${context.tenantId}; ` +
           `dating by UTC (${error instanceof Error ? error.message : String(error)})`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The tenant's currency (`regional.defaultCurrency`) from
+   * `GET /tenants/my/settings`, which any tenant user may read (the
+   * TenantAdmin-only route behind `getWorkspaceSettings` answers null for an
+   * accountant). Null when identity is unreachable or no currency is set;
+   * only successes are cached.
+   */
+  async getTenantCurrency(context: RequestContext): Promise<string | null> {
+    const cached = this.tenantCurrencyCache.get(context.tenantId);
+    if (cached && Date.now() - cached.cachedAt < TENANT_TIMEZONE_CACHE_TTL_MS) {
+      return cached.currency;
+    }
+    try {
+      const response = await this.httpClient.get<{ regional?: { defaultCurrency?: string } }>(
+        `${this.identityServiceUrl}/tenants/my/settings`,
+        {},
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      const currency = response.data?.regional?.defaultCurrency;
+      if (typeof currency !== 'string' || !currency) {
+        this.logger.warn(`getTenantCurrency: tenant ${context.tenantId} has no regional.defaultCurrency`);
+        return null;
+      }
+      this.tenantCurrencyCache.set(context.tenantId, { currency, cachedAt: Date.now() });
+      return currency;
+    } catch (error) {
+      this.logger.warn(
+        `getTenantCurrency: identity settings unavailable for tenant ${context.tenantId} ` +
+          `(${error instanceof Error ? error.message : String(error)})`,
       );
       return null;
     }

@@ -27,6 +27,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { ZodValidationException } from 'nestjs-zod';
 import { CalendarBlockService } from './calendar-block.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
@@ -70,7 +71,9 @@ export class CalendarBlockController {
     // Parse + coerce via the Zod schema rather than per-param annotations
     // so `limit`/`cursor`/optional `from`/`to` get the same validation
     // surface as a Zod-validated body.
-    const filter = calendarBlockFilterSchema.parse(rawQuery);
+    const parsed = calendarBlockFilterSchema.safeParse(rawQuery);
+    if (!parsed.success) throw new ZodValidationException(parsed.error);
+    const filter = parsed.data;
     return this.service.listBlocks(filter, this.buildContext(tenant, req));
   }
 

@@ -12,8 +12,8 @@ import {
   updateCalendarBlockSchema,
 } from './calendar-block.schema';
 
-const SCHOOL_ID = '4209e3d8-d2e2-4e0e-9961-790341c264f4';
-const AY_ID = '0167de00-cc49-476b-9654-ef98a8cf9014';
+const SCHOOL_ID = '11111111-1111-4111-8111-000000000009';
+const AY_ID = '11111111-1111-4111-8111-000000000001';
 
 describe('createCalendarBlockSchema', () => {
   it('accepts a minimal valid block', () => {

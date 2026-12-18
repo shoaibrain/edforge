@@ -62,7 +62,9 @@ export type FinanceEntityType =
   // FIN-4.1 — durable money audit trail (D-12):
   | 'FINANCE_AUDIT'
   // #1589 — which students an opt-in fee structure bills:
-  | 'FEE_ASSIGNMENT';
+  | 'FEE_ASSIGNMENT'
+  // #1947 — an earlier, closed period of the same assignment:
+  | 'FEE_ASSIGNMENT_PERIOD';
 
 /**
  * Entity key builders for consistent key generation
@@ -261,6 +263,14 @@ export const EntityKeyBuilder = {
 
   feeAssignmentPrefix: (schoolId: string, feeChainId: string): string =>
     `FEE_ASSIGNMENT#${schoolId}#${feeChainId}#`,
+
+  /**
+   * #1947 — an earlier, closed period of a student's assignment, kept when a
+   * later period replaces it. Under the assignment's own key, so the fee's
+   * prefix query reads it too; never on GSI2.
+   */
+  feeAssignmentPeriod: (schoolId: string, feeChainId: string, studentId: string, effectiveFrom: string): string =>
+    `FEE_ASSIGNMENT#${schoolId}#${feeChainId}#${studentId}#${effectiveFrom}`,
 
   /**
    * Active-export sentinel (Sprint §5d MVP.5). One row per school —

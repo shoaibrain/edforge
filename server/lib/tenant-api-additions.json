@@ -1,5 +1,5 @@
 {
-  "$comment": "Cost-redesign C2.1. Paths that exist on API-B only (never added to tenant-api-prod.json, which API-A imports). Analytics: the five routes the analytics stack attaches to API-A as CloudFormation resources — on API-B they are spec operations behind the same authorizer. Internal: finance's two enrollment webhooks, reached by academics with the operator's verified JWT and x-internal-api-key, so they sit behind the authorizer and keep their InternalApiKeyGuard (the three internal reads went in CORE-4.B14: finance reads those tables directly). Finance's two webhooks target the finance Lambda because nginx has no /internal location (the VPC link could not reach finance). Each entry names its target stage variable; methods are lowercase; the generator adds the OPTIONS mock, security and parameters.",
+  "$comment": "Cost-redesign C2.1. Paths that exist on API-B only (never added to tenant-api-prod.json, which API-A imports). Analytics: the five routes the analytics stack attaches to API-A as CloudFormation resources — on API-B they are spec operations behind the same authorizer. Internal: finance's two enrollment webhooks and the residential-fees webhook (#1947), reached by academics with the operator's verified JWT and x-internal-api-key, so they sit behind the authorizer and keep their InternalApiKeyGuard (the three internal reads went in CORE-4.B14: finance reads those tables directly). Finance's two webhooks target the finance Lambda because nginx has no /internal location (the VPC link could not reach finance). Each entry names its target stage variable; methods are lowercase; the generator adds the OPTIONS mock, security and parameters.",
   "paths": {
     "/analytics/fleet": { "fn": "analyticsFn", "methods": ["get"] },
     "/analytics/me/session-history": { "fn": "analyticsFn", "methods": ["get"] },
@@ -8,6 +8,7 @@
     "/analytics/tenants/{tenantId}/export-csv-url": { "fn": "analyticsFn", "methods": ["get"] },
     "/internal/webhooks/enrollment-completed": { "fn": "financeFn", "methods": ["post"] },
     "/internal/webhooks/student-withdrawn": { "fn": "financeFn", "methods": ["post"] },
+    "/internal/webhooks/residential-fees": { "fn": "financeFn", "methods": ["post"] },
     "/internal/academic-years/{yearId}/enrollments-closed": { "fn": "identityFn", "methods": ["post"] }
   }
 }

@@ -2,7 +2,7 @@
 title: 05 — School Provisioning Trace
 status: Done — captures + code-trace complete
 date: 2026-05-08
-test-bed: dev-pabson-primary (21aea5da-511f-4dfa-a6f2-6971f63a719f), School A (4209e3d8-d2e2-4e0e-9961-790341c264f4)
+test-bed: dev-pabson-primary (11111111-1111-4111-8111-000000000003), School A (11111111-1111-4111-8111-000000000009)
 ---
 
 # School Provisioning Trace
@@ -95,8 +95,8 @@ Operator UX hazards:
 
 ## Verification checks (run when DDB read access is available)
 
-1. `aws dynamodb get-item --table-name edforge-identity-basic --key '{"PK":{"S":"TENANT#21aea5da-511f-4dfa-a6f2-6971f63a719f"},"SK":{"S":"SCHOOL#4209e3d8-d2e2-4e0e-9961-790341c264f4"}}'` — confirm school METADATA row stores `gradeLevels[]` byte-equal to the captured request body.
-2. `aws dynamodb get-item --table-name edforge-identity-basic --key '{"PK":{"S":"TENANT#21aea5da-511f-4dfa-a6f2-6971f63a719f"},"SK":{"S":"SCHOOL#4209e3d8-d2e2-4e0e-9961-790341c264f4#CONFIG"}}'` — confirm SchoolConfiguration row carries the US defaults and the orphan timestamp.
+1. `aws dynamodb get-item --table-name edforge-identity-basic --key '{"PK":{"S":"TENANT#11111111-1111-4111-8111-000000000003"},"SK":{"S":"SCHOOL#11111111-1111-4111-8111-000000000009"}}'` — confirm school METADATA row stores `gradeLevels[]` byte-equal to the captured request body.
+2. `aws dynamodb get-item --table-name edforge-identity-basic --key '{"PK":{"S":"TENANT#11111111-1111-4111-8111-000000000003"},"SK":{"S":"SCHOOL#11111111-1111-4111-8111-000000000009#CONFIG"}}'` — confirm SchoolConfiguration row carries the US defaults and the orphan timestamp.
 3. CloudWatch tail of `identity-service` log group around `2026-05-08T00:35:00Z` to `00:36:30Z` — find the `getConfiguration` request that caused the lazy create. The correlation-id should be in the log line.
 
 ## Verdict

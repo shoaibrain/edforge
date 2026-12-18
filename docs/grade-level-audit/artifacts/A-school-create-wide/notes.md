@@ -1,11 +1,11 @@
 ---
 title: A — School Create (wide range ECD→12) — operator notes
 date: 2026-05-08
-school_id: 4209e3d8-d2e2-4e0e-9961-790341c264f4
+school_id: 11111111-1111-4111-8111-000000000009
 school_code: DPPSW
 emis_school_code: 888888888
-correlation_id: b199d8a7-c737-472f-ba45-91e3d3b7e3c5
-operator: rainshoaib01@gmail.com (TenantAdmin on dev-pabson-primary)
+correlation_id: 11111111-1111-4111-8111-000000000015
+operator: operator@example.test (TenantAdmin on dev-pabson-primary)
 ---
 
 # Scenario A — School Create wide range

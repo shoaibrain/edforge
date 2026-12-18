@@ -595,6 +595,8 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
     siblingRules = [siblingRule({ academicYearId: 'ay-uuid' })];
     const memo = createSiblingDiscountMemo();
 
+    // The period guard reads the years through identity's own cache; only the sibling path counts here.
+    jest.spyOn(service as any, 'periodRangeResolver').mockResolvedValue(undefined);
     await service.generate(SCHOOL_ID, makeDto(), ctx, undefined, memo);
     await service.generate(SCHOOL_ID, makeDto({ studentId: 'student-2-uuid' }), ctx, undefined, memo);
 
@@ -630,6 +632,8 @@ describe('InvoicesService — sibling discount evaluator (FB-5.2)', () => {
     siblingRules = [siblingRule({ academicYearId: 'ay-uuid' })];
     const memo = createSiblingDiscountMemo();
 
+    // The period guard reads the years through identity's own cache; only the sibling path counts here.
+    jest.spyOn(service as any, 'periodRangeResolver').mockResolvedValue(undefined);
     await service.generate(SCHOOL_ID, makeDto(), ctx, undefined, memo);
     await service.generate(SCHOOL_ID, makeDto({ studentId: 'student-2-uuid' }), ctx, undefined, memo);
 

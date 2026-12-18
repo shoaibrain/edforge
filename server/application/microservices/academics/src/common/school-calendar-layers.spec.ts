@@ -6,7 +6,7 @@
  */
 import { schoolCalendarResponseSchema } from '@aibrains/shared-types';
 import { AttendanceController } from '../attendance/attendance.controller';
-import { feeDueDates, leaveDays, type FeeScheduleRow } from './school-calendar';
+import { feeDueDates, leaveDays, termFeeDueDates, type FeeScheduleRow } from './school-calendar';
 import { SchoolCalendarService } from './services/school-calendar.service';
 
 const SCHOOL = 'sch-1';
@@ -41,6 +41,29 @@ describe('feeDueDates', () => {
 
   it('crosses a year end', () => {
     expect(feeDueDates(fee({ effectiveFrom: '2026-12-01' }), '2026-12-01', '2027-02-28')).toEqual(['2026-12-10', '2027-01-10', '2027-02-10']);
+  });
+});
+
+describe('termFeeDueDates (#1515)', () => {
+  const terms = [
+    { startDate: '2026-04-14', endDate: '2026-08-15' },
+    { startDate: '2026-08-16', endDate: '2026-12-15' },
+    { startDate: '2026-12-16', endDate: '2027-04-13' },
+  ];
+  const termly = (extra: Partial<FeeScheduleRow> = {}) => fee({ frequency: 'term', ...extra });
+
+  it('puts the fee\'s day in the first month of each term, the next month when the term starts after it', () => {
+    expect(termFeeDueDates(termly(), terms, '2026-01-01', '2027-12-31')).toEqual(['2026-05-10', '2026-09-10', '2027-01-10']);
+    expect(termFeeDueDates(termly({ dueDateRule: { type: 'fixed_day_of_month', dayOfMonth: 20 } }), terms, '2026-01-01', '2027-12-31'))
+      .toEqual(['2026-04-20', '2026-08-20', '2026-12-20']);
+  });
+
+  it('keeps to the range and the fee\'s dates, and is empty without a fixed day, without terms, or for another frequency', () => {
+    expect(termFeeDueDates(termly(), terms, '2026-09-01', '2026-12-31')).toEqual(['2026-09-10']);
+    expect(termFeeDueDates(termly({ effectiveFrom: '2026-06-01' }), terms, '2026-01-01', '2027-12-31')).toEqual(['2026-09-10', '2027-01-10']);
+    expect(termFeeDueDates(termly({ dueDateRule: { type: 'on_enrollment' } }), terms, '2026-01-01', '2027-12-31')).toEqual([]);
+    expect(termFeeDueDates(termly(), [], '2026-01-01', '2027-12-31')).toEqual([]);
+    expect(termFeeDueDates(fee(), terms, '2026-01-01', '2027-12-31')).toEqual([]);
   });
 });
 
@@ -90,6 +113,19 @@ describe('SchoolCalendarService layers', () => {
     const reader = { getArchetype: jest.fn().mockResolvedValue('GENERIC') };
     return { svc: new SchoolCalendarService(identity as any, reader as any, ddb as any), identity, send };
   }
+
+  it('fees: a termly fee falls due in its terms; without the terms it shows no dates and the other fees still do', async () => {
+    const rows = [fee({ feeStructureId: 'fs-exam', name: 'Exam', frequency: 'term' }), fee()];
+    const periods = [{ termId: 'tm2', name: 'Second Terminal', startDate: '2026-08-16', endDate: '2026-12-15', isActive: true }];
+    const { svc } = make({ fees: rows, periods, permissions: { 'billing:view': true } });
+    const out = await svc.range(SCHOOL, { ...RANGE, from: '2026-09-01', to: '2026-09-30', includeFees: true }, tenantAdmin);
+    expect(out.fees?.map((f) => [f.date, f.feeStructureId])).toEqual([['2026-09-10', 'fs-exam'], ['2026-09-10', 'fs-1']]);
+    SchoolCalendarResponseSchemaCheck(out);
+
+    const down = make({ fees: rows, periods: new Error('identity down'), permissions: { 'billing:view': true } });
+    const partial = await down.svc.range(SCHOOL, { ...RANGE, from: '2026-09-01', to: '2026-09-30', includeFees: true }, tenantAdmin);
+    expect(partial.fees?.map((f) => f.feeStructureId)).toEqual(['fs-1']);
+  });
 
   it('adds no layer key and makes no layer read when none is asked for', async () => {
     const { svc, identity, send } = make();
