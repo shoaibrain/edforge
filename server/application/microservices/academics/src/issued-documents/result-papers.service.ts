@@ -29,7 +29,7 @@ export function gradeSheetFormat(gradeLevel: string | undefined): GradeSheetForm
 /** A subject's theory and practical parts, when the card has them. */
 function partsOf(score: ResultCardCourseScore): GradeSheetSubject['parts'] {
   if (!score.components || score.components.length < 2) return undefined;
-  return score.components.map((c) => ({ label: c.label ?? c.code }));
+  return score.components.map((c) => ({ label: c.label ?? c.code, obtained: c.obtained, fullMarks: c.fullMarks }));
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
