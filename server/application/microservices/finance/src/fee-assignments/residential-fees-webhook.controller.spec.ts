@@ -23,6 +23,13 @@ describe('ResidentialFeesWebhookController', () => {
     expect(residentialFeesSchema.safeParse({ schoolId: SCHOOL, periods: [{ ...period, effectiveFrom: '01-04-2026' }] }).success).toBe(false);
   });
 
+  it('bills hostel fees unless the call says transport', () => {
+    const period = { residencyId: ID, studentId: ID, feeStructureId: ID, effectiveFrom: '2026-04-01' };
+    expect(residentialFeesSchema.parse({ schoolId: SCHOOL, periods: [period] }).feeType).toBe('hostel');
+    expect(residentialFeesSchema.parse({ schoolId: SCHOOL, feeType: 'transport', periods: [period] }).feeType).toBe('transport');
+    expect(residentialFeesSchema.safeParse({ schoolId: SCHOOL, feeType: 'dining', periods: [period] }).success).toBe(false);
+  });
+
   it('takes the tenant from the verified token, never the body', async () => {
     const assignments = { applyStayPeriods: jest.fn().mockResolvedValue({ changed: 1, unchanged: 0 }) };
     const ctrl = new ResidentialFeesWebhookController(assignments as any);

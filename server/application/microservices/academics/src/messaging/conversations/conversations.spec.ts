@@ -46,6 +46,7 @@ function fakeDdb() {
     getSystemClient: () => ({}),
     getTableName: () => 'tbl',
     getItem: jest.fn(async (_c: unknown, t: string, e: string) => rows.get(k(t, e)) ?? null),
+    putItem: jest.fn(async (_c: unknown, item: Row) => { rows.set(k(item.tenantId, item.entityKey), { ...item }); }),
     batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ tenantId: string; entityKey: string }>) => keys.map((x) => rows.get(k(x.tenantId, x.entityKey))).filter(Boolean)),
     query: jest.fn(async (_c: unknown, t: string, prefix: string, _f?: unknown, _v?: unknown, _n?: unknown, limit = 1000, start?: { entityKey: string }) => {
       const all = [...rows.values()].filter((r) => r.tenantId === t && r.entityKey.startsWith(prefix)).sort((a, b) => a.entityKey.localeCompare(b.entityKey))
@@ -212,7 +213,20 @@ describe('sending, reading and the inbox', () => {
     const b = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
     expect(b.seq).toBe(a.seq);
     expect((await svc.messages(conversationId, { schoolId: SCHOOL }, context())).items).toHaveLength(2);
-    expect(systemMessages.send).toHaveBeenCalledTimes(2);
+    expect(systemMessages.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('pushes once while a thread has unread messages, reminds every fifth, and again after a read', async () => {
+    const { svc, conversationId, systemMessages, as } = await seeded();
+    const send = (n: number) => svc.send(conversationId, { schoolId: SCHOOL, text: `m${n}`, clientMessageId: cid(100 + n) }, context(), T0);
+    for (let n = 2; n <= 7; n++) await send(n);
+    // message 1 pushed (nothing unread before it); 2..5 stay quiet; 6 is the fifth unread, so it reminds; 7 is quiet
+    expect(systemMessages.send.mock.calls.map((c) => c[1].dedupeKey.split(':')[1])).toEqual(['1', '6']);
+    as(`staff:${sid(2)}`);
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 7 }, context('u-2'));
+    as(ME);
+    await send(8);
+    expect(systemMessages.send.mock.calls.map((c) => c[1].dedupeKey.split(':')[1])).toEqual(['1', '6', '8']);
   });
 
   it('two sends that race for the same number both land, one after the other', async () => {
@@ -547,5 +561,34 @@ describe('the school office inbox for families', () => {
     h.as(`staff:${sid(2)}`);
     h.scope.role = 'Principal';
     expect((await h.svc.supervisedList({ schoolId: SCHOOL }, context('p'), T0)).items.map((c) => c.conversationId)).toEqual([id]);
+  });
+
+  it('office staff who open the inbox are pushed when a family writes, once while unread, and the guardian is not', async () => {
+    const h = family();
+    h.scope.role = 'Staff';
+    h.as(`staff:${sid(2)}`);
+    await h.svc.list({ schoolId: SCHOOL }, context('s2'), T0);
+    h.as(`staff:${sid(3)}`);
+    h.scope.role = 'Principal';
+    await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0);
+    h.as(`guardian:${G1}`, [STUDENT]);
+    h.scope.role = undefined;
+    const id = (await toOffice(h.svc)).conversation.conversationId;
+    expect(h.systemMessages.send).toHaveBeenCalledTimes(1);
+    expect(h.systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`staff:${sid(2)}`, `staff:${sid(3)}`], title: 'Gita Rai', body: 'New message' });
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(21) }, context(), T0);
+    expect(h.systemMessages.send).toHaveBeenCalledTimes(1); // the office already has unread: quiet
+  });
+
+  it('a teacher or a staff member of the office who never opened the inbox is not pushed', async () => {
+    const h = family();
+    const id = (await toOffice(h.svc)).conversation.conversationId;
+    h.as(`staff:${sid(2)}`);
+    h.scope.role = 'Teacher';
+    await h.svc.list({ schoolId: SCHOOL }, context('t'), T0);
+    expect(h.rows.has(`${TENANT}|OFFICE_WATCH#${SCHOOL}#${sid(2)}`)).toBe(false);
+    h.as(`guardian:${G1}`, [STUDENT]);
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'Again', clientMessageId: cid(22) }, context(), T0);
+    expect(h.systemMessages.send).not.toHaveBeenCalled();
   });
 });

@@ -41,6 +41,10 @@ export const MESSAGES_DEFAULT_LIMIT = 30;
 const PREVIEW_LENGTH = 120;
 const SEND_ATTEMPTS = 3;
 const MAX_WATCHERS = 6;
+const MAX_OFFICE_WATCHERS = 25;
+const OFFICE_WATCH_DAYS = 30;
+/** One push when a conversation first has something unread, then a reminder every fifth unread message: a busy thread does not buzz a phone for every line. */
+const PUSH_AT_UNREAD = (unreadBefore: number) => unreadBefore <= 0 || unreadBefore % 5 === 0;
 /** Who may read the school's family and student conversations: the school's leaders. */
 const SUPERVISORS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const leadParty = (schoolId: string) => `lead:${schoolId}`;
@@ -180,7 +184,9 @@ export class ConversationsService {
   }
 
   async list(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
-    return this.listFor(await this.caller(query.schoolId, context), query, context, now);
+    const who = await this.caller(query.schoolId, context);
+    if (who.office) await this.watchOffice(who, query.schoolId, context.tenantId, now);
+    return this.listFor(who, query, context, now);
   }
 
   private async listFor(who: Caller, query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date): Promise<ConversationListDto> {
@@ -434,7 +440,7 @@ export class ConversationsService {
         throw err;
       }
       const sender = conv.members.find((m) => m.party === own.party);
-      await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague');
+      await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller);
       return { conversation: summary({ ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text) }, 0, caller), message: toMessage(row, who.kind === 'staff') };
     }
     throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
@@ -523,11 +529,38 @@ export class ConversationsService {
     return { conversation: summary(conv, Math.max(0, conv.lastSeq - (link?.lastReadSeq ?? 0)), caller), message: toMessage(msg, caller.startsWith('staff:')) };
   }
 
-  /** "New message" to the other members' devices. Best effort: a notification failure never fails a send. */
-  private async notify(context: RequestContext, schoolId: string, conversationId: string, seq: number, sender: string, members: string[], senderLabel: string): Promise<void> {
-    const recipients = members.filter((m) => m !== sender && !m.startsWith('office:'));
-    if (recipients.length === 0) return;
+  /** Office staff who opened the office inbox lately: they are the ones pushed when a family writes. */
+  private async officeWatchers(schoolId: string, tenantId: string): Promise<string[]> {
+    const page = await this.ddb.query<{ staffId: string }>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.officeWatchPrefix(schoolId), undefined, undefined, undefined, MAX_OFFICE_WATCHERS);
+    return page.items.map((w) => `staff:${w.staffId}`);
+  }
+
+  /** Remembers that this staff member reads the office inbox, for 30 days from their last visit. Best effort. */
+  private async watchOffice(who: Caller, schoolId: string, tenantId: string, now: Date): Promise<void> {
     try {
+      await this.ddb.putItem(this.ddb.getSystemClient(), {
+        tenantId, entityKey: EntityKeyBuilder.officeWatch(schoolId, who.party.slice('staff:'.length)), entityType: 'OFFICE_WATCH',
+        staffId: who.party.slice('staff:'.length), ttl: Math.floor(now.getTime() / 1000) + OFFICE_WATCH_DAYS * 86_400,
+      });
+    } catch (err) {
+      this.logger.warn({ action: 'conversations.office_watch_failed', error: err instanceof Error ? err.message : 'unknown' });
+    }
+  }
+
+  /** "New message" to the other members' devices. Best effort: a notification failure never fails a send. */
+  private async notify(context: RequestContext, schoolId: string, conversationId: string, seq: number, sender: string, members: string[], senderLabel: string, actor: string = sender): Promise<void> {
+    try {
+      const { tenantId } = context;
+      const client = this.ddb.getSystemClient();
+      const office = officeParty(schoolId);
+      const watchers = members.includes(office) ? await this.officeWatchers(schoolId, tenantId) : [];
+      const candidates = [...new Set([...members.filter((m) => m !== office), ...watchers])].filter((m) => m !== sender && m !== actor);
+      if (candidates.length === 0) return;
+      const links = await this.ddb.batchGetItems<LinkEntity>(client, [...candidates, ...(watchers.length ? [office] : [])].map((m) => ({ tenantId, entityKey: EntityKeyBuilder.conversationLink(m, schoolId, conversationId) })));
+      const unread = new Map(links.map((l) => [l.party, seq - 1 - l.lastReadSeq]));
+      const officeUnread = unread.get(office) ?? 0;
+      const recipients = candidates.filter((m) => PUSH_AT_UNREAD(watchers.includes(m) && !members.includes(m) ? officeUnread : (unread.get(m) ?? 0)));
+      if (recipients.length === 0) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'messages.new', dedupeKey: `${conversationId}:${seq}`, category: 'general', recipients,
         title: senderLabel.slice(0, 120), body: 'New message', link: `/messages/${conversationId}`, channels: ['push'],
