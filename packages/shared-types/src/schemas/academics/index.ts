@@ -31,7 +31,13 @@ export * from './grading-policy.schema';
 export * from './classwork.schema';
 export * from './learning-standard.schema';
 export * from './student-document.schema';
+export * from './issued-document.schema';
+export * from './student-leave.schema';
+export * from './residential.schema';
 export * from './guardian-consent.schema';
+export * from './inquiry.schema';
+export * from './transport.schema';
+export * from './device.schema';
 
 // Sprint A.3 — Exam Subsystem (term-end exam + per-course + per-score)
 export * from './exam.schema';
@@ -48,6 +54,9 @@ export * from './promotion-evaluation.schema';
 // EPIC-FB Sprint FB-1 — FamilyGroup (sibling linkage for family billing)
 export * from './family.schema';
 
+// #1948 — tags and saved groups
+export * from './people-tags.schema';
+
 // Sprint D.3 — ExternalAssessment family (foundation)
 export * from './external-exam-shared.schema';
 export * from './rubric-category.schema';
@@ -60,3 +69,9 @@ export * from './messaging.schema';
 export * from './academic-audit.schema';
 export * from './academic-repair.schema';
 export * from './document-catalog.schema';
+export * from './notice.schema';
+export * from './ptm.schema';
+export * from './approvals-inbox.schema';
+export * from './guardian-form.schema';
+export * from './section-copy-year.schema';
+export * from './library.schema';

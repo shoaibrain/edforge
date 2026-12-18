@@ -23,6 +23,7 @@ import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { OpeningBalanceImportDtoZ, SetOpeningBalanceDtoZ } from '../common/dto/zod-dtos';
 import type { OpeningBalanceImportResultDto } from '@aibrains/shared-types';
 import { buildRequestContext } from '../common/entities/base.entity';
+import { parseYearDuesQuery } from './year-dues';
 import { billingAccountEntityToDto } from '../common/mappers/billing-account.mapper';
 import { studentAccountsListQuerySchema } from '@aibrains/shared-types';
 import type {
@@ -94,6 +95,9 @@ export class StudentAccountsController {
     /** #1495 filters, each `true`; `gradeLevel` and `familyId` take a value. */
     @Query() query: Record<string, unknown> = {},
   ): Promise<StudentAccountListResult> {
+    if (query.view === 'year-dues') {
+      return this.studentAccountsService.yearDues(schoolId, buildRequestContext(tenant, req, schoolId), parseYearDuesQuery({ ...query, limit, cursor })) as unknown as Promise<StudentAccountListResult>;
+    }
     const enrollmentFilter = parseEnrollmentFilter(enrollment);
     const { late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view } = query;
     const ranking = parseRankingQuery({ sort, minDaysLate, include, late, over60, previousDues, gradeLevel, familyId, onAgreement, neverPaid, view });

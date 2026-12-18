@@ -10,6 +10,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
@@ -23,17 +24,18 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { daysBetween } from '../common/utils/school-days';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ, CreateChargeAdjustmentDtoZ } from '../common/dto/zod-dtos';
-import { ZodValidationPipe } from 'nestjs-zod';
+import { ZodValidationPipe, createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
 import {
   bulkPdfExportSchema,
   customLineItemSchema,
   invoiceStatusEnum,
   invoiceTotalsMonthByEnum,
+  STUDENT_FEE_ASSIGNMENT_GROUP_MAX,
   type BulkPdfExportDto,
   type InvoiceTotalsMonthBy,
 } from '@aibrains/shared-types';
-import { buildRequestContext, type IdempotencyClaim } from '../common/entities/base.entity';
+import { buildRequestContext, type IdempotencyClaim, type RequestContext } from '../common/entities/base.entity';
 import type {
   BulkGenerateSyncResult,
   BulkPreviewStudentDetail,
@@ -208,6 +210,16 @@ function familyPage<P extends { items: Invoice[] }>(page: P): P {
   return { ...page, items: page.items.map(forFamily) };
 }
 
+class BulkIssueDtoZ extends createZodDto(z.object({
+  invoiceIds: z.array(z.string().min(1)).min(1),
+})) {}
+
+class BulkCancelDraftsDtoZ extends createZodDto(z.object({
+  olderThanDays: z.number().int().min(0).optional(),
+  academicYear: z.string().min(1).max(40).optional(),
+  dryRun: z.boolean().optional(),
+})) {}
+
 @Controller('finance/schools/:schoolId/invoices')
 @UseGuards(JwtAuthGuard)
 export class InvoicesController {
@@ -323,6 +335,8 @@ export class InvoicesController {
     @Query('dueTo') dueTo?: string,
     @Query('issuedFrom') issuedFrom?: string,
     @Query('issuedTo') issuedTo?: string,
+    // #1948 — only the students of this saved group (staff only; at most 500 students).
+    @Query('groupId') groupIdRaw?: string,
   ): Promise<{ items: Invoice[]; lastEvaluatedKey?: string; hasMore: boolean; partial?: boolean }> {
     const context = buildRequestContext(tenant, req, schoolId);
     const status = parseInvoiceStatusQuery(statusRaw);
@@ -381,6 +395,21 @@ export class InvoicesController {
       }
     }
 
+    const groupId = groupIdRaw?.trim() || undefined;
+    if (groupId) {
+      if (scopedStudentId) {
+        throw new BadRequestException({ code: 'STUDENT_OR_GROUP', message: 'Send studentId or groupId, not both', meta: { fields: ['studentId', 'groupId'] } });
+      }
+      let ids = await this.groupStudentIds(schoolId, groupId, context);
+      if (nameTerm && ids.length) ids = await this.invoicesService.studentsMatchingSearch(nameTerm, ids, context);
+      if (ids.length === 0) return { items: [], hasMore: false };
+      return this.invoicesService.listForStudents(schoolId, ids, context, {
+        status, academicYear, billingSource, agreementChainId, invoiceNumber: numberPrefix, gradeLevel, ...dates,
+        limit: limit ? parseInt(limit, 10) : 50,
+        cursor,
+      });
+    }
+
     // Sprint B.1 — gradeLevel filter routes to the dedicated GSI14
     // path, which is O(matching rows) rather than the school-wide
     // GSI1 scan + post-filter the default list() does. Staff-only by
@@ -403,6 +432,22 @@ export class InvoicesController {
       limit: limit ? parseInt(limit, 10) : 50,
       cursor,
     });
+  }
+
+  /** #1948 — a saved group's students today, read from academics under the caller. */
+  private async groupStudentIds(schoolId: string, groupId: string, context: RequestContext): Promise<string[]> {
+    const group = await this.identityClient.getGroupStudentIds(groupId, schoolId, undefined, context);
+    if (group.kind === 'not_found') {
+      throw new NotFoundException({ code: FinanceErrors.FEE_GROUP_NOT_FOUND, message: 'Group not found', meta: { groupId } });
+    }
+    if (group.studentIds.length > STUDENT_FEE_ASSIGNMENT_GROUP_MAX) {
+      throw new BadRequestException({
+        code: FinanceErrors.FEE_GROUP_TOO_LARGE,
+        message: `A group filter covers at most ${STUDENT_FEE_ASSIGNMENT_GROUP_MAX} students`,
+        meta: { groupId, size: group.studentIds.length, max: STUDENT_FEE_ASSIGNMENT_GROUP_MAX },
+      });
+    }
+    return group.studentIds;
   }
 
   // Static routes MUST be defined before dynamic :id routes in NestJS
@@ -842,7 +887,7 @@ export class InvoicesController {
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkIssue(
     @Param('schoolId') schoolId: string,
-    @Body() dto: { invoiceIds: string[] },
+    @Body() dto: BulkIssueDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<{ issued: number; failed: number; errors: string[] }> {
@@ -865,7 +910,7 @@ export class InvoicesController {
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkCancelDrafts(
     @Param('schoolId') schoolId: string,
-    @Body() dto: { olderThanDays?: number; academicYear?: string; dryRun?: boolean },
+    @Body() dto: BulkCancelDraftsDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<{ matched: number; cancelled: number; dryRun: boolean; sample: string[] }> {
@@ -889,13 +934,17 @@ export class InvoicesController {
     @TenantCredentials() tenant: any,
     @Req() req: Request,
     @Res() res: Response,
+    // #1948 — only a saved group's students (at most 500), resolved before any byte is sent.
+    @Query('groupId') groupIdRaw?: string,
   ): Promise<void> {
     const context = buildRequestContext(tenant, req, schoolId);
+    const groupId = groupIdRaw?.trim() || undefined;
+    const only = groupId ? new Set(await this.groupStudentIds(schoolId, groupId, context)) : undefined;
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="invoices.csv"');
 
-    const stream = Readable.from(this.invoicesService.streamInvoicesCsvRows(schoolId, context));
+    const stream = Readable.from(this.invoicesService.streamInvoicesCsvRows(schoolId, context, only));
     stream.pipe(res);
   }
 

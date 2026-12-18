@@ -86,6 +86,20 @@ describe('AttendancePolicyResolverService.resolveEffectivePolicy', () => {
     expect(r.modeSource).toBe('archetype');
   });
 
+  it('#1661 strict (attendance writes): a failed school-config or archetype read throws, never a default', async () => {
+    h.identityClient.getSchoolConfiguration.mockRejectedValue(new Error('timeout'));
+    h.reader.getArchetype.mockResolvedValue('GENERIC');
+    await expect(h.service.resolveEffectivePolicy('sch', ctx, { strict: true })).rejects.toThrow('timeout');
+
+    h.identityClient.getSchoolConfiguration.mockResolvedValue({ attendancePolicy: 'daily' });
+    h.reader.getArchetype.mockRejectedValue(new Error('denied'));
+    await expect(h.service.resolveEffectivePolicy('sch', ctx, { strict: true })).rejects.toThrow('denied');
+
+    h.reader.getArchetype.mockResolvedValue('GENERIC');
+    h.identityClient.getSchoolConfiguration.mockResolvedValue(null); // no config is an answer, not a failure
+    await expect(h.service.resolveEffectivePolicy('sch', ctx, { strict: true })).resolves.toMatchObject({ effectiveMode: 'per_section_granular' });
+  });
+
   it('returns the researched platform counting policy', async () => {
     h.identityClient.getSchoolConfiguration.mockResolvedValue(null);
     h.reader.getArchetype.mockResolvedValue('PABSON');

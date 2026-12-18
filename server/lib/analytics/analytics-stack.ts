@@ -34,6 +34,7 @@ import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as path from 'path';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { DocumentsStorage } from '../documents/documents-storage';
+import { DocumentRetention } from '../documents/document-retention';
 import { ScheduledLambda } from '../cdk-patterns/scheduled-lambda';
 import { isProdAccount } from '../utilities/account-guards';
 import { AnalyticsNag } from '../cdknag/analytics-nag';
@@ -427,6 +428,12 @@ export class AnalyticsStack extends cdk.Stack {
     // Document storage (#1842) is built here so its failures join the one control-plane
     // alarm below (the stack keeps a fixed alarm count, cost-redesign C0.4).
     this.documentsStorage = new DocumentsStorage(this, 'DocumentsStorage', { corsAllowedOrigins: pdfAssetsAllowedOrigins });
+    // #1850 — daily student-document retention sweep; report-only until the owner sets CDK_PARAM_DOCUMENT_RETENTION_MODE=delete.
+    const documentRetention = new DocumentRetention(this, 'DocumentRetention', {
+      bucketName: this.documentsStorage.bucket.bucketName,
+      mode: process.env.CDK_PARAM_DOCUMENT_RETENTION_MODE,
+      recycleDays: process.env.CDK_PARAM_DOCUMENT_RECYCLE_DAYS,
+    });
 
     // Alarm: control-plane functions errors (CRITICAL).
     // Tenant-seeder writes the identity METADATA + SETTINGS#WORKSPACE rows
@@ -1112,11 +1119,32 @@ export class AnalyticsStack extends cdk.Stack {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       versioned: true,
       enforceSSL: true,
-      // No lifecycle rules — branding assets are referenced by historical
-      // documents indefinitely (a 5-year-old invoice rendered today must show
-      // the logo that was active when it was issued). Storage growth is
-      // bounded by template-edit cadence; V1.5 may add a manual-sweep tool
-      // (R49) once telemetry confirms growth rate.
+      // Lifecycle: ONLY the `photo-upload/` prefix expires (#1777). A profile
+      // photo is uploaded there, checked, and saved under tenants/<id>/...;
+      // the service role cannot delete, so this rule is what removes the
+      // original bytes (and any location data in them) after a day. Branding
+      // assets and everything else under tenants/ are referenced by
+      // historical documents indefinitely (a 5-year-old invoice rendered
+      // today must show the logo that was active when it was issued), so they
+      // have no rule. The bucket is versioned, so one rule expires the
+      // current version into a delete marker and the old versions; the other
+      // removes the leftover delete marker.
+      lifecycleRules: [
+        {
+          id: 'expire-photo-uploads-1d',
+          enabled: true,
+          prefix: 'photo-upload/',
+          expiration: cdk.Duration.days(1),
+          noncurrentVersionExpiration: cdk.Duration.days(1),
+          abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
+        },
+        {
+          id: 'clear-photo-upload-delete-markers',
+          enabled: true,
+          prefix: 'photo-upload/',
+          expiredObjectDeleteMarker: true,
+        },
+      ],
       //
       // CORS — required for the browser-direct presigned-PUT flow Sprint
       // M3 phase 2 introduced. Without these rules, Chrome's OPTIONS
@@ -1282,10 +1310,10 @@ export class AnalyticsStack extends cdk.Stack {
     const analyticsFunctionsErrorsAlarm = new cloudwatch.Alarm(this, 'AnalyticsFunctionsErrorsAlarm', {
       alarmName: 'edforge-analytics-functions-errors',
       alarmDescription:
-        'An analytics Lambda is erroring, the aggregator dead-lettered an event, or the API authorizer had no trusted identity-provider set in the last 15 minutes (aggregator, rollup, report aggregator, trusted IdP set: any; job janitors: more than 2 in 15 min). Check the function logs and the /edforge/tenant-idp/ SSM parameters; redrive the DLQ if needed.',
+        'An analytics Lambda is erroring, the aggregator dead-lettered an event, or the API authorizer had no trusted identity-provider set in the last 15 minutes (aggregator, rollup, report aggregator, document retention, trusted IdP set: any; job janitors: more than 2 in 15 min). Check the function logs and the /edforge/tenant-idp/ SSM parameters; redrive the DLQ if needed.',
       metric: new cloudwatch.MathExpression({
         expression:
-          'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0) + FILL(idp, 0)',
+          'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0) + FILL(idp, 0) + FILL(docret, 0)',
         usingMetrics: {
           agg: errorsMetric.with({ period: period15, statistic: 'Sum' }),
           dlq: dlqNewMessagesMetric,
@@ -1293,6 +1321,7 @@ export class AnalyticsStack extends cdk.Stack {
           report: reportAggregatorErrors,
           iemis: janitorErrors,
           fin: financeJanitorErrors,
+          docret: documentRetention.fn.metricErrors({ period: period15, statistic: 'Sum' }),
           idp: new cloudwatch.Metric({
             namespace: 'EdForge/Auth',
             metricName: 'AuthorizerTrustedSetMissing',

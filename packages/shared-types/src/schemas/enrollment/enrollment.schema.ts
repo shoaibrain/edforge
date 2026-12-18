@@ -558,6 +558,12 @@ export type UpdateEnrollmentDto = z.infer<typeof updateEnrollmentSchema>;
 export const transferCertificateSchema = z.object({
   transferCertificateNumber: z.string().trim().min(1).max(40),
   issueDate: dateSchema,
+  /**
+   * #1479 — with `acadTransferCertificateDues` on, a student whose account
+   * owes money (or whose balance cannot be read) needs a school leader's
+   * reason here; it is recorded in the audit row, never refused outright.
+   */
+  duesOverrideReason: z.string().trim().min(10).max(300).optional(),
 });
 export type TransferCertificateDto = z.infer<typeof transferCertificateSchema>;
 

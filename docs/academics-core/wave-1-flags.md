@@ -89,7 +89,9 @@ The "warn" and "on" columns describe what each mode does.
 | acadImportReturningMatch | academics | — | Import re-enrolls leavers | Yes |
 | acadStaffMessages | academics | — (dry run and reads are ungated, ACAD-REVIEW-86) | Send | Parked (POL-A2); keep off |
 | acadAbsenceTexts | academics | — | Send | Parked (POL-A2); keep off |
+| acadBusTracking | academics | — | Live bus location from the driver's phone with the driver's own consent (`/academics/transport/location-consent`, `/routes/{id}/trips`, `/live`, `/students/{id}/bus`, #1935 C4.8). Needs `acadTransport` on. Off = 404 BUS_TRACKING_DISABLED | Yes. Only the latest fix of a running trip is kept; nothing remains after the trip |
 | acadQrScan | academics | — | QR scan station marks (`POST /academics/section-attendance/scans`, #1934). Needs `acadDayState` on | Yes. Scanned marks stay and read like any other |
+| acadDevices | academics | — | Attendance devices: register RFID readers, biometric terminals and QR stations with a per-device key, and map card UIDs or enrolment numbers to students and staff (`/academics/devices`, #1934 follow-up). `POST /academics/devices/events` turns a device's reads into present marks through the QR scan path, so it needs `acadDayState` on; every resolved read, staff and exits included, is also kept on a per-person day log (first in, last out; 400-day expiry) read at `GET /academics/devices/punches`. No biometric data is stored | Yes |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 
