@@ -54,7 +54,7 @@
  *   TENANT_ID     required — target tenant UUID
  *   SCHOOL_ID     required — target school UUID
  *   JWT_FILE      optional — path to Cognito id-token (default /tmp/dev-jwt.txt)
- *   API_BASE_URL  optional — prod API GW base (default per smoke convention)
+ *   API_BASE_URL  required — API Gateway invoke URL of the environment under test
  *   APPLY         optional — set "true" to actually write; default dry-run
  *
  * Exit codes
@@ -71,6 +71,7 @@ import {
   type PabsonCourseTemplate,
 } from '@aibrains/shared-types';
 import { deriveSubjectAreaFromAcademicSubject } from '../server/application/microservices/academics/src/courses/subject-area-mapper';
+import { requireApiBase } from './smoke-tests/lib/api-base';
 
 // ============================================================================
 // Configuration
@@ -79,9 +80,7 @@ import { deriveSubjectAreaFromAcademicSubject } from '../server/application/micr
 const TENANT_ID = process.env.TENANT_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const JWT_FILE = process.env.JWT_FILE ?? '/tmp/dev-jwt.txt';
-const API_BASE_URL =
-  process.env.API_BASE_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const API_BASE_URL = requireApiBase('API_BASE_URL');
 const APPLY = process.env.APPLY === 'true';
 
 // ============================================================================

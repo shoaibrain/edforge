@@ -42,10 +42,11 @@
  * design.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
 
 const ID_TOKEN = process.env.ID_TOKEN || process.env.PROD_ADMIN_TOKEN || '';
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('API_BASE_URL');
 
 const VALID_TREND = new Set(['improving', 'declining', 'stable']);
 const GUARDIAN_PII = ['email', 'phone', 'phoneType', 'alternatePhone', 'address', 'employer', 'occupation'];

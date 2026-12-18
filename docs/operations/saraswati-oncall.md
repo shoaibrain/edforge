@@ -1,7 +1,7 @@
 # EdForge Saraswati Pilot — On-Call Runbook
 
 **Status:** Active for Saraswati go-live window (post-Phase 4, pre-Phase 5).
-**Primary responder:** Shoaib (<shoaib.rain1@gmail.com>).
+**Primary responder:** Shoaib (<owner@example.test>).
 **Backup:** TBD — Sprint I-2 still names one human; add at least one more before go-live day.
 **Response time expectation:** 15 minutes to ack, 30 minutes to triage, 60 minutes to mitigate or escalate.
 

@@ -32,14 +32,14 @@
  * Exit codes: 0 = all green, 1 = one or more checks failed, 2 = config error.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.PROD_ADMIN_TOKEN ?? '';
 const TENANT_ID = process.env.TENANT_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const BASE_URL =
-  process.env.API_BASE_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('API_BASE_URL');
 
 const SYNTHETIC_COURSE_CODE = `A2-SMOKE-${Date.now()}`;
 

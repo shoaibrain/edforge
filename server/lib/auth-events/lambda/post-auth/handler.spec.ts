@@ -88,8 +88,8 @@ function mkEvent(overrides: Partial<{
     request: {
       userAttributes: overrides.userAttributes ?? {
         sub: '41dbb590-00f1-7074-e6a1-98262c3e9c68',
-        email: 'shoaib.rain@outlook.com',
-        'custom:tenantId': '264ff030-1cd8-4dc3-bdfe-f2728c3e40d0',
+        email: 'owner@example.test',
+        'custom:tenantId': '11111111-1111-4111-8111-000000000004',
         'custom:userRole': 'TenantAdmin',
       },
     },
@@ -126,7 +126,7 @@ describe('Cognito PostAuthentication trigger', () => {
       const detail = JSON.parse(entry.Detail);
       expect(detail).toMatchObject({
         schemaVersion: 1,
-        tenantId: '264ff030-1cd8-4dc3-bdfe-f2728c3e40d0',
+        tenantId: '11111111-1111-4111-8111-000000000004',
         tenantTier: 'BASIC',
         userId: '41dbb590-00f1-7074-e6a1-98262c3e9c68',
         role: 'TenantAdmin',
@@ -135,7 +135,7 @@ describe('Cognito PostAuthentication trigger', () => {
       });
       expect(detail.eventId).toMatch(/^[0-9a-f-]{36}$/);
       expect(typeof detail.ts).toBe('string');
-      expect(detail.metadata.email).toBe('shoaib.rain@outlook.com');
+      expect(detail.metadata.email).toBe('owner@example.test');
       expect(detail.metadata.source).toBe('cognito-post-auth-trigger');
     });
   });
@@ -250,7 +250,7 @@ describe('Cognito PostAuthentication trigger', () => {
       const { TableName, Item } = cmd.input;
       expect(TableName).toBe('edforge-identity-basic-test');
       expect(Item).toMatchObject({
-        tenantId: '264ff030-1cd8-4dc3-bdfe-f2728c3e40d0', // bare UUID PK
+        tenantId: '11111111-1111-4111-8111-000000000004', // bare UUID PK
         entityType: 'LOGIN_HISTORY',
         userId: '41dbb590-00f1-7074-e6a1-98262c3e9c68',
         status: 'success',

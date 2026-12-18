@@ -159,6 +159,31 @@ The list queries `gsi1sk BETWEEN PTM#{from} AND PTM#~` (from defaults to 90 days
 
 Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `PTM#` matches.
 
+### **GSI1 overload — StudentLeave (#1778, academics table)**
+
+**No new GSI slot claimed.** A guardian's leave request for a student is base-table `STUDENT_LEAVE#{schoolId}#{studentId}#{leaveId}` and, on GSI1, `gsi1pk = TENANT#{tid}#SCHOOL#{sid}` with `gsi1sk = STUDENT_LEAVE#{fromDate}#{leaveId}`. The school's leave queue reads `gsi1sk BETWEEN STUDENT_LEAVE#{from - 30 days} AND STUDENT_LEAVE#{to}~` (a request lasts at most 31 days) and filters overlap and status after the read. Non-pollution: student rows sort as `STUDENT#…`, so no `begins_with 'STUDENT#'` read matches `STUDENT_LEAVE#`.
+
+
+Each day of a pending or approved request is also claimed as a base-only row `STUDENT_LEAVE_DAY#{schoolId}#{studentId}#{date}` (no GSI), written `attribute_not_exists` in the request's transaction, so two overlapping requests cannot both land; reject and cancel delete the claims in theirs. A request lasts at most 31 days, so the transaction stays at 33 items.
+
+### **GSI1 overload — Guardian forms (#1778, academics table)**
+
+**No new GSI slot claimed.** One sort-key prefix on GSI1 under the school partition, and one base-table-only row shape.
+
+Use case: "the school's forms due from a date" — drives `GET /academics/forms`.
+
+```
+Form (PK tenantId, SK FORM#{schoolId}#{formId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}   (GSIKeyBuilder.schoolScope)
+  gsi1sk = FORM#{dueDate}#{formId}   (re-keyed when the due date changes)
+```
+
+The list queries `gsi1sk BETWEEN FORM#{from} AND FORM#~` (from defaults to 90 days back), capped at 10 pages with `partial`.
+
+`FORM_RESPONSE#{schoolId}#{formId}#{studentId}` populates **no GSI**: a form's responses are one base prefix query (paged with `limit` and `cursor`), and "not answered" is the form's audience roster (the school's STUDENT# rows on GSI1, narrowed by grade or classroom) minus that prefix, computed on read. `FORM_RESPONSE#` is a base sort key, and `FORM#`-prefixed base reads never meet it (`FORM#` vs `FORM_`).
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `FORM#` matches.
+
 ## Next free slot after Sprint D.3 Phase 2
 
 **GSI16.** GSI14 (Sprint A.3) and GSI15 (cost-redesign Sprint 8) are taken; GSI11–GSI12 remain reserved (commented) per the table above; new patterns should use GSI16+ unless the access pattern matches the slot's original intent verbatim.
