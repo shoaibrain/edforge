@@ -168,3 +168,48 @@ export const admitInquiryResponseSchema = z.object({
   admission: admissionResponseSchema,
 });
 export type AdmitInquiryResponseDto = z.infer<typeof admitInquiryResponseSchema>;
+
+/**
+ * #1938 — the school's public inquiry link. Staff make, rotate or revoke it
+ * (`/academics/inquiries/public-link`, behind `acadInquiryPublicLink`); the
+ * token is shown once, only its hash is kept. Families open
+ * `/public-inquiries/{token}` without signing in: GET shows the school name and
+ * grades, POST records an inquiry with source `website`.
+ */
+export const inquiryPublicLinkStatusSchema = z.object({
+  active: z.boolean(),
+  createdAt: z.string().optional(),
+  lastRotatedAt: z.string().optional(),
+  grades: z.array(z.string()).optional(),
+});
+export type InquiryPublicLinkStatusDto = z.infer<typeof inquiryPublicLinkStatusSchema>;
+
+export const inquiryPublicLinkCreatedSchema = z.object({
+  /** Shown only in this answer: 43 characters, base64url. */
+  token: z.string(),
+  path: z.string(),
+  grades: z.array(z.string()),
+});
+export type InquiryPublicLinkCreatedDto = z.infer<typeof inquiryPublicLinkCreatedSchema>;
+
+export const publicInquiryFormSchema = z.object({
+  schoolName: z.string(),
+  grades: z.array(z.string()),
+});
+export type PublicInquiryFormDto = z.infer<typeof publicInquiryFormSchema>;
+
+export const publicInquirySubmitSchema = z.object({
+  child: z.object({
+    givenName: z.string().trim().min(1).max(80),
+    familyName: z.string().trim().min(1).max(80),
+    dateOfBirth: isoDate.optional(),
+  }).strict(),
+  gradeSought: z.string().trim().min(1).max(20),
+  guardian: inquiryGuardianSchema,
+  note: z.string().trim().min(1).max(1000).optional(),
+  /** Hidden field: people leave it empty; a filled one is dropped without saying so. */
+  website: z.string().max(200).optional(),
+  /** Milliseconds the form was open before sending; under 3 s is dropped without saying so. */
+  elapsedMs: z.number().int().min(0).max(86_400_000).optional(),
+}).strict();
+export type PublicInquirySubmitDto = z.infer<typeof publicInquirySubmitSchema>;

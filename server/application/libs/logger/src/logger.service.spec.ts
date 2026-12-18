@@ -208,6 +208,7 @@ describe('correlationMiddleware (#1942)', () => {
     correlationMiddleware(fakeReq({}, '/calendar-feeds/s3cr3t-token.ics?x=1'), fakeRes(), () => { seen = getLogContext(); });
     expect(seen.requestPath).toBe('/calendar-feeds/***');
     expect(safeRequestPath('/identity/calendar-feeds/abc/extra#h')).toBe('/identity/calendar-feeds/***/extra');
+    expect(safeRequestPath('/public-inquiries/abcDEF_-123?x=1')).toBe('/public-inquiries/***');
     expect(safeRequestPath('/calendar-feeds')).toBe('/calendar-feeds');
   });
 

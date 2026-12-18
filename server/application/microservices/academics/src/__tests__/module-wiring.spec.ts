@@ -186,6 +186,8 @@ import { IemisImportJobsService } from '../students/iemis-import-jobs.service';
 import { HttpClientModule, HttpClientService } from '@app/http-client';
 import { ImportMappingsController } from '../students/import-mappings.controller';
 import { InquiriesController } from '../inquiries/inquiries.controller';
+import { InquiryPublicLinkService } from '../inquiries/inquiry-public-link.service';
+import { PublicInquiriesController } from '../inquiries/public-inquiries.controller';
 import { InquiriesService } from '../inquiries/inquiries.service';
 import { StudentMergeService } from '../students/student-merge.service';
 import { EnrollmentService } from '../enrollment/enrollment.service';
@@ -715,6 +717,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(Reflect.getMetadata('design:paramtypes', InquiriesService)).toEqual(
         [DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AdmissionsService],
       );
+      expect(providers).toContain(InquiryPublicLinkService);
+      expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(PublicInquiriesController);
+      expect(Reflect.getMetadata('design:paramtypes', InquiryPublicLinkService)).toEqual(
+        [DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService],
+      );
+      expect(Reflect.getMetadata('design:paramtypes', PublicInquiriesController)).toEqual([InquiryPublicLinkService]);
     });
   });
 
