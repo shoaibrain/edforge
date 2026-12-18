@@ -13,6 +13,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   getArchetypeAttendanceDefaults,
   coerceAttendancePolicy,
+  applySchoolAttendanceCounting,
+  hasSchoolAttendanceCounting,
   type AttendancePolicy,
   type AttendancePolicyResponseDto,
   type AttendancePolicySource,
@@ -30,17 +32,27 @@ export class AttendancePolicyResolverService {
     private readonly tenantMetadataReader: TenantMetadataReaderService,
   ) {}
 
+  /**
+   * `strict` (attendance writes): a failed school-config or archetype read
+   * throws instead of falling back to the archetype or platform default, so a
+   * transient identity error can't count a school's day under the wrong policy
+   * or get cached as if it were the school's choice (#1661).
+   */
   async resolveEffectivePolicy(
     schoolId: string | undefined,
     context: RequestContext,
+    opts: { strict?: boolean } = {},
   ): Promise<AttendancePolicyResponseDto> {
     // 1. School-level override (inherited from the tenant default at create time).
     let schoolPolicy: AttendancePolicy | undefined;
+    let schoolCounting: unknown;
     if (schoolId) try {
       const config = await this.identityClient.getSchoolConfiguration(schoolId, context);
       // Coerce any legacy stored value (daily/period/both) to the current enum.
       schoolPolicy = coerceAttendancePolicy(config?.attendancePolicy);
+      schoolCounting = (config as { attendanceCounting?: unknown } | null)?.attendanceCounting;
     } catch (err) {
+      if (opts.strict) throw err;
       this.logger.warn(`resolveEffectivePolicy: school config read failed for ${schoolId}; ignoring: ${err}`);
     }
 
@@ -49,6 +61,7 @@ export class AttendancePolicyResolverService {
     try {
       archetype = await this.tenantMetadataReader.getArchetype(context.tenantId);
     } catch (err) {
+      if (opts.strict) throw err;
       this.logger.warn(`resolveEffectivePolicy: archetype read failed for tenant ${context.tenantId}; degrading to platform default: ${err}`);
       archetype = undefined;
     }
@@ -61,13 +74,16 @@ export class AttendancePolicyResolverService {
       : archetypeKnown
         ? 'archetype'
         : 'platform';
-    const countingSource: AttendancePolicySource = archetypeKnown ? 'archetype' : 'platform';
+    // #1791: the school's own counting choices over the archetype default.
+    const countingSource: AttendancePolicySource = hasSchoolAttendanceCounting(schoolCounting)
+      ? 'school'
+      : archetypeKnown ? 'archetype' : 'platform';
 
     return {
       schoolId: schoolId ?? null,
       effectiveMode,
       modeSource,
-      countingPolicy: defaults.countingPolicy,
+      countingPolicy: applySchoolAttendanceCounting(defaults.countingPolicy, schoolCounting),
       countingSource,
       archetype: archetype || undefined,
     };

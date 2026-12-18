@@ -37,6 +37,7 @@ import { API_B_URL_EXPORT } from '../lib/utilities/function-names';
 import { ControlPlaneStack } from '../lib/bootstrap-template/control-plane-stack';
 import { SharedInfraStack } from '../lib/shared-infra/shared-infra-stack';
 import { AnalyticsStack } from '../lib/analytics/analytics-stack';
+import { TenantWebStack } from '../lib/tenant-web/tenant-web-stack';
 import { AwsSolutionsChecks } from 'cdk-nag';
 
 const app = new cdk.App();
@@ -258,6 +259,26 @@ cdk.Tags.of(tenantTemplateStack).add('TenantName', tenantName);
 // tables with production school data. The per-resource removalPolicy
 // (RETAIN on DynamoDB, DESTROY on ephemeral resources) is now the
 // source of truth. Re-enabling this aspect would override RETAIN on tables.
+
+// #1945 — tenant web hosting (S3 + CloudFront). Off unless CDK_PARAM_TENANT_WEB_ENABLED=true.
+if ((process.env.CDK_PARAM_TENANT_WEB_ENABLED ?? 'false').toLowerCase() === 'true') {
+  const apiDomain = process.env.CDK_PARAM_TENANT_WEB_API_DOMAIN;
+  const apiStage = process.env.CDK_PARAM_TENANT_WEB_API_STAGE;
+  if (!apiDomain || !apiStage) {
+    throw new Error('CDK_PARAM_TENANT_WEB_ENABLED needs CDK_PARAM_TENANT_WEB_API_DOMAIN and CDK_PARAM_TENANT_WEB_API_STAGE');
+  }
+  const domainNames = process.env.CDK_PARAM_TENANT_WEB_DOMAINS?.split(',').map((d) => d.trim()).filter(Boolean);
+  new TenantWebStack(app, 'tenant-web-stack', {
+    apiDomain,
+    apiStage,
+    avatarCodeDir: process.env.CDK_PARAM_TENANT_WEB_AVATAR_DIR,
+    domainNames: domainNames?.length ? domainNames : undefined,
+    certificateArn: process.env.CDK_PARAM_TENANT_WEB_CERTIFICATE_ARN,
+    previewDomainSuffix: process.env.CDK_PARAM_TENANT_WEB_PREVIEW_SUFFIX,
+    terminationProtection: stackTerminationProtection,
+    env,
+  });
+}
 
 // Cost-redesign C0.4 / C3.4 — at most 10 billable alarms across every stack, checked at synth.
 assertAlarmBudget(app);

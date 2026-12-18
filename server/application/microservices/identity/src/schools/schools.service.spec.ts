@@ -1605,6 +1605,34 @@ describe('SchoolsService', () => {
     });
   });
 
+  describe('features.studentSelfPhotoUpload (#2200 Q16)', () => {
+    const principalCtx: RequestContext = { ...mockContext, userId: 'principal-1', globalRole: 'TenantUser' as GlobalRole };
+    const config = { schoolId: 'school-1', features: { attendance: true, staffAttendance: true } };
+
+    it('only an organization admin turns it on; a Principal gets CONFIG_FIELD_ADMIN_ONLY', async () => {
+      await expect(
+        service.updateConfiguration('school-1', { features: { studentSelfPhotoUpload: true } }, principalCtx),
+      ).rejects.toMatchObject({ response: { code: 'CONFIG_FIELD_ADMIN_ONLY' } });
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('an admin turning it on keeps the other features and reads it back', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(config).mockResolvedValueOnce(mockSchool);
+      const merged = { ...config.features, studentSelfPhotoUpload: true };
+      mockDynamoDBClient.updateItem.mockResolvedValueOnce({ ...config, features: merged });
+      const out = await service.updateConfiguration('school-1', { features: { studentSelfPhotoUpload: true } }, mockContext);
+      const values = mockDynamoDBClient.updateItem.mock.calls[0][4] as Record<string, unknown>;
+      expect(values[':features']).toEqual(merged);
+      expect(out.features).toMatchObject({ studentSelfPhotoUpload: true, staffAttendance: true });
+    });
+
+    it('is absent (off) on a school that never set it', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValueOnce(config).mockResolvedValueOnce(mockSchool);
+      const out = await service.getConfiguration('school-1', mockContext);
+      expect(out.features.studentSelfPhotoUpload).toBeUndefined();
+    });
+  });
+
   describe('updateConfiguration school hours while a year is open (#1694)', () => {
     const config = { schoolId: 'school-1', startTime: '10:00', endTime: '16:00', features: {} };
     let bellsOutside: jest.Mock;

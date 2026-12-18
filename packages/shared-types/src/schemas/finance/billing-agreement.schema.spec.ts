@@ -664,9 +664,9 @@ describe('createBillingAgreementSchema', () => {
     expect('statusHistory' in parsed).toBe(false);
   });
 
-  it('defaults currency to NPR when omitted', () => {
+  it('leaves currency unset when omitted (the service fills in the school currency)', () => {
     const { currency: _c, ...noCurrency } = VALID_CREATE;
-    expect(createBillingAgreementSchema.parse(noCurrency).currency).toBe('NPR');
+    expect(createBillingAgreementSchema.parse(noCurrency).currency).toBeUndefined();
   });
 
   it('enforces YYYY-MM-DD on effectiveFrom/effectiveTo (dateSchema)', () => {

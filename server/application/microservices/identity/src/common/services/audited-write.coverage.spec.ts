@@ -27,9 +27,11 @@ describe('school audit-log writers (CORE-10.B02)', () => {
 
   it.each([
     'academic-years/academic-years.service.ts',
+    'academic-years/rollover-runs/rollover-runs.service.ts',
     'branding/branding.service.ts',
     'calendar-blocks/calendar-block.service.ts',
     'external-reporting/reporting-snapshot.service.ts',
+    'pdf-templates/pdf-templates.service.ts',
     'schools/academic-session.service.ts',
     'schools/bell-schedule.service.ts',
     'schools/calendar-date.service.ts',
@@ -47,9 +49,11 @@ describe('school audit-log writers (CORE-10.B02)', () => {
       .filter((f) => f !== 'common/services/audited-write.service.ts');
     expect(writers.sort()).toEqual([
       'academic-years/academic-years.service.ts',
+    'academic-years/rollover-runs/rollover-runs.service.ts',
       'branding/branding.service.ts',
       'calendar-blocks/calendar-block.service.ts',
       'external-reporting/reporting-snapshot.service.ts',
+      'pdf-templates/pdf-templates.service.ts',
       'schools/academic-session.service.ts',
       'schools/bell-schedule.service.ts',
       'schools/calendar-date.service.ts',

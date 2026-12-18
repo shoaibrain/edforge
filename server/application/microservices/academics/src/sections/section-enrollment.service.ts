@@ -1012,6 +1012,14 @@ export class SectionEnrollmentService {
   ): Promise<StudentSectionResponseDto[]> {
     this.logger.debug(`getStudentSections: entry, studentId=${studentId}, academicYearId=${academicYearId}`);
     await assertStudentAtGuardSchool(this.dynamoDBClient, context, studentId, guardSchoolId, 'sections', this.logger);
+    // No year named: the school's current year, as the attendance reads do. Never the
+    // literal "undefined" key prefix, which matched nothing and answered [] silently.
+    academicYearId ||= (guardSchoolId && this.identityClient
+      ? (await this.identityClient.getCurrentAcademicYear(guardSchoolId, context).catch(() => null))?.yearId
+      : undefined) ?? '';
+    if (!academicYearId) {
+      throw new BadRequestException({ code: 'ACADEMIC_YEAR_REQUIRED', message: 'academicYearId is required: the school has no current academic year.', meta: {} });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // gsi2pk is the bare student id, shared across tenants: filter by tenant (CORE-1.B07).
