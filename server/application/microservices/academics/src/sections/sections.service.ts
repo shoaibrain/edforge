@@ -411,7 +411,7 @@ export class SectionsService {
     schoolId: string,
     academicYearId: string,
     context: RequestContext,
-  ): Promise<Array<Pick<CourseSection, 'sectionId' | 'gradeLevel' | 'sectionName'>>> {
+  ): Promise<Array<Pick<CourseSection, 'sectionId' | 'gradeLevel' | 'sectionName' | 'sectionNumber'>>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const sections = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
       const r = await this.dynamoDBClient.queryGSI<CourseSection>(
@@ -424,7 +424,7 @@ export class SectionsService {
     });
     return sections
       .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed')
-      .map((s) => ({ sectionId: s.sectionId, gradeLevel: s.gradeLevel, sectionName: s.sectionName }));
+      .map((s) => ({ sectionId: s.sectionId, gradeLevel: s.gradeLevel, sectionName: s.sectionName, sectionNumber: s.sectionNumber }));
   }
 
   /**
