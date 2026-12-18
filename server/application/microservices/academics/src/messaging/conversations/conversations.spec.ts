@@ -618,7 +618,7 @@ describe('attachments on messages', () => {
     const { h, id } = await start();
     const up = await h.svc.createAttachment(id, file, context());
     expect(up).toMatchObject({ uploadUrl: 'https://upload.example/x', uploadExpiresIn: 300 });
-    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', expect.stringContaining(`/academics/messages/${SCHOOL}/${id}/${up.attachmentId}`), 'application/pdf', 1000);
+    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', expect.stringContaining(`/academics/messages/${SCHOOL}/${id}/${up.attachmentId}`), 'application/pdf', 1000, 'lifecycle=conv-attachments');
     await expect(h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
     const sent = await h.svc.send(id, { schoolId: SCHOOL, text: 'See attached', clientMessageId: cid(30), attachmentIds: [up.attachmentId] }, context(), T0);
     expect(sent.attachments).toEqual([{ attachmentId: up.attachmentId, fileName: 'note.pdf', fileType: 'application/pdf', fileSize: 1000 }]);

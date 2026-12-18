@@ -880,6 +880,7 @@ export class TenantTemplateStack extends cdk.Stack {
         })
       );
       TenantTemplateStack.grantPhotoUploadAccess(abacRole, pdfAssetsBucketName);
+      TenantTemplateStack.grantMessageAttachmentTagging(abacRole, pdfAssetsBucketName);
       info.environment = info.environment || {};
       info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
       TenantTemplateStack.grantDocumentsAccess(abacRole, info, stack.account, stack.region);
@@ -974,6 +975,22 @@ export class TenantTemplateStack extends cdk.Stack {
         effect: iam.Effect.ALLOW,
         actions: ['s3:PutObject', 's3:GetObject'],
         resources: [`arn:aws:s3:::${pdfAssetsBucketName}/photo-upload/\${aws:PrincipalTag/tenant}/*`],
+      }),
+    );
+  }
+
+  /**
+   * #1798 M6: a presigned upload for a conversation attachment carries the tag
+   * `lifecycle=conv-attachments` (it drives the bucket's retention rule), and S3
+   * checks s3:PutObjectTagging for a tagged PUT against the signer. Limited to
+   * the caller's tenant and the messages prefix; no tag reads, no other prefix.
+   */
+  static grantMessageAttachmentTagging(abacRole: iam.Role, pdfAssetsBucketName: string): void {
+    abacRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['s3:PutObjectTagging'],
+        resources: [`arn:aws:s3:::${pdfAssetsBucketName}/tenants/\${aws:PrincipalTag/tenant}/academics/messages/*`],
       }),
     );
   }

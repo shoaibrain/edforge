@@ -460,3 +460,16 @@ describe('TenantTemplateStack.grantPhotoUploadAccess (#1777)', () => {
     expect(JSON.stringify(statements[0].Resource)).not.toContain('tenants/');
   });
 });
+
+describe('TenantTemplateStack.grantMessageAttachmentTagging (#1798 M6)', () => {
+  it('is one statement: tag a put on the caller tenant messages prefix, nothing else', () => {
+    const stack = new Stack(new App(), 'MessageTaggingGrant');
+    const role = new iam.Role(stack, 'R', { assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com') });
+    TenantTemplateStack.grantMessageAttachmentTagging(role, 'edforge-pdf-assets-111111111111-ap-south-1');
+    const policies = Object.values(Template.fromStack(stack).findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown }> } } }>;
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    expect(statements).toHaveLength(1);
+    expect(statements[0].Action).toBe('s3:PutObjectTagging');
+    expect(JSON.stringify(statements[0].Resource)).toContain('/tenants/${aws:PrincipalTag/tenant}/academics/messages/*');
+  });
+});

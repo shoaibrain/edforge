@@ -42,9 +42,10 @@ export class AcademicFileStorageService {
     });
   }
 
-  async uploadUrl(jwtToken: string, key: string, contentType: string, contentLength: number): Promise<string> {
+  /** `tagging` ("k=v") is signed into the URL, so the stored object carries it without the browser adding anything. */
+  async uploadUrl(jwtToken: string, key: string, contentType: string, contentLength: number, tagging?: string): Promise<string> {
     const client = await this.clientFactory(jwtToken);
-    return getSignedUrl(client, new PutObjectCommand({ Bucket: AcademicFileStorageService.bucket(), Key: key, ContentType: contentType, ContentLength: contentLength }), { expiresIn: UPLOAD_URL_SECONDS });
+    return getSignedUrl(client, new PutObjectCommand({ Bucket: AcademicFileStorageService.bucket(), Key: key, ContentType: contentType, ContentLength: contentLength, ...(tagging ? { Tagging: tagging } : {}) }), { expiresIn: UPLOAD_URL_SECONDS });
   }
 
   async downloadUrl(jwtToken: string, key: string, fileName: string): Promise<string> {
