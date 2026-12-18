@@ -211,3 +211,14 @@ export interface BulkGradeSheetsResponseDto {
   /** Members still without a sheet after this call (0 when the class is done). */
   remaining: number;
 }
+
+/** #1932 C1.5: the classroom's already-issued grade-sheets as one PDF, a window of the roster at a time (a response has to stay under the 6 MB Lambda limit). */
+export const GRADE_SHEETS_PDF_MAX = 10;
+export const classGradeSheetsQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  examId: z.string().uuid(),
+  /** Position in the classroom's roster order where this window starts. */
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(GRADE_SHEETS_PDF_MAX).default(GRADE_SHEETS_PDF_MAX),
+});
+export type ClassGradeSheetsQueryDto = z.infer<typeof classGradeSheetsQuerySchema>;

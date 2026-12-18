@@ -9,10 +9,10 @@ Status of the epic as built, 2026-12-18. Read-only on results: nothing here chan
 - Transcript: latest terminal card per year; cumulative GPA is credit-weighted when every graded subject has credit hours, else the mean of yearly GPAs.
 - QR verify and serials: every grade sheet is an issued document (serial, verify mark, audit, revoke, duplicate).
 - C1.5 Class print (this change): `POST /academics/sections/:id/grade-sheets` issues a classroom's sheets for one exam, 5 new sheets per call (one issue takes about 5.5 s on prod; 29 s gateway limit), repeatable until `remaining` is 0; TenantAdmin, Principal and VicePrincipal; flag `acadResultPapers`.
+- C1.5 Class PDF: `GET /academics/sections/:id/grade-sheets.pdf?examId&offset&limit` (send `Accept: application/pdf`) merges the already-issued sheets of a window of up to 10 students (roster order) into one PDF, reading each student's stored, scanned original of the exam's published card (revoked, duplicate or not-ready sheets are left out) and writing one `ISSUED_DOCUMENT_VIEWED` audit row per sheet. The client pages `offset += limit` over the roster (a window with nothing to print answers 404 `GRADE_SHEETS_NONE`; a window over about 4.5 MB answers 413 `GRADE_SHEETS_TOO_LARGE`). It never issues: print first with the POST.
 
 ## Not verified
 The official NEB / CDC grading text was not available from a primary source here: the NEB site was not reachable and third-party pages disagree (the D band's lower bound, the pass rule, whether the SEE GPA is credit-weighted). The scale and the GPA formula are therefore **not verified against primary text**, and this change does not alter either. Before the sheet is issued for a board exam, a person at the school should compare one printed sheet against the board's published scheme.
 
 ## Not done here
-- A single merged PDF for the whole class: today each student's sheet is a separate issued PDF (download per student). A merge helper needs a pdf-renderer addition and a route; follow-up.
 - Marks capture changes: none (pilot is in exams).
