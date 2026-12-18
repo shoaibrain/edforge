@@ -193,6 +193,8 @@ export const sendAbsenceTextSchema = z.object({
   studentIds: z.array(z.string().uuid()).min(1).max(200),
   requestId: z.string().uuid().optional(),
   dryRun: z.boolean().optional(),
+  /** Also put each absent student's family on the school's WhatsApp tap queue (needs `acadWhatsappQueue`). */
+  whatsapp: z.boolean().optional(),
 });
 export type SendAbsenceTextDto = z.infer<typeof sendAbsenceTextSchema>;
 
