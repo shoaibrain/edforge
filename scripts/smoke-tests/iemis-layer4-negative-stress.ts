@@ -16,6 +16,7 @@
  *
  * Usage:
  *   export ADMIN_TOKEN="eyJ..."   # tenant-admin JWT (same one Layer 1 used)
+ *   export TENANT_ID=<tenant-id> STUDENT_ID=<student-id> API_BASE_URL=<invoke url>
  *   AWS_PROFILE=prod npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/iemis-layer4-negative-stress.ts
  *
@@ -23,6 +24,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv } from './lib/require-env';
 import axios from 'axios';
 import {
   DynamoDBClient,
@@ -43,8 +45,8 @@ import {
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? '';
 const BASE_URL = requireApiBase('API_BASE_URL');
 const REGION = 'ap-south-1';
-const TENANT_ID = '264ff030-1cd8-4dc3-bdfe-f2728c3e40d0'; // testtenant007
-const STUDENT_ID = '001d6f36-2d38-437f-ab3f-b0c6222d258f'; // Md. Aamir Mansuri
+const TENANT_ID = requireEnv('TENANT_ID');
+const STUDENT_ID = requireEnv('STUDENT_ID');
 const ACADEMICS_TABLE = 'edforge-academics-basic';
 const ALARM_NAME = 'edforge-iemis-audit-emit-failures-basic';
 

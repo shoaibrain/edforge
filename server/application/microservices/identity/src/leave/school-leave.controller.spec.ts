@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ZodValidationPipe } from 'nestjs-zod';
-import { SchoolLeaveController, SchoolLeaveQueryDtoZ, schoolLeaveQuerySchema } from './leave.controller';
+import { schoolLeaveQuerySchema } from '@aibrains/shared-types';
+import { SchoolLeaveController, SchoolLeaveQueryDtoZ } from './leave.controller';
 
 const tenant = { userId: 'u', tenantId: 't', email: 'e', globalRole: 'User', username: 'e' } as any;
 const req = { headers: { authorization: 'Bearer jwt' } } as any;

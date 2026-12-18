@@ -293,6 +293,43 @@ describe('lists', () => {
   });
 });
 
+describe('#1948 — targeting a saved academics group', () => {
+  const byGroup = (action: 'assign' | 'end', groupId = 'g-1') =>
+    ({ action, groupId, ...(action === 'assign' ? { effectiveFrom: '2026-04-14' } : {}) }) as any;
+
+  it('assigns the group members academics returns on effectiveFrom, without a per-student lookup', async () => {
+    const h = harness();
+    (h.identityClient as any).getGroupStudentIds = jest.fn().mockResolvedValue({ kind: 'ok', studentIds: ['s-1', 's-2'] });
+    const result = await h.service.bulk(SCHOOL_ID, 'fs-bus', byGroup('assign'), ctx);
+    expect(result.changed).toEqual(['s-1', 's-2']);
+    expect((h.identityClient as any).getGroupStudentIds).toHaveBeenCalledWith('g-1', SCHOOL_ID, '2026-04-14', ctx);
+    expect(h.identityClient.getStudentInfo).not.toHaveBeenCalled();
+    expect(h.row('s-1')).toBeDefined();
+  });
+
+  it('ends the group members; an unknown group is 404 and an oversized one is refused before any write', async () => {
+    const h = harness();
+    (h.identityClient as any).getGroupStudentIds = jest.fn().mockResolvedValue({ kind: 'ok', studentIds: ['s-1'] });
+    await h.service.bulk(SCHOOL_ID, 'fs-bus', byGroup('assign'), ctx);
+    expect((await h.service.bulk(SCHOOL_ID, 'fs-bus', byGroup('end'), ctx)).changed).toEqual(['s-1']);
+
+    (h.identityClient as any).getGroupStudentIds = jest.fn().mockResolvedValue({ kind: 'not_found' });
+    await expect(h.service.bulk(SCHOOL_ID, 'fs-bus', byGroup('assign'), ctx)).rejects.toMatchObject({ response: { code: 'FEE_GROUP_NOT_FOUND' } });
+
+    const writes = h.dynamoDBClient.putItemWithAudit.mock.calls.length;
+    (h.identityClient as any).getGroupStudentIds = jest.fn().mockResolvedValue({ kind: 'ok', studentIds: Array.from({ length: 501 }, (_, i) => `s-${i}`) });
+    await expect(h.service.bulk(SCHOOL_ID, 'fs-bus', byGroup('assign'), ctx)).rejects.toMatchObject({ response: { code: 'FEE_GROUP_TOO_LARGE' } });
+    expect(h.dynamoDBClient.putItemWithAudit.mock.calls.length).toBe(writes);
+  });
+
+  it('the schema takes studentIds or groupId, not both and not neither', async () => {
+    const { bulkStudentFeeAssignmentSchema } = await import('@aibrains/shared-types');
+    expect(bulkStudentFeeAssignmentSchema.safeParse({ action: 'end', groupId: 'g' }).success).toBe(true);
+    expect(bulkStudentFeeAssignmentSchema.safeParse({ action: 'end', groupId: 'g', studentIds: ['s'] }).success).toBe(false);
+    expect(bulkStudentFeeAssignmentSchema.safeParse({ action: 'end' }).success).toBe(false);
+  });
+});
+
 describe('#1947 residential stay periods', () => {
   const R1 = 'r-1';
   const R2 = 'r-2';

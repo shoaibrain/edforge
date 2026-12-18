@@ -443,7 +443,7 @@ describe('a previous balance on its own, with no invoice', () => {
   it('refuses when no currency can be established, rather than guessing one', async () => {
     const h = family();
     h.identityClient.getTenantCurrency.mockResolvedValue(null);
-    await expect(pay(h)).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+    await expect(pay(h)).rejects.toMatchObject({ response: { code: 'TENANT_CURRENCY_UNKNOWN' } });
     expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 

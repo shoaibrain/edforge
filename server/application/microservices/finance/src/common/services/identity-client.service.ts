@@ -167,6 +167,23 @@ export interface SchoolBrandingResponse {
   panNumber?: string;
   vatNumber?: string;
   tagline?: string;
+  formalNameNe?: string;
+  addressLinesNe?: string[];
+  taglineNe?: string;
+  headerLines?: Array<{ text: string; textNe?: string }>;
+  sealS3Key?: string;
+  signatories?: Array<{
+    id: string;
+    role: 'principal' | 'vice_principal' | 'exam_controller' | 'class_teacher' | 'accountant' | 'chairperson' | 'other';
+    title?: string;
+    titleNe?: string;
+    name?: string;
+    nameNe?: string;
+    signatureS3Key?: string;
+  }>;
+  footerText?: string;
+  footerTextNe?: string;
+  typeface?: 'sans' | 'serif';
   brandingVersionId?: string;
 }
 
@@ -179,6 +196,8 @@ export interface BrandingAssetUrls {
   logo?: string;
   principalSignature?: string;
   letterheadBackground?: string;
+  seal?: string;
+  signatories?: Record<string, string>;
 }
 
 /** Identity-side response for `GET /schools/:schoolId/branding`. Sprint C.1.5. */
@@ -804,6 +823,37 @@ export class IdentityClientService {
         `getStudentFamily: failed studentId=${studentId} schoolId=${schoolId}: ${error?.message ?? error}`,
       );
       return null;
+    }
+  }
+
+  /**
+   * #1948 — a saved academics group's students on `asOf`, through
+   * `GET /academics/schools/{sid}/groups/{gid}/members` under the caller's
+   * token, so academics applies the caller's role and scope. 404 (no such
+   * group, or one the caller may not see) is `not_found`; any other failure
+   * throws, so a fee is never applied to a guessed list.
+   */
+  async getGroupStudentIds(
+    groupId: string,
+    schoolId: string,
+    asOf: string | undefined,
+    context: RequestContext,
+  ): Promise<{ kind: 'ok'; studentIds: string[] } | { kind: 'not_found' }> {
+    const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+    try {
+      const response = await this.httpClient.get<{ items: Array<{ studentId: string }> }>(
+        `${academicsUrl}/academics/schools/${encodeURIComponent(schoolId)}/groups/${encodeURIComponent(groupId)}/members`,
+        { params: asOf ? { asOf } : {} },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      return { kind: 'ok', studentIds: (response.data?.items ?? []).map((m) => m.studentId) };
+    } catch (error: any) {
+      if (error?.response?.status === 404) return { kind: 'not_found' };
+      this.logger.warn({ action: 'academics.group_lookup_failed', groupId, schoolId, status: error?.response?.status, reason: error?.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The group could not be read; try again',
+      });
     }
   }
 

@@ -59,6 +59,10 @@ export const studentDocumentResponseSchema = z.object({
   uploadedBy: z.string(),
   /** Signed for two minutes, only on a ready document. */
   downloadUrl: z.string().optional(),
+  /** #1850 — present and true while the document is on legal hold: it cannot be removed, and the retention sweep never deletes it. */
+  legalHold: z.literal(true).optional(),
+  /** #1845 — the document this one replaced (that one is removed and can be restored within the recycle window). */
+  replacesDocumentId: z.string().uuid().optional(),
 });
 export type StudentDocumentResponseDto = z.infer<typeof studentDocumentResponseSchema>;
 
@@ -68,6 +72,16 @@ export const addStudentDocumentResponseSchema = z.object({
   uploadExpiresIn: z.number().int(),
 });
 export type AddStudentDocumentResponseDto = z.infer<typeof addStudentDocumentResponseSchema>;
+
+/**
+ * #1850 — PUT .../documents/:documentId/legal-hold (TenantAdmin or Principal).
+ * Placing a hold needs a reason; it is kept in the audit log.
+ */
+export const studentDocumentLegalHoldSchema = z.object({
+  legalHold: z.boolean(),
+  reason: z.string().trim().min(1).max(500).optional(),
+}).strict().refine((v) => !v.legalHold || v.reason !== undefined, { message: 'Give a reason for the legal hold', path: ['reason'] });
+export type StudentDocumentLegalHoldDto = z.infer<typeof studentDocumentLegalHoldSchema>;
 
 export const studentDocumentListSchema = z.object({ items: z.array(studentDocumentResponseSchema) });
 export type StudentDocumentListDto = z.infer<typeof studentDocumentListSchema>;

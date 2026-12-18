@@ -6,7 +6,7 @@
     "purpose": "Activate AY then activate school. Both required before Academics module unlocks."
   },
   "ay_activation_response": {
-    "yearId": "0167de00-cc49-476b-9654-ef98a8cf9014",
+    "yearId": "11111111-1111-4111-8111-000000000001",
     "status": "active",
     "isCurrent": false,
     "calendarType": "semester",
