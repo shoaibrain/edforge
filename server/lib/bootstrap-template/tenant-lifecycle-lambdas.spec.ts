@@ -130,7 +130,7 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(named('edforge-tenant-deprovisioner').Properties.Environment.Variables.PLATFORM_TABLE_NAME).toBe('edforge-platform-basic');
     expect(JSON.stringify(named('edforge-tenant-deprovisioner').Properties.Environment.Variables.TENANT_OBJECT_BUCKETS)).toContain('edforge-documents-');
     const platform = roleStatements('edforge-tenant-deprovisioner').filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-    expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
+    expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:UpdateItem']);
   });
 
   it('the deprovisioner may name only key attributes in a service-table write, so it can delete but not put a row with data', () => {
@@ -165,9 +165,20 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
   it('#1981: platform-table access is bound to tenant-UUID partitions', () => {
     for (const fnName of ['edforge-tenant-offboarding', 'edforge-tenant-deprovisioner']) {
       const platform = roleStatements(fnName).filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-      expect(platform).toHaveLength(1);
-      expect(platform[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
+      const tenant = platform.filter((s) => !JSON.stringify(s.Condition).includes('DOC_VERIFY'));
+      expect(tenant).toHaveLength(1);
+      expect(tenant[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
     }
+  });
+
+  it('#1858 B4: the deprovisioner may only delete DOC_VERIFY# rows outside the tenant partition; the offboarding function none', () => {
+    const verify = (fnName: string) => roleStatements(fnName)
+      .filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic') && JSON.stringify(s.Condition).includes('DOC_VERIFY'));
+    const deprov = verify('edforge-tenant-deprovisioner');
+    expect(deprov).toHaveLength(1);
+    expect(actionsOf(deprov[0])).toEqual(['dynamodb:DeleteItem']);
+    expect(deprov[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['DOC_VERIFY#*'] } });
+    expect(verify('edforge-tenant-offboarding')).toEqual([]);
   });
 
   it('#1981: the offboarding function has a narrow role', () => {
