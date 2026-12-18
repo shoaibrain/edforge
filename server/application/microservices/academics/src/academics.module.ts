@@ -39,6 +39,7 @@ import { PeopleTagsModule } from './people-tags/people-tags.module';
 import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { NoticesModule } from './notices/notices.module';
 import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
@@ -84,6 +85,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ResidentialModule,
     StandardsModule,
     MessagingModule,
+    NoticesModule,
     PtmModule,
     GuardianFormsModule,
     TransportModule,

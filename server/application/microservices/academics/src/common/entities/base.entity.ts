@@ -90,6 +90,9 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  // #1779 — a school notice; one reader's read/acknowledge receipt
+  | 'NOTICE'
+  | 'NOTICE_READ'
   // #1779 — a parent-teacher meeting day, a teacher's slot in it, one child's booking lock per teacher
   | 'PTM'
   | 'PTM_SLOT'
@@ -97,6 +100,8 @@ export type EntityType =
   // #1778 — a guardian form and one student's response to it
   | 'GUARDIAN_FORM'
   | 'FORM_RESPONSE'
+  // #1779 — one student a tag or group notice reached, per audience generation
+  | 'NOTICE_AUDIENCE'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -640,6 +645,18 @@ export const EntityKeyBuilder = {
     warnIfMissing('messageConsentPrefix', { studentId });
     return `MESSAGE_CONSENT#${studentId}#`;
   },
+  notice: (schoolId: string, noticeId: string): string => {
+    warnIfMissing('notice', { schoolId, noticeId });
+    return `NOTICE#${schoolId}#${noticeId}`;
+  },
+  noticeRead: (schoolId: string, noticeId: string, userId: string): string => {
+    warnIfMissing('noticeRead', { schoolId, noticeId, userId });
+    return `NOTICE_READ#${schoolId}#${noticeId}#${userId}`;
+  },
+  noticeReadPrefix: (schoolId: string, noticeId: string): string => {
+    warnIfMissing('noticeReadPrefix', { schoolId, noticeId });
+    return `NOTICE_READ#${schoolId}#${noticeId}#`;
+  },
   ptm: (schoolId: string, ptmId: string): string => {
     warnIfMissing('ptm', { schoolId, ptmId });
     return `PTM#${schoolId}#${ptmId}`;
@@ -667,6 +684,14 @@ export const EntityKeyBuilder = {
   formResponsePrefix: (schoolId: string, formId: string): string => {
     warnIfMissing('formResponsePrefix', { schoolId, formId });
     return `FORM_RESPONSE#${schoolId}#${formId}#`;
+  },
+  noticeAudience: (schoolId: string, noticeId: string, gen: string, studentId: string): string => {
+    warnIfMissing('noticeAudience', { schoolId, noticeId, gen, studentId });
+    return `NOTICE_AUDIENCE#${schoolId}#${noticeId}#${gen}#${studentId}`;
+  },
+  noticeAudiencePrefix: (schoolId: string, noticeId: string): string => {
+    warnIfMissing('noticeAudiencePrefix', { schoolId, noticeId });
+    return `NOTICE_AUDIENCE#${schoolId}#${noticeId}#`;
   },
 };
 

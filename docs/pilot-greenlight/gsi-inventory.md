@@ -141,6 +141,26 @@ The fourth FB row shape, `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementC
 
 Key builders: `EntityKeyBuilder.agreement` / `agreementMember` / `agreementActiveLock` + `agreementGsi1sk` / `agreementMemberGsi2sk` in `server/application/microservices/finance/src/common/entities/billing-agreement.entity.ts`; key strings pinned by `billing-agreement.entity.spec.ts` (incl. the TENANT#-prefix invariant on every finance GSI pk).
 
+### **GSI1 overload — Notice (#1779, academics table)**
+
+**No new GSI slot claimed.** The school notice board adds one sort-key prefix on GSI1 under the school partition, and one base-table-only row shape.
+
+Use case: "the school's notices published up to now, newest first" — drives `GET /academics/notices`.
+
+```
+Notice row (PK tenantId, SK NOTICE#{schoolId}#{noticeId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = NOTICE#{publishAt ?? createdAt}#{noticeId}   (re-keyed when publishAt changes)
+```
+
+Readers query `gsi1sk BETWEEN NOTICE#{now-90d} AND NOTICE#{now}~`, so a notice scheduled for later is never read; the manage view queries `BETWEEN NOTICE# AND NOTICE#~`. Both are capped at 10 pages and report `partial`.
+
+The read receipt `NOTICE_READ#{schoolId}#{noticeId}#{userId}` populates **no GSI**: a notice's receipts are one base-table prefix query, and a reader's own receipt is a get by key.
+
+A tag or group notice's audience is base-only rows `NOTICE_AUDIENCE#{schoolId}#{noticeId}#{gen}#{studentId}` (no GSI), one per student reached, written (BatchWrite) before the notice row that names `audienceGen` is saved. A family's check is a batch get by key (notice x child) under the notice's current generation; rows of earlier generations are ignored and pruned after the save. The notice row carries only `audienceGen` and `audienceStudentCount`, so list reads stay small.
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `NOTICE#` matches.
+
 ### **GSI1 overload — tags and saved groups (#1948, academics table)**
 
 No new GSI. Three base-table prefixes and one GSI1 sort-key prefix:
