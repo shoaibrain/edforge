@@ -21,6 +21,8 @@ export const TransportKeys = {
   assignment: (schoolId: string, studentId: string) => `TRANSPORT_ASSIGN#${schoolId}#${studentId}`,
   rider: (schoolId: string, routeId: string, studentId: string) => `TRANSPORT_RIDER#${schoolId}#${routeId}#${studentId}`,
   riderPrefix: (schoolId: string, routeId: string) => `TRANSPORT_RIDER#${schoolId}#${routeId}#`,
+  feePeriod: (schoolId: string, studentId: string, periodId: string) => `TRANSPORT_FEE#${schoolId}#${studentId}#${periodId}`,
+  feePrefix: (schoolId: string, studentId: string) => `TRANSPORT_FEE#${schoolId}#${studentId}#`,
 };
 
 /** A registration number as printed: upper-cased, inner spaces and dashes collapsed to one space. */
