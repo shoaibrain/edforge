@@ -43,3 +43,14 @@ export function pickDefinition(candidates: DefinitionCandidate[]): DefinitionCan
   return [...candidates].sort((a, b) => b.lastModified - a.lastModified)[0];
 }
 export const DEFINITIONS_PREFIX = '_system/clamav/';
+
+/**
+ * A patched database (`.cld`) carries `X` where a signed `.cvd` has its md5 and signature, in the
+ * header `ClamAV-VDB:time:version:sigs:flevel:md5:dsig:builder:stime`. One stored under a `.cvd`
+ * name is the mistake that made every scan fail ("Can't verify database integrity"); the refresh
+ * drops it so freshclam downloads a whole signed copy.
+ */
+export function isPatchedDatabase(head: Buffer): boolean {
+  const fields = head.subarray(0, 512).toString('latin1').split(':');
+  return fields[0] === 'ClamAV-VDB' && (fields[5] === 'X' || fields[6] === 'X');
+}
