@@ -412,6 +412,8 @@ export const conversationMessageSchema = z.object({
   sender: conversationPartySchema,
   text: z.string(),
   replyToSeq: z.number().int().optional(),
+  /** For a reply sent as the school office: the staff member who wrote it. Shown to staff only, never to families. */
+  sentBy: conversationPartySchema.optional(),
   sentAt: isoDateSchema,
 });
 export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;

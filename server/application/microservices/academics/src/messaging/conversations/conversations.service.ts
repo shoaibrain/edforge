@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { decodeKey } from '@app/common-utils';
+import { academicFlagOn, decodeKey } from '@app/common-utils';
 import type {
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
   MarkConversationReadDto, SendConversationMessageDto, StartConversationDto, StartConversationResultDto,
@@ -44,6 +44,10 @@ const MAX_WATCHERS = 6;
 /** Who may read the school's family and student conversations: the school's leaders. */
 const SUPERVISORS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const leadParty = (schoolId: string) => `lead:${schoolId}`;
+/** Who answers families at the school office: the leaders and office staff, never teachers. */
+const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
+const officeParty = (schoolId: string) => `office:${schoolId}`;
+const OFFICE_LABEL = 'School office';
 const GONE_STATUSES = new Set(['terminated', 'resigned', 'inactive']);
 
 const partyKey = (p: ConversationPartyDto): string => `${p.kind}:${p.id}`;
@@ -84,6 +88,8 @@ interface MessageEntity {
   sender: string;
   text: string;
   replyToSeq?: number;
+  /** For a message sent as the school office: the staff member who wrote it. */
+  sentBy?: string;
   sentAt: string;
   ttl: number;
 }
@@ -114,6 +120,8 @@ interface Caller {
   kind: 'staff' | 'guardian' | 'student';
   /** The children a guardian or student is linked to at the school. */
   studentIds: string[];
+  /** Staff who may answer the school office inbox (flag acadOfficeInbox on, office role). */
+  office: boolean;
 }
 
 function canceled(err: unknown): boolean {
@@ -139,10 +147,21 @@ export class ConversationsService {
     const party = await this.parties.party(schoolId, context);
     if (!party) throw new NotFoundException({ code: 'NO_MESSAGE_PARTY', message: 'You have no messaging profile at this school' });
     const kind = partyOf(party).kind as Caller['kind'];
-    if (kind === 'staff') return { party, kind, studentIds: [] };
+    if (kind === 'staff') {
+      const office = (await academicFlagOn('acadOfficeInbox', context.tenantId)) && OFFICE_ROLES.has((await this.dataScope.resolveScope(context.userId, schoolId, context)).role ?? '');
+      return { party, kind, studentIds: [], office };
+    }
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const linked = scope.studentIds ?? [];
-    return { party, kind, studentIds: kind === 'student' ? linked.slice(0, 1) : linked };
+    return { party, kind, studentIds: kind === 'student' ? linked.slice(0, 1) : linked, office: false };
+  }
+
+  /** The caller's own link, or for office staff the school office's shared one. */
+  private async ownLink(who: Caller, schoolId: string, conversationId: string, tenantId: string): Promise<LinkEntity | null> {
+    const client = this.ddb.getSystemClient();
+    const own = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(who.party, schoolId, conversationId));
+    if (own || !who.office) return own;
+    return this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(officeParty(schoolId), schoolId, conversationId));
   }
 
   /** A guardian or student keeps access only while the child is still theirs. */
@@ -168,14 +187,17 @@ export class ConversationsService {
     const party = who.party;
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
-    const prefix = EntityKeyBuilder.conversationLinkPrefix(party, query.schoolId);
     const links: LinkEntity[] = [];
-    let start: Record<string, unknown> | undefined;
-    do {
-      const page = await this.ddb.query<LinkEntity>(client, tenantId, prefix, undefined, undefined, undefined, 100, start);
-      links.push(...page.items);
-      start = page.hasMore ? decodeKey(page.lastEvaluatedKey) : undefined;
-    } while (start && links.length < MAX_CONVERSATION_LINKS);
+    for (const owner of who.office ? [party, officeParty(query.schoolId)] : [party]) {
+      const prefix = EntityKeyBuilder.conversationLinkPrefix(owner, query.schoolId);
+      const before = links.length;
+      let start: Record<string, unknown> | undefined;
+      do {
+        const page = await this.ddb.query<LinkEntity>(client, tenantId, prefix, undefined, undefined, undefined, 100, start);
+        links.push(...page.items);
+        start = page.hasMore ? decodeKey(page.lastEvaluatedKey) : undefined;
+      } while (start && links.length - before < MAX_CONVERSATION_LINKS);
+    }
     const convs = await this.ddb.batchGetItems<ConversationEntity>(client, links.map((l) => ({ tenantId, entityKey: EntityKeyBuilder.conversation(query.schoolId, l.conversationId) })));
     const read = new Map(links.map((l) => [l.conversationId, l.lastReadSeq]));
     const cutoff = now.getTime() - CONVERSATION_IDLE_HIDE_DAYS * 86_400_000;
@@ -285,6 +307,7 @@ export class ConversationsService {
     }
 
     const notAllowed = () => new ForbiddenException({ code: 'CONVERSATION_PARTY_NOT_ALLOWED', message: 'You cannot message that person' });
+    if (dto.parties.some((p) => p.kind === 'office')) return this.planOffice(dto, who, context, notAllowed);
     if (dto.kind !== 'direct') throw new ForbiddenException({ code: 'CONVERSATIONS_STAFF_ONLY', message: 'Groups are for school staff' });
     const other = dto.parties[0];
     if (staffCaller ? other.kind !== 'guardian' && other.kind !== 'student' : other.kind !== 'staff') throw notAllowed();
@@ -318,6 +341,27 @@ export class ConversationsService {
     return { labels, callerLabel: staffCaller ? teacherLabel : familyLabel, watchers, studentId };
   }
 
+  /** A guardian writes to the school office about one of their own children. Students and staff do not start office conversations. */
+  private async planOffice(dto: StartConversationDto, who: Caller, context: RequestContext, notAllowed: () => ForbiddenException): Promise<{
+    labels: Map<string, string | undefined>; callerLabel?: string; watchers: Array<{ party: string; label?: string }>; studentId?: string;
+  }> {
+    const other = dto.parties[0];
+    if (who.kind !== 'guardian' || dto.parties.length !== 1 || other.id !== dto.schoolId || !(await academicFlagOn('acadOfficeInbox', context.tenantId))) throw notAllowed();
+    const studentId = dto.studentId;
+    if (!studentId) throw new BadRequestException({ code: 'CONVERSATION_STUDENT_REQUIRED', message: 'Say which child this is about' });
+    if (!who.studentIds.includes(studentId)) throw new ForbiddenException({ code: 'CONVERSATION_NOT_YOUR_CHILD', message: 'That child is not linked to you' });
+    const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
+    if (!student || student.status === 'inactive') throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
+    const guardian = student.guardians?.find((g) => g.userId === partyOf(who.party).id);
+    if (!guardian) throw notAllowed();
+    return {
+      labels: new Map([[partyKey(other), OFFICE_LABEL]]),
+      callerLabel: `${guardian.firstName} ${guardian.lastName}`.trim(),
+      watchers: [],
+      studentId,
+    };
+  }
+
   async send(conversationId: string, dto: SendConversationMessageDto, context: RequestContext, now: Date = new Date()): Promise<ConversationMessageDto> {
     const who = await this.caller(dto.schoolId, context);
     return (await this.sendInto(dto.schoolId, conversationId, who, dto, context, now)).message;
@@ -335,12 +379,13 @@ export class ConversationsService {
     for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
       const replay = await this.ddb.getItem<ClientMarker>(client, tenantId, markerKey, true);
       if (replay) return this.resultOf(tenantId, schoolId, replay.conversationId, replay.seq, caller);
-      const own = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(caller, schoolId, conversationId));
+      const own = await this.ownLink(who, schoolId, conversationId, tenantId);
       const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(schoolId, conversationId), true) : null;
       if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
       this.assertStillTheirs(who, conv);
+      const viaOffice = own.party === officeParty(schoolId);
       if (own.readOnly) throw new ForbiddenException({ code: 'CONVERSATION_READ_ONLY', message: 'You can read this conversation but not write in it' });
-      if (!checked && conv.studentId && who.kind === 'staff') {
+      if (!checked && conv.studentId && who.kind === 'staff' && !viaOffice) {
         const teachers = await this.childTeachers.teachingStaffIds(conv.studentId, schoolId, context);
         if (!teachers.has(caller.slice('staff:'.length))) throw new ForbiddenException({ code: 'CONVERSATION_NOT_CHILDS_TEACHER', message: 'You no longer teach this child' });
       }
@@ -348,7 +393,7 @@ export class ConversationsService {
       if (dto.replyToSeq !== undefined && dto.replyToSeq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_REPLY_INVALID', message: 'That message does not exist' });
       const seq = conv.lastSeq + 1;
       const at = now.toISOString();
-      const row = this.messageRow(tenantId, schoolId, conversationId, seq, caller, dto.text, at, dto.replyToSeq);
+      const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined);
       try {
         await this.ddb.transactWrite(client, [
           {
@@ -388,29 +433,28 @@ export class ConversationsService {
         if (canceled(err)) continue; // another message took this number, or a retry already wrote: look again
         throw err;
       }
-      const sender = conv.members.find((m) => m.party === caller);
-      await this.notify(context, schoolId, conversationId, seq, caller, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague');
-      return { conversation: summary({ ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text) }, 0, caller), message: toMessage(row) };
+      const sender = conv.members.find((m) => m.party === own.party);
+      await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague');
+      return { conversation: summary({ ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text) }, 0, caller), message: toMessage(row, who.kind === 'staff') };
     }
     throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
   }
 
   async messages(conversationId: string, query: { schoolId: string; before?: number; limit?: number }, context: RequestContext): Promise<ConversationMessagesDto> {
     const who = await this.caller(query.schoolId, context);
-    const caller = who.party;
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
-    const own = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(caller, query.schoolId, conversationId));
+    const own = await this.ownLink(who, query.schoolId, conversationId, tenantId);
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
-    return this.pageOf(conv, query, context);
+    return this.pageOf(conv, query, context, who.kind === 'staff');
   }
 
   /** The school's family and student conversations, for its leaders. Never a person's own inbox. */
   async supervisedList(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
     await this.assertSupervisor(query.schoolId, context);
-    const list = await this.listFor({ party: leadParty(query.schoolId), kind: 'staff', studentIds: [] }, query, context, now);
+    const list = await this.listFor({ party: leadParty(query.schoolId), kind: 'staff', studentIds: [], office: false }, query, context, now);
     // The preview is a slice of a child's message and this list read leaves no audit row, so it carries none.
     return { ...list, items: list.items.map((c) => ({ ...c, unread: 0, lastMessagePreview: '' })) };
   }
@@ -427,7 +471,7 @@ export class ConversationsService {
       schoolId: query.schoolId, action: 'CONVERSATION_SUPERVISED_READ', target: { type: 'conversation', id: conversationId },
       after: { studentId: conv.studentId, page: query.before ? 'older' : 'latest' },
     }]);
-    return this.pageOf(conv, query, context);
+    return this.pageOf(conv, query, context, true);
   }
 
   private async assertSupervisor(schoolId: string, context: RequestContext): Promise<void> {
@@ -435,7 +479,7 @@ export class ConversationsService {
     if (!SUPERVISORS.has(scope.role ?? '')) throw new ForbiddenException({ code: 'SUPERVISION_NOT_ALLOWED', message: 'Only the school\'s leaders can read family conversations' });
   }
 
-  private async pageOf(conv: ConversationEntity, query: { schoolId: string; before?: number; limit?: number }, context: RequestContext): Promise<ConversationMessagesDto> {
+  private async pageOf(conv: ConversationEntity, query: { schoolId: string; before?: number; limit?: number }, context: RequestContext, staffView: boolean): Promise<ConversationMessagesDto> {
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
     const conversationId = conv.conversationId;
@@ -445,7 +489,7 @@ export class ConversationsService {
     const links = await this.ddb.batchGetItems<LinkEntity>(client, conv.members.map((m) => ({ tenantId, entityKey: EntityKeyBuilder.conversationLink(m.party, query.schoolId, conversationId) })));
     const last = page.items[page.items.length - 1];
     return {
-      items: page.items.map(toMessage),
+      items: page.items.map((m) => toMessage(m, staffView)),
       reads: links.map((l) => ({ party: partyOf(l.party), lastReadSeq: l.lastReadSeq })),
       ...(page.hasMore && last && last.seq > 1 ? { nextBefore: last.seq } : {}),
     };
@@ -453,10 +497,9 @@ export class ConversationsService {
 
   async markRead(conversationId: string, dto: MarkConversationReadDto, context: RequestContext): Promise<{ read: true }> {
     const who = await this.caller(dto.schoolId, context);
-    const caller = who.party;
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
-    const own = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(caller, dto.schoolId, conversationId));
+    const own = await this.ownLink(who, dto.schoolId, conversationId, tenantId);
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(dto.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
@@ -477,12 +520,12 @@ export class ConversationsService {
     const msg = await this.ddb.getItem<MessageEntity>(client, tenantId, EntityKeyBuilder.conversationMessage(schoolId, conversationId, seq), true);
     if (!conv || !msg) throw new ServiceUnavailableException({ code: 'CONVERSATION_READ_FAILED', message: 'Could not read the conversation. Try again.' });
     const link = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(caller, schoolId, conversationId));
-    return { conversation: summary(conv, Math.max(0, conv.lastSeq - (link?.lastReadSeq ?? 0)), caller), message: toMessage(msg) };
+    return { conversation: summary(conv, Math.max(0, conv.lastSeq - (link?.lastReadSeq ?? 0)), caller), message: toMessage(msg, caller.startsWith('staff:')) };
   }
 
   /** "New message" to the other members' devices. Best effort: a notification failure never fails a send. */
   private async notify(context: RequestContext, schoolId: string, conversationId: string, seq: number, sender: string, members: string[], senderLabel: string): Promise<void> {
-    const recipients = members.filter((m) => m !== sender);
+    const recipients = members.filter((m) => m !== sender && !m.startsWith('office:'));
     if (recipients.length === 0) return;
     try {
       await this.systemMessages.send({ tenantId: context.tenantId }, {
@@ -498,10 +541,10 @@ export class ConversationsService {
     return { tenantId, entityKey: EntityKeyBuilder.conversationLink(party, schoolId, conversationId), entityType: 'MY_CONV', party, schoolId, conversationId, lastReadSeq, ttl: expiresAt(at) };
   }
 
-  private messageRow(tenantId: string, schoolId: string, conversationId: string, seq: number, sender: string, text: string, at: string, replyToSeq?: number): MessageEntity {
+  private messageRow(tenantId: string, schoolId: string, conversationId: string, seq: number, sender: string, text: string, at: string, replyToSeq?: number, sentBy?: string): MessageEntity {
     return {
       tenantId, entityKey: EntityKeyBuilder.conversationMessage(schoolId, conversationId, seq), entityType: 'CONV_MSG', conversationId, seq, sender, text,
-      ...(replyToSeq ? { replyToSeq } : {}), sentAt: at, ttl: expiresAt(at),
+      ...(replyToSeq ? { replyToSeq } : {}), ...(sentBy ? { sentBy } : {}), sentAt: at, ttl: expiresAt(at),
     };
   }
 
@@ -527,6 +570,6 @@ function summary(c: ConversationEntity, unread: number, viewer: string): Convers
   };
 }
 
-function toMessage(m: MessageEntity): ConversationMessageDto {
-  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), sentAt: m.sentAt };
+function toMessage(m: MessageEntity, staffView = false): ConversationMessageDto {
+  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), sentAt: m.sentAt };
 }
