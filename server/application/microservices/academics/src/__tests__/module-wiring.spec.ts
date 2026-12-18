@@ -84,6 +84,7 @@ import { ResultPapersService } from '../issued-documents/result-papers.service';
 import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
 import { IdCardsService } from '../issued-documents/id-cards.service';
 import { GradeSheetBatchService } from '../issued-documents/grade-sheet-batch.service';
+import { GradeSheetMergeService } from '../issued-documents/grade-sheet-merge.service';
 import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
 import { InvigilationRosterService } from '../issued-documents/invigilation-roster.service';
 import { SeatPlanService } from '../issued-documents/seat-plan.service';
@@ -925,6 +926,16 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', GradeSheetBatchService);
       expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdCardsService, ResultPapersService, IssuedDocumentsService]);
       for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the merged class grade-sheets (#1932)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', GradeSheetMergeService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdCardsService, ResultPapersService, DocumentObjectStorage, AcademicAuditService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
     });
 
     it('IssuedDocumentsModule provides every dependency of the staff ID cards service (#1777)', () => {
