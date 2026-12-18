@@ -20,8 +20,8 @@ const MAX_BODY_BYTES = 8 * 1024;
 export class PublicInquiriesController {
   constructor(private readonly publicLink: InquiryPublicLinkService) {}
 
-  @Get(':token')
   @PublicRoute()
+  @Get(':token')
   async form(@Param('token') token: string, @Res() res: Response): Promise<void> {
     headers(res);
     try {
@@ -33,8 +33,8 @@ export class PublicInquiriesController {
     }
   }
 
-  @Post(':token')
   @PublicRoute()
+  @Post(':token')
   async submit(@Param('token') token: string, @Body() body: unknown, @Req() req: Request, @Res() res: Response): Promise<void> {
     headers(res);
     if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES) {
