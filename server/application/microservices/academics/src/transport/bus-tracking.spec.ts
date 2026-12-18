@@ -34,12 +34,12 @@ const consent = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.cons
 const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'to_school', driverStaffId: DRIVER, driverUserId: 'driver-user', startedAt: secondsAgo(1800), ttl: 0, ...over });
 const fix = (over: object = {}) => ({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(5), ...over });
 
-function build(rows: Record<string, any>, opts: { staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[] } = {}) {
+function build(rows: Record<string, any>, opts: { staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean } = {}) {
   const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send }),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
-    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? (key === `STUDENT#${STUDENT}` && !opts.noStudent ? { guardians: [] } : null)),
     query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
   };
   const scope: any = {
@@ -249,7 +249,7 @@ describe('BusTrackingService', () => {
     expect(scope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), STUDENT, expect.anything());
   });
 
-  it('a guardian marked contactRestricted sees the route and stops but no position or ride times', async () => {
+  it('a guardian marked contactRestricted sees nothing of the child bus, and an unreadable student fails closed', async () => {
     on();
     const rows = (guardians: object[]) => ({
       [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'chowk', dropStopId: 'chowk' },
@@ -259,7 +259,8 @@ describe('BusTrackingService', () => {
     });
     const restricted = [{ userId: 'parent', contactRestricted: true }, { userId: 'other-parent' }];
     const bus = await build(rows(restricted)).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
-    expect(bus).toMatchObject({ routeId: ROUTE, pickupStopId: 'chowk', stops, trip: null, ride: null });
+    expect(bus).toBeNull();
+    expect(await build(Object.fromEntries(Object.entries(rows([])).filter(([k]) => !k.startsWith('STUDENT#'))), { noStudent: true }).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' })).toBeNull();
     const other = await build(rows(restricted)).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'other-parent' });
     expect(other!.trip).not.toBeNull();
   });

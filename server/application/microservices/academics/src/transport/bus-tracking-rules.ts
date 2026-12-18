@@ -22,8 +22,8 @@
  *   A teacher (classroom scope) sees the child's route and stops but never
  *   the live position: a class teacher has no task that needs where the bus
  *   (and so its driver) is right now, and fewer readers is less exposure.
- *   A guardian the school marked `contactRestricted` gets no live position and
- *   no ride times either (as they get no alerts); they still see route and stops.
+ *   A guardian the school marked `contactRestricted` gets no bus view at all
+ *   (no position, ride times, route or stops) and no alerts.
  *   The full design is in docs/decisions/child-location-privacy.md.
  *
  * Boarding (C4.7): the driver scans a rider's student ID card QR (the same

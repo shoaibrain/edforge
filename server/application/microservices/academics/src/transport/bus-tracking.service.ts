@@ -363,6 +363,7 @@ export class BusTrackingService {
     if (!(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student at this school', meta: { studentId } });
     }
+    if (scope.type === 'student' && (await this.isRestrictedGuardian(client, studentId, context))) return null;
     const assignment = await this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true);
     if (!assignment) return null;
     const [route, trip] = await Promise.all([
@@ -372,15 +373,14 @@ export class BusTrackingService {
     if (!route) return null;
     const now = new Date();
     const running = trip && !tripOver(trip.startedAt, now) ? trip : null;
-    const withheld = !!running && scope.type === 'student' && (await this.isRestrictedGuardian(client, studentId, context));
-    const ride = running && !withheld
+    const ride = running
       ? await this.dynamoDb.getItem<Ride>(client, context.tenantId, BusKeys.ride(schoolId, running.tripId, studentId), true)
       : null;
     return {
       studentId, routeId: route.routeId, routeName: route.name,
       pickupStopId: assignment.pickupStopId, dropStopId: assignment.dropStopId, stops: route.stops,
       // Classroom scope (teachers) gets the route but not the live position; see bus-tracking-rules.
-      trip: scope.type !== 'section' && running && !withheld ? view(running, now) : null,
+      trip: scope.type !== 'section' && running ? view(running, now) : null,
       ride: ride ? { ...(ride.boardedAt && { boardedAt: ride.boardedAt }), ...(ride.droppedAt && { droppedAt: ride.droppedAt }) } : null,
     };
   }
@@ -396,14 +396,16 @@ export class BusTrackingService {
   }
 
   /**
-   * A guardian the school marked `contactRestricted` gets no live position and
-   * no ride times of the child, as they get no alerts: where the child is right
-   * now is the most sensitive thing this feature holds. They still see the
-   * route and stops. Anyone else on student scope (the student, other guardians) is unaffected.
+   * A guardian the school marked `contactRestricted` gets nothing of the
+   * child's bus: no position, no ride times, and not the route and stops
+   * either, since the pickup stop shows where the child is every day. They get
+   * no alerts either. A student row that cannot be read counts as restricted
+   * (fail closed). Anyone else on student scope (the student, other guardians)
+   * is unaffected.
    */
   private async isRestrictedGuardian(client: DynamoDBDocumentClient, studentId: string, context: RequestContext): Promise<boolean> {
     const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
-    return !!student?.guardians?.some((g) => g.userId === context.userId && g.contactRestricted);
+    return !student || !!student.guardians?.some((g) => g.userId === context.userId && g.contactRestricted);
   }
 
   /** The caller's own staff record at the school: consent and trips belong to a person, never to whoever asks. */
