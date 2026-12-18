@@ -1,32 +1,36 @@
 /**
  * Public sign-up hand-off, provisioner side (sign-up and billing storage, open
  * question 1). Consumes `edforge.signup` / `SignupApproved`, which the sign-up
- * approval function emits after its transaction commits, and creates the
- * tenant through the existing `POST /tenants` with a machine client, so SBT's
- * registration record and the onboarding event stay as they are.
+ * approval function emits after its transaction commits, and registers the
+ * tenant through `POST /tenant-registrations` with a machine client, the same
+ * path AdminWeb uses, so SBT's registration record and the onboarding event
+ * stay as they are. (`POST /tenants` is IAM-authorized in SBT and reserved for
+ * its own registration service; a machine token gets 403 there.)
  *
  * Guarantees, each covered by a spec:
  * - Nothing is created unless the SIGNUP row itself says `approved` with `verifiedAt`
  *   (the e-mail was verified) and `approvedAt`. The event is only a trigger; the row is re-read here, and
  *   the school name, e-mail, country and archetype come from the row, never
  *   from the event.
- * - The tenant id is derived from the sign-up id, so a re-delivered event asks
- *   for the same tenant and `POST /tenants` answering "already exists" counts
- *   as done. A retry can never create a second tenant.
- * - NV, to confirm in nonprod before this is wired live: how SBT's `POST
- *   /tenants` answers a repeated tenantId. The code treats 409 as "exists"; if
- *   it registers a second record instead, `createTenant` must look the tenant
- *   up first.
+ * - SBT assigns the tenant id (it ignores one in the request), so a retry
+ *   cannot be made idempotent by id. Instead the sign-up id travels in the
+ *   tenant data, SBT stores it on the tenant record, and a delivery first looks
+ *   for a tenant carrying this sign-up id and treats one as done. Rehearsed on
+ *   Floci: without the lookup a re-delivered event registered a second tenant.
+ * - Two deliveries at the same instant cannot both register: each first claims
+ *   the SIGNUP row with a conditional write (`provisionClaim`), and the one
+ *   that loses retries later, by when the winner's tenant is found. A claim is
+ *   released when its delivery fails and expires after CLAIM_LEASE_MS if the
+ *   function dies holding it.
  * - Tier is always BASIC. The tenant tag is `production`: a trial tenant keeps
  *   the default-deny deprovision guard (D7.4), and no shared-types change is
  *   needed.
- * - A refusal emits `SignupProvisionRefused` for the sign-up consumer. This
- *   function never writes the platform table and never releases the school
- *   lock; the consumer decides.
+ * - A refusal emits `SignupProvisionRefused` for the sign-up consumer. Apart
+ *   from the claim, this function never writes the platform table, and it
+ *   never releases the school lock; the consumer decides.
  * - The Cognito invite sent later by the tenant provisioner is not a second
  *   verification.
  */
-import { createHash } from 'crypto';
 import { PermanentFailure, normalizeArchetype } from './sbt-lifecycle';
 
 export const SIGNUP_SOURCE = 'edforge.signup';
@@ -44,7 +48,6 @@ export interface SignupRow {
 }
 
 export interface CreateTenantBody {
-  tenantId: string;
   signupId: string;
   tenantName: string;
   tier: 'BASIC';
@@ -52,7 +55,7 @@ export interface CreateTenantBody {
   country: string;
   archetype: string;
   tenantTag: 'production';
-  useFederation: false;
+  useFederation: 'false';
 }
 
 export type CreateTenantResult = { status: 'created' } | { status: 'exists' };
@@ -69,17 +72,19 @@ const NOT_YET_STATUSES = ['pending_verify', 'pending_approval'];
 export interface SignupDeps {
   /** Must be a strongly consistent read: the event fires right after the approval transaction commits. */
   getSignup(signupId: string): Promise<SignupRow | undefined>;
+  /** The id of a tenant whose record carries this sign-up id, if one exists. */
+  findTenantForSignup(signupId: string): Promise<string | undefined>;
+  /** Claims the SIGNUP row for this delivery (status was just read as approved); false when a live claim is held by another. */
+  claimProvision(signupId: string, claim: string, nowMs: number, leaseMs: number): Promise<boolean>;
+  /** Drops this delivery's claim; a claim held by another is left alone. */
+  releaseProvision(signupId: string, claim: string): Promise<void>;
+  newClaim(): string;
   createTenant(body: CreateTenantBody): Promise<CreateTenantResult>;
   emitRefusal(detail: { signupId: string; reason: string }): Promise<void>;
   alertOperator(subject: string, body: Record<string, unknown>): Promise<void>;
 }
 
-/** Deterministic UUID-shaped tenant id for a sign-up id, so retries ask for the same tenant. */
-export function tenantIdForSignup(signupId: string): string {
-  const h = createHash('sha256').update(`edforge-signup-tenant:${signupId}`).digest('hex');
-  const variant = ((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(18, 20)}-${h.slice(20, 32)}`;
-}
+export const CLAIM_LEASE_MS = 5 * 60_000;
 
 export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateTenantBody {
   const email = String(row.contactEmail ?? '').trim().toLowerCase();
@@ -89,7 +94,6 @@ export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateT
   if (!tenantName) throw new PermanentFailure('sign-up has no school name');
   if (!country) throw new PermanentFailure('sign-up has no country');
   return {
-    tenantId: tenantIdForSignup(signupId),
     signupId,
     tenantName,
     tier: 'BASIC',
@@ -97,7 +101,7 @@ export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateT
     country,
     archetype: normalizeArchetype(row.archetype),
     tenantTag: 'production',
-    useFederation: false,
+    useFederation: 'false',
   };
 }
 
@@ -116,8 +120,19 @@ export async function provisionVerifiedSignup(deps: SignupDeps, detail: { signup
         `sign-up cannot be provisioned (status '${row.status ?? ''}', verified ${row.verifiedAt ? 'yes' : 'no'}, approved ${row.approvedAt ? 'yes' : 'no'})`,
       );
     }
-    const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
-    return result.status;
+    if (await deps.findTenantForSignup(signupId)) return 'exists';
+    const claim = deps.newClaim();
+    if (!(await deps.claimProvision(signupId, claim, Date.now(), CLAIM_LEASE_MS))) {
+      throw new Error('another delivery is provisioning this sign-up; retrying');
+    }
+    try {
+      if (await deps.findTenantForSignup(signupId)) return 'exists';
+      const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
+      return result.status;
+    } catch (err) {
+      await deps.releaseProvision(signupId, claim).catch(() => undefined);
+      throw err;
+    }
   } catch (err) {
     if (!(err instanceof PermanentFailure)) throw err;
     await deps.emitRefusal({ signupId, reason: err.message });

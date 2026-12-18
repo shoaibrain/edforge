@@ -23,7 +23,7 @@ import { TENANT_UUID_PATTERN } from './plan-clock';
 
 /** #1981 sibling — identity's event when a TenantAdmin asks for a copy of the school's data. */
 export const DATA_EXPORT_REQUESTED = { source: 'edforge.identity-service', detailType: 'TenantDataExportRequested' } as const;
-/** Platform-table access by the lifecycle functions stay in tenant partitions (bare tenant UUIDs). */
+/** Platform-table access by the lifecycle functions stays in tenant partitions (bare tenant UUIDs). */
 const tenantPartitions = { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } };
 
 /** SNS topic the CodeBuild alarm used and the functions now publish refusals and failures to (core-appplane owns it). */
@@ -111,6 +111,9 @@ export class TenantLifecycleLambdas extends Construct {
     const pdfAssetsBucket = `edforge-pdf-assets-${stack.account}-${stack.region}`;
     const documentsBucket = documentsBucketName(stack.account, stack.region);
     const tenantObjectBuckets = [pdfsBucket, pdfAssetsBucket, documentsBucket];
+    // Report CSVs (IEMIS Flash I/II, student rows) live in the analytics-stack
+    // reporting buckets under `tenant=<tid>/`; school deletion empties them too.
+    const tenantReportBuckets = [`edforge-reports-staging-${stack.account}-${stack.region}`, `edforge-reports-archive-${stack.account}-${stack.region}`];
     const bucketArn = (b: string, key?: string) => `arn:${stack.partition}:s3:::${b}${key === undefined ? '' : `/${key}`}`;
     this.deprovisioner = new lambdaNodejs.NodejsFunction(this, 'Deprovisioner', {
       functionName: TENANT_DEPROVISIONER_FUNCTION_NAME,
@@ -131,6 +134,7 @@ export class TenantLifecycleLambdas extends Construct {
         ANALYTICS_TABLE_NAME: analyticsTables[0],
         USER_SESSION_EVENTS_TABLE_NAME: analyticsTables[1],
         TENANT_OBJECT_BUCKETS: tenantObjectBuckets.join(','),
+        TENANT_REPORT_BUCKETS: tenantReportBuckets.join(','),
         PLATFORM_TABLE_NAME: props.platformTable.name,
       },
     });
@@ -194,6 +198,19 @@ export class TenantLifecycleLambdas extends Construct {
       new iam.PolicyStatement({
         actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
         resources: tenantObjectBuckets.map((b) => `arn:${stack.partition}:s3:::${b}/tenants/*`),
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: tenantReportBuckets.map((b) => bucketArn(b)),
+        conditions: { StringLike: { 's3:prefix': ['tenant=*'] } },
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: tenantReportBuckets.map((b) => bucketArn(b, 'tenant=*')),
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
@@ -299,7 +316,7 @@ export class TenantLifecycleLambdas extends Construct {
       timeout: cdk.Duration.seconds(30),
       memorySize: 256,
       logRetention: logs.RetentionDays.ONE_MONTH,
-      description: 'Creates a tenant through POST /tenants for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
+      description: 'Registers a tenant through POST /tenant-registrations for a verified public sign-up (SignupApproved). Refuses anything not approved and verified.',
       environment: {
         PLATFORM_TABLE_NAME: signup.platformTableName,
         EVENT_BUS_NAME: bus.eventBusName,
@@ -333,6 +350,18 @@ export class TenantLifecycleLambdas extends Construct {
         actions: ['dynamodb:GetItem'],
         resources: [signup.platformTableArn],
         conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } },
+      }),
+    );
+    // The provisioning claim only: two attributes on SIGNUP# rows.
+    fn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:UpdateItem'],
+        resources: [signup.platformTableArn],
+        conditions: {
+          'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] },
+          'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['pk', 'sk', 'provisionClaim', 'provisionClaimedAt'] },
+          StringEqualsIfExists: { 'dynamodb:ReturnValues': 'NONE' },
+        },
       }),
     );
     fn.addToRolePolicy(

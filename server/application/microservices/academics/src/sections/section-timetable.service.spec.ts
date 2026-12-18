@@ -1,6 +1,6 @@
 /** R4B-11 (#1627 item 12): `GET /academics/sections?view=timetable` — the day's ordered timetable, identity responses mocked. */
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { SectionTimetableService, bellFor, teacherLoadOf } from './section-timetable.service';
+import { SectionTimetableService, bellFor, coverNeededFor, teacherLoadOf } from './section-timetable.service';
 import { SectionsController } from './sections.controller';
 import { parseLeaveCoverRows, parseShiftDay, type ShiftDay } from '../common/services/identity-client.service';
 
@@ -290,13 +290,13 @@ describe('timetable — who sees what', () => {
 describe('timetable query on GET /academics/sections', () => {
   const tenant = { userId: 'u', tenantId: 't' } as any;
   const req = { headers: {} } as any;
-  type Extra = Partial<Record<'teacher' | 'staffId' | 'studentId' | 'sectionId' | 'date' | 'scope' | 'limit' | 'cursor', string>>;
+  type Extra = Partial<Record<'teacher' | 'staffId' | 'studentId' | 'sectionId' | 'date' | 'scope' | 'limit' | 'cursor' | 'cover', string>>;
   const call = (controller: SectionsController, view: string, extra: Extra = {}, res?: any) =>
-    controller.listSections(SCHOOL, extra.limit ?? '', extra.cursor ?? '', '', '', '', undefined as never, tenant, req, undefined, undefined, extra.teacher, extra.date, view, extra.staffId, extra.studentId, extra.sectionId, extra.scope, res);
+    controller.listSections(SCHOOL, extra.limit ?? '', extra.cursor ?? '', '', '', '', undefined as never, tenant, req, undefined, undefined, extra.teacher, extra.date, view, extra.staffId, extra.studentId, extra.sectionId, extra.scope, res, undefined, undefined, extra.cover);
 
   it('needs exactly one subject and a valid date, and is never cached', async () => {
     const timetable = { timetable: jest.fn().mockResolvedValue({ periods: [] }) };
-    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never);
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never, {} as never);
     await expect(call(controller, 'timetable')).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { teacher: 'me', staffId: '00000000-0000-4000-8000-000000000002' })).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { teacher: 'me', date: '08-12-2026' })).rejects.toThrow(BadRequestException);
@@ -309,7 +309,7 @@ describe('timetable query on GET /academics/sections', () => {
 
   it('scope=school stands alone, and limit and cursor pass through only with it', async () => {
     const timetable = { timetable: jest.fn().mockResolvedValue({ periods: [] }) };
-    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never);
+    const controller = new SectionsController({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, timetable as never, {} as never, {} as never);
     await expect(call(controller, 'timetable', { scope: 'school', teacher: 'me' })).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { scope: 'all' })).rejects.toThrow(BadRequestException);
     await expect(call(controller, 'timetable', { scope: 'school', limit: '0' })).rejects.toThrow(BadRequestException);
@@ -317,6 +317,10 @@ describe('timetable query on GET /academics/sections', () => {
     expect(timetable.timetable).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'school', limit: 50, cursor: 'abc' }), expect.anything());
     await call(controller, 'timetable', { teacher: 'me', limit: '50' });
     expect(timetable.timetable.mock.calls.at(-1)?.[0]).not.toHaveProperty('limit');
+    await call(controller, 'timetable', { scope: 'school', cover: 'needed' });
+    expect(timetable.timetable).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'school', cover: 'needed' }), expect.anything());
+    await expect(call(controller, 'timetable', { scope: 'school', cover: 'all' })).rejects.toThrow(BadRequestException);
+    await expect(call(controller, 'timetable', { teacher: 'me', cover: 'needed' })).rejects.toThrow(BadRequestException);
   });
 });
 
@@ -382,6 +386,53 @@ describe('timetable — the whole school (scope=school)', () => {
     expect(teacherLoadOf([{ staff: [{ staffId: 'a', role: 'staff' }, { staffId: 'b', role: 'co' }], cover: null } as any])).toEqual([
       { staffId: 'b', periods: 1, covering: 0 },
     ]);
+  });
+});
+
+describe('periods needing cover (scope=school&cover=needed)', () => {
+  const leader = { type: 'school', schoolId: SCHOOL, role: 'Principal' };
+  const away = (staffId: string, extra: Record<string, unknown> = {}) => ({ leaveId: `L-${staffId}`, staffId, staffName: `Name ${staffId}`, startDate: TUE, endDate: TUE, status: 'approved', ...extra });
+
+  it('lists only periods whose teachers are all on leave with no substitute', async () => {
+    const { svc } = make({ sections: [math, science, english, other], scope: leader, leave: [away('x'), away('y')] });
+    const out = await svc.timetable(q({ scope: 'school', cover: 'needed' }), ctx);
+    expect(out.periods.map((p) => [p.sectionId, p.coverNeeded])).toEqual([
+      ['D', { absentStaffId: 'y', absentName: 'Name y', leaveId: 'L-y' }],
+      ['C', { absentStaffId: 'x', absentName: 'Name x', leaveId: 'L-x' }],
+    ]);
+    expect(out.periods.map((p) => p.order)).toEqual([2, 4]);
+  });
+
+  it('the load still counts the whole day', async () => {
+    const { svc } = make({ sections: [math, science, english, other], scope: leader, leave: [away('x')] });
+    const all = await svc.timetable(q({ scope: 'school' }), ctx);
+    const needed = await svc.timetable(q({ scope: 'school', cover: 'needed' }), ctx);
+    expect(needed.teacherLoad).toEqual(all.teacherLoad);
+    expect(all.periods.find((p) => p.sectionId === 'C')?.coverNeeded).toEqual({ absentStaffId: 'x', absentName: 'Name x', leaveId: 'L-x' });
+    expect(all.periods.find((p) => p.sectionId === 'A')?.coverNeeded).toBeNull();
+  });
+
+  it('a named substitute means no cover is needed', async () => {
+    const { svc } = make({ sections: [english], scope: leader, leave: [away('x', { substituteStaffId: 'me', substituteName: 'Me Teacher' })] });
+    const out = await svc.timetable(q({ scope: 'school', cover: 'needed' }), ctx);
+    expect(out.periods).toEqual([]);
+  });
+
+  it('a failed leave read gives no cover-needed periods rather than an error', async () => {
+    const { svc } = make({ sections: [english], scope: leader, leave: new Error('identity down') });
+    const out = await svc.timetable(q({ scope: 'school', cover: 'needed' }), ctx);
+    expect(out.periods).toEqual([]);
+  });
+
+  it('coverNeededFor: a co-teacher still present means the class is covered', () => {
+    const rows = parseLeaveCoverRows([away('x')]);
+    expect(coverNeededFor(science as any, TUE, rows)).toBeNull();
+    expect(coverNeededFor(science as any, TUE, parseLeaveCoverRows([away('x'), away('me')]))).toEqual({ absentStaffId: 'x', absentName: 'Name x', leaveId: 'L-x' });
+  });
+
+  it('coverNeededFor: leave on another day, or a class with no teacher, needs nothing', () => {
+    expect(coverNeededFor(english as any, TUE, parseLeaveCoverRows([away('x', { startDate: '2026-12-09', endDate: '2026-12-10' })]))).toBeNull();
+    expect(coverNeededFor({ ...english, staff: [], primaryTeacherId: undefined } as any, TUE, parseLeaveCoverRows([away('x')]))).toBeNull();
   });
 });
 

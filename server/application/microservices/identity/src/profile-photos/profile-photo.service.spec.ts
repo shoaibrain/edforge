@@ -6,6 +6,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { PROFILE_PHOTO_MAX_BYTES, profilePhotoUploadRequestSchema } from '@aibrains/shared-types';
+import sharp = require('sharp');
 import { ProfilePhotoService } from './profile-photo.service';
 import type { RequestContext } from '../common/entities/base.entity';
 
@@ -14,7 +15,20 @@ const V = '0b6c8f3e-1d2a-4c5b-9e7f-112233445566';
 const admin: RequestContext = { userId: 'admin-1', tenantId: T, email: 'a@x.test', globalRole: 'TenantAdmin', jwtToken: 'jwt' };
 const self: RequestContext = { userId: 'user-1', tenantId: T, email: 'u@x.test', globalRole: 'TenantUser', jwtToken: 'jwt' };
 const other: RequestContext = { userId: 'user-9', tenantId: T, email: 'o@x.test', globalRole: 'TenantUser', jwtToken: 'jwt' };
-const userKey = `tenants/${T}/users/user-1/photo/${V}.png`;
+const userKey = `photo-upload/${T}/users/user-1/${V}.png`;
+const servedKey = `tenants/${T}/users/user-1/photo/${V}.png`;
+const thumbKey = `tenants/${T}/users/user-1/photo/${V}.w96.jpg`;
+
+let png: Buffer;
+let gpsJpeg: Buffer;
+beforeAll(async () => {
+  png = await sharp({ create: { width: 120, height: 160, channels: 3, background: '#336699' } }).png().toBuffer();
+  gpsJpeg = await sharp({ create: { width: 320, height: 240, channels: 3, background: '#c85028' } })
+    .withMetadata({ orientation: 6 })
+    .withExif({ IFD0: { Make: 'PhoneCo' }, IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '27/1 42/1 0/1' } })
+    .jpeg()
+    .toBuffer();
+});
 
 function setup(record: Record<string, unknown> | null = { userId: 'user-1' }) {
   const db = {
@@ -25,7 +39,8 @@ function setup(record: Record<string, unknown> | null = { userId: 'user-1' }) {
   const storage = {
     presignPut: jest.fn().mockResolvedValue('https://s3.test/put'),
     head: jest.fn().mockResolvedValue({ contentType: 'image/png', contentLength: 1000 }),
-    get: jest.fn().mockResolvedValue({ bytes: Buffer.from([9]), contentType: 'image/png' }),
+    get: jest.fn(async (_jwt: string, _key: string): Promise<{ bytes: Buffer; contentType: string } | null> => ({ bytes: png, contentType: 'image/png' })),
+    put: jest.fn().mockResolvedValue(undefined),
   };
   const service = new ProfilePhotoService(db as any, storage as any);
   return { db, storage, service };
@@ -38,7 +53,7 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   it('signs a PUT under the user prefix with the type and size', async () => {
     const { service, storage } = setup();
     const out = await service.presign(user, { contentType: 'image/png', size: 1000 }, self);
-    expect(out.key).toMatch(new RegExp(`^tenants/${T}/users/user-1/photo/[0-9a-f-]{36}\\.png$`));
+    expect(out.key).toMatch(new RegExp(`^photo-upload/${T}/users/user-1/[0-9a-f-]{36}\\.png$`));
     expect(out).toMatchObject({ uploadUrl: 'https://s3.test/put', headers: { 'Content-Type': 'image/png' }, expiresIn: 300 });
     expect(storage.presignPut).toHaveBeenCalledWith('jwt', out.key, 'image/png', 1000, 300);
   });
@@ -46,7 +61,7 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
   it('staff keys live under the staff prefix', async () => {
     const { service } = setup({ staffId: 'staff-1' });
     const out = await service.presign(staff, { contentType: 'image/webp', size: 10 }, admin);
-    expect(out.key).toMatch(new RegExp(`^tenants/${T}/staff/staff-1/photo/[0-9a-f-]{36}\\.webp$`));
+    expect(out.key).toMatch(new RegExp(`^photo-upload/${T}/staff/staff-1/[0-9a-f-]{36}\\.webp$`));
   });
 
   it('refuses another type and an oversized photo', async () => {
@@ -76,22 +91,35 @@ describe('ProfilePhotoService — presign (R4B-6 BA5)', () => {
 });
 
 describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
-  it('stores the key and its uuid as the version, and returns the versioned URL', async () => {
+  it('stores a fresh key and its uuid as the version, and returns the versioned URL', async () => {
     const { service, db } = setup();
     const out = await service.complete(user, { key: userKey }, self);
-    expect(out).toEqual({ photoVersion: V, photoUrl: `/users/user-1/photo?v=${V}` });
+    expect(out.photoVersion).toMatch(/^[0-9a-f-]{36}$/);
+    expect(out.photoVersion).not.toBe(V);
+    expect(out.photoUrl).toBe(`/users/user-1/photo?v=${out.photoVersion}`);
     const [, tenantId, entityKey, expr, values, cond] = db.updateItem.mock.calls[0];
     expect([tenantId, entityKey, cond]).toEqual([T, 'USER#user-1', 'attribute_exists(entityKey)']);
     expect(expr).toContain('SET photoKey = :photoKey, photoVersion = :photoVersion');
-    expect(values).toMatchObject({ ':photoKey': userKey, ':photoVersion': V });
+    expect(values[':photoKey']).toBe(`tenants/${T}/users/user-1/photo/${out.photoVersion}.png`);
+    expect(values[':photoVersion']).toBe(out.photoVersion);
+  });
+
+  it('the key the upload URL signs is never stored or served: the checked bytes go to a new key', async () => {
+    const { service, storage, db } = setup();
+    await service.complete(user, { key: userKey }, self);
+    const written = storage.put.mock.calls.map((c: unknown[]) => c[1]);
+    expect(written).not.toContain(userKey);
+    expect(db.updateItem.mock.calls[0][4][':photoKey']).not.toBe(userKey);
+    expect(written[0]).toBe(db.updateItem.mock.calls[0][4][':photoKey']);
   });
 
   it.each([
-    ['another user', `tenants/${T}/users/user-2/photo/${V}.png`],
-    ['another tenant', `tenants/tenant-2/users/user-1/photo/${V}.png`],
-    ['the staff prefix', `tenants/${T}/staff/user-1/photo/${V}.png`],
-    ['a path escape', `tenants/${T}/users/user-1/photo/../x/${V}.png`],
-    ['a non-photo extension', `tenants/${T}/users/user-1/photo/${V}.gif`],
+    ['another user', `photo-upload/${T}/users/user-2/${V}.png`],
+    ['another tenant', `photo-upload/tenant-2/users/user-1/${V}.png`],
+    ['the staff prefix', `photo-upload/${T}/staff/user-1/${V}.png`],
+    ['a path escape', `photo-upload/${T}/users/user-1/../x/${V}.png`],
+    ['a non-photo extension', `photo-upload/${T}/users/user-1/${V}.gif`],
+    ['a stored photo, which is never an upload', `tenants/${T}/users/user-1/photo/${V}.png`],
   ])('refuses a key under %s', async (_label, key) => {
     const { service, storage, db } = setup();
     await expect(service.complete(user, { key }, self)).rejects.toBeInstanceOf(BadRequestException);
@@ -121,6 +149,62 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
     expect(db.updateItem).not.toHaveBeenCalled();
   });
 
+  it('#1777: a clean photo is copied as is to the new key and gets a 96px square copy beside it', async () => {
+    const { service, storage, db } = setup();
+    await service.complete(user, { key: userKey }, self);
+    expect(storage.put).toHaveBeenCalledTimes(2);
+    const newKey = db.updateItem.mock.calls[0][4][':photoKey'];
+    expect(storage.put.mock.calls[0]).toEqual(['jwt', newKey, png, 'image/png']);
+    const [jwt, key, body, type] = storage.put.mock.calls[1];
+    expect([jwt, key, type]).toEqual(['jwt', newKey.replace(/\.png$/, '.w96.jpg'), 'image/jpeg']);
+    const meta = await sharp(body).metadata();
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 96, 96]);
+  });
+
+  it('#1777: a phone photo with GPS is rewritten upright without its metadata before the key is stored', async () => {
+    const { service, storage, db } = setup();
+    const key = `photo-upload/${T}/users/user-1/${V}.jpg`;
+    storage.head.mockResolvedValue({ contentType: 'image/jpeg', contentLength: gpsJpeg.length });
+    storage.get.mockResolvedValue({ bytes: gpsJpeg, contentType: 'image/jpeg' });
+    await service.complete(user, { key }, self);
+    const [, rewrittenKey, body, type] = storage.put.mock.calls[0];
+    expect(rewrittenKey).toBe(db.updateItem.mock.calls[0][4][':photoKey']);
+    expect(rewrittenKey).not.toBe(key);
+    expect(type).toBe('image/jpeg');
+    const meta = await sharp(body).metadata();
+    expect(meta.exif).toBeUndefined();
+    expect([meta.width, meta.height]).toEqual([240, 320]);
+    expect((body as Buffer).includes(Buffer.from('PhoneCo'))).toBe(false);
+    expect(storage.put.mock.calls[1][1]).toBe((rewrittenKey as string).replace(/\.jpg$/, '.w96.jpg'));
+    expect(storage.put.mock.invocationCallOrder[0]).toBeLessThan(db.updateItem.mock.invocationCallOrder[0]);
+  });
+
+  it('#1777: bytes that are not the named type, or an image that will not decode, are refused and nothing is stored', async () => {
+    const { service, storage, db } = setup();
+    storage.get.mockResolvedValue({ bytes: Buffer.from('<svg onload=alert(1)>'), contentType: 'image/png' });
+    await expect(service.complete(user, { key: userKey }, self)).rejects.toMatchObject({ response: { code: 'PHOTO_TYPE_NOT_ALLOWED' } });
+    storage.get.mockResolvedValue({ bytes: Buffer.concat([png.subarray(0, 8), Buffer.alloc(40, 1)]), contentType: 'image/png' });
+    await expect(service.complete(user, { key: userKey }, self)).rejects.toMatchObject({ response: { code: 'PHOTO_UNREADABLE' } });
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(db.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('#1777: a failed 96px write still stores the photo; a failed save of the photo does not', async () => {
+    const ok = setup();
+    ok.storage.put.mockImplementation(async (_j: string, key: string) => {
+      if (key.endsWith('.w96.jpg')) throw Object.assign(new Error('slow'), { name: 'SlowDown' });
+    });
+    await expect(ok.service.complete(user, { key: userKey }, self)).resolves.toHaveProperty('photoVersion');
+    expect(ok.db.updateItem).toHaveBeenCalled();
+
+    const bad = setup();
+    bad.storage.head.mockResolvedValue({ contentType: 'image/jpeg', contentLength: 10 });
+    bad.storage.get.mockResolvedValue({ bytes: gpsJpeg, contentType: 'image/jpeg' });
+    bad.storage.put.mockRejectedValue(new Error('denied'));
+    await expect(bad.service.complete(user, { key: `photo-upload/${T}/users/user-1/${V}.jpg` }, self)).rejects.toThrow('denied');
+    expect(bad.db.updateItem).not.toHaveBeenCalled();
+  });
+
   it("refuses to complete another user's photo without TenantAdmin", async () => {
     const { service } = setup();
     await expect(service.complete(user, { key: userKey }, other)).rejects.toBeInstanceOf(ForbiddenException);
@@ -129,7 +213,7 @@ describe('ProfilePhotoService — complete (R4B-6 BA5)', () => {
 
 describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
   it('remove clears the key and version', async () => {
-    const { service, db } = setup({ userId: 'user-1', photoKey: userKey, photoVersion: V });
+    const { service, db } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
     await service.remove(user, self);
     expect(db.updateItem.mock.calls[0][3]).toContain('REMOVE photoKey, photoVersion');
   });
@@ -141,14 +225,29 @@ describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
   });
 
   it('read returns the bytes and the current version', async () => {
-    const { service, storage } = setup({ userId: 'user-1', photoKey: userKey, photoVersion: V });
+    const { service, storage } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
     const image = await service.read(user, self);
-    expect(image).toEqual({ bytes: Buffer.from([9]), contentType: 'image/png', version: V });
-    expect(storage.get).toHaveBeenCalledWith('jwt', userKey);
+    expect(image).toEqual({ bytes: png, contentType: 'image/png', version: V });
+    expect(storage.get).toHaveBeenCalledWith('jwt', servedKey);
+  });
+
+  it('#1777: size=96 serves the copy with its own ETag variant; without a copy it falls back to the full photo', async () => {
+    const thumb = Buffer.from([1, 2, 3]);
+    const { service, storage } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
+    storage.get.mockImplementation(async (_jwt: string, key: string) => (key === thumbKey ? { bytes: thumb, contentType: 'image/jpeg' } : { bytes: png, contentType: 'image/png' }));
+    expect(await service.read(user, self, '96')).toEqual({ bytes: thumb, contentType: 'image/jpeg', version: V, variant: 'w96' });
+    storage.get.mockImplementation(async (_jwt: string, key: string) => (key === thumbKey ? null : { bytes: png, contentType: 'image/png' }));
+    expect(await service.read(user, self, '96')).toEqual({ bytes: png, contentType: 'image/png', version: V });
+  });
+
+  it('#1777: the 96px copy has the same access rule as the photo', async () => {
+    const { service, storage } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
+    await expect(service.read(user, other, '96')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(storage.get).not.toHaveBeenCalled();
   });
 
   it('read is 404 without a photo, and 403 on another user without TenantAdmin', async () => {
     await expect(setup().service.read(user, self)).rejects.toBeInstanceOf(NotFoundException);
-    await expect(setup({ userId: 'user-1', photoKey: userKey, photoVersion: V }).service.read(user, other)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V }).service.read(user, other)).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

@@ -3,7 +3,8 @@ import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenEx
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { RefundRequestEntity, RefundStatus, createRefundRequestEntity } from '../common/entities/refund-request.entity';
 import { PaymentEntity, PaymentApplication } from '../common/entities/payment.entity';
-import { addMoney, cmpMoney, subMoney, sumMoney } from '../common/utils/money';
+import { addMoney, cmpMoney, fromPaisa, subMoney, sumMoney, toPaisa } from '../common/utils/money';
+import type { TransactItem } from '../common/services/dynamodb-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { refundWouldStrandMoney } from '../payments/payment-shape';
 import { PaymentsService } from '../payments/payments.service';
@@ -263,6 +264,7 @@ export class RefundsService {
     targetStatus: Extract<RefundStatus, 'approved' | 'rejected' | 'processing' | 'completed'>,
     extraFields: Record<string, any> = {},
     reason?: string,
+    alsoWrite: TransactItem[] = [],
   ): Promise<RefundRequest> {
     this.validateTransition(existing.status, targetStatus);
 
@@ -306,6 +308,7 @@ export class RefundsService {
         before: { status: existing.status },
         after: { status: targetStatus },
       }, context),
+      alsoWrite,
     );
 
     return refundRequestEntityToDto(updated);
@@ -453,7 +456,16 @@ export class RefundsService {
       });
     }
 
-    const alreadyClosed = await this.completedAmountOnPayment(schoolId, existing.paymentId, refundId, context);
+    // #536: the requests closed against this payment are counted on the
+    // payment row itself and moved in the same transaction that closes this
+    // one, conditioned on the count read here. Two requests completed at the
+    // same moment cannot both be closed by one refund: the second fails the
+    // condition and is refused with a retry. A payment written before the
+    // count existed is counted from the closed requests once.
+    const counted = typeof payment.refundRequestsClosedPaisa === 'number';
+    const alreadyClosed = counted
+      ? fromPaisa(payment.refundRequestsClosedPaisa as number)
+      : await this.completedAmountOnPayment(schoolId, existing.paymentId, refundId, context);
     let refundedOnPayment = sumMoney(payment.refunds ?? [], r => (r.status === 'completed' ? r.amount : 0));
     let refunded = subMoney(refundedOnPayment, alreadyClosed);
     if (cmpMoney(refunded, existing.amount) < 0) {
@@ -483,9 +495,25 @@ export class RefundsService {
       });
     }
 
+    const closedPaisa = toPaisa(addMoney(alreadyClosed, existing.amount));
+    const claimOnPayment: TransactItem = {
+      Update: {
+        TableName: this.dynamoDBClient.getTableName(),
+        Key: { tenantId: context.tenantId, entityKey: EntityKeyBuilder.payment(schoolId, existing.paymentId) },
+        UpdateExpression: 'SET refundRequestsClosedPaisa = :closed',
+        ConditionExpression: counted
+          ? 'attribute_exists(entityKey) AND refundRequestsClosedPaisa = :before'
+          : 'attribute_exists(entityKey) AND attribute_not_exists(refundRequestsClosedPaisa)',
+        ExpressionAttributeValues: {
+          ':closed': closedPaisa,
+          ...(counted ? { ':before': payment.refundRequestsClosedPaisa } : {}),
+        },
+      },
+    };
+
     const result = await this.applyTransition(client, context, schoolId, existing, 'completed', {
       processedAt: new Date().toISOString(),
-    });
+    }, undefined, [claimOnPayment]);
 
     this.auditLogger.log(
       AuditAction.REFUND_COMPLETED,

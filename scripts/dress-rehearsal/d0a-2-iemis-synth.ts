@@ -2,8 +2,8 @@
  * D0a.2 Dress Rehearsal — IEMIS Import Synthesizer
  *
  * Produces a 15-row synthetic IEMIS XLSX file (matching the real CEHRD column
- * structure observed in Saraswati's actual pilot file at /Users/shoaibrain/
- * edforge/test-data-1.xlsx — 20 columns, sheet `Student_List_2082_All`) plus a
+ * structure observed in a real pilot file
+ * — 20 columns, sheet `Student_List_2082_All`) plus a
  * sibling JSON file of the same rows ready to POST directly to
  * `/academics/students/import/iemis`.
  *
@@ -11,7 +11,7 @@
  * fields) end-to-end on `dev-pabson-primary` without waiting for the principal
  * to upload her next grade.
  *
- * Target: dev tenant `21aea5da-…`, school `4209e3d8-d2e2-4e0e-9961-790341c264f4`
+ * Target: dev tenant `<tenant-id>`, school `<school-id>`
  *         emisSchoolCode `888888888` (matches the dev tenant fixture).
  *
  * The 15 rows are designed to exercise every D0a.2 code path:

@@ -17,9 +17,10 @@
  * Usage:
  *   ID_TOKEN=<jwt> npx ts-node scripts/smoke-tests/sprint2-calendar-flow.ts
  *   ID_TOKEN=<jwt> SCHOOL_ID=<uuid> npx ts-node scripts/smoke-tests/sprint2-calendar-flow.ts
- *   ID_TOKEN=<jwt> API_BASE_URL=https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod npx ts-node scripts/smoke-tests/sprint2-calendar-flow.ts
+ *   ID_TOKEN=<jwt> API_BASE_URL=<api-gateway-invoke-url> npx ts-node scripts/smoke-tests/sprint2-calendar-flow.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -29,8 +30,8 @@ import * as path from 'path';
 // ─────────────────────────────────────────
 
 const ID_TOKEN = process.env.ID_TOKEN || ''; // export ID_TOKEN=<Cognito ID token>; never paste a token into this file;
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
-const SCHOOL_ID = process.env.SCHOOL_ID || 'fdbe4ee6-eb52-428a-a818-5e7c534c12a4';  // If empty, uses first school from listing
+const BASE_URL = requireApiBase('API_BASE_URL');
+const SCHOOL_ID = process.env.SCHOOL_ID ?? '';  // If empty, uses first school from listing
 const LOG_LEVEL = process.env.LOG_LEVEL || 'debug';
 
 if (!ID_TOKEN) {
