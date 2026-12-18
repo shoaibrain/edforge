@@ -59,6 +59,7 @@
  *   export TENANT_ID=<dev tenant uuid>
  *   export SCHOOL_ID=<school uuid>
  *   export ACADEMIC_YEAR_ID=<active AY uuid>
+ *   export API_BASE=https://<api-id>.execute-api.<region>.amazonaws.com/prod
  *
  *   AWS_PROFILE=prod npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/pilot-greenlight/seed-pilot-terms.ts
@@ -84,9 +85,11 @@ const RAW_TOKEN = fs.existsSync(JWT_FILE)
   : '';
 const TOKEN = RAW_TOKEN.startsWith('Bearer ') ? RAW_TOKEN : `Bearer ${RAW_TOKEN}`;
 
-const BASE =
-  process.env.API_BASE ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE = (process.env.API_BASE ?? '').trim().replace(/\/+$/, '');
+if (!BASE) {
+  console.error('API_BASE is not set. Export the API Gateway invoke URL of the environment under test (never commit it).');
+  process.exit(2);
+}
 const TENANT_ID = process.env.TENANT_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const ACADEMIC_YEAR_ID = process.env.ACADEMIC_YEAR_ID ?? '';

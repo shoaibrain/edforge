@@ -62,10 +62,15 @@ describe('DocVerifyService', () => {
     expect(await notFound(build(row()).svc.verify(signDocToken(ID, hash, 1, pair.privateKey)))).toBe(true);
   });
 
-  it('answers 404, not 500, when the keys cannot be read', async () => {
-    const { svc } = build(row());
-    Object.assign(svc as unknown as Record<string, unknown>, { keys: { publicKeys: async () => { throw Object.assign(new Error('x'), { name: 'ParameterNotFound' }); } } });
-    expect(await notFound(svc.verify(signDocToken(ID, hash, 1, pair.privateKey)))).toBe(true);
+  it('answers 503, not "not issued", when the keys or the index cannot be read', async () => {
+    const status = (p: Promise<unknown>) => p.then(() => 0, (e: { getStatus: () => number; getResponse: () => { code: string } }) => `${e.getStatus()} ${e.getResponse().code}`);
+    const token = signDocToken(ID, hash, 1, pair.privateKey);
+    const noKeys = build(row());
+    Object.assign(noKeys.svc as unknown as Record<string, unknown>, { keys: { publicKeys: async () => { throw Object.assign(new Error('x'), { name: 'ParameterNotFound' }); } } });
+    expect(await status(noKeys.svc.verify(token))).toBe('503 DOCUMENT_CHECK_UNAVAILABLE');
+    const noIndex = build(row());
+    noIndex.send.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'ProvisionedThroughputExceededException' }));
+    expect(await status(noIndex.svc.verify(token))).toBe('503 DOCUMENT_CHECK_UNAVAILABLE');
   });
 
   it('the route is public and cacheable for a minute', () => {

@@ -18,6 +18,7 @@ import {
   ConflictException,
   ForbiddenException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
 import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
@@ -80,6 +81,7 @@ import { meetsOn } from '../common/school-calendar';
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
 import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto, AttendanceStreakDto } from '@aibrains/shared-types';
@@ -388,6 +390,7 @@ export class AttendanceService {
     @Optional() private readonly policyResolver?: AttendancePolicyResolverService,
     @Optional() private readonly schoolCalendar?: SchoolCalendarService,
     @Optional() private readonly audit?: AcademicAuditService,
+    @Optional() private readonly peopleGroups?: PeopleGroupsService,
   ) {}
 
   private academicAudit(): AcademicAuditService {
@@ -464,6 +467,8 @@ export class AttendanceService {
     date: string,
     context: RequestContext,
   ): Promise<PresenceLockResponseDto> {
+    // #1688: the caller's scope first, so a caller with no access to the school reads nothing.
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const NON_ATTENDING = new Set<string>(['absent', 'excused']);
 
@@ -514,7 +519,6 @@ export class AttendanceService {
 
     // Row-level security: a section-scoped Teacher only sees locks for students on
     // their own rosters (mirrors getAttendanceByDate); school-scoped roles see all.
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const scopedLocks = this.dataScopeService.filterByStudentScope(scope, locks);
 
     this.logger.debug(`getPresenceLocks: school=${schoolId} date=${date} locks=${scopedLocks.length}/${locks.length}`);
@@ -548,7 +552,7 @@ export class AttendanceService {
   /** #1628 R4B-3: a day's records with status, classroom, paging and guardian-contact options. */
   async listAttendance(query: AttendanceListQueryDto, context: RequestContext): Promise<PaginatedResult<AttendanceListItemDto>> {
     return listAttendance(
-      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient },
+      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient, peopleGroups: this.peopleGroups },
       query,
       context,
     );
@@ -2235,7 +2239,16 @@ export class AttendanceService {
       );
       if (marks.length) {
         if (!this.policyResolver) throw new Error('AttendanceService: AttendancePolicyResolverService is not provided');
-        const { effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context);
+        let effectiveMode;
+        try {
+          ({ effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context, { strict: true }));
+        } catch (err) {
+          this.logger.warn(`resolveSchoolDay: attendance policy read failed for ${dto.schoolId}: ${(err as Error).message}`);
+          throw new ServiceUnavailableException({
+            code: 'ATTENDANCE_POLICY_UNAVAILABLE',
+            message: 'The school attendance policy could not be read. Try again; nothing was saved.',
+          });
+        }
         sections = seedDayState({ schoolId: dto.schoolId, studentId, date }, effectiveMode, marks.map((m) => ({
           sectionId: m.sectionId, status: m.status, reason: m.reason, environment: m.educationalEnvironment, createdAt: m.createdAt, version: m.version,
         })));

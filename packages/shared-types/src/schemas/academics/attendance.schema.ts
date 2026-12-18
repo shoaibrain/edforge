@@ -215,6 +215,8 @@ export const attendanceListQuerySchema = z.object({
   teacher: z.literal('me').optional(),
   /** One classroom's records. */
   sectionId: z.string().min(1).optional(),
+  /** #1948 — only the students in this saved group on `date`. */
+  groupId: z.string().uuid().optional(),
 });
 export type AttendanceListQueryDto = z.infer<typeof attendanceListQuerySchema>;
 

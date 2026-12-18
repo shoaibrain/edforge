@@ -1,7 +1,7 @@
 ---
 title: Grade Level Audit — Test Strategy
 status: Approved 2026-05-08
-test-bed: dev-pabson-primary (21aea5da-511f-4dfa-a6f2-6971f63a719f)
+test-bed: dev-pabson-primary (11111111-1111-4111-8111-000000000003)
 ---
 
 # Test Strategy
@@ -113,7 +113,7 @@ aws dynamodb scan \
   --table-name "controlplane-stack-controlplanesbttenantRegistrationServicetenantRegistrationTableTenantRegistrationTableD511E0AE-TWW0S842ODSN" \
   --region ap-south-1 \
   --filter-expression "tenantId = :t" \
-  --expression-attribute-values '{":t":{"S":"21aea5da-511f-4dfa-a6f2-6971f63a719f"}}'
+  --expression-attribute-values '{":t":{"S":"11111111-1111-4111-8111-000000000003"}}'
 ```
 
 ## When the captures are done

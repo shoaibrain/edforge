@@ -85,7 +85,8 @@
           "PORT": "3010",
           "ANALYTICS_ENABLED": "true",
           "PLATFORM_TABLE_NAME": "edforge-platform-basic",
-          "DOC_VERIFY_PUBLIC_KEYS_PARAM": "/edforge/doc-verify/public-keys"
+          "DOC_VERIFY_PUBLIC_KEYS_PARAM": "/edforge/doc-verify/public-keys",
+          "ACADEMICS_SERVICE_URL": "<API_B_URL>"
         }
       },
       {
@@ -162,6 +163,9 @@
                     "contentHash",
                     "updatedAt"
                   ]
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE"
                 }
               }
             },

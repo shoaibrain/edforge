@@ -1,7 +1,7 @@
 ---
 title: Sprint 2 — Production Deploy Runbook (T2.4 / T2.5 / T2.6 / T2.7)
 date: 2026-05-01
-account: 257526644020 (ap-south-1, prod)
+account: 000000000000 (ap-south-1, prod)
 purpose: Step-by-step deploy of the Sprint 2 protection changes to production. Operator-driven. Each step is independently reviewable, independently revertible, and produces a deploy log.
 ---
 
@@ -17,7 +17,7 @@ Verify your shell context before EVERY command:
 
 ```bash
 echo "$AWS_PROFILE"                          # must echo: prod
-aws sts get-caller-identity --profile prod   # Account: 257526644020
+aws sts get-caller-identity --profile prod   # Account: 000000000000
 aws ec2 describe-availability-zones --profile prod \
   --query 'AvailabilityZones[0].RegionName' --output text   # ap-south-1
 ```
@@ -181,7 +181,7 @@ After all 5 stacks deploy, run a representative end-to-end smoke against the pro
 ```bash
 cd /Users/shoaibrain/edforge
 LOG="${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/prod-smoke-sprint2-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD).log"
-API_BASE_URL=https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod \
+API_BASE_URL=https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod \
 API_KEY=<prod-basic-tier-key> \
 AWS_PROFILE=prod \
 npx ts-node scripts/smoke-tests/nepal-school-e2e.ts 2>&1 | tee "$LOG"

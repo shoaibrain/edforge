@@ -240,6 +240,7 @@ export class IdentityClientService {
    */
   private readonly pendingPdfTemplateRequests = new Map<string, Promise<PdfTemplateCurrentResponse>>();
   private readonly tenantTimezoneCache = new Map<string, { timeZone: string; cachedAt: number }>();
+  private readonly tenantCurrencyCache = new Map<string, { currency: string; cachedAt: number }>();
   private readonly REQUEST_TIMEOUT = 5000;
   private readonly MAX_RETRIES = 2;
   /** CORE-3.B07/3.B08 — finance's direct reads of identity and academics rows (see direct-reads.ts). */
@@ -826,6 +827,37 @@ export class IdentityClientService {
   }
 
   /**
+   * #1948 — a saved academics group's students on `asOf`, through
+   * `GET /academics/schools/{sid}/groups/{gid}/members` under the caller's
+   * token, so academics applies the caller's role and scope. 404 (no such
+   * group, or one the caller may not see) is `not_found`; any other failure
+   * throws, so a fee is never applied to a guessed list.
+   */
+  async getGroupStudentIds(
+    groupId: string,
+    schoolId: string,
+    asOf: string | undefined,
+    context: RequestContext,
+  ): Promise<{ kind: 'ok'; studentIds: string[] } | { kind: 'not_found' }> {
+    const academicsUrl = process.env.ACADEMICS_SERVICE_URL || 'http://academics-api.default.sc:3010';
+    try {
+      const response = await this.httpClient.get<{ items: Array<{ studentId: string }> }>(
+        `${academicsUrl}/academics/schools/${encodeURIComponent(schoolId)}/groups/${encodeURIComponent(groupId)}/members`,
+        { params: asOf ? { asOf } : {} },
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      return { kind: 'ok', studentIds: (response.data?.items ?? []).map((m) => m.studentId) };
+    } catch (error: any) {
+      if (error?.response?.status === 404) return { kind: 'not_found' };
+      this.logger.warn({ action: 'academics.group_lookup_failed', groupId, schoolId, status: error?.response?.status, reason: error?.message });
+      throw new ServiceUnavailableException({
+        code: FinanceErrors.IDENTITY_UNAVAILABLE,
+        message: 'The group could not be read; try again',
+      });
+    }
+  }
+
+  /**
    * EPIC-FB FB-4.6 — resolve a family's MEMBERS (family → students; the
    * inverse of `getStudentFamily` above) via the academics HTTP API.
    *
@@ -1365,6 +1397,40 @@ export class IdentityClientService {
       this.logger.warn(
         `getTenantTimezone: identity settings unavailable for tenant ${context.tenantId}; ` +
           `dating by UTC (${error instanceof Error ? error.message : String(error)})`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The tenant's currency (`regional.defaultCurrency`) from
+   * `GET /tenants/my/settings`, which any tenant user may read (the
+   * TenantAdmin-only route behind `getWorkspaceSettings` answers null for an
+   * accountant). Null when identity is unreachable or no currency is set;
+   * only successes are cached.
+   */
+  async getTenantCurrency(context: RequestContext): Promise<string | null> {
+    const cached = this.tenantCurrencyCache.get(context.tenantId);
+    if (cached && Date.now() - cached.cachedAt < TENANT_TIMEZONE_CACHE_TTL_MS) {
+      return cached.currency;
+    }
+    try {
+      const response = await this.httpClient.get<{ regional?: { defaultCurrency?: string } }>(
+        `${this.identityServiceUrl}/tenants/my/settings`,
+        {},
+        { tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role },
+      );
+      const currency = response.data?.regional?.defaultCurrency;
+      if (typeof currency !== 'string' || !currency) {
+        this.logger.warn(`getTenantCurrency: tenant ${context.tenantId} has no regional.defaultCurrency`);
+        return null;
+      }
+      this.tenantCurrencyCache.set(context.tenantId, { currency, cachedAt: Date.now() });
+      return currency;
+    } catch (error) {
+      this.logger.warn(
+        `getTenantCurrency: identity settings unavailable for tenant ${context.tenantId} ` +
+          `(${error instanceof Error ? error.message : String(error)})`,
       );
       return null;
     }

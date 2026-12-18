@@ -3,9 +3,9 @@
 **Date:** 2026-04-22
 **Author:** Claude (pair-programming with Shoaib)
 **Tenant observed:** `testtenant007` (Ramro Academy School / RAS)
-**School observed:** `7031d447-313c-4624-a218-00a0d2a793cc` (Nepal-config, IEMIS-eligible)
+**School observed:** `11111111-1111-4111-8111-00000000000e` (Nepal-config, IEMIS-eligible)
 **Source file:** `Students_2082_All.xlsx` — 779 rows from Saraswati English Boarding School
-**Import correlation ID (commit run):** `5e7dbf66-3697-409c-a5b2-d59071cbd475`
+**Import correlation ID (commit run):** `11111111-1111-4111-8111-00000000000a`
 **Status:** Backend processing **successful in full** (779/779 students created). Frontend experience **degraded** (Vercel 504). Downstream EMIS entity graph **incomplete** (no enrollment, no academic year, no section roster, no parent user provisioning, no Ed-Fi descriptors emitted).
 
 ---

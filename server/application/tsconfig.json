@@ -37,12 +37,6 @@
       "@app/http-client/*": [
         "libs/http-client/src/*"
       ],
-      "@app/csv-parser": [
-        "libs/csv-parser/src"
-      ],
-      "@app/csv-parser/*": [
-        "libs/csv-parser/src/*"
-      ],
       "@app/cache": [
         "libs/cache/src"
       ],

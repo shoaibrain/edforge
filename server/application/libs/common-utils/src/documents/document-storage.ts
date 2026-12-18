@@ -13,7 +13,6 @@ export const UPLOAD_URL_SECONDS = 300;
 /** A signed read is short because every issue is audited and a leaked link should die fast. */
 export const DOWNLOAD_URL_SECONDS = 120;
 export const SCAN_TAG = 'scan';
-
 export type DocumentScanState = 'clean' | 'infected' | 'rejected' | 'pending';
 export type StoredDocumentStatus = 'pending' | 'scanning' | 'ready' | 'quarantined';
 
@@ -103,7 +102,7 @@ export class DocumentObjectStorage {
     const scan: DocumentScanState = value === 'clean' || value === 'infected' || value === 'rejected' ? value : 'pending';
     if (scan !== 'clean') return { scan };
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    return { contentType: head.ContentType, contentLength: head.ContentLength, scan };
+    return { contentType: head.ContentType, contentLength: uploadedLength(head.ContentLength, tags.TagSet), scan };
   }
 
   /** A clean object's bytes, or null when it is larger than `maxBytes` (S3 refuses an unscanned one). */
@@ -123,6 +122,17 @@ export class DocumentObjectStorage {
     const out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, Range: `bytes=0-${count - 1}` }));
     return out.Body ? out.Body.transformToByteArray() : new Uint8Array();
   }
+}
+
+/**
+ * #1844 D3: the scanner rewrites an image without its location metadata and
+ * tags the new version with the uploaded length, so the size the upload
+ * announced still matches. Only the scanner can write tags; object metadata is
+ * never trusted here because an uploader can set it.
+ */
+export function uploadedLength(stored: number | undefined, tags: ReadonlyArray<{ Key?: string; Value?: string }> | undefined): number | undefined {
+  const source = Number(tags?.find((t) => t.Key === 'edforge-source-length')?.Value);
+  return Number.isSafeInteger(source) && source > 0 ? source : stored;
 }
 
 function isMissing(error: unknown): boolean {

@@ -155,8 +155,55 @@ describe('academics workerHandler — outbox (CORE-5.B00)', () => {
 });
 
 describe('academics workerHandler — production outbox handlers (CORE-5.B08, 5.B14, 11.B01)', () => {
-  it('delivers PROVISION_GUARDIAN_PORTAL, GUARDIAN_UNLINKED, PORTAL_ACCESS_CHANGED, GUARDIAN_ACCESS_EXPIRY, REDERIVE_GRADE_LETTERS (ACAD-4.B06) and PUBLISH_SCHEDULED_CLASSWORK (ACAD-8.B08), nothing else', () => {
+  it('delivers PROVISION_GUARDIAN_PORTAL, GUARDIAN_UNLINKED, PORTAL_ACCESS_CHANGED, GUARDIAN_ACCESS_EXPIRY, REDERIVE_GRADE_LETTERS (ACAD-4.B06), PUBLISH_SCHEDULED_CLASSWORK (ACAD-8.B08) and MESSAGE_FANOUT (#1798), nothing else', () => {
     const app = { get: () => ({ getTableName: () => 't', getSystemClient: () => ({}) }) };
-    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL', 'GUARDIAN_UNLINKED', 'PORTAL_ACCESS_CHANGED', 'GUARDIAN_ACCESS_EXPIRY', 'REDERIVE_GRADE_LETTERS', 'PUBLISH_SCHEDULED_CLASSWORK']);
+    expect(Object.keys(productionOutboxHandlers(app as never))).toEqual(['PROVISION_GUARDIAN_PORTAL', 'GUARDIAN_UNLINKED', 'PORTAL_ACCESS_CHANGED', 'GUARDIAN_ACCESS_EXPIRY', 'REDERIVE_GRADE_LETTERS', 'PUBLISH_SCHEDULED_CLASSWORK', 'MESSAGE_FANOUT']);
+  });
+});
+
+describe('academics workerHandler — messaging chunks (#1798)', () => {
+  const SCHOOL = '33333333-0000-4000-8000-000000000001';
+  const G = (n: number) => `guardian:44444444-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const chunkBody = (over: Record<string, unknown> = {}) => JSON.stringify({
+    version: 1, jobType: 'messaging_chunk', tenantId: 'tenant-1', schoolId: SCHOOL, sendRef: 'send:s1', chunk: 0, recipients: [G(1), G(2)], channels: ['push'], ...over,
+  });
+  function appWithTable(fail?: Error) {
+    const marks = new Set<string>();
+    const system = {
+      send: jest.fn(async (cmd: { input?: Record<string, any>; params?: Record<string, any> }) => {
+        if (fail) throw fail;
+        const i = (cmd.input ?? cmd.params)!;
+        const key = i.Item?.entityKey;
+        if (key && i.ConditionExpression) {
+          if (marks.has(key)) throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
+          marks.add(key);
+        }
+        return {};
+      }),
+    };
+    const ddb = { getTableName: () => 't', getSystemClient: () => system };
+    return { app: { get: jest.fn((t: unknown) => (t === DynamoDBClientService ? ddb : undefined)) }, marks };
+  }
+
+  beforeEach(() => jest.spyOn(process.stdout, 'write').mockImplementation((() => true) as never));
+  afterEach(() => jest.restoreAllMocks());
+
+  it('delivers a chunk through the channel adapters, and a redelivery reaches nobody twice', async () => {
+    const { app, marks } = appWithTable();
+    const deliver = jest.fn().mockResolvedValue({ status: 'sent' });
+    const handler = createWorkerHandler({ getApp: async () => app as never, logger, channelAdapters: () => ({ push: { channel: 'push', deliver } }) });
+    expect(await handler(event(chunkBody()))).toEqual({ batchItemFailures: [] });
+    expect(await handler(event(chunkBody()))).toEqual({ batchItemFailures: [] });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(marks.size).toBe(2);
+  });
+
+  it('a malformed chunk, or a marker write that fails, is a batch item failure (SQS redelivers, then the DLQ alarm)', async () => {
+    const { app } = appWithTable();
+    const handler = createWorkerHandler({ getApp: async () => app as never, logger });
+    expect(await handler(event(chunkBody({ recipients: ['someone'] }), 'm8'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm8' }] });
+    expect(await handler(event(chunkBody({ recipients: Array.from({ length: 26 }, (_, i) => G(i)) }), 'm9'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm9' }] });
+    const down = appWithTable(new Error('throttled'));
+    expect(await createWorkerHandler({ getApp: async () => down.app as never, logger })(event(chunkBody(), 'm10'))).toEqual({ batchItemFailures: [{ itemIdentifier: 'm10' }] });
   });
 });

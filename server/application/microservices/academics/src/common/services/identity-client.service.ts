@@ -51,6 +51,9 @@ export interface SchoolResponse {
    * `Exam.gradeLevels[]` ⊆ school's enabled set.
    */
   enabledGradeLevels?: string[];
+  phone?: string;
+  address?: Record<string, unknown>;
+  contactInfo?: { primaryPhone?: string };
   status: string;
   timezone: string;
   locale: string;

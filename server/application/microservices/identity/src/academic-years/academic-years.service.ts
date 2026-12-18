@@ -10,6 +10,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  ServiceUnavailableException,
   Optional,
   forwardRef,
 } from '@nestjs/common';
@@ -17,7 +18,7 @@ import { v4 as uuid, v5 as uuidv5 } from 'uuid';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { tenantTimeZone } from '../common/services/tenant-time-zone';
-import { localIsoDate } from '@app/common-utils';
+import { academicFlag, flaggedRefusal, localIsoDate } from '@app/common-utils';
 import { queryEveryPage } from '../common/services/query-pages';
 import { claimSingleHolder } from '../common/services/single-holder';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -39,6 +40,7 @@ import {
   isWeekend as isWeekendDate,
 } from '../common/entities/calendar-date.entity';
 import type { CalendarEvent } from '../common/entities/calendar-date.entity';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import {
   BellSchedule,
   BellScheduleKeyBuilder,
@@ -644,6 +646,12 @@ export class AcademicYearsService {
     // (never fire them on an override completed → active reopen).
     const isPlanningToActive =
       year.status === 'planning' && updateDto.status === 'active';
+    // #1569 BA3: a repeat of an active → active write retries a lock that failed.
+    const ensuresLock = isPlanningToActive || (year.status === 'active' && updateDto.status === 'active');
+
+    if (isPlanningToActive) {
+      await this.assertFirstYearOpenAllowed(client, schoolId, yearId, context);
+    }
 
     let updatedYear: AcademicYear;
     try {
@@ -736,14 +744,8 @@ export class AcademicYearsService {
       })}`,
     );
 
-    if (isPlanningToActive) {
-      try {
-        await this.lockWorkspaceSettingsIfUnlocked(context);
-      } catch (err: any) {
-        this.logger.error(
-          `Failed to lock WorkspaceSettings after activating year ${yearId}: ${err.message}`,
-        );
-      }
+    if (ensuresLock) {
+      await this.lockWorkspaceAfterActivation(schoolId, yearId, context);
     }
 
     return this.toAcademicYearResponse(updatedYear);
@@ -754,21 +756,25 @@ export class AcademicYearsService {
    * activation. Idempotent (no-op if already locked). Uses a conditional
    * write so concurrent activations don't race.
    */
-  private async lockWorkspaceSettingsIfUnlocked(context: RequestContext): Promise<void> {
+  private async lockWorkspaceSettingsIfUnlocked(context: RequestContext, schoolId: string, yearId: string): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const now = new Date().toISOString();
     try {
+      // #1569 BA3: the first lock keeps when and by which school year it
+      // happened; a later relock after a support unlock keeps the first.
       await this.dynamoDBClient.updateItem(
         client,
         context.tenantId,
         EntityKeyBuilder.workspaceSettings(),
-        'SET isLocked = :locked, lockReason = :reason, updatedAt = :now, updatedBy = :by',
+        'SET isLocked = :locked, lockReason = :reason, updatedAt = :now, updatedBy = :by, ' +
+          'firstLockedAt = if_not_exists(firstLockedAt, :now), firstLockedBy = if_not_exists(firstLockedBy, :holder)',
         {
           ':locked': true,
           ':reason': 'Academic year activated — regional settings frozen',
           ':now': now,
           ':by': context.userId,
           ':false': false,
+          ':holder': { schoolId, yearId },
         },
         'isLocked = :false OR attribute_not_exists(isLocked)',
       );
@@ -780,6 +786,66 @@ export class AcademicYearsService {
       }
       throw err;
     }
+  }
+
+  /**
+   * #1569 BA3: the year is active, so the workspace must be locked. One retry,
+   * then 503 WORKSPACE_LOCK_FAILED; repeating the same active status retries
+   * the lock (the year write is a no-op then).
+   */
+  private async lockWorkspaceAfterActivation(schoolId: string, yearId: string, context: RequestContext): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.lockWorkspaceSettingsIfUnlocked(context, schoolId, yearId);
+        return;
+      } catch (err: any) {
+        this.logger.error(`Workspace lock after activating year ${yearId} failed (attempt ${attempt}): ${err?.name ?? 'error'}`);
+        if (attempt >= 2) {
+          throw new ServiceUnavailableException({
+            code: 'WORKSPACE_LOCK_FAILED',
+            errorCode: 'WORKSPACE_LOCK_FAILED',
+            message: 'The year is active but the workspace settings could not be locked. Set the status to active again to retry.',
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * #1569 BA19: opening the first school year while the workspace is still
+   * unlocked freezes regional settings for every school, so only an
+   * organization admin may do it, after confirming the workspace. Behind
+   * `acadFirstYearAdminOnly` (off → warn → enforce).
+   */
+  private async assertFirstYearOpenAllowed(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    yearId: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const mode = await academicFlag('acadFirstYearAdminOnly', context.tenantId);
+    if (mode === 'off') return;
+    const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, context.tenantId, EntityKeyBuilder.workspaceSettings());
+    if (settings?.isLocked) return;
+    const code = context.globalRole !== 'TenantAdmin'
+      ? 'FIRST_YEAR_ADMIN_ONLY'
+      : !settings?.workspaceConfirmedAt ? 'WORKSPACE_NOT_CONFIRMED' : undefined;
+    if (!code) return;
+    if (!flaggedRefusal(mode, 'FirstYearOpenRefused', { Service: 'identity', Code: code })) return;
+    if (code === 'FIRST_YEAR_ADMIN_ONLY') {
+      throw new ForbiddenException({
+        code,
+        errorCode: code,
+        message: 'Opening the first school year locks regional settings for every school; only an organization admin can do it.',
+        details: { schoolId, yearId },
+      });
+    }
+    throw new ConflictException({
+      code,
+      errorCode: code,
+      message: 'Confirm the workspace settings before opening the first school year: it locks them.',
+      details: { schoolId, yearId },
+    });
   }
 
   /**
