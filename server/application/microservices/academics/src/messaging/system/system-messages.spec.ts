@@ -86,7 +86,7 @@ describe('validateSystemMessage', () => {
     ['SYSTEM_MESSAGE_RECIPIENT_INVALID', { recipients: ['guardian:not-a-uuid'] }],
     ['SYSTEM_MESSAGE_CHANNEL_INVALID', { channels: ['sms' as never] }],
     ['SYSTEM_MESSAGE_CHANNEL_INVALID', { channels: [] }],
-    ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`], channels: ['in_app', 'whatsapp'] }],
+    ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`], channels: ['in_app', 'whatsapp'] as never }],
     ['SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', { recipients: [`family:${SCHOOL}`] }],
   ])('refuses %s', (expected, over) => expect(code(() => validateSystemMessage(input(over)))).toBe(expected));
 });
