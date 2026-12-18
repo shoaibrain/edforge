@@ -22,6 +22,8 @@ import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-re
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PushAdapter } from './messaging/push/push-adapter';
+import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
+import { SystemMessagesService } from './messaging/system/system-messages.service';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
 import { NoticeAnnouncerService } from './notices/notice-announcer.service';
 import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
@@ -200,6 +202,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const letters = new GradeLetterRederiver(ddb);
   const scheduledClasswork = new ScheduledClassworkPublisher(ddb);
   const fanout = new MessageFanout(new MessagingQueue());
+  const absenceWhatsapp = new AbsenceWhatsappHandler(app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
@@ -222,6 +225,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // ACAD-8.B08 — a scheduled classwork item is published when due.
     [PUBLISH_SCHEDULED_CLASSWORK]: async (item) => {
       await scheduledClasswork.handle(item);
+    },
+    // #1798 — an absence send's families go on the WhatsApp tap queue.
+    [ABSENCE_WHATSAPP_QUEUE]: async (item) => {
+      await absenceWhatsapp.handle(item);
     },
     // #1798 — a scheduled notice is announced to families when it goes live.
     [NOTICE_GO_LIVE]: async (item) => {
