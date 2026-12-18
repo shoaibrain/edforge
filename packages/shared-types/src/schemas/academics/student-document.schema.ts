@@ -20,6 +20,16 @@ export const studentDocumentCatalogId = (t: StudentDocumentType): 'photo' | 'bir
 export const STUDENT_DOCUMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
 
 export const studentDocumentQuerySchema = z.object({ schoolId: z.string().uuid() });
+
+/** #1777 — GET /academics/students/:studentId/photo?schoolId=&size=96&v= */
+export const studentPhotoQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** `96`: the 96px copy the scanner made; without it, a redirect to the full photo. */
+  size: z.enum(['96']).optional(),
+  /** The photo's version (its document id); naming the current one makes the answer cacheable for good. */
+  v: z.string().max(64).optional(),
+}).strict();
+export type StudentPhotoQueryDto = z.infer<typeof studentPhotoQuerySchema>;
 export type StudentDocumentQueryDto = z.infer<typeof studentDocumentQuerySchema>;
 
 export const addStudentDocumentSchema = z.object({
