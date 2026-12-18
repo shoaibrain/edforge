@@ -22,4 +22,5 @@ export * from './academic-audit';
 export * from './local-date';
 export * from './pending-work';
 export * from './documents/document-storage';
+export * from './doc-verify';
 export * from './proxy-event';
