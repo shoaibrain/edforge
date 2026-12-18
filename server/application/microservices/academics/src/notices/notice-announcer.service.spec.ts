@@ -50,7 +50,6 @@ describe('NoticeAnnouncerService (#1798)', () => {
       link: `/notices/${NOTICE}`, channels: ['in_app', 'push'],
     });
     expect(input.recipients).toEqual(['guardian:g1', 'guardian:g2', 'guardian:g3', `student:${sid(3)}`]);
-    expect(input.notBefore).toBeUndefined();
   });
 
   it('follows the notice board\'s filters: a grade, a classroom, or a tag audience each reach their students', async () => {
@@ -67,10 +66,11 @@ describe('NoticeAnnouncerService (#1798)', () => {
     expect(tagged.systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g3']);
   });
 
-  it('holds a scheduled notice until its publish time', async () => {
-    const { svc, systemMessages } = setup({ students });
+  it('does not announce a notice scheduled for later: it could not be called back if withdrawn or edited', async () => {
+    const { svc, systemMessages, ddb } = setup({ students });
     await svc.announce(notice({ publishAt: '2026-12-20T03:00:00.000Z' }), ctx, NOW);
-    expect(systemMessages.send.mock.calls[0][1].notBefore).toEqual(new Date('2026-12-20T03:00:00.000Z'));
+    expect(systemMessages.send).not.toHaveBeenCalled();
+    expect(ddb.queryGSI).not.toHaveBeenCalled();
   });
 
   it('announces nothing for a staff notice, a draft, or when nobody is reached', async () => {
