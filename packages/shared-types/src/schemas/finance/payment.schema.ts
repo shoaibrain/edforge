@@ -180,6 +180,11 @@ export const paymentResponseSchema = z.object({
    * promotion, same as invoice.gradeLevel.
    */
   gradeLevel: z.string().optional(),
+  /** #1505 — a cheque payment's clearance; absent on other payments and on cheques recorded before the switch was on. */
+  clearance: z.enum(['pending', 'cleared', 'bounced']).optional(),
+  clearanceAt: z.string().optional(),
+  clearanceBy: z.string().optional(),
+  bounceReason: z.string().optional(),
   /**
    * Sprint A.2 — companion to `gradeLevel`. Same semantics as on
    * Invoice (resolved | unresolved | undefined-for-pre-A.2-rows).
@@ -700,6 +705,23 @@ export const voidPaymentSchema = z.object({
 });
 
 export type VoidPaymentDto = z.infer<typeof voidPaymentSchema>;
+
+// ============================================================================
+// CHEQUE CLEARANCE (#1505)
+// ============================================================================
+
+/**
+ * Settle a cheque: `cleared` records that the bank paid it; `bounced` reverses
+ * the payment (the same reversal as a void) and needs a reason.
+ */
+export const setChequeClearanceSchema = z
+  .object({
+    outcome: z.enum(['cleared', 'bounced']),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .refine((v) => v.outcome !== 'bounced' || !!v.reason, { message: 'A bounced cheque needs a reason', path: ['reason'] });
+
+export type SetChequeClearanceDto = z.infer<typeof setChequeClearanceSchema>;
 
 // ============================================================================
 // REFUND REQUEST

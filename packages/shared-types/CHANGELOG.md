@@ -6,6 +6,36 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+## [0.126.0] — prepared 2026-12-18 (publish is an owner action)
+
+Contracts for batches 4 to 7 (handshake #2200). Additive except for the currency change under Changed.
+
+### Changed
+- Finance: `currency` on `createFeeStructureSchema`, `createCreditNoteSchema` and `createBillingAgreementSchema` went from `.default('NPR')` to `.optional()`. The parsed value is now `string | undefined`, not `string`. The service writes the school's own currency when it is omitted, answers 400 `TENANT_CURRENCY_MISMATCH` when a different one is sent, and 503 `TENANT_CURRENCY_UNKNOWN` when the school's currency cannot be read. Consumers that read `currency` from a parsed create body must handle `undefined`.
+
+### Added
+- Academics: approvals inbox and nudges; guardian forms; student leave; parent-teacher meetings; staff and family messaging (system inbox, preferences, web push, conversations); device events and punches; bus boarding scans and the student `ride` view; student import additions; student document legal hold and replacement.
+- Finance: approvals read; cheque clearance on payments; audit and dashboard additions.
+- Identity: `featureSwitches` on the tenant settings response; school-branded PDF template schemas.
+
+## [0.125.0] — prepared 2026-12-17 (publish is an owner action)
+
+Batch 3 contracts for the frontend (handshake #2200). Additive only; no existing field changes shape.
+
+### Added
+- Academics
+  - Admissions inquiries: request, response, activity, summary and admit schemas; `INQUIRY_STAGES`, `INQUIRY_SOURCES` and related constants.
+  - Transport and live bus: vehicle, route, stop, assignment and rider schemas; bus consent (`BUS_LOCATION_CONSENT_VERSION`), trip, live board and student bus view.
+  - Devices: registry, key rotation and credential mapping schemas; `DEVICE_*` constants. Device responses never carry the key hash.
+  - Classroom copy into the next year: `copyYearSchema`, `copyYearUndoSchema`, `copyYearResultSchema`, `copyYearUndoResultSchema`.
+  - Library: request schemas plus title, copy, loan, fine and loan summary responses; `LIBRARY_COPY_STATUSES`, `LIBRARY_BORROWER_TYPES`.
+- Identity
+  - Year rollover runs: start, report step, undo and plan schemas, run and refusal responses, `ROLLOVER_*` step constants.
+  - School leave: `schoolLeaveQuerySchema` and `SchoolLeaveResponse` (list, per-day counts, involving me).
+- Finance
+  - Year dues proposal: `yearDuesQuerySchema`, `yearDuesProposalSchema`, `YEAR_DUES_MAX_LIMIT`.
+- Also ships the schemas merged on main since 0.124.0 (residential, roll call, dining, hostel fees and others).
+
 ## [0.115.0] — 2026-12-12
 
 Scheduling (#1638, #1627): shifts as bell sets, the whole-school timetable and calendar date ranges. Additive only; no existing field changes shape.

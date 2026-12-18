@@ -1,0 +1,18 @@
+# SEE / NEB result formats: audit (#1932 C1)
+
+Status of the epic as built, 2026-12-18. Read-only on results: nothing here changes an exam, a mark or a result card.
+
+## What exists
+- C1.2 Grade points: result cards carry per-subject `grade`, `gpa`, `notGraded` and the term GPA; the grade scale itself is school configuration (archetype defaults), not a country branch.
+- C1.3 Theory / practical parts: `ResultCardCourseScore.components` prints as parts on the sheet; NG (`notGraded`) prints "NG" with no grade point and is left out of the GPA.
+- C1.4 Layouts: `gradeSheetFormat` picks SEE for grade 10, NEB for 11 and 12, the school's own report card otherwise, read from the school's grade label at print time (canonical projection, school codes untouched). Templates SEE_GRADE_SHEET, NEB_GRADE_SHEET, REPORT_CARD on pdf-renderer, English and Nepali.
+- Transcript: latest terminal card per year; cumulative GPA is credit-weighted when every graded subject has credit hours, else the mean of yearly GPAs.
+- QR verify and serials: every grade sheet is an issued document (serial, verify mark, audit, revoke, duplicate).
+- C1.5 Class print (this change): `POST /academics/sections/:id/grade-sheets` issues a classroom's sheets for one exam, 20 new sheets per call, repeatable until `remaining` is 0; TenantAdmin, Principal and VicePrincipal; flag `acadResultPapers`.
+
+## Not verified
+The official NEB / CDC grading text was not available from a primary source here: the NEB site was not reachable and third-party pages disagree (the D band's lower bound, the pass rule, whether the SEE GPA is credit-weighted). The scale and the GPA formula are therefore **not verified against primary text**, and this change does not alter either. Before the sheet is issued for a board exam, a person at the school should compare one printed sheet against the board's published scheme.
+
+## Not done here
+- A single merged PDF for the whole class: today each student's sheet is a separate issued PDF (download per student). A merge helper needs a pdf-renderer addition and a route; follow-up.
+- Marks capture changes: none (pilot is in exams).

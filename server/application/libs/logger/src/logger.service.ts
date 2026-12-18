@@ -15,6 +15,12 @@ import { Injectable, LoggerService, LogLevel } from '@nestjs/common';
 import { getLogContext, LogContext } from './async-context';
 
 /**
+ * Nest's start-up chatter: one info line per module and per route on every cold start (hundreds
+ * of lines). Their warnings and errors still log.
+ */
+const NEST_BOOT_CONTEXTS = new Set(['InstanceLoader', 'RoutesResolver', 'RouterExplorer', 'NestFactory', 'NestApplication']);
+
+/**
  * Request context for logging - defined locally to avoid external dependencies
  * This keeps the logger lib self-contained and avoids Docker build issues
  */
@@ -37,6 +43,7 @@ export interface StructuredLogEntry {
   context?: string;
   message: string;
   correlationId?: string;
+  apiRequestId?: string;
   tenantId?: string;
   userId?: string;
   requestMethod?: string;
@@ -135,6 +142,7 @@ export class StructuredLogger implements LoggerService {
     // Auto-inject from AsyncLocalStorage (highest priority)
     if (asyncContext) {
       logEntry.correlationId = asyncContext.correlationId;
+      logEntry.apiRequestId = asyncContext.apiRequestId;
       logEntry.tenantId = asyncContext.tenantId;
       logEntry.userId = asyncContext.userId;
       logEntry.requestMethod = asyncContext.requestMethod;
@@ -151,6 +159,9 @@ export class StructuredLogger implements LoggerService {
     if (metadata?.userId) {
       logEntry.userId = metadata.userId;
     }
+    if (metadata?.apiRequestId) {
+      logEntry.apiRequestId = metadata.apiRequestId;
+    }
 
     // Add error details if present - PRESERVE ORIGINAL STACK TRACE
     if (error) {
@@ -163,7 +174,7 @@ export class StructuredLogger implements LoggerService {
 
     // Add remaining metadata (excluding fields we already extracted)
     if (metadata) {
-      const { correlationId, tenantId, userId, requestId, ...restMetadata } = metadata;
+      const { correlationId, tenantId, userId, requestId, apiRequestId, ...restMetadata } = metadata;
       if (Object.keys(restMetadata).length > 0) {
         logEntry.metadata = restMetadata;
       }
@@ -328,6 +339,7 @@ export class StructuredLogger implements LoggerService {
    */
   log(message: any, context?: unknown): void {
     const n = normalizeLogInput(message, context);
+    if (!this.isDevelopment && n.context && NEST_BOOT_CONTEXTS.has(n.context)) return;
     this.logMessage('info', n.message, n.context, n.metadata);
   }
 

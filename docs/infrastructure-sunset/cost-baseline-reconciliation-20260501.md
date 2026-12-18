@@ -1,7 +1,7 @@
 ---
 title: Sprint 2 — Cost-Baseline Reconciliation (T2.3)
 date: 2026-05-01
-account: 257526644020 (ap-south-1, prod)
+account: 000000000000 (ap-south-1, prod)
 window: 2026-04-01 → 2026-05-01 (30 days)
 purpose: Anchor Sprint 5/6 savings projections against realized Cost Explorer numbers BEFORE any optimization deploy lands.
 ---

@@ -77,7 +77,7 @@ export async function syncAccountEmail(
           action: 'USER_EMAIL_CHANGED',
           ...userAuditTarget(user.userId),
           before: userAuditSnapshot(user),
-          after: userAuditSnapshot({ ...user, email }),
+          after: { ...userAuditSnapshot({ ...user, email }), emailChanged: true },
           reason: 'the sign-in email changed in Cognito',
           actorKind: 'system',
           actorUserId: EMAIL_SYNC_ACTOR,

@@ -15,8 +15,11 @@
  *
  *   export EDFORGE_API_BASE=… EDFORGE_JWT=<TenantAdmin id token>   # never committed
  *   npx ts-node --compiler-options '{"module":"commonjs"}' scripts/smoke-tests/attendance-baseline.ts --school <id> --year <id> --date <YYYY-MM-DD> \
- *     --month <YYYY-MM calendar month> --confirm-tenant <tenant name> \
+ *     --month <YYYY-MM in the school's calendar> --confirm-tenant <tenant name> \
  *     [--environment non-prod|prod] [--report <path outside the repo>]
+ * --date is always Gregorian. --month is a month of the school's own calendar:
+ * a Bikram Sambat school (PABSON) takes e.g. 2083-08, and a Gregorian month
+ * there is refused with 400 CALENDAR_MONTH_OUTSIDE_YEAR.
  * Exit 1 when the reads fail or drift is found, 2 on a usage error.
  */
 import { writeFileSync } from 'fs';
@@ -72,7 +75,7 @@ async function main(): Promise<void> {
   const date = flagOf(argv, 'date')!;
   const month = flagOf(argv, 'month')!;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}$/.test(month)) {
-    console.error('--date is YYYY-MM-DD and --month is YYYY-MM');
+    console.error('--date is a Gregorian YYYY-MM-DD and --month is YYYY-MM in the school\'s calendar (Bikram Sambat for PABSON)');
     process.exit(2);
   }
 
