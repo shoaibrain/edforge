@@ -11,13 +11,10 @@ RUN npm install --no-save --no-audit --no-fund esbuild@0.25.0 @aws-sdk/client-s3
  && cd /src && npx esbuild runtime.ts --bundle --platform=node --target=node22 --format=cjs --external:sharp --outfile=/out/index.js
 
 # Runtime: Debian's packaged ClamAV. Lambda runs the bundle, which speaks the Runtime API itself.
-# The ClamAV packages are pinned (a drifted build once shipped a clamscan that refused the stored
-# definitions on every scan). clamav and clamav-freshclam share one exact Debian version; a version
-# the archive no longer carries fails the build, so the image never moves without a commit.
-ARG CLAMAV_VERSION=PENDING
-RUN test "$CLAMAV_VERSION" != PENDING || { echo "CLAMAV_VERSION is not pinned yet" >&2; exit 1; } \
- && apt-get update \
- && apt-get install -y --no-install-recommends "clamav=$CLAMAV_VERSION" "clamav-freshclam=$CLAMAV_VERSION" ca-certificates \
+# No version pin: Debian security keeps only the current build, so a pin would make the image
+# unbuildable on the next point release. The self-check below is what stops a bad build shipping.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends clamav clamav-freshclam ca-certificates \
  && rm -rf /var/lib/apt/lists/* /var/lib/clamav/*
 # Build-time self-check: the binaries run, and a definitions set fetched the way the refresh function
 # does (freshclam into a scratch directory) loads, verifies and detects the EICAR test string.

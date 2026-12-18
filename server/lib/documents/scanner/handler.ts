@@ -7,7 +7,7 @@ import { GetObjectCommand, GetObjectTaggingCommand, HeadObjectCommand, PutObject
 import { processClean } from './process';
 import { scannerWritten } from './process-core';
 import {
-  DEFINITIONS_PREFIX, DEFINITION_BASES, DEFINITION_EXTENSIONS, MAX_SCAN_BYTES, pickDefinition, type DefinitionCandidate, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
+  DEFINITIONS_PREFIX, DEFINITION_BASES, DEFINITION_EXTENSIONS, MAX_SCAN_BYTES, isPatchedDatabase, pickDefinition, type DefinitionCandidate, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
 } from './scan-core';
 
 const s3 = new S3Client({});
@@ -132,10 +132,13 @@ export async function updateDefinitions(): Promise<void> {
   await rm(DB_DIR, { recursive: true, force: true });
   await mkdir(DB_DIR, { recursive: true });
   loadedEtags = {};
+  // Nothing stored, or a patched copy under a .cvd name: freshclam fetches a whole signed one.
   for (const base of DEFINITION_BASES) {
     const newest = await newestStored(bucket, base).catch(() => undefined);
-    if (newest) await download(bucket, `${DEFINITIONS_PREFIX}${base}.${newest.extension}`, `${DB_DIR}/${base}.${newest.extension}`);
-    // nothing stored yet: freshclam fetches it
+    if (!newest) continue;
+    const to = `${DB_DIR}/${base}.${newest.extension}`;
+    await download(bucket, `${DEFINITIONS_PREFIX}${base}.${newest.extension}`, to);
+    if (newest.extension === 'cvd' && isPatchedDatabase(await readFile(to))) await rm(to, { force: true });
   }
   const conf = `DatabaseDirectory ${DB_DIR}\nDatabaseMirror database.clamav.net\nMaxAttempts 3\nScriptedUpdates yes\n`;
   await writeFile('/tmp/freshclam.conf', conf);
