@@ -99,6 +99,7 @@ import {
   familySearchQuerySchema,
   createSiblingDismissalSchema,
   genericStudentImportSchema,
+  importUndoSchema,
   saveImportMappingSchema,
   standardsSchoolQuerySchema,
   messagingSchoolQuerySchema,
@@ -396,6 +397,7 @@ export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchem
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
+export class ImportUndoDtoZ extends createZodDto(importUndoSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
 export class LinkSharedContactDtoZ extends createZodDto(linkSharedContactSchema) {}
