@@ -20,6 +20,7 @@ import { GUARDIAN_UNLINKED, GuardianUnlinkedPublisher } from './students/guardia
 import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, PortalAccessChangedPublisher } from './students/portal-access-lifecycle';
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
+import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PushAdapter } from './messaging/push/push-adapter';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
@@ -204,6 +205,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const fanout = new MessageFanout(new MessagingQueue());
   const absenceWhatsapp = new AbsenceWhatsappHandler(app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
+  const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -233,6 +235,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #1798 — a scheduled notice is announced to families when it goes live.
     [NOTICE_GO_LIVE]: async (item) => {
       await noticeGoLive.handle(item);
+    },
+    // #1938 — the assigned staff member is reminded on an inquiry's follow-up day.
+    [INQUIRY_FOLLOW_UP]: async (item) => {
+      await inquiryFollowUp.handle(item);
     },
     // #1798 — one send becomes its delivery chunks on the messaging queue.
     [MESSAGE_FANOUT]: async (item) => {
