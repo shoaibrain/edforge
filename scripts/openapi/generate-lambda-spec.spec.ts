@@ -41,6 +41,7 @@ const fixture = (): Spec => ({
     '/': { options: options() },
     '/schools/{schoolId}': { get: op('/schools/{schoolId}', ['schoolId']), options: options(['schoolId']) },
     '/schools/{schoolId}/roles': { get: op('/schools/{schoolId}/roles', ['schoolId']), options: options(['schoolId'], "'Content-Type,Authorization,X-Request-Id,X-Role-Context'") },
+    '/academics/flags/my': { get: op('/academics/flags/my'), options: options() },
     '/auth/login': { post: op('/auth/login', [], false), options: options() },
     '/auth/me': { get: op('/auth/me'), options: options() },
     '/finance/schools/{schoolId}/invoices': { get: op('/finance/schools/{schoolId}/invoices', ['schoolId']), options: options(['schoolId'], "'content-type,Authorization,Idempotency-Key'") },
@@ -50,6 +51,7 @@ const routeMap: RouteMap = { prefixes: {
   '': { target: 'lambda', fn: 'identityFn' },
   schools: { target: 'lambda', fn: 'identityFn' },
   auth: { target: 'lambda', fn: 'identityFn' },
+  academics: { target: 'lambda', fn: 'academicsFn' },
   finance: { target: 'lambda', fn: 'financeFn' },
 } };
 const additions: Additions = { paths: {
