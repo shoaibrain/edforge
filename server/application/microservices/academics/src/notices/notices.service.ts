@@ -20,6 +20,7 @@ import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { PeopleTagsService } from '../people-tags/people-tags.service';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
+import { NoticeAnnouncerService } from './notice-announcer.service';
 
 export interface NoticeEntity extends BaseEntity {
   entityType: 'NOTICE';
@@ -100,6 +101,7 @@ export class NoticesService {
     private readonly audit: AcademicAuditService,
     private readonly peopleTags: PeopleTagsService,
     private readonly peopleGroups: PeopleGroupsService,
+    private readonly announcer: NoticeAnnouncerService,
   ) {}
 
   async create(schoolId: string, dto: CreateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
@@ -144,6 +146,7 @@ export class NoticesService {
       schoolId, action: status === 'published' ? 'NOTICE_PUBLISHED' : 'NOTICE_CREATED', target: { type: 'notice', id: noticeId },
       after: auditView(row),
     }]);
+    if (status === 'published') await this.announcer.announce(row, context);
     return toDto(row, undefined, true);
   }
 
@@ -207,6 +210,7 @@ export class NoticesService {
       throw error;
     }
     if (retarget) await this.pruneAudience(client, next, context);
+    if (dto.action === 'publish') await this.announcer.announce(next, context);
     return toDto(next, undefined, true);
   }
 
