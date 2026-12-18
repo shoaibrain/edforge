@@ -272,7 +272,7 @@ describe('post-deploy feature pack', () => {
     expect(taken.calls.some((c) => c.method === 'DELETE')).toBe(false);
   });
 
-  it('PTM own teachers: an unknown staff id is refused, an unlinked slot shows the flag state, and the draft is closed', async () => {
+  it('PTM own teachers: an unknown staff id is refused, an unlinked slot shows the flag state, and the draft is retired', async () => {
     const { calls, fetchImpl } = fakeApi();
     const out = await run(fetchImpl, { only: ['ptm-own-teachers'], writes: true, expectOn: ['ptm-own-teachers'] });
     expect(out.failed).toBe(0);
@@ -281,11 +281,11 @@ describe('post-deploy feature pack', () => {
     expect(slotBodies.every((b) => b.teacherUserId !== undefined)).toBe(true);
     expect(slotBodies[2].teacherStaffId).toBe(STAFF);
     expect(out.checks.find((c) => c.name.includes('no staff link'))?.name).toMatch(/refused: flag on, expected on/);
-    expect(calls.some((c) => c.method === 'PATCH' && (c.body as { action?: string }).action === 'close')).toBe(true);
+    expect(calls.some((c) => c.method === 'PATCH' && typeof (c.body as { title?: string }).title === 'string' && /retired/.test((c.body as { title: string }).title))).toBe(true);
     const offApi = fakeApi({ route: (c) => (c.method === 'POST' && c.url.includes('/slots') && !(c.body as { teacherStaffId?: string }).teacherStaffId ? { status: 201, body: { items: [] } } : undefined) });
     const wrong = await run(offApi.fetchImpl, { only: ['ptm-own-teachers'], writes: true, expectOn: ['ptm-own-teachers'] });
     expect(wrong.checks.filter((c) => c.verdict === 'fail').map((c) => c.name)).toEqual([expect.stringMatching(/opened: flag off, expected on/)]);
-    expect(offApi.calls.some((c) => c.method === 'PATCH' && (c.body as { action?: string }).action === 'close')).toBe(true);
+    expect(offApi.calls.some((c) => c.method === 'PATCH' && typeof (c.body as { title?: string }).title === 'string' && /retired/.test((c.body as { title: string }).title))).toBe(true);
   });
 
   it('prints no id, host or token', async () => {

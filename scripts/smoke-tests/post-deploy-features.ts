@@ -302,8 +302,8 @@ async function ptmOwnTeachersWrite(api: Api, c: Ctx): Promise<Check[]> {
     }
   } finally {
     const got = await api.get<{ version?: number }>(`/academics/ptm/${id}`, q);
-    out.push(check('ptm-own-teachers', 'PATCH /ptm/{ptmId} close (clean-up)',
-      await api.patch(`/academics/ptm/${id}`, { action: 'close', version: got.body?.version ?? created.body?.version ?? 1 }, q)));
+    out.push(check('ptm-own-teachers', 'PATCH /ptm/{ptmId} retire the draft (clean-up)',
+      await api.patch(`/academics/ptm/${id}`, { title: `QA ${c.runId} retired`, version: got.body?.version ?? created.body?.version ?? 1 }, q)));
   }
   return out;
 }
@@ -725,11 +725,12 @@ export async function discover(api: Api, schoolId: string, runId: string, today:
   const [students, schoolRow, staff, sections] = await Promise.all([
     api.get('/academics/students', { schoolId, limit: 1 }),
     api.get<{ enabledGradeLevels?: string[] }>(`/schools/${encodeURIComponent(schoolId)}`),
-    api.get(`/schools/${encodeURIComponent(schoolId)}/staff`, { limit: 1 }),
+    api.get(`/schools/${encodeURIComponent(schoolId)}/staff`, { limit: 100 }),
     api.get('/academics/sections', { schoolId, limit: 1 }),
   ]);
   const first = itemsOf<{ studentId?: string }>(students.body)[0];
-  const firstStaff = itemsOf<{ staffId?: string }>(staff.body)[0];
+  const staffRows = itemsOf<{ staffId?: string; status?: string }>(staff.body);
+  const firstStaff = staffRows.find((r) => r.status === 'active') ?? staffRows[0];
   const firstSection = itemsOf<{ sectionId?: string }>(sections.body)[0];
   return {
     schoolId, runId, today, studentId: first?.studentId, staffId: firstStaff?.staffId, sectionId: firstSection?.sectionId,
