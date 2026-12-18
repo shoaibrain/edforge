@@ -173,6 +173,16 @@ describe('sending, reading and the inbox', () => {
     await expect(svc.markRead(conversationId, { schoolId: SCHOOL, seq: 9 }, context('u-2'))).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('reading refreshes the reader\'s own ttl even when the position does not move', async () => {
+    const { svc, rows, party, conversationId } = await seeded();
+    party.party.mockResolvedValue(`staff:${sid(2)}`);
+    const link = [...rows.values()].find((r) => r.entityKey.startsWith(`MY_CONV#staff:${sid(2)}#`))!;
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    link.ttl = 1;
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    expect(link.ttl).toBeGreaterThan(1_700_000_000);
+  });
+
   it('a retried send answers the first message and does not number a second', async () => {
     const { svc, conversationId, systemMessages } = await seeded();
     const a = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);

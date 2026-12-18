@@ -307,10 +307,12 @@ export class ConversationsService {
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(dto.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     if (dto.seq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_SEQ_INVALID', message: 'That message does not exist' });
+    const ttl = expiresAt(new Date().toISOString());
     try {
-      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET lastReadSeq = :seq', { ':seq': dto.seq }, 'lastReadSeq < :seq');
+      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET lastReadSeq = :seq, ttl = :ttl', { ':seq': dto.seq, ':ttl': ttl }, 'lastReadSeq < :seq');
     } catch (err) {
-      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') throw err; // already at or past this message
+      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') throw err;
+      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET ttl = :ttl', { ':ttl': ttl }, 'attribute_exists(entityKey)');
     }
     return { read: true };
   }
