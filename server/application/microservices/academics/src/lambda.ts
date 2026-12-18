@@ -8,8 +8,8 @@ import type { Handler } from 'aws-lambda';
 import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import * as express from 'express';
-import { StructuredLogger } from '@app/logger';
-import { flushPendingWork } from '@app/common-utils';
+import { StructuredLogger, setInvocationRequestId } from '@app/logger';
+import { flushPendingWork, withFullRequestPath } from '@app/common-utils';
 import { AcademicsModule } from './academics.module';
 import { configureApp } from './app-setup';
 
@@ -40,15 +40,16 @@ export async function buildHandler(): Promise<ProxyHandler> {
   return serverlessExpress({
     app: expressApp,
     binarySettings: {
-      contentTypes: ['application/pdf', 'application/zip', 'application/octet-stream'],
+      contentTypes: ['application/pdf', 'application/zip', 'application/octet-stream', 'image/*'],
     },
   }) as unknown as ProxyHandler;
 }
 
 export const handler: ProxyHandler = async (event, context, callback) => {
   cached ??= await buildHandler();
+  setInvocationRequestId(event);
   try {
-    return await cached(event, context, callback);
+    return await cached(withFullRequestPath(event), context, callback);
   } finally {
     await flushPendingWork();
   }

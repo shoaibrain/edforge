@@ -47,12 +47,13 @@
 
 import axios, { AxiosError } from 'axios';
 import { randomUUID } from 'crypto';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 // ============================================
 // CONFIGURATION
 // ============================================
 
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = process.env.API_BASE_URL || '';
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const OTHER_SCHOOL_ID = process.env.OTHER_SCHOOL_ID || '';
 const ACCOUNT_ID = process.env.ACCOUNT_ID || '';
@@ -165,6 +166,11 @@ async function runStep(
 // ============================================
 
 async function main() {
+  if (!BASE_URL) {
+    console.error('API_BASE_URL is required');
+    process.exit(1);
+  }
+  await requireDevTenant(BASE_URL, TOKEN);
   console.log('='.repeat(62));
   console.log(' Pilot Onboarding Hardening — Smoke Test (PR-PD)');
   console.log('='.repeat(62));

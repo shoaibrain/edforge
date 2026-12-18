@@ -28,6 +28,11 @@ export function feeStructureEntityToDto(entity: FeeStructureEntity): FeeStructur
     isOverride: entity.isOverride ?? false,
     dueDateRule: entity.dueDateRule,
     enrollmentTypes: entity.enrollmentTypes ?? [],
+    ...(entity.priceSchedule?.length
+      ? { priceSchedule: entity.priceSchedule.map(({ feeStructureId, ...price }) => ({ versionId: feeStructureId, ...price })) }
+      : {}),
+    ...(entity.scheduledForFeeStructureId ? { scheduledForFeeStructureId: entity.scheduledForFeeStructureId } : {}),
+    ...(entity.changeReason ? { changeReason: entity.changeReason } : {}),
     createdAt: entity.createdAt,
     updatedAt: entity.updatedAt,
   };

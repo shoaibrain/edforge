@@ -4,8 +4,8 @@
 # THROWAWAY ops script. Will be productized as Sprint 5 T5.11 with proper integration tests.
 #
 # Sequence:
-#   1. assertNotProduction (Saraswati refuse-list)
-#   2. assertWhitelisted (must be one of 3 test tenants)
+#   1. assertNotProduction (EDFORGE_PROTECTED_TENANT_IDS refuse-list)
+#   2. assertWhitelisted (must be listed in EDFORGE_CLEANUP_TENANT_IDS)
 #   3. verify-sbt-state.sh — confirm SBT job ran successfully on this tenant
 #   4. sweep-tenant-rows.ts (dry-run) — show expected delete counts
 #   5. typed confirmation
@@ -25,12 +25,34 @@ set -uo pipefail
 # Safety constants — DO NOT MODIFY
 # ============================================================================
 
-SARASWATI_TENANT_ID="34f49822-ae1d-4188-95f0-04e14bc6c662"
-ALLOWED_TENANTS=(
-  "34392ed6-2e51-4fc8-ae2c-242eb5710e40"  # usbasicfoundationtenant
-  "fc9ea1c1-1cc2-45b3-b8c4-7e953e8e30d7"  # rainshoaiborg
-  "04ce4a00-c39a-4185-afd4-6e764ef44647"  # prodtestadmin
-)
+split_ids() { # trims each comma-separated id and drops empty ones
+  local raw="$1" part
+  IFS=',' read -r -a _parts <<< "$raw"
+  for part in "${_parts[@]:-}"; do
+    part="${part#"${part%%[![:space:]]*}"}"
+    part="${part%"${part##*[![:space:]]}"}"
+    [ -n "$part" ] && printf '%s\n' "$part"
+  done
+  return 0
+}
+PROTECTED_TENANTS=(); while IFS= read -r t; do PROTECTED_TENANTS+=("$t"); done < <(split_ids "${EDFORGE_PROTECTED_TENANT_IDS:-}")
+ALLOWED_TENANTS=(); while IFS= read -r t; do ALLOWED_TENANTS+=("$t"); done < <(split_ids "${EDFORGE_CLEANUP_TENANT_IDS:-}")
+if [ "${#PROTECTED_TENANTS[@]}" -eq 0 ]; then
+  echo "EDFORGE_PROTECTED_TENANT_IDS is not set. It must list the production tenant ids (comma-separated) that must never be touched." >&2
+  exit 2
+fi
+if [ "${#ALLOWED_TENANTS[@]}" -eq 0 ]; then
+  echo "EDFORGE_CLEANUP_TENANT_IDS is not set. It must list the throwaway test tenant ids (comma-separated) this script may act on." >&2
+  exit 2
+fi
+for p in "${PROTECTED_TENANTS[@]}"; do
+  for a in "${ALLOWED_TENANTS[@]}"; do
+    if [ "$p" = "$a" ]; then
+      echo "A tenant id is in both EDFORGE_PROTECTED_TENANT_IDS and EDFORGE_CLEANUP_TENANT_IDS. Fix the lists before running." >&2
+      exit 2
+    fi
+  done
+done
 
 # ============================================================================
 # Args
@@ -44,10 +66,12 @@ if [ -z "$tenantId" ]; then
   exit 2
 fi
 
-if [ "$tenantId" = "$SARASWATI_TENANT_ID" ]; then
-  echo "REFUSED: tenantId is Saraswati. Aborting." >&2
-  exit 3
-fi
+for t in "${PROTECTED_TENANTS[@]}"; do
+  if [ "$t" = "$tenantId" ]; then
+    echo "REFUSED: tenantId is a protected production tenant. Aborting." >&2
+    exit 3
+  fi
+done
 
 found=0
 for t in "${ALLOWED_TENANTS[@]}"; do

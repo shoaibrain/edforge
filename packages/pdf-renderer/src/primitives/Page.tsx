@@ -29,7 +29,13 @@
 import * as React from 'react';
 import { Page as RpdfPage, Image as RpdfImage, View, StyleSheet } from '@react-pdf/renderer';
 import { DEFAULT_MARGINS_MM, DEFAULT_COLORS, DEFAULT_FONT_SIZE } from '../core/theme';
-import { MIXED_SCRIPT_FONT_STACK, type ImageSource } from '../core/fonts';
+import {
+  FONT_FAMILY_SERIF_DEVANAGARI,
+  FONT_FAMILY_SERIF_LATIN,
+  MIXED_SCRIPT_FONT_STACK,
+  type ImageSource,
+  type Typeface,
+} from '../core/fonts';
 
 export type PageSize = 'A4' | 'A5' | 'LETTER';
 export type Orientation = 'portrait' | 'landscape';
@@ -72,6 +78,8 @@ export interface PageProps {
    * `'contain'`. See `LetterheadFit` for details.
    */
   letterheadFit?: LetterheadFit;
+  /** The school's face for text that names no family. Defaults to sans. */
+  typeface?: Typeface;
   children: React.ReactNode;
 }
 
@@ -106,6 +114,7 @@ export const Page: React.FC<PageProps> = ({
   margins = DEFAULT_MARGINS_MM,
   letterheadBackgroundSrc,
   letterheadFit = 'contain',
+  typeface,
   children,
 }) => {
   return (
@@ -114,6 +123,7 @@ export const Page: React.FC<PageProps> = ({
       orientation={orientation}
       style={[
         baseStyles.page,
+        ...(typeface === 'serif' ? [{ fontFamily: [FONT_FAMILY_SERIF_LATIN, FONT_FAMILY_SERIF_DEVANAGARI] }] : []),
         {
           paddingTop: mm(margins.top),
           paddingRight: mm(margins.right),

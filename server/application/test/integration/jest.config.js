@@ -35,7 +35,6 @@ module.exports = {
     '^@app/client-factory(.*)$': '<rootDir>/libs/client-factory/src/$1',
     '^@app/common-utils(.*)$': '<rootDir>/libs/common-utils/src/$1',
     '^@app/http-client(.*)$': '<rootDir>/libs/http-client/src/$1',
-    '^@app/csv-parser(.*)$': '<rootDir>/libs/csv-parser/src/$1',
     '^@app/cache(.*)$': '<rootDir>/libs/cache/src/$1',
     '^@app/aws-mocks(.*)$': '<rootDir>/libs/aws-mocks/src/$1',
     '^@app/test-utils(.*)$': '<rootDir>/libs/test-utils/src/$1',
