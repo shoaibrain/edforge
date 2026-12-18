@@ -258,9 +258,14 @@ every time.
 | 7 | `tags-groups` | #2051, #2072 | none | tags, groups, a student's tags | the one `QA post-deploy` tag created (or reactivated) then archived; rule group previewed, created, read, deleted |
 | 9 | `student-leave` | #2098 | `acadStudentLeave` | the school queue, a student's requests | none |
 | 9a | `notices` | #2102, #2104 | `acadNotices` | manage and reader lists | staff notice scheduled a year ahead, checked hidden, withdrawn |
+| 9c | `ptm` | #2109 | `acadPtm` | meetings list | draft meeting a year ahead, read, then closed |
+| 9d | `guardian-forms` | #2115 | `acadGuardianForms` | forms list | none |
 | 11 | `student-documents` | #2074, #2088, #2103 | none | restore of an unknown document is 404 | none |
 | 13 | `data-export` | #2052, #2073 | none | latest export (404 before the first) | with `--export` only: one full export request |
-| 14 | `record-documents` | #2101 | `acadRecordDocuments` | school documents, expiring list | none |
+| 14 | `record-documents` | #2101, #2116 | `acadRecordDocuments` | school documents, expiring list, the first staff member's documents | none |
+| 15 | `sign-in-config` | #1785 (#2110) | none | public read with no token: only `{ userPoolId, appClientId, region }` (and `migrating`); a bad subdomain is 400 | none |
+| F | `missing-papers` | #2097 | none | students `include=documents` carry `documentTypes` | none |
+| F | `principal-staff` | #2105, #2114 | none | school staff and one staff record, read as the Principal | none |
 | F | `function-only` | #2093, #2079, #2064, #2066, #2068, #2069, #2065 | none | attendance overview (notes `attendanceStreaks`), setup problems (notes `readiness`), fee structures, agreements, finance dashboard | none |
 
 Not covered here, on purpose: offboarding itself (#2052) deletes a tenant and
@@ -268,13 +273,20 @@ is checked with `tenant-lifecycle-lambda.ts` on a throwaway tenant, never on
 the test school; the duplicate-bill guard, termly fees and agreement changes
 write money and are covered by their unit tests and `finance-term-rehearsal`;
 QR scans, library loans and leave requests would mark attendance, lend a copy
-or need a guardian token.
+or need a guardian token; guardian forms and slot bookings need a guardian;
+a principal adding staff would create a sign-in and send an invitation, so
+the principal checks only read. Notices to a tag or group (#2104) add no route
+and are covered by the notice reads.
 
 ### Run it
 
 Same environment as `post-deploy-readonly.ts` (`EDFORGE_API_BASE`,
 `SMOKE_USER_POOL_ID`, `SMOKE_CLIENT_ID`, `SMOKE_USERNAME`, `SMOKE_PASSWORD`,
-`SMOKE_SCHOOL_ID`, `SMOKE_TENANT_NAME`). The user is the test tenant's
+`SMOKE_SCHOOL_ID`, `SMOKE_TENANT_NAME`). Optional: `SMOKE_PRINCIPAL_USERNAME` and
+`SMOKE_PRINCIPAL_PASSWORD` (a Principal of the same tenant; without them the
+principal checks are skipped) and `SMOKE_SUBDOMAIN` (the test tenant's sign-in
+subdomain; a made-up one otherwise, which still answers the default pool).
+The user is the test tenant's
 TenantAdmin; the pack refuses any tenant not tagged `internal-dev` or not
 named `SMOKE_TENANT_NAME`.
 

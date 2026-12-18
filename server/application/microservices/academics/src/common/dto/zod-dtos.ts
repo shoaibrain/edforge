@@ -553,6 +553,14 @@ export class UpdatePeopleTagMembersDtoZ extends createZodDto(sharedTypes.updateP
 export class CreatePeopleGroupDtoZ extends createZodDto(sharedTypes.createPeopleGroupSchema) {}
 export class UpdatePeopleGroupDtoZ extends createZodDto(sharedTypes.updatePeopleGroupSchema) {}
 export class PreviewPeopleGroupDtoZ extends createZodDto(sharedTypes.previewPeopleGroupSchema) {}
+export class PtmSchoolQueryDtoZ extends createZodDto(sharedTypes.ptmSchoolQuerySchema) {}
+export class PtmListQueryDtoZ extends createZodDto(sharedTypes.ptmListQuerySchema) {}
+export class CreatePtmDtoZ extends createZodDto(sharedTypes.createPtmSchema) {}
+export class UpdatePtmDtoZ extends createZodDto(sharedTypes.updatePtmSchema) {}
+export class CreatePtmSlotsDtoZ extends createZodDto(sharedTypes.createPtmSlotsSchema) {}
+export class PtmSlotsQueryDtoZ extends createZodDto(sharedTypes.ptmSlotsQuerySchema) {}
+export class BookPtmSlotDtoZ extends createZodDto(sharedTypes.bookPtmSlotSchema) {}
+export class UpdatePtmSlotDtoZ extends createZodDto(sharedTypes.updatePtmSlotSchema) {}
 export class GuardianFormSchoolQueryDtoZ extends createZodDto(sharedTypes.guardianFormSchoolQuerySchema) {}
 export class GuardianFormListQueryDtoZ extends createZodDto(sharedTypes.guardianFormListQuerySchema) {}
 export class CreateGuardianFormDtoZ extends createZodDto(sharedTypes.createGuardianFormSchema) {}
