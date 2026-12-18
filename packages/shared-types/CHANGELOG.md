@@ -8,7 +8,10 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [0.126.0] — prepared 2026-12-18 (publish is an owner action)
 
-Contracts for batches 4 to 7 (handshake #2200). Additive only; no existing field changes shape.
+Contracts for batches 4 to 7 (handshake #2200). Additive except for the currency change under Changed.
+
+### Changed
+- Finance: `currency` on `createFeeStructureSchema`, `createCreditNoteSchema` and `createBillingAgreementSchema` went from `.default('NPR')` to `.optional()`. The parsed value is now `string | undefined`, not `string`. The service writes the school's own currency when it is omitted, answers 400 `TENANT_CURRENCY_MISMATCH` when a different one is sent, and 503 `TENANT_CURRENCY_UNKNOWN` when the school's currency cannot be read. Consumers that read `currency` from a parsed create body must handle `undefined`.
 
 ### Added
 - Academics: approvals inbox and nudges; guardian forms; student leave; parent-teacher meetings; staff and family messaging (system inbox, preferences, web push, conversations); device events and punches; bus boarding scans and the student `ride` view; student import additions; student document legal hold and replacement.
