@@ -9,7 +9,7 @@ export function maskEmail(email: string | undefined | null): string {
 }
 
 /** Path segments that follow these are secrets (the calendar feed token is its only credential). */
-const SECRET_AFTER = /(\/calendar-feeds\/)[^/]+/g;
+const SECRET_AFTER = /(\/(?:calendar-feeds|public-inquiries)\/)[^/]+/g;
 
 /** A request URL as a log line may carry it: no query string, path secrets masked. */
 export function safeRequestPath(url: string): string {
