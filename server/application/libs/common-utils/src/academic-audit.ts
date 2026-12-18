@@ -21,6 +21,8 @@ export interface AcademicAuditEvent {
   reason?: string;
   /** The logical mutation; a retry with the same id cannot record it twice. */
   mutationId?: string;
+  /** Epoch seconds: DynamoDB TTL removes the row then. Absent: kept, as every other audit row. */
+  ttl?: number;
 }
 
 export interface AcademicAuditChange {
@@ -44,6 +46,7 @@ export interface AcademicAuditRow {
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
   reason?: string;
+  ttl?: number;
 }
 
 export function academicAuditKey(schoolId: string, auditId: string): string {
@@ -90,6 +93,7 @@ export function academicAuditRow(actor: AcademicAuditActor, event: AcademicAudit
     ...(before && { before }),
     ...(after && { after }),
     ...(event.reason && { reason: event.reason }),
+    ...(event.ttl && { ttl: event.ttl }),
   };
 }
 

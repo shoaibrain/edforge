@@ -32,7 +32,7 @@ export const SYSTEM_BODY_MAX = 1000;
 export const SYSTEM_INBOX_PAGE = 50;
 /** Message and inbox rows expire this long after they are written (DynamoDB TTL). */
 export const SYSTEM_MESSAGE_RETENTION_DAYS = 400;
-const expiresAt = (iso: string) => Math.floor(Date.parse(iso) / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400;
+const expiresAt = (iso: string, days = SYSTEM_MESSAGE_RETENTION_DAYS) => Math.floor(Date.parse(iso) / 1000) + Math.min(days, SYSTEM_MESSAGE_RETENTION_DAYS) * 86_400;
 
 export interface SystemMessageInput {
   schoolId: string;
@@ -50,6 +50,8 @@ export interface SystemMessageInput {
   channels?: SystemMessageChannel[];
   /** Hold delivery until then (quiet hours); the outbox sweep sends it. */
   notBefore?: Date;
+  /** Keep the message this many days instead of the default; the inbox shows nothing once it is gone. */
+  retentionDays?: number;
 }
 
 export type SystemSendStatus = 'queued' | 'duplicate' | 'disabled';
@@ -179,7 +181,7 @@ export class SystemMessagesService {
       recipientCount: recipients.length,
       createdAt: now.toISOString(),
       ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
-      ttl: expiresAt(now.toISOString()),
+      ttl: expiresAt(now.toISOString(), input.retentionDays),
     };
     const item = fanoutItem(tenantId, { schoolId: input.schoolId, sendRef: `send:${sendId}`, recipients, channels }, now, notBefore);
     const table = this.ddb.getTableName();
