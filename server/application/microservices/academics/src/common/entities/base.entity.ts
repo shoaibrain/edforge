@@ -90,6 +90,8 @@ export type EntityType =
   // ACAD-9.B02 — a school's approved absence text; a guardian's recorded consent per channel
   | 'ABSENCE_TEMPLATE'
   | 'MESSAGE_CONSENT'
+  | 'WA_QUEUE'
+  | 'WA_DONE'
   // #1779 — a school notice; one reader's read/acknowledge receipt
   | 'NOTICE'
   | 'NOTICE_READ'
@@ -575,6 +577,20 @@ export const EntityKeyBuilder = {
   systemInboxPrefix: (party: string, schoolId: string): string => {
     warnIfMissing('systemInboxPrefix', { party, schoolId });
     return `SYS_INBOX#${party}#${schoolId}#`;
+  },
+  /** #1798 — a family waiting on the WhatsApp tap queue, newest first. */
+  waQueue: (schoolId: string, at: string, sendId: string, party: string): string => {
+    warnIfMissing('waQueue', { schoolId, at, sendId, party });
+    return `WA_QUEUE#${schoolId}#${String(9_999_999_999_999 - Date.parse(at)).padStart(13, '0')}#${sendId}#${party}`;
+  },
+  waQueuePrefix: (schoolId: string): string => {
+    warnIfMissing('waQueuePrefix', { schoolId });
+    return `WA_QUEUE#${schoolId}#`;
+  },
+  /** #1798 — what staff did with a queued family (kept so a repeat tap changes nothing). */
+  waDone: (schoolId: string, sendId: string, party: string): string => {
+    warnIfMissing('waDone', { schoolId, sendId, party });
+    return `WA_DONE#${schoolId}#${sendId}#${party}`;
   },
   /** #1798 — a conversation (direct or group) at a school. */
   conversation: (schoolId: string, conversationId: string): string => {
