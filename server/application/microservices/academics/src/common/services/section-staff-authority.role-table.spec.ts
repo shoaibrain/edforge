@@ -13,6 +13,7 @@ import { SectionStaffAuthorityService } from './section-staff-authority.service'
 import { DataScopeService } from './data-scope.service';
 import { ClassworkController } from '../../classwork/classwork.controller';
 import { DiaryController } from '../../diary/diary.controller';
+import { LessonLogController } from '../../lesson-log/lesson-log.controller';
 import { ClassworkService } from '../../classwork/classwork.service';
 import { GradesController } from '../../grades/grades.controller';
 import { GradesService } from '../../grades/grades.service';
@@ -329,13 +330,13 @@ describe('section-staff write authority (ACAD-4.B01)', () => {
  * defaults; on a classroom they do not staff it adds nobody.
  */
 describe('section-staff grant on every decorated route (ACAD-4.B01, ACAD-REVIEW-37)', () => {
-  const controllers = [ClassworkController, ClassworkAttachmentsController, GradesController, SectionAttendanceController, DiaryController];
+  const controllers = [ClassworkController, ClassworkAttachmentsController, GradesController, SectionAttendanceController, DiaryController, LessonLogController];
   const decorated = controllers.flatMap((controller) => routesOf(controller)
     .filter((r) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, r.handler))
     .map((r) => [`${r.method} ${r.path} (${controller.name}.${r.name})`, controller, r.handler] as const));
 
-  it('covers all 20 decorated handlers', () => {
-    expect(decorated).toHaveLength(20);
+  it('covers all 23 decorated handlers', () => {
+    expect(decorated).toHaveLength(23);
   });
 
   const run = (flags: Record<string, string>, controller: (typeof controllers)[number], handler: (...args: never[]) => unknown, sectionId: string) => {

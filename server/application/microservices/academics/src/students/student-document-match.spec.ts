@@ -103,10 +103,14 @@ describe('StudentDocumentMatchService', () => {
     expect(out).toMatchObject({ matched: 1, needsReview: 2 });
   });
 
-  it('a type the caller may not add is not proposed: a vice principal gets no medical match', async () => {
+  it('a type the caller may not add is not proposed, but still makes the name ambiguous: a vice principal gets no medical match', async () => {
     flags({ acadStudentDocuments: 'on' });
-    const out = await build('VicePrincipal').svc.match(SCHOOL, files('ADM1234_medical.pdf', 'ADM1234_TC.pdf'), ctx);
-    expect(out.items.map((i) => [i.status, i.documentType])).toEqual([['no_type', undefined], ['matched', 'transfer_certificate']]);
+    const out = await build('VicePrincipal').svc.match(SCHOOL, files('ADM1234_medical.pdf', 'ADM1234_TC.pdf', 'ADM1234_medical_TC.pdf'), ctx);
+    expect(out.items.map((i) => [i.status, i.documentType, i.typeCandidates])).toEqual([
+      ['no_type', undefined, undefined],
+      ['matched', 'transfer_certificate', undefined],
+      ['no_type', undefined, ['transfer_certificate']],
+    ]);
   });
 });
 
