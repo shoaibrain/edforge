@@ -195,8 +195,8 @@ export const invigilationRosterQuerySchema = z
   .refine((q) => !q.from || !q.to || q.from <= q.to, { message: 'from must not be after to', path: ['to'] });
 export type InvigilationRosterQueryDto = z.infer<typeof invigilationRosterQuerySchema>;
 
-/** #1932 C1.5 — print a classroom's grade-sheets for one exam, a batch at a time. */
-export const GRADE_SHEET_BATCH_MAX = 20;
+/** #1932 C1.5 — print a classroom's grade-sheets for one exam, a batch at a time. One issue takes ~5.5 s on prod, so 5 stays under API Gateway's 29 s. */
+export const GRADE_SHEET_BATCH_MAX = 5;
 export const bulkGradeSheetsSchema = z.object({
   examId: z.string().uuid(),
   /** How many new sheets this call may issue (each issue renders and stores a PDF). */
