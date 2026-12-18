@@ -316,6 +316,7 @@ describe('IssuedDocumentsService', () => {
       expect(doc.content).toMatchObject({ kind: 'grade_sheet', format: 'see', gradeLevel: '10', gpa: 3.6, student: { name: 'Asha Rai', studentNumber: 'S-1' } });
       expect(doc.content.student.admissionDate).toBeUndefined();
       expect(doc.look.docType).toBe('SEE_GRADE_SHEET');
+      expect(doc.resultCardId).toBe(RC);
     });
 
     it('a transcript prints every year with the cumulative GPA on the TRANSCRIPT template', async () => {
