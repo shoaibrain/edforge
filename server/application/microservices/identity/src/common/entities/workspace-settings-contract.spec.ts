@@ -41,6 +41,17 @@ describe('Workspace Settings API Contract', () => {
     });
   });
 
+  describe('default attendance policy follows the archetype (Lane H F3)', () => {
+    it.each([
+      ['PABSON', 'daily_presence'],
+      ['GENERIC', 'per_section_granular'],
+      ['generic', 'per_section_granular'],
+      [undefined, 'daily_presence'],
+    ])('archetype %s seeds %s', (archetype, expected) => {
+      expect(createDefaultWorkspaceSettings(tenantId, orgName, createdBy, 'USA', archetype).policies.defaultAttendancePolicy).toBe(expected);
+    });
+  });
+
   describe('USA tenant settings response', () => {
     it('should contain US-specific regional values', () => {
       const settings = createDefaultWorkspaceSettings(tenantId, orgName, createdBy, 'USA');
