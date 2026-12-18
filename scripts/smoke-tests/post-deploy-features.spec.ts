@@ -96,12 +96,12 @@ describe('post-deploy feature pack', () => {
     expect(did('PATCH', /\/inquiries\/[0-9a-f-]{36}\?/)).toBe(true);
     expect(did('PATCH', /\/notices\/[0-9a-f-]{36}\?/)).toBe(true);
     expect(did('PATCH', /\/ptm\/[0-9a-f-]{36}\?/)).toBe(true);
+    expect(calls.find((c) => c.method === 'PATCH' && /\/ptm\//.test(c.url))?.body).toMatchObject({ title: expect.stringContaining('retired') });
     expect(calls.find((c) => c.method === 'POST' && /\/ptm\?/.test(c.url))?.body).toMatchObject({ open: false, date: '2027-12-17' });
     const bodies = calls.filter((c) => c.method !== 'GET').map((c) => c.body as Record<string, unknown> | undefined);
     expect(bodies.find((b) => b?.status === 'archived')).toBeDefined();
     expect(bodies.find((b) => b?.stage === 'lost')).toBeDefined();
     expect(bodies.find((b) => b?.action === 'withdraw')).toBeDefined();
-    expect(bodies.find((b) => b?.action === 'close')).toBeDefined();
     expect(bodies.find((b) => b?.isActive === false)).toBeDefined();
     const notice = bodies.find((b) => b?.audience === 'staff');
     expect(notice).toMatchObject({ publish: true, publishAt: '2027-12-17T00:00:00.000Z' });
