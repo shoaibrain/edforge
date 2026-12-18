@@ -468,7 +468,7 @@ describe('failed build log tail', () => {
 
   it('redacts service hostnames, pool ids, uuids and jwts from every comment', () => {
     const text = [
-      'ApiUrl = https://abc123def4.execute-api.ap-south-1.amazonaws.com/prod/',
+      'ApiUrl = https://example.execute-api.ap-south-1.amazonaws.com/prod/',
       'login pilot.auth.ap-south-1.amazoncognito.com pool ap-south-1_AbCdEf123',
       'cdn d111111abcdef8.cloudfront.net tenant 3f2b9c1e-8a4d-4c1b-9e2f-0a1b2c3d4e5f',
       'jwt eyJhbGciOiJI.eyJzdWIiOiIx.sig school saraswati.edforge.app www.edforge.app',

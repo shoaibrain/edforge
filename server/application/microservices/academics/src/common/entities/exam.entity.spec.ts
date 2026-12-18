@@ -11,8 +11,8 @@
 import { createExamEntity, refreshExamGsi2sk, Exam } from './exam.entity';
 
 describe('Exam entity (A.3.2)', () => {
-  const TID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
-  const SID = '4209e3d8-d2e2-4e0e-9961-790341c264f4';
+  const TID = '11111111-1111-4111-8111-000000000003';
+  const SID = '11111111-1111-4111-8111-000000000009';
   const EID = '99999999-9999-9999-9999-999999999999';
 
   function buildData(): Omit<Exam, 'tenantId' | 'entityKey' | 'entityType' | 'examId' | 'schoolId' | 'gsi1pk' | 'gsi1sk' | 'gsi2pk' | 'gsi2sk'> {

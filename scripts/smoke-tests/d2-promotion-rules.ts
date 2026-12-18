@@ -41,6 +41,7 @@
  * Exit codes: 0 = all green, 1 = one or more checks failed, 2 = config error.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.PROD_ADMIN_TOKEN ?? '';
@@ -49,8 +50,7 @@ const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
 const GRADE_LEVEL = process.env.GRADE_LEVEL ?? '99';
 const ARCHETYPE_ID = process.env.ARCHETYPE_ID ?? 'PABSON';
 const BASE_URL =
-  process.env.API_BASE_URL ??
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('API_BASE_URL');
 
 const fails: string[] = [];
 function check(name: string, ok: boolean, detail?: unknown) {

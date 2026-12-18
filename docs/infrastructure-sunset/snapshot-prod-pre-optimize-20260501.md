@@ -1,7 +1,7 @@
 ---
 title: EdForge Production Pre-Optimize Snapshot (T2.1 + T2.8)
 date: 2026-05-01
-account: 257526644020 (EdForge-Production)
+account: 000000000000 (EdForge-Production)
 region: ap-south-1
 profile: prod
 captured-by: Sprint 2 read-only authorization, ReadOnlyAccess attached to edforge-prod-deployer
@@ -12,8 +12,8 @@ purpose: Rollback reference for Sprints 5/6 optimization. Captures pre-change st
 
 ```
 $ AWS_PROFILE=prod aws sts get-caller-identity
-Account: 257526644020
-Arn:     arn:aws:iam::257526644020:user/edforge-prod-deployer
+Account: 000000000000
+Arn:     arn:aws:iam::000000000000:user/edforge-prod-deployer
 Region:  ap-south-1
 ```
 
@@ -86,7 +86,7 @@ Three NAT gateways, three EIPs. **These three public IPs are what any IEMIS / pa
 Per audit, this REST API is the target of the NLB→ALB→ECS chain. Sprint 6's NLB elimination is deferred (Phase 4) because it requires migrating to API Gateway HTTP API, which forces a Lambda authorizer payload-format rewrite.
 
 Control Plane API (separate, AdminWeb):
-- ControlPlaneApiUrl: `https://qh3movj8yh.execute-api.ap-south-1.amazonaws.com/`
+- ControlPlaneApiUrl: `https://<api-id>.execute-api.ap-south-1.amazonaws.com/`
 
 # 5. ECS
 
@@ -101,7 +101,7 @@ Control Plane API (separate, AdminWeb):
 
 Total: **6 tasks** running on Fargate. Sprint 6 (T6.8) will reduce identity and rproxy from 2→1.
 
-## 5.2 Cluster `prod-advanced-257526644020` (V1_DEFERRED)
+## 5.2 Cluster `prod-advanced-000000000000` (V1_DEFERRED)
 
 **0 services.** Cluster is deployed via `tenant-template-stack-advanced` but no services are scheduled — the V1_DEFERRED state holds at the workload level. **Note for future V1+:** the cluster itself does deploy, contrary to a strict reading of the audit's "synthesized but not deployed" wording.
 
@@ -149,7 +149,7 @@ Three pools currently in production:
 | academics | NestJS academics service container |
 | finance | NestJS finance service container |
 | rproxy | NGINX reverse proxy container |
-| cdk-hnb659fds-container-assets-257526644020-ap-south-1 | CDK asset staging |
+| cdk-hnb659fds-container-assets-000000000000-ap-south-1 | CDK asset staging |
 
 No lifecycle policies set on any repo. Sprint 5 (T5.3) adds the 10-image-keep policy.
 
@@ -188,6 +188,6 @@ vpc-endpoints.json     vpcs.json                   cfn-outputs/
 
 1. **Three tenants in production**, not one as audit assumed (3 distinct UUIDs in `SETTINGS#WORKSPACE` rows of `edforge-identity-basic`). One tenant's METADATA may be in a different shape than the audit assumed. Worth investigating whether all three are pilot schools or if one is a test residue. **Action: T2.2 confirms data is real; bulk-scan to enumerate METADATA shape was deliberately not run** — operator can decide whether to investigate further.
 2. **TenantMappingTable shows 2 items**, but identity table shows 3 distinct tenants. Off-by-one. Possible explanations: (a) one tenant is registered in identity but never went through TenantMapping write path; (b) audit's "1 row per tenant" model was wrong. Not blocking but worth a 5-minute investigation.
-3. **Advanced cluster is deployed but unused**: `prod-advanced-257526644020` exists with 0 services. Cost impact: ~$0 (no Fargate tasks). Future cleanup item.
+3. **Advanced cluster is deployed but unused**: `prod-advanced-000000000000` exists with 0 services. Cost impact: ~$0 (no Fargate tasks). Future cleanup item.
 4. **PITR is on for every table.** Excellent.
 5. **Sprint 1 follow-up**: cleanup.sh DDB delete pass needs a glob for the auto-generated TenantMapping name (see §6.1).

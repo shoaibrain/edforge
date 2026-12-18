@@ -86,6 +86,20 @@ describe('AttendancePolicyResolverService.resolveEffectivePolicy', () => {
     expect(r.modeSource).toBe('archetype');
   });
 
+  it('#1661 strict (attendance writes): a failed school-config or archetype read throws, never a default', async () => {
+    h.identityClient.getSchoolConfiguration.mockRejectedValue(new Error('timeout'));
+    h.reader.getArchetype.mockResolvedValue('GENERIC');
+    await expect(h.service.resolveEffectivePolicy('sch', ctx, { strict: true })).rejects.toThrow('timeout');
+
+    h.identityClient.getSchoolConfiguration.mockResolvedValue({ attendancePolicy: 'daily' });
+    h.reader.getArchetype.mockRejectedValue(new Error('denied'));
+    await expect(h.service.resolveEffectivePolicy('sch', ctx, { strict: true })).rejects.toThrow('denied');
+
+    h.reader.getArchetype.mockResolvedValue('GENERIC');
+    h.identityClient.getSchoolConfiguration.mockResolvedValue(null); // no config is an answer, not a failure
+    await expect(h.service.resolveEffectivePolicy('sch', ctx, { strict: true })).resolves.toMatchObject({ effectiveMode: 'per_section_granular' });
+  });
+
   it('returns the researched platform counting policy', async () => {
     h.identityClient.getSchoolConfiguration.mockResolvedValue(null);
     h.reader.getArchetype.mockResolvedValue('PABSON');
@@ -96,5 +110,23 @@ describe('AttendancePolicyResolverService.resolveEffectivePolicy', () => {
     expect(r.countingPolicy.attendingCategories).toEqual(['present', 'late', 'tardy', 'remote', 'early_departure']);
     expect(r.countingPolicy.excusedTreatment).toBe('absent_for_rate');
     expect(r.countingPolicy.chronicCountsExcused).toBe(true);
+  });
+
+  it('#1791: a school counting choice applies over the archetype default and report the school as source', async () => {
+    h.identityClient.getSchoolConfiguration.mockResolvedValue({ attendanceCounting: { excusedTreatment: 'present_for_rate', halfDayWeight: 1 } });
+    h.reader.getArchetype.mockResolvedValue('PABSON');
+    const r = await h.service.resolveEffectivePolicy('sch', ctx);
+    expect(r.countingSource).toBe('school');
+    expect(r.countingPolicy.excusedTreatment).toBe('present_for_rate');
+    expect(r.countingPolicy.partialDayWeights.half_day).toBe(1);
+  });
+
+  it('#1791: no school choice keeps the archetype counting policy', async () => {
+    h.identityClient.getSchoolConfiguration.mockResolvedValue({ attendanceCounting: {} });
+    h.reader.getArchetype.mockResolvedValue('PABSON');
+    const r = await h.service.resolveEffectivePolicy('sch', ctx);
+    expect(r.countingSource).toBe('archetype');
+    expect(r.countingPolicy.excusedTreatment).toBe('absent_for_rate');
+    expect(r.countingPolicy.partialDayWeights.half_day).toBe(0.5);
   });
 });

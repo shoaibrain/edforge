@@ -17,6 +17,7 @@
  */
 
 import {
+  Inject,
   Injectable,
   Optional,
   CanActivate,
@@ -34,6 +35,7 @@ import {
 import { IdentityClientService } from '../services/identity-client.service';
 import { AuditLoggerService } from '@app/logger';
 import { SECTION_STAFF_WRITE_KEY } from '../decorators/section-staff-write.decorator';
+import { RESIDENCE_WARDEN_AUTHORITY, RESIDENCE_WARDEN_ACCESS_KEY, type ResidenceWardenAuthority } from '../decorators/residence-warden-access.decorator';
 import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
 import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
 import { DataScopeService } from '../services/data-scope.service';
@@ -100,6 +102,7 @@ export class PermissionGuard implements CanActivate {
     private readonly identityClient: IdentityClientService,
     @Optional() private readonly sectionStaff?: SectionStaffAuthorityService,
     @Optional() private readonly dataScope?: DataScopeService,
+    @Optional() @Inject(RESIDENCE_WARDEN_AUTHORITY) private readonly wardens?: ResidenceWardenAuthority,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -180,8 +183,11 @@ export class PermissionGuard implements CanActivate {
         `${cached.allowed ? 'ALLOW' : 'DENY'}: cache=HIT userId=${user.userId} ${permission.resource}:${permission.action} schoolId=${schoolId}`,
       );
       if (!cached.allowed) {
+        // A grant below lets a write through; an archived school refuses it first, as on the uncached path.
+        if (isWrite) await this.assertSchoolNotArchived(user.userId, permission, schoolId, httpContextFor());
         if (await this.sectionStaffGrants(context, request, schoolId)) return true;
         if (await this.portalTimetableGrants(context, request, schoolId)) return true;
+        if (await this.wardenGrants(context, request, schoolId)) return true;
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -217,6 +223,7 @@ export class PermissionGuard implements CanActivate {
     if (!result.allowed) {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
       if (await this.portalTimetableGrants(context, request, schoolId)) return true;
+      if (await this.wardenGrants(context, request, schoolId)) return true;
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -284,6 +291,25 @@ export class PermissionGuard implements CanActivate {
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       });
       return scope.type === 'student';
+    } catch {
+      return false;
+    }
+  }
+
+  /** #1947: a refused request on a `@ResidenceWardenAccess()` route, granted to a warden of a residence at the school. */
+  private async wardenGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    if (!this.wardens) return false;
+    if (!this.reflector.getAllAndOverride<boolean>(RESIDENCE_WARDEN_ACCESS_KEY, [context.getHandler(), context.getClass()])) return false;
+    const user = request.user;
+    try {
+      return await this.wardens.grants({
+        tenantId: user.tenantId,
+        userId: user.userId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      }, schoolId);
     } catch {
       return false;
     }

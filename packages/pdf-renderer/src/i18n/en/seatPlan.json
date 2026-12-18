@@ -1,0 +1,10 @@
+{
+  "title": "Seat Plan",
+  "date": "Date",
+  "room": "Room",
+  "class": "Class",
+  "students": "Students",
+  "seat": "Seat",
+  "studentNumber": "Student ID",
+  "name": "Name"
+}
