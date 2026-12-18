@@ -48,6 +48,7 @@ import { SystemMessagesFlagGuard } from '../messaging/system/system-messages-fla
 import { TransportModule } from '../transport/transport.module';
 import { BusAlertsService } from '../transport/bus-alerts.service';
 import { TransportService } from '../transport/transport.service';
+import { TransportFeesService } from '../transport/transport-fees.service';
 import { TransportController } from '../transport/transport.controller';
 import { FinanceFeeReader } from '../transport/finance-fee-reader';
 import { BusTrackingService } from '../transport/bus-tracking.service';
@@ -83,6 +84,7 @@ import { ResultPapersService } from '../issued-documents/result-papers.service';
 import { IssuedDocumentsController } from '../issued-documents/issued-documents.controller';
 import { IdCardsService } from '../issued-documents/id-cards.service';
 import { GradeSheetBatchService } from '../issued-documents/grade-sheet-batch.service';
+import { GradeSheetMergeService } from '../issued-documents/grade-sheet-merge.service';
 import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from '../issued-documents/id-cards.controller';
 import { InvigilationRosterService } from '../issued-documents/invigilation-roster.service';
 import { SeatPlanService } from '../issued-documents/seat-plan.service';
@@ -835,9 +837,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('TransportModule provides the transport service with its scope, audit, identity and finance readers (#1935)', () => {
       const providers = getModuleProviders(TransportModule);
-      for (const dep of [TransportService, FinanceFeeReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
+      for (const dep of [TransportService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(TransportController);
-      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader]);
+      expect(Reflect.getMetadata('design:paramtypes', TransportService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceFeeReader, TransportFeesService]);
     });
 
     it('TransportModule provides live bus location with its scope, audit and identity readers (#1935 C4.8)', () => {
@@ -924,6 +926,16 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', GradeSheetBatchService);
       expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdCardsService, ResultPapersService, IssuedDocumentsService]);
       for (const dep of deps) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the merged class grade-sheets (#1932)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', GradeSheetMergeService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdCardsService, ResultPapersService, DocumentObjectStorage, AcademicAuditService]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
     });
 
     it('IssuedDocumentsModule provides every dependency of the staff ID cards service (#1777)', () => {

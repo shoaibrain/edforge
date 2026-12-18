@@ -73,6 +73,7 @@ export const ACADEMIC_FLAGS = {
   acadGuardianLinkGrant: 'academics',
   acadTransport: 'academics',
   acadBusTracking: 'academics',
+  acadTransportFees: 'academics',
   acadQrScan: 'academics',
   acadDevices: 'academics',
   acadLibrary: 'academics',
