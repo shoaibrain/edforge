@@ -21,6 +21,7 @@ const BASE = env('BASE');
 const TA = env('TA');
 const TB = env('TB');
 const MARK = env('MARK');
+const SA = env('SA');
 const SB = env('SB');
 const TENANT_B = env('TENANT_B');
 // The sweep sends every DELETE in the spec, so it never runs against a real stage.
@@ -94,6 +95,11 @@ async function main(): Promise<void> {
   // Positive control: B sees its own marker, so a missing marker in A's responses means something.
   const unreadable = before.filter((b) => !b.split(' ')[1].startsWith('2') || !b.includes(MARK));
   if (unreadable.length) throw new Error(`B cannot read its own fixtures: ${unreadable.map((u) => u.slice(0, 120)).join('; ')}`);
+  // Reachability control: if the gateway stopped routing (a catch-all that does not
+  // match, a missing authorizer), every call below would come back 403/404 and the
+  // sweep would pass while testing nothing.
+  const own = await call('get', `/schools/${SA}`, TA);
+  if (own.status >= 300) throw new Error(`A cannot read its own school through the gateway: ${own.status} ${own.body.slice(0, 200)}`);
 
   const ops: { method: Method; path: string; url: string; realIds: boolean }[] = [];
   for (const [path, item] of Object.entries<Record<string, unknown>>(spec.paths)) {
@@ -136,7 +142,9 @@ async function main(): Promise<void> {
   for (const e of serverErrors) console.log(`WARN  server error: ${e}`);
   for (const l of leaks) console.log(`FAIL  B's data in a response to A: ${l}`);
   for (const c of changed) console.log(`FAIL  B's fixture changed or gone after the sweep: ${c}`);
-  const ok = leaks.length === 0 && changed.length === 0 && ops.length === total - EXCLUDED.size;
+  const reached = ops.length - (statuses.get(403) ?? 0) - (statuses.get(404) ?? 0);
+  if (reached === 0) console.log('FAIL  every operation returned 403/404: the gateway did not route the sweep');
+  const ok = leaks.length === 0 && changed.length === 0 && reached > 0 && ops.length === total - EXCLUDED.size;
   console.log(ok ? 'ok    route sweep: no cross-tenant read or write' : 'FAIL  route sweep');
   process.exit(ok ? 0 : 1);
 }

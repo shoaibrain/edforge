@@ -25,6 +25,7 @@ import { FinanceReconciliation, parseTenantList } from "../finance-reconciliatio
 import { FinanceErrorRateAlarm } from "./finance-alarms";
 import { CoreIamAlarm } from "./core-iam-alarm";
 import { CoreReconcile } from "../core-reconcile/core-reconcile";
+import { PlatformHealthCheck } from "../platform-health/platform-health";
 import { AcademicReconcile, AcademicReconcileAlarm } from "./academic-reconcile";
 import type { AuthClaimCheck } from "../utilities/auth-claim-check";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
@@ -37,6 +38,8 @@ import { ContainerInfo } from "../interfaces/container-info";
 export const CORE_FLAGS_PARAM_PREFIX = "/edforge/core-flags";
 /** Must equal GATEWAY_SECRETS_PREFIX in finance gateway-secrets.service.ts. */
 export const GATEWAY_SECRETS_PARAM_PREFIX = "/edforge/payment-gateways";
+/** Must equal VAPID_PARAM_NAME in academics messaging/push/vapid-keys.ts. */
+export const VAPID_PARAM_NAME = "/edforge/messaging/vapid";
 import { EcsDynamoDB } from "./ecs-dynamodb";
 import { PLATFORM_TABLE_NAME, platformTenantReadStatement } from "../bootstrap-template/platform-table";
 import { CognitoPostAuthTrigger } from "../auth-events/cognito-post-auth-trigger";
@@ -154,6 +157,11 @@ export class TenantTemplateStack extends cdk.Stack {
     // signal feeds the alarm above.
     new CoreReconcile(this, "CoreReconcile", { tier: props.tier, userPool: identityProvider.tenantUserPool });
 
+    // #1522 B — nightly read-only check of SQS triggers and tables; emails the operator topic, adds no alarm.
+    if (process.env.CDK_PARAM_OPERATOR_TOPIC_ARN) {
+      new PlatformHealthCheck(this, "PlatformHealthCheck", { tier: props.tier, operatorTopicArn: process.env.CDK_PARAM_OPERATOR_TOPIC_ARN });
+    }
+
     // Deploy services configured in service-info.json
     {
       const data = fs.readFileSync(
@@ -195,7 +203,7 @@ export class TenantTemplateStack extends cdk.Stack {
           code: lambda.Code.fromAsset(this.lambdaAssetPath("layers/sharp")),
           compatibleRuntimes: [lambda.Runtime.NODEJS_22_X],
           compatibleArchitectures: [lambda.Architecture.X86_64],
-          description: "sharp (linux-x64) for the finance logo optimiser",
+          description: "sharp (linux-x64) for the finance logo optimiser and identity profile photos",
         });
         const jobDeadLetterQueues: Record<string, sqs.IQueue> = {};
         const jobQueues: Record<string, sqs.IQueue> = {};
@@ -221,7 +229,7 @@ export class TenantTemplateStack extends cdk.Stack {
               },
               cdk.Fn.importValue(API_B_URL_EXPORT),
             ),
-            layers: info.name === "finance" ? [sharpLayer] : undefined,
+            layers: TenantTemplateStack.usesSharp(info.name) ? [sharpLayer] : undefined,
             logRetention: serviceLogRetention(info.name),
           });
           // C2.5 — API-B reaches the function through a stage variable, which
@@ -339,6 +347,19 @@ export class TenantTemplateStack extends cdk.Stack {
             jobs.queue.grantConsumeMessages(worker.role);
             serviceErrorFunctions.academicsworker = worker.fn;
             worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(jobs.queue, { batchSize: 1, maxConcurrency: 2, reportBatchItemFailures: true, enabled: true }));
+            // #1798 — message delivery has its own queue and its own mapping on
+            // this worker, so a 900 s import never holds up a send. Not a new
+            // function: the functions-errors alarm has no free metric slot.
+            // Visibility must cover the worker's timeout, hence workerTimeout.
+            const messaging = new ServiceJobsQueue(this, "MessagingQueue", { serviceName: "messaging", tier: props.tier, workerTimeout });
+            jobDeadLetterQueues.messaging = messaging.deadLetterQueue;
+            jobQueues.messaging = messaging.queue;
+            messaging.queue.grantConsumeMessages(worker.role);
+            messaging.queue.grantSendMessages(worker.role);
+            messaging.queue.grantSendMessages(svc.role);
+            worker.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl);
+            svc.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl);
+            worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(messaging.queue, { batchSize: 10, maxConcurrency: 5, reportBatchItemFailures: true, enabled: true }));
             TenantTemplateStack.scheduleOutboxSweep(this, worker.fn, props.tier);
             // ACAD-10.B02 — nightly read-only academic reconciliation, on its own read-only role.
             const academicReconcile = new AcademicReconcile(this, "AcademicReconcile", {
@@ -858,6 +879,7 @@ export class TenantTemplateStack extends cdk.Stack {
           ],
         })
       );
+      TenantTemplateStack.grantPhotoUploadAccess(abacRole, pdfAssetsBucketName);
       info.environment = info.environment || {};
       info.environment.PDF_ASSETS_BUCKET = pdfAssetsBucketName;
       TenantTemplateStack.grantDocumentsAccess(abacRole, info, stack.account, stack.region);
@@ -916,6 +938,7 @@ export class TenantTemplateStack extends cdk.Stack {
     TenantTemplateStack.applyIdentitySchoolPurgeGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyAcademicsFinanceReadGrant(this, info, abacRole, tier);
     TenantTemplateStack.applyPlatformPlanReadGrant(this, info, abacRole);
+    TenantTemplateStack.applyDataExportDownloadGrant(this, info, abacRole);
 
     // Add environment variables for TokenVendingMachine
     info.environment = info.environment || {};
@@ -932,6 +955,29 @@ export class TenantTemplateStack extends cdk.Stack {
    * Cost-redesign C1.6 — the AdditionalPolicy JSON from service-info with the
    * tenant pool id substituted. Shared by the ECS task role and the Lambda role.
    */
+  /** The HTTP functions that get the sharp layer: finance (logo optimiser) and identity (#1777 profile photos). */
+  static usesSharp(serviceName: string): boolean {
+    return serviceName === "finance" || serviceName === "identity";
+  }
+
+  /**
+   * #1777 — profile photos are uploaded under `photo-upload/<tenant>/` on the
+   * PDF-assets bucket, then checked and saved under `tenants/<tenant>/` by
+   * identity. A bucket lifecycle rule expires the upload prefix after a day
+   * (the role cannot delete, so the original bytes do not stay). Tag-scoped
+   * to the caller's tenant, like every other grant on this bucket; no delete,
+   * no list, no tagging.
+   */
+  static grantPhotoUploadAccess(abacRole: iam.Role, pdfAssetsBucketName: string): void {
+    abacRole.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['s3:PutObject', 's3:GetObject'],
+        resources: [`arn:aws:s3:::${pdfAssetsBucketName}/photo-upload/\${aws:PrincipalTag/tenant}/*`],
+      }),
+    );
+  }
+
   /**
    * Document storage (#1842): identity (staff and school papers) and
    * academics (student papers) read and write the documents bucket with
@@ -1101,6 +1147,15 @@ export class TenantTemplateStack extends cdk.Stack {
           effect: iam.Effect.ALLOW,
           actions: ["dynamodb:GetItem"],
           resources: [opts.identityTableArn],
+        })
+      );
+      // #1798 — the push sender reads the platform's VAPID key pair (one SecureString,
+      // AWS managed key). The owner creates it once; this stack never writes it.
+      opts.role.addToPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["ssm:GetParameter"],
+          resources: [`arn:aws:ssm:${stack.region}:${stack.account}:parameter${VAPID_PARAM_NAME}`],
         })
       );
     }
@@ -1424,6 +1479,27 @@ export class TenantTemplateStack extends cdk.Stack {
     );
     info.environment = info.environment || ({} as ContainerInfo['environment']);
     info.environment.PLATFORM_TABLE_NAME = PLATFORM_TABLE_NAME;
+  }
+
+  /**
+   * #1981 sibling — identity signs the download link for a school's own data
+   * export with the caller's TVM session: GetObject only, only under
+   * `tenants/${aws:PrincipalTag/tenant}/data-export/` in the pdfs bucket, so a
+   * link can never reach another tenant's archive or the offboarding ones.
+   * The export function in controlplane-stack writes those objects. No-op for
+   * academics and finance.
+   */
+  static applyDataExportDownloadGrant(scope: Construct, info: ContainerInfo, abacRole: iam.IRole): void {
+    if (info.name !== 'identity') return;
+    const stack = cdk.Stack.of(scope);
+    const bucket = `edforge-pdfs-${stack.account}-${stack.region}`;
+    abacRole.addToPrincipalPolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['s3:GetObject'],
+      resources: [`arn:aws:s3:::${bucket}/tenants/\${aws:PrincipalTag/tenant}/data-export/*`],
+    }));
+    info.environment = info.environment || ({} as ContainerInfo['environment']);
+    info.environment.DATA_EXPORT_BUCKET = bucket;
   }
 
   /**

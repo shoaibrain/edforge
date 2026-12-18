@@ -141,6 +141,7 @@ export class EventDlqStack extends Construct {
     this.dlqProcessor.addEventSource(new lambdaEventSources.SqsEventSource(this.deadLetterQueue, {
       batchSize: 5,
       maxBatchingWindow: cdk.Duration.seconds(10),
+      enabled: true,
     }));
 
     // =========================================================
