@@ -48,9 +48,10 @@
     "prepublishOnly": "npm run clean && npm run build"
   },
   "dependencies": {
-    "@aibrains/shared-types": "^0.123.0",
+    "@aibrains/shared-types": "^0.125.0",
     "@react-pdf/renderer": "^3.4.5",
-    "pdf-lib": "^1.17.1"
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4"
   },
   "peerDependencies": {
     "react": ">=18.0.0 <20.0.0"
@@ -58,8 +59,11 @@
   "devDependencies": {
     "@fontsource/noto-sans": "^5.2.10",
     "@fontsource/noto-sans-devanagari": "^5.2.8",
+    "@fontsource/noto-serif": "^5.3.1",
+    "@fontsource/noto-serif-devanagari": "^5.3.1",
     "@types/jest": "^29.5.0",
     "@types/node": "^20.0.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.29",
     "@types/react-test-renderer": "^18.3.1",
     "jest": "^29.7.0",

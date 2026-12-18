@@ -21,6 +21,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
 import { StudentsService, StudentProfileDto } from './students.service';
 import type { StudentPresenceDto } from './student-presence';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
@@ -55,15 +57,33 @@ import {
   StudentMergeResultDto,
   studentTestRecordSchema,
   genericStudentImportSchema,
+  importUndoSchema,
+  type ImportUndoResultDto,
   GenericImportResultDto,
   GenericImportJobAckDto,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ, GenericStudentImportDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ, GenericStudentImportDtoZ, ImportUndoDtoZ } from '../common/dto/zod-dtos';
 import { StudentMergeService } from './student-merge.service';
+import { ImportUndoService } from './import-undo.service';
 import { StrictBody } from '../common/dto/strict-body';
 import { MATCH_REASON_TEXT } from './student-matching';
 import { RequestContext } from '../common/entities';
 import { GradeResponseDto } from '../common/mappers/grade.mapper';
+
+const IEMIS_IMPORT_MAX_ROWS = 1000;
+
+class IemisImportDtoZ extends createZodDto(z.object({
+  students: z.array(z.record(z.unknown())).max(IEMIS_IMPORT_MAX_ROWS),
+  schoolId: z.string().min(1),
+  dryRun: z.boolean().optional(),
+  enrollInAcademicYearId: z.string().min(1).optional(),
+})) {}
+
+class LinkGuardianDtoZ extends createZodDto(z.object({
+  userId: z.string().min(1),
+  guardianId: z.string().min(1).optional(),
+  guardianEmail: z.string().min(1).max(320),
+})) {}
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_STUDENT_RATES_WINDOW_DAYS = 366;
@@ -115,6 +135,7 @@ export class StudentsController {
     private readonly gpaCalculatorService: GpaCalculatorService,
     private readonly jobsDispatcher: AcademicsJobsDispatcherService,
     private readonly studentMerge: StudentMergeService,
+    private readonly importUndo: ImportUndoService,
   ) {}
 
   /**
@@ -479,6 +500,28 @@ export class StudentsController {
   }
 
   /**
+   * #1939 / C8.1 — undo a background import:
+   * POST /academics/students/import/jobs/:jobId/undo { schoolId, dryRun?, fromRow? }
+   * Removes only the students the job created, and only those with no
+   * attendance, marks, exam records or money; every other row says why it
+   * stays. One call checks a page of the job's rows; `nextFromRow` continues.
+   */
+  @Post('import/jobs/:jobId/undo')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'delete' })
+  @StrictBody(importUndoSchema, 'students.importUndo')
+  @HttpCode(HttpStatus.OK)
+  async undoGenericImport(
+    @Param('jobId') jobId: string,
+    @Body() body: ImportUndoDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<ImportUndoResultDto> {
+    this.logger.log(`POST /academics/students/import/jobs/${jobId}/undo — dryRun=${!!body.dryRun} fromRow=${body.fromRow ?? 1}`);
+    return this.importUndo.undo(jobId, body, this.buildContext(tenant, req));
+  }
+
+  /**
    * Bulk import students from a Nepal IEMIS CSV export.
    * POST /academics/students/import/iemis
    *
@@ -505,12 +548,7 @@ export class StudentsController {
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'students', action: 'create' })
   async importStudentsIemis(
-    @Body() body: {
-      students: Array<Record<string, unknown>>;
-      schoolId: string;
-      dryRun?: boolean;
-      enrollInAcademicYearId?: string;
-    },
+    @Body() body: IemisImportDtoZ,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -553,9 +591,6 @@ export class StudentsController {
     // synchronous 400 instead of a confusingly-failed job row.
     if (!body.students || body.students.length === 0) {
       throw new BadRequestException('No student data provided');
-    }
-    if (body.students.length > 1000) {
-      throw new BadRequestException('Maximum 1000 students per IEMIS import');
     }
 
     const job = await this.iemisImportJobsService.create(
@@ -871,7 +906,7 @@ export class StudentsController {
   @RequirePermission({ resource: 'students', action: 'edit' })
   async linkGuardianToUser(
     @Param('id') studentId: string,
-    @Body() body: { userId: string; guardianId?: string; guardianEmail: string },
+    @Body() body: LinkGuardianDtoZ,
     @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,

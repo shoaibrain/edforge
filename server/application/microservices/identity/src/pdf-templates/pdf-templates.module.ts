@@ -27,6 +27,7 @@ import { PdfTemplatesController } from './pdf-templates.controller';
 import { PdfTemplatesService } from './pdf-templates.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
+import { AuditedWriteService } from '../common/services/audited-write.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { RolesService } from '../roles/roles.service';
 import { AuthModule } from '@app/auth';
@@ -37,6 +38,7 @@ import { AuthModule } from '@app/auth';
   providers: [
     PdfTemplatesService,
     DynamoDBClientService,
+    AuditedWriteService,
     IdentityEventsService,
     PermissionGuard,
     RolesService,
