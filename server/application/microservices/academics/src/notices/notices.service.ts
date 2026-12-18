@@ -21,6 +21,8 @@ import type { SectionEnrollment } from '../common/entities/section-enrollment.en
 import { PeopleTagsService } from '../people-tags/people-tags.service';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { NoticeAnnouncerService } from './notice-announcer.service';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { noticeGoLiveItem } from './notice-go-live';
 
 export interface NoticeEntity extends BaseEntity {
   entityType: 'NOTICE';
@@ -142,12 +144,24 @@ export class NoticesService {
       throw new BadRequestException({ code: 'NOTICE_EXPIRES_BEFORE_PUBLISH', message: 'A notice must expire after it is published' });
     }
     await this.writeAudience(client, row, await this.resolveAudience(row, context), context);
-    await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }], [{
+    await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }, ...this.goLive(row, now)], [{
       schoolId, action: status === 'published' ? 'NOTICE_PUBLISHED' : 'NOTICE_CREATED', target: { type: 'notice', id: noticeId },
       after: auditView(row),
     }]);
     if (status === 'published') await this.announcer.announce(row, context);
     return toDto(row, undefined, true);
+  }
+
+  /**
+   * The outbox write that announces a scheduled family notice when it goes
+   * live, in the same transaction as the notice. Written when the notice
+   * becomes published or its time changes; the job reads the notice as it
+   * stands then, so edits are picked up and a withdrawal cancels the send.
+   */
+  private goLive(next: NoticeEntity, nowIso: string, before?: NoticeEntity) {
+    if (next.status !== 'published' || next.audience === 'staff' || !next.publishAt || next.publishAt <= nowIso) return [];
+    if (before && before.status === 'published' && before.publishAt === next.publishAt) return [];
+    return [new AcademicsOutbox(this.dynamoDb).transactPut(noticeGoLiveItem(next.tenantId, { schoolId: next.schoolId, noticeId: next.noticeId, publishAt: next.publishAt }, new Date(nowIso)))];
   }
 
   async update(schoolId: string, noticeId: string, dto: UpdateNoticeDto, context: RequestContext): Promise<NoticeResponseDto> {
@@ -201,7 +215,7 @@ export class NoticesService {
           ExpressionAttributeNames: { '#version': 'version' },
           ExpressionAttributeValues: { ':v': dto.version },
         },
-      }], [{ schoolId, action, target: { type: 'notice', id: noticeId }, before: auditView(notice), after: auditView(next) }]);
+      }, ...this.goLive(next, now, notice)], [{ schoolId, action, target: { type: 'notice', id: noticeId }, before: auditView(notice), after: auditView(next) }]);
     } catch (error) {
       const name = (error as { name?: string }).name;
       if (name === 'TransactionCanceledException' || name === 'ConditionalCheckFailedException') {
