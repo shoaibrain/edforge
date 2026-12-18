@@ -26,6 +26,7 @@
  * asserts the two stay in sync.
  */
 
+import { getArchetypeAttendanceDefaults } from '@aibrains/shared-types';
 import { BaseEntity, EntityKeyBuilder } from './base.entity';
 
 /**
@@ -235,7 +236,7 @@ export function createDefaultWorkspaceSettings(
       organizationName,
     },
     policies: {
-      defaultAttendancePolicy: 'daily_presence',
+      defaultAttendancePolicy: archetype ? getArchetypeAttendanceDefaults(archetype).mode : 'daily_presence',
     },
     isLocked: false,
     createdAt: now,
