@@ -32,5 +32,14 @@ export function tagFor(verdict: ScanVerdict): { Key: string; Value: string } {
   return { Key: SCAN_TAG_KEY, Value: verdict };
 }
 
-export const DEFINITION_FILES = ['main.cvd', 'daily.cvd', 'bytecode.cvd'] as const;
+export const DEFINITION_BASES = ['main', 'daily', 'bytecode'] as const;
+/** freshclam keeps a database as `<base>.cvd` (signed, whole) or `<base>.cld` (patched in place); ClamAV verifies a `.cvd` as signed, so a patched copy must keep its `.cld` name. */
+export const DEFINITION_EXTENSIONS = ['cvd', 'cld'] as const;
+
+export interface DefinitionCandidate { extension: (typeof DEFINITION_EXTENSIONS)[number]; lastModified: number; etag: string }
+
+/** The newest stored copy of a database, by modification time; undefined when neither exists. */
+export function pickDefinition(candidates: DefinitionCandidate[]): DefinitionCandidate | undefined {
+  return [...candidates].sort((a, b) => b.lastModified - a.lastModified)[0];
+}
 export const DEFINITIONS_PREFIX = '_system/clamav/';
