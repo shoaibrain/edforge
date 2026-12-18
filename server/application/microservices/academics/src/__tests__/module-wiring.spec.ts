@@ -111,7 +111,6 @@ import { SectionAttendanceModule } from '../section-attendance/section-attendanc
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
-import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
 import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
