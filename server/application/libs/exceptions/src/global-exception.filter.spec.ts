@@ -222,6 +222,23 @@ describe('GlobalExceptionFilter', () => {
       });
     });
 
+    it('answers 400 when a controller already joined the issue paths into strings', () => {
+      const { status, body } = runFilter(new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid repair request',
+        errors: [{ path: 'schoolId', message: 'Required' }, { path: 'a.b', message: 'Bad' }, { message: 'No path' }],
+      }));
+
+      expect(status).toBe(400);
+      expect(body.code).toBe('VALIDATION_ERROR');
+      expect(body.errors).toEqual([
+        expect.objectContaining({ path: ['schoolId'] }),
+        expect.objectContaining({ path: ['a', 'b'] }),
+        expect.objectContaining({ path: [] }),
+      ]);
+      expect(body.details.validationErrors.map((e: { path: string }) => e.path)).toEqual(['schoolId', 'a.b', '']);
+    });
+
     it('keeps the BusinessException shape (errorCode + details)', () => {
       const { status, body } = runFilter(
         new BusinessException('EMIS code required', 400, 'EMIS_CODE_REQUIRED', { country: 'NPL' }),
@@ -277,6 +294,14 @@ describe('GlobalExceptionFilter', () => {
       expect(logMessage).toContain('409 CONFLICT');
       // Second arg is the logger context, never a stack trace.
       expect(context).toBe('GlobalExceptionFilter');
+    });
+
+    it('logs the path without its query string or the calendar feed token', () => {
+      runFilter(new NotFoundException('Feed not found'), { url: '/calendar-feeds/s3cr3t?name=Asha', method: 'GET' });
+      const [logMessage] = warnSpy().mock.calls[0];
+      expect(logMessage).toContain('[GET] /calendar-feeds/*** - 404');
+      expect(logMessage).not.toContain('s3cr3t');
+      expect(logMessage).not.toContain('Asha');
     });
 
     it('logs a 400 validation failure at WARN', () => {

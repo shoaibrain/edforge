@@ -250,6 +250,25 @@ describe('duplicate guards', () => {
     expect(findPeriodDuplicate(invs, ['a'], undefined)).toBeUndefined();
   });
 
+  it('#1515 follow-up: two spellings of one period are one period when the year resolves them', () => {
+    const ranges: Record<string, string> = {
+      'first term': '2026-04-14..2026-08-15',
+      t1: '2026-04-14..2026-08-15',
+      'second term': '2026-08-16..2026-12-15',
+      shrawan: '2026-07-17..2026-08-16',
+    };
+    const rangeOf = (label: string | undefined) => (label ? ranges[label.trim().toLowerCase()] : undefined);
+    expect(findPeriodDuplicate(invs, ['a'], 'T1', undefined, undefined, rangeOf)?.invoiceId).toBe('paid');
+    // Without the year the labels are compared as text, as before.
+    expect(findPeriodDuplicate(invs, ['a'], 'T1')).toBeUndefined();
+    // A month inside the billed term is the same days billed again.
+    expect(findPeriodDuplicate(invs, ['a'], 'Shrawan', undefined, undefined, rangeOf)?.invoiceId).toBe('paid');
+    expect(findPeriodDuplicate(invs, ['a'], 'Second Term', undefined, undefined, rangeOf)).toBeUndefined();
+    // A stored range wins over resolving the label again.
+    const stored = [{ ...invs[0], billingPeriod: 'Exam round', billingPeriodRange: '2026-04-14..2026-08-15' }];
+    expect(findPeriodDuplicate(stored, ['a'], 'T1', undefined, undefined, rangeOf)?.invoiceId).toBe('paid');
+  });
+
   it('any requested fee already billed in the period is a duplicate, not only the whole set', () => {
     const dup = findPeriodDuplicate(invs, ['a', 'c'], 'First Term');
     expect(dup?.invoiceId).toBe('paid');
@@ -582,6 +601,28 @@ describe('bulkPreview — detail=lines', () => {
 
     expect((res.students as any[]).map(r => r.status)).toEqual(['zero_total', 'zero_total']);
     expect(res.totals).toEqual({ invoices: 0, students: 2, total: 0 });
+  });
+
+  it('#1512: skipZeroTotal prices a fee listed at 0 at its scheduled price for the period, so the batch is billed', async () => {
+    const BUS = fee({
+      feeStructureId: 'fs-bus', name: 'Bus', feeType: 'transport', amount: 0, frequency: 'monthly',
+      priceSchedule: [{ feeStructureId: 'fs-bus-v2', effectiveFrom: '2026-08-01', amount: 3000, taxRate: 0, taxType: 'none' }],
+    });
+    const h = harness({ catalog: [BUS] });
+    h.identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-2083', name: '2083', startDate: '2026-04-14', endDate: '2027-04-13' }]);
+    const preview = (billingPeriod: string) =>
+      h.service.bulkPreview(SCHOOL_ID, selection({ studentIds: [S2], feeStructureIds: ['fs-bus'], billingPeriod, skipZeroTotal: true }), ctx);
+
+    // Bhadra 2083 begins after the change: billed at 3,000, as the run would.
+    const after = await preview('2083-05');
+    expect(after.students![0]).toMatchObject({ studentId: S2, total: 3000 });
+    expect((after.students![0] as any).status).not.toBe('zero_total');
+    expect(after.totals).toMatchObject({ invoices: 1, total: 3000 });
+
+    // Asar 2083 is before it: the listed 0 holds and the batch is skipped.
+    const before = await preview('2083-03');
+    expect((before.students as any[]).map(r => r.status)).toEqual(['zero_total']);
+    expect(before.totals).toMatchObject({ invoices: 0, total: 0 });
   });
 
   it('without detail the response keeps its old shape', async () => {

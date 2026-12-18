@@ -1,0 +1,455 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
+import { FinanceFeeReader } from './finance-fee-reader';
+import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
+import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
+
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
+interface Stamp { createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; version: number }
+interface Row extends Stamp { tenantId: string; entityKey: string; entityType: string; schoolId: string }
+
+export interface TransportVehicle extends Row {
+  entityType: 'TRANSPORT_VEHICLE';
+  vehicleId: string;
+  registrationNumber: string;
+  label: string;
+  seats: number;
+  driverStaffId?: string;
+  isActive: boolean;
+}
+
+export interface TransportRoute extends Row {
+  entityType: 'TRANSPORT_ROUTE';
+  routeId: string;
+  name: string;
+  stops: RouteStop[];
+  vehicleId?: string;
+  driverStaffId?: string;
+  feeStructureId?: string;
+  riderCount: number;
+  isActive: boolean;
+}
+
+export interface TransportAssignment extends Row {
+  entityType: 'TRANSPORT_ASSIGN';
+  studentId: string;
+  routeId: string;
+  pickupStopId: string;
+  dropStopId: string;
+  startsOn: string;
+}
+
+export interface TransportRider { studentId: string; routeId: string; pickupStopId: string; dropStopId: string; startsOn: string }
+
+const PAGE = 500;
+
+/**
+ * #1935 (C4.2, slice 1) — a school's transport records: vehicles, routes with
+ * ordered stops, each student's current route and stops, the route roster,
+ * and the finance fee structure that charges a route. Nothing here tracks a
+ * position (GPS waits on the privacy review, C4.8). Everything is refused
+ * until `acadTransport` is on for the tenant. A route never has more riders
+ * than its vehicle's seats: the count is raised under that condition.
+ */
+@Injectable()
+export class TransportService {
+  private readonly logger = new Logger(TransportService.name);
+
+  constructor(
+    private readonly dynamoDb: DynamoDBClientService,
+    private readonly dataScope: DataScopeService,
+    private readonly audit: AcademicAuditService,
+    private readonly identityClient: IdentityClientService,
+    private readonly financeFees: FinanceFeeReader,
+  ) {}
+
+  // ── vehicles ────────────────────────────────────────────────────────────
+
+  async vehicles(schoolId: string, context: RequestContext): Promise<{ items: TransportVehicle[] }> {
+    const client = await this.open(context);
+    const items = await this.every<TransportVehicle>(client, context, TransportKeys.vehiclePrefix(schoolId));
+    return { items: items.sort((a, b) => a.label.localeCompare(b.label)) };
+  }
+
+  async createVehicle(body: CreateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
+    const client = await this.open(context);
+    const { schoolId } = body;
+    const registrationNumber = this.registrationOf(body.registrationNumber);
+    if (body.driverStaffId) await this.staffExists(body.driverStaffId, context);
+    const vehicleId = randomUUID();
+    const row: TransportVehicle = {
+      tenantId: context.tenantId, entityKey: TransportKeys.vehicle(schoolId, vehicleId), entityType: 'TRANSPORT_VEHICLE', schoolId, vehicleId,
+      registrationNumber, label: body.label, seats: body.seats, ...(body.driverStaffId && { driverStaffId: body.driverStaffId }), isActive: true, ...this.stamp(context),
+    };
+    try {
+      await this.audit.commit(client, context, [
+        { Put: { TableName: this.table(), Item: { tenantId: context.tenantId, entityKey: TransportKeys.registration(schoolId, registrationNumber), entityType: 'TRANSPORT_REG', schoolId, vehicleId }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        { Put: { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ], [{ schoolId, action: 'transport.vehicle_created', target: { type: 'transport_vehicle', id: vehicleId }, after: { registrationNumber, seats: row.seats } }]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_REGISTRATION_TAKEN', message: 'Another vehicle at this school has this registration number', meta: { registrationNumber } });
+      throw error;
+    }
+    return row;
+  }
+
+  /** Fewer seats than a route on this vehicle already carries is refused; so is retiring a vehicle a route still uses. */
+  async updateVehicle(schoolId: string, vehicleId: string, body: UpdateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
+    const client = await this.open(context);
+    const current = await this.loadVehicle(client, schoolId, vehicleId, context);
+    const { version, driverStaffId, ...changes } = body;
+    if (driverStaffId) await this.staffExists(driverStaffId, context);
+    if (changes.seats !== undefined || changes.isActive === false) {
+      const using = (await this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId))).filter((r) => r.isActive && r.vehicleId === vehicleId);
+      if (changes.isActive === false && using.length) {
+        throw new ConflictException({ code: 'TRANSPORT_VEHICLE_IN_USE', message: 'A route still uses this vehicle', meta: { routeIds: using.map((r) => r.routeId) } });
+      }
+      const fullest = Math.max(0, ...using.map((r) => r.riderCount));
+      if (changes.seats !== undefined && changes.seats < fullest) {
+        throw new ConflictException({ code: 'TRANSPORT_SEATS_BELOW_RIDERS', message: `A route on this vehicle has ${fullest} riders`, meta: { riders: fullest } });
+      }
+    }
+    const next: TransportVehicle = { ...current, ...(changes as Partial<TransportVehicle>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
+    if (driverStaffId === null) delete next.driverStaffId;
+    else if (driverStaffId) next.driverStaffId = driverStaffId;
+    await this.versionedPut(client, context, next, version, 'TRANSPORT_VEHICLE_CHANGED', { schoolId, action: 'transport.vehicle_updated', target: { type: 'transport_vehicle', id: vehicleId }, before: pick(current, Object.keys(body)), after: { ...body } });
+    return next;
+  }
+
+  // ── routes ──────────────────────────────────────────────────────────────
+
+  async routes(schoolId: string, context: RequestContext): Promise<{ items: TransportRoute[] }> {
+    const client = await this.open(context);
+    const items = await this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId));
+    return { items: items.sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+
+  async route(schoolId: string, routeId: string, context: RequestContext): Promise<TransportRoute> {
+    const client = await this.open(context);
+    return this.loadRoute(client, schoolId, routeId, context);
+  }
+
+  async createRoute(body: CreateRouteDto, context: RequestContext): Promise<TransportRoute> {
+    const client = await this.open(context);
+    const { schoolId } = body;
+    this.stopsOk(body.stops as RouteStop[]);
+    await this.links(client, schoolId, body, context);
+    const routeId = randomUUID();
+    const row: TransportRoute = {
+      tenantId: context.tenantId, entityKey: TransportKeys.route(schoolId, routeId), entityType: 'TRANSPORT_ROUTE', schoolId, routeId,
+      name: body.name, stops: body.stops as RouteStop[],
+      ...(body.vehicleId && { vehicleId: body.vehicleId }), ...(body.driverStaffId && { driverStaffId: body.driverStaffId }), ...(body.feeStructureId && { feeStructureId: body.feeStructureId }),
+      riderCount: 0, isActive: true, ...this.stamp(context),
+    };
+    await this.audit.commit(client, context, [{ Put: { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }],
+      [{ schoolId, action: 'transport.route_created', target: { type: 'transport_route', id: routeId }, after: { name: row.name, stops: row.stops.length, vehicleId: row.vehicleId, feeStructureId: row.feeStructureId } }]);
+    return row;
+  }
+
+  /**
+   * A stop riders use cannot be removed, a smaller vehicle than the riders is
+   * refused, and a route with riders cannot be retired. The write is
+   * conditioned on the version and on `riderCount` being what was checked.
+   */
+  async updateRoute(schoolId: string, routeId: string, body: UpdateRouteDto, context: RequestContext): Promise<TransportRoute> {
+    const client = await this.open(context);
+    const current = await this.loadRoute(client, schoolId, routeId, context);
+    const { version, vehicleId, driverStaffId, feeStructureId, ...changes } = body;
+    if (changes.stops) {
+      this.stopsOk(changes.stops as RouteStop[]);
+      const kept = new Set(changes.stops.map((s) => s.stopId));
+      const riders = await this.roster(client, schoolId, routeId, context);
+      const orphaned = [...new Set(riders.flatMap((r) => [r.pickupStopId, r.dropStopId]).filter((id) => !kept.has(id)))];
+      if (orphaned.length) throw new ConflictException({ code: 'TRANSPORT_STOP_IN_USE', message: 'Riders still use a stop this change removes', meta: { stopIds: orphaned } });
+    }
+    if (changes.isActive === false && current.riderCount > 0) {
+      throw new ConflictException({ code: 'TRANSPORT_ROUTE_HAS_RIDERS', message: `This route has ${current.riderCount} riders; move or end them first`, meta: { riders: current.riderCount } });
+    }
+    await this.links(client, schoolId, { vehicleId: vehicleId ?? undefined, driverStaffId: driverStaffId ?? undefined, feeStructureId: feeStructureId ?? undefined }, context, current.riderCount);
+    const next: TransportRoute = { ...current, ...(changes as Partial<TransportRoute>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
+    for (const [field, value] of [['vehicleId', vehicleId], ['driverStaffId', driverStaffId], ['feeStructureId', feeStructureId]] as const) {
+      if (value === null) delete next[field];
+      else if (value) next[field] = value;
+    }
+    await this.versionedPut(client, context, next, version, 'TRANSPORT_ROUTE_CHANGED',
+      { schoolId, action: 'transport.route_updated', target: { type: 'transport_route', id: routeId }, before: pick(current, Object.keys(body)), after: { ...body } },
+      { names: { '#riders': 'riderCount' }, values: { ':riders': current.riderCount }, condition: '#riders = :riders' });
+    return next;
+  }
+
+  /** The route's riders, ordered by pickup stop then student; a teacher sees only their own students. */
+  async riders(schoolId: string, routeId: string, context: RequestContext): Promise<{ route: TransportRoute; items: TransportRider[] }> {
+    const client = await this.open(context);
+    const [route, riders, visible] = await Promise.all([
+      this.loadRoute(client, schoolId, routeId, context),
+      this.roster(client, schoolId, routeId, context),
+      this.visibleStudents(schoolId, context),
+    ]);
+    const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
+    return {
+      route,
+      items: riders.filter((r) => visible(r.studentId))
+        .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId)),
+    };
+  }
+
+  // ── assignments ─────────────────────────────────────────────────────────
+
+  async assignment(schoolId: string, studentId: string, context: RequestContext): Promise<TransportAssignment | null> {
+    await this.studentInScope(schoolId, studentId, context);
+    const client = await this.open(context);
+    return this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true);
+  }
+
+  /**
+   * Puts a student on a route at its stops, or moves them. Moving off another
+   * route lowers that route's count in the same write; joining raises the new
+   * route's count only while it is under the vehicle's seats.
+   */
+  async assign(studentId: string, body: AssignTransportDto, context: RequestContext): Promise<TransportAssignment> {
+    const { schoolId, routeId, pickupStopId } = body;
+    const dropStopId = body.dropStopId ?? pickupStopId;
+    await this.studentInScope(schoolId, studentId, context);
+    const client = await this.open(context);
+    const [route, current, today] = await Promise.all([
+      this.loadRoute(client, schoolId, routeId, context),
+      this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true),
+      this.today(context),
+    ]);
+    if (!route.isActive) throw new ConflictException({ code: 'TRANSPORT_ROUTE_RETIRED', message: 'This route is retired', meta: { routeId } });
+    const stopIds = new Set(route.stops.map((s) => s.stopId));
+    for (const id of [pickupStopId, dropStopId]) {
+      if (!stopIds.has(id)) throw new BadRequestException({ code: 'TRANSPORT_STOP_NOT_ON_ROUTE', message: `Stop ${id} is not on this route`, meta: { stopId: id, routeId } });
+    }
+    const startsOn = body.startsOn ?? today;
+    const seats = route.vehicleId ? (await this.loadVehicle(client, schoolId, route.vehicleId, context)).seats : undefined;
+    const joining = current?.routeId !== routeId;
+    const row: TransportAssignment = {
+      tenantId: context.tenantId, entityKey: TransportKeys.assignment(schoolId, studentId), entityType: 'TRANSPORT_ASSIGN', schoolId, studentId,
+      routeId, pickupStopId, dropStopId, startsOn,
+      ...(current ? { createdAt: current.createdAt, createdBy: current.createdBy, updatedAt: new Date().toISOString(), updatedBy: context.userId, version: current.version + 1 } : this.stamp(context)),
+    };
+    const rider: TransportRider & { tenantId: string; entityKey: string; entityType: string; schoolId: string } = {
+      tenantId: context.tenantId, entityKey: TransportKeys.rider(schoolId, routeId, studentId), entityType: 'TRANSPORT_RIDER', schoolId, studentId, routeId, pickupStopId, dropStopId, startsOn,
+    };
+    const items: TransactItem[] = [
+      { Put: current
+        ? { TableName: this.table(), Item: row, ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version } }
+        : { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      { Put: { TableName: this.table(), Item: rider } },
+    ];
+    if (joining) {
+      items.push({ Update: {
+        TableName: this.table(), Key: this.key(context, route.entityKey),
+        UpdateExpression: 'ADD riderCount :one',
+        ConditionExpression: seats === undefined ? 'isActive = :yes' : 'isActive = :yes AND riderCount < :seats',
+        ExpressionAttributeValues: { ':one': 1, ':yes': true, ...(seats !== undefined && { ':seats': seats }) },
+      } });
+      if (current) items.push(...(await this.leaveItems(client, context, schoolId, current)));
+    }
+    const studentAt = items.push(this.studentRouteItem(context, studentId, routeId)) - 1;
+    try {
+      await this.audit.commit(client, context, items, [{
+        schoolId, action: current ? (joining ? 'transport.rider_moved' : 'transport.rider_stops_changed') : 'transport.rider_assigned',
+        target: { type: 'transport_assignment', id: studentId },
+        ...(current && { before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }),
+        after: { routeId, pickupStopId, dropStopId, startsOn },
+      }]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
+      if (joining && failedAt(error, 2)) throw new ConflictException({ code: 'TRANSPORT_ROUTE_FULL', message: seats === undefined ? 'This route is retired' : `This route's vehicle has ${seats} seats and they are taken`, meta: { routeId, seats } });
+      if (failedAt(error, studentAt)) throw this.studentGone(studentId);
+      if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
+      throw error;
+    }
+    return row;
+  }
+
+  async unassign(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
+    await this.studentInScope(schoolId, studentId, context);
+    const client = await this.open(context);
+    const current = await this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true);
+    if (!current) throw new NotFoundException({ code: 'TRANSPORT_ASSIGNMENT_NOT_FOUND', message: 'This student has no transport', meta: { studentId } });
+    const items: TransactItem[] = [
+      { Delete: { TableName: this.table(), Key: this.key(context, current.entityKey), ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version } } },
+      ...(await this.leaveItems(client, context, schoolId, current)),
+    ];
+    const studentAt = items.push(this.studentRouteItem(context, studentId, null)) - 1;
+    try {
+      await this.audit.commit(client, context, items, [{ schoolId, action: 'transport.rider_removed', target: { type: 'transport_assignment', id: studentId }, before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
+      if (failedAt(error, studentAt)) throw this.studentGone(studentId);
+      if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
+      throw error;
+    }
+  }
+
+  // ── helpers ─────────────────────────────────────────────────────────────
+
+  /**
+   * The student record's transportRouteId follows the assignment in the same
+   * write, so group rules (#1948) and the profile see the route the office
+   * assigned. With transport on, the route id replaces any free-text value.
+   */
+  private studentRouteItem(context: RequestContext, studentId: string, routeId: string | null): TransactItem {
+    return { Update: {
+      TableName: this.table(), Key: this.key(context, EntityKeyBuilder.student(studentId)),
+      UpdateExpression: routeId ? 'SET transportRouteId = :route' : 'REMOVE transportRouteId',
+      ConditionExpression: 'attribute_exists(entityKey)',
+      ...(routeId && { ExpressionAttributeValues: { ':route': routeId } }),
+    } };
+  }
+
+  /** The old route's count, read before the write, dropped to 0 meanwhile: retry reads it again. */
+  private assignmentChanged(studentId: string): ConflictException {
+    return new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
+  }
+
+  private studentGone(studentId: string): NotFoundException {
+    return new NotFoundException({ code: 'TRANSPORT_STUDENT_NOT_FOUND', message: 'No such student', meta: { studentId } });
+  }
+
+  /**
+   * Leaving a route: the roster row goes and the count drops. The count is
+   * lowered only when it is above 0, so inconsistent data never blocks a move.
+   */
+  private async leaveItems(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, from: TransportAssignment): Promise<TransactItem[]> {
+    const old = await this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(schoolId, from.routeId), true);
+    return [
+      { Delete: { TableName: this.table(), Key: this.key(context, TransportKeys.rider(schoolId, from.routeId, from.studentId)) } },
+      ...((old?.riderCount ?? 0) > 0 ? [{ Update: {
+        TableName: this.table(), Key: this.key(context, old!.entityKey),
+        UpdateExpression: 'ADD riderCount :minus',
+        ConditionExpression: 'riderCount > :zero',
+        ExpressionAttributeValues: { ':minus': -1, ':zero': 0 },
+      } }] : []),
+    ];
+  }
+
+  private async links(client: DynamoDBDocumentClient, schoolId: string, body: { vehicleId?: string; driverStaffId?: string; feeStructureId?: string }, context: RequestContext, riders = 0): Promise<void> {
+    if (body.vehicleId) {
+      const vehicle = await this.loadVehicle(client, schoolId, body.vehicleId, context);
+      if (!vehicle.isActive) throw new ConflictException({ code: 'TRANSPORT_VEHICLE_RETIRED', message: 'This vehicle is retired', meta: { vehicleId: body.vehicleId } });
+      if (vehicle.seats < riders) throw new ConflictException({ code: 'TRANSPORT_SEATS_BELOW_RIDERS', message: `The route has ${riders} riders and this vehicle ${vehicle.seats} seats`, meta: { riders, seats: vehicle.seats } });
+    }
+    if (body.driverStaffId) await this.staffExists(body.driverStaffId, context);
+    if (body.feeStructureId) {
+      const fee = await this.financeFees.feeStructure(schoolId, body.feeStructureId, context);
+      if (!fee) throw new NotFoundException({ code: 'TRANSPORT_FEE_NOT_FOUND', message: 'Finance has no such fee structure at this school', meta: { feeStructureId: body.feeStructureId } });
+      if (fee.feeType !== 'transport' || !fee.isActive) {
+        throw new ConflictException({ code: 'TRANSPORT_FEE_NOT_TRANSPORT', message: 'The fee structure must be an active transport fee', meta: { feeStructureId: body.feeStructureId, feeType: fee.feeType, isActive: fee.isActive } });
+      }
+    }
+  }
+
+  private stopsOk(stops: RouteStop[]): void {
+    const problem = checkStops(stops);
+    if (problem) throw new BadRequestException({ code: 'TRANSPORT_STOPS_INVALID', message: problem, meta: {} });
+  }
+
+  private async versionedPut(client: DynamoDBDocumentClient, context: RequestContext, item: Row, version: number, code: string,
+    event: Parameters<AcademicAuditService['commit']>[3][number], extra?: { names: Record<string, string>; values: Record<string, unknown>; condition: string }): Promise<void> {
+    try {
+      await this.audit.commit(client, context, [{ Put: {
+        TableName: this.table(), Item: item,
+        ConditionExpression: extra ? `#v = :v AND ${extra.condition}` : '#v = :v',
+        ExpressionAttributeNames: { '#v': 'version', ...extra?.names },
+        ExpressionAttributeValues: { ':v': version, ...extra?.values },
+      } }], [event]);
+    } catch (error) {
+      if (failedAt(error, 0)) throw new ConflictException({ code, message: 'It changed meanwhile; read it again and retry', meta: {} });
+      throw error;
+    }
+  }
+
+  private async open(context: RequestContext): Promise<DynamoDBDocumentClient> {
+    if (!(await academicFlagOn('acadTransport', context.tenantId))) {
+      throw new ConflictException({ code: 'TRANSPORT_DISABLED', message: 'Transport is not turned on for this tenant', meta: { flag: 'acadTransport' } });
+    }
+    return this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+  }
+
+  private async loadVehicle(client: DynamoDBDocumentClient, schoolId: string, vehicleId: string, context: RequestContext): Promise<TransportVehicle> {
+    const v = await this.dynamoDb.getItem<TransportVehicle>(client, context.tenantId, TransportKeys.vehicle(schoolId, vehicleId), true);
+    if (!v) throw new NotFoundException({ code: 'TRANSPORT_VEHICLE_NOT_FOUND', message: 'No such vehicle at this school', meta: { vehicleId } });
+    return v;
+  }
+
+  private async loadRoute(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<TransportRoute> {
+    const r = await this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(schoolId, routeId), true);
+    if (!r) throw new NotFoundException({ code: 'TRANSPORT_ROUTE_NOT_FOUND', message: 'No such route at this school', meta: { routeId } });
+    return r;
+  }
+
+  private roster(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<TransportRider[]> {
+    return this.every<TransportRider>(client, context, TransportKeys.riderPrefix(schoolId, routeId));
+  }
+
+  private async staffExists(staffId: string, context: RequestContext): Promise<void> {
+    if (!(await this.identityClient.getStaffIfExists(staffId, context))) {
+      throw new NotFoundException({ code: 'TRANSPORT_STAFF_NOT_FOUND', message: 'No staff member has this id', meta: { staffId } });
+    }
+  }
+
+  private async studentInScope(schoolId: string, studentId: string, context: RequestContext): Promise<void> {
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!(await this.dataScope.checkStudentInScope(scope, studentId, context))) {
+      throw new ForbiddenException({ code: 'STUDENT_NOT_IN_SCOPE', message: 'This student is not in your scope at the school', meta: { studentId } });
+    }
+  }
+
+  private async visibleStudents(schoolId: string, context: RequestContext): Promise<(studentId: string) => boolean> {
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'school') return () => true;
+    const mine = new Set(scope.studentIds ?? []);
+    return (id) => mine.has(id);
+  }
+
+  /** The school's own day; a missing time zone refuses rather than dating by UTC. */
+  private async today(context: RequestContext): Promise<string> {
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    if (!timeZone) throw new ServiceUnavailableException({ code: 'TRANSPORT_TIMEZONE_UNAVAILABLE', message: 'The school\'s time zone could not be read; try again', meta: {} });
+    return localIsoDate(timeZone);
+  }
+
+  private async every<T>(client: DynamoDBDocumentClient, context: RequestContext, prefix: string): Promise<T[]> {
+    return queryEveryPage<T>(async (startKey, pageSize) => {
+      const r = await this.dynamoDb.query<T>(client, context.tenantId, prefix, undefined, undefined, undefined, pageSize, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, PAGE);
+  }
+
+  private registrationOf(raw: string): string {
+    try {
+      return normaliseRegistration(raw);
+    } catch (error) {
+      throw new BadRequestException({ code: 'TRANSPORT_REGISTRATION_INVALID', message: (error as Error).message, meta: { registrationNumber: raw } });
+    }
+  }
+
+  private stamp(context: RequestContext): Stamp {
+    const now = new Date().toISOString();
+    return { createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1 };
+  }
+
+  private key(context: RequestContext, entityKey: string) {
+    return { tenantId: context.tenantId, entityKey };
+  }
+
+  private table(): string {
+    return this.dynamoDb.getTableName();
+  }
+}
+
+function pick(row: object, keys: string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.filter((k) => k !== 'version').map((k) => [k, (row as Record<string, unknown>)[k]]));
+}

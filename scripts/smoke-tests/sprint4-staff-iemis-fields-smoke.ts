@@ -13,18 +13,19 @@
  * Usage:
  *   export ADMIN_TOKEN="eyJ..."           # UAT tenant-admin JWT
  *   export SCHOOL_ID="<uuid>"             # existing school on that tenant
- *   export API_BASE="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"
+ *   export API_BASE="<api-gateway-invoke-url>"
  *   npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/sprint4-staff-iemis-fields-smoke.ts
  *
  * Exit 0 = all green; exit 1 = any check failed.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
-const BASE = process.env.API_BASE ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE = requireApiBase('API_BASE');
 
 const fails: string[] = [];
 function check(name: string, ok: boolean, detail?: unknown) {

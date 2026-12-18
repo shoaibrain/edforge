@@ -6,6 +6,8 @@
  * School validation requires Identity service call.
  */
 
+import { PeopleTagsService } from '../people-tags/people-tags.service';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import {
   Injectable,
   Logger,
@@ -24,10 +26,11 @@ import { PlatformStudentCapReader, StudentCapGate } from '@app/auth';
 import { guardianLinkTransaction } from './guardian-link-transaction';
 import { contactLoginClears } from './contacts/contact-login';
 import { guardianUnlinkedItem } from './guardian-unlinked';
+import { guardianGrantItem } from './portal-access-lifecycle';
 import { createGuardianLink } from '../common/entities/guardian-link.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { GENERIC_IMPORT_MAX_ROWS, GENERIC_IMPORT_SYNC_MAX_ROWS, type GenericImportResultDto } from '@aibrains/shared-types';
-import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
+import type { CreateStudentLoginDto, DuplicateCandidateGroupDto, StudentTestRecordDto, GuardianLinkResultDto, HistoricalStudentDto, StudentListInclude, StudentDocumentType, StudentListSectionDto, StudentListSort, StudentLoginResultDto } from '@aibrains/shared-types';
 import type { Enrollment } from '../common/entities/enrollment.entity';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { JobRunner } from '../common/services/job-runner';
@@ -72,6 +75,7 @@ import {
 import { EnrollmentService } from '../enrollment/enrollment.service';
 import { SectionsService } from '../sections/sections.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
+import { classSectionOf } from './class-section';
 import { AttendanceService } from '../attendance/attendance.service';
 import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
@@ -82,11 +86,12 @@ import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
 import { duplicateGroups } from './duplicate-candidates';
+import { documentTypesByStudent, type DocumentPresenceRow } from './student-document-types';
 import { classifyGenericRows, classroomIndex, genericImportResult, genericJobCounts, returningMatch, type ClassifiedRow } from './generic-import';
 import type { IemisImportJob } from '../common/entities/iemis-import-job.entity';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import {
-  clampLimit, decodeKey, encodeKey, gsiItemKey, gsiKeyNames,
+  clampLimit, decodeKey, encodeKey, forEachQueryPage, gsiItemKey, gsiKeyNames,
   queryEveryPage, queryMatches, searchTerm as toSearchTerm,
 } from '@app/common-utils';
 import {
@@ -110,8 +115,10 @@ export type StudentProfileDto = StudentProfileResponseDto;
 const splitList = (value: string | undefined): string[] =>
   [...new Set((value ?? '').split(',').map((v) => v.trim()).filter(Boolean))];
 
-const rosterFilterKey = (f: { sectionId?: string; absentToday?: boolean; backToday?: boolean } | undefined): Record<string, string | undefined> => ({
+const rosterFilterKey = (f: { sectionId?: string; absentToday?: boolean; backToday?: boolean; tagId?: string; groupId?: string } | undefined): Record<string, string | undefined> => ({
   sectionId: splitList(f?.sectionId).sort().join(',') || undefined,
+  tagId: splitList(f?.tagId).sort().join(',') || undefined,
+  groupId: f?.groupId || undefined,
   absentToday: f?.absentToday ? '1' : undefined,
   backToday: f?.backToday ? '1' : undefined,
 });
@@ -196,6 +203,9 @@ export class StudentsService {
     private readonly sectionsService?: SectionsService,
     @Optional() @Inject(forwardRef(() => SectionEnrollmentService))
     private readonly sectionEnrollmentService?: SectionEnrollmentService,
+    // #1948 — tag and group list filters.
+    @Optional() private readonly peopleTags?: PeopleTagsService,
+    @Optional() private readonly peopleGroups?: PeopleGroupsService,
   ) {}
 
   private outboxInstance?: AcademicsOutbox;
@@ -603,7 +613,7 @@ export class StudentsService {
     if (queued?.length) await Promise.all(queued.map((item) => this.outbox.dispatch(item)));
 
     this.logger.debug(`createStudent: student persisted, studentId=${studentId}, schoolId=${createStudentDto.schoolId}`);
-    this.logger.log(`Student created: ${student.firstName} ${student.lastName} (${studentId})`);
+    this.logger.log(`Student created: ${studentId}`);
 
     // Publish student created event (non-blocking)
     this.eventsService.publishStudentCreated(
@@ -808,6 +818,10 @@ export class StudentsService {
       sectionId?: string;
       absentToday?: boolean;
       backToday?: boolean;
+      /** #1948 — comma-separated tag ids: students holding any of them today. */
+      tagId?: string;
+      /** #1948 — a saved group: its students today. */
+      groupId?: string;
     },
     options: {
       linkedOnly?: boolean;
@@ -824,6 +838,9 @@ export class StudentsService {
     );
 
     const includes = new Set<StudentListInclude>(options.include ?? []);
+    if (includes.has('classSection') && !(await academicFlagOn('acadStudentClassSection', context.tenantId))) {
+      throw new NotFoundException({ code: 'STUDENT_CLASS_SECTION_DISABLED', message: 'The class section on the student list is not turned on for this tenant', meta: { flag: 'acadStudentClassSection' } });
+    }
     if (includes.size > 0) {
       await this.assertEnrichmentPermissions(schoolId, includes, context);
     }
@@ -1010,11 +1027,12 @@ export class StudentsService {
   private async narrowByRosterFilters(
     client: DynamoDBDocumentClient,
     schoolId: string,
-    filters: { sectionId?: string; absentToday?: boolean; backToday?: boolean } | undefined,
+    filters: { sectionId?: string; absentToday?: boolean; backToday?: boolean; tagId?: string; groupId?: string } | undefined,
     context: RequestContext,
   ): Promise<{ ids: Set<string>; partial: boolean } | undefined> {
     const sectionIds = splitList(filters?.sectionId);
-    if (sectionIds.length === 0 && !filters?.absentToday && !filters?.backToday) return undefined;
+    const tagIds = splitList(filters?.tagId);
+    if (sectionIds.length === 0 && tagIds.length === 0 && !filters?.groupId && !filters?.absentToday && !filters?.backToday) return undefined;
     let ids: Set<string> | undefined;
     let partial = false;
     const intersect = (next: Set<string>) => { ids = ids ? new Set([...ids].filter((id) => next.has(id))) : next; };
@@ -1029,6 +1047,11 @@ export class StudentsService {
         }),
       ));
       intersect(new Set(rosters.flat().map((e) => e.studentId).filter((id): id is string => !!id)));
+    }
+    if (tagIds.length > 0 || filters?.groupId) {
+      if (!this.peopleTags || !this.peopleGroups) throw new Error('tag and group filters need PeopleTagsModule');
+      if (tagIds.length > 0) intersect(await this.peopleTags.tagStudentIds(schoolId, tagIds, context));
+      if (filters?.groupId) intersect(new Set(await this.peopleGroups.resolveGroupStudentIds(schoolId, filters.groupId, context)));
     }
     if (filters?.absentToday || filters?.backToday) {
       const today = await this.attendanceService.studentStatusToday(schoolId, context);
@@ -1095,7 +1118,7 @@ export class StudentsService {
     const pageStudentIds = pageResult.items.map((s) => s.studentId);
     const pageStudentSet = new Set(pageStudentIds);
 
-    const [sectionsByStudent, attendanceResult] = await Promise.all([
+    const [sectionsByStudent, attendanceResult, documentsByStudent, classSectionByStudent] = await Promise.all([
       opts.includes.has('sections')
         ? this.loadSectionsByStudent(client, schoolId, pageStudentSet, scope, context, opts.academicYearId)
         : Promise.resolve(undefined),
@@ -1113,6 +1136,12 @@ export class StudentsService {
             context,
           )
         : Promise.resolve(undefined),
+      opts.includes.has('documents')
+        ? this.loadDocumentTypes(client, schoolId, pageStudentSet, scope, context)
+        : Promise.resolve(undefined),
+      opts.includes.has('classSection')
+        ? this.loadClassSections(client, schoolId, pageStudentSet, scope, context, opts.academicYearId)
+        : Promise.resolve(undefined),
     ]);
 
     const enrichedItems = pageResult.items.map((item) => {
@@ -1120,6 +1149,11 @@ export class StudentsService {
       if (sectionsByStudent) {
         next.sections = sectionsByStudent.get(item.studentId) ?? [];
       }
+      if (documentsByStudent) {
+        next.documentTypes = documentsByStudent.get(item.studentId) ?? [];
+      }
+      const classSection = classSectionByStudent?.get(item.studentId);
+      if (classSection) next.classSection = classSection;
       if (attendanceResult) {
         next.attendanceRate = attendanceResult.rates.get(item.studentId) ?? {
           studentId: item.studentId,
@@ -1138,21 +1172,38 @@ export class StudentsService {
     };
   }
 
-  /**
-   * Two school-wide GSI1 reads (`SECTION#` + `SEC_ENROLL#`) grouped by student.
-   * Raw school-wide rows are cached per `(tenantId, schoolId, academicYearId)`
-   * for 60s (bounded LRU, max 50 entries) so paginated student list calls avoid
-   * repeating full-school scans. `DataScopeService.isSectionInScope` is always
-   * applied AFTER cache lookup so caller isolation is preserved.
-   */
-  private async loadSectionsByStudent(
+  /** #1846 — one read of `STUDENT_DOCUMENT#<id>#` per student on the page, ten at a time; empty kinds when documents are off for the tenant. */
+  private async loadDocumentTypes(
     client: DynamoDBDocumentClient,
     schoolId: string,
     pageStudentIds: ReadonlySet<string>,
     scope: DataScope,
     context: RequestContext,
+  ): Promise<Map<string, StudentDocumentType[]>> {
+    if (!(await academicFlagOn('acadStudentDocuments', context.tenantId))) return documentTypesByStudent([], schoolId, pageStudentIds, undefined);
+    const ids = [...pageStudentIds];
+    const rows: DocumentPresenceRow[] = [];
+    for (let i = 0; i < ids.length; i += 10) {
+      const batches = await Promise.all(ids.slice(i, i + 10).map((studentId) =>
+        queryEveryPage<DocumentPresenceRow>(async (startKey, limit) => {
+          const page = await this.dynamoDBClient.query<DocumentPresenceRow>(
+            client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), 'schoolId = :school', { ':school': schoolId }, undefined, limit, startKey,
+          );
+          return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+        })));
+      for (const b of batches) rows.push(...b);
+    }
+    const role = context.role === 'TenantAdmin' ? 'TenantAdmin' : scope.role;
+    return documentTypesByStudent(rows, schoolId, pageStudentIds, role);
+  }
+
+  /** The school's live classrooms (of the year, when named) and live roster rows, cached per tenant, school and year for 60s. */
+  private async schoolSectionRows(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    context: RequestContext,
     academicYearId?: string,
-  ): Promise<Map<string, StudentListSectionDto[]>> {
+  ): Promise<{ sections: CourseSection[]; enrollments: SectionEnrollment[] }> {
     const cacheKey = `${context.tenantId}:${schoolId}:${academicYearId ?? '*'}`;
     const now = Date.now();
     const cached = this.schoolSectionsCache.get(cacheKey);
@@ -1207,6 +1258,74 @@ export class StudentsService {
       }
       this.schoolSectionsCache.set(cacheKey, { sections, enrollments, cachedAt: now });
     }
+    return { sections, enrollments };
+  }
+
+  /**
+   * #1612 — each student's class section letter for the year (`classSectionOf`),
+   * from the same cached school-wide reads as `include=sections`, limited to
+   * the caller's classrooms for a section-scoped role. The year is the named
+   * one, else the school's current year; without either nothing is attached.
+   */
+  private async loadClassSections(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    pageStudentIds: ReadonlySet<string>,
+    scope: DataScope,
+    context: RequestContext,
+    academicYearId?: string,
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const yearId = academicYearId || (await this.currentYearId(schoolId, context));
+    if (!yearId) return out;
+    const { sections, enrollments } = await this.schoolSectionRows(client, schoolId, context, yearId);
+    const byId = new Map(sections
+      .filter((s) => s.academicYearId === yearId && (scope.type !== 'section' || this.dataScopeService.isSectionInScope(scope, s.sectionId)))
+      .map((s) => [s.sectionId, s]));
+    const byStudent = new Map<string, CourseSection[]>();
+    for (const e of enrollments) {
+      if (!pageStudentIds.has(e.studentId)) continue;
+      const sec = byId.get(e.sectionId);
+      if (!sec) continue;
+      const list = byStudent.get(e.studentId) ?? [];
+      list.push(sec);
+      byStudent.set(e.studentId, list);
+    }
+    for (const [studentId, list] of byStudent) {
+      const label = classSectionOf(list);
+      if (label) out.set(studentId, label);
+    }
+    return out;
+  }
+
+  private async currentYearId(schoolId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const years = await this.identityClient.getAcademicYears(schoolId, {
+        tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role, userName: context.username,
+      });
+      return years?.find((y) => y.isCurrent)?.yearId;
+    } catch (err) {
+      this.logger.warn(`classSection: current year unavailable, left out: ${(err as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Two school-wide GSI1 reads (`SECTION#` + `SEC_ENROLL#`) grouped by student.
+   * Raw school-wide rows are cached per `(tenantId, schoolId, academicYearId)`
+   * for 60s (bounded LRU, max 50 entries) so paginated student list calls avoid
+   * repeating full-school scans. `DataScopeService.isSectionInScope` is always
+   * applied AFTER cache lookup so caller isolation is preserved.
+   */
+  private async loadSectionsByStudent(
+    client: DynamoDBDocumentClient,
+    schoolId: string,
+    pageStudentIds: ReadonlySet<string>,
+    scope: DataScope,
+    context: RequestContext,
+    academicYearId?: string,
+  ): Promise<Map<string, StudentListSectionDto[]>> {
+    const { sections, enrollments } = await this.schoolSectionRows(client, schoolId, context, academicYearId);
 
     const sectionDtoById = new Map<string, StudentListSectionDto>();
     for (const s of sections) {
@@ -2102,20 +2221,23 @@ export class StudentsService {
   ): Promise<void> {
     const gsi1pk = GSIKeyBuilder.schoolScope(tenantId, schoolId);
 
-    // Do NOT add limit: N here. DynamoDB applies Limit BEFORE FilterExpression.
-    // A limit of 1 reads 1 item from the index, filters it, and may return 0
-    // even if matching items exist — producing a false "unique" result.
-    const result = await this.dynamoDBClient.queryGSI<Student>(
-      client,
-      'GSI1',
-      gsi1pk,
-      'STUDENT#',
-      'begins_with',
-      'entityType = :entityType AND studentNumber = :studentNumber',
-      { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
-    );
+    // Every page: DynamoDB stops a Query at 1 MB before the filter runs, and
+    // applies Limit before it too, so one page can miss a match.
+    let taken = false;
+    await forEachQueryPage<Student>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<Student>(
+        client, 'GSI1', gsi1pk, 'STUDENT#', 'begins_with',
+        'entityType = :entityType AND studentNumber = :studentNumber',
+        { ':entityType': 'STUDENT', ':studentNumber': studentNumber },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, (items) => {
+      if (items.length > 0) taken = true;
+      return !taken;
+    });
 
-    if (result.items.length > 0) {
+    if (taken) {
       throw new ConflictException(
         `Student number "${studentNumber}" is already in use at this school`,
       );
@@ -3025,8 +3147,13 @@ export class StudentsService {
       now: new Date().toISOString(),
     });
     const unlinked = staleUserId ? this.unlinkedItems(context.tenantId, student.primarySchoolId, studentId, [staleUserId]) : [];
-    await this.dynamoDBClient.transactWrite(client, [...items, ...unlinked.map((item) => this.outbox.transactPut(item))]);
-    await Promise.all(unlinked.map((item) => this.outbox.dispatch(item)));
+    // The Parent grant for this child lands with the link (identity, via the outbox).
+    const grant = (await academicFlagOn('acadGuardianLinkGrant', context.tenantId))
+      ? [guardianGrantItem(context.tenantId, userId, studentId, student.primarySchoolId)]
+      : [];
+    const outboxItems = [...unlinked, ...grant];
+    await this.dynamoDBClient.transactWrite(client, [...items, ...outboxItems.map((item) => this.outbox.transactPut(item))]);
+    await Promise.all(outboxItems.map((item) => this.outbox.dispatch(item)));
     this.dataScopeService.invalidateScope(userId, student.primarySchoolId);
     if (staleUserId) this.dataScopeService.invalidateScope(staleUserId, student.primarySchoolId);
 

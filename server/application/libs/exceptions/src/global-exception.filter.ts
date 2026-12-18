@@ -16,6 +16,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { safeRequestPath } from '@app/logger';
 import { ErrorResponseDto } from './error-response.dto';
 import { BusinessException } from './exceptions';
 
@@ -113,8 +114,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           // Top-level errors with array-form paths (for programmatic access)
           errors = Array.isArray(responseObj.errors)
             ? responseObj.errors.map((e: any) => ({
-                path: e.path || [],
-                message: e.message,
+                path: Array.isArray(e?.path) ? e.path : typeof e?.path === 'string' && e.path ? e.path.split('.') : [],
+                message: e?.message,
                 code: e.code,
               }))
             : responseObj.errors;
@@ -123,8 +124,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           details = {
             validationErrors: Array.isArray(responseObj.errors)
               ? responseObj.errors.map((e: any) => ({
-                  path: e.path?.join('.') || '',
-                  message: e.message,
+                  path: Array.isArray(e?.path) ? e.path.join('.') : typeof e?.path === 'string' ? e.path : '',
+                  message: e?.message,
                   code: e.code,
                 }))
               : responseObj.errors,
@@ -175,8 +176,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     };
 
     // Log the HTTP error response
-    // Format: [METHOD] /path - STATUS CODE: message
-    const logMessage = `[${request.method}] ${request.url} - ${status} ${errorCode}: ${message}`;
+    // Format: [METHOD] /path - STATUS CODE: message (no query string, path secrets masked)
+    const logMessage = `[${request.method}] ${safeRequestPath(request.url ?? '')} - ${status} ${errorCode}: ${message}`;
 
     // Severity follows the status class (issue #468). A 4xx is a request
     // the service refused on purpose — an operator hitting a guard such as
