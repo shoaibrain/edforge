@@ -174,4 +174,37 @@ describe('InquiriesService', () => {
 
     expect(await code(build(row, { commitError: cancelled(0) }).service.admit(SCHOOL, INQ, { academicYearId: YEAR, admission }, ctx))).toBe('INQUIRY_CHANGED');
   });
+  it('admit fromLead builds the admission from the lead: student, enrollment and a family with the guardian as payer', async () => {
+    flags({ acadInquiries: 'on' });
+    const lead = inquiry({ stage: 'offer', child: { givenName: 'Aarav', familyName: 'Shrestha', dateOfBirth: '2018-05-01', gender: 'male' }, guardian: { name: 'Sita Shrestha', phone: '+9779800000001', email: 's@example.test' } });
+    const { service, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: lead });
+    await service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14', sectionId: STAFF } }, ctx);
+    const sent = admissions.admit.mock.calls[0][2];
+    expect(sent).toMatchObject({
+      requestId: INQ,
+      student: { schoolId: SCHOOL, firstName: 'Aarav', lastName: 'Shrestha', dateOfBirth: '2018-05-01', gender: 'male', currentGradeLevel: '3' },
+      enrollment: { gradeLevel: '3', enrollmentDate: '2027-04-14', sectionId: STAFF },
+      family: { create: { name: 'Shrestha family', primaryContact: { name: 'Sita Shrestha', phone: '+9779800000001', email: 's@example.test' } } },
+    });
+  });
+
+  it('admit fromLead: the body fills what the lead lacks, a sibling family is joined, and missing details are one 422 naming them', async () => {
+    flags({ acadInquiries: 'on' });
+    const bare = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry() });
+    const err = await bare.service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }, ctx).catch((e) => e.response);
+    expect(err.code).toBe('INQUIRY_ADMIT_DETAILS_MISSING');
+    expect(err.meta.fields).toEqual(expect.arrayContaining(['student.dateOfBirth', 'student.gender']));
+    expect(bare.admissions.admit).not.toHaveBeenCalled();
+
+    const filled = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry() });
+    await filled.service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14', dateOfBirth: '2018-05-01', gender: 'female', gradeLevel: '4', familyId: YEAR } }, ctx);
+    expect(filled.admissions.admit.mock.calls[0][2]).toMatchObject({ student: { dateOfBirth: '2018-05-01', gender: 'female', currentGradeLevel: '4' }, enrollment: { gradeLevel: '4' }, family: { familyId: YEAR } });
+  });
+
+  it('admit body is either the full admission or fromLead, not both and not neither', async () => {
+    const { admitInquirySchema } = await import('@aibrains/shared-types');
+    expect(admitInquirySchema.safeParse({ academicYearId: YEAR }).success).toBe(false);
+    expect(admitInquirySchema.safeParse({ academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' }, admission: { enrollment: { gradeLevel: '3', enrollmentDate: '2027-04-14' }, reEnrollStudentId: STUDENT } }).success).toBe(false);
+    expect(admitInquirySchema.safeParse({ academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }).success).toBe(true);
+  });
 });

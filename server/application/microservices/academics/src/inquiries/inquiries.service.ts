@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnprocessableEntityException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
@@ -10,11 +10,13 @@ import type { RequestContext } from '../common/entities/base.entity';
 import { AdmissionsService } from '../students/admissions.service';
 import { InquiryKeys, failedAt, likelyDuplicates, normalisePhone, stageChangeProblem } from './inquiry-rules';
 import {
+  admissionSchema,
   INQUIRY_OPEN_STAGES,
   INQUIRY_SOURCES,
   INQUIRY_STAGES,
   type AddInquiryActivityDto,
   type AdmissionDto,
+  type AdmitFromLeadDto,
   type AdmissionResponseDto,
   type AdmitInquiryDto,
   type CreateInquiryDto,
@@ -276,7 +278,8 @@ export class InquiriesService {
     if (current.stage === 'lost') {
       throw new ConflictException({ code: 'INQUIRY_LOST', message: 'Reopen the inquiry before admitting it', meta: { inquiryId } });
     }
-    const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...(body.admission as AdmissionDto), requestId: inquiryId }, { ...context, schoolId });
+    const request = body.fromLead ? this.admissionFromLead(current, schoolId, body.fromLead) : body.admission as AdmissionDto;
+    const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...request, requestId: inquiryId }, { ...context, schoolId });
     if (current.stage === 'admitted') {
       if (current.admittedStudentId !== admission.studentId) {
         this.logger.error(`inquiry ${inquiryId} admitted twice with different students: ${current.admittedStudentId} then ${admission.studentId}`);
@@ -305,6 +308,37 @@ export class InquiriesService {
     }
     this.logger.log(`inquiry admitted: inquiryId=${inquiryId} studentId=${admission.studentId} outcome=${admission.outcome}`);
     return { inquiry: next, admission };
+  }
+
+  /**
+   * The one-call admission body built from the lead. The guardian becomes the
+   * new family's payer contact, so the family and its contact are created with
+   * the student; a sibling's family is joined by familyId instead. Anything the
+   * admission rules need that the lead lacks comes back as one 422 naming the
+   * fields, so the office fills them on the same screen.
+   */
+  admissionFromLead(lead: Inquiry, schoolId: string, f: AdmitFromLeadDto): AdmissionDto {
+    const gradeLevel = f.gradeLevel ?? lead.gradeSought;
+    const candidate = {
+      student: {
+        schoolId,
+        firstName: lead.child.givenName,
+        lastName: lead.child.familyName,
+        dateOfBirth: f.dateOfBirth ?? lead.child.dateOfBirth,
+        gender: f.gender ?? lead.child.gender,
+        currentGradeLevel: gradeLevel,
+      },
+      enrollment: { gradeLevel, enrollmentDate: f.enrollmentDate, ...(f.sectionId ? { sectionId: f.sectionId } : {}) },
+      family: f.familyId
+        ? { familyId: f.familyId }
+        : { create: { name: `${lead.child.familyName} family`.slice(0, 120), primaryContact: { name: lead.guardian.name, phone: lead.guardian.phone.slice(0, 20), ...(lead.guardian.email ? { email: lead.guardian.email } : {}) } } },
+    };
+    const parsed = admissionSchema.safeParse(candidate);
+    if (!parsed.success) {
+      const missing = [...new Set(parsed.error.issues.map((i) => i.path.join('.')))];
+      throw new UnprocessableEntityException({ code: 'INQUIRY_ADMIT_DETAILS_MISSING', message: 'The lead lacks details the admission needs; add them and admit again', meta: { fields: missing } });
+    }
+    return parsed.data;
   }
 
   private activityRow(context: RequestContext, schoolId: string, inquiryId: string, kind: string, note: string, occurredOn: string, now: string): InquiryActivity {
