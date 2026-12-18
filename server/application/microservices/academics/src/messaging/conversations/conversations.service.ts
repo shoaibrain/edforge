@@ -373,6 +373,16 @@ export class ConversationsService {
               ExpressionAttributeValues: { ':next': seq, ':ttl': expiresAt(at) },
             },
           },
+          ...(conv.supervised ? [{
+            Update: {
+              TableName: this.ddb.getTableName(),
+              Key: { tenantId, entityKey: EntityKeyBuilder.conversationLink(leadParty(schoolId), schoolId, conversationId) },
+              UpdateExpression: 'SET #ttl = :ttl',
+              ConditionExpression: 'attribute_exists(entityKey)',
+              ExpressionAttributeNames: { '#ttl': 'ttl' },
+              ExpressionAttributeValues: { ':ttl': expiresAt(at) },
+            },
+          } as TransactItem] : []),
         ]);
       } catch (err) {
         if (canceled(err)) continue; // another message took this number, or a retry already wrote: look again
@@ -401,7 +411,8 @@ export class ConversationsService {
   async supervisedList(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
     await this.assertSupervisor(query.schoolId, context);
     const list = await this.listFor({ party: leadParty(query.schoolId), kind: 'staff', studentIds: [] }, query, context, now);
-    return { ...list, items: list.items.map((c) => ({ ...c, unread: 0 })) };
+    // The preview is a slice of a child's message and this list read leaves no audit row, so it carries none.
+    return { ...list, items: list.items.map((c) => ({ ...c, unread: 0, lastMessagePreview: '' })) };
   }
 
   /** A leader reads a family or student conversation. Every page read is audited, and a failed audit write refuses the read. */
