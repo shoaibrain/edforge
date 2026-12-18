@@ -8,6 +8,7 @@ import {
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
+import { PeopleAuditService } from '../common/services/people-audit.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { resolvedSwitches } from './feature-switches';
 import { forEachQueryPage } from '../common/services/query-pages';
@@ -41,10 +42,14 @@ import { classifyWorkspaceUpdate, coerceAttendancePolicy } from '@aibrains/share
 export class TenantsService {
   private readonly logger = new Logger(TenantsService.name);
 
+  private readonly peopleAudit: PeopleAuditService;
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly identityEvents: IdentityEventsService,
-  ) {}
+  ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+  }
 
   /**
    * Get tenant by ID
@@ -184,6 +189,14 @@ export class TenantsService {
         },
       })}`,
     );
+
+    // Names of the fields only: a tenant's name, email and address are not copied into the trail.
+    await this.peopleAudit.record(context, {
+      action: 'TENANT_UPDATED',
+      target: { type: 'TENANT', id: tenantId },
+      subject: {},
+      after: { fieldsChanged: Object.keys(updateDto) },
+    });
 
     return this.toTenantResponse(updatedTenant);
   }
@@ -543,6 +556,28 @@ export class TenantsService {
     if (updateDto.branding) changedSections.push('branding');
     if (updateDto.policies) changedSections.push('policies');
     void this.identityEvents.publishWorkspaceSettingsUpdated(tenantId, changedSections);
+
+    // The changed values of regional, policies and features (school-wide settings,
+    // not personal data); branding is recorded by field name only.
+    const changed: Record<string, unknown> = {};
+    const was: Record<string, unknown> = {};
+    for (const section of ['regional', 'policies', 'features'] as const) {
+      const proposed = updateDto[section] as Record<string, unknown> | undefined;
+      const stored = (current[section] ?? {}) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(proposed ?? {})) {
+        if (JSON.stringify(stored[key]) !== JSON.stringify(value)) {
+          changed[`${section}.${key}`] = value;
+          was[`${section}.${key}`] = stored[key] ?? null;
+        }
+      }
+    }
+    await this.peopleAudit.record(context, {
+      action: 'WORKSPACE_SETTINGS_UPDATED',
+      target: { type: 'WORKSPACE_SETTINGS', id: tenantId },
+      subject: {},
+      before: was,
+      after: { ...changed, ...(updateDto.branding ? { brandingFieldsChanged: Object.keys(updateDto.branding) } : {}) },
+    });
 
     // Carry lockHolders forward unchanged — a PATCH that succeeds cannot
     // have altered active-year state (that happens via academic-years).
