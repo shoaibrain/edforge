@@ -385,6 +385,25 @@ describe('EducationOrganizationsService', () => {
   // ============================================
 
   describe('getHierarchy', () => {
+    it('reads every page of each read, not just the first (#1569 BA16)', async () => {
+      const school = (n: number) => ({ schoolId: `school-${n}`, name: `S${n}`, entityType: 'SCHOOL', status: 'active' });
+      const cursor = Buffer.from(JSON.stringify({ tenantId: 't', entityKey: 'SCHOOL#school-1' })).toString('base64');
+      mockDynamoDBClient.query.mockImplementation(async (_c: unknown, _t: string, prefix: string, _f: unknown, _v: unknown, _i: unknown, _l: unknown, start?: unknown) => {
+        if (prefix !== 'SCHOOL#') return { items: [], hasMore: false };
+        return start ? { items: [school(2)], hasMore: false } : { items: [school(1)], lastEvaluatedKey: cursor, hasMore: true };
+      });
+      const result = await service.getHierarchy(mockContext);
+      expect(result.unassigned.map((n) => n.id)).toEqual(['school-1', 'school-2']);
+    });
+
+    it('a status filter keeps only matching schools and agencies, case-insensitively', async () => {
+      const mk = (n: number, status: string) => ({ schoolId: `school-${n}`, name: `S${n}`, entityType: 'SCHOOL', status });
+      mockDynamoDBClient.query.mockImplementation(async (_c: unknown, _t: string, prefix: string) =>
+        prefix === 'SCHOOL#' ? { items: [mk(1, 'active'), mk(2, 'setup'), mk(3, 'archived')], hasMore: false } : { items: [], hasMore: false });
+      const result = await service.getHierarchy(mockContext, ['Active', 'setup']);
+      expect(result.unassigned.map((n) => n.id)).toEqual(['school-1', 'school-2']);
+    });
+
     it('should return empty hierarchy for new tenant', async () => {
       mockDynamoDBClient.query.mockResolvedValue({ items: [], hasMore: false });
 
