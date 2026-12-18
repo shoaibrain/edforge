@@ -33,6 +33,8 @@ function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
       if (url.includes('include=setup')) return { status: 200, body: { setup: { steps: new Array(8).fill({ done: true }), doneCount: 8 } } };
       if (url.includes('/import/jobs/')) return { status: 404, body: { code: 'NOT_FOUND' } };
       if (url.includes('/section-attendance/scans')) return { status: 400, body: { code: 'VALIDATION_FAILED' } };
+      if (url.includes('/photo')) return { status: call.method === 'POST' ? 400 : 404, body: {} };
+      if (url.includes('/grade-sheets')) return { status: 400, body: { code: 'VALIDATION_FAILED' } };
       if (url.includes('/documents/') && url.endsWith('/restore')) return { status: 404, body: { code: 'NOT_FOUND' } };
       if (url.endsWith('/data-exports/latest')) return { status: 404 };
       if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, ptmId: NEW_ID, version: 1 } };
@@ -56,6 +58,8 @@ describe('post-deploy feature pack', () => {
       '/prod/academics/students/import/jobs/{id}/undo',
       '/prod/academics/section-attendance/scans',
       '/prod/academics/students/{id}/documents/{id}/restore',
+      '/prod/academics/students/{id}/photo',
+      '/prod/academics/sections/{id}/grade-sheets',
     ]);
     expect(writes[0].body).toEqual({ schoolId: SCHOOL, dryRun: true });
     expect(out.failed).toBe(0);
@@ -155,7 +159,7 @@ describe('post-deploy feature pack', () => {
   });
 
   it('selects by merge-order step; the no-route features always run', () => {
-    expect(selected({ through: '3' }).map((f) => f.key)).toEqual(['library', 'transport', 'inquiries', 'missing-papers', 'principal-staff', 'function-only']);
+    expect(selected({ through: '3' }).map((f) => f.key)).toEqual(['library', 'transport', 'inquiries', 'student-photo', 'grade-sheet-batch', 'missing-papers', 'principal-staff', 'function-only']);
     expect(selected({ through: '9d' }).map((f) => f.step)).toContain('9c');
     expect(selected({ only: ['notices'] }).map((f) => f.key)).toEqual(['notices']);
     expect(() => selected({ through: '8' as never })).toThrow(/--through/);

@@ -337,6 +337,19 @@ export const FEATURES: readonly Feature[] = [
     ],
   },
   {
+    key: 'student-photo', step: 'F', title: 'Student photo read and own-photo upload (routes only; no file is sent)', prs: '#2241, #2269',
+    // 404 (no photo yet) and 409 (flag off) are fine; a body that is refused proves the upload route is deployed.
+    probes: [
+      { method: 'GET', path: '/academics/students/{studentId}/photo', query: { ...school, size: '96' }, expect: [200, 302, 404, 409], needsStudent: true },
+      { method: 'POST', path: '/academics/students/{studentId}/photo', query: school, body: () => ({}), expect: [400, 403, 409], needsStudent: true },
+    ],
+  },
+  {
+    key: 'grade-sheet-batch', step: 'F', title: 'Class grade-sheet print (an empty body is refused; nothing is issued)', prs: '#2296',
+    offCodes: ['RESULT_PAPERS_DISABLED'],
+    probes: [{ method: 'POST', path: '/academics/sections/{missing}/grade-sheets', query: school, body: () => ({}), expect: [400, 403] }],
+  },
+  {
     key: 'missing-papers', step: 'F', title: 'Documents on file per student for the missing-papers report', prs: '#2097',
     probes: [{
       method: 'GET', path: '/academics/students', query: { ...school, include: 'documents', limit: '5' },
