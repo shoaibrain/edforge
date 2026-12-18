@@ -23,7 +23,7 @@ const fee = (o: Record<string, unknown>): Record<string, any> => ({
   schoolId: SCHOOL_ID, academicYear: '2083', academicYearId: 'ay-2083', gradeLevels: [], enrollmentTypes: [],
   taxRate: 0, taxType: 'none', frequency: 'monthly', version: 1, isActive: true, autoApplyOnEnrollment: false, ...o,
 });
-const HOSTEL = fee({ feeStructureId: 'fs-hostel', name: 'Hostel', feeType: 'hostel', amount: 3100, assignmentMode: 'opt_in' });
+const HOSTEL = fee({ feeStructureId: 'fs-hostel', name: 'Hostel', feeType: 'hostel', amount: 3100, assignmentMode: 'opt_in', proRateOnMidTermEntry: true });
 const HOSTEL_V2 = fee({ feeStructureId: 'fs-hostel-v2', name: 'Hostel', feeType: 'hostel', amount: 6200, assignmentMode: 'opt_in', versionParentId: 'fs-hostel', version: 2 });
 const CATALOG: Record<string, any> = Object.fromEntries([HOSTEL, HOSTEL_V2].map(f => [f.feeStructureId, f]));
 
@@ -40,6 +40,11 @@ function stay(student: string, from: string, to?: string, extra: Record<string, 
     residencyId: 'res-1',
     ...extra,
   };
+}
+function earlierByHand(student: string, from: string, to: string) {
+  const row: any = earlier(student, from, to);
+  delete row.residencyId;
+  return row;
 }
 function earlier(student: string, from: string, to: string) {
   return createFeeAssignmentPeriodEntity(TENANT_ID, SCHOOL_ID, 'fs-hostel', student, { effectiveFrom: from, effectiveTo: to, residencyId: 'res-0' }, 'user-1', '2026-01-01T00:00:00.000Z');
@@ -72,6 +77,7 @@ function harness(opts: { assignments?: Record<string, any>[]; withResolver?: boo
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     getAcademicYears: jest.fn().mockResolvedValue([{ yearId: 'ay-2083', name: '2083', startDate: '2026-04-01', endDate: '2027-03-31' }]),
     getTermsForYear: jest.fn().mockResolvedValue([]),
+    getStudentEnrollmentForYear: jest.fn(async () => null as any),
     getStudentGradesBySchool: jest.fn(async () => new Map(Object.entries(grades))),
     getStudentDirectoryBySchool: jest.fn(async () => new Map()),
     getStudentIdsByGrade: jest.fn(),
@@ -187,6 +193,25 @@ describe('flag on: the days the stay covers in the period', () => {
     const h = harness({ assignments: [stay(BOARDER, '2027-01-21', undefined, { earlierPeriods: true }), earlier(BOARDER, '2026-06-01', '2027-01-10')] });
     await h.service.generate(SCHOOL_ID, dto(), ctx);
     expect(h.totals()).toEqual([2100]);
+  });
+
+  it('a hand-made earlier period beside a live stay bills its days too, rounded once', async () => {
+    const h = harness({ assignments: [stay(BOARDER, '2027-01-21', undefined, { earlierPeriods: true }), earlierByHand(BOARDER, '2026-06-01', '2027-01-10')] });
+    await h.service.generate(SCHOOL_ID, dto(), ctx);
+    expect(h.totals()).toEqual([2100]);
+  });
+
+  it('a stay covering the whole period leaves no joining-date discount on the fee', async () => {
+    const joined = (h: ReturnType<typeof harness>) =>
+      h.identityClient.getStudentEnrollmentForYear.mockResolvedValue({ entryDate: '2027-01-15', enrollmentType: 'new', entrySource: 'admission' });
+    const whole = harness({ assignments: [stay(BOARDER, '2026-06-01')] });
+    joined(whole);
+    await whole.service.generate(SCHOOL_ID, dto(), ctx);
+    expect(whole.totals()).toEqual([3100]);
+    const part = harness({ assignments: [stay(BOARDER, '2027-01-22')] });
+    joined(part);
+    await part.service.generate(SCHOOL_ID, dto(), ctx);
+    expect(part.totals()).toEqual([1000]);
   });
 
   it('two stays that fill the month bill exactly the fee', async () => {

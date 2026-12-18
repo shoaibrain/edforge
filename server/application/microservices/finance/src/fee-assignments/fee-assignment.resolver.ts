@@ -94,8 +94,10 @@ export class FeeAssignmentResolver {
 
   /**
    * #1947 — the stay windows of one student for the hostel fees, by fee chain:
-   * the live row plus its kept earlier periods. A chain whose row an operator
-   * made by hand (no stay behind it) is left out, and keeps billing by date.
+   * the live row plus all its kept earlier periods, those an operator made by
+   * hand included (they are days the student was assigned). A chain whose live
+   * row an operator made by hand (no stay behind it) is left out, and keeps
+   * billing by date.
    */
   async stayWindowsForStudent(
     schoolId: string,
@@ -141,7 +143,7 @@ export class FeeAssignmentResolver {
         const main = own.find((r): r is StudentFeeAssignmentEntity => r.entityType === 'FEE_ASSIGNMENT');
         if (!main || main.isActive === false || !main.residencyId) continue;
         const windows = own
-          .filter(r => r.entityType === 'FEE_ASSIGNMENT' ? r === main : !!r.residencyId)
+          .filter(r => r.entityType === 'FEE_ASSIGNMENT' ? r === main : true)
           .map(r => ({ from: r.effectiveFrom, ...(r.effectiveTo ? { to: r.effectiveTo } : {}) }));
         const chains = memo.get(studentId) ?? new Map<string, StayWindow[]>();
         chains.set(chainId, windows);
@@ -163,7 +165,7 @@ export class FeeAssignmentResolver {
         client, context.tenantId, `${row.entityKey}#`, undefined, undefined, undefined, undefined, decodeCursor(cursor),
       );
       for (const p of page.items) {
-        if (p.entityType === 'FEE_ASSIGNMENT_PERIOD' && p.residencyId) windows.push({ from: p.effectiveFrom, to: p.effectiveTo });
+        if (p.entityType === 'FEE_ASSIGNMENT_PERIOD') windows.push({ from: p.effectiveFrom, to: p.effectiveTo });
       }
       cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
     } while (cursor);

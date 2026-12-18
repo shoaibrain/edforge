@@ -2599,10 +2599,9 @@ export class InvoicesService {
   ): Promise<ProRatePlan> {
     const joiner = await this.resolveJoinerProRate(schoolId, dto, feeStructures, context);
     const stay = await this.hostelStayDiscounts(schoolId, dto, feeStructures, context);
-    if (stay.length === 0) return joiner;
-    // A boarder's stay dates are the days the fee is for: they replace the joining-date discount on that fee.
-    const stayFeeIds = new Set(stay.map(d => d.feeStructureId));
-    return { ...joiner, discounts: [...joiner.discounts.filter(d => !stayFeeIds.has(d.feeStructureId)), ...stay] };
+    if (stay.touched.size === 0) return joiner;
+    // A boarder's stay dates are the days the fee is for: they replace the joining-date discount on that fee, even when the stay leaves nothing to discount.
+    return { ...joiner, discounts: [...joiner.discounts.filter(d => !stay.touched.has(d.feeStructureId)), ...stay.discounts] };
   }
 
   private async resolveJoinerProRate(
@@ -6024,12 +6023,13 @@ export class InvoicesService {
     dto: { studentId: string; academicYear?: string; billingPeriod?: string },
     fees: ReadonlyArray<FeeStructureEntity>,
     context: RequestContext,
-  ): Promise<ProRateDiscount[]> {
+  ): Promise<{ discounts: ProRateDiscount[]; touched: ReadonlySet<string> }> {
     const period = await this.stayPeriodFor(schoolId, dto, fees, context);
-    if (!period || !this.feeAssignmentResolver) return [];
+    if (!period || !this.feeAssignmentResolver) return { discounts: [], touched: new Set() };
     const stayFees = fees.filter(isStayProRatedFee);
     const windows = await this.feeAssignmentResolver.stayWindowsForStudent(schoolId, dto.studentId, stayFees, context);
-    return settleStays(stayFees, windows, period).discounts;
+    const settled = settleStays(stayFees, windows, period);
+    return { discounts: settled.discounts, touched: settled.touched };
   }
 
   /** The requested opt-in fees one student is assigned on `billingDate`, or whose stays touch `stayPeriod`; none without the resolver. */
