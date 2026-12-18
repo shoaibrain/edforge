@@ -266,7 +266,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
         Metrics: Match.arrayWith([
           Match.objectLike({
             Expression:
-              'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0) + FILL(idp, 0)',
+              'FILL(agg, 0) + FILL(dlq, 0) + FILL(rollup, 0) + FILL(report, 0) + IF(FILL(iemis, 0) > 2, 1, 0) + IF(FILL(fin, 0) > 2, 1, 0) + FILL(idp, 0) + FILL(docret, 0)',
           }),
           Match.objectLike({ Id: 'agg' }),
           Match.objectLike({
@@ -280,6 +280,7 @@ describe('AnalyticsStack — Layer 2 CDK template assertions', () => {
           Match.objectLike({ Id: 'report' }),
           Match.objectLike({ Id: 'iemis' }),
           Match.objectLike({ Id: 'fin' }),
+          Match.objectLike({ Id: 'docret' }),
           Match.objectLike({
             Id: 'idp',
             MetricStat: Match.objectLike({
@@ -651,6 +652,21 @@ describe('reports-staging bucket — IEMIS staging expiry (cost-redesign C3.11)'
     const expire = rules.find((r) => r.Id === 'expire-iemis-import-staging');
     expect(expire).toEqual(expect.objectContaining({ Status: 'Enabled', ExpirationInDays: 1, TagFilters: [{ Key: 'edforge:ephemeral', Value: 'iemis-import' }] }));
     expect(rules.find((r) => r.Id === 'transition-to-archive')).toBeDefined();
+  });
+});
+
+describe('pdf-assets bucket — profile photo uploads expire (#1777)', () => {
+  it('expires only the photo-upload/ prefix after a day, noncurrent versions and delete markers included', () => {
+    const t = synth();
+    const buckets = Object.values(t.findResources('AWS::S3::Bucket')).filter((b) => String(b.Properties.BucketName ?? '').includes('edforge-pdf-assets'));
+    expect(buckets).toHaveLength(1);
+    const rules = buckets[0].Properties.LifecycleConfiguration.Rules as Array<Record<string, unknown>>;
+    expect(rules).toHaveLength(2);
+    expect(rules.every((r) => r.Prefix === 'photo-upload/' && r.Status === 'Enabled')).toBe(true);
+    expect(rules.find((r) => r.Id === 'expire-photo-uploads-1d')).toEqual(expect.objectContaining({
+      ExpirationInDays: 1, NoncurrentVersionExpiration: { NoncurrentDays: 1 }, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+    }));
+    expect(rules.find((r) => r.Id === 'clear-photo-upload-delete-markers')).toEqual(expect.objectContaining({ ExpiredObjectDeleteMarker: true }));
   });
 });
 

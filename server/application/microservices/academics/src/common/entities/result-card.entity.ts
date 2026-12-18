@@ -179,7 +179,7 @@ function resultCardSchoolGsi1sk(
   return `result-card#${academicYearId}#${termId}#${examId}#${enrollmentId}`;
 }
 
-function resultCardEnrollmentGsi2pk(enrollmentId: string): string {
+export function resultCardEnrollmentGsi2pk(enrollmentId: string): string {
   return `enrollment#${enrollmentId}`;
 }
 

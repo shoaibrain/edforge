@@ -115,6 +115,8 @@ export const sectionAttendanceResponseSchema = z.object({
 
   // Times
   checkInTime: z.string().optional(),
+  /** #1934: `scan` when a QR scan station recorded the mark; absent when a person did, including a correction of a scan. */
+  source: z.enum(['scan']).optional(),
   checkOutTime: z.string().optional(),
   durationMinutes: z.number().int().optional(),
 
@@ -244,3 +246,78 @@ export const bulkSectionAttendanceResponseSchema = z.object({
 });
 
 export type BulkSectionAttendanceResponseDto = z.infer<typeof bulkSectionAttendanceResponseSchema>;
+
+// ============================================
+// QR scan attendance (#1934)
+// ============================================
+
+/** What a student ID card's QR holds: `edforge:student:<studentId>`. */
+export const STUDENT_CARD_CODE_PREFIX = 'edforge:student:';
+
+export function studentCardCode(studentId: string): string {
+  return `${STUDENT_CARD_CODE_PREFIX}${studentId}`;
+}
+
+/** The student id a card code names, or undefined when the code is not an EdForge student card. */
+export function parseStudentCardCode(code: string): string | undefined {
+  const value = code.trim();
+  if (value.slice(0, STUDENT_CARD_CODE_PREFIX.length).toLowerCase() !== STUDENT_CARD_CODE_PREFIX) return undefined;
+  const id = value.slice(STUDENT_CARD_CODE_PREFIX.length).toLowerCase();
+  return z.string().uuid().safeParse(id).success ? id : undefined;
+}
+
+/**
+ * POST /academics/section-attendance/scans — scans a station queued,
+ * sent when it is online. Each scan marks the student present, with the scan
+ * time as the check-in time, in the register classroom they belong to that
+ * day. A mark already there is kept: a person's mark is never overwritten by
+ * a scan, and a second scan keeps the first scan's time.
+ */
+export const attendanceScanSchema = z.object({
+  /** The QR text as scanned (`edforge:student:<id>`). */
+  code: z.string().trim().min(1).max(200),
+  /** The school day the scan was taken on, as the station saw it. */
+  date: dateSchema,
+  /** The station's local time of the scan. */
+  checkInTime: timeSchema,
+  /** One per scan, kept with the queued scan and sent again on every retry. */
+  mutationId: z.string().uuid(),
+});
+export type AttendanceScanDto = z.infer<typeof attendanceScanSchema>;
+
+export const ATTENDANCE_SCAN_MAX = 50;
+
+export const attendanceScanBatchSchema = z.object({
+  schoolId: z.string().uuid(),
+  scans: z.array(attendanceScanSchema).min(1).max(ATTENDANCE_SCAN_MAX),
+});
+export type AttendanceScanBatchDto = z.infer<typeof attendanceScanBatchSchema>;
+
+export const ATTENDANCE_SCAN_CODES = [
+  'ATTENDANCE_SCAN_CODE_INVALID',
+  'ATTENDANCE_SCAN_OUT_OF_SCOPE',
+  'ATTENDANCE_SCAN_NOT_A_SCHOOL_DAY',
+  'ATTENDANCE_SCAN_FUTURE_DATE',
+  'ATTENDANCE_SCAN_NO_REGISTER_CLASSROOM',
+] as const;
+
+export const attendanceScanResultSchema = z.object({
+  mutationId: z.string(),
+  studentId: z.string().optional(),
+  /** Set when the scan wrote nothing for a reason that is the scan's, not a classroom's. */
+  code: z.string().optional(),
+  /** One per register classroom the scan was for. `unchanged` means a mark was already there and was kept. */
+  marks: z.array(z.object({
+    sectionId: z.string(),
+    result: z.enum(['created', 'updated', 'cleared', 'unchanged', 'conflict', 'refused', 'failed']),
+    code: z.string().optional(),
+    replayed: z.boolean().optional(),
+  })),
+});
+export type AttendanceScanResultDto = z.infer<typeof attendanceScanResultSchema>;
+
+export const attendanceScanBatchResponseSchema = z.object({
+  schoolId: z.string().uuid(),
+  results: z.array(attendanceScanResultSchema),
+});
+export type AttendanceScanBatchResponseDto = z.infer<typeof attendanceScanBatchResponseSchema>;

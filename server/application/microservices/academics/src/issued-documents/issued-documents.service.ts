@@ -2,11 +2,12 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { createHash, randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient, TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import {
-  formatSerial as formatTemplateSerial, genericTemplateDefaults, renderCertificatePdf, toPdfBranding,
-  type CertificateDocumentData, type DocType, type PdfNumbering, type PdfTemplateConfig,
+  formatSerial as formatTemplateSerial, genericTemplateDefaults, renderCertificatePdf, renderGradeSheetPdf, renderTranscriptPdf, toPdfBranding,
+  type CertificateDocumentData, type DocType, type GradeSheetDocumentData, type GradeSheetStudent, type PdfNumbering, type PdfTemplateConfig,
+  type TranscriptDocumentData,
 } from '@aibrains/pdf-renderer';
 import {
-  ISSUED_DOCUMENT_SERIAL_PREFIX, gregorianToBs,
+  ISSUED_DOCUMENT_SERIAL_PREFIX, RESULT_DOCUMENT_TYPES, gregorianToBs,
   type IssueDocumentDto, type IssuedDocumentDownloadDto, type IssuedDocumentListDto, type IssuedDocumentResponseDto,
   type IssuedDocumentType, type ReissueDocumentDto, type RevokeDocumentDto,
 } from '@aibrains/shared-types';
@@ -19,6 +20,7 @@ import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../commo
 import type { Student } from '../common/entities/student.entity';
 import { transferCertificateClaimKey } from '../enrollment/transfer-certificate';
 import { DocVerifyIndexService } from './doc-verify-index.service';
+import { GRADE_SHEET_DOC_TYPE, ResultPapersService } from './result-papers.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type Status = IssuedDocumentResponseDto['status'];
@@ -32,7 +34,7 @@ export interface IssuedDocumentEntity extends BaseEntity {
   serialNumber: string;
   issuedOn: string;
   /** What was printed, so a duplicate reprints the same paper. */
-  content: CertificateDocumentData;
+  content: IssuedPaperContent;
   duplicateOf?: string;
   duplicateNumber?: number;
   reissueReason?: string;
@@ -59,6 +61,9 @@ export interface LookStamp {
   configVersion?: number;
 }
 
+/** What a paper prints: a certificate, or (#1858 B7) a grade-sheet or transcript from published results. */
+export type IssuedPaperContent = CertificateDocumentData | GradeSheetDocumentData | TranscriptDocumentData;
+
 /** The school roles that issue, reissue, revoke and read certificates. */
 const ISSUERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 
@@ -67,7 +72,15 @@ export const CERTIFICATE_DOC_TYPE: Record<IssuedDocumentType, DocType> = {
   transfer_certificate: 'TRANSFER_CERTIFICATE',
   character_certificate: 'CHARACTER_CERTIFICATE',
   bonafide_certificate: 'BONAFIDE_CERTIFICATE',
+  grade_sheet: 'REPORT_CARD',
+  transcript: 'TRANSCRIPT',
 };
+
+/** The template a paper prints on: a grade-sheet follows its layout (SEE, NEB or the school's own). */
+export function docTypeOf(content: IssuedPaperContent): DocType {
+  if (content.kind === 'grade_sheet') return GRADE_SHEET_DOC_TYPE[content.format];
+  return CERTIFICATE_DOC_TYPE[content.kind];
+}
 
 /** Printing when identity cannot answer: the type's defaults with dual dates and no page numbers. */
 export function fallbackTemplate(docType: DocType): PdfTemplateConfig {
@@ -154,6 +167,7 @@ export class IssuedDocumentsService {
     private readonly audit: AcademicAuditService,
     private readonly identity: IdentityClientService,
     private readonly verify: DocVerifyIndexService,
+    private readonly results: ResultPapersService,
   ) {}
 
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<IssuedDocumentListDto> {
@@ -178,7 +192,8 @@ export class IssuedDocumentsService {
         throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first', meta: { issuedDocumentId: active.issuedDocumentId } });
       }
     }
-    const look = await this.look(schoolId, context, CERTIFICATE_DOC_TYPE[body.documentType]);
+    const printed = await this.printedResults(client, schoolId, studentId, body, context);
+    const look = await this.look(schoolId, context, printed?.kind === 'grade_sheet' ? GRADE_SHEET_DOC_TYPE[printed.format] : CERTIFICATE_DOC_TYPE[body.documentType]);
     const today = schoolToday(look.timezone);
     const issuedOn = body.issuedOn ?? today;
     if (issuedOn > today) {
@@ -195,11 +210,15 @@ export class IssuedDocumentsService {
     const issuedDocumentId = randomUUID();
     const verifiable = await this.verify.docVerifyOn(context.tenantId);
     let indexed = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // A TC number typed in by hand can hold the next serial: skip past it rather than retrying the same one.
+    let skip = 0;
+    let taken: string | undefined;
+    for (let attempt = 0; attempt < 5; attempt++) {
       const counter = await this.dynamoDb.getItem<{ last: number }>(client, context.tenantId, counterKey, true);
       const last = counter?.last ?? 0;
-      const serialNumber = formatSerial(body.documentType, year, last + 1, look.template.numbering);
-      const content = this.content(student, body, serialNumber, issuedOn);
+      const next = last + 1 + skip;
+      const serialNumber = formatSerial(body.documentType, year, next, look.template.numbering);
+      const content = this.content(student, body, serialNumber, issuedOn, printed);
       const mark = verifiable ? await this.verify.mark(issuedDocumentId, content) : undefined;
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId, mark);
       if (mark) {
@@ -210,8 +229,8 @@ export class IssuedDocumentsService {
       const isTc = body.documentType === 'transfer_certificate';
       const items: TransactItem[] = [
         counter
-          ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': last + 1, ':last': last, ':now': doc.createdAt } } }
-          : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: 1, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+          ? { Update: { TableName: table, Key: { tenantId: context.tenantId, entityKey: counterKey }, UpdateExpression: 'SET #last = :next, updatedAt = :now', ConditionExpression: '#last = :last', ExpressionAttributeNames: { '#last': 'last' }, ExpressionAttributeValues: { ':next': next, ':last': last, ':now': doc.createdAt } } }
+          : { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: counterKey, entityType: 'ISSUED_DOCUMENT_SERIAL', schoolId, documentType: body.documentType, year, last: next, createdAt: doc.createdAt, updatedAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         { Put: { TableName: table, Item: doc, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         ...(isTc ? [
           { Put: { TableName: table, Item: { tenantId: context.tenantId, entityKey: activeTransferCertificateKey(studentId), entityType: 'ISSUED_DOCUMENT_ACTIVE', schoolId, studentId, issuedDocumentId: doc.issuedDocumentId, createdAt: doc.createdAt }, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -225,15 +244,18 @@ export class IssuedDocumentsService {
         }]);
       } catch (error) {
         if (cancelledAt(error, 0)) continue;
+        if (isTc && cancelledAt(error, 3)) { skip++; taken = serialNumber; continue; }
         if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
         if (isTc && cancelledAt(error, 2)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_ALREADY_ISSUED', message: 'This student already has a transfer certificate; reissue it, or revoke it first' });
-        if (isTc && cancelledAt(error, 3)) throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Another student at this school holds this transfer certificate number', meta: { transferCertificateNumber: serialNumber } });
         throw error;
       }
       this.logger.log(`issued document: type=${body.documentType} schoolId=${schoolId} serial=${serialNumber}`);
       return dto(doc);
     }
     if (indexed) await this.verify.discard(issuedDocumentId, context.tenantId);
+    if (taken) {
+      throw new ConflictException({ code: 'TRANSFER_CERTIFICATE_NUMBER_TAKEN', message: 'Other students hold the next transfer certificate numbers; change the numbering prefix for this school', meta: { transferCertificateNumber: taken } });
+    }
     throw new ConflictException({ code: 'SERIAL_BUSY', message: 'Another certificate was being issued at the same time; try again' });
   }
 
@@ -245,8 +267,8 @@ export class IssuedDocumentsService {
       throw new ConflictException({ code: 'DOCUMENT_REVOKED', message: 'A revoked certificate cannot be reissued; issue a new one', meta: { issuedDocumentId: original.issuedDocumentId } });
     }
     const duplicateNumber = (original.duplicates ?? 0) + 1;
-    const look = await this.look(schoolId, context, CERTIFICATE_DOC_TYPE[original.documentType]);
-    const content: CertificateDocumentData = { ...original.content, duplicateNumber };
+    const look = await this.look(schoolId, context, docTypeOf(original.content));
+    const content: IssuedPaperContent = { ...original.content, duplicateNumber };
     const duplicateId = randomUUID();
     const mark = (await this.verify.docVerifyOn(context.tenantId)) ? await this.verify.mark(duplicateId, content) : undefined;
     const doc = await this.store(schoolId, studentId, original.documentType, content, look, context, {
@@ -349,19 +371,44 @@ export class IssuedDocumentsService {
     return { downloadUrl: await this.storage.downloadUrl(context.jwtToken, doc.storageKey, fileName), expiresIn: DOWNLOAD_URL_SECONDS };
   }
 
-  private content(student: Student, body: IssueDocumentDto, serialNumber: string, issuedOn: string): CertificateDocumentData {
+  /** A grade-sheet's or transcript's results, read before the serial is taken; undefined for a certificate. */
+  private async printedResults(client: DynamoDBDocumentClient, schoolId: string, studentId: string, body: IssueDocumentDto, context: RequestContext): Promise<PrintedResults | undefined> {
+    if (!RESULT_DOCUMENT_TYPES.has(body.documentType)) return undefined;
+    if (!(await academicFlagOn('acadResultPapers', context.tenantId))) {
+      throw new ConflictException({ code: 'RESULT_PAPERS_DISABLED', message: 'Grade-sheets and transcripts are not turned on for this tenant', meta: { flag: 'acadResultPapers' } });
+    }
+    if (body.documentType === 'grade_sheet') {
+      return { kind: 'grade_sheet', ...(await this.results.gradeSheet(client, schoolId, studentId, body.resultCardId ?? '', context)) };
+    }
+    return { kind: 'transcript', ...(await this.results.transcript(client, schoolId, studentId, context)) };
+  }
+
+  private content(student: Student, body: IssueDocumentDto, serialNumber: string, issuedOn: string, printed?: PrintedResults): IssuedPaperContent {
     const name = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ');
+    const who: GradeSheetStudent = {
+      name,
+      studentNumber: student.studentNumber,
+      ...(student.emisStudentId && { emisStudentId: student.emisStudentId }),
+      ...(student.dateOfBirth && { dateOfBirth: student.dateOfBirth.slice(0, 10) }),
+      ...(student.fatherName && { fatherName: student.fatherName }),
+      ...(student.motherName && { motherName: student.motherName }),
+    };
+    const words = {
+      ...(body.statement && { statement: body.statement }),
+      ...(body.remarks && { remarks: body.remarks }),
+    };
+    if (printed?.kind === 'grade_sheet') {
+      return { kind: 'grade_sheet', format: printed.format, serialNumber, issuedOn, student: who, ...printed.term, ...words };
+    }
+    if (printed?.kind === 'transcript') {
+      return { kind: 'transcript', serialNumber, issuedOn, student: who, years: printed.years, ...(printed.cumulativeGpa !== undefined && { cumulativeGpa: printed.cumulativeGpa }), ...words };
+    }
     return {
-      kind: body.documentType,
+      kind: body.documentType as CertificateDocumentData['kind'],
       serialNumber,
       issuedOn,
       student: {
-        name,
-        studentNumber: student.studentNumber,
-        ...(student.emisStudentId && { emisStudentId: student.emisStudentId }),
-        ...(student.dateOfBirth && { dateOfBirth: student.dateOfBirth.slice(0, 10) }),
-        ...(student.fatherName && { fatherName: student.fatherName }),
-        ...(student.motherName && { motherName: student.motherName }),
+        ...who,
         ...(student.enrollmentDate && { admissionDate: student.enrollmentDate.slice(0, 10) }),
       },
       gradeLevel: body.lastGradeLevel ?? student.currentGradeLevel,
@@ -376,12 +423,12 @@ export class IssuedDocumentsService {
 
   /** Renders and stores the PDF; returns the row to write (not yet written). */
   private async store(
-    schoolId: string, studentId: string, documentType: IssuedDocumentType, content: CertificateDocumentData, look: Look, context: RequestContext,
+    schoolId: string, studentId: string, documentType: IssuedDocumentType, content: IssuedPaperContent, look: Look, context: RequestContext,
     fields: { serialNumber: string; issuedOn: string; duplicateOf?: string; duplicateNumber?: number; reissueReason?: string },
     issuedDocumentId: string = randomUUID(),
     mark?: { url: string; contentHash: string },
   ): Promise<IssuedDocumentEntity> {
-    const buffer = await renderCertificatePdf({ data: mark ? { ...content, verifyUrl: mark.url } : content, template: look.template, branding: look.branding, settings: look.settings });
+    const buffer = await renderPaper(mark ? { ...content, verifyUrl: mark.url } : content, look);
     const storageKey = documentKey({ tenantId: context.tenantId, schoolId, ownerType: 'issued', ownerId: studentId, documentId: issuedDocumentId, version: 1 });
     await this.storage.put(context.jwtToken, storageKey, buffer, 'application/pdf');
     const now = new Date().toISOString();
@@ -477,6 +524,17 @@ export class IssuedDocumentsService {
     }
     return doc;
   }
+}
+
+type PrintedResults =
+  | ({ kind: 'grade_sheet' } & Awaited<ReturnType<ResultPapersService['gradeSheet']>>)
+  | ({ kind: 'transcript' } & Awaited<ReturnType<ResultPapersService['transcript']>>);
+
+function renderPaper(data: IssuedPaperContent, look: Look): Promise<Buffer> {
+  const page = { template: look.template, branding: look.branding, settings: look.settings };
+  if (data.kind === 'grade_sheet') return renderGradeSheetPdf({ data, ...page });
+  if (data.kind === 'transcript') return renderTranscriptPdf({ data, ...page });
+  return renderCertificatePdf({ data, ...page });
 }
 
 export interface Look {

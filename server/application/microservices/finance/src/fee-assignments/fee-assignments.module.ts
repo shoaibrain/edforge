@@ -8,10 +8,13 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { InternalApiKeyGuard } from '../common/guards/internal-api-key.guard';
+import { FinanceInternalClaimTenantGuard } from '../common/guards/internal-claim-tenant.guard';
+import { ResidentialFeesWebhookController } from './residential-fees-webhook.controller';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [FeeAssignmentsController, StudentFeeAssignmentsController],
+  controllers: [FeeAssignmentsController, StudentFeeAssignmentsController, ResidentialFeesWebhookController],
   providers: [
     FeeAssignmentsService,
     FeeAssignmentResolver,
@@ -19,6 +22,8 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
     IdentityClientService,
     PermissionGuard,
     FinanceStaffGuard,
+    InternalApiKeyGuard,
+    FinanceInternalClaimTenantGuard,
   ],
 })
 export class FeeAssignmentsModule {}

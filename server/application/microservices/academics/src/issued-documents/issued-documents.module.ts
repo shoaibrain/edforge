@@ -10,6 +10,7 @@ import { AcademicFileStorageService } from '../common/services/academic-file-sto
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { IssuedDocumentsService } from './issued-documents.service';
 import { DocVerifyIndexService } from './doc-verify-index.service';
+import { ResultPapersService } from './result-papers.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from './id-cards.controller';
@@ -26,6 +27,7 @@ import { StaffIdCardsService } from './staff-id-cards.service';
   providers: [
     IssuedDocumentsService,
     DocVerifyIndexService,
+    ResultPapersService,
     IdCardsService,
     StaffIdCardsService,
     AdmitCardsService,

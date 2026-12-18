@@ -54,3 +54,14 @@ describe('InvoicesService.streamInvoicesCsvRows — formula guard (#1549)', () =
     expect(line.split(',')[5]).toBe('-250');
   });
 });
+
+describe('InvoicesService.streamInvoicesCsvRows — saved group (#1948)', () => {
+  it('keeps only the given students\' invoices', async () => {
+    const ddb = { getClient: jest.fn().mockResolvedValue({}), queryGSI: jest.fn().mockResolvedValue({ items: [invoice({ studentId: 'a' }), invoice({ invoiceNumber: 'INV-2', studentId: 'b' })], hasMore: false }) };
+    const service = new InvoicesService(ddb as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const out: string[] = [];
+    for await (const line of service.streamInvoicesCsvRows('school-1', { tenantId: 't', jwtToken: 'j' } as any, new Set(['b']))) out.push(line);
+    expect(out).toHaveLength(2);
+    expect(out[1].startsWith('INV-2,')).toBe(true);
+  });
+});

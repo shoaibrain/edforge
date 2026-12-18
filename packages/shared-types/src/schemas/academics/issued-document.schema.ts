@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { dateSchema, isoDateSchema } from '../common';
 import { staffRoleSchema } from '../identity/staff.schema';
 
-export const ISSUED_DOCUMENT_TYPES = ['transfer_certificate', 'character_certificate', 'bonafide_certificate'] as const;
+export const ISSUED_DOCUMENT_TYPES = ['transfer_certificate', 'character_certificate', 'bonafide_certificate', 'grade_sheet', 'transcript'] as const;
 export const issuedDocumentTypeSchema = z.enum(ISSUED_DOCUMENT_TYPES);
 export type IssuedDocumentType = z.infer<typeof issuedDocumentTypeSchema>;
 
@@ -19,7 +19,12 @@ export const ISSUED_DOCUMENT_SERIAL_PREFIX: Record<IssuedDocumentType, string> =
   transfer_certificate: 'TC',
   character_certificate: 'CC',
   bonafide_certificate: 'BC',
+  grade_sheet: 'GS',
+  transcript: 'TR',
 };
+
+/** #1858 B7 — the kinds printed from published results rather than from the issuer's words. */
+export const RESULT_DOCUMENT_TYPES: ReadonlySet<IssuedDocumentType> = new Set(['grade_sheet', 'transcript']);
 
 export const issuedDocumentQuerySchema = z.object({ schoolId: z.string().uuid() });
 export type IssuedDocumentQueryDto = z.infer<typeof issuedDocumentQuerySchema>;
@@ -43,6 +48,8 @@ export const issueDocumentSchema = z.object({
   /** Replaces the default statement with the school's own wording. */
   statement: line(1000).optional(),
   remarks: line(500).optional(),
+  /** Grade-sheet: the published terminal result card it prints. */
+  resultCardId: z.string().uuid().optional(),
 }).strict()
   .refine((v) => v.documentType !== 'transfer_certificate' || (v.leavingDate !== undefined && v.leavingReason !== undefined),
     { message: 'A transfer certificate needs the leaving date and reason', path: ['leavingDate'] })
@@ -51,7 +58,11 @@ export const issueDocumentSchema = z.object({
   .refine((v) => v.documentType !== 'bonafide_certificate' || v.conduct === undefined,
     { message: 'A bonafide certificate has no conduct line', path: ['conduct'] })
   .refine((v) => v.documentType === 'bonafide_certificate' || v.purpose === undefined,
-    { message: 'Only a bonafide certificate has a purpose', path: ['purpose'] });
+    { message: 'Only a bonafide certificate has a purpose', path: ['purpose'] })
+  .refine((v) => (v.documentType === 'grade_sheet') === (v.resultCardId !== undefined),
+    { message: 'A grade-sheet needs the result card, and only a grade-sheet takes one', path: ['resultCardId'] })
+  .refine((v) => !RESULT_DOCUMENT_TYPES.has(v.documentType) || (v.conduct === undefined && v.lastGradeLevel === undefined),
+    { message: 'A grade-sheet or transcript prints from the published results: no conduct or grade line', path: ['conduct'] });
 export type IssueDocumentDto = z.infer<typeof issueDocumentSchema>;
 
 export const reissueDocumentSchema = z.object({ reason: line(300) }).strict();

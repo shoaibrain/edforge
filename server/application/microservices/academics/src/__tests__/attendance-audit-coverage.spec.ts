@@ -19,7 +19,7 @@ const EXTRA_FILES = ['common/services/school-attendance-derivation.service.ts'];
 
 const projections: Record<string, { count: number; reason: string }> = {
   'section-attendance/attendance-taken.ts': { count: 2, reason: 'taken marker: recomputed from the saved marks (#1666)' },
-  'common/services/school-attendance-derivation.service.ts': { count: 7, reason: 'school-day row: projected from the marks or the day-state (#1657)' },
+  'common/services/school-attendance-derivation.service.ts': { count: 8, reason: 'school-day row: projected from the marks or the day-state (#1657); a day-state left stale by a legacy-path save is dropped (#1661)' },
   'attendance/monthly-report.service.ts': { count: 1, reason: 'monthly report download log' },
 };
 

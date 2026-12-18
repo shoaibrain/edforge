@@ -50,6 +50,8 @@ export interface DataScope {
   role?: string;
   /** Section scope: each section's course and its active students (B1 — teacher score entry per course) */
   sections?: Array<{ sectionId: string; courseId?: string; studentIds: string[] }>;
+  /** Section scope: the teacher's staff id, for checks on their position in a classroom. */
+  staffId?: string;
 }
 
 /** Roles that get full school-level data access */
@@ -300,7 +302,7 @@ export class DataScopeService {
 
       if (sectionIds.length === 0) {
         this.logger.debug(`Teacher ${staffId} has no sections at school ${schoolId}`);
-        return { type: 'section', schoolId, sectionIds: [], studentIds: [], role: 'Teacher' };
+        return { type: 'section', schoolId, sectionIds: [], studentIds: [], role: 'Teacher', staffId };
       }
 
       // Get enrolled students for all sections in parallel
@@ -337,6 +339,7 @@ export class DataScopeService {
         studentIds,
         role: 'Teacher',
         sections: sectionScopes,
+        staffId,
       };
     } catch (error: any) {
       throw this.scopeUnavailable('Teacher', staffId, error);

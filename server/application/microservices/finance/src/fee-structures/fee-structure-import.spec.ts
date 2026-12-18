@@ -72,7 +72,7 @@ describe('FeeStructuresService.importFees', () => {
     const identity = {
       getAcademicYears: jest.fn().mockResolvedValue('years' in over ? over.years : years),
       getSchoolDetails: jest.fn().mockResolvedValue('school' in over ? over.school : { enabledGradeLevels: GRADES }),
-      getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+      getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     };
     const events = { publishFeeStructureCreated: jest.fn().mockResolvedValue(undefined) };

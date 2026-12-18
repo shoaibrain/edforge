@@ -63,6 +63,8 @@ const ANALYTICS_TABLE = process.env.ANALYTICS_TABLE_NAME ?? 'edforge-analytics';
 const USER_SESSION_EVENTS_TABLE = process.env.USER_SESSION_EVENTS_TABLE_NAME ?? 'edforge-user-session-events';
 const PLATFORM_TABLE = process.env.PLATFORM_TABLE_NAME ?? 'edforge-platform-basic';
 const TENANT_OBJECT_BUCKETS = (process.env.TENANT_OBJECT_BUCKETS ?? '').split(',').map((b) => b.trim()).filter(Boolean);
+/** IEMIS report CSVs (staging + archive) are keyed `tenant=<tid>/…`, not `tenants/<tid>/`. */
+const TENANT_REPORT_BUCKETS = (process.env.TENANT_REPORT_BUCKETS ?? '').split(',').map((b) => b.trim()).filter(Boolean);
 
 const cognito = new CognitoIdentityProviderClient({});
 const ddb = new DynamoDBClient({});
@@ -351,9 +353,8 @@ async function deleteAnalytics(tenantId: string, userIds: Iterable<string>): Pro
   return deleted;
 }
 
-/** CORE-13.B06 — every object version and delete marker under `tenants/<tid>/`; a missing bucket deletes nothing. */
-async function deleteTenantObjects(bucket: string, tenantId: string): Promise<number> {
-  const prefix = `tenants/${tenantId}/`;
+/** CORE-13.B06 — every object version and delete marker under the tenant's prefix; a missing bucket deletes nothing. */
+async function deleteTenantObjects(bucket: string, prefix: string): Promise<number> {
   let deleted = 0;
   let keyMarker: string | undefined;
   let versionMarker: string | undefined;
@@ -446,7 +447,8 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
       itemsDeleted[table] = await deleteTenantPartition(table, tenantId, table === IDENTITY_TABLE ? userIds : undefined);
     }
     itemsDeleted.analytics = await deleteAnalytics(tenantId, userIds);
-    for (const [i, bucket] of TENANT_OBJECT_BUCKETS.entries()) itemsDeleted[`objects${i}`] = await deleteTenantObjects(bucket, tenantId);
+    for (const [i, bucket] of TENANT_OBJECT_BUCKETS.entries()) itemsDeleted[`objects${i}`] = await deleteTenantObjects(bucket, `tenants/${tenantId}/`);
+    for (const [i, bucket] of TENANT_REPORT_BUCKETS.entries()) itemsDeleted[`reports${i}`] = await deleteTenantObjects(bucket, `tenant=${tenantId}/`);
     await deleteAlertTopic(context, tenantId);
     if (offboarding) {
       await recordDeletion(offboarding, tenantId, usersDeleted, itemsDeleted).catch((e) =>

@@ -34,7 +34,7 @@
  * Run
  * ===
  *   export ADMIN_TOKEN="<prod JWT, with or without 'Bearer ' prefix>"
- *   export API_BASE="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"
+ *   export API_BASE="<api-gateway-invoke-url>"
  *   export TENANT_ID="<tenant uuid — recommend a dev tenant to avoid prod pollution>"
  *   export STAFF_ID="<an existing staffId in TENANT_ID>"
  *   export SCHOOL_ID="<an existing schoolId in TENANT_ID>"
@@ -46,6 +46,7 @@
  * Exit 1 = any check failed (script prints the failing entity + assertion).
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import {
   DynamoDBClient,
@@ -58,7 +59,7 @@ import {
 
 const RAW_TOKEN = process.env.ADMIN_TOKEN ?? '';
 const TOKEN = RAW_TOKEN.startsWith('Bearer ') ? RAW_TOKEN : `Bearer ${RAW_TOKEN}`;
-const BASE = process.env.API_BASE ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE = requireApiBase('API_BASE');
 const TENANT_ID = process.env.TENANT_ID ?? '';
 const STAFF_ID = process.env.STAFF_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
