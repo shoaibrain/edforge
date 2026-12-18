@@ -22,7 +22,8 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import type { PaymentTargetKind } from './payments.service';
-import { RecordManualPaymentDtoZ, InitiatePaymentDtoZ, VoidPaymentDtoZ, CreateRefundDtoZ } from '../common/dto/zod-dtos';
+import { RecordManualPaymentDtoZ, InitiatePaymentDtoZ, VoidPaymentDtoZ, CreateRefundDtoZ, SetChequeClearanceDtoZ } from '../common/dto/zod-dtos';
+import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { ZodValidationPipe } from 'nestjs-zod';
 import { Idempotent } from '../common/interceptors/idempotent.interceptor';
@@ -524,6 +525,20 @@ export class PaymentsController {
   ): Promise<Payment> {
     const context = buildRequestContext(tenant, req, schoolId);
     return this.paymentsService.voidPayment(schoolId, paymentId, dto.reason, context);
+  }
+
+  @Post('schools/:schoolId/payments/:paymentId/clearance')
+  @UseGuards(FinanceFlagGuard('finCheques'), PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'manage', schoolIdParam: 'schoolId' })
+  async setChequeClearance(
+    @Param('schoolId') schoolId: string,
+    @Param('paymentId') paymentId: string,
+    @Body() dto: SetChequeClearanceDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<Payment> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.paymentsService.setChequeClearance(schoolId, paymentId, dto, context);
   }
 
   @Post('schools/:schoolId/payments/:paymentId/refund')

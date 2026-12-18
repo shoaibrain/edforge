@@ -18,9 +18,10 @@ import { SchoolCalendarService } from '../common/services/school-calendar.servic
 import { MonthlyReportService } from './monthly-report.service';
 import { AuthModule } from '@app/auth';
 import { HttpClientModule } from '@app/http-client';
+import { PeopleTagsModule } from '../people-tags/people-tags.module';
 
 @Module({
-  imports: [AuthModule, HttpClientModule],
+  imports: [AuthModule, HttpClientModule, PeopleTagsModule],
   controllers: [AttendanceController],
   providers: [AttendanceService, DynamoDBClientService, AcademicAuditService, AcademicsEventsService, IdentityClientService, TenantMetadataReaderService, AttendancePolicyResolverService, SchoolCalendarService, MonthlyReportService, PermissionGuard, DataScopeService, AcademicAggregatesStaffOnlyGuard],
   exports: [AttendanceService],

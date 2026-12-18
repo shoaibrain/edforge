@@ -45,6 +45,13 @@ export const FONT_FAMILY_LATIN = 'Noto Sans' as const;
 /** Devanagari (Nepali) font family registered by `registerFonts()`. */
 export const FONT_FAMILY_DEVANAGARI = 'Noto Sans Devanagari' as const;
 
+/** Serif pair registered by `registerFonts()`, for schools whose papers use a serif face. */
+export const FONT_FAMILY_SERIF_LATIN = 'Noto Serif' as const;
+export const FONT_FAMILY_SERIF_DEVANAGARI = 'Noto Serif Devanagari' as const;
+
+/** The face of a school's papers. */
+export type Typeface = 'sans' | 'serif';
+
 const DEVANAGARI_RANGE = /[ऀ-ॿ]/;
 
 /**
@@ -58,7 +65,7 @@ const DEVANAGARI_RANGE = /[ऀ-ॿ]/;
  */
 export const MIXED_SCRIPT_FONT_STACK: readonly string[] = [FONT_FAMILY_LATIN, FONT_FAMILY_DEVANAGARI];
 
-export type PdfFontFamily = typeof FONT_FAMILY_LATIN | string[];
+export type PdfFontFamily = typeof FONT_FAMILY_LATIN | typeof FONT_FAMILY_SERIF_LATIN | string[];
 
 /**
  * The font family for a text run: `Noto Sans` for text with no Devanagari,
@@ -70,9 +77,11 @@ export type PdfFontFamily = typeof FONT_FAMILY_LATIN | string[];
  *   pickFontFamily('Invoice / बिल')   // ['Noto Sans', 'Noto Sans Devanagari']
  *   pickFontFamily('')                // 'Noto Sans'
  */
-export function pickFontFamily(text: string | number | null | undefined): PdfFontFamily {
-  if (text === null || text === undefined || text === '') return FONT_FAMILY_LATIN;
-  return DEVANAGARI_RANGE.test(String(text)) ? [...MIXED_SCRIPT_FONT_STACK] : FONT_FAMILY_LATIN;
+export function pickFontFamily(text: string | number | null | undefined, typeface: Typeface = 'sans'): PdfFontFamily {
+  const latin = typeface === 'serif' ? FONT_FAMILY_SERIF_LATIN : FONT_FAMILY_LATIN;
+  if (text === null || text === undefined || text === '') return latin;
+  if (!DEVANAGARI_RANGE.test(String(text))) return latin;
+  return typeface === 'serif' ? [FONT_FAMILY_SERIF_LATIN, FONT_FAMILY_SERIF_DEVANAGARI] : [...MIXED_SCRIPT_FONT_STACK];
 }
 
 /**
@@ -138,6 +147,22 @@ export function registerFonts(): void {
         src: path.join(FONT_DIR, 'NotoSansDevanagari-Bold.woff'),
         fontWeight: 700,
       },
+    ],
+  });
+
+  Font.register({
+    family: FONT_FAMILY_SERIF_LATIN,
+    fonts: [
+      { src: path.join(FONT_DIR, 'NotoSerif-Regular.woff'), fontWeight: 400 },
+      { src: path.join(FONT_DIR, 'NotoSerif-Bold.woff'), fontWeight: 700 },
+    ],
+  });
+
+  Font.register({
+    family: FONT_FAMILY_SERIF_DEVANAGARI,
+    fonts: [
+      { src: path.join(FONT_DIR, 'NotoSerifDevanagari-Regular.woff'), fontWeight: 400 },
+      { src: path.join(FONT_DIR, 'NotoSerifDevanagari-Bold.woff'), fontWeight: 700 },
     ],
   });
 

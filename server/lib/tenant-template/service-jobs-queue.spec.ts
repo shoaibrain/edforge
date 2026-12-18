@@ -5,6 +5,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import { ServiceJobsQueue, JobsDlqAlarm, serviceJobsQueueName, JOBS_QUEUE_STALL_SECONDS } from './service-jobs-queue';
+import { ALARM_METRIC_LIMIT } from './finance-schedules';
 
 describe('ServiceJobsQueue + JobsDlqAlarm (C3.7 / C3.11)', () => {
   const stack = new cdk.Stack(new cdk.App(), 'T', { env: { account: '111111111111', region: 'ap-south-1' } });
@@ -60,7 +61,7 @@ describe('jobs workers consume with an explicitly enabled mapping (#1522)', () =
   it('every SQS event source in the tenant template sets enabled: true', () => {
     const src = fs.readFileSync(path.join(__dirname, 'tenant-template-stack.ts'), 'utf8');
     const sources = src.match(/new lambdaEventSources\.SqsEventSource\([^)]*\)/g) ?? [];
-    expect(sources).toHaveLength(2);
+    expect(sources).toHaveLength(3);
     for (const s of sources) expect(s).toContain('enabled: true');
   });
 
@@ -70,5 +71,40 @@ describe('jobs workers consume with an explicitly enabled mapping (#1522)', () =
     const fn = new lambda.Function(stack, 'Fn', { runtime: lambda.Runtime.NODEJS_20_X, handler: 'index.h', code: lambda.Code.fromInline('exports.h=async()=>{}') });
     fn.addEventSource(new lambdaEventSources.SqsEventSource(q.queue, { batchSize: 1, enabled: true }));
     Template.fromStack(stack).hasResourceProperties('AWS::Lambda::EventSourceMapping', { Enabled: true });
+  });
+});
+
+describe('messaging delivery queue (#1798 slice 1)', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'tenant-template-stack.ts'), 'utf8');
+
+  it('the tenant template feeds the jobs alarm at most the 10 metrics one alarm can read (8 with messaging)', () => {
+    // Every DLQ and every jobs queue handed to JobsDlqAlarm is one metric.
+    const dlqs = src.match(/jobDeadLetterQueues(\[[^\]]+\]|\.\w+) = /g) ?? [];
+    const ages = src.match(/jobQueues(\[[^\]]+\]|\.\w+) = /g) ?? [];
+    // academics and finance assign by info.name inside their own blocks.
+    expect(dlqs).toHaveLength(5);
+    expect(ages).toHaveLength(3);
+    expect(dlqs.length + ages.length).toBe(8);
+    expect(dlqs.length + ages.length).toBeLessThanOrEqual(ALARM_METRIC_LIMIT);
+  });
+
+  it('the jobs alarm refuses more than 10 metrics at synth, not at deploy', () => {
+    const stack = new cdk.Stack(new cdk.App(), 'L', { env: { account: '111111111111', region: 'ap-south-1' } });
+    const qs = Array.from({ length: 6 }, (_, i) => new ServiceJobsQueue(stack, `Q${i}`, { serviceName: `s${i}`, tier: 'basic', workerTimeout: cdk.Duration.seconds(60) }));
+    const dlq = (n: number) => Object.fromEntries(qs.slice(0, n).map((q, i) => [`s${i}`, q.deadLetterQueue]));
+    const age = (n: number) => Object.fromEntries(qs.slice(0, n).map((q, i) => [`s${i}`, q.queue]));
+    expect(() => new JobsDlqAlarm(stack, 'Ok', { tier: 'basic', deadLetterQueues: dlq(5), jobQueues: age(5) })).not.toThrow();
+    expect(() => new JobsDlqAlarm(new cdk.Stack(new cdk.App(), 'M'), 'Bad', { tier: 'basic', deadLetterQueues: dlq(6), jobQueues: age(5) })).toThrow(/11 metrics/);
+  });
+
+  it('is its own queue with its own mapping on the academics worker, sized apart from the imports', () => {
+    expect(src).toContain('new ServiceJobsQueue(this, "MessagingQueue", { serviceName: "messaging", tier: props.tier, workerTimeout })');
+    expect(src).toContain('worker.fn.addEventSource(new lambdaEventSources.SqsEventSource(messaging.queue, { batchSize: 10, maxConcurrency: 5, reportBatchItemFailures: true, enabled: true }))');
+    expect(src).toContain('messaging.queue.grantConsumeMessages(worker.role)');
+    expect(src).toContain('messaging.queue.grantSendMessages(worker.role)');
+    expect(src).toContain('messaging.queue.grantSendMessages(svc.role)');
+    expect(src).toContain('worker.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl)');
+    expect(src).toContain('svc.fn.addEnvironment("MESSAGING_QUEUE_URL", messaging.queue.queueUrl)');
+    expect(serviceJobsQueueName('messaging', 'BASIC')).toBe('edforge-messaging-jobs-basic');
   });
 });

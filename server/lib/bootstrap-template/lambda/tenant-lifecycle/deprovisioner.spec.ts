@@ -45,7 +45,10 @@ const ENV = {
   ANALYTICS_TABLE_NAME: 'edforge-analytics',
   USER_SESSION_EVENTS_TABLE_NAME: 'edforge-user-session-events',
   TENANT_OBJECT_BUCKETS: 'pdfs-bucket,pdf-assets-bucket',
+  TENANT_REPORT_BUCKETS: 'reports-staging,reports-archive',
+  PLATFORM_TABLE_NAME: 'edforge-platform-basic',
 };
+import { marshall } from '@aws-sdk/util-dynamodb';
 const SERVICE_TABLES = ['edforge-identity-basic', 'edforge-academics-basic', 'edforge-finance-basic'];
 const CONTEXT = { invokedFunctionArn: 'arn:aws:lambda:ap-south-1:111111111111:function:edforge-tenant-deprovisioner' };
 
@@ -69,11 +72,21 @@ function offboarding(overrides: Record<string, unknown> = {}) {
   };
 }
 
-/** METADATA row (or none) + one page of tenant items per table. */
-function ddbWith(metadataTag: string | null | undefined, itemsPerTable = 3) {
+/** #1981 — an offboarding record on the platform table. */
+function offboardingRecord(state: string, deleteNotBefore?: string): Record<string, unknown> {
+  return marshall({
+    pk: 'tenant-1', sk: 'OFFBOARDING', state, tenantName: 'Test School', requestedAt: '2026-11-01T00:00:00.000Z', requestedBy: 'operator',
+    retentionDays: 30, version: 2, updatedAt: '2026-11-01T00:00:00.000Z',
+    ...(deleteNotBefore ? { deleteNotBefore, export: { exportId: 'x', bucket: 'b', archiveKey: 'k', manifestKey: 'm', sha256: 'abc', bytes: 10, rows: 5, documents: 1, createdAt: '2026-11-01T00:00:00.000Z' } } : {}),
+  }, { removeUndefinedValues: true });
+}
+
+/** METADATA row (or none) + one page of tenant items per table, and the offboarding record (or none). */
+function ddbWith(metadataTag: string | null | undefined, itemsPerTable = 3, offboardingItem?: Record<string, unknown>) {
   ddbSend.mockImplementation(async (cmd: Cmd) => {
     switch (name(cmd)) {
       case 'GetItemCommand':
+        if (cmd.input.TableName === 'edforge-platform-basic') return offboardingItem ? { Item: offboardingItem } : {};
         if (metadataTag === undefined) return {};
         return { Item: metadataTag === null ? { tenantId: { S: 'tenant-1' } } : { tenantId: { S: 'tenant-1' }, tenantTag: { S: metadataTag } } };
       case 'QueryCommand':
@@ -189,7 +202,7 @@ describe('tenant deprovisioner', () => {
   });
 
   it('deprovisions a production tenant when the request carries confirmProduction: true', async () => {
-    ddbWith('production', 30);
+    ddbWith('production', 30, offboardingRecord('exported', '2026-12-01T00:00:00.000Z'));
     const handler = freshHandler();
     await handler(offboarding({ confirmProduction: true }), CONTEXT);
     const batches = calls(ddbSend, 'BatchWriteItemCommand');
@@ -204,7 +217,7 @@ describe('tenant deprovisioner', () => {
     ddbSend.mockImplementation(async (cmd: Cmd) => {
       switch (name(cmd)) {
         case 'GetItemCommand':
-          return { Item: { tenantTag: { S: 'internal-dev' } } };
+          return cmd.input.TableName === 'edforge-platform-basic' ? {} : { Item: { tenantTag: { S: 'internal-dev' } } };
         case 'QueryCommand':
           if (!SERVICE_TABLES.includes(cmd.input.TableName)) return { Items: [] };
           return { Items: [{ tenantId: { S: 'tenant-1' }, entityKey: { S: 'ROW#0' } }] };
@@ -268,7 +281,7 @@ describe('tenant deprovisioner', () => {
     ddbSend.mockImplementation(async (cmd: Cmd) => {
       switch (name(cmd)) {
         case 'GetItemCommand':
-          return { Item: { tenantTag: { S: 'internal-dev' } } };
+          return cmd.input.TableName === 'edforge-platform-basic' ? {} : { Item: { tenantTag: { S: 'internal-dev' } } };
         case 'QueryCommand':
           if (cmd.input.TableName === 'edforge-identity-basic') return { Items: [{ tenantId: { S: 'tenant-1' }, entityKey: { S: 'USER#sub-jit' }, entityType: { S: 'USER' }, userId: { S: 'sub-jit' } }] };
           if (cmd.input.TableName === 'edforge-analytics') return { Items: [{ PK: { S: 'TENANT#tenant-1' }, SK: { S: 'DAY#2026-11-01#logins' } }] };
@@ -304,12 +317,114 @@ describe('tenant deprovisioner', () => {
     });
     const handler = freshHandler();
     await handler(offboarding(), CONTEXT);
-    const lists = calls(s3Send, 'ListObjectVersionsCommand');
+    const lists = calls(s3Send, 'ListObjectVersionsCommand').filter((c) => c.input.Bucket.endsWith('-bucket'));
     expect(lists.every((c) => c.input.Prefix === 'tenants/tenant-1/')).toBe(true);
     expect(calls(s3Send, 'DeleteObjectsCommand').map((c) => c.input.Delete.Objects)).toEqual([
       [{ Key: 'tenants/tenant-1/a.png', VersionId: 'v1' }, { Key: 'tenants/tenant-1/a.png', VersionId: 'v2' }],
       [{ Key: 'tenants/tenant-1/b.png', VersionId: 'v3' }],
     ]);
     expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('C1: also deletes every report CSV version under tenant=<tid>/ in the reporting staging and archive buckets', async () => {
+    ddbWith('internal-dev');
+    s3Send.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'ListObjectVersionsCommand' && cmd.input.Bucket.startsWith('reports-')) {
+        return {
+          Versions: [
+            { Key: `tenant=tenant-1/school=s-1/template=flash1/year=2082/snap.csv`, VersionId: `${cmd.input.Bucket}-v1` },
+            { Key: 'tenant=tenant-10/school=s-9/x.csv', VersionId: 'other' },
+          ],
+          IsTruncated: false,
+        };
+      }
+      return {};
+    });
+    await freshHandler()(offboarding(), CONTEXT);
+    const reportLists = calls(s3Send, 'ListObjectVersionsCommand').filter((c) => c.input.Bucket.startsWith('reports-'));
+    expect(reportLists.map((c) => [c.input.Bucket, c.input.Prefix])).toEqual([['reports-staging', 'tenant=tenant-1/'], ['reports-archive', 'tenant=tenant-1/']]);
+    const reportDeletes = calls(s3Send, 'DeleteObjectsCommand').filter((c) => c.input.Bucket.startsWith('reports-'));
+    expect(reportDeletes.map((c) => [c.input.Bucket, c.input.Delete.Objects.map((o: { VersionId: string }) => o.VersionId)])).toEqual([
+      ['reports-staging', ['reports-staging-v1']],
+      ['reports-archive', ['reports-archive-v1']],
+    ]);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('C1: an unconfirmed production tenant is still refused and no report CSV is touched', async () => {
+    ddbWith('production', 3, offboardingRecord('exported', '2026-12-01T00:00:00.000Z'));
+    await freshHandler()(offboarding(), CONTEXT);
+    expect(calls(s3Send, 'ListObjectVersionsCommand')).toHaveLength(0);
+    expect(calls(s3Send, 'DeleteObjectsCommand')).toHaveLength(0);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionFailure');
+  });
+
+  describe('#1981 offboarding gate', () => {
+    const refusedWith = (re: RegExp) => {
+      expect(calls(ddbSend, 'BatchWriteItemCommand')).toHaveLength(0);
+      expect(calls(cognitoSend, 'AdminDeleteUserCommand')).toHaveLength(0);
+      expect(calls(s3Send, 'DeleteObjectsCommand')).toHaveLength(0);
+      const put = calls(eventsSend, 'PutEventsCommand');
+      expect(put[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionFailure');
+      expect(JSON.stringify(calls(snsSend, 'PublishCommand')[0].input)).toMatch(re);
+    };
+
+    it('refuses a confirmed production tenant with no offboarding record and deletes nothing', async () => {
+      ddbWith('production', 3);
+      await freshHandler()(offboarding({ confirmProduction: true }), CONTEXT);
+      refusedWith(/no offboarding in progress/);
+    });
+
+    it('refuses while the export has not finished', async () => {
+      ddbWith('production', 3, offboardingRecord('requested'));
+      await freshHandler()(offboarding({ confirmProduction: true }), CONTEXT);
+      refusedWith(/export has not finished/);
+    });
+
+    it('refuses inside the retention window, even for an internal tenant', async () => {
+      ddbWith('internal-dev', 3, offboardingRecord('exported', '2999-01-01T00:00:00.000Z'));
+      await freshHandler()(offboarding(), CONTEXT);
+      refusedWith(/retention window runs until 2999-01-01/);
+    });
+
+    it('a cancelled offboarding on an internal tenant deletes as before', async () => {
+      ddbWith('internal-dev', 3, offboardingRecord('cancelled'));
+      await freshHandler()(offboarding(), CONTEXT);
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+      expect(calls(ddbSend, 'UpdateItemCommand')).toHaveLength(1);
+    });
+
+    it('a tenant with no METADATA row is not held by the gate (orphan cleanup, confirmProduction)', async () => {
+      ddbWith(undefined, 1);
+      await freshHandler()(offboarding({ confirmProduction: true }), CONTEXT);
+      expect(calls(ddbSend, 'GetItemCommand').map((c) => c.input.TableName)).not.toContain('edforge-platform-basic');
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+    });
+
+    it('after the window: deletes, records the receipt on the record and sends it to the operator', async () => {
+      ddbWith('production', 3, offboardingRecord('exported', '2026-12-01T00:00:00.000Z'));
+      await freshHandler()(offboarding({ confirmProduction: true }), CONTEXT);
+      const update = calls(ddbSend, 'UpdateItemCommand');
+      expect(update).toHaveLength(1);
+      expect(update[0].input.TableName).toBe('edforge-platform-basic');
+      expect(update[0].input.Key).toEqual({ pk: { S: 'tenant-1' }, sk: { S: 'OFFBOARDING' } });
+      expect(update[0].input.ExpressionAttributeValues[':deleted']).toEqual({ S: 'deleted' });
+      expect(update[0].input.ExpressionAttributeValues[':d'].M.usersDeleted).toEqual({ N: '2' });
+      const receipt = calls(snsSend, 'PublishCommand').find((c) => /Deletion receipt/.test(c.input.Subject));
+      expect(receipt?.input.Subject).toContain('Test School');
+      expect(JSON.parse(receipt!.input.Message).receipt).toMatch(/Sign-in accounts removed: 2/);
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+    });
+
+    it('a failed receipt write does not fail the deletion', async () => {
+      ddbWith('production', 3, offboardingRecord('exported', '2026-12-01T00:00:00.000Z'));
+      const base = ddbSend.getMockImplementation()!;
+      ddbSend.mockImplementation(async (cmd: Cmd) => {
+        if (name(cmd) === 'UpdateItemCommand') throw new Error('throttled');
+        return base(cmd);
+      });
+      await freshHandler()(offboarding({ confirmProduction: true }), CONTEXT);
+      expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+    });
   });
 });
