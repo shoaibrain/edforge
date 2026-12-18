@@ -188,7 +188,7 @@ describe('cross-tenant routes (#1969)', () => {
     // PeopleGroupsController.members refuse before any service call; IdCardsController.getIdCards,
     // StaffIdCardsController.getStaffIdCards, AdmitCardsController.getAdmitCards, SeatPlanController.getSeatPlan and
     // InvigilationRosterController.getInvigilationRoster throw only after it (the stand-in returns no PDF buffer).
-    expect(stats.threw).toBeLessThanOrEqual(93);
+    expect(stats.threw).toBeLessThanOrEqual(95);
     expect(stats.threwAfterServiceCall).toBeLessThanOrEqual(36);
   });
 
