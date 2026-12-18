@@ -1,4 +1,4 @@
-import { BUS_LOCATION_CONSENT_VERSION, grantBusConsentSchema, studentBusViewSchema, transportRouteResponseSchema } from './transport.schema';
+import { BUS_LOCATION_CONSENT_VERSION, boardingScansSchema, grantBusConsentSchema, studentBusViewSchema, transportRouteResponseSchema } from './transport.schema';
 
 describe('transport schemas (#1935)', () => {
   const schoolId = '11111111-1111-4111-8111-111111111111';
@@ -20,6 +20,13 @@ describe('transport schemas (#1935)', () => {
   });
 
   it('lets a student view carry no live trip', () => {
-    expect(studentBusViewSchema.safeParse({ studentId: 's', routeId: 'r', routeName: 'North', pickupStopId: 'gate', dropStopId: 'gate', stops: [], trip: null }).success).toBe(true);
+    expect(studentBusViewSchema.safeParse({ studentId: 's', routeId: 'r', routeName: 'North', pickupStopId: 'gate', dropStopId: 'gate', stops: [], trip: null, ride: null }).success).toBe(true);
+  });
+
+  it('takes a batch of 1 to 50 boarding scans of boarded or dropped', () => {
+    const scan = { code: 'edforge:student:x', event: 'boarded', at: '2027-01-05T07:00:00.000Z', mutationId: '22222222-2222-4222-8222-222222222222' };
+    expect(boardingScansSchema.safeParse({ schoolId, scans: [scan] }).success).toBe(true);
+    expect(boardingScansSchema.safeParse({ schoolId, scans: Array(51).fill(scan) }).success).toBe(false);
+    expect(boardingScansSchema.safeParse({ schoolId, scans: [{ ...scan, event: 'present' }] }).success).toBe(false);
   });
 });

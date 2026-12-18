@@ -15,7 +15,7 @@
 #
 # Usage:
 #   ./scripts/identity-test.sh --token "eyJhbGciOiJSUzI1NiIs..."
-#   ./scripts/identity-test.sh --token "eyJ..." --api-url "https://custom-url.execute-api.us-east-1.amazonaws.com/prod"
+#   ./scripts/identity-test.sh --token "eyJ..." --api-url "https://<api-id>.execute-api.<region>.amazonaws.com/prod"
 #   ./scripts/identity-test.sh --token "eyJ..." --output /path/to/results.txt
 #
 # ============================================================
@@ -32,7 +32,7 @@ MAGENTA='\033[0;35m'
 NC='\033[0m' # No Color
 
 # Configuration defaults
-API_BASE_URL="${EDFORGE_API_URL:-https://iteja0t88a.execute-api.us-east-1.amazonaws.com/prod}"
+API_BASE_URL="${EDFORGE_API_URL:-}"
 TOKEN=""
 OUTPUT_FILE=""
 VERBOSE=false
@@ -61,14 +61,14 @@ usage() {
     echo "  --token <TOKEN>      Raw ID token from Cognito for authentication"
     echo ""
     echo -e "${BLUE}Options:${NC}"
-    echo "  --api-url <URL>      API Gateway URL (default: $API_BASE_URL)"
+    echo "  --api-url <URL>      API Gateway URL (required unless EDFORGE_API_URL is set)"
     echo "  --output <FILE>      Output file for test results"
     echo "  --verbose            Enable verbose output"
     echo "  --help               Show this help message"
     echo ""
     echo -e "${BLUE}Examples:${NC}"
     echo "  $0 --token 'eyJhbGciOiJSUzI1NiIs...'"
-    echo "  $0 --token 'eyJ...' --api-url 'https://my-api.execute-api.us-east-1.amazonaws.com/prod'"
+    echo "  $0 --token 'eyJ...' --api-url 'https://<api-id>.execute-api.<region>.amazonaws.com/prod'"
     echo "  $0 --token 'eyJ...' --output ./test-results.txt"
     echo ""
 }
@@ -106,6 +106,12 @@ parse_args() {
 
     if [ -z "$TOKEN" ]; then
         echo -e "${RED}Error: --token is required${NC}"
+        usage
+        exit 1
+    fi
+
+    if [ -z "$API_BASE_URL" ]; then
+        echo -e "${RED}Error: --api-url or EDFORGE_API_URL is required${NC}"
         usage
         exit 1
     fi

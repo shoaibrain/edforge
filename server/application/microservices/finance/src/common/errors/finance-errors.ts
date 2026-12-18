@@ -35,6 +35,10 @@ export const FinanceErrors = {
   PAYMENT_EXCEEDS_ALLOCATABLE: 'PAYMENT_EXCEEDS_ALLOCATABLE',
   PAYMENT_CURRENCY_MISMATCH: 'PAYMENT_CURRENCY_MISMATCH',
   PAYMENT_VOID_NOT_COMPLETED: 'PAYMENT_VOID_NOT_COMPLETED',
+  // #1505 — clearance applies to a completed cheque payment only.
+  PAYMENT_NOT_A_CHEQUE: 'PAYMENT_NOT_A_CHEQUE',
+  // #1505 — a cleared or bounced cheque is settled; the bank's answer is not reopened here.
+  CHEQUE_ALREADY_SETTLED: 'CHEQUE_ALREADY_SETTLED',
   /** A receipt was asked for a payment that never completed (pending, failed, or cancelled unpaid). */
   RECEIPT_NOT_AVAILABLE: 'RECEIPT_NOT_AVAILABLE',
   PAYMENT_IDEMPOTENCY_KEY_VOIDED: 'PAYMENT_IDEMPOTENCY_KEY_VOIDED',
@@ -140,6 +144,9 @@ export const FinanceErrors = {
   // #1589 — opt-in fee structures and student fee assignments.
   // Assigning students to a fee that bills by grade.
   FEE_NOT_OPT_IN: 'FEE_NOT_OPT_IN',
+  // #1948 — fee targeting by a saved academics group
+  FEE_GROUP_NOT_FOUND: 'FEE_GROUP_NOT_FOUND',
+  FEE_GROUP_TOO_LARGE: 'FEE_GROUP_TOO_LARGE',
   // An invoice names an opt-in fee the student is not assigned on the billing date.
   FEE_NOT_ASSIGNED: 'FEE_NOT_ASSIGNED',
   FEE_ASSIGNMENT_NOT_FOUND: 'FEE_ASSIGNMENT_NOT_FOUND',
@@ -183,6 +190,8 @@ export const FinanceErrors = {
   CREDIT_NOTE_STUDENT_MISMATCH: 'CREDIT_NOTE_STUDENT_MISMATCH',
   // A credit note applies only in the invoice's currency.
   CREDIT_NOTE_CURRENCY_MISMATCH: 'CREDIT_NOTE_CURRENCY_MISMATCH',
+  // A bulk issue named more invoices than one request may carry; split the list.
+  BULK_ISSUE_TOO_MANY: 'BULK_ISSUE_TOO_MANY',
   // #2212 — the school's currency could not be read; nothing is written in a guessed one.
   TENANT_CURRENCY_UNKNOWN: 'TENANT_CURRENCY_UNKNOWN',
   // A request named a currency other than the school's.
@@ -300,6 +309,8 @@ export const FinanceErrors = {
   INVALID_TARGET_KIND: 'INVALID_TARGET_KIND',
   // One change would touch more records than a single DynamoDB transaction holds (100).
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
+  // A route behind a finance runtime switch that is off for the tenant (404).
+  FEATURE_DISABLED: 'FEATURE_DISABLED',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];

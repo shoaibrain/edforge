@@ -5,7 +5,7 @@ import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
-import { BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, TripLocationsDto } from './bus-tracking.dto';
+import { BoardingScansDto, BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, TripLocationsDto } from './bus-tracking.dto';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
@@ -47,6 +47,13 @@ export class BusTrackingController {
   @RequirePermission({ resource: 'transport', action: 'view' })
   recordLocations(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: TripLocationsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordLocations(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Post('routes/:routeId/trips/:tripId/scans')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  recordBoarding(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: BoardingScansDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.recordBoarding(routeId, tripId, dto, contextOf(t, req));
   }
 
   @Delete('routes/:routeId/trips/:tripId')

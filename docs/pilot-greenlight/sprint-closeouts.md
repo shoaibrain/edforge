@@ -126,7 +126,7 @@ Hotfix [#163](https://github.com/shoaibrain/edforge/pull/163) added `academics/_
 - `@aibrains/shared-types` 0.58.0 on npm
 - academics ECR `sha256:2c9fd8b8…` tagged `e875e15-20260523124503` + `:latest`
 - academics ECS `ecs-svc/2972247310013679113` on `prod-basic/academicsbasic` (ap-south-1) — `rolloutState: COMPLETED`
-- result-batch Lambda `arn:aws:lambda:ap-south-1:257526644020:function:edforge-result-batch-basic` — Active; CodeSha `dRoS50JrQN5XAbyHUUKZf9htf8Sc7/bksqN5PVfgRcA=` (post-hotfix); 1024 MB memory; 300s timeout; CW alarms OK; DLQ depth 0
+- result-batch Lambda `arn:aws:lambda:ap-south-1:000000000000:function:edforge-result-batch-basic` — Active; CodeSha `dRoS50JrQN5XAbyHUUKZf9htf8Sc7/bksqN5PVfgRcA=` (post-hotfix); 1024 MB memory; 300s timeout; CW alarms OK; DLQ depth 0
 - EventBridge rule `edforge-result-batch-exam-closed-basic` — ENABLED with pattern `source=edforge.academics-service; detail-type=ExamStatusTransitioned; detail.toStatus=[closed]`
 - API GW: 5 new `/academics/result-cards/*` paths live on `shared-infra-stack`
 
@@ -201,7 +201,7 @@ Hotfix [#163](https://github.com/shoaibrain/edforge/pull/163) added `academics/_
 - academics ECS deployment `ecs-svc/7668548412486095868` on `prod-basic/academicsbasic` (ap-south-1) — `rolloutState: COMPLETED`
 - **`shared-infra-stack` CDK redeploy** (223s) — 8 new API GW paths live + deployment hash rotated (`prod-shared-infra-stack-…log`)
 - AdminWeb jsdom bundle sim passed (Phase 1) — AdminWeb pin stays `^0.40.0` (no exam types consumed)
-- A.3.11 smoke against dev-pabson-primary school `4209e3d8`, synthetic Exam `fbfb9811-ebf4-4f0e-8cf1-57d4468f8ef1` (soft-deleted on cleanup)
+- A.3.11 smoke against dev-pabson-primary school `4209e3d8`, synthetic Exam `11111111-1111-4111-8111-000000000019` (soft-deleted on cleanup)
 
 ### Architecture invariants preserved
 
@@ -310,7 +310,7 @@ A.4 is the natural critical-path continuation.
 - academics ECR image `sha256:5982b839f5dced1a66d2789be6c90f8cd0e31717b4661abf84053e83ae9941d9` tagged `ff704e3-20260523005253` + `:latest`
 - academics ECS deployment `ecs-svc/2788486331947289791` on `prod-basic/academicsbasic` (ap-south-1) — `rolloutState: COMPLETED`, steady state at 20:00:01
 - AdminWeb jsdom bundle sim passed (`main.feea19a4.js`, root HTML 1056 chars) — AdminWeb pin stays `^0.40.0` (no behavior change in A.2; controlplane redeploy not needed)
-- dev-pabson-primary backfill against school `4209e3d8-d2e2-4e0e-9961-790341c264f4` in tenant `21aea5da-511f-4dfa-a6f2-6971f63a719f`
+- dev-pabson-primary backfill against school `11111111-1111-4111-8111-000000000009` in tenant `11111111-1111-4111-8111-000000000003`
 
 ### Architecture invariants preserved
 
@@ -402,7 +402,7 @@ Critical-path candidates for next sprint pickup (per memory `project_sprint_a2_s
 
 `GET /archetype-defaults?archetype=PABSON` → 200 OK with full PABSON profile (NG + Forms-7/2/19-excluded + BLE-supplementary all verified).
 
-`PATCH /schools/3c28654f-c623-449b-8211-67c729784d37/configuration` with `municipalityConfig` payload → 200 OK on Sunshine Private Academy in dev-pabson-primary tenant; independent GET confirms persistence + no other field clobbered.
+`PATCH /schools/11111111-1111-4111-8111-000000000007/configuration` with `municipalityConfig` payload → 200 OK on Sunshine Private Academy in dev-pabson-primary tenant; independent GET confirms persistence + no other field clobbered.
 
 ### Retros from Phase 7
 
