@@ -603,6 +603,28 @@ describe('bulkPreview — detail=lines', () => {
     expect(res.totals).toEqual({ invoices: 0, students: 2, total: 0 });
   });
 
+  it('#1512: skipZeroTotal prices a fee listed at 0 at its scheduled price for the period, so the batch is billed', async () => {
+    const BUS = fee({
+      feeStructureId: 'fs-bus', name: 'Bus', feeType: 'transport', amount: 0, frequency: 'monthly',
+      priceSchedule: [{ feeStructureId: 'fs-bus-v2', effectiveFrom: '2026-08-01', amount: 3000, taxRate: 0, taxType: 'none' }],
+    });
+    const h = harness({ catalog: [BUS] });
+    h.identityClient.getAcademicYears.mockResolvedValue([{ yearId: 'ay-2083', name: '2083', startDate: '2026-04-14', endDate: '2027-04-13' }]);
+    const preview = (billingPeriod: string) =>
+      h.service.bulkPreview(SCHOOL_ID, selection({ studentIds: [S2], feeStructureIds: ['fs-bus'], billingPeriod, skipZeroTotal: true }), ctx);
+
+    // Bhadra 2083 begins after the change: billed at 3,000, as the run would.
+    const after = await preview('2083-05');
+    expect(after.students![0]).toMatchObject({ studentId: S2, total: 3000 });
+    expect((after.students![0] as any).status).not.toBe('zero_total');
+    expect(after.totals).toMatchObject({ invoices: 1, total: 3000 });
+
+    // Asar 2083 is before it: the listed 0 holds and the batch is skipped.
+    const before = await preview('2083-03');
+    expect((before.students as any[]).map(r => r.status)).toEqual(['zero_total']);
+    expect(before.totals).toMatchObject({ invoices: 0, total: 0 });
+  });
+
   it('without detail the response keeps its old shape', async () => {
     const h = fixtures();
 

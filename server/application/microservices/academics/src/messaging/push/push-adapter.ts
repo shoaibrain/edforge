@@ -42,6 +42,7 @@ export class PushAdapter implements ChannelAdapter {
 
   async deliver(target: DeliveryTarget): Promise<ChannelOutcome> {
     if (!target.sendRef.startsWith('send:')) return { status: 'skipped', reason: 'not_a_system_message' };
+    if (target.party.startsWith('family:')) return { status: 'skipped', reason: 'whatsapp_only' };
     const client = this.ddb.getSystemClient();
     const prefs = await this.ddb.getItem<MessagePrefsEntity>(client, target.tenantId, EntityKeyBuilder.messagePrefs(target.party));
     if (prefs && prefs.push === false) return { status: 'skipped', reason: 'push_off' };

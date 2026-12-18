@@ -9,6 +9,7 @@ const CHILD = '33333333-3333-4333-8333-333333333333';
 const OTHER = '44444444-4444-4444-8444-444444444444';
 const PTM = '55555555-5555-4555-8555-555555555555';
 const SECTION = '66666666-6666-4666-8666-666666666666';
+const STAFF = '77777777-7777-4777-8777-777777777777';
 
 const ctx = (role: string, userId = 'user-1'): RequestContext => ({ tenantId: TENANT, userId, role, jwtToken: 't', email: 'x@example.com' } as RequestContext);
 const guardianScope: DataScope = { type: 'student', schoolId: SCHOOL, studentIds: [CHILD], role: 'Parent' };
@@ -35,7 +36,7 @@ function slot(over: Partial<PtmSlotEntity> = {}): PtmSlotEntity {
   };
 }
 
-function setup(scope: DataScope, opts: { ptm?: PtmEntity; slot?: PtmSlotEntity; slots?: PtmSlotEntity[]; listed?: PtmEntity[]; grade?: string } = {}) {
+function setup(scope: DataScope, opts: { ptm?: PtmEntity; slot?: PtmSlotEntity; slots?: PtmSlotEntity[]; listed?: PtmEntity[]; grade?: string; staffId?: string; sectionStaff?: string[] } = {}) {
   const send = jest.fn().mockResolvedValue({ Items: opts.listed ?? [] });
   const dynamoDb = {
     getClient: jest.fn().mockResolvedValue({ send }),
@@ -44,16 +45,23 @@ function setup(scope: DataScope, opts: { ptm?: PtmEntity; slot?: PtmSlotEntity; 
       if (key.startsWith('STUDENT#')) return { studentId: CHILD, status: 'active', currentGradeLevel: opts.grade ?? '5' };
       if (key.startsWith('PTM_SLOT#')) return opts.slot && opts.slot.entityKey === key ? opts.slot : undefined;
       if (key.startsWith('PTM#')) return opts.ptm;
+      if (key.startsWith('SECTION#') && opts.sectionStaff) {
+        return { sectionId: SECTION, isActive: true, staff: opts.sectionStaff.map((staffId) => ({ staffId, classroomPosition: 'TeacherOfRecord' })) };
+      }
       return undefined;
     }),
     query: jest.fn().mockResolvedValue({ items: opts.slots ?? [] }),
-    queryGSI: jest.fn().mockResolvedValue({ items: [] }),
+    queryGSI: jest.fn().mockResolvedValue({ items: opts.sectionStaff ? [{ tenantId: TENANT, schoolId: SCHOOL, sectionId: SECTION, isActive: true, beginDate: '2026-04-15' }] : [] }),
   };
   const dataScope = {
     resolveScope: jest.fn().mockResolvedValue(scope),
     checkStudentInScope: jest.fn().mockImplementation(async (s: DataScope, id: string) => s.type === 'school' || (s.studentIds ?? []).includes(id)),
   };
-  const identityClient = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
+  const identityClient = {
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    getOwnStaffId: jest.fn().mockResolvedValue(opts.staffId ? { staffId: opts.staffId, failed: false } : { failed: true }),
+    getStaffIfExists: jest.fn().mockImplementation(async (id: string) => (id === STAFF ? { staffId: STAFF, primarySchoolId: SCHOOL } : null)),
+  };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
   const service = new PtmService(dynamoDb as never, dataScope as never, identityClient as never, audit as never);
   return { service, dynamoDb, audit, send };
@@ -183,5 +191,77 @@ describe('PtmService (#1779)', () => {
       .rejects.toBeInstanceOf(NotFoundException);
     await expect(setup(teacherScope, { ptm: event(), slot: slot() }).service.updateSlot(SCHOOL, PTM, 'teacher-1~1000', { minutes: 'x', version: 1 }, ctx('Teacher', 'teacher-1')))
       .rejects.toBeInstanceOf(ConflictException);
+  });
+
+  describe('own teachers only (acadPtmOwnTeachers)', () => {
+    const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadPtm: 'on', acadPtmOwnTeachers: 'on' } }); };
+
+    it('stores the teacher\'s staff record on each slot it opens, without showing it', async () => {
+      const { service, audit } = setup(teacherScope, { ptm: event(), staffId: 'staff-1' });
+      const out = await service.createSlots(SCHOOL, PTM, { from: '10:00', to: '10:20', slotMinutes: 10 }, ctx('Teacher', 'teacher-1'));
+      const [, , items] = audit.commit.mock.calls[0];
+      expect(items.map((i: { Put: { Item: PtmSlotEntity } }) => i.Put.Item.teacherStaffId)).toEqual(['staff-1', 'staff-1']);
+      expect(out.items[0]).not.toHaveProperty('teacherStaffId');
+    });
+
+    it('refuses a family booking with a teacher who does not teach the child', async () => {
+      on();
+      const { service, audit } = setup(guardianScope, { ptm: event(), slot: slot({ teacherStaffId: 'staff-9' }), sectionStaff: ['staff-1'] });
+      await expect(service.book(SCHOOL, PTM, 'teacher-1~1000', { studentId: CHILD }, ctx('Parent', 'parent-1')))
+        .rejects.toMatchObject({ response: { code: 'PTM_NOT_CHILDS_TEACHER' } });
+      expect(audit.commit).not.toHaveBeenCalled();
+    });
+
+    it('books with the child\'s own classroom teacher', async () => {
+      on();
+      const { service, audit } = setup(guardianScope, { ptm: event(), slot: slot({ teacherStaffId: 'staff-1' }), sectionStaff: ['staff-1'] });
+      await expect(service.book(SCHOOL, PTM, 'teacher-1~1000', { studentId: CHILD }, ctx('Parent', 'parent-1'))).resolves.toMatchObject({ booked: true });
+      expect(audit.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses families a slot with no teacher link, leaves the office unrestricted, and does nothing while the flag is off', async () => {
+      on();
+      const office = setup(principalScope, { ptm: event(), slot: slot({ teacherStaffId: 'staff-9' }), sectionStaff: ['staff-1'] });
+      await expect(office.service.book(SCHOOL, PTM, 'teacher-1~1000', { studentId: CHILD }, ctx('Principal'))).resolves.toMatchObject({ booked: true });
+      const unlinked = setup(guardianScope, { ptm: event(), slot: slot(), sectionStaff: ['staff-1'] });
+      await expect(unlinked.service.book(SCHOOL, PTM, 'teacher-1~1000', { studentId: CHILD }, ctx('Parent', 'parent-1')))
+        .rejects.toMatchObject({ response: { code: 'PTM_NOT_CHILDS_TEACHER' } });
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadPtm: 'on' } });
+      const off = setup(guardianScope, { ptm: event(), slot: slot({ teacherStaffId: 'staff-9' }), sectionStaff: ['staff-1'] });
+      await expect(off.service.book(SCHOOL, PTM, 'teacher-1~1000', { studentId: CHILD }, ctx('Parent', 'parent-1'))).resolves.toMatchObject({ booked: true });
+    });
+
+    it('lists families only the slots of their children\'s teachers', async () => {
+      on();
+      const mine = slot({ teacherStaffId: 'staff-1' });
+      const other = slot({ entityKey: `PTM_SLOT#${SCHOOL}#${PTM}#teacher-2#10:00`, teacherUserId: 'teacher-2', teacherStaffId: 'staff-9' });
+      const unlinked = slot({ entityKey: `PTM_SLOT#${SCHOOL}#${PTM}#teacher-3#10:00`, teacherUserId: 'teacher-3' });
+      const family = setup(guardianScope, { ptm: event(), slots: [mine, other, unlinked], sectionStaff: ['staff-1'] });
+      const out = await family.service.listSlots(SCHOOL, PTM, undefined, ctx('Parent', 'parent-1'));
+      expect(out.items.map((s) => s.teacherUserId)).toEqual(['teacher-1']);
+      const office = setup(principalScope, { ptm: event(), slots: [mine, other, unlinked], sectionStaff: ['staff-1'] });
+      expect((await office.service.listSlots(SCHOOL, PTM, undefined, ctx('Principal'))).items).toHaveLength(3);
+    });
+
+    it('has a manager name the staff record of a teacher whose login it cannot read, checked against the school', async () => {
+      on();
+      const { service, audit } = setup(principalScope, { ptm: event() });
+      const slots = { teacherUserId: 'teacher-2', from: '10:00', to: '10:20', slotMinutes: 10 };
+      await expect(service.createSlots(SCHOOL, PTM, slots, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'PTM_TEACHER_STAFF_REQUIRED' } });
+      await expect(service.createSlots(SCHOOL, PTM, { ...slots, teacherStaffId: OTHER }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'PTM_TEACHER_STAFF_INVALID' } });
+      await service.createSlots(SCHOOL, PTM, { ...slots, teacherStaffId: STAFF }, ctx('Principal'));
+      const [, , items] = audit.commit.mock.calls[0];
+      expect(items[0].Put.Item.teacherStaffId).toBe(STAFF);
+    });
+
+    it('refuses a named staff record that differs from the teacher\'s own link, or named by a teacher', async () => {
+      on();
+      const linked = setup(principalScope, { ptm: event(), staffId: 'staff-1' });
+      await expect(linked.service.createSlots(SCHOOL, PTM, { teacherUserId: 'teacher-2', teacherStaffId: STAFF, from: '10:00', to: '10:20', slotMinutes: 10 }, ctx('TenantAdmin')))
+        .rejects.toMatchObject({ response: { code: 'PTM_TEACHER_STAFF_MISMATCH' } });
+      const teacher = setup(teacherScope, { ptm: event() });
+      await expect(teacher.service.createSlots(SCHOOL, PTM, { teacherStaffId: STAFF, from: '10:00', to: '10:20', slotMinutes: 10 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'PTM_SLOTS_NOT_ALLOWED' } });
+    });
   });
 });

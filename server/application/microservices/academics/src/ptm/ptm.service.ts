@@ -24,6 +24,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
+import type { CourseSection } from '../common/entities/course.entity';
+import { staffOnDate } from '../sections/section-staff';
 
 export interface PtmEntity extends BaseEntity {
   entityType: 'PTM';
@@ -45,6 +47,8 @@ export interface PtmSlotEntity extends BaseEntity {
   ptmId: string;
   schoolId: string;
   teacherUserId: string;
+  /** The teacher's staff record when identity links one; families' own-teacher check needs it. */
+  teacherStaffId?: string;
   startTime: string;
   endTime: string;
   location?: string;
@@ -215,6 +219,7 @@ export class PtmService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const ptm = await this.load(client, schoolId, ptmId, context);
     if (ptm.status === 'closed') throw statusConflict(ptmId, ptm.status, 'given new slots');
+    const teacherStaffId = await this.slotStaffLink(schoolId, teacherUserId, dto.teacherStaffId, caller, context);
 
     const starts: Array<[string, string]> = [];
     for (let t = toMinutes(dto.from); t + dto.slotMinutes <= toMinutes(dto.to); t += dto.slotMinutes) starts.push([toTime(t), toTime(t + dto.slotMinutes)]);
@@ -230,6 +235,7 @@ export class PtmService {
       ptmId,
       schoolId,
       teacherUserId,
+      ...(teacherStaffId && { teacherStaffId }),
       startTime,
       endTime,
       ...(dto.location && { location: dto.location }),
@@ -260,8 +266,11 @@ export class PtmService {
       const r = await this.dynamoDb.query<PtmSlotEntity>(client, context.tenantId, EntityKeyBuilder.ptmSlotPrefix(schoolId, ptmId, teacherUserId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     });
+    const teachers = caller.kind === 'family' && (await this.ownTeachersOn(context))
+      ? await this.childTeachers(client, caller.studentIds, schoolId, context, await this.today(context))
+      : undefined;
     const items = rows
-      .filter((s) => s.entityType === 'PTM_SLOT')
+      .filter((s) => s.entityType === 'PTM_SLOT' && (!teachers || (!!s.teacherStaffId && teachers.has(s.teacherStaffId))))
       .sort((a, b) => a.teacherUserId.localeCompare(b.teacherUserId) || a.startTime.localeCompare(b.startTime))
       .map((s) => slotDto(s, caller, context));
     return { items };
@@ -292,6 +301,10 @@ export class PtmService {
     if (ptm.date < today) throw new ConflictException({ code: 'PTM_PAST', message: 'This meeting day has passed', meta: { ptmId } });
     const slot = await this.loadSlot(client, schoolId, ptmId, slotId, context);
     if (slot.bookedStudentId) throw new ConflictException({ code: 'PTM_SLOT_TAKEN', message: 'This slot is already booked', meta: { slotId } });
+    if (caller.kind === 'family' && (await this.ownTeachersOn(context))
+      && !(slot.teacherStaffId && (await this.childTeachers(client, [dto.studentId], schoolId, context, today)).has(slot.teacherStaffId))) {
+      throw new ForbiddenException({ code: 'PTM_NOT_CHILDS_TEACHER', message: 'Families book with a teacher of the child\'s current classrooms', meta: { slotId } });
+    }
 
     const now = new Date().toISOString();
     const table = this.dynamoDb.getTableName();
@@ -486,6 +499,47 @@ export class PtmService {
       reach.set(studentId, { grade: student && student.status !== 'inactive' ? student.currentGradeLevel : undefined, sections });
     }
     return reach;
+  }
+
+  /**
+   * The staff record a slot belongs to: the teacher's own login link, or else
+   * one a manager names, checked to be staff at this school. With
+   * `acadPtmOwnTeachers` on a slot needs one, since families book only linked slots.
+   */
+  private async slotStaffLink(schoolId: string, teacherUserId: string, named: string | undefined, caller: Caller, context: RequestContext): Promise<string | undefined> {
+    const { staffId: linked } = await this.identityClient.getOwnStaffId(teacherUserId, context);
+    if (linked) {
+      if (named && named !== linked) throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_MISMATCH', message: 'That staff record is not this teacher\'s' });
+      return linked;
+    }
+    if (named) {
+      if (caller.kind !== 'manager') throw new ForbiddenException({ code: 'PTM_SLOTS_NOT_ALLOWED', message: 'Only school leaders and office staff name a teacher\'s staff record' });
+      const staff = await this.identityClient.getStaffIfExists(named, context);
+      const atSchool = !!staff && (staff.primarySchoolId === schoolId || (staff.schoolAssignments ?? []).some((a) => a.schoolId === schoolId));
+      if (!atSchool) throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_INVALID', message: 'No such staff member at this school' });
+      return named;
+    }
+    if (await this.ownTeachersOn(context)) {
+      throw new BadRequestException({ code: 'PTM_TEACHER_STAFF_REQUIRED', message: 'Name the teacher\'s staff record so families can book these slots' });
+    }
+    return undefined;
+  }
+
+  private async ownTeachersOn(context: RequestContext): Promise<boolean> {
+    return academicFlagOn('acadPtmOwnTeachers', context.tenantId);
+  }
+
+  /** Staff on any of these students' current classrooms at this school today. */
+  private async childTeachers(client: DynamoDBDocumentClient, studentIds: string[], schoolId: string, context: RequestContext, today: string): Promise<Set<string>> {
+    const reach = await this.familyReach(client, studentIds, schoolId, context, today);
+    const sectionIds = new Set([...reach.values()].flatMap((r) => [...r.sections]));
+    const teachers = new Set<string>();
+    for (const sectionId of sectionIds) {
+      const section = await this.dynamoDb.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
+      if (!section || section.isActive === false) continue;
+      for (const s of staffOnDate(section, today)) teachers.add(s.staffId);
+    }
+    return teachers;
   }
 
   private async today(context: RequestContext): Promise<string> {

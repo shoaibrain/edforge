@@ -69,6 +69,8 @@ export * from './messaging.schema';
 export * from './academic-audit.schema';
 export * from './academic-repair.schema';
 export * from './document-catalog.schema';
+export * from './diary.schema';
+export * from './record-document.schema';
 export * from './notice.schema';
 export * from './ptm.schema';
 export * from './approvals-inbox.schema';

@@ -24,6 +24,7 @@ import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PushAdapter } from './messaging/push/push-adapter';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
 import { NoticeAnnouncerService } from './notices/notice-announcer.service';
+import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
 import { MESSAGE_FANOUT, MessageFanout, MessagingQueue, isDeliveryChunkMessage, processDeliveryChunk, type ChannelAdapter, type DeliveryChannel, type DeliveryChunkMessage } from './messaging/delivery/message-delivery';
 
@@ -233,10 +234,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   };
 }
 
-/** The delivery channels this worker runs (#1798): in-app and browser push for system messages. */
+/** The delivery channels this worker runs (#1798): in-app, browser push and the WhatsApp tap queue for system messages. */
 export function productionChannelAdapters(app: INestApplicationContext): Partial<Record<DeliveryChannel, ChannelAdapter>> {
   const ddb = app.get(DynamoDBClientService, { strict: false });
-  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore) };
+  return { in_app: new SystemInboxAdapter(ddb), push: new PushAdapter(ddb, vapidKeyStore), whatsapp: new WhatsappQueueAdapter(ddb) };
 }
 
 export const workerHandler = createWorkerHandler({ getApp: getApplicationContext, outboxHandlers: productionOutboxHandlers, channelAdapters: productionChannelAdapters });
