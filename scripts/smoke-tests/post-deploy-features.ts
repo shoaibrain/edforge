@@ -347,7 +347,7 @@ export const FEATURES: readonly Feature[] = [
   {
     key: 'grade-sheet-batch', step: 'F', title: 'Class grade-sheet print (an empty body is refused; nothing is issued)', prs: '#2296',
     offCodes: ['RESULT_PAPERS_DISABLED'],
-    probes: [{ method: 'POST', path: '/academics/sections/{missing}/grade-sheets', query: school, body: () => ({}), expect: [400, 403, 404] }],
+    probes: [{ method: 'POST', path: '/academics/sections/{missing}/grade-sheets', query: school, body: () => ({}), expect: [400, 403] }],
   },
   {
     key: 'missing-papers', step: 'F', title: 'Documents on file per student for the missing-papers report', prs: '#2097',
