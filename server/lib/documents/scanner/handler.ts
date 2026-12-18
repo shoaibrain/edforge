@@ -7,12 +7,14 @@ import { GetObjectCommand, GetObjectTaggingCommand, HeadObjectCommand, PutObject
 import { processClean } from './process';
 import { scannerWritten } from './process-core';
 import {
-  DEFINITIONS_PREFIX, DEFINITION_FILES, MAX_SCAN_BYTES, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
+  DEFINITIONS_PREFIX, DEFINITION_BASES, DEFINITION_EXTENSIONS, MAX_SCAN_BYTES, pickDefinition, type DefinitionCandidate, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
 } from './scan-core';
 
 const s3 = new S3Client({});
 const DB_DIR = '/tmp/clamdb';
 let loadedEtags: Record<string, string> = {};
+/** Forgets the warm container's copies (tests). */
+export const forgetLoadedDefinitions = (): void => { loadedEtags = {}; };
 
 interface S3Event { Records?: Array<{ s3: { bucket: { name: string }; object: { key: string; size?: number } } }> }
 
@@ -33,14 +35,31 @@ async function download(bucket: string, key: string, to: string, versionId?: str
   return res.ETag;
 }
 
-/** Pull the three definition files from S3, reusing a warm container's copy while the ETags still match. */
-async function ensureDefinitions(bucket: string): Promise<void> {
+/** The newest stored copy of a database (`.cvd` or `.cld`); undefined when none is stored. */
+async function newestStored(bucket: string, base: string): Promise<DefinitionCandidate | undefined> {
+  const found: DefinitionCandidate[] = [];
+  for (const extension of DEFINITION_EXTENSIONS) {
+    try {
+      const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: `${DEFINITIONS_PREFIX}${base}.${extension}` }));
+      found.push({ extension, lastModified: head.LastModified?.getTime() ?? 0, etag: head.ETag ?? '' });
+    } catch (error) {
+      if ((error as { name?: string }).name !== 'NotFound' && (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 404) throw error;
+    }
+  }
+  return pickDefinition(found);
+}
+
+/** Pull the three databases from S3, each under the extension it was stored with (never renamed), reusing a warm container's copy while the ETag still matches. */
+export async function ensureDefinitions(bucket: string): Promise<void> {
   await mkdir(DB_DIR, { recursive: true });
-  for (const f of DEFINITION_FILES) {
-    const key = DEFINITIONS_PREFIX + f;
-    const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    if (loadedEtags[f] && loadedEtags[f] === head.ETag) continue;
-    loadedEtags[f] = (await download(bucket, key, `${DB_DIR}/${f}`)) ?? '';
+  for (const base of DEFINITION_BASES) {
+    const newest = await newestStored(bucket, base);
+    if (!newest) throw new Error(`no ${base} definitions stored`);
+    const name = `${base}.${newest.extension}`;
+    if (loadedEtags[base] === `${name}:${newest.etag}`) continue;
+    await download(bucket, DEFINITIONS_PREFIX + name, `${DB_DIR}/${name}`);
+    for (const other of DEFINITION_EXTENSIONS) if (other !== newest.extension) await rm(`${DB_DIR}/${base}.${other}`, { force: true });
+    loadedEtags[base] = `${name}:${newest.etag}`;
   }
 }
 
@@ -113,24 +132,26 @@ export async function updateDefinitions(): Promise<void> {
   await rm(DB_DIR, { recursive: true, force: true });
   await mkdir(DB_DIR, { recursive: true });
   loadedEtags = {};
-  for (const f of DEFINITION_FILES) {
-    try {
-      await download(bucket, DEFINITIONS_PREFIX + f, `${DB_DIR}/${f}`);
-    } catch {
-      // first run: freshclam fetches everything
-    }
+  for (const base of DEFINITION_BASES) {
+    const newest = await newestStored(bucket, base).catch(() => undefined);
+    if (newest) await download(bucket, `${DEFINITIONS_PREFIX}${base}.${newest.extension}`, `${DB_DIR}/${base}.${newest.extension}`);
+    // nothing stored yet: freshclam fetches it
   }
   const conf = `DatabaseDirectory ${DB_DIR}\nDatabaseMirror database.clamav.net\nMaxAttempts 3\nScriptedUpdates yes\n`;
   await writeFile('/tmp/freshclam.conf', conf);
   const { code, out } = await run('freshclam', ['--config-file=/tmp/freshclam.conf', '--stdout']);
   if (code !== 0) throw new Error(`freshclam exited ${code}: ${out.slice(-300)}`);
   const present = new Set(await readdir(DB_DIR));
-  for (const f of DEFINITION_FILES) {
-    const name = present.has(f) ? f : f.replace('.cvd', '.cld');
-    if (!present.has(name)) throw new Error(`definition ${f} missing after freshclam`);
-    const info = await stat(`${DB_DIR}/${name}`);
-    if (info.size < 1024) throw new Error(`definition ${name} is empty`);
-    await s3.send(new PutObjectCommand({ Bucket: bucket, Key: DEFINITIONS_PREFIX + f, Body: await readFile(`${DB_DIR}/${name}`) }));
+  for (const base of DEFINITION_BASES) {
+    // Each database is stored under its real name; a patched .cld replaces a stale .cvd's role because the newest copy is the one scanned.
+    const files = DEFINITION_EXTENSIONS.map((e) => `${base}.${e}`).filter((n) => present.has(n));
+    if (files.length === 0) throw new Error(`definition ${base} missing after freshclam`);
+    for (const name of files) {
+      const info = await stat(`${DB_DIR}/${name}`);
+      if (info.size < 1024) throw new Error(`definition ${name} is empty`);
+    }
+    const name = (await Promise.all(files.map(async (n) => ({ n, m: (await stat(`${DB_DIR}/${n}`)).mtimeMs })))).sort((a, b) => b.m - a.m)[0].n;
+    await s3.send(new PutObjectCommand({ Bucket: bucket, Key: DEFINITIONS_PREFIX + name, Body: await readFile(`${DB_DIR}/${name}`) }));
   }
   console.log(JSON.stringify({ msg: 'definitions updated' }));
 }
