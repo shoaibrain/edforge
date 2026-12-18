@@ -36,7 +36,7 @@ function slot(over: Partial<PtmSlotEntity> = {}): PtmSlotEntity {
   };
 }
 
-function setup(scope: DataScope, opts: { ptm?: PtmEntity; slot?: PtmSlotEntity; slots?: PtmSlotEntity[]; listed?: PtmEntity[]; grade?: string; staffId?: string; sectionStaff?: string[] } = {}) {
+function setup(scope: DataScope, opts: { ptm?: PtmEntity; slot?: PtmSlotEntity; slots?: PtmSlotEntity[]; listed?: PtmEntity[]; grade?: string; staffId?: string; sectionStaff?: string[]; linkFails?: boolean } = {}) {
   const send = jest.fn().mockResolvedValue({ Items: opts.listed ?? [] });
   const dynamoDb = {
     getClient: jest.fn().mockResolvedValue({ send }),
@@ -59,7 +59,7 @@ function setup(scope: DataScope, opts: { ptm?: PtmEntity; slot?: PtmSlotEntity; 
   };
   const identityClient = {
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
-    getOwnStaffId: jest.fn().mockResolvedValue(opts.staffId ? { staffId: opts.staffId, failed: false } : { failed: true }),
+    getOwnStaffId: jest.fn().mockResolvedValue(opts.staffId ? { staffId: opts.staffId, failed: false } : { failed: !!opts.linkFails }),
     getStaffIfExists: jest.fn().mockImplementation(async (id: string) => (id === STAFF ? { staffId: STAFF, primarySchoolId: SCHOOL } : null)),
   };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
@@ -262,6 +262,13 @@ describe('PtmService (#1779)', () => {
       const teacher = setup(teacherScope, { ptm: event() });
       await expect(teacher.service.createSlots(SCHOOL, PTM, { teacherStaffId: STAFF, from: '10:00', to: '10:20', slotMinutes: 10 }, ctx('Teacher', 'teacher-1')))
         .rejects.toMatchObject({ response: { code: 'PTM_SLOTS_NOT_ALLOWED' } });
+    });
+
+    it('answers 503 when a teacher\'s own staff link could not be read, rather than saving the slots unlinked', async () => {
+      const { service, audit } = setup(teacherScope, { ptm: event(), linkFails: true });
+      await expect(service.createSlots(SCHOOL, PTM, { from: '10:00', to: '10:20', slotMinutes: 10 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'PTM_STAFF_LINK_UNAVAILABLE' } });
+      expect(audit.commit).not.toHaveBeenCalled();
     });
   });
 });
