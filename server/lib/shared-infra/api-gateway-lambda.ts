@@ -13,6 +13,9 @@ export const TENANT_API_LAMBDA_NAME = 'TenantAPILambda';
 /** R4B-9 — the unauthenticated ICS feed route's method-settings key and stage throttle. */
 export const CALENDAR_FEED_THROTTLE_KEY = '/calendar-feeds/{token}/GET';
 export const CALENDAR_FEED_THROTTLE = { rateLimit: 5, burstLimit: 10 };
+/** #1858 B4 — the unauthenticated document verify read (QR on printed papers). Per stage, not per caller; answers are cacheable for a minute. */
+export const DOC_VERIFY_THROTTLE_KEY = '/tenants/verify/{token}/GET';
+export const DOC_VERIFY_THROTTLE = { rateLimit: 20, burstLimit: 40 };
 
 /**
  * Stage-wide default throttle: a flood on any route is cut at API Gateway before it can take
@@ -110,6 +113,12 @@ export class ApiGatewayLambda extends Construct {
             loggingLevel: apigateway.MethodLoggingLevel.ERROR,
             throttlingRateLimit: CALENDAR_FEED_THROTTLE.rateLimit,
             throttlingBurstLimit: CALENDAR_FEED_THROTTLE.burstLimit,
+          },
+          [DOC_VERIFY_THROTTLE_KEY]: {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: DOC_VERIFY_THROTTLE.rateLimit,
+            throttlingBurstLimit: DOC_VERIFY_THROTTLE.burstLimit,
           },
         },
         variables: {

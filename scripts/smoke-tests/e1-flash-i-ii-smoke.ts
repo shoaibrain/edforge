@@ -4,8 +4,8 @@
  * Exercises the operator-facing reporting API and the async aggregation
  * pipeline end-to-end against a LIVE prod identity service.
  *
- * Scope: internal-dev tenant (dev-pabson-primary / DPPSW). Real-prod
- * Saraswati school is hard-rejected.
+ * Scope: internal-dev tenant. Schools listed in EDFORGE_PROTECTED_SCHOOL_IDS
+ * are hard-rejected.
  *
  * What this exercises
  * ===================
@@ -20,7 +20,8 @@
  *   1. Paste the internal-dev Cognito id-token into /tmp/dev-jwt.txt
  *      (use the Write tool — see memory `project_grade_level_fix_T4_shipped`
  *      for JWT-transcription retro).
- *   2. (Optional) Override target school via SMOKE_SCHOOL_ID.
+ *   2. Set SMOKE_SCHOOL_ID (target school) and EDFORGE_PROTECTED_SCHOOL_IDS
+ *      (comma-separated production school ids that must never be touched).
  *   3. Run: `npx ts-node scripts/smoke-tests/e1-flash-i-ii-smoke.ts`
  *
  * Exit codes
@@ -31,6 +32,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
@@ -39,9 +41,8 @@ const BASE_URL =
   requireApiBase('SMOKE_BASE_URL');
 const JWT_PATH = process.env.SMOKE_JWT_PATH || '/tmp/dev-jwt.txt';
 
-const DEFAULT_SCHOOL_ID = '4209e3d8-d2e2-4e0e-9961-790341c264f4';   // internal-dev Saraswati
-const REAL_PROD_SARASWATI_SCHOOL_ID = '61a247a4-44d6-4fc0-a414-062fd4d7e694';
-const SCHOOL_ID = process.env.SMOKE_SCHOOL_ID || DEFAULT_SCHOOL_ID;
+const PROTECTED_SCHOOL_IDS = requireEnvList('EDFORGE_PROTECTED_SCHOOL_IDS', 'the production school ids that must never be touched');
+const SCHOOL_ID = requireEnv('SMOKE_SCHOOL_ID');
 const ACADEMIC_YEAR_BS = process.env.SMOKE_AY_BS || '2083';
 const TEMPLATE_ID = (process.env.SMOKE_TEMPLATE_ID ||
   'IEMIS_NPL_CEHRD_FLASH_I') as
@@ -50,10 +51,10 @@ const TEMPLATE_ID = (process.env.SMOKE_TEMPLATE_ID ||
 const POLL_TIMEOUT_SEC = Number(process.env.SMOKE_POLL_TIMEOUT_SEC || '90');
 const POLL_INTERVAL_SEC = Number(process.env.SMOKE_POLL_INTERVAL_SEC || '3');
 
-if (SCHOOL_ID === REAL_PROD_SARASWATI_SCHOOL_ID) {
+if (PROTECTED_SCHOOL_IDS.includes(SCHOOL_ID)) {
   console.error(
-    `\nFATAL: Refusing to run E.1 smoke against real-prod Saraswati ` +
-    `(${REAL_PROD_SARASWATI_SCHOOL_ID}). Use only internal-dev tenants.`,
+    `\nFATAL: Refusing to run E.1 smoke against a protected production school ` +
+    `(${SCHOOL_ID}). Use only internal-dev tenants.`,
   );
   process.exit(2);
 }

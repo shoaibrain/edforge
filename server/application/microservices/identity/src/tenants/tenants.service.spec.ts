@@ -106,6 +106,60 @@ describe('TenantsService', () => {
     });
   });
 
+  describe('getMyWorkspaceSettings — featureSwitches (#2200 decision 5)', () => {
+    const settings = {
+      tenantId: 'tenant-123', entityKey: 'SETTINGS#WORKSPACE', regional: {}, branding: {}, policies: {},
+      isLocked: false, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const fetchSpy = jest.fn();
+    beforeEach(() => {
+      fetchSpy.mockReset();
+      (global as { fetch: unknown }).fetch = fetchSpy;
+      process.env.ACADEMICS_SERVICE_URL = 'https://api.example.test/prod';
+    });
+    afterEach(() => { delete process.env.ACADEMICS_SERVICE_URL; delete process.env.CORE_FLAGS_JSON; });
+
+    it('omits featureSwitches and never calls academics unless asked', async () => {
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
+      const out = await service.getMyWorkspaceSettings('tenant-123', mockContext);
+      expect(out.featureSwitches).toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("merges identity's own switches with academics' answer read with the caller's token", async () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { acadSchoolPaper: 'on', [`acadYearRollover@tenant:${mockContext.tenantId}`]: 'enforce' } });
+      fetchSpy.mockResolvedValue({ ok: true, status: 200, json: async () => ({ switches: { acadLibrary: true, acadDining: false, acadSchoolPaper: false, notAFlag: true, acadBad: 'yes' } }) });
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
+      const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
+      expect(fetchSpy).toHaveBeenCalledWith('https://api.example.test/prod/academics/flags/my', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${mockContext.jwtToken}` }),
+      }));
+      expect(out.featureSwitches).toEqual({
+        acadLibrary: true, acadDining: false,
+        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false,
+      });
+    });
+
+    it.each([
+      ['an error status', () => fetchSpy.mockResolvedValue({ ok: false, status: 503, json: async () => ({}) })],
+      ['a network error', () => fetchSpy.mockRejectedValue(new Error('socket hang up'))],
+      ['a malformed body', () => fetchSpy.mockResolvedValue({ ok: true, status: 200, json: async () => ({ switches: 'on' }) })],
+    ])('keeps identity switches and answers 200 on %s from academics', async (_name, arrange) => {
+      arrange();
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
+      const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
+      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false });
+    });
+
+    it('skips the academics call when no base URL is configured', async () => {
+      delete process.env.ACADEMICS_SERVICE_URL;
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
+      const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadYearRollover']);
+    });
+  });
+
   describe('lock holders (#1569 BA3)', () => {
     const locked = {
       tenantId: 'tenant-123', entityKey: 'SETTINGS#WORKSPACE', regional: {}, branding: {}, policies: {},

@@ -76,6 +76,12 @@ export class DocumentObjectStorage {
     return getSignedUrl(client, new PutObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, ContentType: contentType, ContentLength: contentLength }), { expiresIn: UPLOAD_URL_SECONDS });
   }
 
+  /** Stores a file the service made itself (an issued certificate); the scanner tags it like any upload. */
+  async put(jwtToken: string, key: string, body: Uint8Array, contentType: string): Promise<void> {
+    const client = await this.clientFactory(jwtToken);
+    await client.send(new PutObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key, Body: body, ContentType: contentType, ContentLength: body.length }));
+  }
+
   async downloadUrl(jwtToken: string, key: string, fileName: string, inline = false): Promise<string> {
     const client = await this.clientFactory(jwtToken);
     const disposition = `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(fileName)}`;
@@ -126,6 +132,17 @@ export class DocumentObjectStorage {
       return null;
     }
     return out.Body ? Buffer.from(await out.Body.transformToByteArray()) : null;
+  }
+
+  /** A clean object's bytes, or null when it is larger than `maxBytes` (S3 refuses an unscanned one). */
+  async read(jwtToken: string, key: string, maxBytes: number): Promise<Uint8Array | null> {
+    const client = await this.clientFactory(jwtToken);
+    const out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key }));
+    if (!out.Body || (out.ContentLength ?? 0) > maxBytes) {
+      (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
+      return null;
+    }
+    return out.Body.transformToByteArray();
   }
 
   /** The first bytes of a clean object (S3 refuses an unscanned one), for the type check. */

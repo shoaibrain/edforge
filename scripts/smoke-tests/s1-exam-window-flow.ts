@@ -4,10 +4,11 @@
  * Validates the full S1 stack against a LIVE prod identity service.
  * Scope locked to internal-dev tenant (dev-pabson-primary / DPPSW).
  *
- *   School ID under test (default): 4209e3d8-d2e2-4e0e-9961-790341c264f4
+ *   School ID under test: SMOKE_SCHOOL_ID (<school-id>)
  *
- * Real-prod Saraswati (61a247a4-44d6-4fc0-a414-062fd4d7e694) is INTENTIONALLY
- * NOT TOUCHED. The script hard-rejects that schoolId to prevent operator error.
+ * Production schools listed in EDFORGE_PROTECTED_SCHOOL_IDS (comma-separated)
+ * are INTENTIONALLY NOT TOUCHED. The script hard-rejects those schoolIds to
+ * prevent operator error.
  *
  * What this exercises
  * ===================
@@ -43,6 +44,7 @@
  */
 
 import { requireApiBase } from './lib/api-base';
+import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig } from 'axios';
 import * as fs from 'fs';
@@ -55,16 +57,13 @@ const BASE_URL =
   requireApiBase('SMOKE_BASE_URL');
 const JWT_PATH = process.env.SMOKE_JWT_PATH || '/tmp/dev-jwt.txt';
 
-// Default to the internal-dev Saraswati school. Override via env if needed
-// but reject the real-prod school always.
-const DEFAULT_SCHOOL_ID = '4209e3d8-d2e2-4e0e-9961-790341c264f4';
-const REAL_PROD_SARASWATI_SCHOOL_ID = '61a247a4-44d6-4fc0-a414-062fd4d7e694';
-const SCHOOL_ID = process.env.SMOKE_SCHOOL_ID || DEFAULT_SCHOOL_ID;
+const PROTECTED_SCHOOL_IDS = requireEnvList('EDFORGE_PROTECTED_SCHOOL_IDS', 'the production school ids that must never be touched');
+const SCHOOL_ID = requireEnv('SMOKE_SCHOOL_ID');
 
-if (SCHOOL_ID === REAL_PROD_SARASWATI_SCHOOL_ID) {
+if (PROTECTED_SCHOOL_IDS.includes(SCHOOL_ID)) {
   console.error(
-    `\nFATAL: Refusing to run smoke against the real-prod Saraswati school ` +
-    `(${REAL_PROD_SARASWATI_SCHOOL_ID}). Run only against internal-dev tenants.`,
+    `\nFATAL: Refusing to run smoke against a protected production school ` +
+    `(${SCHOOL_ID}). Run only against internal-dev tenants.`,
   );
   process.exit(2);
 }
