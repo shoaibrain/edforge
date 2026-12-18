@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { PutCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { MarkWhatsappDto, WhatsappQueueDto, WhatsappQueueItemDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
@@ -154,7 +154,9 @@ export class WhatsappQueueService {
     if (FAMILY_RE.test(party)) {
       const student = await this.ddb.getItem<Student>(client, tenantId, EntityKeyBuilder.student(party.slice('family:'.length)));
       if (!student || student.primarySchoolId !== schoolId) return null;
-      const guardian = student.guardians?.find((g) => g.isPrimary) ?? student.guardians?.[0];
+      const all = student.guardians ?? [];
+      const open = all.filter((g) => !g.contactRestricted);
+      const guardian = open.find((g) => g.isPrimary) ?? open[0] ?? all.find((g) => g.isPrimary) ?? all[0];
       return guardian ? { student, guardian } : null;
     }
     const userId = party.slice('guardian:'.length);
@@ -179,13 +181,21 @@ export class WhatsappQueueService {
     const existing = await this.ddb.getItem<WhatsappDoneEntity>(client, context.tenantId, done.entityKey);
     if (existing) return { status: existing.status, alreadyDone: true };
     const queueKey = EntityKeyBuilder.waQueue(dto.schoolId, new Date(dto.queuedAt).toISOString(), dto.sendId, dto.party);
+    const row = await this.ddb.getItem<WhatsappQueueEntity>(client, context.tenantId, queueKey);
+    if (!row) throw new ConflictException({ code: 'WHATSAPP_NOT_QUEUED', message: 'This family is not on the queue' });
+    if (dto.status === 'opened') {
+      const message = await this.ddb.getItem<SystemMessageEntity>(client, context.tenantId, EntityKeyBuilder.systemMessage(dto.schoolId, dto.sendId));
+      const item = message ? await this.itemFor(client, row, message, context.tenantId) : undefined;
+      if (!item?.link) throw new ConflictException({ code: 'WHATSAPP_NOT_LINKABLE', message: 'This family cannot be messaged on WhatsApp; skip it instead', meta: { blockedReason: item?.blockedReason } });
+    }
     try {
-      await client.send(new TransactWriteCommand({ TransactItems: [
+      await this.audit.commit(client, context, [
         { Put: { TableName: this.ddb.getTableName(), Item: done, ConditionExpression: 'attribute_not_exists(entityKey)' } },
         { Delete: { TableName: this.ddb.getTableName(), Key: { tenantId: context.tenantId, entityKey: queueKey }, ConditionExpression: 'attribute_exists(entityKey)' } },
-      ] }));
+      ], [{ schoolId: dto.schoolId, action: 'WHATSAPP_QUEUE_MARKED', target: { type: 'whatsapp_queue', id: dto.sendId }, after: { status: dto.status, party: dto.party } }]);
     } catch (err) {
-      if ((err as { name?: string }).name === 'TransactionCanceledException') {
+      const name = (err as { name?: string }).name;
+      if (name === 'TransactionCanceledException' || name === 'ConditionalCheckFailedException') {
         const raced = await this.ddb.getItem<WhatsappDoneEntity>(client, context.tenantId, done.entityKey);
         if (raced) return { status: raced.status, alreadyDone: true };
         throw new ConflictException({ code: 'WHATSAPP_NOT_QUEUED', message: 'This family is not on the queue' });
@@ -193,7 +203,6 @@ export class WhatsappQueueService {
       throw err;
     }
     this.logger.log(`whatsapp queue: schoolId=${dto.schoolId} status=${dto.status}`);
-    await this.audit.commit(client, context, [], [{ schoolId: dto.schoolId, action: 'WHATSAPP_QUEUE_MARKED', target: { type: 'whatsapp_queue', id: dto.sendId }, after: { status: dto.status, party: dto.party } }]);
     return { status: dto.status, alreadyDone: false };
   }
 }

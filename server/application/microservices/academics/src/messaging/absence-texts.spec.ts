@@ -46,7 +46,8 @@ function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; t
     checkStudentInScope: jest.fn(async (_s: unknown, id: string) => (opts.inScope ? opts.inScope(id) : true)),
   };
   const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
-  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb)), ddb, audit };
+  const systemMessages: any = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
+  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb), systemMessages), ddb, audit, systemMessages };
 }
 
 const guardian = (extra: Record<string, unknown> = {}) => ({ guardianId: 'g-1', relationship: 'mother', firstName: 'A', lastName: 'B', phone: '+977 980-1234567', isPrimary: true, hasPortalAccess: false, canPickup: true, ...extra });
@@ -133,6 +134,31 @@ describe('AbsenceTextsService.send', () => {
     expect(res.recipients[0]).toMatchObject({ status: 'suppressed', reason: 'not_absent' });
     expect(await code(build({ students: [student(1), student(2)], inScope: (id) => id === sid(1) }).svc.send(body([1, 2]), ctx))).toBe('STUDENT_NOT_IN_SCOPE');
     expect(await code(build({ students: [student(1)] }).svc.send(body([1, 2]), ctx))).toBe('STUDENT_NOT_FOUND');
+  });
+
+  it('puts only the absent students\' families on the WhatsApp queue, when asked and the flag is on', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: 'on' } });
+    const students = [student(1), student(2), student(3, [])];
+    const attendance = [absent(1), absent(3)];
+    const asked = build({ students, attendance });
+    await asked.svc.send(body([1, 2, 3], { whatsapp: true }), ctx);
+    expect(asked.systemMessages.send).toHaveBeenCalledTimes(1);
+    const [c, input] = asked.systemMessages.send.mock.calls[0];
+    expect(c).toEqual({ tenantId: 't' });
+    expect(input).toMatchObject({ source: 'attendance.absence_text', category: 'attendance', recipients: [`family:${sid(1)}`], channels: ['whatsapp'], body: `S1 was absent on ${DATE}.` });
+    expect(input.dedupeKey).toMatch(new RegExp(`:${sid(1)}$`));
+
+    const notAsked = build({ students, attendance });
+    await notAsked.svc.send(body([1, 2, 3]), ctx);
+    const dry = build({ students, attendance });
+    await dry.svc.send(body([1], { whatsapp: true, dryRun: true }), ctx);
+    expect(notAsked.systemMessages.send).not.toHaveBeenCalled();
+    expect(dry.systemMessages.send).not.toHaveBeenCalled();
+
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on' } });
+    const flagOff = build({ students, attendance });
+    await flagOff.svc.send(body([1], { whatsapp: true }), ctx);
+    expect(flagOff.systemMessages.send).not.toHaveBeenCalled();
   });
 
   it('a retry with the same requestId returns the first send', async () => {
