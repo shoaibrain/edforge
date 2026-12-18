@@ -87,7 +87,7 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
   rows.set(k(EntityKeyBuilder.student(STUDENT)), student(STUDENT, 'Sam') as never);
   rows.set(k(EntityKeyBuilder.student(OTHER_CHILD)), student(OTHER_CHILD, 'Tia') as never);
   const party = { party: jest.fn().mockResolvedValue(opts.party ?? ME) };
-  const scope = { studentIds: opts.studentIds ?? [] };
+  const scope: { studentIds: string[]; role?: string } = { studentIds: opts.studentIds ?? [] };
   const dataScope = { resolveScope: jest.fn(async () => scope) };
   const teachers = { set: opts.teachers ?? new Set<string>() };
   const childTeachers = { teachingStaffIds: jest.fn(async () => teachers.set) };
@@ -96,10 +96,11 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
     getStaffIfExists: jest.fn(async (id: string) => (staffAt.has(id) ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Teacher', primarySchoolId: SCHOOL, employmentStatus: 'Active' } : null)),
   };
   const systemMessages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
-  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never);
+  const audit = { commit: jest.fn().mockResolvedValue('committed') };
+  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never);
   /** Acts as someone else on the next calls. */
   const as = (p: string, studentIds: string[] = []) => { party.party.mockResolvedValue(p); scope.studentIds = studentIds; };
-  return { svc, rows, ddb, party, identity, systemMessages, scope, teachers, childTeachers, as };
+  return { svc, rows, ddb, party, identity, systemMessages, scope, teachers, childTeachers, audit, as };
 }
 
 const startDirect = (svc: ConversationsService, other = 2, n = 1, now = T0) =>
@@ -397,5 +398,59 @@ describe('families and students', () => {
     h.teachers.set = new Set();
     await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context('t'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
     expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('t'))).items).toHaveLength(2);
+  });
+});
+
+describe('the supervised view for school leaders', () => {
+  const T = sid(2);
+  const setup = async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
+    const id = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: T }], studentId: STUDENT, text: 'Hello sir', clientMessageId: cid(1) }, context(), T0)).conversation.conversationId;
+    await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'x', clientMessageId: cid(2) }, context(), T0).catch(() => undefined);
+    return { ...h, id };
+  };
+
+  it('a principal sees family and student conversations of the school, never staff-only ones, and reads are audited', async () => {
+    const h = await setup();
+    h.as(ME); // a staff member starts a staff-only conversation
+    await startDirect(h.svc, 2, 5);
+    h.scope.role = 'Principal';
+    const list = await h.svc.supervisedList({ schoolId: SCHOOL }, context(), T0);
+    expect(list.items.map((c) => c.conversationId)).toEqual([h.id]);
+    expect(list.items[0]).toMatchObject({ studentId: STUDENT, unread: 0, lastMessagePreview: '' });
+    const page = await h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context());
+    expect(page.items.map((m) => m.text)).toEqual(['Hello sir']);
+    expect(h.audit.commit).toHaveBeenCalledTimes(1);
+    expect(h.audit.commit.mock.calls[0][3][0]).toMatchObject({ schoolId: SCHOOL, action: 'CONVERSATION_SUPERVISED_READ', target: { type: 'conversation', id: h.id } });
+  });
+
+  it('a message sent later refreshes the leaders\' link ttl so it outlives the conversation', async () => {
+    const h = await setup();
+    const link = [...h.rows.values()].find((r) => r.entityKey.startsWith(`MY_CONV#lead:${SCHOOL}#`))!;
+    link.ttl = 1;
+    h.as(`staff:${T}`);
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Hi', clientMessageId: cid(7) }, context('t'), T0);
+    expect(link.ttl).toBeGreaterThan(1_700_000_000);
+  });
+
+  it('a failed audit write refuses the read', async () => {
+    const h = await setup();
+    h.scope.role = 'VicePrincipal';
+    h.audit.commit.mockRejectedValue(new Error('down'));
+    await expect(h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context())).rejects.toThrow('down');
+  });
+
+  it('teachers, parents, students and other staff are refused, and a staff-only conversation is 404 even to a principal', async () => {
+    const h = await setup();
+    for (const role of ['Teacher', 'Parent', 'Student', 'Accountant', undefined]) {
+      h.scope.role = role;
+      await expect(h.svc.supervisedList({ schoolId: SCHOOL }, context(), T0)).rejects.toMatchObject({ response: { code: 'SUPERVISION_NOT_ALLOWED' } });
+      await expect(h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'SUPERVISION_NOT_ALLOWED' } });
+    }
+    h.as(ME);
+    const staffOnly = (await startDirect(h.svc, 2, 6)).conversation.conversationId;
+    h.scope.role = 'TenantAdmin';
+    await expect(h.svc.supervisedMessages(staffOnly, { schoolId: SCHOOL }, context())).rejects.toBeInstanceOf(NotFoundException);
+    expect(h.audit.commit).not.toHaveBeenCalled();
   });
 });

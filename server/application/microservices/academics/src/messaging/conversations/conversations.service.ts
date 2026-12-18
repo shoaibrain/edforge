@@ -10,6 +10,7 @@ import { DynamoDBClientService } from '../../common/services/dynamodb-client.ser
 import { IdentityClientService } from '../../common/services/identity-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { RequestContext } from '../../common/entities';
+import { AcademicAuditService } from '../../common/services/academic-audit.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
 import type { Student } from '../../common/entities/student.entity';
 import { ChildTeachersService } from './child-teachers.service';
@@ -40,6 +41,9 @@ export const MESSAGES_DEFAULT_LIMIT = 30;
 const PREVIEW_LENGTH = 120;
 const SEND_ATTEMPTS = 3;
 const MAX_WATCHERS = 6;
+/** Who may read the school's family and student conversations: the school's leaders. */
+const SUPERVISORS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+const leadParty = (schoolId: string) => `lead:${schoolId}`;
 const GONE_STATUSES = new Set(['terminated', 'resigned', 'inactive']);
 
 const partyKey = (p: ConversationPartyDto): string => `${p.kind}:${p.id}`;
@@ -60,6 +64,8 @@ interface ConversationEntity {
   title?: string;
   /** The child a family or student conversation is about. */
   studentId?: string;
+  /** School leaders can read it in the supervised view (family and student conversations). */
+  supervised?: boolean;
   members: Array<{ party: string; label?: string; readOnly?: boolean }>;
   createdBy: string;
   createdAt: string;
@@ -125,6 +131,7 @@ export class ConversationsService {
     private readonly systemMessages: SystemMessagesService,
     private readonly dataScope: DataScopeService,
     private readonly childTeachers: ChildTeachersService,
+    private readonly audit: AcademicAuditService,
   ) {}
 
   /** The caller's own party at the school and, for a guardian or student, the children they are linked to. */
@@ -154,7 +161,10 @@ export class ConversationsService {
   }
 
   async list(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
-    const who = await this.caller(query.schoolId, context);
+    return this.listFor(await this.caller(query.schoolId, context), query, context, now);
+  }
+
+  private async listFor(who: Caller, query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date): Promise<ConversationListDto> {
     const party = who.party;
     const { tenantId } = context;
     const client = this.ddb.getSystemClient();
@@ -213,7 +223,7 @@ export class ConversationsService {
     ].map((m) => ({ party: m.party, ...(m.label ? { label: m.label } : {}), ...('readOnly' in m && m.readOnly ? { readOnly: true } : {}) }));
     const conv: ConversationEntity = {
       tenantId, entityKey: EntityKeyBuilder.conversation(dto.schoolId, conversationId), entityType: 'CONV',
-      schoolId: dto.schoolId, conversationId, kind: dto.kind, ...(dto.title ? { title: dto.title } : {}), ...(plan.studentId ? { studentId: plan.studentId } : {}), members,
+      schoolId: dto.schoolId, conversationId, kind: dto.kind, ...(dto.title ? { title: dto.title } : {}), ...(plan.studentId ? { studentId: plan.studentId, supervised: true } : {}), members,
       createdBy: caller, createdAt: at, lastSeq: 1, lastMessageAt: at, lastMessagePreview: preview(dto.text), ttl: expiresAt(at),
     };
     const items: TransactItem[] = [
@@ -221,6 +231,9 @@ export class ConversationsService {
       ...members.map((m): TransactItem => ({
         Put: { TableName: this.ddb.getTableName(), Item: { ...this.link(tenantId, m.party, dto.schoolId, conversationId, m.party === caller ? 1 : 0, at), ...(m.readOnly ? { readOnly: true } : {}) } },
       })),
+      ...(plan.studentId ? [{
+        Put: { TableName: this.ddb.getTableName(), Item: { ...this.link(tenantId, leadParty(dto.schoolId), dto.schoolId, conversationId, 0, at), readOnly: true } },
+      } as TransactItem] : []),
       { Put: { TableName: this.ddb.getTableName(), Item: this.messageRow(tenantId, dto.schoolId, conversationId, 1, caller, dto.text, at) } },
       { Put: { TableName: this.ddb.getTableName(), Item: this.marker(tenantId, dto.schoolId, caller, dto.clientMessageId, conversationId, 1, at), ConditionExpression: 'attribute_not_exists(entityKey)' } },
       ...(directKey ? [{
@@ -360,6 +373,16 @@ export class ConversationsService {
               ExpressionAttributeValues: { ':next': seq, ':ttl': expiresAt(at) },
             },
           },
+          ...(conv.supervised ? [{
+            Update: {
+              TableName: this.ddb.getTableName(),
+              Key: { tenantId, entityKey: EntityKeyBuilder.conversationLink(leadParty(schoolId), schoolId, conversationId) },
+              UpdateExpression: 'SET #ttl = :ttl',
+              ConditionExpression: 'attribute_exists(entityKey)',
+              ExpressionAttributeNames: { '#ttl': 'ttl' },
+              ExpressionAttributeValues: { ':ttl': expiresAt(at) },
+            },
+          } as TransactItem] : []),
         ]);
       } catch (err) {
         if (canceled(err)) continue; // another message took this number, or a retry already wrote: look again
@@ -381,6 +404,41 @@ export class ConversationsService {
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
+    return this.pageOf(conv, query, context);
+  }
+
+  /** The school's family and student conversations, for its leaders. Never a person's own inbox. */
+  async supervisedList(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
+    await this.assertSupervisor(query.schoolId, context);
+    const list = await this.listFor({ party: leadParty(query.schoolId), kind: 'staff', studentIds: [] }, query, context, now);
+    // The preview is a slice of a child's message and this list read leaves no audit row, so it carries none.
+    return { ...list, items: list.items.map((c) => ({ ...c, unread: 0, lastMessagePreview: '' })) };
+  }
+
+  /** A leader reads a family or student conversation. Every page read is audited, and a failed audit write refuses the read. */
+  async supervisedMessages(conversationId: string, query: { schoolId: string; before?: number; limit?: number }, context: RequestContext): Promise<ConversationMessagesDto> {
+    await this.assertSupervisor(query.schoolId, context);
+    const { tenantId } = context;
+    const client = this.ddb.getSystemClient();
+    const link = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(leadParty(query.schoolId), query.schoolId, conversationId));
+    const conv = link ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
+    if (!link || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    await this.audit.commit(client, context, [], [{
+      schoolId: query.schoolId, action: 'CONVERSATION_SUPERVISED_READ', target: { type: 'conversation', id: conversationId },
+      after: { studentId: conv.studentId, page: query.before ? 'older' : 'latest' },
+    }]);
+    return this.pageOf(conv, query, context);
+  }
+
+  private async assertSupervisor(schoolId: string, context: RequestContext): Promise<void> {
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (!SUPERVISORS.has(scope.role ?? '')) throw new ForbiddenException({ code: 'SUPERVISION_NOT_ALLOWED', message: 'Only the school\'s leaders can read family conversations' });
+  }
+
+  private async pageOf(conv: ConversationEntity, query: { schoolId: string; before?: number; limit?: number }, context: RequestContext): Promise<ConversationMessagesDto> {
+    const { tenantId } = context;
+    const client = this.ddb.getSystemClient();
+    const conversationId = conv.conversationId;
     const limit = query.limit ?? MESSAGES_DEFAULT_LIMIT;
     const start = query.before ? { tenantId, entityKey: EntityKeyBuilder.conversationMessage(query.schoolId, conversationId, query.before) } : undefined;
     const page = await this.ddb.query<MessageEntity>(client, tenantId, EntityKeyBuilder.conversationMessagePrefix(query.schoolId, conversationId), undefined, undefined, undefined, limit, start);
