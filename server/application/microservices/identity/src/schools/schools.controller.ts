@@ -97,6 +97,8 @@ export class SchoolsController {
     @Query('limit') limit: string,
     @Query('leaId') leaId: string,
     @Query('status') status: unknown,
+    @Query('cursor') cursor: string,
+    @Query('include') include: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<SchoolListResponseDto> {
@@ -117,6 +119,7 @@ export class SchoolsController {
       limit ? parseInt(limit, 10) : 50,
       leaId || undefined,
       statuses,
+      { cursor: cursor || undefined, includeCurrentYear: (include ?? '').split(',').includes('currentYear') },
     );
     return {
       items: result.items,

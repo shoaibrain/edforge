@@ -521,6 +521,15 @@ export const schoolResponseSchema = z.object({
   enabledGradeLevels: z.array(z.string()).optional(),
   gradeLevelLabels: gradeLevelLabelsSchema.optional(),
 
+  /** Only with `?include=currentYear`: the school's current academic year, if it has one. */
+  currentYear: z.object({
+    yearId: z.string(),
+    name: z.string(),
+    status: z.string(),
+    startDate: z.string(),
+    endDate: z.string(),
+  }).nullable().optional(),
+
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });
