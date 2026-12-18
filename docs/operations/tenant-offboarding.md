@@ -29,8 +29,10 @@ its offboarding archives. A cancelled school can be started again later.
 Do this when step 2 starts. The public inquiry form (`/public-inquiries/<token>`)
 takes no sign-in, so the read-only plan check at step 2 does not stop it, and
 the function cannot read the offboarding record. Until the school is
-deprovisioned (which removes the link rows) the form would keep accepting
-inquiries into a school that is leaving.
+deprovisioned the form would keep accepting inquiries into a school that is
+leaving. Deprovisioning does not delete the link's token row (it lives outside
+the tenant partition); the form still refuses it, because the school's
+identity records are gone.
 
 1. In the `/edforge/core-flags/academics` SSM parameter, add the key
    `acadInquiryPublicLink@tenant:<tenantId>` with the value `off`. Follow the
