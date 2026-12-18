@@ -29,6 +29,7 @@ export type AssignmentListStatus = 'active' | 'ended' | 'all';
 
 /** #1947 — the periods academics sends for students' stays in a residence. */
 export interface ResidentialFeePeriodsInput {
+  feeType?: 'hostel' | 'transport';
   checkFeeStructureIds: string[];
   periods: Array<{ residencyId: string; studentId: string; feeStructureId: string; effectiveFrom: string; effectiveTo?: string }>;
 }
@@ -234,20 +235,21 @@ export class FeeAssignmentsService {
     dto: ResidentialFeePeriodsInput,
     context: RequestContext,
   ): Promise<{ changed: number; unchanged: number }> {
+    const feeType = dto.feeType ?? 'hostel';
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const mustBeLive = new Set([...dto.checkFeeStructureIds, ...dto.periods.filter(p => !p.effectiveTo).map(p => p.feeStructureId)]);
     const fees = new Map<string, FeeStructureEntity>();
     for (const id of new Set([...dto.checkFeeStructureIds, ...dto.periods.map(p => p.feeStructureId)])) {
       const fee = await this.dynamoDBClient.getItem<FeeStructureEntity>(client, context.tenantId, EntityKeyBuilder.feeStructure(schoolId, id));
       const problem = !fee || fee.deletedAt ? 'not_found'
-        : fee.feeType !== 'hostel' ? 'not_hostel'
+        : fee.feeType !== feeType ? `not_${feeType}`
           : !isOptInFee(fee) ? 'not_opt_in'
             : mustBeLive.has(id) && fee.isActive === false ? 'inactive'
               : undefined;
       if (problem) {
         throw new BadRequestException({
-          code: FinanceErrors.HOSTEL_FEE_INVALID,
-          message: `Fee structure ${id} cannot bill a stay (${problem}); link an active opt-in hostel fee of this school.`,
+          code: feeType === 'transport' ? FinanceErrors.TRANSPORT_FEE_INVALID : FinanceErrors.HOSTEL_FEE_INVALID,
+          message: `Fee structure ${id} cannot bill a ${feeType === 'transport' ? 'rider' : 'stay'} (${problem}); link an active opt-in ${feeType} fee of this school.`,
           feeStructureId: id,
           reason: problem,
         });

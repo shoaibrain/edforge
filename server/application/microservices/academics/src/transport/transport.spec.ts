@@ -43,12 +43,13 @@ describe('rules and bodies', () => {
 });
 
 describe('TransportService', () => {
-  function build(rows: Record<string, any>, opts: { commitError?: Error; inScope?: boolean; scope?: any; queryItems?: unknown[]; staff?: boolean; fee?: any; timeZone?: string | null } = {}) {
+  function build(rows: Record<string, any>, opts: { commitError?: Error; inScope?: boolean; scope?: any; queryItems?: unknown[]; staff?: boolean; fee?: any; timeZone?: string | null; sendOk?: boolean; checkError?: Error } = {}) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
       getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
       query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
+      updateItem: jest.fn().mockResolvedValue({}),
     };
     const scope: any = { resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'school', schoolId: SCHOOL, role: 'Principal' }), checkStudentInScope: jest.fn().mockResolvedValue(opts.inScope ?? true) };
     const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
@@ -57,7 +58,8 @@ describe('TransportService', () => {
       getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : { staffId: STAFF }),
     };
     const fees: any = { feeStructure: jest.fn().mockResolvedValue(opts.fee ?? null) };
-    return { service: new TransportService(ddb, scope, audit, identity, fees), ddb, scope, audit, fees };
+    const feeSync: any = { check: jest.fn(async () => { if (opts.checkError) throw opts.checkError; }), send: jest.fn().mockResolvedValue(opts.sendOk ?? true) };
+    return { service: new TransportService(ddb, scope, audit, identity, fees, feeSync), ddb, scope, audit, fees, feeSync };
   }
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
 
@@ -188,6 +190,100 @@ describe('TransportService', () => {
     expect((await build(rows, { queryItems: riders }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual(['aaa', 'other', STUDENT]);
     const teacher = { type: 'section', schoolId: SCHOOL, role: 'Teacher', studentIds: [STUDENT] };
     expect((await build(rows, { queryItems: riders, scope: teacher }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual([STUDENT]);
+  });
+
+  describe('transport fee periods (acadTransportFees)', () => {
+    const PERIOD = '99999999-0000-4000-8000-000000000001';
+    const withFee = (over: object = {}) => routeRow({ feeStructureId: FEE, ...over });
+    const body = { schoolId: SCHOOL, routeId: ROUTE, pickupStopId: 'chowk', startsOn: '2026-12-17' };
+    const rows = (route: object) => ({ [TransportKeys.route(SCHOOL, ROUTE)]: route, [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow() });
+    const pendingRow = (over: object = {}) => ({ entityKey: TransportKeys.feePeriod(SCHOOL, STUDENT, PERIOD), periodId: PERIOD, studentId: STUDENT, routeId: ROUTE, feeStructureId: FEE, from: '2026-12-17', sync: 'pending', updatedAt: 'u1', ...over });
+
+    it('with the flag off a route fee bills nothing', async () => {
+      flags({ acadTransport: 'on' });
+      const { service, audit, feeSync } = build(rows(withFee()));
+      const a = await service.assign(STUDENT, body, ctx);
+      expect(a.fee).toBeUndefined();
+      expect(audit.commit.mock.calls[0][2].some((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE')).toBe(false);
+      expect(feeSync.check).not.toHaveBeenCalled();
+    });
+
+    it('opens a pending period from the start day in the same write, checks the fee with finance and sends it', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const { service, audit, feeSync, ddb } = build(rows(withFee()));
+      ddb.query.mockImplementation(async () => {
+        const put = audit.commit.mock.calls[0]?.[2].find((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE');
+        return { items: put ? [{ ...put.Put.Item, updatedAt: 'u1' }] : [], hasMore: false };
+      });
+      const a = await service.assign(STUDENT, body, ctx);
+      expect(feeSync.check).toHaveBeenCalledWith(SCHOOL, FEE, ctx);
+      const put = audit.commit.mock.calls[0][2].find((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE').Put;
+      expect(put.Item).toMatchObject({ feeStructureId: FEE, from: '2026-12-17', sync: 'pending', routeId: ROUTE, studentId: STUDENT });
+      expect(put.Item.entityKey).toBe(TransportKeys.feePeriod(SCHOOL, STUDENT, put.Item.periodId));
+      expect(a.fee).toEqual({ periodId: put.Item.periodId, feeStructureId: FEE, from: '2026-12-17' });
+      expect(feeSync.send).toHaveBeenCalledWith(SCHOOL, [expect.objectContaining({ periodId: put.Item.periodId })], ctx);
+      expect(ddb.updateItem.mock.calls[0][4]).toEqual({ ':done': 'done', ':was': 'u1' });
+      expect(a.feeSync).toBe('done');
+    });
+
+    it('a failed send leaves the period pending and the assignment standing', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const { service, ddb } = build(rows(withFee()), { queryItems: [pendingRow()], sendOk: false });
+      const a = await service.assign(STUDENT, body, ctx);
+      expect(a.routeId).toBe(ROUTE);
+      expect(ddb.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('a fee finance refuses stops the assignment before anything is written', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const err = Object.assign(new Error('x'), { response: { code: 'TRANSPORT_FEE_INVALID' } });
+      const { service, audit } = build(rows(withFee()), { checkError: err });
+      expect(await code(service.assign(STUDENT, body, ctx))).toBe('TRANSPORT_FEE_INVALID');
+      expect(audit.commit).not.toHaveBeenCalled();
+    });
+
+    it('a move to a route with another fee closes the old period the day before and opens a new one', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE2, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-12-01', createdAt: 'c', createdBy: 'u', version: 1, fee: { periodId: PERIOD, feeStructureId: 'old-fee', from: '2026-12-01' } };
+      const r = { ...rows(withFee()), [TransportKeys.assignment(SCHOOL, STUDENT)]: current, [TransportKeys.route(SCHOOL, ROUTE2)]: routeRow({ routeId: ROUTE2, entityKey: TransportKeys.route(SCHOOL, ROUTE2), feeStructureId: 'old-fee' }) };
+      const { service, audit } = build(r);
+      await service.assign(STUDENT, { ...body, startsOn: '2026-12-10' }, ctx);
+      const items = audit.commit.mock.calls[0][2];
+      const close = items.find((i: any) => i.Update?.Key?.entityKey === TransportKeys.feePeriod(SCHOOL, STUDENT, PERIOD)).Update;
+      expect(close.ExpressionAttributeValues).toMatchObject({ ':to': '2026-12-09', ':pending': 'pending' });
+      expect(items.some((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE' && i.Put.Item.from === '2026-12-10')).toBe(true);
+    });
+
+    it('a move to a route with the same fee keeps the period; a change on or before its first day is refused', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE2, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-12-01', createdAt: 'c', createdBy: 'u', version: 1, fee: { periodId: PERIOD, feeStructureId: FEE, from: '2026-12-01' } };
+      const r = { ...rows(withFee()), [TransportKeys.assignment(SCHOOL, STUDENT)]: current, [TransportKeys.route(SCHOOL, ROUTE2)]: routeRow({ routeId: ROUTE2, entityKey: TransportKeys.route(SCHOOL, ROUTE2), feeStructureId: FEE }) };
+      const same = build(r);
+      const a = await same.service.assign(STUDENT, { ...body, startsOn: '2026-12-10' }, ctx);
+      expect(a.fee).toEqual(current.fee);
+      expect(same.audit.commit.mock.calls[0][2].some((i: any) => i.Put?.Item?.entityType === 'TRANSPORT_FEE' || i.Update?.Key?.entityKey?.startsWith('TRANSPORT_FEE#'))).toBe(false);
+      const other = build({ ...r, [TransportKeys.route(SCHOOL, ROUTE)]: withFee({ feeStructureId: 'new-fee' }) });
+      expect(await code(other.service.assign(STUDENT, { ...body, startsOn: '2026-12-01' }, ctx))).toBe('TRANSPORT_FEE_PERIOD_STARTED');
+    });
+
+    it('taking a student off closes the period through today, even with the flag off', async () => {
+      flags({ acadTransport: 'on' });
+      at('2026-12-16T20:00:00Z');
+      const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate', startsOn: '2026-12-01', createdAt: 'c', createdBy: 'u', version: 1, fee: { periodId: PERIOD, feeStructureId: FEE, from: '2026-12-01' } };
+      const { service, audit, feeSync } = build({ ...rows(withFee()), [TransportKeys.assignment(SCHOOL, STUDENT)]: current }, { queryItems: [pendingRow({ to: '2026-12-17' })] });
+      await service.unassign(SCHOOL, STUDENT, ctx);
+      const close = audit.commit.mock.calls[0][2].find((i: any) => i.Update?.Key?.entityKey === TransportKeys.feePeriod(SCHOOL, STUDENT, PERIOD)).Update;
+      expect(close.ExpressionAttributeValues[':to']).toBe('2026-12-17');
+      expect(feeSync.send).toHaveBeenCalled();
+    });
+
+    it('reading an assignment retries a pending period', async () => {
+      flags({ acadTransport: 'on', acadTransportFees: 'on' });
+      const current = { entityKey: TransportKeys.assignment(SCHOOL, STUDENT), studentId: STUDENT, routeId: ROUTE, fee: { periodId: PERIOD, feeStructureId: FEE, from: '2026-12-17' } };
+      const { service, feeSync } = build({ [TransportKeys.assignment(SCHOOL, STUDENT)]: current }, { queryItems: [pendingRow()] });
+      expect((await service.assignment(SCHOOL, STUDENT, ctx))?.feeSync).toBe('done');
+      expect(feeSync.send).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

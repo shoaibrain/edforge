@@ -11,6 +11,7 @@ import { TransportService } from './transport.service';
 import { FinanceFeeReader } from './finance-fee-reader';
 import { BusTrackingController } from './bus-tracking.controller';
 import { BusTrackingService } from './bus-tracking.service';
+import { TransportFeesService } from './transport-fees.service';
 import { BusAlertsService } from './bus-alerts.service';
 import { MessagingModule } from '../messaging/messaging.module';
 
@@ -18,6 +19,6 @@ import { MessagingModule } from '../messaging/messaging.module';
 @Module({
   imports: [AuthModule, HttpClientModule, MessagingModule],
   controllers: [TransportController, BusTrackingController],
-  providers: [TransportService, BusTrackingService, BusAlertsService, FinanceFeeReader, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard],
+  providers: [TransportService, BusTrackingService, BusAlertsService, FinanceFeeReader, TransportFeesService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard],
 })
 export class TransportModule {}
