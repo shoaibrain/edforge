@@ -224,7 +224,9 @@ export class NoticesService {
       throw error;
     }
     if (retarget) await this.pruneAudience(client, next, context);
-    if (dto.action === 'publish') await this.announcer.announce(next, context);
+    // A scheduled notice moved to now or earlier is live at once and has no go-live job to announce it.
+    const wentLive = notice.status === 'published' && !!notice.publishAt && notice.publishAt > now && (!next.publishAt || next.publishAt <= now);
+    if (dto.action === 'publish' || wentLive) await this.announcer.announce(next, context);
     return toDto(next, undefined, true);
   }
 
