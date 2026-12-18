@@ -1,5 +1,5 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
-import { PlanGate, PlatformPlanReader } from '@app/auth';
+import { isPublicRoute, PlanGate, PlatformPlanReader } from '@app/auth';
 import { tenantDocumentClient } from '../services/dynamodb-client.service';
 
 /**
@@ -19,6 +19,7 @@ export class PlanGuard implements CanActivate {
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    if (isPublicRoute(context)) return true;
     const request = context.switchToHttp().getRequest();
     await this.gate.check((request.headers?.authorization || '').replace(/^Bearer\s+/i, ''), request.method, request.path ?? request.url ?? '');
     return true;

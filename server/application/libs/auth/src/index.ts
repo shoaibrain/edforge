@@ -9,6 +9,7 @@ export * from './auth-config';
 export * from './token-vending-machine';
 export * from './tenant-context.interface';
 export * from './decorators/require-permission.decorator';
+export * from './decorators/public-route.decorator';
 export * from './internal-claim-tenant.guard';
 export * from './session-revocation';
 export * from './stable-user-id';
