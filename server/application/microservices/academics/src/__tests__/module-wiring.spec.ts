@@ -30,6 +30,7 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
@@ -213,6 +214,9 @@ const consumerModules = [
   // ACAD-S9 — messaging; audited sends, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: MessagingModule, name: 'MessagingModule' },
+  // #1779 — parent-teacher meetings; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: PtmModule, name: 'PtmModule' },
   // #1778 — guardian forms; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: GuardianFormsModule, name: 'GuardianFormsModule' },
@@ -355,6 +359,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
+        m.name !== 'PtmModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
