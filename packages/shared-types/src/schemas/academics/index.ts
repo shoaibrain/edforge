@@ -32,7 +32,12 @@ export * from './classwork.schema';
 export * from './learning-standard.schema';
 export * from './student-document.schema';
 export * from './issued-document.schema';
+export * from './student-leave.schema';
+export * from './residential.schema';
 export * from './guardian-consent.schema';
+export * from './inquiry.schema';
+export * from './transport.schema';
+export * from './device.schema';
 
 // Sprint A.3 — Exam Subsystem (term-end exam + per-course + per-score)
 export * from './exam.schema';
@@ -61,3 +66,7 @@ export * from './messaging.schema';
 export * from './academic-audit.schema';
 export * from './academic-repair.schema';
 export * from './document-catalog.schema';
+export * from './approvals-inbox.schema';
+export * from './guardian-form.schema';
+export * from './section-copy-year.schema';
+export * from './library.schema';

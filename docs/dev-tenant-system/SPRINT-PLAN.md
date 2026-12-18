@@ -2,7 +2,7 @@
 title: EdForge Dev Tenant System — Sprint Plan
 status: PAUSED 2026-05-08 — sprints 0-3 complete; sprints 4-9 deferred to backlog
 date: 2026-05-07 (initial); revised 2026-05-08 (pause)
-owner: shoaib.rain1@gmail.com
+owner: owner@example.test
 ---
 
 # EdForge Dev Tenant System — Sprint Plan
@@ -68,7 +68,7 @@ Capabilities delivered:
 | Auth model for tenant scoping | Existing JWT + ABAC + tenantId PK (unchanged) |
 | Deprovision scope | Full destructive (Cognito group + users, per-tenant SNS, all DDB rows). The shared BASIC tenant pool is preserved. |
 | Persistent dev tenant count | 3 (`dev-pabson-primary`, `dev-pabson-spare`, `dev-generic-01`) |
-| Email convention | Plus-addressed: `shoaib.dev+<tenant-shortname>-<rotation>@gmail.com` |
+| Email convention | Plus-addressed: `dev+<tenant-shortname>-<rotation>@example.test` |
 | Email rotation | Each cycle uses a fresh `<rotation>` suffix to dodge Cognito tombstones |
 | Quarterly reset | Scripted, one-command, target <30 min unattended |
 | Pre-pilot gate | Ephemeral rehearsal tenant playbook before any production tenant provisioning |
@@ -190,7 +190,7 @@ These apply to every task in every sprint:
 - **Validation**: 3 inventory docs committed; row counts captured
 
 ### T0.8 — SBT deprovision on `usbasicfoundationtenant` first (lowest risk)
-- Tenant: `34392ed6-2e51-4fc8-ae2c-242eb5710e40` (GENERIC, USA — different archetype than Saraswati)
+- Tenant: `11111111-1111-4111-8111-000000000005` (GENERIC, USA — different archetype than Saraswati)
 - Trigger via existing ControlPlane API (or AdminWeb if accessible)
 - Capture: CodeBuild build ID, log URL, wall-clock duration, post-state DDB scan
 - Output: appended to `usbasicfoundationtenant-cleanup.md`
@@ -205,7 +205,7 @@ These apply to every task in every sprint:
   - `edforge-analytics` (PK=`TENANT#<tenantId>`)
   - `edforge-analytics-landing` (Scan with `contains(rawEvent, :tid)`)
 - For each: Query/Scan → list of (PK, SK) → BatchWriteItem delete in chunks of 25 with retry
-- Saraswati refuse-list constant: `34f49822-ae1d-4188-95f0-04e14bc6c662`
+- Saraswati refuse-list constant: `11111111-1111-4111-8111-000000000006`
 - Whitelist of allowed argv tenantIds: 3 test tenants only
 - Dry-run default; `--apply` to mutate
 - **Validation**: integration test on `usbasic…` survivors after T0.8 → all 5 tables zero rows
@@ -236,18 +236,18 @@ These apply to every task in every sprint:
 - **Validation**: end-to-end test on `usbasic...` after T0.8
 
 ### T0.10 — Apply gap-fill to `usbasicfoundationtenant`
-- Run `cleanup-test-tenant.sh 34392ed6-2e51-4fc8-ae2c-242eb5710e40 --apply`
+- Run `cleanup-test-tenant.sh 11111111-1111-4111-8111-000000000005 --apply`
 - Verify: scan all in-scope tables → zero rows for that tenantId
 - Verify: SNS topic gone; Cognito group gone; tenant-mapping row gone
 - **Validation**: cleanup log + verification scan in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}`
 
 ### T0.11 — Cleanup `rainshoaiborg`
-- Tenant: `fc9ea1c1-1cc2-45b3-b8c4-7e953e8e30d7` (PABSON, NPL)
+- Tenant: `11111111-1111-4111-8111-00000000001a` (PABSON, NPL)
 - Same flow: SBT deprovision → cleanup-test-tenant.sh
 - **Validation**: cleanup log
 
 ### T0.12 — Cleanup `prodtestadmin`
-- Tenant: `04ce4a00-c39a-4185-afd4-6e764ef44647` (PABSON, NPL)
+- Tenant: `11111111-1111-4111-8111-000000000002` (PABSON, NPL)
 - Same flow
 - **Validation**: cleanup log
 
@@ -454,11 +454,11 @@ These apply to every task in every sprint:
 
 ### T3.1 — Document dev tenant roster
 - `docs/dev-tenant-system/roster.md` — tenantId, archetype, country, email, purpose for each
-- Include the email-rotation convention: `shoaib.dev+<tenant-shortname>-<rotation>@gmail.com` where rotation is bumped each cycle (e.g., `q2-2026`)
+- Include the email-rotation convention: `dev+<tenant-shortname>-<rotation>@example.test` where rotation is bumped each cycle (e.g., `q2-2026`)
 - **Validation**: doc reviewed
 
 ### T3.2 — Provision `dev-pabson-primary` via AdminWeb
-- tag=`'internal-dev'`, archetype=`'PABSON'`, country=`'NPL'`, email=`shoaib.dev+pabson1-q2-2026@gmail.com`
+- tag=`'internal-dev'`, archetype=`'PABSON'`, country=`'NPL'`, email=`dev+pabson1-q2-2026@example.test`
 - Receive Cognito invite; set password; log in
 - Verify regional defaults: NPR currency, ne-NP locale, Bikram Sambat calendar, Sun-Fri week
 - **Validation**: provision log in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}`; screenshot of tenant home
@@ -468,7 +468,7 @@ These apply to every task in every sprint:
 - **Validation**: provision log
 
 ### T3.4 — Provision `dev-generic-01` via AdminWeb
-- tag=`'internal-dev'`, archetype=`'GENERIC'`, country=`'USA'`, email=`shoaib.dev+generic-q2-2026@gmail.com`
+- tag=`'internal-dev'`, archetype=`'GENERIC'`, country=`'USA'`, email=`dev+generic-q2-2026@example.test`
 - **Validation**: provision log; verify GENERIC archetype defaults applied (USD, en-US, Gregorian, Mon-Fri week — or whatever GENERIC ships with)
 
 ### T3.5 — Tenant-scoping smoke
@@ -497,7 +497,7 @@ These apply to every task in every sprint:
 **Goal**: Provision a new dev tenant from CLI in <5 min walked away. Get a fresh JWT for any dev tenant via CLI in <2 seconds.
 
 **Demoable**:
-- `./scripts/dev-tenant/provision.sh dev-test-temp PABSON shoaib.dev+temp-q2-2026@gmail.com` provisions a tenant, polls until ready, prints credentials
+- `./scripts/dev-tenant/provision.sh dev-test-temp PABSON dev+temp-q2-2026@example.test` provisions a tenant, polls until ready, prints credentials
 - `./scripts/dev-tenant/jwt.sh dev-pabson-primary` outputs a fresh ID token (cached if not expired)
 
 **Success metric**: provision.sh completes unattended; jwt.sh returns a token in <2s warm.
@@ -1010,7 +1010,7 @@ These are decisions I made or recommended in the plan that the user may want to 
 |---|---|---|---|
 | 1 | Default tenantTag in AdminWeb form | `'internal-dev'` | Operator's day-to-day case is dev work; production is rare. Forces conscious choice for production. |
 | 2 | Filter dropdown default in AdminWeb tenant list | "Production only" | Reduces noise for daily ops; toggle available for full view. |
-| 3 | Email convention | `shoaib.dev+<tenant-shortname>-<rotation>@gmail.com` | V1 ships with personal email; future improvement: route to `dev-tenants@<domain>` group address so a future engineer doesn't depend on Shoaib's gmail. |
+| 3 | Email convention | `dev+<tenant-shortname>-<rotation>@example.test` | V1 ships with personal email; future improvement: route to `dev-tenants@<domain>` group address so a future engineer doesn't depend on Shoaib's gmail. |
 | 4 | CLI auth user | Separate `cli-system-admin@<domain>` user, not Shoaib's operator account | Decoupling: script outage / credential rotation doesn't lock Shoaib out of AdminWeb. |
 | 5 | Quarterly reset trigger | Manual operator-run | V2 can add EventBridge cron if desired; manual is fine pre-pilot. |
 | 6 | Operator SNS routing for rehearsal lifecycle | Filter by tenantTag on subscription policy — DON'T page on rehearsal lifecycle | Rehearsal noise should not interrupt operator; CodeBuild failure alarm covers genuine failures. |

@@ -59,7 +59,7 @@ export class UserPhotoController {
 
   @Get()
   async read(@Param('userId') userId: string, @Query() q: ProfilePhotoQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const image = await this.photos.read(user(userId), contextOf(tenant, req));
+    const image = await this.photos.read(user(userId), contextOf(tenant, req), q.size);
     sendCachedImage(req, res, image, q.v);
   }
 }
@@ -93,7 +93,7 @@ export class StaffPhotoController {
   @Get()
   @UseGuards(StaffPhotoReadGuard)
   async read(@Param('staffId') staffId: string, @Query() q: ProfilePhotoQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const image = await this.photos.read(staff(staffId), contextOf(tenant, req));
+    const image = await this.photos.read(staff(staffId), contextOf(tenant, req), q.size);
     sendCachedImage(req, res, image, q.v);
   }
 }
