@@ -4,10 +4,10 @@ import { PlatformTable } from './platform-table';
 import { PlanClock, PLAN_CLOCK_FUNCTION_NAME } from './plan-clock';
 import { PLAN_CLOCK_EVENT_SOURCE } from './lambda/plan-clock';
 
-function synth(props: { cap?: string } = {}) {
+function synth(props: { cap?: string; price?: string; free?: string } = {}) {
   const stack = new cdk.Stack(new cdk.App(), 'T', { env: { account: '111111111111', region: 'ap-south-1' } });
   const platform = new PlatformTable(stack, 'P');
-  new PlanClock(stack, 'C', { eventBusName: 'sbt-bus', table: platform.table, freeTierActiveStudentCap: props.cap });
+  new PlanClock(stack, 'C', { eventBusName: 'sbt-bus', table: platform.table, freeTierActiveStudentCap: props.cap, pricePerStudentNpr: props.price, planFreeStudents: props.free });
   return Template.fromStack(stack);
 }
 
@@ -40,7 +40,24 @@ describe('PlanClock', () => {
     expect(fn.Properties.Environment.Variables.FREE_TIER_ACTIVE_STUDENT_CAP).toBeUndefined();
   });
 
-  it('may query only GSI1, write only update, put and delete, and put only its own event source', () => {
+  it('passes the invoice price and free students through, and leaves them out when unset', () => {
+    const fnOf = (tpl: Template) => Object.values(tpl.findResources('AWS::Lambda::Function')).find((r: any) => r.Properties.FunctionName === 'edforge-plan-clock') as any;
+    const priced = fnOf(synth({ price: '150', free: '50' })).Properties.Environment.Variables;
+    expect(priced).toMatchObject({ PLAN_PRICE_PER_STUDENT_NPR: '150', PLAN_FREE_STUDENTS: '50' });
+    const unpriced = fnOf(synth()).Properties.Environment.Variables;
+    expect(unpriced.PLAN_PRICE_PER_STUDENT_NPR).toBeUndefined();
+    expect(unpriced.PLAN_FREE_STUDENTS).toBeUndefined();
+  });
+
+  it('reads usage snapshots only inside tenant partitions of the table, never through another index', () => {
+    const read = statement(t, 'ReadUsageRows');
+    expect(read).toHaveLength(1);
+    expect(read[0].Action).toBe('dynamodb:Query');
+    expect(JSON.stringify(read[0].Resource)).not.toContain('index');
+    expect(read[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
+  });
+
+  it('sweeps through GSI1 only, writes only update, put and delete, and put only its own event source', () => {
     const sweep = statement(t, 'SweepPlanRows');
     expect(sweep).toHaveLength(1);
     expect(sweep[0].Action).toBe('dynamodb:Query');

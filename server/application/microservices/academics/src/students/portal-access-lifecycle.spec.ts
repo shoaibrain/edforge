@@ -13,6 +13,7 @@ import {
   GUARDIAN_ACCESS_EXPIRY,
   PORTAL_ACCESS_CHANGED,
   PortalAccessChangedPublisher,
+  guardianGrantItem,
   portalUsers,
   transferAccessItems,
 } from './portal-access-lifecycle';
@@ -151,6 +152,26 @@ describe('PortalAccessChanged publisher (CORE-11.B01)', () => {
     expect(d).toMatchObject({ role: 'Student', remainingLinkedStudentsAtFromSchool: 0 });
     expect(d).not.toHaveProperty('toSchoolId');
     expect(query).not.toHaveBeenCalled();
+  });
+
+  it('a link grant (same school both sides) is published grant-only while the link row exists', async () => {
+    const { p, query, send } = publisher(3);
+    query.mockResolvedValueOnce({ Item: { entityKey: 'GUARDIAN_LINK#mother#student-1' } });
+    const item = guardianGrantItem(T, 'mother', S, 'school-1');
+    expect(item.payload).toMatchObject({ userId: 'mother', studentId: S, role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1' });
+    const d = await p.handle(item);
+    expect(d).toMatchObject({ role: 'Parent', fromSchoolId: 'school-1', toSchoolId: 'school-1', remainingLinkedStudentsAtFromSchool: 0, linkedAt: item.payload.linkedAt });
+    expect(Number.isFinite(Date.parse(String(item.payload.linkedAt)))).toBe(true);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0].input ?? query.mock.calls[0][0].params).toMatchObject({ Key: { tenantId: T, entityKey: 'GUARDIAN_LINK#mother#student-1' }, ConsistentRead: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a link grant whose link was undone before it ran is dropped, not published', async () => {
+    const { p, query, send } = publisher(0);
+    query.mockResolvedValueOnce({});
+    await expect(p.handle(guardianGrantItem(T, 'mother', S, 'school-1'))).resolves.toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('a rejected publish throws so the outbox retries; a malformed payload is dropped', async () => {

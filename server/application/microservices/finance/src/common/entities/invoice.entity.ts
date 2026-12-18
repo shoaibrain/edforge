@@ -116,6 +116,8 @@ export interface InvoiceEntity extends BaseEntity {
   billingPeriod?: string;
   /** `normaliseBillingPeriod(billingPeriod)`: what the duplicate guard compares. */
   billingPeriodKey?: string;
+  /** The days the period covers ("YYYY-MM-DD..YYYY-MM-DD"), when the label names a month, quarter or term of the year: what period claims are keyed on. */
+  billingPeriodRange?: string;
   /** The INVOICE_PERIOD claim rows written with this invoice; released when it is cancelled or written off. */
   periodClaimKeys?: string[];
   /** FIN-AG.5 — the AGREEMENT_TERM_LOCK rows written with this invoice; absent = the legacy chain-wide key only. */
@@ -268,6 +270,7 @@ export function createInvoiceEntity(
     schoolName: string;
     academicYear: string;
     billingPeriod?: string;
+    billingPeriodRange?: string;
     lineItems: InvoiceLineItemData[];
     subtotal: number;
     taxTotal: number;
@@ -312,6 +315,7 @@ export function createInvoiceEntity(
     academicYear: data.academicYear,
     billingPeriod: data.billingPeriod,
     ...(data.billingPeriod && normaliseBillingPeriod(data.billingPeriod) ? { billingPeriodKey: normaliseBillingPeriod(data.billingPeriod) } : {}),
+    ...(data.billingPeriodRange ? { billingPeriodRange: data.billingPeriodRange } : {}),
     lineItems: data.lineItems,
     subtotal: data.subtotal,
     taxTotal: data.taxTotal,

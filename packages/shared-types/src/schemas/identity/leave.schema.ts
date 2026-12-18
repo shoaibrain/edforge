@@ -220,6 +220,41 @@ export const leaveCoverItemSchema = z.object({
 export type LeaveCoverItemDto = z.infer<typeof leaveCoverItemSchema>;
 
 // ============================================
+// School leave (GET /schools/{schoolId}/leave)
+// ============================================
+
+const leaveIsoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
+export const SCHOOL_LEAVE_MAX_RANGE_DAYS = 400;
+
+/** `view=counts` gives approved leave per day with no names; `involving=me` gives the caller's own leave and the leave they cover. */
+export const schoolLeaveQuerySchema = z
+  .object({
+    from: leaveIsoDay,
+    to: leaveIsoDay,
+    status: leaveStatusSchema.optional(),
+    view: z.enum(['counts']).optional(),
+    involving: z.enum(['me']).optional(),
+  })
+  .refine((q) => q.from <= q.to, { message: 'from must be on or before to', path: ['to'] })
+  .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 <= SCHOOL_LEAVE_MAX_RANGE_DAYS, {
+    message: `the range can span at most ${SCHOOL_LEAVE_MAX_RANGE_DAYS} days`,
+    path: ['to'],
+  });
+export type SchoolLeaveQueryDto = z.infer<typeof schoolLeaveQuerySchema>;
+
+export const schoolLeaveListResponseSchema = z.object({ items: z.array(leaveRequestResponseSchema), truncated: z.boolean() });
+export const schoolLeaveCountsResponseSchema = z.object({
+  items: z.array(z.object({ date: z.string(), count: z.number() })),
+  truncated: z.boolean(),
+});
+export const schoolLeaveInvolvingMeResponseSchema = z.object({ items: z.array(leaveCoverItemSchema), truncated: z.boolean() });
+export type SchoolLeaveListResponse = z.infer<typeof schoolLeaveListResponseSchema>;
+export type SchoolLeaveCountsResponse = z.infer<typeof schoolLeaveCountsResponseSchema>;
+export type SchoolLeaveInvolvingMeResponse = z.infer<typeof schoolLeaveInvolvingMeResponseSchema>;
+/** Which shape comes back depends on the query: `view=counts`, `involving=me`, or neither. */
+export type SchoolLeaveResponse = SchoolLeaveListResponse | SchoolLeaveCountsResponse | SchoolLeaveInvolvingMeResponse;
+
+// ============================================
 // Approve/Reject Leave Schema
 // ============================================
 

@@ -42,6 +42,14 @@ describe('getStudentAttendanceSummary (W1C-2.5, #1554)', () => {
     await expect(summary(svc)).resolves.toMatchObject({ totalDays: 4, present: 2, excused: 1, absent: 1, late: 1, attendanceRate: 50 });
   });
 
+  it('#1891 lists the absent days, from school-day rows and classroom-only days, ascending', async () => {
+    const { svc } = build(
+      [{ date: '2026-05-06', status: 'absent' }, { date: '2026-05-01', status: 'present' }],
+      [{ date: '2026-05-04', status: 'absent' }, { date: '2026-05-03', status: 'excused' }, { date: '2026-05-06', status: 'present' }],
+    );
+    expect((await summary(svc)).absentDates).toEqual(['2026-05-04', '2026-05-06']);
+  });
+
   it('a day with a school-day row is counted once, from that row, and classroom marks only overlay it', async () => {
     const { svc } = build(
       [{ date: '2026-05-01', status: 'present' }, { date: '2026-05-02', status: 'absent' }, { date: '2026-03-01', status: 'present' }],
