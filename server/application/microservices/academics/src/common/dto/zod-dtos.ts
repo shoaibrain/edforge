@@ -155,6 +155,7 @@ import {
   issueDocumentSchema,
   issuedDocumentQuerySchema,
   idCardsQuerySchema,
+  classGradeSheetsQuerySchema,
   staffIdCardsQuerySchema,
   admitCardsQuerySchema,
   seatPlanQuerySchema,
@@ -417,6 +418,7 @@ export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySch
 export class BulkGradeSheetsDtoZ extends createZodDto(bulkGradeSheetsSchema) {}
 export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
 export class IdCardsQueryDtoZ extends createZodDto(idCardsQuerySchema) {}
+export class ClassGradeSheetsQueryDtoZ extends createZodDto(classGradeSheetsQuerySchema) {}
 export class StaffIdCardsQueryDtoZ extends createZodDto(staffIdCardsQuerySchema) {}
 export class AdmitCardsQueryDtoZ extends createZodDto(admitCardsQuerySchema) {}
 export class SeatPlanQueryDtoZ extends createZodDto(seatPlanQuerySchema) {}
