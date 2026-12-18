@@ -1,4 +1,4 @@
-import { buildCreateTenantBody, provisionVerifiedSignup, tenantIdForSignup, type SignupDeps, type SignupRow } from './signup-provisioner';
+import { CLAIM_LEASE_MS, buildCreateTenantBody, provisionVerifiedSignup, type SignupDeps, type SignupRow } from './signup-provisioner';
 import { lifecycleFailureDetail, provisionSuccessDetail } from './sbt-lifecycle';
 
 const verified: SignupRow = {
@@ -11,10 +11,14 @@ const verified: SignupRow = {
   archetype: 'PABSON',
 };
 
-function deps(row: SignupRow | undefined, createStatus: 'created' | 'exists' = 'created'): SignupDeps & { calls: Record<string, jest.Mock> } {
+function deps(row: SignupRow | undefined, existing?: string): SignupDeps & { calls: Record<string, jest.Mock> } {
   const calls = {
     getSignup: jest.fn().mockResolvedValue(row),
-    createTenant: jest.fn().mockResolvedValue({ status: createStatus }),
+    findTenantForSignup: jest.fn().mockResolvedValue(existing),
+    createTenant: jest.fn().mockResolvedValue({ status: 'created' }),
+    claimProvision: jest.fn().mockResolvedValue(true),
+    releaseProvision: jest.fn().mockResolvedValue(undefined),
+    newClaim: jest.fn().mockReturnValue('c1'),
     emitRefusal: jest.fn().mockResolvedValue(undefined),
     alertOperator: jest.fn().mockResolvedValue(undefined),
   };
@@ -26,7 +30,6 @@ describe('signup provisioner', () => {
     const d = deps(verified);
     expect(await provisionVerifiedSignup(d, { signupId: 's1', schoolName: 'Forged', email: 'x@y.test' } as never)).toBe('created');
     expect(d.calls.createTenant).toHaveBeenCalledWith({
-      tenantId: tenantIdForSignup('s1'),
       signupId: 's1',
       tenantName: 'Test School',
       tier: 'BASIC',
@@ -34,7 +37,7 @@ describe('signup provisioner', () => {
       country: 'NPL',
       archetype: 'PABSON',
       tenantTag: 'production',
-      useFederation: false,
+      useFederation: 'false',
     });
   });
 
@@ -74,14 +77,32 @@ describe('signup provisioner', () => {
     }
   });
 
-  it('is idempotent: the same sign-up id always asks for the same tenant, and "exists" is success', async () => {
-    const a = deps(verified);
-    const b = deps(verified, 'exists');
-    await provisionVerifiedSignup(a, { signupId: 's1' });
-    expect(await provisionVerifiedSignup(b, { signupId: 's1' })).toBe('exists');
-    expect(a.calls.createTenant.mock.calls[0][0].tenantId).toBe(b.calls.createTenant.mock.calls[0][0].tenantId);
-    expect(tenantIdForSignup('s1')).not.toBe(tenantIdForSignup('s2'));
-    expect(tenantIdForSignup('s1')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  it('is idempotent: a tenant already carrying this sign-up id is done, and nothing is registered again', async () => {
+    const d = deps(verified, 'tenant-1');
+    expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('exists');
+    expect(d.calls.findTenantForSignup).toHaveBeenCalledWith('s1');
+    expect(d.calls.createTenant).not.toHaveBeenCalled();
+    expect(d.calls.emitRefusal).not.toHaveBeenCalled();
+  });
+
+  it('a tenant found for the sign-up wins even when the row has already dropped its contact e-mail', async () => {
+    const d = deps({ ...verified, contactEmail: undefined }, 'tenant-1');
+    expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('exists');
+    expect(d.calls.emitRefusal).not.toHaveBeenCalled();
+  });
+
+  it('looks for an existing tenant before it registers one', async () => {
+    const d = deps(verified);
+    await provisionVerifiedSignup(d, { signupId: 's1' });
+    expect(d.calls.findTenantForSignup.mock.invocationCallOrder[0]).toBeLessThan(d.calls.createTenant.mock.invocationCallOrder[0]);
+  });
+
+  it('retries when the lookup fails, and registers nothing', async () => {
+    const d = deps(verified);
+    d.calls.findTenantForSignup.mockRejectedValue(new Error('GET /tenants answered 503'));
+    await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow('503');
+    expect(d.calls.createTenant).not.toHaveBeenCalled();
+    expect(d.calls.emitRefusal).not.toHaveBeenCalled();
   });
 
   it('rethrows transient errors so EventBridge retries, without emitting a refusal', async () => {
@@ -89,6 +110,45 @@ describe('signup provisioner', () => {
     d.calls.createTenant.mockRejectedValue(new Error('503 from control plane'));
     await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow('503');
     expect(d.calls.emitRefusal).not.toHaveBeenCalled();
+  });
+
+  it('claims the row before it registers, with the lease, and keeps the claim once registered', async () => {
+    const d = deps(verified);
+    expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('created');
+    expect(d.calls.claimProvision).toHaveBeenCalledWith('s1', 'c1', expect.any(Number), CLAIM_LEASE_MS);
+    expect(d.calls.claimProvision.mock.invocationCallOrder[0]).toBeLessThan(d.calls.createTenant.mock.invocationCallOrder[0]);
+    expect(d.calls.releaseProvision).not.toHaveBeenCalled();
+  });
+
+  it('a delivery that loses the claim registers nothing and retries', async () => {
+    const d = deps(verified);
+    d.calls.claimProvision.mockResolvedValue(false);
+    await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow('another delivery');
+    expect(d.calls.createTenant).not.toHaveBeenCalled();
+    expect(d.calls.emitRefusal).not.toHaveBeenCalled();
+  });
+
+  it('looks again after claiming, so a tenant registered by the previous holder is found', async () => {
+    const d = deps(verified);
+    d.calls.findTenantForSignup.mockResolvedValueOnce(undefined).mockResolvedValueOnce('t-1');
+    expect(await provisionVerifiedSignup(d, { signupId: 's1' })).toBe('exists');
+    expect(d.calls.createTenant).not.toHaveBeenCalled();
+  });
+
+  it('releases its claim when registering fails, transiently or for good', async () => {
+    const d = deps(verified);
+    d.calls.createTenant.mockRejectedValueOnce(new Error('POST /tenant-registrations answered 503'));
+    await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow('503');
+    expect(d.calls.releaseProvision).toHaveBeenCalledWith('s1', 'c1');
+    const p = deps({ ...verified, contactEmail: undefined });
+    expect(await provisionVerifiedSignup(p, { signupId: 's1' })).toBe('refused');
+    expect(p.calls.releaseProvision).toHaveBeenCalledWith('s1', 'c1');
+  });
+
+  it('never claims a row that is not approved', async () => {
+    const d = deps({ ...verified, status: 'pending_approval' });
+    await expect(provisionVerifiedSignup(d, { signupId: 's1' })).rejects.toThrow();
+    expect(d.calls.claimProvision).not.toHaveBeenCalled();
   });
 
   it('rejects an event with no sign-up id', async () => {

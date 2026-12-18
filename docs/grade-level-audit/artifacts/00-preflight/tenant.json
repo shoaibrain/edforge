@@ -1,14 +1,14 @@
 {
   "_capture_meta": {
-    "endpoint": "GET https://edforge.app/api/tenants/21aea5da-511f-4dfa-a6f2-6971f63a719f",
+    "endpoint": "GET https://edforge.app/api/tenants/11111111-1111-4111-8111-000000000003",
     "captured_at": "2026-05-08",
-    "operator": "rainshoaib01@gmail.com",
+    "operator": "operator@example.test",
     "purpose": "Pre-audit baseline — confirm dev-pabson-primary is PABSON/NPL with zero schools at start"
   },
-  "tenantId": "21aea5da-511f-4dfa-a6f2-6971f63a719f",
+  "tenantId": "11111111-1111-4111-8111-000000000003",
   "name": "dev-pabson-primary",
   "subdomain": "dev-pabson-primary",
-  "contactEmail": "rainshoaib01@gmail.com",
+  "contactEmail": "operator@example.test",
   "tier": "BASIC",
   "status": "active",
   "country": "NPL",

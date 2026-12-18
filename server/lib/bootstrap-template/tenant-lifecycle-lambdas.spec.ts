@@ -101,10 +101,15 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(json).toContain('table/edforge-analytics');
     expect(json).toContain('table/edforge-user-session-events');
     const list = has('s3:ListBucketVersions');
-    expect(list).toHaveLength(1);
+    expect(list).toHaveLength(2);
     expect(list[0].Condition).toEqual({ StringLike: { 's3:prefix': ['tenants/*'] } });
+    expect(list[1].Condition).toEqual({ StringLike: { 's3:prefix': ['tenant=*'] } });
+    expect(JSON.stringify(list[1].Resource)).toMatch(/edforge-reports-staging-.*edforge-reports-archive-/);
     const del = has('s3:DeleteObjectVersion');
+    expect(del).toHaveLength(2);
     expect(JSON.stringify(del[0].Resource)).toContain('/tenants/*');
+    expect(JSON.stringify(del[1].Resource)).toContain('/tenant=*');
+    expect(JSON.stringify(del[1].Resource)).not.toMatch(/\/\*"/);
     t.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: 'edforge-tenant-deprovisioner',
       Timeout: 600,
@@ -230,7 +235,7 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     t.resourceCountIs('AWS::Events::Rule', 3);
   });
 
-  it('listens for SignupApproved, reads only SIGNUP# rows, and never writes the platform table', () => {
+  it('listens for SignupApproved, reads only SIGNUP# rows, and writes only the provisioning claim', () => {
     const t = synthWithSignup(true);
     t.hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-signup-provisioner',
@@ -243,9 +248,13 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { Roles: Array<{ Ref: string }>; PolicyDocument: { Statement: Array<Record<string, any>> } } }>;
     const statements = policies.filter((p) => p.Properties.Roles.some((r) => r.Ref === roleRef)).flatMap((p) => p.Properties.PolicyDocument.Statement);
     const platformStatements = statements.filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-    expect(platformStatements).toHaveLength(1);
-    expect(platformStatements[0].Action).toBe('dynamodb:GetItem');
+    expect(platformStatements.map((s) => s.Action)).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
     expect(platformStatements[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] } });
+    expect(platformStatements[1].Condition).toEqual({
+      'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['SIGNUP#*'] },
+      'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['pk', 'sk', 'provisionClaim', 'provisionClaimedAt'] },
+      StringEqualsIfExists: { 'dynamodb:ReturnValues': 'NONE' },
+    });
   });
 
   it('stores no copy of the machine client secret and reads it from its own user pool only', () => {

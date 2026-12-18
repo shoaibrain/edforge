@@ -129,6 +129,7 @@ export function createAwsDeps(projectName: string, repository: string, cacheMs =
         new mod.StartBuildCommand({
           projectName,
           sourceVersion: input.sourceVersion,
+          ...(input.computeType ? { computeTypeOverride: input.computeType } : {}),
           environmentVariablesOverride: Object.entries(input.env).map(([name, value]) => ({
             name,
             value,

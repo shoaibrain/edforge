@@ -18,8 +18,8 @@
  * a caller hit those endpoints with a non-existent schoolId. The audit
  * (docs/grade-level-audit/05-school-provisioning-trace.md) found 2 such
  * orphan rows in dev-pabson-primary alone:
- *   - SCHOOL#6f63567b-5ffe-49c2-b527-ecc01e42cb81#CONFIG
- *   - SCHOOL#816c1535-08b7-4d93-a8e9-c97996b979fe#CONFIG
+ *   - SCHOOL#<school-id>#CONFIG
+ *   - SCHOOL#<school-id>#CONFIG
  *
  * T4 stopped the leak (404 on missing config, no silent lazy-create).
  * This script (T5) cleans up the orphans T4's leak already wrote. Prod

@@ -48,6 +48,7 @@ const FEE_TYPES: Record<string, FeeType> = {
 const FREQUENCIES: Record<string, FeeFrequency> = {
   monthly: 'monthly', month: 'monthly', 'per month': 'monthly',
   quarterly: 'quarterly', quarter: 'quarterly', 'per quarter': 'quarterly',
+  term: 'term', termly: 'term', 'per term': 'term', terminal: 'term', 'each term': 'term',
   annual: 'annual', annually: 'annual', yearly: 'annual', year: 'annual', 'per year': 'annual',
   'one time': 'one_time', once: 'one_time', 'one off': 'one_time',
 };
@@ -113,7 +114,7 @@ export function checkFeeRows(
     const amount = importAmount(raw.amount);
     if (amount === undefined || amount <= 0) return fix('amount_invalid', 'amount', `Amount must be more than 0 and at most 10,000,000, with at most two decimals; got "${text(raw.amount)}"`, { name });
     const frequency = importFrequency(raw.frequency);
-    if (!frequency) return fix('frequency_invalid', 'frequency', `Frequency must be monthly, quarterly, annual or one time; got "${text(raw.frequency)}"`, { name });
+    if (!frequency) return fix('frequency_invalid', 'frequency', `Frequency must be monthly, quarterly, term, annual or one time; got "${text(raw.frequency)}"`, { name });
     const grades = importGrades(raw.grades, schoolGrades);
     if ('unknown' in grades) return fix('grade_unknown', 'grades', `"${grades.unknown}" is not one of this school's grades`, { name });
     const assignmentMode = importAssignmentMode(raw.optional);

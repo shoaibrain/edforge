@@ -19,9 +19,14 @@
  */
 
 import {
+  Body,
   Controller,
   Get,
+  HttpCode,
   Param,
+  ParseIntPipe,
+  Post,
+  Put,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -32,7 +37,12 @@ import { RequirePermission } from '../common/decorators/require-permission.decor
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { RequestContext } from '../common/entities/base.entity';
 import { PdfTemplatesService } from './pdf-templates.service';
-import type { PdfTemplateCurrentResponse } from './pdf-templates.types';
+import {
+  RestorePdfTemplateRequestDtoZ,
+  SavePdfTemplateRequestDtoZ,
+  type PdfTemplateCurrentResponse,
+  type PdfTemplateVersionsResponse,
+} from './pdf-templates.types';
 
 @Controller('schools')
 @UseGuards(JwtAuthGuard, PermissionGuard)
@@ -57,6 +67,50 @@ export class PdfTemplatesController {
   ): Promise<PdfTemplateCurrentResponse> {
     const context = this.buildContext(tenant, req);
     return this.pdfTemplatesService.getCurrentTemplate(schoolId, docType, context);
+  }
+
+  /**
+   * #1858 B1 — save the school's own template for a document type as a new
+   * version. 409 `PDF_TEMPLATE_VERSION_CONFLICT` when someone saved since
+   * `expectedConfigVersion`; 403 `SCHOOL_PAPER_DISABLED` while the flag is off.
+   */
+  @Put(':schoolId/pdf-templates/:docType')
+  @RequirePermission({ resource: 'pdf-templates', action: 'configure', schoolIdParam: 'schoolId' })
+  async saveTemplate(
+    @Param('schoolId') schoolId: string,
+    @Param('docType') docType: string,
+    @Body() body: SavePdfTemplateRequestDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<PdfTemplateCurrentResponse> {
+    return this.pdfTemplatesService.saveTemplate(schoolId, docType, body, this.buildContext(tenant, req));
+  }
+
+  /** The saved versions of a document type's template, newest first (at most 50). */
+  @Get(':schoolId/pdf-templates/:docType/versions')
+  @RequirePermission({ resource: 'pdf-templates', action: 'view', schoolIdParam: 'schoolId' })
+  async listVersions(
+    @Param('schoolId') schoolId: string,
+    @Param('docType') docType: string,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<PdfTemplateVersionsResponse> {
+    return this.pdfTemplatesService.listVersions(schoolId, docType, this.buildContext(tenant, req));
+  }
+
+  /** Make an earlier version current again, saved as a new version. */
+  @Post(':schoolId/pdf-templates/:docType/versions/:configVersion/restore')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'pdf-templates', action: 'configure', schoolIdParam: 'schoolId' })
+  async restoreVersion(
+    @Param('schoolId') schoolId: string,
+    @Param('docType') docType: string,
+    @Param('configVersion', ParseIntPipe) configVersion: number,
+    @Body() body: RestorePdfTemplateRequestDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<PdfTemplateCurrentResponse> {
+    return this.pdfTemplatesService.restoreVersion(schoolId, docType, configVersion, body, this.buildContext(tenant, req));
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

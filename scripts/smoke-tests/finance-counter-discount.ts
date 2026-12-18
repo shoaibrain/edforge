@@ -16,6 +16,7 @@
  */
 import { randomUUID } from 'crypto';
 import axios, { AxiosError, AxiosInstance } from 'axios';
+import { requireDevTenant } from './lib/dev-tenant-guard';
 
 const BASE_URL = process.env.API_BASE_URL || '';
 const TOKEN = process.env.TENANT_ADMIN_TOKEN || '';
@@ -58,6 +59,7 @@ const getInvoice = async () => (await admin.get(invoicePath)).data as any;
 const money = (n: number) => Math.round(n * 100) / 100;
 
 async function main(): Promise<void> {
+  await requireDevTenant(BASE_URL, TOKEN);
   const before = await getInvoice();
   const lineItem = (before.lineItems ?? []).find(
     (l: any) => !l.isCustom && !l.agreementId && money(l.amount * l.quantity - l.discount) >= 1,

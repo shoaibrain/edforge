@@ -58,8 +58,17 @@ export class StaffReadScopeService {
     );
   }
 
+  /** #2038 — schools where the caller holds an active, unexpired Principal role (staff and leave writes). */
+  async principalSchools(context: RequestContext): Promise<Set<string>> {
+    return this.schoolsWith(context, (x) => x === 'Principal');
+  }
+
   /** Schools where the caller holds an active, unexpired Principal or VicePrincipal role. */
   async leadSchools(context: RequestContext): Promise<Set<string>> {
+    return this.schoolsWith(context, (x) => x === 'Principal' || x === 'VicePrincipal');
+  }
+
+  private async schoolsWith(context: RequestContext, match: (role: string) => boolean): Promise<Set<string>> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const result = await this.dynamoDBClient.query<RoleAssignment>(
       client,
@@ -72,7 +81,7 @@ export class StaffReadScopeService {
     return new Set(
       result.items
         .filter((r) => !r.expiresAt || new Date(r.expiresAt) > now)
-        .filter((r) => effectiveSchoolRoles(r).some((x) => x === 'Principal' || x === 'VicePrincipal'))
+        .filter((r) => effectiveSchoolRoles(r).some(match))
         .map((r) => r.schoolId),
     );
   }

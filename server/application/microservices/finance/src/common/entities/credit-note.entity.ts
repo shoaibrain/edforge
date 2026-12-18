@@ -53,7 +53,7 @@ export function createCreditNoteEntity(
     studentAccountId: string;
     studentId: string;
     amount: number;
-    currency?: string;
+    currency: string;
     type: CreditNoteType;
     description: string;
     fundingSource?: string;
@@ -75,7 +75,7 @@ export function createCreditNoteEntity(
     schoolId,
     amount: data.amount,
     remainingAmount: data.amount,
-    currency: data.currency || 'NPR',
+    currency: data.currency,
     type: data.type,
     description: data.description,
     fundingSource: data.fundingSource,
