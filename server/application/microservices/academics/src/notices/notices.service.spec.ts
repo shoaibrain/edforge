@@ -50,8 +50,9 @@ function setup(scope: DataScope, opts: { stored?: NoticeEntity; listed?: NoticeE
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
   const peopleTags = { tagStudentIds: jest.fn().mockResolvedValue(new Set(opts.tagStudents ?? [])) };
   const peopleGroups = { resolveGroupStudentIds: jest.fn().mockResolvedValue(opts.groupStudents ?? []) };
-  const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never);
-  return { service, dynamoDb, audit, send, peopleTags, peopleGroups };
+  const announcer = { announce: jest.fn().mockResolvedValue(undefined) };
+  const service = new NoticesService(dynamoDb as never, dataScope as never, audit as never, peopleTags as never, peopleGroups as never, announcer as never);
+  return { service, dynamoDb, audit, send, peopleTags, peopleGroups, announcer };
 }
 
 describe('NoticesService (#1779)', () => {
@@ -73,14 +74,23 @@ describe('NoticesService (#1779)', () => {
   });
 
   it('lets a principal publish now, keyed under the school, with its audit row', async () => {
-    const { service, audit } = setup(principalScope);
+    const { service, audit, announcer } = setup(principalScope);
     const out = await service.create(SCHOOL, post, ctx('Principal', 'principal-1'));
     expect(out).toMatchObject({ status: 'published', publishAt: NOW, requiresAck: false });
+    expect(announcer.announce).toHaveBeenCalledTimes(1);
+    expect(announcer.announce.mock.calls[0][0]).toMatchObject({ noticeId: out.noticeId, status: 'published' });
     const [, , items, events] = audit.commit.mock.calls[0];
     expect(items[0].Put.ConditionExpression).toBe('attribute_not_exists(entityKey)');
     expect(items[0].Put.Item.entityKey).toBe(`NOTICE#${SCHOOL}#${out.noticeId}`);
     expect(items[0].Put.Item.gsi1sk).toBe(`NOTICE#${NOW}#${out.noticeId}`);
     expect(events[0]).toMatchObject({ action: 'NOTICE_PUBLISHED', target: { type: 'notice', id: out.noticeId } });
+  });
+
+  it('announces nothing for a draft or a plain edit', async () => {
+    const { service, announcer } = setup(principalScope, { stored: notice({ status: 'draft', publishAt: undefined }) });
+    await service.create(SCHOOL, { ...post, publish: false }, ctx('Principal', 'principal-1'));
+    await service.update(SCHOOL, NOTICE, { title: 'New title', version: 1 }, ctx('Principal'));
+    expect(announcer.announce).not.toHaveBeenCalled();
   });
 
   it('refuses a guardian or a teacher who tries to post', async () => {
@@ -173,9 +183,10 @@ describe('NoticesService (#1779)', () => {
   });
 
   it('publishes a draft now, moving its sort key, under a version check', async () => {
-    const { service, audit } = setup(principalScope, { stored: notice({ status: 'draft', publishAt: undefined, gsi1sk: `NOTICE#2026-12-16T00:00:00.000Z#${NOTICE}` }) });
+    const { service, audit, announcer } = setup(principalScope, { stored: notice({ status: 'draft', publishAt: undefined, gsi1sk: `NOTICE#2026-12-16T00:00:00.000Z#${NOTICE}` }) });
     const out = await service.update(SCHOOL, NOTICE, { action: 'publish', version: 1 }, ctx('Principal'));
     expect(out).toMatchObject({ status: 'published', publishAt: NOW, version: 2 });
+    expect(announcer.announce).toHaveBeenCalledTimes(1);
     const [, , items, events] = audit.commit.mock.calls[0];
     expect(items[0].Put.Item.gsi1sk).toBe(`NOTICE#${NOW}#${NOTICE}`);
     expect(items[0].Put.ConditionExpression).toBe('attribute_exists(entityKey) AND #version = :v');
