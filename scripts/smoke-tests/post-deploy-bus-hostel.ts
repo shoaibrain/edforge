@@ -168,11 +168,43 @@ async function hostel(rec: Recorder, i: BusHostelInput, admin: Api, name: string
       rec.status('POST /residencies/{id}/fee-sync', await admin.post(`${s}/residencies/${stayId}/fee-sync`, {}), [200, 201]);
       const again = itemsOf<{ residencyId: string; fee?: { sync?: string } }>((await admin.get(`${s}/residencies`, { studentId })).body).find((r) => r.residencyId === stayId);
       rec.expect('the fee reaches finance (feeSync done)', again?.fee?.sync === 'done', `feeSync ${again?.fee?.sync ?? 'none'}`);
+      await hostelProration(rec, i, admin, { sid, studentId, feeId, today });
       rec.status('POST /residencies/{id}/end (clean-up)', await admin.post(`${s}/residencies/${stayId}/end`, { endDate: today }), [200, 201]);
     }
     rec.status('PATCH /residences/{id} deactivate (clean-up)', await admin.patch(`${s}/residences/${residenceId}`, { isActive: false }), 200);
   }
   rec.status('PATCH /finance/…/fee-structures/{id} deactivate (clean-up)', await admin.patch(`/finance/schools/${sid}/fee-structures/${feeId}`, { isActive: false }), 200);
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * Hostel proration (#1947): the boarder's stay starts today, so a bill for this
+ * month is the fee in full while finHostelProration is off, and the days from
+ * today to the month's end when it is on. Either is correct; anything else is
+ * a failure. Read-only: a preview writes nothing.
+ */
+export async function hostelProration(rec: Recorder, i: BusHostelInput, admin: Api, p: { sid: string; studentId: string; feeId: string; today: string }): Promise<void> {
+  const [year, month, day] = p.today.split('-').map(Number);
+  const monthDays = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const covered = monthDays - day + 1;
+  const feePaisa = 100 * 100;
+  const sharePaisa = Math.floor((2 * feePaisa * covered + monthDays) / (2 * monthDays));
+  const res = await admin.post<{ total?: number; blockers?: Array<{ code: string }> }>(`/finance/schools/${p.sid}/invoices/preview`, {
+    studentId: p.studentId,
+    academicYear: i.hostelYearLabel,
+    billingPeriod: `${MONTHS[month - 1]} ${year}`,
+    feeStructureIds: [p.feeId],
+    dueDate: p.today,
+  });
+  if (!rec.status('POST /finance/…/invoices/preview (boarder, hostel fee, this month)', res, [200, 201])) return;
+  const total = res.body?.total;
+  const blocked = res.body?.blockers?.map((b) => b.code).join(',') || 'none';
+  rec.expect(
+    'the hostel bill is the fee in full (proration off) or the days of the stay (proration on)',
+    total === 100 || total === sharePaisa / 100,
+    `total ${total ?? 'none'}, ${covered} of ${monthDays} days, blockers ${blocked}`,
+  );
 }
 
 async function main(): Promise<number> {

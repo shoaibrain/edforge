@@ -108,6 +108,9 @@ import { addDays } from '../common/utils/school-days';
 import { agreementBlockedSkip, periodClaimSkip, proRateRefusalSkip, studentNotInSchoolSkip, type BulkPreviewDuplicate } from './bulk-generate-result';
 import { withConcurrencyLimit } from '../bulk-ops/util/concurrency-limit';
 import { FeeAssignmentResolver, NO_ASSIGNED_FEES, type FeeAssignmentMemo } from '../fee-assignments/fee-assignment.resolver';
+import { isStayProRatedFee, settleStays, type StaySettlement } from '../fee-assignments/hostel-stay-billing';
+import type { DayRange } from '../fee-assignments/hostel-stay-share';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import type {
   InvoiceTemplateConfig,
   Archetype as PdfArchetype,
@@ -2288,6 +2291,7 @@ export class InvoicesService {
     if (optInFees.length > 0) {
       assignedFeeIds = opts.assignedFeeIds ?? await this.assignedOptInFeeIds(
         schoolId, dto.studentId, optInFees, dto.issuedDate || await this.schoolToday(context), context,
+        await this.stayPeriodFor(schoolId, dto, optInFees, context),
       );
       const unassigned = optInFees.filter(fs => !assignedFeeIds.has(fs.feeStructureId));
       if (unassigned.length > 0) {
@@ -2588,6 +2592,19 @@ export class InvoicesService {
    * full, as before.
    */
   private async resolveProRate(
+    schoolId: string,
+    dto: { studentId: string; academicYear?: string; billingPeriod?: string },
+    feeStructures: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<ProRatePlan> {
+    const joiner = await this.resolveJoinerProRate(schoolId, dto, feeStructures, context);
+    const stay = await this.hostelStayDiscounts(schoolId, dto, feeStructures, context);
+    if (stay.touched.size === 0) return joiner;
+    // A boarder's stay dates are the days the fee is for: they replace the joining-date discount on that fee, even when the stay leaves nothing to discount.
+    return { ...joiner, discounts: [...joiner.discounts.filter(d => !stay.touched.has(d.feeStructureId)), ...stay.discounts] };
+  }
+
+  private async resolveJoinerProRate(
     schoolId: string,
     dto: { studentId: string; academicYear?: string; billingPeriod?: string },
     feeStructures: ReadonlyArray<FeeStructureEntity>,
@@ -3232,7 +3249,10 @@ export class InvoicesService {
     const agreement = await this.readAgreementCoverage(schoolId, studentId, context);
     const optInFees = fees.filter(isOptInFee);
     const assignedFeeIds = optInFees.length > 0
-      ? await this.assignedOptInFeeIds(schoolId, studentId, optInFees, await this.schoolToday(context), context)
+      ? await this.assignedOptInFeeIds(
+        schoolId, studentId, optInFees, await this.schoolToday(context), context,
+        await this.stayPeriodFor(schoolId, query, optInFees, context),
+      )
       : NO_ASSIGNED_FEES;
 
     return {
@@ -3746,7 +3766,10 @@ export class InvoicesService {
       && !fee.deletedAt && !fee.isOverride
       && (!month || (fee.effectiveFrom.slice(0, 10) <= month.endDate && (!fee.effectiveTo || fee.effectiveTo.slice(0, 10) >= month.startDate))));
     const active = [...directory].filter(([, d]) => d.status === 'active');
-    const optIn = await this.seedFeeAssignmentMemo(schoolId, recurring, context, month?.startDate ?? today);
+    const stayPeriod = month && recurring.some(isStayProRatedFee) && await financeFlagOn('finHostelProration', context.tenantId)
+      ? { start: month.startDate, end: month.endDate }
+      : undefined;
+    const optIn = await this.seedFeeAssignmentMemo(schoolId, recurring, context, month?.startDate ?? today, stayPeriod);
     const enrollmentMemo: EnrollmentTypeMemo = new Map();
     await this.seedEnrollmentTypeMemo(schoolId, recurring, year.name, active.map(([id]) => id), context, enrollmentMemo);
     const students = active.map(([studentId, d]) => ({
@@ -5942,24 +5965,88 @@ export class InvoicesService {
     feeStructures: FeeStructureEntity[],
     context: RequestContext,
     billingDate?: string,
+    stayPeriod?: DayRange,
   ): Promise<FeeAssignmentMemo> {
     const optInFees = feeStructures.filter(isOptInFee);
     if (optInFees.length === 0 || !this.feeAssignmentResolver) return new Map();
-    return this.feeAssignmentResolver.seedForFees(
+    const memo = await this.feeAssignmentResolver.seedForFees(
       schoolId, optInFees, billingDate ?? await this.schoolToday(context), context,
     );
+    const stayFees = stayPeriod ? optInFees.filter(isStayProRatedFee) : [];
+    if (!stayPeriod || stayFees.length === 0) return memo;
+    const windows = await this.feeAssignmentResolver.stayWindowsForFees(schoolId, stayFees, context);
+    const settled = new Map<string, ReadonlySet<string>>(memo);
+    for (const [studentId, chains] of windows) {
+      settled.set(studentId, applyStays(settled.get(studentId), settleStays(stayFees, chains, stayPeriod)));
+    }
+    return settled;
   }
 
-  /** The requested opt-in fees one student is assigned on `billingDate`; none without the resolver. */
+  /**
+   * #1947 — the billing period's days, when hostel stays are settled by the
+   * days they cover: the finHostelProration switch is on, a hostel fee billed
+   * monthly, quarterly or per term is requested, and the bill's period names
+   * days of the year. Undefined otherwise: the fee bills by date, as before.
+   * A failed read of the years or terms is a 503, never a full bill.
+   */
+  async stayPeriodFor(
+    schoolId: string,
+    dto: { academicYear?: string; billingPeriod?: string },
+    fees: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<DayRange | undefined> {
+    const stayFees = fees.filter(isStayProRatedFee);
+    if (stayFees.length === 0 || !dto.billingPeriod?.trim() || !dto.academicYear || !this.feeAssignmentResolver) return undefined;
+    if (!(await financeFlagOn('finHostelProration', context.tenantId))) return undefined;
+    const years = await this.identityClient.getAcademicYears(schoolId, context);
+    if (!years) throw proRateLookupUnavailable('the school\'s academic years');
+    const wanted = dto.academicYear.trim().toLowerCase();
+    const year = years.find(y => y.yearId === dto.academicYear || y.name.trim().toLowerCase() === wanted);
+    if (!year?.startDate || !year.endDate) {
+      this.logger.warn({ action: 'invoice.hostel_stay_period_skipped', schoolId, reason: year ? 'year_dates_missing' : 'academic_year_unknown' });
+      return undefined;
+    }
+    const terms = stayFees.some(f => f.frequency === 'term') ? await this.identityClient.getTermsForYear(schoolId, year.yearId, context) : undefined;
+    if (stayFees.some(f => f.frequency === 'term') && !terms) throw proRateLookupUnavailable('the school\'s terms');
+    const range = periodRangeOf(dto.billingPeriod, { startDate: year.startDate, endDate: year.endDate, ...(terms && { terms }) });
+    if (!range) {
+      this.logger.warn({ action: 'invoice.hostel_stay_period_skipped', schoolId, reason: 'period_not_mapped' });
+      return undefined;
+    }
+    const [start, end] = range.split('..');
+    return { start, end };
+  }
+
+  /** #1947 — the pro-rate discounts of one student's hostel stays for the bill's period. */
+  private async hostelStayDiscounts(
+    schoolId: string,
+    dto: { studentId: string; academicYear?: string; billingPeriod?: string },
+    fees: ReadonlyArray<FeeStructureEntity>,
+    context: RequestContext,
+  ): Promise<{ discounts: ProRateDiscount[]; touched: ReadonlySet<string> }> {
+    const period = await this.stayPeriodFor(schoolId, dto, fees, context);
+    if (!period || !this.feeAssignmentResolver) return { discounts: [], touched: new Set() };
+    const stayFees = fees.filter(isStayProRatedFee);
+    const windows = await this.feeAssignmentResolver.stayWindowsForStudent(schoolId, dto.studentId, stayFees, context);
+    const settled = settleStays(stayFees, windows, period);
+    return { discounts: settled.discounts, touched: settled.touched };
+  }
+
+  /** The requested opt-in fees one student is assigned on `billingDate`, or whose stays touch `stayPeriod`; none without the resolver. */
   private async assignedOptInFeeIds(
     schoolId: string,
     studentId: string,
     optInFees: FeeStructureEntity[],
     billingDate: string,
     context: RequestContext,
+    stayPeriod?: DayRange,
   ): Promise<ReadonlySet<string>> {
     if (!this.feeAssignmentResolver) return NO_ASSIGNED_FEES;
-    return this.feeAssignmentResolver.assignedFeeIdsForStudent(schoolId, studentId, optInFees, billingDate, context);
+    const assigned = await this.feeAssignmentResolver.assignedFeeIdsForStudent(schoolId, studentId, optInFees, billingDate, context);
+    const stayFees = stayPeriod ? optInFees.filter(isStayProRatedFee) : [];
+    if (!stayPeriod || stayFees.length === 0) return assigned;
+    const windows = await this.feeAssignmentResolver.stayWindowsForStudent(schoolId, studentId, stayFees, context);
+    return applyStays(assigned, settleStays(stayFees, windows, stayPeriod));
   }
 
   /**
@@ -6087,7 +6174,9 @@ export class InvoicesService {
     if (feeStructures.length > 0) {
       await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
       await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
-      assignmentMemo = await this.seedFeeAssignmentMemo(schoolId, feeStructures, context);
+      assignmentMemo = await this.seedFeeAssignmentMemo(
+        schoolId, feeStructures, context, undefined, await this.stayPeriodFor(schoolId, dto, feeStructures, context),
+      );
       await withConcurrencyLimit(studentIds, PREVIEW_CONCURRENCY, async (studentId, i) => {
         try {
           resolutions[i] = await this.resolveBulkStudent(
@@ -6709,7 +6798,9 @@ export class InvoicesService {
     await this.seedStudentGradeMemo(schoolId, studentIds, context, gradeMemo);
     const enrollmentMemo = createEnrollmentTypeMemo();
     await this.seedEnrollmentTypeMemo(schoolId, feeStructures, dto.academicYear, studentIds, context, enrollmentMemo);
-    const assignmentMemo = await this.seedFeeAssignmentMemo(schoolId, feeStructures, context);
+    const assignmentMemo = await this.seedFeeAssignmentMemo(
+      schoolId, feeStructures, context, undefined, await this.stayPeriodFor(schoolId, dto, feeStructures, context),
+    );
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, feeStructures, context);
 
     // Process students in batches
@@ -6860,6 +6951,7 @@ export class InvoicesService {
     if (optInFees.length > 0) {
       const assigned = assignedFeeIds ?? await this.assignedOptInFeeIds(
         schoolId, dto.studentId, optInFees, dto.issuedDate || await this.schoolToday(context), context,
+        await this.stayPeriodFor(schoolId, dto, optInFees, context),
       );
       const unassigned = optInFees.filter(fs => !assigned.has(fs.feeStructureId));
       if (unassigned.length > 0) {
@@ -7460,4 +7552,12 @@ function proRateRefusalError(refusal: ProRateRefusal): BadRequestException {
     message: refusal.message,
     feeStructureIds: refusal.feeStructureIds,
   });
+}
+
+/** The fees a student is assigned, with each hostel fee their stays touch added and each they miss removed. */
+function applyStays(assigned: ReadonlySet<string> | undefined, settled: StaySettlement): ReadonlySet<string> {
+  const out = new Set(assigned ?? []);
+  for (const id of settled.touched) out.add(id);
+  for (const id of settled.missed) out.delete(id);
+  return out;
 }
