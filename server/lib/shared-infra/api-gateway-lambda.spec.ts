@@ -85,7 +85,7 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
         else if (i.type === 'http_proxy') { http++; }
       }
     }
-    expect({ aws, http, mock }).toEqual({ aws: 59, http: 0, mock: 56 });
+    expect({ aws, http, mock }).toEqual({ aws: 61, http: 0, mock: 57 });
     expect(body).toContain("'https://app.example.test'");
   });
 
@@ -122,8 +122,10 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
       { ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 100, ThrottlingBurstLimit: 200 },
       { ResourcePath: '/~1calendar-feeds~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
       { ResourcePath: '/~1tenants~1verify~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+      { ResourcePath: '/~1public-inquiries~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
+      { ResourcePath: '/~1public-inquiries~1{token}', HttpMethod: 'POST', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 2, ThrottlingBurstLimit: 5 },
     ]));
-    expect(stage.MethodSettings).toHaveLength(3);
+    expect(stage.MethodSettings).toHaveLength(5);
   });
 
   it('refuses to synthesize without a bound environment (region/account must be literal)', () => {
