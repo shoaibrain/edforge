@@ -4,6 +4,7 @@
 import { InquiryKeys, likelyDuplicates, normalisePhone, phoneMatchKey, stageChangeProblem } from './inquiry-rules';
 import { addInquiryActivitySchema, createInquirySchema, updateInquirySchema } from '@aibrains/shared-types';
 import { InquiriesService, type Inquiry } from './inquiries.service';
+import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler, followUpDueAt, inquiryFollowUpItem } from './inquiry-follow-up';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const INQ = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -206,5 +207,83 @@ describe('InquiriesService', () => {
     expect(admitInquirySchema.safeParse({ academicYearId: YEAR }).success).toBe(false);
     expect(admitInquirySchema.safeParse({ academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' }, admission: { enrollment: { gradeLevel: '3', enrollmentDate: '2027-04-14' }, reEnrollStudentId: STUDENT } }).success).toBe(false);
     expect(admitInquirySchema.safeParse({ academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }).success).toBe(true);
+  });
+});
+
+describe('#1938 follow-up reminders', () => {
+  const outboxOf = (items: any[]) => items.filter((x) => x.Put?.Item?.entityType === 'OUTBOX').map((x) => x.Put.Item);
+  function svc(rows: Record<string, any>) {
+    const ddb: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
+    const audit: any = { commit: jest.fn(async () => 'committed') };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getStaffIfExists: jest.fn().mockResolvedValue({ staffId: STAFF }) };
+    const service = new InquiriesService(ddb, { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }) } as any, audit, identity, {} as any);
+    return { service, audit };
+  }
+
+  it('the reminder is due at 08:00 on the school clock of the follow-up day', () => {
+    expect(followUpDueAt('2026-12-20', 'Asia/Kathmandu')).toBe('2026-12-20T02:15:00.000Z');
+    expect(followUpDueAt('2026-12-20', 'America/Chicago')).toBe('2026-12-20T14:00:00.000Z');
+    const item = inquiryFollowUpItem('t', { schoolId: SCHOOL, inquiryId: INQ, followUpOn: '2026-12-20', dueAt: '2026-12-20T02:15:00.000Z' });
+    expect(item).toMatchObject({ kind: INQUIRY_FOLLOW_UP, nextAttemptAt: '2026-12-20T02:15:00.000Z', gsi15sk: '2026-12-20T02:15:00.000Z' });
+  });
+
+  it('a set or moved follow-up day writes one reminder with the inquiry; none while acadInquiryReminders is off or the day is unchanged', async () => {
+    flags({ acadInquiries: 'on', acadInquiryReminders: 'on' });
+    const c = svc({});
+    await c.service.create({ ...createBody, nextFollowUpOn: '2026-12-20' }, ctx);
+    expect(outboxOf(c.audit.commit.mock.calls[0][2])).toEqual([expect.objectContaining({ kind: INQUIRY_FOLLOW_UP, payload: { schoolId: SCHOOL, inquiryId: expect.any(String), followUpOn: '2026-12-20', dueAt: '2026-12-20T02:15:00.000Z' } })]);
+
+    const u = svc({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ nextFollowUpOn: '2026-12-20' }) });
+    await u.service.update(SCHOOL, INQ, { nextFollowUpOn: '2026-12-22', version: 3 }, ctx);
+    expect(outboxOf(u.audit.commit.mock.calls[0][2])).toHaveLength(1);
+    expect(u.audit.commit.mock.calls[0][2][0].Put.Item.entityType).toBe('INQUIRY');
+    await u.service.update(SCHOOL, INQ, { gradeSought: '4', version: 3 }, ctx);
+    expect(outboxOf(u.audit.commit.mock.calls[1][2])).toHaveLength(0);
+    await u.service.update(SCHOOL, INQ, { assignedStaffId: STAFF, version: 3 }, ctx);
+    expect(outboxOf(u.audit.commit.mock.calls[2][2])).toHaveLength(1);
+
+    flags({ acadInquiries: 'on' });
+    const off = svc({});
+    await off.service.create({ ...createBody, nextFollowUpOn: '2026-12-20' }, ctx);
+    expect(outboxOf(off.audit.commit.mock.calls[0][2])).toHaveLength(0);
+  });
+
+  it('an activity that moves the follow-up day writes the reminder after the activity and the inquiry update', async () => {
+    flags({ acadInquiries: 'on', acadInquiryReminders: 'on' });
+    jest.useFakeTimers({ now: new Date('2026-12-18T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const a = svc({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ nextFollowUpOn: '2026-12-19' }) });
+    await a.service.addActivity(SCHOOL, INQ, { kind: 'call', note: 'Will visit', nextFollowUpOn: '2026-12-21' }, ctx);
+    const items = a.audit.commit.mock.calls[0][2];
+    expect(items).toHaveLength(3);
+    expect(items[2].Put.Item.payload.followUpOn).toBe('2026-12-21');
+  });
+
+  it('the handler reminds the assigned staff member once, and skips a closed, moved or unassigned lead', async () => {
+    const payload = { schoolId: SCHOOL, inquiryId: INQ, followUpOn: '2026-12-20', dueAt: '2026-12-20T02:15:00.000Z' };
+    const item = inquiryFollowUpItem('t', payload);
+    const run = (lead: any, now = '2026-12-20T03:00:00Z') => {
+      const messages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 's', recipients: 1 }) };
+      const ddb = { getSystemClient: () => ({}) as any, getItem: jest.fn().mockResolvedValue(lead) };
+      return { messages, h: new InquiryFollowUpHandler(ddb as any, messages as any, () => new Date(now)) };
+    };
+    flags({ acadInquiryReminders: 'on' });
+    const ok = run(inquiry({ nextFollowUpOn: '2026-12-20', assignedStaffId: STAFF }));
+    expect(await ok.h.handle(item)).toBe('reminded');
+    expect(ok.messages.send.mock.calls[0][1]).toMatchObject({ source: 'inquiries.follow_up', dedupeKey: `${INQ}:2026-12-20`, recipients: [`staff:${STAFF}`], channels: ['in_app'] });
+    expect(ok.messages.send.mock.calls[0][1].body).not.toMatch(/Sita|9800000001|Shrestha/);
+
+    await expect(run(inquiry({ nextFollowUpOn: '2026-12-20', assignedStaffId: STAFF }), '2026-12-20T01:00:00Z').h.handle(item)).rejects.toThrow('not yet');
+    for (const lead of [inquiry({ nextFollowUpOn: '2026-12-21', assignedStaffId: STAFF }), inquiry({ nextFollowUpOn: '2026-12-20', stage: 'lost', assignedStaffId: STAFF }), inquiry({ nextFollowUpOn: '2026-12-20' }), null]) {
+      const r = run(lead);
+      expect(await r.h.handle(item)).toBe('skipped');
+      expect(r.messages.send).not.toHaveBeenCalled();
+    }
+    flags({});
+    expect(await run(inquiry({ nextFollowUpOn: '2026-12-20', assignedStaffId: STAFF })).h.handle(item)).toBe('skipped');
   });
 });
