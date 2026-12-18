@@ -75,6 +75,7 @@ export interface StudentIndex {
 }
 
 const ALL_TYPE_WORDS: ReadonlySet<string> = new Set(Object.values(STUDENT_DOCUMENT_FILE_WORDS).flat());
+const EVERY_TYPE_WORD = typeWords(STUDENT_DOCUMENT_TYPES);
 
 const normal = (s: string): string => s.trim().toUpperCase();
 
@@ -111,16 +112,19 @@ export function nameWords(name: string, typeWords: ReadonlySet<string>): string[
 
 export function matchName(name: string, index: StudentIndex, words: Map<string, StudentDocumentType>): StudentDocumentMatchDto {
   const tokens = nameWords(name, ALL_TYPE_WORDS);
+  // A type word the caller may not add still makes the name ambiguous, so a
+  // medical scan with "TC" in its name is never filed as a TC.
+  const named = new Set(tokens.map((t) => EVERY_TYPE_WORD.get(t)).filter((t): t is StudentDocumentType => t !== undefined));
   const types = [...new Set(tokens.map((t) => words.get(t)).filter((t): t is StudentDocumentType => t !== undefined))];
   const hits = new Map<string, { student: MatchedStudent; by: 'studentNumber' | 'emisStudentId' }>();
   for (const t of tokens) {
     for (const s of index.byNumber.get(t) ?? []) hits.set(s.studentId, hits.get(s.studentId) ?? { student: s, by: 'studentNumber' });
     for (const s of index.byEmis.get(t) ?? []) hits.set(s.studentId, hits.get(s.studentId) ?? { student: s, by: 'emisStudentId' });
   }
-  const documentType = types.length === 1 ? types[0] : undefined;
+  const documentType = named.size === 1 && types.length === 1 ? types[0] : undefined;
   const typed = {
     ...(documentType && { documentType }),
-    ...(types.length > 1 && { typeCandidates: types }),
+    ...(named.size > 1 && types.length > 0 && { typeCandidates: types }),
   };
   if (hits.size === 0) return { name, status: 'no_student', ...typed };
   if (hits.size > 1) return { name, status: 'ambiguous_student', candidates: [...hits.values()].map((h) => h.student), ...typed };
