@@ -18,7 +18,7 @@ import {
 import { Request } from 'express';
 import { TenantsService } from './tenants.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { TenantCredentials, TenantContext } from '@app/auth';
+import { TenantCredentials, TenantContext, PublicRoute } from '@app/auth';
 import { UpdateTenantDtoZ, UpdateWorkspaceSettingsDtoZ } from '../common/dto/zod-dtos';
 import type { TenantResponseDto, TenantLookupResponseDto, WorkspaceSettingsResponseDto } from '@aibrains/shared-types';
 import { RequestContext } from '../common/entities';
@@ -33,6 +33,7 @@ export class TenantsController {
    * Lookup tenant by subdomain (public endpoint)
    * GET /tenants/lookup?subdomain=xxx
    */
+  @PublicRoute()
   @Get('lookup')
   async lookupBySubdomain(
     @Query('subdomain') subdomain: unknown
