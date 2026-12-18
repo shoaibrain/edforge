@@ -7,7 +7,7 @@ import { GetObjectCommand, GetObjectTaggingCommand, HeadObjectCommand, PutObject
 import { processClean } from './process';
 import { scannerWritten } from './process-core';
 import {
-  DEFINITIONS_PREFIX, DEFINITION_BASES, DEFINITION_EXTENSIONS, MAX_SCAN_BYTES, isPatchedDatabase, pickDefinition, type DefinitionCandidate, decodeS3Key, isScannable, tagFor, verdictFromExit, type ScanVerdict,
+  DEFINITIONS_PREFIX, DEFINITION_BASES, DEFINITION_EXTENSIONS, MAX_SCAN_BYTES, isPatchedDatabase, pickDefinition, type DefinitionCandidate, decodeS3Key, isScannable, tagSetFor, verdictFromExit, type ScanVerdict,
 } from './scan-core';
 
 const s3 = new S3Client({});
@@ -137,7 +137,7 @@ export async function handler(event: S3Event): Promise<void> {
 }
 
 async function tag(bucket: string, key: string, versionId: string | undefined, verdict: ScanVerdict): Promise<void> {
-  await s3.send(new PutObjectTaggingCommand({ Bucket: bucket, Key: key, VersionId: versionId, Tagging: { TagSet: [tagFor(verdict)] } }));
+  await s3.send(new PutObjectTaggingCommand({ Bucket: bucket, Key: key, VersionId: versionId, Tagging: { TagSet: tagSetFor(key, verdict) } }));
 }
 
 /** Scheduled: freshclam into /tmp, then store any changed definition file back to S3. */
