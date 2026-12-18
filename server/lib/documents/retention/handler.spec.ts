@@ -126,6 +126,17 @@ describe('document retention run (#1850)', () => {
     ]);
   });
 
+  it('delete mode also removes the 96px copy of an original', async () => {
+    const t = tenantRows();
+    const rows = { ...t, [A]: t[A].map((r) => (r.entityKey.endsWith('removed-old') ? { ...r, storageKey: `${r.storageKey}/original` } : r)) };
+    const { d, objectDeletes } = deps(rows, { mode: 'delete' });
+    await run(d);
+    const keys = objectDeletes.map((c) => c.input.Key);
+    expect(keys).toContain(`tenants/${A}/documents/sch/student/s1/removed-old/v1/original`);
+    expect(keys).toContain(`tenants/${A}/documents/sch/student/s1/removed-old/v1/derived/w96.jpg`);
+    expect(keys.filter((k: string) => k.includes('pending-old'))).toHaveLength(1);
+  });
+
   it('a row changed meanwhile (restored, held, re-versioned) keeps its object', async () => {
     const { d, objectDeletes } = deps(tenantRows(), { mode: 'delete' }, new Set(['STUDENT_DOCUMENT#s1#removed-old']));
     const res = await run(d);

@@ -20,6 +20,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DeleteCommand, DynamoDBDocumentClient, QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { DeleteObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { derivedKey, THUMB_NAME } from '../scanner/process-core';
 
 export const PENDING_HOURS = 24;
 export const RECYCLE_DAYS = 30;
@@ -177,7 +178,11 @@ async function purge(deps: Deps, tenantId: string, row: DocumentRow, verdict: 'p
     if (isConditionFailure(err)) return 'changed';
     throw err;
   }
-  if (row.storageKey) await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: row.storageKey }));
+  if (row.storageKey) {
+    await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: row.storageKey }));
+    const thumb = derivedKey(row.storageKey, THUMB_NAME);
+    if (thumb) await deps.s3.send(new DeleteObjectCommand({ Bucket: deps.bucket, Key: thumb }));
+  }
   return 'deleted';
 }
 

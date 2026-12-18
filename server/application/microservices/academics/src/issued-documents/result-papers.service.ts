@@ -71,6 +71,12 @@ export class ResultPapersService {
     return { format: gradeSheetFormat(term.gradeLevel), term };
   }
 
+  /** The student's newest published card for one exam, or undefined. */
+  async cardIdForExam(client: DynamoDBDocumentClient, schoolId: string, studentId: string, examId: string, context: RequestContext): Promise<string | undefined> {
+    const { cards } = await this.publishedCards(client, schoolId, studentId, context);
+    return cards.filter((c) => c.examId === examId).sort((a, b) => (b.publishedAt ?? '').localeCompare(a.publishedAt ?? ''))[0]?.cardId;
+  }
+
   async transcript(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<{ years: GradeSheetTerm[]; cumulativeGpa?: number }> {
     const { cards } = await this.publishedCards(client, schoolId, studentId, context);
     const byYear = new Map<string, ResultCard>();
