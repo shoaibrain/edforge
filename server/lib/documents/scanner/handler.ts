@@ -58,6 +58,9 @@ export async function ensureDefinitions(bucket: string): Promise<void> {
     const name = `${base}.${newest.extension}`;
     if (loadedEtags[base] === `${name}:${newest.etag}`) continue;
     await download(bucket, DEFINITIONS_PREFIX + name, `${DB_DIR}/${name}`);
+    if (newest.extension === 'cvd' && isPatchedDatabase(await readFile(`${DB_DIR}/${name}`))) {
+      throw new Error(`${name} is a patched copy stored under a .cvd name; run the definitions refresh`);
+    }
     for (const other of DEFINITION_EXTENSIONS) if (other !== newest.extension) await rm(`${DB_DIR}/${base}.${other}`, { force: true });
     loadedEtags[base] = `${name}:${newest.etag}`;
   }

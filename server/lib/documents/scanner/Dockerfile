@@ -11,6 +11,7 @@ RUN npm install --no-save --no-audit --no-fund esbuild@0.25.0 @aws-sdk/client-s3
  && cd /src && npx esbuild runtime.ts --bundle --platform=node --target=node22 --format=cjs --external:sharp --outfile=/out/index.js
 
 # Runtime: Debian's packaged ClamAV. Lambda runs the bundle, which speaks the Runtime API itself.
+FROM public.ecr.aws/docker/library/node:22-bookworm-slim
 # No version pin: Debian security keeps only the current build, so a pin would make the image
 # unbuildable on the next point release. The self-check below is what stops a bad build shipping.
 RUN apt-get update \
