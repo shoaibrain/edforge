@@ -363,7 +363,7 @@ exports.handler = async (event) => {
       entityType: { S: 'WORKSPACE_SETTINGS' },
       regional: { M: toDynamoMap(regional) },
       branding: { M: toDynamoMap({ organizationName: orgName }) },
-      policies: { M: toDynamoMap({ defaultAttendancePolicy: 'daily_presence' }) },
+      policies: { M: toDynamoMap({ defaultAttendancePolicy: archetype === 'PABSON' ? 'daily_presence' : 'per_section_granular' }) },
       isLocked: { BOOL: false },
       createdAt: { S: now },
       updatedAt: { S: now },
