@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
@@ -84,8 +85,22 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
         else if (i.type === 'http_proxy') { http++; }
       }
     }
-    expect({ aws, http, mock }).toEqual({ aws: 562, http: 0, mock: 397 });
+    expect({ aws, http, mock }).toEqual({ aws: 58, http: 0, mock: 55 });
     expect(body).toContain("'https://app.example.test'");
+  });
+
+  it('gives every generated OPTIONS preflight the CORS origin placeholder, credentials, and no wildcard origin', () => {
+    const generated = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tenant-api-lambda.json'), 'utf8'));
+    const blocks = Object.entries(generated.paths as Record<string, { options?: unknown }>).filter(([, item]) => item.options);
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const [p, item] of blocks) {
+      const integration = (item.options as Record<string, { responses: { default: { responseParameters: Record<string, string> } } }>)['x-amazon-apigateway-integration'];
+      const rp = integration.responses.default.responseParameters;
+      const origin = rp['method.response.header.Access-Control-Allow-Origin'];
+      expect({ p, origin }).toEqual({ p, origin: "'{{CORS_ALLOWED_ORIGIN}}'" });
+      expect({ p, creds: rp['method.response.header.Access-Control-Allow-Credentials'] }).toEqual({ p, creds: "'true'" });
+      expect(origin).not.toContain('*');
+    }
   });
 
   it('exposes a base URL without a trailing slash (callers append /path)', () => {
@@ -101,10 +116,10 @@ describe('ApiGatewayLambda (C2.4 / Wave 2A)', () => {
     template.hasResourceProperties('Custom::LogRetention', { RetentionInDays: 30, LogGroupName: Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith([Match.stringLikeRegexp('^API-Gateway-Execution-Logs_')])]) }) });
   });
 
-  it('throttles the unauthenticated calendar feed method (R4B-9) and keeps ERROR logging with no data trace on every method', () => {
+  it('throttles the whole stage, the unauthenticated calendar feed method tighter (R4B-9), and keeps ERROR logging with no data trace on every method', () => {
     const [stage] = Object.values(template.findResources('AWS::ApiGateway::Stage')).map((r) => r.Properties);
     expect(stage.MethodSettings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false }),
+      { ResourcePath: '/*', HttpMethod: '*', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 100, ThrottlingBurstLimit: 200 },
       { ResourcePath: '/~1calendar-feeds~1{token}', HttpMethod: 'GET', LoggingLevel: 'ERROR', DataTraceEnabled: false, ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
     ]));
     expect(stage.MethodSettings).toHaveLength(2);

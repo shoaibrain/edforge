@@ -24,7 +24,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { daysBetween } from '../common/utils/school-days';
 import { GenerateInvoiceDtoZ, BulkGenerateInvoiceDtoZ, UpdateInvoiceDtoZ, CreateChargeAdjustmentDtoZ } from '../common/dto/zod-dtos';
-import { ZodValidationPipe } from 'nestjs-zod';
+import { ZodValidationPipe, createZodDto } from 'nestjs-zod';
 import { z } from 'zod';
 import {
   bulkPdfExportSchema,
@@ -209,6 +209,16 @@ function forFamily(invoice: Invoice): Invoice {
 function familyPage<P extends { items: Invoice[] }>(page: P): P {
   return { ...page, items: page.items.map(forFamily) };
 }
+
+class BulkIssueDtoZ extends createZodDto(z.object({
+  invoiceIds: z.array(z.string().min(1)).min(1),
+})) {}
+
+class BulkCancelDraftsDtoZ extends createZodDto(z.object({
+  olderThanDays: z.number().int().min(0).optional(),
+  academicYear: z.string().min(1).max(40).optional(),
+  dryRun: z.boolean().optional(),
+})) {}
 
 @Controller('finance/schools/:schoolId/invoices')
 @UseGuards(JwtAuthGuard)
@@ -877,7 +887,7 @@ export class InvoicesController {
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkIssue(
     @Param('schoolId') schoolId: string,
-    @Body() dto: { invoiceIds: string[] },
+    @Body() dto: BulkIssueDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<{ issued: number; failed: number; errors: string[] }> {
@@ -900,7 +910,7 @@ export class InvoicesController {
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })
   async bulkCancelDrafts(
     @Param('schoolId') schoolId: string,
-    @Body() dto: { olderThanDays?: number; academicYear?: string; dryRun?: boolean },
+    @Body() dto: BulkCancelDraftsDtoZ,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
   ): Promise<{ matched: number; cancelled: number; dryRun: boolean; sample: string[] }> {

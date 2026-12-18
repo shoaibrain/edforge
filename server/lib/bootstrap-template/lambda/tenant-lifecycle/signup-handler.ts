@@ -8,7 +8,8 @@
  * scope, so a leaked token cannot reach the user routes.
  */
 import type { EventBridgeEvent } from 'aws-lambda';
-import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
+import { randomUUID } from 'node:crypto';
+import { ConditionalCheckFailedException, DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CognitoIdentityProviderClient, DescribeUserPoolClientCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { SNSClient, PublishCommand } from '@aws-sdk/client-sns';
@@ -82,6 +83,17 @@ async function accessToken(): Promise<string> {
   return token.value;
 }
 
+async function controlPlane(path: string, init: { method: string; body?: string }): Promise<Response> {
+  const res = await fetch(`${CONTROL_PLANE_API_URL.replace(/\/$/, '')}${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
+  });
+  if (res.status === 401 || res.status === 403) token = undefined;
+  return res;
+}
+
+const signupKey = (signupId: string) => ({ pk: { S: `SIGNUP#${signupId}` }, sk: { S: 'REQUEST' } });
+
 const str = (v: { S?: string } | undefined): string | undefined => v?.S;
 
 export const deps: SignupDeps = {
@@ -89,7 +101,7 @@ export const deps: SignupDeps = {
     const res = await ddb.send(
       new GetItemCommand({
         TableName: PLATFORM_TABLE_NAME,
-        Key: { pk: { S: `SIGNUP#${signupId}` }, sk: { S: 'REQUEST' } },
+        Key: signupKey(signupId),
         ConsistentRead: true,
       }),
     );
@@ -105,21 +117,72 @@ export const deps: SignupDeps = {
     };
   },
 
+  async findTenantForSignup(signupId: string): Promise<string | undefined> {
+    let next: string | undefined;
+    do {
+      const qs = new URLSearchParams({ limit: '100', ...(next ? { next_token: next } : {}) });
+      const res = await controlPlane(`/tenants?${qs}`, { method: 'GET' });
+      if (!res.ok) throw new Error(`GET /tenants answered ${res.status}`);
+      const page = (await res.json()) as { data?: Array<{ tenantId?: string; signupId?: string }>; next_token?: string };
+      const hit = page.data?.find((t) => t.signupId === signupId && t.tenantId);
+      if (hit) return hit.tenantId;
+      next = page.next_token || undefined;
+    } while (next);
+    return undefined;
+  },
+
+  newClaim: () => randomUUID(),
+
+  async claimProvision(signupId, claim, nowMs, leaseMs): Promise<boolean> {
+    try {
+      await ddb.send(
+        new UpdateItemCommand({
+          TableName: PLATFORM_TABLE_NAME,
+          Key: signupKey(signupId),
+          UpdateExpression: 'SET provisionClaim = :claim, provisionClaimedAt = :now',
+          ConditionExpression: 'attribute_exists(pk) AND (attribute_not_exists(provisionClaimedAt) OR provisionClaimedAt < :stale)',
+          ExpressionAttributeValues: {
+            ':claim': { S: claim },
+            ':now': { N: String(nowMs) },
+            ':stale': { N: String(nowMs - leaseMs) },
+          },
+        }),
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof ConditionalCheckFailedException) return false;
+      throw err;
+    }
+  },
+
+  async releaseProvision(signupId, claim): Promise<void> {
+    try {
+      await ddb.send(
+        new UpdateItemCommand({
+          TableName: PLATFORM_TABLE_NAME,
+          Key: signupKey(signupId),
+          UpdateExpression: 'REMOVE provisionClaim, provisionClaimedAt',
+          ConditionExpression: 'provisionClaim = :claim',
+          ExpressionAttributeValues: { ':claim': { S: claim } },
+        }),
+      );
+    } catch (err) {
+      if (!(err instanceof ConditionalCheckFailedException)) throw err;
+    }
+  },
+
   async createTenant(body: CreateTenantBody): Promise<CreateTenantResult> {
-    const res = await fetch(`${CONTROL_PLANE_API_URL.replace(/\/$/, '')}/tenants`, {
+    const res = await controlPlane('/tenant-registrations', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ tenantData: body, tenantRegistrationData: { registrationStatus: 'In progress' } }),
     });
     if (res.ok) return { status: 'created' };
-    if (res.status === 409) return { status: 'exists' };
-    if (res.status === 401 || res.status === 403) token = undefined;
     // A 4xx other than auth or throttling means the request itself is wrong; a retry sends the same request.
     if (res.status >= 400 && res.status < 500 && ![401, 403, 429].includes(res.status)) {
       const code = await res.json().then((b: { code?: unknown; errorCode?: unknown }) => String(b.errorCode ?? b.code ?? '')).catch(() => '');
       throw new PermanentFailure(`control plane refused the tenant (${res.status}${/^[A-Za-z0-9_.-]{1,60}$/.test(code) ? ` ${code}` : ''})`);
     }
-    throw new Error(`POST /tenants answered ${res.status}`);
+    throw new Error(`POST /tenant-registrations answered ${res.status}`);
   },
 
   async emitRefusal(detail): Promise<void> {

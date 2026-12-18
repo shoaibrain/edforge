@@ -126,7 +126,7 @@ H: Navigate to the Curriculum / Grade Levels tab in the academics MFE
 
 ## What to skip
 
-- Don't capture other tenants' data — only `21aea5da-511f-4dfa-a6f2-6971f63a719f`
+- Don't capture other tenants' data — only `11111111-1111-4111-8111-000000000003`
 - Don't capture node_modules / vendor bundle assets in network tab
 - Don't include real PII in the IEMIS fixture (synthetic data only)
 - Don't run any DDB writes outside of the captured scenarios

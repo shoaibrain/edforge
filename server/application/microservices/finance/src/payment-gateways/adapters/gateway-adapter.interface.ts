@@ -5,7 +5,7 @@
  * Adapters are stateless — credentials are passed in via GatewayConfig at call time.
  */
 
-import type { GatewayConfigEntity } from '../../common/entities/gateway-config.entity';
+import type { ResolvedGatewayConfig } from '../../common/entities/gateway-config.entity';
 
 /**
  * Input to initiatePayment — everything the adapter needs to build a redirect.
@@ -82,7 +82,7 @@ export interface GatewayAdapter {
    */
   initiatePayment(
     input: GatewayInitiateInput,
-    config: GatewayConfigEntity,
+    config: ResolvedGatewayConfig,
   ): Promise<GatewayInitiateResult>;
 
   /**
@@ -91,6 +91,6 @@ export interface GatewayAdapter {
    */
   verifyPayment(
     input: GatewayVerifyInput,
-    config: GatewayConfigEntity,
+    config: ResolvedGatewayConfig,
   ): Promise<GatewayVerifyResult>;
 }

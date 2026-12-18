@@ -8,6 +8,7 @@
  * AWS_PROFILE credentials.
  *
  * Usage:
+ *   TENANT_ID=<tenant-id> IEMIS_SCHOOL_ID=<school-id> STUDENT_ID=<student-id> \
  *   AWS_PROFILE=prod npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/iemis-ddb-audit-verifier.ts
  *
@@ -24,12 +25,14 @@ import {
   DescribeAlarmsCommand,
 } from '@aws-sdk/client-cloudwatch';
 
+import { requireEnv } from './lib/require-env';
+
 // ── config ─────────────────────────────────────────────────────────────────
 
 const REGION = 'ap-south-1';
-const TENANT_ID = '264ff030-1cd8-4dc3-bdfe-f2728c3e40d0'; // testtenant007
-const IEMIS_SCHOOL_ID = '7031d447-313c-4624-a218-00a0d2a793cc'; // RAS
-const STUDENT_ID = '001d6f36-2d38-437f-ab3f-b0c6222d258f'; // Md. Aamir
+const TENANT_ID = requireEnv('TENANT_ID');
+const IEMIS_SCHOOL_ID = requireEnv('IEMIS_SCHOOL_ID');
+const STUDENT_ID = requireEnv('STUDENT_ID');
 
 const IDENTITY_TABLE = 'edforge-identity-basic';
 const ACADEMICS_TABLE = 'edforge-academics-basic';
