@@ -630,3 +630,6 @@ export class ListMealSubscriptionsQueryDtoZ extends createZodDto(sharedTypes.lis
 export class SaveMealServiceDtoZ extends createZodDto(sharedTypes.saveMealServiceSchema) {}
 export class MealHeadcountQueryDtoZ extends createZodDto(sharedTypes.mealHeadcountQuerySchema) {}
 export class ApprovalNudgeRequestDtoZ extends createZodDto(sharedTypes.approvalNudgeRequestSchema) {}
+export class LessonSchoolQueryDtoZ extends createZodDto(sharedTypes.lessonSchoolQuerySchema) {}
+export class CreateLessonDtoZ extends createZodDto(sharedTypes.createLessonSchema) {}
+export class UpdateLessonDtoZ extends createZodDto(sharedTypes.updateLessonSchema) {}

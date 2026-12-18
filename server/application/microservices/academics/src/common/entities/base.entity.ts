@@ -107,6 +107,8 @@ export type EntityType =
   | 'FORM_RESPONSE'
   // #1779 — one student a tag or group notice reached, per audience generation
   | 'NOTICE_AUDIENCE'
+  // #1779 — a lesson planned for a classroom, marked covered when taught
+  | 'LESSON'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -618,6 +620,15 @@ export const EntityKeyBuilder = {
     warnIfMissing('conversationLinkPrefix', { party, schoolId });
     return `MY_CONV#${party}#${schoolId}#`;
   },
+  /** #1798 — a staff member who reads the school office inbox: they are pushed when a family writes. ttl 30 days from their last visit. */
+  officeWatch: (schoolId: string, staffId: string): string => {
+    warnIfMissing('officeWatch', { schoolId, staffId });
+    return `OFFICE_WATCH#${schoolId}#${staffId}`;
+  },
+  officeWatchPrefix: (schoolId: string): string => {
+    warnIfMissing('officeWatchPrefix', { schoolId });
+    return `OFFICE_WATCH#${schoolId}#`;
+  },
   /** Makes a retried send (same client message id) answer the first result. */
   conversationClient: (schoolId: string, party: string, clientMessageId: string): string => {
     warnIfMissing('conversationClient', { schoolId, party, clientMessageId });
@@ -715,6 +726,10 @@ export const EntityKeyBuilder = {
   noticeAudiencePrefix: (schoolId: string, noticeId: string): string => {
     warnIfMissing('noticeAudiencePrefix', { schoolId, noticeId });
     return `NOTICE_AUDIENCE#${schoolId}#${noticeId}#`;
+  },
+  lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
+    warnIfMissing('lesson', { schoolId, sectionId, lessonId });
+    return `LESSON#${schoolId}#${sectionId}#${lessonId}`;
   },
 };
 

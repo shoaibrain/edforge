@@ -63,6 +63,7 @@ import { DevicesService } from '../devices/devices.service';
 import { DevicesController } from '../devices/devices.controller';
 import { DeviceEventsService } from '../devices/device-events.service';
 import { FinanceInvoiceReader } from '../library/finance-invoice-reader';
+import { LessonLogModule } from '../lesson-log/lesson-log.module';
 import { MessagesController } from '../messaging/messages.controller';
 import { StaffMessagesService } from '../messaging/staff-messages.service';
 import { GuardianMessagesController } from '../messaging/guardian-messages.controller';
@@ -263,6 +264,9 @@ const consumerModules = [
   // #1934 follow-up — attendance devices; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: DevicesModule, name: 'DevicesModule' },
+  // #1779 — lesson plan and syllabus-coverage log; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: LessonLogModule, name: 'LessonLogModule' },
   // ACAD-S10 — the academic audit read; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: AcademicAuditModule, name: 'AcademicAuditModule' },
@@ -343,9 +347,9 @@ describe('Section-staff write authority wiring (ACAD-4.B01)', () => {
   const grantsStaff = (module: any) => (Reflect.getMetadata('controllers', module) ?? []).some((controller: any) =>
     Object.getOwnPropertyNames(controller.prototype).some((name) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, controller.prototype[name])));
 
-  it('the classwork, diary, grades and section-attendance routes carry @SectionStaffWrite()', () => {
+  it('the classwork, diary, lesson-log, grades and section-attendance routes carry @SectionStaffWrite()', () => {
     expect(consumerModules.filter(({ module }) => grantsStaff(module)).map(({ name }) => name).sort())
-      .toEqual(['ClassworkModule', 'DiaryModule', 'GradesModule', 'SectionAttendanceModule']);
+      .toEqual(['ClassworkModule', 'DiaryModule', 'GradesModule', 'LessonLogModule', 'SectionAttendanceModule']);
   });
 
   it.each(consumerModules)('$name provides SectionStaffAuthorityService and its deps when a route carries @SectionStaffWrite()', ({ module }) => {
@@ -407,6 +411,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
         m.name !== 'GuardianFormsModule' &&
+        m.name !== 'LessonLogModule' &&
         m.name !== 'AcademicAuditModule' &&
         m.name !== 'AcademicRepairsModule' &&
         m.name !== 'RecordDocumentsModule' &&
@@ -797,7 +802,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       // #1933: the absence send is charged through the SMS wallet, which it injects.
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
-      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService, SystemMessagesService]);
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
     });
 
     it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {
