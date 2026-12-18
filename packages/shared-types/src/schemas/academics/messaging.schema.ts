@@ -379,7 +379,11 @@ export type ConversationAttachmentUploadDto = z.infer<typeof conversationAttachm
 export const conversationAttachmentQuerySchema = z.object({ schoolId: z.string().uuid() });
 export type ConversationAttachmentQueryDto = z.infer<typeof conversationAttachmentQuerySchema>;
 
-export const conversationAttachmentDownloadSchema = messageAttachmentSchema.extend({ downloadUrl: z.string() });
+/** `scan` is where the file stands with the malware scanner; a link is given only when it is clean. */
+export const conversationAttachmentDownloadSchema = messageAttachmentSchema.extend({
+  scan: z.enum(['pending', 'clean', 'rejected']),
+  downloadUrl: z.string().optional(),
+});
 export type ConversationAttachmentDownloadDto = z.infer<typeof conversationAttachmentDownloadSchema>;
 
 export const sendConversationMessageSchema = z.object({

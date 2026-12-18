@@ -27,6 +27,14 @@ describe('DocumentsStorage (#1842)', () => {
     });
   });
 
+  it('expires conversation attachments by tag after 400 days (#1798 M6)', () => {
+    t.hasResourceProperties('AWS::S3::Bucket', {
+      LifecycleConfiguration: { Rules: Match.arrayWith([
+        Match.objectLike({ Id: 'expire-conversation-attachments-400d', Status: 'Enabled', ExpirationInDays: 400, TagFilters: [{ Key: 'lifecycle', Value: 'conv-attachments' }] }),
+      ]) },
+    });
+  });
+
   it('every upload triggers the scan function; definitions refresh every 6 hours', () => {
     t.hasResourceProperties('Custom::S3BucketNotifications', Match.anyValue());
     t.hasResourceProperties('AWS::Events::Rule', { ScheduleExpression: 'rate(6 hours)' });

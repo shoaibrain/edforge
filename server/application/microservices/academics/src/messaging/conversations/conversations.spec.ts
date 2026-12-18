@@ -103,6 +103,7 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
     uploadUrl: jest.fn(async () => 'https://upload.example/x'),
     downloadUrl: jest.fn(async () => 'https://download.example/x'),
     head: jest.fn(async () => ({ contentType: 'application/pdf', contentLength: 1000 }) as { contentType?: string; contentLength?: number } | null),
+    scanState: jest.fn(async () => 'clean' as 'clean' | 'pending' | 'rejected' | null),
   };
   const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never, storage as never);
   /** Acts as someone else on the next calls. */
@@ -618,13 +619,17 @@ describe('attachments on messages', () => {
     const { h, id } = await start();
     const up = await h.svc.createAttachment(id, file, context());
     expect(up).toMatchObject({ uploadUrl: 'https://upload.example/x', uploadExpiresIn: 300 });
-    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', expect.stringContaining(`/academics/messages/${SCHOOL}/${id}/${up.attachmentId}`), 'application/pdf', 1000);
-    await expect(h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', expect.stringContaining(`/documents/messages/${SCHOOL}/${id}/${up.attachmentId}`), 'application/pdf', 1000, 'documents');
+    h.storage.scanState.mockResolvedValueOnce('pending');
+    expect(await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context())).toMatchObject({ scan: 'pending' });
+    h.as(`staff:${sid(2)}`);
+    await expect(h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    h.as(ME);
     const sent = await h.svc.send(id, { schoolId: SCHOOL, text: 'See attached', clientMessageId: cid(30), attachmentIds: [up.attachmentId] }, context(), T0);
     expect(sent.attachments).toEqual([{ attachmentId: up.attachmentId, fileName: 'note.pdf', fileType: 'application/pdf', fileSize: 1000 }]);
     h.as(`staff:${sid(2)}`);
     expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('u2'))).items[0].attachments).toHaveLength(1);
-    expect(await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toMatchObject({ downloadUrl: 'https://download.example/x', fileName: 'note.pdf' });
+    expect(await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toMatchObject({ downloadUrl: 'https://download.example/x', fileName: 'note.pdf', scan: 'clean' });
   });
 
   it('a file goes on one message only, and only its uploader can send it', async () => {
@@ -638,14 +643,27 @@ describe('attachments on messages', () => {
     await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'ghost', clientMessageId: cid(34), attachmentIds: [cid(99)] }, context('u2'), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
   });
 
-  it('refuses a file that was not uploaded or is not what was announced, and sends nothing', async () => {
+  it('only a file the scanner passed can be sent: not uploaded, still scanning, rejected, wrong type all refuse and send nothing', async () => {
     const { h, id } = await start();
     const up = await h.svc.createAttachment(id, file, context());
-    h.storage.head.mockResolvedValueOnce(null);
-    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(35), attachmentIds: [up.attachmentId] }, context(), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_UPLOADED' } });
-    h.storage.head.mockResolvedValueOnce({ contentType: 'application/pdf', contentLength: 5 });
-    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(36), attachmentIds: [up.attachmentId] }, context(), T0)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_UPLOAD_MISMATCH' } });
+    const send = (n: number) => h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(n), attachmentIds: [up.attachmentId] }, context(), T0);
+    h.storage.scanState.mockResolvedValueOnce(null);
+    await expect(send(35)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_UPLOADED' } });
+    h.storage.scanState.mockResolvedValueOnce('pending');
+    await expect(send(36)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_SCANNING' } });
+    h.storage.scanState.mockResolvedValueOnce('rejected');
+    await expect(send(37)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_REJECTED' } });
+    h.storage.head.mockResolvedValueOnce({ contentType: 'image/png', contentLength: 1000 });
+    await expect(send(38)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_UPLOAD_MISMATCH' } });
     expect((await h.svc.messages(id, { schoolId: SCHOOL }, context())).items).toHaveLength(1);
+  });
+
+  it('an image the scanner rewrote is sent with the size it has now', async () => {
+    const { h, id } = await start();
+    const up = await h.svc.createAttachment(id, { ...file, fileName: 'p.png', fileType: 'image/png' }, context());
+    h.storage.head.mockResolvedValueOnce({ contentType: 'image/png', contentLength: 640 });
+    const sent = await h.svc.send(id, { schoolId: SCHOOL, text: 'photo', clientMessageId: cid(39), attachmentIds: [up.attachmentId] }, context(), T0);
+    expect(sent.attachments?.[0]).toMatchObject({ fileType: 'image/png', fileSize: 640 });
   });
 
   it('is off with the flag, closed to outsiders and watchers, and a retried send does not need the file again', async () => {
