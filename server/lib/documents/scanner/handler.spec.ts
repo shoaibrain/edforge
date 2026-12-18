@@ -68,10 +68,29 @@ describe('scanner handler: definition databases keep their own extension', () =>
     await expect(ensureDefinitions('b')).rejects.toThrow('no main definitions stored');
   });
 
-  it('a real S3 error is not mistaken for "not stored"', async () => {
+  it('S3 answers 403, not 404, for a missing key when the role cannot list the bucket: the other extension is simply absent', async () => {
+    const { Readable } = await import('node:stream');
+    const { readdir, rm } = await import('node:fs/promises');
     const { ensureDefinitions, forgetLoadedDefinitions } = await import('./handler');
     forgetLoadedDefinitions();
-    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async () => { throw Object.assign(new Error('denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); }) as never);
-    await expect(ensureDefinitions('b')).rejects.toThrow('denied');
+    await rm('/tmp/clamdb', { recursive: true, force: true });
+    const header = 'ClamAV-VDB:16 Dec 2026 11-41 +0000:28000:2000000:90:0123456789abcdef0123456789abcdef:MEUCIQ:sigmgr:1765000000'.padEnd(2048, 'x');
+    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async (cmd: { constructor: { name: string }; input: { Key: string } }) => {
+      if (cmd.input.Key.endsWith('.cld')) throw Object.assign(new Error('Forbidden'), { name: 'Forbidden', $metadata: { httpStatusCode: 403 } });
+      if (cmd.constructor.name === 'GetObjectCommand') return { Body: Readable.from([Buffer.from(header)]), ETag: '"e"' };
+      return { LastModified: new Date(1), ETag: '"e"' };
+    }) as never);
+    await ensureDefinitions('b');
+    expect((await readdir('/tmp/clamdb')).sort()).toEqual(['bytecode.cvd', 'daily.cvd', 'main.cvd']);
+  });
+
+  it('403 on every copy still stops the scan with a clear message; any other S3 failure is rethrown', async () => {
+    const { ensureDefinitions, forgetLoadedDefinitions } = await import('./handler');
+    forgetLoadedDefinitions();
+    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async () => { throw Object.assign(new Error('Forbidden'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); }) as never);
+    await expect(ensureDefinitions('b')).rejects.toThrow('no main definitions stored');
+    jest.restoreAllMocks();
+    jest.spyOn(S3Client.prototype, 'send').mockImplementation((async () => { throw Object.assign(new Error('slow down'), { name: 'SlowDown', $metadata: { httpStatusCode: 503 } }); }) as never);
+    await expect(ensureDefinitions('b')).rejects.toThrow('slow down');
   });
 });

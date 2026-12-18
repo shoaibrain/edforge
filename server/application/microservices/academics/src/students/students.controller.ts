@@ -57,11 +57,14 @@ import {
   StudentMergeResultDto,
   studentTestRecordSchema,
   genericStudentImportSchema,
+  importUndoSchema,
+  type ImportUndoResultDto,
   GenericImportResultDto,
   GenericImportJobAckDto,
 } from '@aibrains/shared-types';
-import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ, GenericStudentImportDtoZ } from '../common/dto/zod-dtos';
+import { CreateStudentDtoZ, UpdateStudentDtoZ, StudentDescriptorPatchDtoZ, CreateStudentLoginDtoZ, StudentMergeDtoZ, StudentTestRecordDtoZ, GenericStudentImportDtoZ, ImportUndoDtoZ } from '../common/dto/zod-dtos';
 import { StudentMergeService } from './student-merge.service';
+import { ImportUndoService } from './import-undo.service';
 import { StrictBody } from '../common/dto/strict-body';
 import { MATCH_REASON_TEXT } from './student-matching';
 import { RequestContext } from '../common/entities';
@@ -132,6 +135,7 @@ export class StudentsController {
     private readonly gpaCalculatorService: GpaCalculatorService,
     private readonly jobsDispatcher: AcademicsJobsDispatcherService,
     private readonly studentMerge: StudentMergeService,
+    private readonly importUndo: ImportUndoService,
   ) {}
 
   /**
@@ -491,6 +495,28 @@ export class StudentsController {
     if (!schoolId) throw new BadRequestException('schoolId query parameter is required');
     const context = this.buildContext(tenant, req);
     return this.iemisImportJobsService.getGeneric(jobId, schoolId, { tenantId: context.tenantId, jwtToken: context.jwtToken });
+  }
+
+  /**
+   * #1939 / C8.1 — undo a background import:
+   * POST /academics/students/import/jobs/:jobId/undo { schoolId, dryRun?, fromRow? }
+   * Removes only the students the job created, and only those with no
+   * attendance, marks, exam records or money; every other row says why it
+   * stays. One call checks a page of the job's rows; `nextFromRow` continues.
+   */
+  @Post('import/jobs/:jobId/undo')
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'students', action: 'delete' })
+  @StrictBody(importUndoSchema, 'students.importUndo')
+  @HttpCode(HttpStatus.OK)
+  async undoGenericImport(
+    @Param('jobId') jobId: string,
+    @Body() body: ImportUndoDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<ImportUndoResultDto> {
+    this.logger.log(`POST /academics/students/import/jobs/${jobId}/undo — dryRun=${!!body.dryRun} fromRow=${body.fromRow ?? 1}`);
+    return this.importUndo.undo(jobId, body, this.buildContext(tenant, req));
   }
 
   /**
