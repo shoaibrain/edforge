@@ -14,18 +14,19 @@
  *
  * Usage:
  *   export ADMIN_TOKEN="<JWT>"
- *   export API_BASE="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"  # UAT
- *   #  or   https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod          # prod
+ *   export API_BASE="<api-gateway-invoke-url>"  # UAT
+ *   #  or   <api-gateway-invoke-url>          # prod
  *   npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/cehrd-school-ecd-create.ts
  *
  * Exit 0 = green; exit 1 = any check failed.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
-const BASE = process.env.API_BASE ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE = requireApiBase('API_BASE');
 
 if (!TOKEN) {
   console.error('Missing ADMIN_TOKEN env var');

@@ -27,6 +27,7 @@ import { GradesModule } from './grades/grades.module';
 import { ClassworkModule } from './classwork/classwork.module';
 import { SectionAttendanceModule } from './section-attendance/section-attendance.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { ApprovalsModule } from './approvals/approvals.module';
 import { ExamsModule } from './exams/exams.module';
 import { ResultsModule } from './results/results.module';
 import { PromotionRulesModule } from './promotion-rules/promotion-rules.module';
@@ -35,10 +36,18 @@ import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
 import { PeopleTagsModule } from './people-tags/people-tags.module';
+import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
+import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
+import { TransportModule } from './transport/transport.module';
+import { LibraryModule } from './library/library.module';
+import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview.module';
+import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
+import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
 import { AcademicsEventsService } from './common/services/academics-events.service';
@@ -61,6 +70,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ClassworkModule,
     SectionAttendanceModule,
     DashboardModule,
+    ApprovalsModule,
     ExamsModule,
     ResultsModule,
     PromotionRulesModule,
@@ -69,10 +79,18 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     BoardExamsModule,
     FamiliesModule,
     PeopleTagsModule,
+    ResidentialModule,
     StandardsModule,
     MessagingModule,
+    GuardianFormsModule,
+    TransportModule,
+    LibraryModule,
+    ExamSetupPreviewModule,
+    DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
+    StudentLeaveModule,
+    FeatureSwitchesModule,
   ],
   providers: [
     DynamoDBClientService,

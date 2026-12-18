@@ -35,6 +35,7 @@ export function sectionAttendanceEntityToDto(
     attendanceEventReason: entity.attendanceEventReason,
     educationalEnvironment: entity.educationalEnvironment,
     checkInTime: entity.checkInTime,
+    ...(entity.source && { source: entity.source }),
     checkOutTime: entity.checkOutTime,
     durationMinutes: entity.sectionAttendanceDuration,
     excuseType: undefined, // mapped from reason structure in Sprint 4

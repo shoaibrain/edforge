@@ -1,5 +1,5 @@
 import {
-  applySectionMutation, emptyDayState, legacyBucket, projectSchoolDay, requirePolicy,
+  applySectionMutation, dayStateMatchesMarks, emptyDayState, legacyBucket, projectSchoolDay, requirePolicy,
   type DayState, type SectionMutation,
 } from './day-state';
 
@@ -143,5 +143,19 @@ describe('seedDayState (ATT-S1.03, #1659)', () => {
   it('no marks is the empty state', () => {
     const { seedDayState, emptyDayState } = jest.requireActual('./day-state') as typeof import('./day-state');
     expect(seedDayState(key, 'per_section_granular', [])).toEqual(emptyDayState(key, 'per_section_granular'));
+  });
+});
+
+describe('dayStateMatchesMarks (#1661)', () => {
+  const sections = { a: { status: 'present', version: 1 }, b: { status: 'absent', reason: 'sick', version: 2 } };
+  it('matches the same marks, with reasons compared trimmed', () => {
+    expect(dayStateMatchesMarks({ sections }, [{ sectionId: 'a', status: 'present' }, { sectionId: 'b', status: 'absent', reason: ' sick ' }])).toBe(true);
+  });
+  it('a changed status or reason, a missing or an extra mark is stale', () => {
+    expect(dayStateMatchesMarks({ sections }, [{ sectionId: 'a', status: 'late' }, { sectionId: 'b', status: 'absent', reason: 'sick' }])).toBe(false);
+    expect(dayStateMatchesMarks({ sections }, [{ sectionId: 'a', status: 'present' }, { sectionId: 'b', status: 'absent' }])).toBe(false);
+    expect(dayStateMatchesMarks({ sections }, [{ sectionId: 'a', status: 'present' }])).toBe(false);
+    expect(dayStateMatchesMarks({ sections: {} }, [{ sectionId: 'a', status: 'present' }])).toBe(false);
+    expect(dayStateMatchesMarks({ sections: {} }, [])).toBe(true);
   });
 });

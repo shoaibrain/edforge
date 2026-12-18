@@ -12,6 +12,7 @@
  *   2. Run: npx ts-node scripts/smoke-tests/school-creation-flow.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 // ============================================
@@ -19,7 +20,7 @@ import axios from 'axios';
 // ============================================
 
 const ID_TOKEN = 'PASTE_YOUR_JWT_HERE';
-const BASE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('API_BASE_URL');
 
 // ============================================
 // HELPERS
