@@ -194,3 +194,20 @@ export const invigilationRosterQuerySchema = z
   })
   .refine((q) => !q.from || !q.to || q.from <= q.to, { message: 'from must not be after to', path: ['to'] });
 export type InvigilationRosterQueryDto = z.infer<typeof invigilationRosterQuerySchema>;
+
+/** #1932 C1.5 — print a classroom's grade-sheets for one exam, a batch at a time. */
+export const GRADE_SHEET_BATCH_MAX = 20;
+export const bulkGradeSheetsSchema = z.object({
+  examId: z.string().uuid(),
+  /** How many new sheets this call may issue (each issue renders and stores a PDF). */
+  limit: z.number().int().min(1).max(GRADE_SHEET_BATCH_MAX).default(GRADE_SHEET_BATCH_MAX),
+}).strict();
+export type BulkGradeSheetsDto = z.infer<typeof bulkGradeSheetsSchema>;
+
+export interface BulkGradeSheetsResponseDto {
+  issued: Array<{ studentId: string; issuedDocumentId: string; serialNumber: string }>;
+  alreadyIssued: number;
+  skipped: Array<{ studentId: string; code: string }>;
+  /** Members still without a sheet after this call (0 when the class is done). */
+  remaining: number;
+}
