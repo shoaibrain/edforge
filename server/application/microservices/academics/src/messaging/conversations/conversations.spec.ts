@@ -417,11 +417,20 @@ describe('the supervised view for school leaders', () => {
     h.scope.role = 'Principal';
     const list = await h.svc.supervisedList({ schoolId: SCHOOL }, context(), T0);
     expect(list.items.map((c) => c.conversationId)).toEqual([h.id]);
-    expect(list.items[0]).toMatchObject({ studentId: STUDENT, unread: 0 });
+    expect(list.items[0]).toMatchObject({ studentId: STUDENT, unread: 0, lastMessagePreview: '' });
     const page = await h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context());
     expect(page.items.map((m) => m.text)).toEqual(['Hello sir']);
     expect(h.audit.commit).toHaveBeenCalledTimes(1);
     expect(h.audit.commit.mock.calls[0][3][0]).toMatchObject({ schoolId: SCHOOL, action: 'CONVERSATION_SUPERVISED_READ', target: { type: 'conversation', id: h.id } });
+  });
+
+  it('a message sent later refreshes the leaders\' link ttl so it outlives the conversation', async () => {
+    const h = await setup();
+    const link = [...h.rows.values()].find((r) => r.entityKey.startsWith(`MY_CONV#lead:${SCHOOL}#`))!;
+    link.ttl = 1;
+    h.as(`staff:${T}`);
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Hi', clientMessageId: cid(7) }, context('t'), T0);
+    expect(link.ttl).toBeGreaterThan(1_700_000_000);
   });
 
   it('a failed audit write refuses the read', async () => {
