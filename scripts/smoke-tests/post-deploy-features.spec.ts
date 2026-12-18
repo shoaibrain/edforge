@@ -37,7 +37,9 @@ function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
       if (url.includes('/grade-sheets')) return { status: 400, body: { code: 'VALIDATION_FAILED' } };
       if (url.includes('/documents/') && url.endsWith('/restore')) return { status: 404, body: { code: 'NOT_FOUND' } };
       if (url.endsWith('/data-exports/latest')) return { status: 404 };
-      if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, ptmId: NEW_ID, version: 1 } };
+      if (url.includes('/public-inquiries/') || url.includes('/admit?')) return { status: 404, body: { statusCode: 404, errorCode: 'NOT_FOUND' } };
+      if (url.includes('/inquiries/public-link') && init.method === 'DELETE') return { status: 204 };
+      if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, path: '/public-inquiries/x', noticeId: NEW_ID, ptmId: NEW_ID, version: 1 } };
       if (init.method === 'PATCH' || init.method === 'DELETE') return { status: 200, body: {} };
       return { status: 200, body: { items: [{ tagId: NEW_ID }] } };
     })();
@@ -55,13 +57,15 @@ describe('post-deploy feature pack', () => {
     const out = await run(fetchImpl);
     const writes = calls.filter((c) => c.method !== 'GET');
     expect(writes.map((c) => new URL(c.url).pathname.replace(/[0-9a-f-]{36}/g, '{id}'))).toEqual([
+      '/prod/public-inquiries/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      '/prod/academics/inquiries/{id}/admit',
       '/prod/academics/students/import/jobs/{id}/undo',
       '/prod/academics/section-attendance/scans',
       '/prod/academics/students/{id}/documents/{id}/restore',
       '/prod/academics/students/{id}/photo',
       '/prod/academics/sections/{id}/grade-sheets',
     ]);
-    expect(writes[0].body).toEqual({ schoolId: SCHOOL, dryRun: true });
+    expect(writes.find((c) => c.url.includes('/import/jobs/'))?.body).toEqual({ schoolId: SCHOOL, dryRun: true });
     expect(out.failed).toBe(0);
     expect(out.checks.filter((c) => c.verdict === 'skip').map((c) => c.detail)).toEqual(['no principal token (SMOKE_PRINCIPAL_*)', 'no principal token (SMOKE_PRINCIPAL_*)']);
     expect(out.lines.at(-1)).toMatch(/^FEATURES_RESULT passed=\d+ failed=0 skipped=2 total=\d+$/);
@@ -72,7 +76,7 @@ describe('post-deploy feature pack', () => {
     const { fetchImpl } = fakeApi({
       route: (c) => {
         if (c.url.includes('/academics/library/')) return { status: 409, body: { code: 'LIBRARY_DISABLED' } };
-        if (c.url.includes('/academics/inquiries')) return { status: 403, body: { message: 'Missing Authentication Token' } };
+        if (/\/academics\/inquiries(\?|\/summary)/.test(c.url)) return { status: 403, body: { message: 'Missing Authentication Token' } };
         return undefined;
       },
     });
@@ -111,6 +115,9 @@ describe('post-deploy feature pack', () => {
     expect(notice).toMatchObject({ publish: true, publishAt: '2027-12-17T00:00:00.000Z' });
     expect(out.checks.find((c) => c.name === 'GET /groups/{groupId}/members')).toMatchObject({ verdict: 'fail' });
     expect(calls.some((c) => c.url.endsWith('/data-exports') && c.method === 'POST')).toBe(false);
+    expect(calls.find((c) => c.method === 'POST' && c.url.endsWith('/inquiries/public-link'))?.body).toEqual({ schoolId: SCHOOL });
+    expect(did('DELETE', /\/inquiries\/public-link\?/)).toBe(true);
+    expect(calls.filter((c) => c.url.includes('/public-inquiries/')).every((c) => c.auth === undefined)).toBe(true);
   });
 
   it('reuses the one archived QA tag instead of creating a new one each run', async () => {
@@ -159,7 +166,7 @@ describe('post-deploy feature pack', () => {
   });
 
   it('selects by merge-order step; the no-route features always run', () => {
-    expect(selected({ through: '3' }).map((f) => f.key)).toEqual(['library', 'transport', 'inquiries', 'student-photo', 'grade-sheet-batch', 'missing-papers', 'principal-staff', 'function-only']);
+    expect(selected({ through: '3' }).map((f) => f.key)).toEqual(['library', 'transport', 'inquiries', 'inquiry-public-link', 'student-photo', 'grade-sheet-batch', 'missing-papers', 'principal-staff', 'function-only']);
     expect(selected({ through: '9d' }).map((f) => f.step)).toContain('9c');
     expect(selected({ only: ['notices'] }).map((f) => f.key)).toEqual(['notices']);
     expect(() => selected({ through: '8' as never })).toThrow(/--through/);

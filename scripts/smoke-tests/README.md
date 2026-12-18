@@ -264,6 +264,7 @@ every time.
 | 13 | `data-export` | #2052, #2073 | none | latest export (404 before the first) | with `--export` only: one full export request |
 | 14 | `record-documents` | #2101, #2116 | `acadRecordDocuments` | school documents, expiring list, the first staff member's documents | none |
 | 15 | `sign-in-config` | #1785 (#2110) | none | public read with no token: only `{ userPoolId, appClientId, region }` (and `migrating`); a bad subdomain is 400 | none |
+| F | `inquiry-public-link` | #2320, #2321, public link PR | `acadInquiries`, `acadInquiryPublicLink` (reminders: `acadInquiryReminders`, no route) | link status; unknown public token is a bare 404 on GET and POST with no token; admit with `fromLead` for an unknown inquiry is 404 | a link made then revoked, only when the school has no live link |
 | F | `missing-papers` | #2097 | none | students `include=documents` carry `documentTypes` | none |
 | F | `principal-staff` | #2105, #2114 | none | school staff and one staff record, read as the Principal | none |
 | F | `function-only` | #2093, #2079, #2064, #2066, #2068, #2069, #2065 | none | attendance overview (notes `attendanceStreaks`), setup problems (notes `readiness`), fee structures, agreements, finance dashboard | none |
