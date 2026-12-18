@@ -8,6 +8,13 @@ import { classGradeSheetsQuerySchema } from '@aibrains/shared-types';
 import { SCHOOL } from '../../../../test/access-harness';
 import { GradeSheetMergeService } from './grade-sheet-merge.service';
 
+let mergedSize: number | undefined;
+jest.mock('@aibrains/pdf-renderer', () => {
+  const actual = jest.requireActual('@aibrains/pdf-renderer');
+  return { ...actual, mergePdfBuffers: async (...a: unknown[]) => (mergedSize === undefined ? actual.mergePdfBuffers(...a) : Buffer.alloc(mergedSize)) };
+});
+beforeEach(() => { mergedSize = undefined; });
+
 const SECTION = 'dddddddd-0000-4000-8000-000000000001';
 const EXAM = 'eeeeeeee-0000-4000-8000-000000000001';
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'User' } as any;
@@ -102,9 +109,20 @@ describe('GradeSheetMergeService', () => {
     expect(audit.commit).not.toHaveBeenCalled();
   });
 
-  it('refuses a window whose sheets together pass the response size', async () => {
-    const big = new Uint8Array(2 * 1024 * 1024);
-    const { svc, audit } = build({ students: ids(3), stored: { s1: big, s2: big, s3: big } });
+  it('checks the merged file, not the inputs: 4.4 MB goes, one byte more is refused before any audit row (base64 would pass Lambda\'s 6 MB)', async () => {
+    mergedSize = 4_400_000;
+    const ok = build();
+    expect((await ok.svc.render(SECTION, query(), ctx)).buffer.length).toBe(4_400_000);
+    expect(ok.audit.commit).toHaveBeenCalledTimes(1);
+    mergedSize = 4_400_001;
+    const over = build();
+    expect(await code(over.svc.render(SECTION, query(), ctx))).toBe('GRADE_SHEETS_TOO_LARGE');
+    expect(over.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('refuses before merging when the sheets read are far over the cap', async () => {
+    const big = new Uint8Array(900 * 1024);
+    const { svc, audit } = build({ students: ids(10), stored: Object.fromEntries(ids(10).map((s) => [s, big])) });
     expect(await code(svc.render(SECTION, query(), ctx))).toBe('GRADE_SHEETS_TOO_LARGE');
     expect(audit.commit).not.toHaveBeenCalled();
   });

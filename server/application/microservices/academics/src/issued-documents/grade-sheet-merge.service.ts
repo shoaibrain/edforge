@@ -12,7 +12,9 @@ import { ResultPapersService } from './result-papers.service';
 import { issuedDocumentPrefix, type IssuedDocumentEntity } from './issued-documents.service';
 
 const MAX_SHEET_BYTES = 1024 * 1024;
-const MAX_MERGED_BYTES = 4.5 * 1024 * 1024;
+/** The PDF goes back base64-encoded (a third larger) and Lambda's response limit is 6 MB: 4.4 MB of PDF stays under it. */
+const MAX_MERGED_BYTES = 4_400_000;
+const MAX_INPUT_BYTES = 2 * MAX_MERGED_BYTES;
 
 /**
  * #1932 C1.5 — a classroom's already-issued grade-sheets for one exam as one
@@ -68,9 +70,7 @@ export class GradeSheetMergeService {
       const bytes = await this.storage.read(context.jwtToken, f.doc.storageKey, MAX_SHEET_BYTES);
       if (!bytes) continue;
       total += bytes.length;
-      if (total > MAX_MERGED_BYTES) {
-        throw new PayloadTooLargeException({ code: 'GRADE_SHEETS_TOO_LARGE', message: 'These sheets are too large for one file; ask for a smaller window', meta: { limit: query.limit } });
-      }
+      if (total > MAX_INPUT_BYTES) throw this.tooLarge(query.limit);
       buffers.push(Buffer.from(bytes));
       used.push(f);
     }
@@ -78,11 +78,17 @@ export class GradeSheetMergeService {
       throw new NotFoundException({ code: 'GRADE_SHEETS_NONE', message: 'No issued grade-sheet for this exam in this part of the classroom; issue them first', meta: { offset: query.offset } });
     }
 
+    const buffer = await mergePdfBuffers(buffers, { title: 'Grade sheets' });
+    if (buffer.length > MAX_MERGED_BYTES) throw this.tooLarge(query.limit);
+
     await this.audit.commit(client, context, [], used.map((f) => ({
       schoolId, action: 'ISSUED_DOCUMENT_VIEWED', target: { type: 'issued_document', id: f.doc.issuedDocumentId }, after: { studentId: f.studentId, serialNumber: f.doc.serialNumber },
     })));
-    const buffer = await mergePdfBuffers(buffers, { title: 'Grade sheets' });
     return { buffer, fileName: `grade-sheets-${query.offset + 1}-${query.offset + members.length}.pdf` };
+  }
+
+  private tooLarge(limit: number): PayloadTooLargeException {
+    return new PayloadTooLargeException({ code: 'GRADE_SHEETS_TOO_LARGE', message: 'These sheets are too large for one file; ask for a smaller window', meta: { limit } });
   }
 
   private async liveSheet(client: Parameters<DynamoDBClientService['query']>[0], studentId: string, cardId: string, context: RequestContext): Promise<IssuedDocumentEntity | undefined> {
