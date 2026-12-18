@@ -25,6 +25,17 @@ describe('section placement on import', () => {
     expect(out.sectionIds).toEqual(['math-3a', 'nep-3a']);
   });
 
+  it('a classroom made in bulk has a section number and no name: a row places by the number, and a named classroom still places by its name', () => {
+    const bulk = classroomIndex([
+      { sectionId: 'g5-a', gradeLevel: '5', sectionNumber: 'A' },
+      { sectionId: 'g5-b', gradeLevel: '5', sectionNumber: 'B' },
+      { sectionId: 'g5-blue', gradeLevel: '5', sectionName: 'Blue', sectionNumber: 'C' },
+    ]);
+    expect(classifyGenericRows([row({ gradeLevel: '5', section: 'b' })], SCHOOL, [], { classrooms: bulk })[0].sectionIds).toEqual(['g5-b']);
+    expect(classifyGenericRows([row({ gradeLevel: '5', section: 'Blue' })], SCHOOL, [], { classrooms: bulk })[0].sectionIds).toEqual(['g5-blue']);
+    expect(classifyGenericRows([row({ gradeLevel: '5', section: 'C' })], SCHOOL, [], { classrooms: bulk })[0].sectionIds).toEqual(['g5-blue']);
+  });
+
   it('a section with no classroom of the grade is a fix; without a chosen year it is a fix asking for one', () => {
     const [missing] = classifyGenericRows([row({ section: 'C' })], SCHOOL, [], { classrooms });
     expect([missing.outcome, missing.reasons[0].code, missing.reasons[0].field]).toEqual(['fix', 'section_not_found', 'section']);
