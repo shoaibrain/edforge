@@ -1,0 +1,75 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { TenantContext, TenantCredentials } from '@app/auth';
+import {
+  markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
+  type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
+} from '@aibrains/shared-types';
+import { StrictBody } from '../../common/dto/strict-body';
+import {
+  ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
+} from '../../common/dto/zod-dtos';
+import type { RequestContext } from '../../common/entities';
+import { ConversationsFlagGuard } from './conversations-flag.guard';
+import { ConversationsService } from './conversations.service';
+
+/**
+ * #1798 — conversations. No permission resource: the caller's party comes from
+ * their verified token and role at the school, a person reads only
+ * conversations they are a member of (404 otherwise), and who they may start
+ * one with is decided by the service from live school records.
+ */
+@Controller('messages/conversations')
+@UseGuards(JwtAuthGuard, ConversationsFlagGuard)
+export class ConversationsController {
+  constructor(private readonly conversations: ConversationsService) {}
+
+  /** GET /messages/conversations?schoolId=&cursor= */
+  @Get()
+  list(@Query() q: ConversationListQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationListDto> {
+    return this.conversations.list(q, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations */
+  @Post()
+  @HttpCode(200)
+  @StrictBody(startConversationSchema, 'messages.conversations.start')
+  start(@Body() dto: StartConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<StartConversationResultDto> {
+    return this.conversations.start(dto, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/:conversationId/messages?schoolId=&before=&limit= */
+  @Get(':conversationId/messages')
+  messages(@Param('conversationId', ParseUUIDPipe) id: string, @Query() q: ConversationMessagesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationMessagesDto> {
+    return this.conversations.messages(id, q, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/messages */
+  @Post(':conversationId/messages')
+  @HttpCode(200)
+  @StrictBody(sendConversationMessageSchema, 'messages.conversations.send')
+  send(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: SendConversationMessageDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationMessageDto> {
+    return this.conversations.send(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/read */
+  @Post(':conversationId/read')
+  @HttpCode(200)
+  @StrictBody(markConversationReadSchema, 'messages.conversations.read')
+  read(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: MarkConversationReadDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ read: true }> {
+    return this.conversations.markRead(id, dto, contextOf(tenant, req));
+  }
+}
+
+function contextOf(tenant: TenantContext, req: Request): RequestContext {
+  return {
+    userId: tenant.userId,
+    tenantId: tenant.tenantId,
+    email: tenant.email,
+    emailVerified: tenant.emailVerified,
+    role: tenant.globalRole,
+    jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
+    username: tenant.username,
+  };
+}

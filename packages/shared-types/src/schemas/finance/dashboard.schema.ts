@@ -141,6 +141,16 @@ export const overdueAccountsScopeSchema = z.object({
   to: z.string().optional(),
 });
 
+/** #1612 — one billing run still in draft: a grade and the period it bills. `month` is `YYYY-MM` when the period's days are known. */
+export const dashboardDraftRunSchema = z.object({
+  gradeLevel: z.string(),
+  billingPeriod: z.string().optional(),
+  month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  count: z.number().int().nonnegative(),
+  amount: z.number(),
+});
+export type DashboardDraftRun = z.infer<typeof dashboardDraftRunSchema>;
+
 export const dashboardSummarySchema = z.object({
   totalInvoiced: z.number(),
   totalCollected: z.number(),
@@ -177,7 +187,10 @@ export const dashboardSummarySchema = z.object({
   // `invoicesByStatus.overdue`. Optional: absent from an older backend.
   pastDuePartiallyPaid: dashboardCountAmountSchema.optional(),
   // FB-0.3(b): draft invoices (count + Σ grandTotal), always reported.
-  draftTotals: dashboardCountAmountSchema.optional(),
+  // `byRun` (#1612): the drafts per grade and billing period; absent from an older backend.
+  draftTotals: dashboardCountAmountSchema.extend({ byRun: z.array(dashboardDraftRunSchema).optional() }).optional(),
+  /** #1505 — cheques recorded and not yet cleared (count + amount); absent from an older backend or with the switch off. */
+  chequesNotCleared: dashboardCountAmountSchema.optional(),
   agreementCoverage: dashboardAgreementCoverageSchema.optional(),
   cashToday: dashboardCashTodaySchema.optional(),
   // Completed payments per gateway: `paymentsByGateway` counts them,
@@ -205,6 +218,14 @@ export const dashboardSummarySchema = z.object({
   dailyCollections: z.array(dailyCollectionSchema).optional(),
   months: z.array(dashboardMonthSchema).optional(),
   discounts: z.number().optional(),
+  // #1501: share of last year's bills paid by the matching day of last year
+  // (as many days after its start as today is after this year's). Absent when
+  // there is no previous year with bills by then, or from an older backend.
+  lastYearSameDate: z.object({
+    paidShare: z.number().min(0).max(1),
+    asOf: z.string(),
+    academicYear: z.string(),
+  }).optional(),
   recentPayments: z.array(z.object({
     id: z.string(),
     amount: z.number(),

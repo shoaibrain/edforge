@@ -17,6 +17,10 @@ export const guardianDirectoryQuerySchema = z.object({
   /** Matches a guardian's name, email or phone, and the linked students' names. */
   search: z.string().trim().max(100).optional(),
   linkStatus: guardianLinkStatusSchema.optional(),
+  /** #1948 — guardians of students holding any of these tags today (comma list). */
+  tagId: z.string().trim().max(400).optional(),
+  /** #1948 — guardians of the students in this saved group today. */
+  groupId: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().optional(),
 });

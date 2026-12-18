@@ -20,6 +20,8 @@ function makeService(opts: { policy?: AttendancePolicy; threshold?: number } = {
     updateItem: jest.fn<any>(),
     putItem: jest.fn<any>(),
     deleteItem: jest.fn<any>(),
+    transactWrite: jest.fn<any>(),
+    getTableName: jest.fn<any>().mockReturnValue('tbl'),
   };
   const counting = {
     ...PLATFORM_ATTENDANCE_COUNTING_POLICY,
@@ -187,6 +189,7 @@ describe('SchoolAttendancDerivationService — provenance precedence', () => {
   it('on a CAS-failure retry, does NOT retag a direct row that won the race', async () => {
     ddb.queryGSI.mockResolvedValue(sectionRecords('absent'));
     ddb.getItem
+      .mockResolvedValueOnce(null) // no day-state (#1661)
       .mockResolvedValueOnce(schoolRow({ status: 'present', derivedFrom: 'section_attendance' }))
       .mockResolvedValueOnce(schoolRow({ status: 'present', derivedFrom: 'direct', version: 1 }));
     const casError = Object.assign(new Error('CAS'), { name: 'ConditionalCheckFailedException' });
@@ -218,5 +221,63 @@ describe('SchoolAttendancDerivationService — provenance precedence', () => {
       expect(ddb.deleteItem).not.toHaveBeenCalled();
       expect(result).toBeNull();
     });
+  });
+});
+
+describe('#1661: a day-state left from the day-state path is dropped by a legacy save', () => {
+  const dayState = { entityType: 'ATTEND_DAY', version: 4, sections: { 'sec-0': { status: 'present', version: 1 } } };
+
+  it('deletes the day-state conditioned on the version it read', async () => {
+    const { service, ddb } = makeService({ policy: 'daily_presence' });
+    ddb.queryGSI.mockResolvedValue(sectionRecords('absent'));
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: unknown) => (String(key).startsWith('ATTEND_DAY#') ? dayState : null));
+    await service.deriveSchoolAttendance(...args);
+    const [, items] = ddb.transactWrite.mock.calls[0] as [unknown, any[]];
+    expect(items[0].Delete).toMatchObject({
+      Key: { tenantId: 'ten-1', entityKey: 'ATTEND_DAY#2026-06-16#stu-1' },
+      ConditionExpression: '#version = :v', ExpressionAttributeValues: { ':v': 4 },
+    });
+    expect((ddb.putItem.mock.calls[0][1] as any).status).toBe('absent');
+  });
+
+  it('a day-state save that landed meanwhile is kept and the legacy save goes on', async () => {
+    const { service, ddb } = makeService({ policy: 'daily_presence' });
+    ddb.queryGSI.mockResolvedValue(sectionRecords('present'));
+    ddb.getItem.mockImplementation(async (_c: unknown, _t: unknown, key: unknown) => (String(key).startsWith('ATTEND_DAY#') ? dayState : null));
+    ddb.transactWrite.mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }] }));
+    await service.deriveSchoolAttendance(...args);
+    expect(ddb.putItem).toHaveBeenCalled();
+  });
+
+  it('no day-state: nothing is deleted', async () => {
+    const { service, ddb } = makeService({ policy: 'daily_presence' });
+    ddb.queryGSI.mockResolvedValue(sectionRecords('present'));
+    ddb.getItem.mockResolvedValue(null);
+    await service.deriveSchoolAttendance(...args);
+    expect(ddb.transactWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe('#1661: the policy read for an attendance write is strict', () => {
+  it('a day-state write reads the policy strictly and refuses when it fails', async () => {
+    const { service, policyResolver } = makeService({ policy: 'daily_presence' });
+    await expect(service.requiredPolicy('sch-1', 'ten-1', 'user-1', 'jwt')).resolves.toBe('daily_presence');
+    expect(policyResolver.resolveEffectivePolicy).toHaveBeenLastCalledWith('sch-1', expect.anything(), { strict: true });
+    policyResolver.resolveEffectivePolicy.mockRejectedValueOnce(new Error('identity timeout'));
+    await expect(service.requiredPolicy('sch-2', 'ten-1', 'user-1', 'jwt')).rejects.toMatchObject({ response: { code: 'ATTENDANCE_POLICY_UNAVAILABLE' } });
+  });
+
+  it('a legacy derive whose strict read fails writes nothing, caches nothing, and the next save derives', async () => {
+    const { service, ddb, policyResolver } = makeService({ policy: 'daily_presence' });
+    ddb.queryGSI.mockResolvedValue(sectionRecords('present', 'absent', 'absent'));
+    ddb.getItem.mockResolvedValue(schoolRow({ status: 'absent', derivedFrom: 'section_attendance' }));
+    policyResolver.resolveEffectivePolicy.mockRejectedValueOnce(new Error('identity timeout'));
+    await expect(service.deriveSchoolAttendance(...args)).resolves.toBeNull();
+    expect(policyResolver.resolveEffectivePolicy).toHaveBeenLastCalledWith('sch-1', expect.anything(), { strict: true });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect(ddb.updateItem).not.toHaveBeenCalled();
+    await service.deriveSchoolAttendance(...args);
+    expect(policyResolver.resolveEffectivePolicy).toHaveBeenCalledTimes(2);
+    expect(ddb.updateItem).toHaveBeenCalledTimes(1);
   });
 });

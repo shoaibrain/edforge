@@ -370,7 +370,7 @@ export async function readAttendanceRules(
   ]);
   const timeZone = settings?.regional?.defaultTimezone;
   return {
-    ...rulesFor(typeof metadata?.archetype === 'string' ? metadata.archetype : undefined, config?.schoolDays),
+    ...rulesFor(typeof metadata?.archetype === 'string' ? metadata.archetype : undefined, config?.schoolDays, config?.attendanceCounting),
     ...(typeof timeZone === 'string' && timeZone && { timeZone }),
   };
 }

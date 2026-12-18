@@ -38,6 +38,7 @@
     "openapi:check": "npx tsx scripts/openapi/generate-lambda-spec.ts --check",
     "lint:routes": "TS_NODE_PROJECT=server/tsconfig.json npx ts-node scripts/check-route-drift.ts",
     "lint:deploy-evidence": "bash scripts/lint/check-deploy-evidence-hygiene.sh",
+    "lint:committed-endpoints": "bash scripts/lint/check-no-committed-endpoints.sh",
     "lint:authz": "TS_NODE_PROJECT=server/tsconfig.json npx ts-node scripts/audit/authz-coverage.ts",
     "test": "cd server/application && npm run test",
     "test:abac": "cd server/application && npm run test:abac",
