@@ -6,7 +6,7 @@ import {
   MAX_INPUT_PIXELS, SOURCE_LENGTH_TAG, SUPERSEDED_TAG_VALUE, THUMB_NAME, THUMB_PX,
   derivedKey, isImage, needsRewrite, typeDecision, type SniffedType,
 } from './process-core';
-import { SCAN_TAG_KEY } from './scan-core';
+import { taggingStringFor, tagSetFor } from './scan-core';
 
 sharp.cache(false);
 sharp.concurrency(1);
@@ -26,7 +26,6 @@ export type ProcessOutcome =
   /** Someone uploaded again while this ran; that upload has its own event, so this one stops. */
   | { verdict: 'superseded' };
 
-const CLEAN_TAGGING = `${SCAN_TAG_KEY}=clean`;
 
 async function stripped(bytes: Buffer, type: 'image/jpeg' | 'image/png'): Promise<Buffer> {
   const img = sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' }).rotate().keepIccProfile();
@@ -62,7 +61,7 @@ export async function processClean(s3: Pick<S3Client, 'send'>, obj: CleanObject)
   const type: SniffedType = decision.type;
 
   if (!isImage(type)) {
-    await s3.send(new PutObjectTaggingCommand({ Bucket: obj.bucket, Key: obj.key, VersionId: obj.versionId, Tagging: { TagSet: [{ Key: SCAN_TAG_KEY, Value: 'clean' }] } }));
+    await s3.send(new PutObjectTaggingCommand({ Bucket: obj.bucket, Key: obj.key, VersionId: obj.versionId, Tagging: { TagSet: tagSetFor(obj.key, 'clean') } }));
     return { verdict: 'clean', rewritten: false, thumbnail: false };
   }
 
@@ -95,7 +94,7 @@ export async function processClean(s3: Pick<S3Client, 'send'>, obj: CleanObject)
         Body: current,
         ContentType: type,
         IfMatch: obj.etag,
-        Tagging: `${CLEAN_TAGGING}&${SOURCE_LENGTH_TAG}=${obj.bytes.length}`,
+        Tagging: taggingStringFor(obj.key, 'clean', { [SOURCE_LENGTH_TAG]: String(obj.bytes.length) }),
       }));
     } catch (error) {
       if (preconditionFailed(error)) return { verdict: 'superseded' };
@@ -103,17 +102,17 @@ export async function processClean(s3: Pick<S3Client, 'send'>, obj: CleanObject)
     }
     if (obj.versionId) {
       await s3.send(new PutObjectTaggingCommand({
-        Bucket: obj.bucket, Key: obj.key, VersionId: obj.versionId, Tagging: { TagSet: [{ Key: SCAN_TAG_KEY, Value: SUPERSEDED_TAG_VALUE }] },
+        Bucket: obj.bucket, Key: obj.key, VersionId: obj.versionId, Tagging: { TagSet: tagSetFor(obj.key, SUPERSEDED_TAG_VALUE) },
       }));
     }
   }
 
   if (thumb && thumbKey) {
-    await s3.send(new PutObjectCommand({ Bucket: obj.bucket, Key: thumbKey, Body: thumb, ContentType: 'image/jpeg', Tagging: CLEAN_TAGGING }));
+    await s3.send(new PutObjectCommand({ Bucket: obj.bucket, Key: thumbKey, Body: thumb, ContentType: 'image/jpeg', Tagging: taggingStringFor(thumbKey, 'clean') }));
   }
 
   if (!rewritten) {
-    await s3.send(new PutObjectTaggingCommand({ Bucket: obj.bucket, Key: obj.key, VersionId: obj.versionId, Tagging: { TagSet: [{ Key: SCAN_TAG_KEY, Value: 'clean' }] } }));
+    await s3.send(new PutObjectTaggingCommand({ Bucket: obj.bucket, Key: obj.key, VersionId: obj.versionId, Tagging: { TagSet: tagSetFor(obj.key, 'clean') } }));
   }
   return { verdict: 'clean', rewritten, thumbnail: Boolean(thumb) };
 }

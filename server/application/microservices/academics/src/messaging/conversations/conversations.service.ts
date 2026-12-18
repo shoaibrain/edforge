@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey } from '@app/common-utils';
+import { MESSAGE_ATTACHMENT_MAX_BYTES } from '@aibrains/shared-types';
 import type {
   ConversationAttachmentDownloadDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
@@ -189,13 +190,13 @@ export class ConversationsService {
     this.assertStillTheirs(who, conv);
     if (own.readOnly) throw new ForbiddenException({ code: 'CONVERSATION_READ_ONLY', message: 'You can read this conversation but not write in it' });
     const attachmentId = randomUUID();
-    const storageKey = AcademicFileStorageService.key(tenantId, 'messages', dto.schoolId, conversationId, attachmentId);
+    const storageKey = AcademicFileStorageService.documentKey(tenantId, 'messages', dto.schoolId, conversationId, attachmentId);
     const row: AttachmentEntity = {
       tenantId, entityKey: EntityKeyBuilder.conversationAttachment(dto.schoolId, conversationId, attachmentId), entityType: 'CONV_ATT', attachmentId,
       uploadedBy: who.party, fileName: dto.fileName, fileType: dto.fileType, fileSize: dto.fileSize, storageKey, attState: 'pending', ttl: expiresAt(now.toISOString()),
     };
     await this.ddb.putItem(this.ddb.getSystemClient(), row, 'attribute_not_exists(entityKey)');
-    return { attachmentId, uploadUrl: await this.storage.uploadUrl(context.jwtToken, storageKey, dto.fileType, dto.fileSize), uploadExpiresIn: UPLOAD_URL_SECONDS };
+    return { attachmentId, uploadUrl: await this.storage.uploadUrl(context.jwtToken, storageKey, dto.fileType, dto.fileSize, 'documents'), uploadExpiresIn: UPLOAD_URL_SECONDS };
   }
 
   /** A short-lived download link for a file on a message, for a member of the conversation (a watching guardian too). */
@@ -208,8 +209,13 @@ export class ConversationsService {
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
     const att = await this.ddb.getItem<AttachmentEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.conversationAttachment(query.schoolId, conversationId, attachmentId));
-    if (!att || att.attState !== 'sent') throw new NotFoundException({ code: 'ATTACHMENT_NOT_FOUND', message: 'No such attachment' });
-    return { ...attachmentDto(att), downloadUrl: await this.storage.downloadUrl(context.jwtToken, att.storageKey, att.fileName) };
+    // A file not yet on a message is visible only to the one who announced it, so they can see when the scan is done.
+    if (!att || (att.attState !== 'sent' && att.uploadedBy !== who.party)) throw new NotFoundException({ code: 'ATTACHMENT_NOT_FOUND', message: 'No such attachment' });
+    const scan = (await this.storage.scanState(context.jwtToken, att.storageKey)) ?? 'pending';
+    return {
+      ...attachmentDto(att), scan,
+      ...(scan === 'clean' ? { downloadUrl: await this.storage.downloadUrl(context.jwtToken, att.storageKey, att.fileName, 'documents') } : {}),
+    };
   }
 
   private async assertAttachmentsOn(context: RequestContext): Promise<void> {
@@ -229,13 +235,18 @@ export class ConversationsService {
     if (found.some((r) => !r || r.uploadedBy !== caller || r.attState !== 'pending')) {
       throw new BadRequestException({ code: 'ATTACHMENT_NOT_AVAILABLE', message: 'An attachment is unknown, not yours, or already sent' });
     }
-    const ready = found as AttachmentEntity[];
-    for (const a of ready) {
-      const stored = await this.storage.head(context.jwtToken, a.storageKey);
-      if (!stored) throw new ConflictException({ code: 'ATTACHMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { attachmentId: a.attachmentId } });
-      if (stored.contentType !== a.fileType || stored.contentLength !== a.fileSize) {
+    const ready: AttachmentEntity[] = [];
+    for (const a of found as AttachmentEntity[]) {
+      // Only a file the scanner passed can go on a message; its type was checked from the bytes, and an image may have been rewritten, so the size is read back.
+      const scan = await this.storage.scanState(context.jwtToken, a.storageKey);
+      if (scan === null) throw new ConflictException({ code: 'ATTACHMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { attachmentId: a.attachmentId } });
+      if (scan === 'pending') throw new ConflictException({ code: 'ATTACHMENT_SCANNING', message: 'The file is still being checked. Try again in a moment.', meta: { attachmentId: a.attachmentId } });
+      if (scan === 'rejected') throw new ConflictException({ code: 'ATTACHMENT_REJECTED', message: 'The file did not pass the safety check', meta: { attachmentId: a.attachmentId } });
+      const stored = await this.storage.head(context.jwtToken, a.storageKey, 'documents');
+      if (!stored || stored.contentType !== a.fileType || (stored.contentLength ?? 0) > MESSAGE_ATTACHMENT_MAX_BYTES) {
         throw new ConflictException({ code: 'ATTACHMENT_UPLOAD_MISMATCH', message: 'The uploaded file is not the one announced', meta: { attachmentId: a.attachmentId } });
       }
+      ready.push({ ...a, fileSize: stored.contentLength ?? a.fileSize });
     }
     return ready;
   }
