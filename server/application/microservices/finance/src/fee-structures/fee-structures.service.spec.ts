@@ -45,7 +45,7 @@ function makeMockEvents() {
 function makeMockIdentity(schoolDetails: unknown) {
   return {
     validateSchoolExists: jest.fn().mockResolvedValue(true),
-    getWorkspaceSettings: jest.fn().mockResolvedValue(null),
+    getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
     getSchoolDetails: jest.fn().mockResolvedValue(schoolDetails),
   } as any;
 }

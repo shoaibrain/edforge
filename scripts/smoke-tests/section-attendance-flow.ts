@@ -15,6 +15,7 @@
  *   ID_TOKEN=<jwt> SCHOOL_ID=<uuid> SECTION_ID=<uuid> npx ts-node scripts/smoke-tests/section-attendance-flow.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios, { AxiosRequestConfig } from 'axios';
 
 // ─────────────────────────────────────────
@@ -22,7 +23,7 @@ import axios, { AxiosRequestConfig } from 'axios';
 // ─────────────────────────────────────────
 
 const ID_TOKEN = process.env.ID_TOKEN || '';
-const BASE_URL = process.env.API_BASE_URL || 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('API_BASE_URL');
 const SCHOOL_ID = process.env.SCHOOL_ID || '';
 const SECTION_ID = process.env.SECTION_ID || '';
 const SECTION_ID_B = process.env.SECTION_ID_B || ''; // Second section for isolation test

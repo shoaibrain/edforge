@@ -43,6 +43,7 @@ import {
   dayShift,
   classPeriodBodies,
   datesBetween,
+  gradesWithoutOwnBell,
   mappingIssues,
   openGaps,
   p95,
@@ -59,6 +60,7 @@ import {
   type DayBlock,
   type ClassPeriodRow,
   type GapId,
+  type GradeBell,
   type SchoolHours,
   type ShiftBellPeriod,
   type Snapshot,
@@ -432,7 +434,7 @@ async function a2(c: Ctx, regularDay: string | undefined, examDays: string[] = [
   // Refusals.
   const clash = frontendBlocks.slice(0, 2).map((b, i) => (i === 1 ? { ...b, startTime: frontendBlocks[0].startTime } : b));
   const overlapBell = await createBell(c, { bellScheduleName: `${c.label} Overlap`, dayType: 'regular', classPeriods: clash, effectiveDate: c.today });
-  r.expect('bell sets: overlapping blocks are refused', overlapBell.status === 409 && /overlapping times/.test(errorsOf(overlapBell)), `${statusText(overlapBell)} ${errorsOf(overlapBell)}`);
+  r.expect('bell sets: overlapping blocks are refused', overlapBell.status === 409 && (overlapBell.code === 'BELL_PERIODS_OVERLAP' || /overlapping times/.test(errorsOf(overlapBell))), `${statusText(overlapBell)} ${errorsOf(overlapBell)}`);
 
   const forty = dayShift({ label: `${c.label} Forty`, start: c.hours.startTime, periods: 3, length: 40, breakAfter: 2, breakLength: 20, breakName: 'Tiffin' });
   const fortyBell = await createBell(c, { bellScheduleName: `${c.label} Forty`, dayType: 'regular', classPeriods: bellBlocks(forty, 'frontend'), effectiveDate: c.today });
@@ -527,11 +529,17 @@ const CLASSES = 3;
 
 const hoursOf = (blocks: DayBlock[]) => ({ startTime: blocks[0].start, endTime: blocks[blocks.length - 1].end });
 
-/** The grade the run's courses are for, and another enabled grade for the grade-bell checks. */
-async function runGrades(c: Ctx): Promise<{ run: string; other?: string }> {
+/**
+ * The grade the run's courses are for, and another enabled grade for the
+ * grade-bell checks. Both come from the grades no running shift of the school
+ * already times (a school that runs shifts, like the pilot, times most grades).
+ */
+async function runGrades(c: Ctx): Promise<{ run: string; other?: string; runIsFree: boolean }> {
   const enabled = (await c.api.get<{ enabledGradeLevels?: string[] }>(`/schools/${SCHOOL}`)).body?.enabledGradeLevels ?? [];
-  const run = env.GRADE || enabled[0] || '1';
-  return { run, other: enabled.find((g) => g.trim().toLowerCase() !== run.trim().toLowerCase()) };
+  const bells = (await allRows<GradeBell>(c.api, `/schools/${SCHOOL}/bell-schedules`)).rows;
+  const free = gradesWithoutOwnBell(enabled, bells, c.today);
+  const run = env.GRADE || free[0] || enabled[0] || '1';
+  return { run, other: free.find((g) => g.trim().toLowerCase() !== run.trim().toLowerCase()), runIsFree: !!env.GRADE || free.length > 0 };
 }
 
 /**
@@ -542,7 +550,7 @@ async function runGrades(c: Ctx): Promise<{ run: string; other?: string }> {
 async function a2Grades(c: Ctx, regularDay: string | undefined): Promise<void> {
   r.section('A2 grade bells');
   const { run, other } = await runGrades(c);
-  if (!other) return r.skip('grade bells', 'the school enables fewer than two grades');
+  if (!other) return r.skip('grade bells', 'fewer than two enabled grades are free of a running shift');
   const morningDay = pilotMorningShift(`${c.label} G`);
   const body = { bellScheduleName: `${c.label} Grade morning`, dayType: 'regular', classPeriods: bellBlocks(morningDay, 'frontend'), ...hoursOf(morningDay), gradeLevels: [other], effectiveDate: c.today };
   const graded = await createBell(c, body);
@@ -579,7 +587,8 @@ async function a3(c: Ctx, regularDay: string | undefined, b: A2Out): Promise<voi
   const loads = periodsPerTeacher(CLASSES, classBlocks.length, 4);
   r.expect('the modelled week gives each teacher 4–7 periods a day', loads.every((n) => n >= 4 && n <= 7) || classBlocks.length < 7, loads.join(', '));
 
-  const grade = (await runGrades(c)).run;
+  const { run: grade, runIsFree } = await runGrades(c);
+  if (!runIsFree) return r.skip('A3', 'every enabled grade follows a running shift, so the run\'s own periods cannot time a class; set GRADE or use a school without shifts');
   const courses: string[] = [];
   let courseError = '';
   for (let p = 0; p < classBlocks.length; p++) {

@@ -15,7 +15,7 @@ import {
 import { StudentAccountsService } from '../student-accounts/student-accounts.service';
 import { ProRateService, type ProRateDiscount } from '../common/services/pro-rate.service';
 import { FinanceEventsService } from '../common/services/finance-events.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, proRateLookupUnavailable } from '../common/services/identity-client.service';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import type { RequestContext } from '../common/entities/base.entity';
 import { calculateDueDate } from '../common/utils/due-date.util';
@@ -225,9 +225,13 @@ export class EnrollmentBillingService {
     let discounts: ProRateDiscount[] = [];
     let billed = fees;
     if (params.termStartDate && params.termEndDate) {
+      const terms = fees.some((f: { proRateOnMidTermEntry?: boolean; frequency?: string }) => f.proRateOnMidTermEntry && f.frequency === 'term')
+        ? await this.identityClient.getTermsForYear(params.schoolId, params.academicYearId, { ...context, schoolId: params.schoolId })
+        : undefined;
+      if (terms === null) throw proRateLookupUnavailable('the school\'s terms');
       const plan = this.proRateService.plan(
         fees,
-        { startDate: params.termStartDate, endDate: params.termEndDate },
+        { startDate: params.termStartDate, endDate: params.termEndDate, ...(terms && { terms }) },
         { joinDate: params.enrollmentDate, enrollmentType: params.enrollmentType ?? null, entrySource: params.entrySource },
         { kind: 'joining' },
       );
