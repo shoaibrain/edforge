@@ -41,6 +41,8 @@ export const MESSAGES_DEFAULT_LIMIT = 30;
 const PREVIEW_LENGTH = 120;
 const SEND_ATTEMPTS = 3;
 const MAX_WATCHERS = 6;
+/** One push when a conversation first has something unread, then a reminder every fifth unread message: a busy thread does not buzz a phone for every line. */
+const PUSH_AT_UNREAD = (unreadBefore: number) => unreadBefore <= 0 || unreadBefore % 5 === 0;
 /** Who may read the school's family and student conversations: the school's leaders. */
 const SUPERVISORS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 const leadParty = (schoolId: string) => `lead:${schoolId}`;
@@ -525,9 +527,14 @@ export class ConversationsService {
 
   /** "New message" to the other members' devices. Best effort: a notification failure never fails a send. */
   private async notify(context: RequestContext, schoolId: string, conversationId: string, seq: number, sender: string, members: string[], senderLabel: string): Promise<void> {
-    const recipients = members.filter((m) => m !== sender && !m.startsWith('office:'));
-    if (recipients.length === 0) return;
+    const candidates = members.filter((m) => m !== sender && !m.startsWith('office:'));
+    if (candidates.length === 0) return;
     try {
+      const { tenantId } = context;
+      const links = await this.ddb.batchGetItems<LinkEntity>(this.ddb.getSystemClient(), candidates.map((m) => ({ tenantId, entityKey: EntityKeyBuilder.conversationLink(m, schoolId, conversationId) })));
+      const unread = new Map(links.map((l) => [l.party, seq - 1 - l.lastReadSeq]));
+      const recipients = candidates.filter((m) => PUSH_AT_UNREAD(unread.get(m) ?? 0));
+      if (recipients.length === 0) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'messages.new', dedupeKey: `${conversationId}:${seq}`, category: 'general', recipients,
         title: senderLabel.slice(0, 120), body: 'New message', link: `/messages/${conversationId}`, channels: ['push'],

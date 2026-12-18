@@ -212,7 +212,20 @@ describe('sending, reading and the inbox', () => {
     const b = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
     expect(b.seq).toBe(a.seq);
     expect((await svc.messages(conversationId, { schoolId: SCHOOL }, context())).items).toHaveLength(2);
-    expect(systemMessages.send).toHaveBeenCalledTimes(2);
+    expect(systemMessages.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('pushes once while a thread has unread messages, reminds every fifth, and again after a read', async () => {
+    const { svc, conversationId, systemMessages, as } = await seeded();
+    const send = (n: number) => svc.send(conversationId, { schoolId: SCHOOL, text: `m${n}`, clientMessageId: cid(100 + n) }, context(), T0);
+    for (let n = 2; n <= 7; n++) await send(n);
+    // message 1 pushed (nothing unread before it); 2..5 stay quiet; 6 is the fifth unread, so it reminds; 7 is quiet
+    expect(systemMessages.send.mock.calls.map((c) => c[1].dedupeKey.split(':')[1])).toEqual(['1', '6']);
+    as(`staff:${sid(2)}`);
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 7 }, context('u-2'));
+    as(ME);
+    await send(8);
+    expect(systemMessages.send.mock.calls.map((c) => c[1].dedupeKey.split(':')[1])).toEqual(['1', '6', '8']);
   });
 
   it('two sends that race for the same number both land, one after the other', async () => {
