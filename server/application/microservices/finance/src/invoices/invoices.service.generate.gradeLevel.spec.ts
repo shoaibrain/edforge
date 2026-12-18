@@ -73,6 +73,8 @@ describe('InvoicesService.generate — gradeLevel snapshot (Sprint A.1)', () => 
   let sequenceService: any;
   let tenantSettings: any;
   let warnSpy: jest.SpyInstance;
+  // The period guard's own fallback warning (no academic years in this harness) is not about the grade.
+  const gradeWarnings = () => warnSpy.mock.calls.filter(([m]) => (m as { action?: string })?.action !== 'invoice.period_range_fallback');
 
   beforeEach(() => {
     dynamoDBClient = {
@@ -152,7 +154,7 @@ describe('InvoicesService.generate — gradeLevel snapshot (Sprint A.1)', () => 
     const entity = lastPutItemEntity();
     expect(entity.gradeLevel).toBe('5');
     expect(entity.gradeLevelResolutionStatus).toBe('resolved');
-    expect(warnSpy).not.toHaveBeenCalled();
+    expect(gradeWarnings()).toEqual([]);
   });
 
   it('dto.gradeLevel absent, studentInfo.gradeLevel populated → snapshot from student; status=resolved (default path)', async () => {
@@ -168,7 +170,7 @@ describe('InvoicesService.generate — gradeLevel snapshot (Sprint A.1)', () => 
     const entity = lastPutItemEntity();
     expect(entity.gradeLevel).toBe('4');
     expect(entity.gradeLevelResolutionStatus).toBe('resolved');
-    expect(warnSpy).not.toHaveBeenCalled();
+    expect(gradeWarnings()).toEqual([]);
   });
 
   it('dto.gradeLevel absent, studentInfo.gradeLevel empty → undefined gradeLevel, status=unresolved, warning logged', async () => {

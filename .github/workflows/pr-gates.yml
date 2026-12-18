@@ -103,6 +103,11 @@ jobs:
           bash scripts/lint/check-deploy-evidence-hygiene.sh --self-test
           bash scripts/lint/check-deploy-evidence-hygiene.sh
 
+      - name: No committed API hosts or real ids (public repo)
+        run: |
+          bash scripts/lint/check-no-committed-endpoints.sh --self-test
+          bash scripts/lint/check-no-committed-endpoints.sh
+
       - name: Archetype invariants — no country branch (DR-002)
         run: |
           bash scripts/lint/check-no-country-branch.sh --self-test

@@ -14,7 +14,8 @@
 import * as React from 'react';
 import { View, Text, Image, StyleSheet } from '@react-pdf/renderer';
 import { DEFAULT_COLORS, DEFAULT_FONT_SIZE, DEFAULT_SPACING } from '../core/theme';
-import { pickFontFamily, type ImageSource } from '../core/fonts';
+import { pickFontFamily, type ImageSource, type Typeface } from '../core/fonts';
+import type { PdfLetterheadLine } from '../descriptors/types';
 
 export interface BrandedHeaderBranding {
   /**
@@ -27,6 +28,11 @@ export interface BrandedHeaderBranding {
   addressLines?: string[];
   phone?: string;
   email?: string;
+  /** Printed under the English name when the document shows Nepali. */
+  schoolNameNe?: string;
+  addressLinesNe?: string[];
+  headerLines?: PdfLetterheadLine[];
+  typeface?: Typeface;
 }
 
 export interface BrandedHeaderConfig {
@@ -37,6 +43,12 @@ export interface BrandedHeaderConfig {
   tagline?: string;
   /** Primary brand color — applied to the school name. Defaults to theme primary. */
   primaryColor?: string;
+  /**
+   * Which of the school's lines to print: `en` the English ones, `ne` the
+   * Devanagari ones, `both` English with Nepali under it. Defaults to `en`,
+   * which is the header as it was before the Nepali letterhead existed.
+   */
+  script?: 'en' | 'ne' | 'both';
 }
 
 export interface BrandedHeaderProps {
@@ -82,6 +94,33 @@ const styles = StyleSheet.create({
   },
 });
 
+/**
+ * The header's text lines for a script choice: the names (English, then
+ * Nepali), the extra letterhead lines and the address lines. Exported so a
+ * paginating document can measure the header it will print.
+ */
+export function headerTextLines(
+  branding: BrandedHeaderBranding,
+  script: 'en' | 'ne' | 'both' = 'en',
+): { names: string[]; address: string[]; extraLines: string[] } {
+  const showEn = script !== 'ne';
+  const showNe = script !== 'en';
+  const names = [
+    showEn ? branding.schoolName : undefined,
+    showNe ? branding.schoolNameNe ?? (showEn ? undefined : branding.schoolName) : undefined,
+  ].filter((n): n is string => !!n);
+  const address = [
+    ...(showEn ? branding.addressLines ?? [] : []),
+    ...(showNe ? branding.addressLinesNe ?? (showEn ? [] : branding.addressLines ?? []) : []),
+  ];
+  const extraLines = (branding.headerLines ?? [])
+    .map((line) => [showEn ? line.text : undefined, showNe ? line.textNe ?? (showEn ? undefined : line.text) : undefined]
+      .filter((t): t is string => !!t)
+      .join(' · '))
+    .filter((t) => t.length > 0);
+  return { names, address, extraLines };
+}
+
 export const BrandedHeader: React.FC<BrandedHeaderProps> = ({
   branding,
   config = {},
@@ -93,32 +132,39 @@ export const BrandedHeader: React.FC<BrandedHeaderProps> = ({
     showContact = true,
     tagline,
     primaryColor,
+    script = 'en',
   } = config;
 
   const hasLogo = showLogo && branding.logoSrc;
   const schoolColor = primaryColor ?? DEFAULT_COLORS.primary;
+  const face = branding.typeface;
+  const font = (text: string | undefined) => pickFontFamily(text, face);
+  const { names, address, extraLines } = headerTextLines(branding, script);
 
   return (
     <View style={styles.container}>
       {hasLogo && <Image style={styles.logo} src={branding.logoSrc} />}
       <View style={styles.textBlock}>
-        {showSchoolName && branding.schoolName && (
-          <Text style={[styles.schoolName, { color: schoolColor, fontFamily: pickFontFamily(branding.schoolName) }]}>
-            {branding.schoolName}
+        {showSchoolName && names.map((name, idx) => (
+          <Text key={`name-${idx}`} style={[styles.schoolName, { color: schoolColor, fontFamily: font(name) }]}>
+            {name}
           </Text>
-        )}
+        ))}
         {tagline && (
-          <Text style={[styles.tagline, { fontFamily: pickFontFamily(tagline) }]}>{tagline}</Text>
+          <Text style={[styles.tagline, { fontFamily: font(tagline) }]}>{tagline}</Text>
         )}
-        {showSchoolAddress && branding.addressLines && branding.addressLines.length > 0 && (
+        {extraLines.map((line, idx) => (
+          <Text key={`line-${idx}`} style={[styles.address, { fontFamily: font(line) }]}>{line}</Text>
+        ))}
+        {showSchoolAddress && address.length > 0 && (
           <View>
-            {branding.addressLines.map((line, idx) => (
-              <Text key={idx} style={[styles.address, { fontFamily: pickFontFamily(line) }]}>{line}</Text>
+            {address.map((line, idx) => (
+              <Text key={idx} style={[styles.address, { fontFamily: font(line) }]}>{line}</Text>
             ))}
           </View>
         )}
         {showContact && (branding.phone || branding.email) && (
-          <Text style={styles.address}>
+          <Text style={face === 'serif' ? [styles.address, { fontFamily: font('') }] : styles.address}>
             {[branding.phone, branding.email].filter(Boolean).join(' · ')}
           </Text>
         )}

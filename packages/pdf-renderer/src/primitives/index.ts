@@ -15,7 +15,7 @@ export type { DocumentProps } from './Document';
 export { Page } from './Page';
 export type { PageProps, PageSize, Orientation, LetterheadFit } from './Page';
 
-export { BrandedHeader } from './BrandedHeader';
+export { BrandedHeader, headerTextLines } from './BrandedHeader';
 export type {
   BrandedHeaderProps,
   BrandedHeaderBranding,

@@ -26,10 +26,11 @@ NC='\033[0m' # No Color
 
 # Configuration — credentials read from environment to avoid leaking secrets
 # in source. Set these in your shell before running:
-#   API_BASE_URL=https://...    (defaults to ap-south-1 prod)
+#   API_BASE_URL=https://...    (REQUIRED; API Gateway invoke URL of the environment under test)
 #   API_TEST_EMAIL=...          (REQUIRED)
 #   API_TEST_PASSWORD=...       (REQUIRED)
-API_BASE_URL="${API_BASE_URL:-https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod}"
+API_BASE_URL="${API_BASE_URL:?API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).}"
+API_BASE_URL="${API_BASE_URL%/}"
 EMAIL="${API_TEST_EMAIL:-}"
 PASSWORD="${API_TEST_PASSWORD:-}"
 

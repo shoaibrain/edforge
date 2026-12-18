@@ -162,3 +162,55 @@ describe('RefundsService.complete', () => {
     });
   });
 });
+
+describe('RefundsService.complete — one refund closes one request (#536)', () => {
+  const claimOf = (dynamoDBClient: any) => {
+    const also = dynamoDBClient.updateItemWithAudit.mock.calls[0][8] as any[];
+    expect(also).toHaveLength(1);
+    return also[0].Update;
+  };
+
+  it('a payment with no count yet: counts the closed requests once and claims only if no one else counted first', async () => {
+    const { service, dynamoDBClient } = build({
+      payment: { refunds: [refund(1500)] },
+      closed: [{ refundId: 'refund-0', paymentId: 'pay-1', amount: 500, status: 'completed' }],
+    });
+    await service.complete(SCHOOL, 'refund-1', ctx);
+    const claim = claimOf(dynamoDBClient);
+    expect(claim.Key).toEqual({ tenantId: 't', entityKey: EntityKeyBuilder.payment(SCHOOL, 'pay-1') });
+    expect(claim.ConditionExpression).toBe('attribute_exists(entityKey) AND attribute_not_exists(refundRequestsClosedPaisa)');
+    expect(claim.ExpressionAttributeValues).toEqual({ ':closed': 150000 });
+  });
+
+  it('a counted payment: uses the count, not a scan, and conditions on the value it read', async () => {
+    const { service, dynamoDBClient } = build({ payment: { refunds: [refund(600), refund(900)], refundRequestsClosedPaisa: 50000 } });
+    await service.complete(SCHOOL, 'refund-1', ctx);
+    expect(dynamoDBClient.queryGSI).not.toHaveBeenCalled();
+    const claim = claimOf(dynamoDBClient);
+    expect(claim.ConditionExpression).toBe('attribute_exists(entityKey) AND refundRequestsClosedPaisa = :before');
+    expect(claim.ExpressionAttributeValues).toEqual({ ':closed': 150000, ':before': 50000 });
+  });
+
+  it('the count already covers the refunds: no second close, and the refund made is only the shortfall', async () => {
+    const { service, dynamoDBClient, payments } = build({
+      payment: { refunds: [refund(1000)], refundRequestsClosedPaisa: 100000 },
+      afterRefund: { refunds: [refund(1000), refund(1000)] },
+    });
+    await service.complete(SCHOOL, 'refund-1', ctx);
+    expect(payments.refund).toHaveBeenCalledWith(SCHOOL, 'pay-1', expect.objectContaining({ amount: 1000 }), ctx);
+    expect(claimOf(dynamoDBClient).ExpressionAttributeValues).toEqual({ ':closed': 200000, ':before': 100000 });
+  });
+
+  it('two requests closed at once on one refund: the loser of the condition gets a 409 and nothing is written', async () => {
+    const { service, dynamoDBClient } = build({ payment: { refunds: [refund(1000)] } });
+    const { ConflictException } = await import('@nestjs/common');
+    dynamoDBClient.updateItemWithAudit
+      .mockResolvedValueOnce({ status: 'completed' } as any)
+      .mockRejectedValueOnce(new ConflictException('Record was modified by another request. Please retry.'));
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).resolves.toBeDefined();
+    await expect(service.complete(SCHOOL, 'refund-1', ctx)).rejects.toBeInstanceOf(ConflictException);
+    const [first, second] = dynamoDBClient.updateItemWithAudit.mock.calls.map((c: any[]) => c[8][0].Update);
+    expect(first.ConditionExpression).toBe(second.ConditionExpression);
+    expect(first.ExpressionAttributeValues).toEqual(second.ExpressionAttributeValues);
+  });
+});
