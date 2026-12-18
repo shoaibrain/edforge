@@ -325,6 +325,8 @@ export class BulkInvoiceGenerateWorker {
         input.schoolId,
         feeStructures,
         context,
+        undefined,
+        await this.invoicesService.stayPeriodFor(input.schoolId, input, feeStructures, context),
       );
       // The fees' copies and versions count as already billed too: one
       // catalog read for the whole job, before the number reservation.
