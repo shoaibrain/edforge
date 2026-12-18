@@ -103,10 +103,10 @@ describe('BA3: the workspace lock record', () => {
 });
 
 describe('BA19: opening the first school year (acadFirstYearAdminOnly)', () => {
-  it('off (default): a Principal still opens it and the settings row is not read for the gate', async () => {
+  it('off (default): a Principal still opens it and the settings row is read once, to render the year, not for the gate', async () => {
     const { ddb, service } = build({ isLocked: false });
     await expect(activate(service, principal)).resolves.toMatchObject({ status: 'active' });
-    expect(ddb.getItem.mock.calls.filter((c: any[]) => c[2] === 'SETTINGS#WORKSPACE')).toHaveLength(0);
+    expect(ddb.getItem.mock.calls.filter((c: any[]) => c[2] === 'SETTINGS#WORKSPACE')).toHaveLength(1);
   });
 
   it('enforce: a Principal gets 403 FIRST_YEAR_ADMIN_ONLY and nothing is written', async () => {
