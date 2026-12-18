@@ -5,23 +5,29 @@ const SCHOOL = '0b3c7d9e-1f2a-4b5c-8d6e-7f8091a2b3c4';
 const TENANT = '1c4d8e0f-2a3b-4c5d-9e6f-8091a2b3c4d5';
 const STUDENT = '2d5e9f10-3b4c-4d5e-8f60-9102b3c4d5e6';
 const NEW_ID = '3e6f0a21-4c5d-4e6f-9a71-a213c4d5e6f7';
+const STAFF = '4f7a1b32-5d6e-4f70-8b82-b324d5e6f708';
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const TOKEN = `${b64({ alg: 'none' })}.${b64({ 'custom:tenantId': TENANT })}.sig`;
 const BASE = 'https://api.example.test/prod';
 
-type Call = { url: string; method: string; body?: unknown };
+type Call = { url: string; method: string; body?: unknown; auth?: string };
 type Reply = { status: number; body?: unknown };
 type Route = (call: Call) => Reply | undefined;
 
 function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
   const calls: Call[] = [];
   const fetchImpl = async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
-    const call = { url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined };
+    const call = { url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, auth: init.headers.Authorization };
     calls.push(call);
     const reply = ((): Reply => {
       if (url.endsWith(`/tenants/${TENANT}`)) return { status: 200, body: opts.tenant ?? { name: 'Scoggins', tenantTag: 'internal-dev' } };
       const custom = opts.route?.(call);
       if (custom) return custom;
+      if (url.includes('/tenants/sign-in-config')) {
+        return url.includes('subdomain=qa-pack-check') ? { status: 200, body: { userPoolId: 'p', appClientId: 'c', region: 'r', migrating: false } } : { status: 400, body: {} };
+      }
+      if (url.includes('include=documents')) return { status: 200, body: { items: [{ studentId: STUDENT, documentTypes: [] }] } };
+      if (url.includes(`/schools/${SCHOOL}/staff?`)) return { status: 200, body: { items: [{ staffId: STAFF }] } };
       if (url.includes('/academics/students?')) return { status: 200, body: { items: [{ studentId: STUDENT }] } };
       if (url.endsWith(`/schools/${SCHOOL}`)) return { status: 200, body: { enabledGradeLevels: ['1', '2'] } };
       if (url.includes('include=setup')) return { status: 200, body: { setup: { steps: new Array(8).fill({ done: true }), doneCount: 8 } } };
@@ -29,7 +35,7 @@ function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
       if (url.includes('/section-attendance/scans')) return { status: 400, body: { code: 'VALIDATION_FAILED' } };
       if (url.includes('/documents/') && url.endsWith('/restore')) return { status: 404, body: { code: 'NOT_FOUND' } };
       if (url.endsWith('/data-exports/latest')) return { status: 404 };
-      if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, version: 1 } };
+      if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, ptmId: NEW_ID, version: 1 } };
       if (init.method === 'PATCH' || init.method === 'DELETE') return { status: 200, body: {} };
       return { status: 200, body: { items: [{ tagId: NEW_ID }] } };
     })();
@@ -53,7 +59,8 @@ describe('post-deploy feature pack', () => {
     ]);
     expect(writes[0].body).toEqual({ schoolId: SCHOOL, dryRun: true });
     expect(out.failed).toBe(0);
-    expect(out.lines.at(-1)).toMatch(/^FEATURES_RESULT passed=\d+ failed=0 skipped=0 total=\d+$/);
+    expect(out.checks.filter((c) => c.verdict === 'skip').map((c) => c.detail)).toEqual(['no principal token (SMOKE_PRINCIPAL_*)', 'no principal token (SMOKE_PRINCIPAL_*)']);
+    expect(out.lines.at(-1)).toMatch(/^FEATURES_RESULT passed=\d+ failed=0 skipped=2 total=\d+$/);
     expect(new Set(out.checks.map((c) => c.area))).toEqual(new Set(FEATURES.map((f) => f.key)));
   });
 
@@ -88,10 +95,13 @@ describe('post-deploy feature pack', () => {
     expect(did('PATCH', /\/transport\/vehicles\/[0-9a-f-]{36}\?/)).toBe(true);
     expect(did('PATCH', /\/inquiries\/[0-9a-f-]{36}\?/)).toBe(true);
     expect(did('PATCH', /\/notices\/[0-9a-f-]{36}\?/)).toBe(true);
+    expect(did('PATCH', /\/ptm\/[0-9a-f-]{36}\?/)).toBe(true);
+    expect(calls.find((c) => c.method === 'POST' && /\/ptm\?/.test(c.url))?.body).toMatchObject({ open: false, date: '2027-12-17' });
     const bodies = calls.filter((c) => c.method !== 'GET').map((c) => c.body as Record<string, unknown> | undefined);
     expect(bodies.find((b) => b?.status === 'archived')).toBeDefined();
     expect(bodies.find((b) => b?.stage === 'lost')).toBeDefined();
     expect(bodies.find((b) => b?.action === 'withdraw')).toBeDefined();
+    expect(bodies.find((b) => b?.action === 'close')).toBeDefined();
     expect(bodies.find((b) => b?.isActive === false)).toBeDefined();
     const notice = bodies.find((b) => b?.audience === 'staff');
     expect(notice).toMatchObject({ publish: true, publishAt: '2027-12-17T00:00:00.000Z' });
@@ -107,6 +117,23 @@ describe('post-deploy feature pack', () => {
     expect(calls.some((c) => c.method === 'POST' && /\/tags$/.test(c.url))).toBe(false);
     const patches = calls.filter((c) => c.method === 'PATCH' && c.url.includes('/tags/')).map((c) => (c.body as { status: string }).status);
     expect(patches).toEqual(['active', 'archived']);
+  });
+
+  it('sends the public sign-in config read with no token, and principal reads with the principal token', async () => {
+    const PRINCIPAL = `${b64({ alg: 'none' })}.${b64({ 'custom:tenantId': TENANT, 'custom:userRole': 'TenantUser' })}.sig`;
+    const { calls, fetchImpl } = fakeApi();
+    const out = await run(fetchImpl, { only: ['sign-in-config', 'principal-staff'], principalToken: PRINCIPAL });
+    expect(out.failed).toBe(0);
+    expect(calls.filter((c) => c.url.includes('sign-in-config')).map((c) => c.auth)).toEqual([undefined, undefined]);
+    expect(calls.filter((c) => c.url.endsWith(`/staff/${STAFF}`) || c.url.endsWith(`/schools/${SCHOOL}/staff`)).every((c) => c.auth === `Bearer ${PRINCIPAL}`)).toBe(true);
+    const OTHER = `${b64({ alg: 'none' })}.${b64({ 'custom:tenantId': NEW_ID, 'custom:userRole': 'TenantUser' })}.sig`;
+    await expect(run(fakeApi().fetchImpl, { principalToken: OTHER })).rejects.toThrow(/another tenant/);
+  });
+
+  it('fails a sign-in config answer that carries more than the pool', async () => {
+    const { fetchImpl } = fakeApi({ route: (c) => (c.url.includes('qa-pack-check') ? { status: 200, body: { userPoolId: 'p', appClientId: 'c', region: 'r', tenantId: TENANT } } : undefined) });
+    const out = await run(fetchImpl, { only: ['sign-in-config'] });
+    expect(out.checks[0].verdict).toBe('fail');
   });
 
   it('runs no writes for a feature whose reads did not pass', async () => {
@@ -128,7 +155,8 @@ describe('post-deploy feature pack', () => {
   });
 
   it('selects by merge-order step; the no-route features always run', () => {
-    expect(selected({ through: '3' }).map((f) => f.key)).toEqual(['library', 'transport', 'inquiries', 'function-only']);
+    expect(selected({ through: '3' }).map((f) => f.key)).toEqual(['library', 'transport', 'inquiries', 'missing-papers', 'principal-staff', 'function-only']);
+    expect(selected({ through: '9d' }).map((f) => f.step)).toContain('9c');
     expect(selected({ only: ['notices'] }).map((f) => f.key)).toEqual(['notices']);
     expect(() => selected({ through: '8' as never })).toThrow(/--through/);
     expect(() => selected({ only: ['nope'] })).toThrow(/unknown feature/);
