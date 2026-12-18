@@ -140,9 +140,7 @@ function makeMockEvents() {
 function makeMockIdentity(overrides: Record<string, unknown> = {}) {
   return {
     validateSchoolExists: jest.fn().mockResolvedValue(true),
-    getWorkspaceSettings: jest
-      .fn()
-      .mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+    getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
     getStudentInfo: jest.fn().mockResolvedValue({
       studentId: STUDENT_A,
       firstName: 'Sita',
@@ -391,7 +389,7 @@ describe('AgreementsService.create', () => {
   it('400s on tenant currency mismatch (mirrors fee-structures)', async () => {
     const { svc, ddb } = makeService({
       identity: makeMockIdentity({
-        getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'USD' } }),
+        getTenantCurrency: jest.fn().mockResolvedValue('USD'),
       }),
     });
     await expect(svc.create(SCHOOL, makeCreateDto(), ctx)).rejects.toThrow(BadRequestException);

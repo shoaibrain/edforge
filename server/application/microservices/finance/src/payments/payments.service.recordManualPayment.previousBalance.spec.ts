@@ -184,7 +184,7 @@ function family() {
     buildCompositeLedgerTransactItems: (...a: any[]) => realAccounts.buildCompositeLedgerTransactItems(...a),
   };
   const identityClient: any = {
-    getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+    getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     getStudentInfo: jest.fn().mockResolvedValue({ studentId: ELDER, firstName: 'E', lastName: 'Lder', gradeLevel: '7' }),
   };
@@ -442,8 +442,8 @@ describe('a previous balance on its own, with no invoice', () => {
 
   it('refuses when no currency can be established, rather than guessing one', async () => {
     const h = family();
-    h.identityClient.getWorkspaceSettings.mockResolvedValue(null);
-    await expect(pay(h)).rejects.toMatchObject({ response: { code: 'INVALID_PAYMENT_APPLICATIONS' } });
+    h.identityClient.getTenantCurrency.mockResolvedValue(null);
+    await expect(pay(h)).rejects.toMatchObject({ response: { code: 'TENANT_CURRENCY_UNKNOWN' } });
     expect(h.dynamoDBClient.transactWrite).not.toHaveBeenCalled();
   });
 

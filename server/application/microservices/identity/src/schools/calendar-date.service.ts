@@ -519,21 +519,37 @@ export class CalendarDateService {
   async bulkCreateCalendarDates(
     schoolId: string,
     academicYearId: string,
-    dates: CalendarDate[],
+    dates: CreateCalendarDateDto[],
     context: RequestContext
   ): Promise<{ created: number }> {
-    const validatedDates = dates.map((item) => ({
-      ...item,
-      ...(Array.isArray(item.calendarEvents)
-        ? {
-            calendarEvents: item.calendarEvents.map((ev) => ({
-              ...ev,
-              ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
-            })),
-          }
-        : {}),
-    }));
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    await this.academicYearsService.getAcademicYear(schoolId, academicYearId, context);
+    const dayNames = await resolveSchoolDayNames(this.dynamoDBClient, client, context.tenantId, schoolId);
+    const now = new Date().toISOString();
+
+    const validatedDates = dates.map((item) => createCalendarDateEntity(context.tenantId, schoolId, {
+      date: item.date,
+      academicYearId,
+      calendarId: item.calendarId,
+      calendarEvents: item.calendarEvents.map((ev) => ({
+        ...ev,
+        ...(ev.source ? { source: assertValidHolidaySeedProvenance(ev.source) } : {}),
+      })),
+      isInstructionalDay: item.isInstructionalDay,
+      isHoliday: item.isHoliday ?? false,
+      isWeekend: item.isWeekend !== undefined ? item.isWeekend : isWeekendDate(item.date, dayNames),
+      dayOfWeek: this.getDayOfWeekFromDate(item.date),
+      bellScheduleId: item.bellScheduleId,
+      bellScheduleName: item.bellScheduleName,
+      gradingPeriodId: item.gradingPeriodId,
+      gradingPeriodName: item.gradingPeriodName,
+      notes: item.notes,
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    }));
 
     const putRequests = validatedDates.map(item => ({
       PutRequest: { Item: item },

@@ -14,6 +14,7 @@ import { RolesModule } from './roles/roles.module';
 import { SessionsModule } from './sessions/sessions.module';
 import { SchoolsModule } from './schools/schools.module';
 import { TenantsModule } from './tenants/tenants.module';
+import { DocVerifyModule } from './doc-verify/doc-verify.module';
 import { AcademicYearsModule } from './academic-years/academic-years.module';
 import { SchoolYearsModule } from './school-years/school-years.module';
 import { SecurityModule } from './security/security.module';
@@ -29,6 +30,7 @@ import { MasterScheduleModule } from './schools/master-schedule.module';
 import { IemisModule } from './iemis/iemis.module';
 import { HolidaySeedModule } from './holiday-seeds/holiday-seed.module';
 import { CalendarBlockModule } from './calendar-blocks/calendar-block.module';
+import { RolloverRunsModule } from './academic-years/rollover-runs/rollover-runs.module';
 import { ArchetypeDefaultsModule } from './archetype-defaults/archetype-defaults.module';
 import { ReportingSnapshotModule } from './external-reporting/reporting-snapshot.module';
 import { DataExportsModule } from './data-exports/data-exports.module';
@@ -61,6 +63,7 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     SessionsModule,
     SchoolsModule,
     EducationOrganizationsModule, // EdOrg hierarchy: SEA, LEA, ESC
+    DocVerifyModule,    // #1858 B4: public paper verify; before TenantsModule so its route registers first
     TenantsModule,
     AcademicYearsModule,
     SchoolYearsModule,  // Tenant-wide school year aggregation for Shell context
@@ -76,6 +79,7 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     IemisModule,            // Nepal IEMIS (CEHRD) integration — Sprint 1+
     HolidaySeedModule,      // C3.3 — GET /holiday-seeds archetype-aware lookup
     CalendarBlockModule,    // C4 — Multi-day event block CRUD + cascade delete
+    RolloverRunsModule,     // #1944 — year rollover plan, runs and undo
     ArchetypeDefaultsModule, // Sprint 0.4 — GET /archetype-defaults; foundation for EPIC-D
     ReportingSnapshotModule, // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
     BrandingModule,          // Sprint C.0.7 — Per-school PDF branding read/update/upload-url

@@ -41,6 +41,8 @@ import { GuardianDirectoryService } from './guardian-directory';
 import { GuardianDirectoryController } from './guardian-directory.controller';
 import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
+import { InquiriesController } from '../inquiries/inquiries.controller';
+import { InquiriesService } from '../inquiries/inquiries.service';
 import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { ContactsService } from './contacts/contacts.service';
@@ -48,6 +50,8 @@ import { SharedContactsService } from './shared-contacts';
 import { SharedContactsController } from './shared-contacts.controller';
 import { ImportMappingsService } from './import-mappings';
 import { ImportMappingsController } from './import-mappings.controller';
+import { PeopleTagsModule } from '../people-tags/people-tags.module';
+import { ImportUndoService } from './import-undo.service';
 
 @Module({
   imports: [
@@ -57,8 +61,10 @@ import { ImportMappingsController } from './import-mappings.controller';
     forwardRef(() => AttendanceModule),
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
+    // #1948 — tag and group filters on the student list.
+    PeopleTagsModule,
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, GuardianConsentController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, GuardianConsentController, InquiriesController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -67,6 +73,7 @@ import { ImportMappingsController } from './import-mappings.controller';
     { provide: IemisImportStagingService, useFactory: () => new IemisImportStagingService() },
     { provide: AcademicsJobsDispatcherService, useFactory: (st: IemisImportStagingService) => new AcademicsJobsDispatcherService(st), inject: [IemisImportStagingService] },
     StudentTimelineService,
+    ImportUndoService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,
@@ -81,6 +88,8 @@ import { ImportMappingsController } from './import-mappings.controller';
     GuardianDirectoryService,
     // ACAD-5.B08 — one-call admission.
     AdmissionsService,
+    // #1938 (C7) — admissions inquiries; admits through AdmissionsService.
+    InquiriesService,
     AcademicAuditService,
     // ACAD-5.B06 — merge two records of one child.
     StudentMergeService,

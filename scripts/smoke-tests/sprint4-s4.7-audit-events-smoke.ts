@@ -22,20 +22,21 @@
  *   export SCHOOL_ID="<existing school uuid on the JWT tenant>"
  *   # STAFF_ID is OPTIONAL — if omitted, the smoke creates a temp staff
  *   # at the start and deletes it at the end (recommended, zero residue).
- *   export API_BASE="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"  # UAT
- *   #  or  https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod  # prod
+ *   export API_BASE="<api-gateway-invoke-url>"  # UAT
+ *   #  or  <api-gateway-invoke-url>  # prod
  *   npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/sprint4-s4.7-audit-events-smoke.ts
  *
  * Exit 0 = green; exit 1 = any check failed.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const STAFF_ID = process.env.STAFF_ID ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
-const BASE = process.env.API_BASE ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE = requireApiBase('API_BASE');
 
 const fails: string[] = [];
 function check(name: string, ok: boolean, detail?: unknown) {

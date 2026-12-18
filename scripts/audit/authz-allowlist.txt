@@ -15,6 +15,7 @@
 # ── Pre-login / unauthenticated by necessity ──────────────────────────────
 GET /auth/health              # liveness probe
 GET /tenants/lookup           # subdomain -> tenant resolution, used before login
+GET /tenants/verify/:token     # #1858 B4: public paper check from a QR code; signed token, answers school/type/date/status only
 
 # ── Authenticated-only by design (acts only on the caller, no resource to authz) ─
 POST /auth/logout             # ends the caller's own session
@@ -124,6 +125,7 @@ GET /school-years/current-all
 GET /archetype-defaults
 GET /tenants/:tenantId
 GET /tenants/my/settings
+GET /academics/flags/my               # #2200: on/off of the caller's own tenant's acad* switches only (tenant from the verified token); no raw values, no other tenant
 GET /education-organizations/sea
 GET /education-organizations/leas
 GET /education-organizations/leas/:leaId
@@ -141,6 +143,14 @@ GET /finance/payments/verify/:sessionId
 # any caller without a staff role at the school (403
 # ACADEMIC_AGGREGATES_STAFF_ONLY). The audit does not know that guard.
 GET /academics/dashboard/overview
+# The approvals inbox (#1601) has the same guard, and each source answers only
+# for a caller it would answer on its own route: staff leave is read from
+# identity with the caller's token (identity's lead-only rule), results to
+# publish need exams:transition at the school. Flag acadApprovalsInbox.
+GET /academics/approvals/inbox
+# Today nudges (#1601): same guard and flag; the service refuses anyone whose
+# data scope at the school is not school-wide (403 NUDGE_LEADER_ONLY).
+POST /academics/approvals/nudges
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of
@@ -181,3 +191,33 @@ GET /calendar-feeds/:token
 # see which fields the body carries.
 PATCH /schools/:schoolId/configuration
 GET /academics/audit                   # AcademicAuditAccessGuard delegates to PermissionGuard (reports:view); only ?scope=mine skips it, and the reader then resolves the caller scope at the school and filters changedBy = caller
+
+# ── The caller's own inbox (#1798): acts only on the caller ───────────────────
+# SystemInboxService.party() resolves the caller's role at the school through
+# DataScopeService (403 without one) and reads only the inbox of the party
+# derived from the verified token (guardian:{userId}, student:{studentId} from
+# their own link, staff:{staffId} from their own staff link). No id in the
+# request names whose inbox it is. Flag acadSystemMessages hides both (404).
+GET /messages/system/inbox
+POST /messages/system/read
+
+# ── The caller's own message settings and push devices (#1798) ─────────────────
+# The party is resolved from the verified token and the role the request acts
+# in at the school (SystemInboxService.party: 403 without a role there, 404
+# without a messaging profile), never from a request field: a person reads and
+# changes only their own preferences and their own browser subscriptions, at
+# most five. The push key route returns a public key. Flag
+# acadMessagePrefs hides all five (404).
+GET /messages/preferences
+PUT /messages/preferences
+GET /messages/push/key
+POST /messages/push/subscriptions
+POST /messages/push/unsubscribe
+# Conversations (#1798): staff-to-staff threads. Authn-only by design: the
+# service resolves the caller's staff party and 404s anyone outside a
+# conversation. Flag acadConversations hides all five (404).
+GET /messages/conversations
+POST /messages/conversations
+GET /messages/conversations/:conversationId/messages
+POST /messages/conversations/:conversationId/messages
+POST /messages/conversations/:conversationId/read

@@ -20,6 +20,8 @@ import { AdmissionsService } from '../students/admissions.service';
 import { StudentsController } from '../students/students.controller';
 import { StudentsService } from '../students/students.service';
 import { StudentMergeService } from '../students/student-merge.service';
+import { ApprovalsController } from '../approvals/approvals.controller';
+import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
 
 /**
  * ACAD-10.B01 (#1266.1) — every academic write on the audit list reaches the
@@ -46,6 +48,8 @@ interface Covered {
 
 const SRC = path.join(__dirname, '..');
 const covered: Covered[] = [
+  // Today nudges (#1601)
+  { controller: ApprovalsController, handler: 'nudge', service: ApprovalsNudgesService, method: 'nudgeMarks', file: 'approvals/approvals-nudges.service.ts', actions: ['TODAY_NUDGE_SENT'] },
   // grade records, finalize and unfinalize
   { controller: GradesController, handler: 'recordGrade', service: GradesService, method: 'recordAssignmentGrade', file: 'grades/grades.service.ts', actions: ['GRADE_RECORDED'] },
   { controller: GradesController, handler: 'recordBulkGrades', service: GradesService, method: 'recordBulkGrades', file: 'grades/grades.service.ts', actions: ['GRADE_RECORDED'] },
@@ -105,9 +109,10 @@ const exempt: Record<string, string> = {
   'StudentsController.updateStudent': 'the student record (people data), not on #1266.1',
   'StudentsController.updateStudentDescriptors': 'the student record (people data), not on #1266.1',
   'StudentsController.deleteStudent': 'the student record (people data), not on #1266.1',
+  'StudentsController.undoGenericImport': 'undo of an import job; each removal is the one-student removal (deleteStudent, exempt above) and each enrollment it ends goes through withdrawStudent',
 };
 
-const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController];
+const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController];
 const WRITES = new Set([RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE]);
 // The day-state writer (#1658) audits every transaction it commits (attendance-day-writer.spec.ts).
 const WRITER = /this\.(audit|auditService\(\)|academicAudit\(\))\.(commit|put|update|transact)\(|AttendanceDayWriter\(this\.dynamoDBClient, this\.audit\)/;

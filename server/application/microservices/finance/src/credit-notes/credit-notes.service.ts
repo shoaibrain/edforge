@@ -7,6 +7,7 @@ import { FinanceEventsService } from '../common/services/finance-events.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { assertStudentConfirmedInSchool } from '../common/utils/student-school';
 import { CreditNoteEntity, createCreditNoteEntity } from '../common/entities/credit-note.entity';
+import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
@@ -59,6 +60,7 @@ export class CreditNotesService {
     const student = await this.identityClient.getStudentInfo(dto.studentId, { ...context, schoolId }, { strict: true });
     assertStudentConfirmedInSchool(student, dto.studentId, schoolId);
 
+    const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
     const entity = createCreditNoteEntity(
       context.tenantId,
       schoolId,
@@ -66,7 +68,7 @@ export class CreditNotesService {
         studentAccountId: billingAccount.accountId,
         studentId: dto.studentId,
         amount: dto.amount,
-        currency: dto.currency,
+        currency,
         type: dto.type,
         description: dto.description,
         fundingSource: dto.fundingSource,
