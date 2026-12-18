@@ -218,6 +218,35 @@ export function feeDueDates(fee: FeeScheduleRow, from: string, to: string): stri
   return dates;
 }
 
+/**
+ * #1515 — the due dates of a termly fee in [from, to]: its fixed day in the
+ * first month of each of the school's terms (the next month when the term
+ * starts after that day), for the terms the fee is in effect for.
+ */
+export function termFeeDueDates(
+  fee: FeeScheduleRow,
+  terms: ReadonlyArray<{ startDate: string; endDate: string }>,
+  from: string,
+  to: string,
+): string[] {
+  if (fee.frequency !== 'term' || fee.dueDateRule?.type !== 'fixed_day_of_month') return [];
+  const day = Math.min(Math.max(fee.dueDateRule.dayOfMonth ?? 1, 1), 28);
+  const effectiveFrom = fee.effectiveFrom?.slice(0, 10) ?? '';
+  const effectiveTo = fee.effectiveTo?.slice(0, 10);
+  const dates: string[] = [];
+  for (const term of terms) {
+    const start = term.startDate.slice(0, 10);
+    let year = Number(start.slice(0, 4));
+    let month = Number(start.slice(5, 7));
+    if (Number(start.slice(8, 10)) > day) month += 1;
+    if (month > 12) { month = 1; year += 1; }
+    const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (date > term.endDate.slice(0, 10) || date < effectiveFrom || (effectiveTo && date > effectiveTo)) continue;
+    if (date >= from && date <= to) dates.push(date);
+  }
+  return dates.sort();
+}
+
 export interface LeaveRow {
   staffId: string;
   staffName?: string;

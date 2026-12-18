@@ -1,0 +1,50 @@
+# Google Cloud Build: cross-tenant isolation suite (#1969) on Floci, a free
+# local AWS emulator (scripts/floci/). It deploys the four BASIC stacks into
+# Floci inside the build and runs scripts/floci/isolation-suite.sh. No AWS
+# account or credential is used: every AWS client is pinned to the emulator.
+#
+# After the suite it runs four Core integration specs against the same emulator;
+# they need an AWS endpoint on LOCALSTACK_ENDPOINT and fail without one.
+#
+# Runs on the default machine type (no machineType), so it stays in the
+# default pool and adds no paid resource. A run takes about 15 to 20 minutes
+# (npm ci, bundles, synth, deploy, suite); nightly, that is about 600 build
+# minutes a month.
+#
+# Trigger (owner creates it once): GitHub app, push to branch ^main$ or a
+# Cloud Scheduler-run manual trigger for nightly, config file
+# cloudbuild-floci.yaml. One-off run from a checkout:
+#   gcloud builds submit --config cloudbuild-floci.yaml .
+#
+# Docker bind mounts from a step resolve on the build host, so every path
+# Floci or CDK bundling mounts is kept under /workspace.
+
+steps:
+  - name: 'node:22'
+    id: 'floci-isolation-suite'
+    entrypoint: 'bash'
+    env:
+      - 'CI=true'
+      - 'FLOCI_NETWORK=cloudbuild'
+      - 'FLOCI_URL=http://floci:4566'
+      - 'FLOCI_STATE=/workspace/.floci-state'
+      - 'FLOCI_CDK_OUT=/workspace/.floci-cdk.out'
+      - 'DOCKER_BUILDKIT=0'
+    args:
+      - '-euo'
+      - 'pipefail'
+      - '-c'
+      - |
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends docker.io python3-pip zip >/dev/null
+        pip3 install -q --break-system-packages 'awscli>=1.29'
+        npm ci --ignore-scripts --no-audit --no-fund
+        npm run build:shared-types
+        npm --workspace=packages/pdf-renderer run build
+        bash scripts/floci/up.sh
+        bash scripts/floci/isolation-suite.sh
+        LOCALSTACK_ENDPOINT="$$FLOCI_URL" npm --workspace=application run test:integration -- core/email-sync core/staff-assignment-rows core/version-check core/portal-access-lifecycle
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: '2700s'

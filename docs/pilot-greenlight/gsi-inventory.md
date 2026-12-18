@@ -141,6 +141,84 @@ The fourth FB row shape, `AGREEMENT_TERM_LOCK#{schoolId}#{studentId}#{agreementC
 
 Key builders: `EntityKeyBuilder.agreement` / `agreementMember` / `agreementActiveLock` + `agreementGsi1sk` / `agreementMemberGsi2sk` in `server/application/microservices/finance/src/common/entities/billing-agreement.entity.ts`; key strings pinned by `billing-agreement.entity.spec.ts` (incl. the TENANT#-prefix invariant on every finance GSI pk).
 
+### **GSI1 overload — Notice (#1779, academics table)**
+
+**No new GSI slot claimed.** The school notice board adds one sort-key prefix on GSI1 under the school partition, and one base-table-only row shape.
+
+Use case: "the school's notices published up to now, newest first" — drives `GET /academics/notices`.
+
+```
+Notice row (PK tenantId, SK NOTICE#{schoolId}#{noticeId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = NOTICE#{publishAt ?? createdAt}#{noticeId}   (re-keyed when publishAt changes)
+```
+
+Readers query `gsi1sk BETWEEN NOTICE#{now-90d} AND NOTICE#{now}~`, so a notice scheduled for later is never read; the manage view queries `BETWEEN NOTICE# AND NOTICE#~`. Both are capped at 10 pages and report `partial`.
+
+The read receipt `NOTICE_READ#{schoolId}#{noticeId}#{userId}` populates **no GSI**: a notice's receipts are one base-table prefix query, and a reader's own receipt is a get by key.
+
+A tag or group notice's audience is base-only rows `NOTICE_AUDIENCE#{schoolId}#{noticeId}#{gen}#{studentId}` (no GSI), one per student reached, written (BatchWrite) before the notice row that names `audienceGen` is saved. A family's check is a batch get by key (notice x child) under the notice's current generation; rows of earlier generations are ignored and pruned after the save. The notice row carries only `audienceGen` and `audienceStudentCount`, so list reads stay small.
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `NOTICE#` matches.
+
+### **GSI1 overload — tags and saved groups (#1948, academics table)**
+
+No new GSI. Three base-table prefixes and one GSI1 sort-key prefix:
+
+```
+Tag (PK tenantId, SK TAG#{schoolId}#{tagId})                         no GSI
+Name claim (PK tenantId, SK TAG_NAME#{schoolId}#{lower-cased name})  no GSI
+Hold (PK tenantId, SK TAG_ASSIGN#{schoolId}#{personType}#{personId}#{tagId})
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = TAG_ASSIGN#{tagId}#{personId}                              (a tag's holders)
+Group (PK tenantId, SK GROUP#{schoolId}#{groupId})                   no GSI
+```
+
+A person's tags are a base-table `begins_with` on `TAG_ASSIGN#{schoolId}#{personType}#{personId}#`; a tag's holders are GSI1 `begins_with 'TAG_ASSIGN#{tagId}#'`. `TAG#` is not a prefix of `TAG_ASSIGN#`, and no existing GSI1 sort key starts with `TAG`. Rule groups are resolved on read (the school's `STUDENT#` rows on GSI1, plus the named tags' holders and `SEC_ENROLL#` rosters), so membership is never fanned out into rows. A static group keeps at most 2,000 member ids in its own row (about 80 KB). Key builders: `EntityKeyBuilder.peopleTag` / `peopleTagAssignment` / `peopleGroup` in `academics/src/common/entities/base.entity.ts`; key strings pinned by `people-tags/people-tags.spec.ts`.
+
+### **GSI1 overload — Parent-teacher meetings (#1779, academics table)**
+
+**No new GSI slot claimed.** One sort-key prefix on GSI1 under the school partition, and two base-table-only row shapes.
+
+Use case: "the school's meeting days from a date" — drives `GET /academics/ptm`.
+
+```
+Meeting day (PK tenantId, SK PTM#{schoolId}#{ptmId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = PTM#{date}#{ptmId}   (re-keyed when the date changes)
+```
+
+The list queries `gsi1sk BETWEEN PTM#{from} AND PTM#~` (from defaults to 90 days back), capped at 10 pages with `partial`.
+
+`PTM_SLOT#{schoolId}#{ptmId}#{teacherUserId}#{HH:MM}` and the booking lock `PTM_BOOKING#{schoolId}#{ptmId}#{teacherUserId}#{studentId}` populate **no GSI**: a meeting's slots are one base prefix query (a teacher's, a longer prefix), and the lock exists only for the booking transaction's `attribute_not_exists` (one slot per teacher per child), deleted on cancel. `PTM_SLOT#` and `PTM_BOOKING#` are base sort keys, so `PTM#`-prefixed GSI1 reads never meet them.
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `PTM#` matches.
+
+### **GSI1 overload — StudentLeave (#1778, academics table)**
+
+**No new GSI slot claimed.** A guardian's leave request for a student is base-table `STUDENT_LEAVE#{schoolId}#{studentId}#{leaveId}` and, on GSI1, `gsi1pk = TENANT#{tid}#SCHOOL#{sid}` with `gsi1sk = STUDENT_LEAVE#{fromDate}#{leaveId}`. The school's leave queue reads `gsi1sk BETWEEN STUDENT_LEAVE#{from - 30 days} AND STUDENT_LEAVE#{to}~` (a request lasts at most 31 days) and filters overlap and status after the read. Non-pollution: student rows sort as `STUDENT#…`, so no `begins_with 'STUDENT#'` read matches `STUDENT_LEAVE#`.
+
+
+Each day of a pending or approved request is also claimed as a base-only row `STUDENT_LEAVE_DAY#{schoolId}#{studentId}#{date}` (no GSI), written `attribute_not_exists` in the request's transaction, so two overlapping requests cannot both land; reject and cancel delete the claims in theirs. A request lasts at most 31 days, so the transaction stays at 33 items.
+
+### **GSI1 overload — Guardian forms (#1778, academics table)**
+
+**No new GSI slot claimed.** One sort-key prefix on GSI1 under the school partition, and one base-table-only row shape.
+
+Use case: "the school's forms due from a date" — drives `GET /academics/forms`.
+
+```
+Form (PK tenantId, SK FORM#{schoolId}#{formId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}   (GSIKeyBuilder.schoolScope)
+  gsi1sk = FORM#{dueDate}#{formId}   (re-keyed when the due date changes)
+```
+
+The list queries `gsi1sk BETWEEN FORM#{from} AND FORM#~` (from defaults to 90 days back), capped at 10 pages with `partial`.
+
+`FORM_RESPONSE#{schoolId}#{formId}#{studentId}` populates **no GSI**: a form's responses are one base prefix query (paged with `limit` and `cursor`), and "not answered" is the form's audience roster (the school's STUDENT# rows on GSI1, narrowed by grade or classroom) minus that prefix, computed on read. `FORM_RESPONSE#` is a base sort key, and `FORM#`-prefixed base reads never meet it (`FORM#` vs `FORM_`).
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `FORM#` matches.
+
 ## Next free slot after Sprint D.3 Phase 2
 
 **GSI16.** GSI14 (Sprint A.3) and GSI15 (cost-redesign Sprint 8) are taken; GSI11–GSI12 remain reserved (commented) per the table above; new patterns should use GSI16+ unless the access pattern matches the slot's original intent verbatim.

@@ -52,6 +52,10 @@ export function paymentEntityToDto(
     // through to the response DTO. Plan A.2 acceptance ("Mapper
     // passes through") was previously not honored on Payment at all;
     // round-2 closes the contract-completeness gap.
+    ...(entity.clearance ? { clearance: entity.clearance } : {}),
+    ...(entity.clearanceAt ? { clearanceAt: entity.clearanceAt } : {}),
+    ...(entity.clearanceBy ? { clearanceBy: entity.clearanceBy } : {}),
+    ...(entity.bounceReason ? { bounceReason: entity.bounceReason } : {}),
     gradeLevel: entity.gradeLevel,
     gradeLevelResolutionStatus: entity.gradeLevelResolutionStatus,
     // Pilot PD.2.1 — per-target allocation breakdown. Sparse on

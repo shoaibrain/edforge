@@ -1,0 +1,69 @@
+import { groupYearDues, parseYearDuesQuery, yearDuesProposal } from './year-dues';
+
+const SCHOOL = 's1';
+const YEAR_ID = '33333333-3333-4333-8333-333333333333';
+const inv = (n: number, extra: Record<string, unknown>) => ({
+  invoiceId: `i${n}`, invoiceNumber: `INV-${n}`, studentId: 'st1', studentName: 'Sita', schoolId: SCHOOL,
+  status: 'issued', amountDue: 100, dueDate: '2026-03-01', academicYear: '2082', ...extra,
+}) as never;
+
+describe('year dues proposal (#1944 ROLL-3)', () => {
+  it('splits each student into the closing year and other years, most owed first, skipping paid and other schools', () => {
+    const out = groupYearDues([
+      inv(1, { amountDue: 300.5 }),
+      inv(2, { academicYear: '2081', amountDue: 50 }),
+      inv(3, { studentId: 'st2', studentName: 'Hari', amountDue: 1000, dueDate: '2026-02-01T00:00:00Z', status: 'overdue' }),
+      inv(4, { studentId: 'st2', amountDue: 20, academicYear: YEAR_ID, dueDate: '2026-01-01' }),
+      inv(5, { studentId: 'st3', amountDue: 0 }),
+      inv(6, { studentId: 'st4', status: 'paid' }),
+      inv(7, { studentId: 'st5', schoolId: 'other' }),
+      inv(8, { studentId: 'st6', academicYear: '2081' }),
+      inv(9, { studentId: 'st7', status: 'draft' }),
+    ], SCHOOL, { academicYear: ' 2082 ', academicYearId: YEAR_ID });
+    expect(out.map((s) => [s.studentId, s.yearDue, s.otherYearsDue])).toEqual([['st2', 1020, 0], ['st1', 300.5, 50]]);
+    expect(out[0].invoices.map((i) => [i.invoiceId, i.dueDate])).toEqual([['i4', '2026-01-01'], ['i3', '2026-02-01']]);
+    expect(out[0].studentName).toBe('Hari');
+  });
+
+  it('validates the query', () => {
+    expect(() => parseYearDuesQuery({})).toThrow();
+    expect(() => parseYearDuesQuery({ academicYear: '2082', academicYearId: 'x' })).toThrow();
+    expect(() => parseYearDuesQuery({ academicYear: '2082', limit: '501' })).toThrow();
+    expect(() => parseYearDuesQuery({ academicYear: '2082', cursor: 'abc' })).toThrow();
+    expect(parseYearDuesQuery({ academicYear: '2082', limit: '2', cursor: '4' })).toEqual({ academicYear: '2082', limit: 2, cursor: '4' });
+    expect(parseYearDuesQuery({ academicYear: '2082' }).limit).toBe(100);
+  });
+
+  it('reads the three open statuses of the school, writes nothing, and pages by students', async () => {
+    const rows: Record<string, unknown[]> = {
+      issued: [inv(1, { studentId: 'a', amountDue: 10 }), inv(2, { studentId: 'b', amountDue: 30 })],
+      partially_paid: [inv(3, { studentId: 'c', status: 'partially_paid', amountDue: 20 })],
+      overdue: [],
+    };
+    const queried: string[] = [];
+    const ddb = {
+      getClient: jest.fn(async () => ({})),
+      queryGSI: jest.fn(async (_c: unknown, index: string, _pk: string, sk: string) => {
+        queried.push(`${index}:${sk}`);
+        return { items: rows[sk.split('#')[1]] ?? [] };
+      }),
+    };
+    const context = { tenantId: 't1', jwtToken: 'j' } as never;
+    const first = await yearDuesProposal(ddb as never, context, SCHOOL, { academicYear: '2082', limit: 2 });
+    expect(queried.sort()).toEqual(['GSI1:INVOICE#issued#', 'GSI1:INVOICE#overdue#', 'GSI1:INVOICE#partially_paid#']);
+    expect(first).toMatchObject({ writes: 'none', totals: { students: 3, yearDue: 60, invoices: 3 }, nextCursor: '2' });
+    expect(first.items.map((s) => s.studentId)).toEqual(['b', 'c']);
+    const second = await yearDuesProposal(ddb as never, context, SCHOOL, { academicYear: '2082', limit: 2, cursor: '2' });
+    expect(second.items.map((s) => s.studentId)).toEqual(['a']);
+    expect(second.nextCursor).toBeUndefined();
+  });
+
+  it('refuses rather than reporting short figures past the read ceiling', async () => {
+    const ddb = {
+      getClient: jest.fn(async () => ({})),
+      queryGSI: jest.fn(async () => ({ items: [], lastEvaluatedKey: 'more' })),
+    };
+    await expect(yearDuesProposal(ddb as never, { tenantId: 't1' } as never, SCHOOL, { academicYear: '2082' }))
+      .rejects.toMatchObject({ response: { code: 'YEAR_DUES_TOO_MANY_OPEN_INVOICES' } });
+  });
+});

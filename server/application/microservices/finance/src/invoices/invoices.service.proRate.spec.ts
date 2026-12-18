@@ -9,6 +9,7 @@ import { Logger } from '@nestjs/common';
 import { InvoicesService, createSiblingDiscountMemo } from './invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import { proRateRefusalSkip } from './bulk-generate-result';
+import { quartersOf } from '../common/services/pro-rate.service';
 
 const TENANT_ID = 'tenant-uuid';
 const SCHOOL_ID = 'school-uuid';
@@ -83,7 +84,7 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
   let dynamoDBClient: any;
   let agreementResolver: { getActiveAgreementForStudent: jest.Mock };
   let siblingCountResolver: { getActiveSiblingCount: jest.Mock };
-  let identityClient: { getStudentInfo: jest.Mock; getSchoolName: jest.Mock; getAcademicYears: jest.Mock; getStudentEnrollmentForYear: jest.Mock };
+  let identityClient: { getStudentInfo: jest.Mock; getSchoolName: jest.Mock; getAcademicYears: jest.Mock; getStudentEnrollmentForYear: jest.Mock; getTermsForYear: jest.Mock };
   let siblingRules: any[];
   let savedAgreementsFlag: string | undefined;
   let warnSpy: jest.SpyInstance;
@@ -123,6 +124,11 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       getSchoolName: jest.fn().mockResolvedValue('Test School'),
       getAcademicYears: jest.fn().mockResolvedValue([YEAR]),
       getStudentEnrollmentForYear: jest.fn().mockResolvedValue({ enrollmentType: 'new', entryDate: MID_YEAR, entrySource: 'admission' }),
+      getTermsForYear: jest.fn().mockResolvedValue([
+        { termId: 't1', name: 'First Terminal', sequence: 1, startDate: '2026-01-01', endDate: '2026-04-30' },
+        { termId: 't2', name: 'Second Terminal', sequence: 2, startDate: '2026-05-01', endDate: '2026-08-31' },
+        { termId: 't3', name: 'Final Terminal', sequence: 3, startDate: '2026-09-01', endDate: '2026-12-30' },
+      ]),
     };
 
     service = new InvoicesService(
@@ -237,6 +243,173 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
     await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-q'], billingPeriod: 'Fourth Term' }), ctx);
     expect(lineByFs(putEntity(), 'fs-q')).toMatchObject({ discount: 0, total: 9000 });
     delete ALL_FS['fs-q'];
+  });
+
+  it('#1512: a fee whose price changes on a date bills the price in force on the bill\'s period', async () => {
+    ALL_FS['fs-priced'] = {
+      ...FS_FLAT, feeStructureId: 'fs-priced', name: 'Bus', frequency: 'monthly',
+      priceSchedule: [{ feeStructureId: 'fs-priced-v2', effectiveFrom: '2026-08-01', amount: 3000, taxRate: 0, taxType: 'none' }],
+    };
+    const bill = async (billingPeriod: string | undefined, issuedDate = '2026-07-10') => {
+      dynamoDBClient.putItem.mockClear();
+      dynamoDBClient.transactWrite.mockClear();
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-priced'], billingPeriod, issuedDate }), ctx);
+      return lineByFs(putEntity(), 'fs-priced');
+    };
+    // Asar 2083 is before the change, Bhadra 2083 after it; the line keeps the fee's own id.
+    expect(await bill('2083-03')).toMatchObject({ feeStructureId: 'fs-priced', amount: 1000 });
+    expect(await bill('2083-05')).toMatchObject({ feeStructureId: 'fs-priced', amount: 3000 });
+    // Billed early for a later month: the period decides, not the day of billing.
+    expect(await bill('Bhadra', '2026-07-01')).toMatchObject({ amount: 3000 });
+
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-priced'], billingPeriod: 'Bus round' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'FEE_PRICE_PERIOD_UNKNOWN' } });
+    identityClient.getAcademicYears.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-priced'], billingPeriod: '2083-05' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    delete ALL_FS['fs-priced'];
+  });
+
+  describe('#1512: skipZeroTotal tests each fee at the price in force for the period', () => {
+    const schedule = (amount: number) => [{ feeStructureId: 'fs-bus-v2', effectiveFrom: '2026-08-01', amount, taxRate: 0, taxType: 'none' as const }];
+    const BUS_FREE_THEN_PAID = { ...FS_FLAT, feeStructureId: 'fs-bus', name: 'Bus', frequency: 'monthly', amount: 0, priceSchedule: schedule(3000) };
+    const BUS_PAID_THEN_FREE = { ...FS_FLAT, feeStructureId: 'fs-bus', name: 'Bus', frequency: 'monthly', amount: 1500, priceSchedule: schedule(0) };
+    const batch = (fees: any[], o: Record<string, unknown> = {}) =>
+      service.isZeroTotalBatch(SCHOOL_ID, fees, { academicYear: '2082-83', billingPeriod: '2083-05', ...o }, ctx);
+
+    it('a fee listed at 0 is not a zero batch for a period its scheduled price covers, and is one before it', async () => {
+      // Bhadra 2083 starts after the change date; Asar 2083 is before it.
+      expect(await batch([BUS_FREE_THEN_PAID])).toBe(false);
+      expect(await batch([BUS_FREE_THEN_PAID], { billingPeriod: '2083-03' })).toBe(true);
+      // The period decides, not the day the run is made (no issued date on a bulk run).
+      expect(await batch([BUS_FREE_THEN_PAID], { billingPeriod: 'Bhadra' })).toBe(false);
+    });
+
+    it('a fee whose price drops to 0 is a zero batch from the change, and is billed before it', async () => {
+      expect(await batch([BUS_PAID_THEN_FREE])).toBe(true);
+      expect(await batch([BUS_PAID_THEN_FREE], { billingPeriod: '2083-03' })).toBe(false);
+    });
+
+    it('adds custom lines and every fee of the batch; fees with no schedule keep their listed price', async () => {
+      const freeOrientation = { ...FS_FLAT, feeStructureId: 'fs-free', amount: 0 };
+      expect(await batch([BUS_PAID_THEN_FREE, freeOrientation])).toBe(true);
+      expect(await batch([BUS_PAID_THEN_FREE, freeOrientation], { customLineItems: [{ name: 'Picnic', amount: 200, feeType: 'miscellaneous' }] })).toBe(false);
+      expect(await batch([BUS_PAID_THEN_FREE, FS_FLAT])).toBe(false);
+      expect(await batch([freeOrientation])).toBe(true);
+      // No schedule anywhere: no academic-year read, as before #1512.
+      identityClient.getAcademicYears.mockClear();
+      expect(await batch([freeOrientation, FS_FLAT])).toBe(false);
+      expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+    });
+
+    it('a price that cannot be settled never skips the batch: each student is refused with the reason instead', async () => {
+      expect(await batch([BUS_PAID_THEN_FREE], { billingPeriod: 'Bus round' })).toBe(false);
+      identityClient.getAcademicYears.mockResolvedValue(null);
+      expect(await batch([BUS_PAID_THEN_FREE])).toBe(false);
+      identityClient.getAcademicYears.mockRejectedValue(new Error('identity down'));
+      expect(await batch([BUS_PAID_THEN_FREE])).toBe(false);
+    });
+
+    it('generateBulk: a 0-listed fee with a price for the period is billed, not skipped; before the change the batch is skipped', async () => {
+      ALL_FS['fs-bus'] = BUS_FREE_THEN_PAID;
+      const generate = jest.spyOn(service, 'generate').mockResolvedValue({ invoiceId: 'inv-1' } as any);
+      const run = (billingPeriod: string) => service.generateBulk(SCHOOL_ID, {
+        selectionMode: 'students', studentIds: [STUDENT_ID], feeStructureIds: ['fs-bus'], academicYear: '2082-83',
+        billingPeriod, dueDate: '2026-09-15', skipZeroTotal: true,
+      }, ctx);
+
+      const after = await run('2083-05');
+      expect(after.skipped).toBe(0);
+      expect(generate).toHaveBeenCalledTimes(1);
+
+      generate.mockClear();
+      const before = await run('2083-03');
+      expect(before).toMatchObject({ generated: 0, skipped: 1, skippedStudents: [{ studentId: STUDENT_ID, reason: 'zero_total' }] });
+      expect(generate).not.toHaveBeenCalled();
+      generate.mockRestore();
+      delete ALL_FS['fs-bus'];
+    });
+  });
+
+  it('termly (#1515): the join term is pro-rated on the school\'s own terms; a later term bills in full; a failed terms read is a 503', async () => {
+    ALL_FS['fs-term'] = { ...FS_ANNUAL, feeStructureId: 'fs-term', name: 'Exam fee', feeType: 'examination', amount: 3000, frequency: 'term' };
+    // Joined 2026-07-02: 61 of the Second Terminal's 123 days remain; 3000 × 61 / 123 = 1487.80.
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term'], billingPeriod: 'Second Terminal' }), ctx);
+    expect(lineByFs(putEntity(), 'fs-term')).toMatchObject({ amount: 3000, proRateDiscount: 1512.2, total: 1487.8 });
+    expect(identityClient.getTermsForYear).toHaveBeenCalledWith(SCHOOL_ID, 'ay-uuid', ctx);
+
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term'], billingPeriod: 'Third Term' }), ctx);
+    expect(lineByFs(putEntity(), 'fs-term')).toMatchObject({ discount: 0, total: 3000 });
+
+    dynamoDBClient.putItem.mockClear();
+    identityClient.getTermsForYear.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term'], billingPeriod: 'Second Terminal' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    expect(dynamoDBClient.putItem).not.toHaveBeenCalled();
+    delete ALL_FS['fs-term'];
+  });
+
+  it('#1512 + #1515: a termly fee whose price changes on a date bills the price in force on the named term', async () => {
+    ALL_FS['fs-term-priced'] = {
+      ...FS_ANNUAL, feeStructureId: 'fs-term-priced', name: 'Exam fee', feeType: 'examination', amount: 3000, frequency: 'term',
+      proRateOnMidTermEntry: false,
+      priceSchedule: [{ feeStructureId: 'fs-term-priced-v2', effectiveFrom: '2026-09-01', amount: 3500, taxRate: 0, taxType: 'none' }],
+    };
+    const bill = async (billingPeriod: string) => {
+      dynamoDBClient.putItem.mockClear();
+      dynamoDBClient.transactWrite.mockClear();
+      await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-priced'], billingPeriod }), ctx);
+      return lineByFs(putEntity(), 'fs-term-priced');
+    };
+    expect(await bill('Second Terminal')).toMatchObject({ feeStructureId: 'fs-term-priced', amount: 3000 });
+    expect(await bill('Final Terminal')).toMatchObject({ feeStructureId: 'fs-term-priced', amount: 3500 });
+
+    identityClient.getTermsForYear.mockResolvedValue(null);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-priced'], billingPeriod: 'Final Terminal' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'PRO_RATE_LOOKUP_UNAVAILABLE' } });
+    delete ALL_FS['fs-term-priced'];
+  });
+
+  it('#1515 follow-up: a term billed under one spelling is refused under another, and the bill claims the term\'s days', async () => {
+    const termFee = { ...FS_ANNUAL, feeStructureId: 'fs-term-flat', name: 'Exam', frequency: 'term', proRateOnMidTermEntry: false };
+    ALL_FS['fs-term-flat'] = termFee;
+    const billed = {
+      invoiceId: 'inv-old', invoiceNumber: 'INV-0009', status: 'issued', studentId: STUDENT_ID,
+      academicYear: '2082-83', billingPeriod: 'First Terminal', lineItems: [{ feeStructureId: 'fs-term-flat' }],
+    };
+    const scan = jest.spyOn(service as any, 'scanStudentInvoices').mockResolvedValue([billed]);
+    await expect(service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-flat'], billingPeriod: 'Term 1' }), ctx))
+      .rejects.toMatchObject({ response: { code: 'DUPLICATE_PERIOD' } });
+
+    scan.mockResolvedValue([]);
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-term-flat'], billingPeriod: 'Term 1' }), ctx);
+    const entity = putEntity();
+    expect(entity.billingPeriodRange).toBe('2026-01-01..2026-04-30');
+    expect(entity.periodClaimKeys?.[0]).toContain('#@2026-01-01..2026-04-30');
+    delete ALL_FS['fs-term-flat'];
+  });
+
+  it('#2066 review: only a fee billed per term reads an ordinal as a term; a quarterly "Q1" keeps the quarter\'s dates', async () => {
+    const quarterly = { ...FS_FLAT, feeStructureId: 'fs-q-flat', name: 'Lab', frequency: 'quarterly' };
+    ALL_FS['fs-q-flat'] = quarterly;
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-q-flat'], billingPeriod: 'Q1' }), ctx);
+    const q1 = quartersOf({ startDate: YEAR.startDate, endDate: YEAR.endDate })[0];
+    expect(putEntity().billingPeriodRange).toBe(`${q1.start}..${q1.end}`);
+    expect(identityClient.getTermsForYear).not.toHaveBeenCalled();
+    delete ALL_FS['fs-q-flat'];
+  });
+
+  it('#2066 review: falling back to label text is logged', async () => {
+    identityClient.getAcademicYears.mockResolvedValue([]);
+    await service.generate(SCHOOL_ID, makeDto({ feeStructureIds: ['fs-flat'], billingPeriod: 'Q1' }), ctx);
+    expect(putEntity().billingPeriodRange).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ action: 'invoice.period_range_fallback', reason: 'academic_year_unknown' }));
+  });
+
+  it('fees that are not termly do not need the terms: an unreadable terms read still bills', async () => {
+    identityClient.getTermsForYear.mockResolvedValue(null);
+    await service.generate(SCHOOL_ID, makeDto(), ctx);
+    expect(lineByFs(putEntity(), 'fs-annual')).toBeDefined();
   });
 
   it('a period that names no month cannot price a joiner: refused in generate, a blocker in preview', async () => {
@@ -396,13 +569,13 @@ describe('InvoicesService — pro-rating on every generation path (FIN-2.3)', ()
       ctx,
     );
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 3000, proRateDiscount: 3000, total: 9000 });
-    expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+    expect(identityClient.getStudentEnrollmentForYear).not.toHaveBeenCalled();
   });
 
   it('enrollment invoice with no pro-rate given is not looked up again', async () => {
     await service.generate(SCHOOL_ID, makeDto({ enrollmentId: 'enr-2' }), ctx);
     expect(lineByFs(putEntity(), 'fs-annual')).toMatchObject({ discount: 0, total: 12000 });
-    expect(identityClient.getAcademicYears).not.toHaveBeenCalled();
+    expect(identityClient.getStudentEnrollmentForYear).not.toHaveBeenCalled();
   });
 
   it('bulk worker: a refused student is a no_applicable_fees skip, matching the bulk preview', async () => {
