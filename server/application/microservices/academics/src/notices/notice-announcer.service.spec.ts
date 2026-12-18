@@ -95,4 +95,10 @@ describe('NoticeAnnouncerService (#1798)', () => {
     systemMessages.send.mockRejectedValue(new Error('down'));
     await expect(svc.announce(notice(), ctx, NOW)).resolves.toBeUndefined();
   });
+
+  it('announceOrThrow lets a failure out so the go-live job retries', async () => {
+    const { svc, systemMessages } = setup({ students });
+    systemMessages.send.mockRejectedValue(new Error('down'));
+    await expect(svc.announceOrThrow(notice(), ctx, NOW)).rejects.toThrow('down');
+  });
 });
