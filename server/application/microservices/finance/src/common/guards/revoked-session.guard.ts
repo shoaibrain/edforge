@@ -1,6 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { SessionRevocationGate, sessionIdForOrigin, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
+import { isPublicRoute, SessionRevocationGate, sessionIdForOrigin, type RevocationClaims, type SessionRevocationStore } from '@app/auth';
 import { tenantDocumentClient } from '../services/dynamodb-client.service';
 
 /**
@@ -39,6 +39,7 @@ export class RevokedSessionGuard implements CanActivate {
   });
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    if (isPublicRoute(context)) return true;
     const request = context.switchToHttp().getRequest();
     await this.gate.check((request.headers?.authorization || '').replace(/^Bearer\s+/i, ''));
     return true;
