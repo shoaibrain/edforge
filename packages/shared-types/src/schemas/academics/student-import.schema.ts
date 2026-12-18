@@ -131,3 +131,69 @@ export type ImportMappingResponseDto = z.infer<typeof importMappingResponseSchem
 
 export const importMappingListSchema = z.object({ items: z.array(importMappingResponseSchema) });
 export type ImportMappingListDto = z.infer<typeof importMappingListSchema>;
+
+/**
+ * #1939 / C8.1 — undoing a background import
+ * (`POST /academics/students/import/jobs/:jobId/undo`). Only the students the
+ * job created are removed, and only while nothing else hangs off them: no
+ * attendance, marks, exam records or money. A call checks at most
+ * IMPORT_UNDO_PAGE_ROWS of the job's created students from `fromRow`; the
+ * answer's `nextFromRow` continues. A rerun converges: a removed student is
+ * reported as already removed.
+ */
+export const IMPORT_UNDO_PAGE_ROWS = 25;
+
+export const importUndoSchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Check every student and remove none. */
+  dryRun: z.boolean().optional(),
+  /** The job row to start from (1-based); default 1. */
+  fromRow: z.number().int().min(1).optional(),
+});
+export type ImportUndoDto = z.infer<typeof importUndoSchema>;
+
+export const IMPORT_UNDO_OUTCOMES = ['remove', 'keep', 'skip'] as const;
+
+export const IMPORT_UNDO_REASON_CODES = [
+  /** The student was not created by this job (another job, a person, or another school). */
+  'not_created_by_job',
+  'already_removed',
+  'has_attendance',
+  /** Marks, grades, assessments or result cards. */
+  'has_marks',
+  /** Board or external exam registrations, results or retakes. */
+  'has_exam_records',
+  /** An invoice, a payment, a balance or previous dues in finance. */
+  'has_money',
+  /** Finance could not be asked; nothing is removed without knowing. */
+  'money_unchecked',
+  /** A record check ran out of read budget; nothing is removed without knowing. */
+  'check_incomplete',
+  /** The removal itself was refused or failed. */
+  'remove_failed',
+] as const;
+export type ImportUndoReasonCode = (typeof IMPORT_UNDO_REASON_CODES)[number];
+
+export const importUndoRowSchema = z.object({
+  /** The job's row number. */
+  row: z.number().int().min(1),
+  studentId: z.string(),
+  /** remove: removed (or, on a dry run, would be); keep: refused; skip: already removed. */
+  outcome: z.enum(IMPORT_UNDO_OUTCOMES),
+  reasons: z.array(z.object({ code: z.enum(IMPORT_UNDO_REASON_CODES), message: z.string() })),
+});
+export type ImportUndoRowDto = z.infer<typeof importUndoRowSchema>;
+
+export const importUndoResultSchema = z.object({
+  jobId: z.string(),
+  dryRun: z.boolean(),
+  /** Students removed by this call. */
+  removed: z.number().int(),
+  rows: z.array(importUndoRowSchema),
+  counts: z.object({ remove: z.number().int(), keep: z.number().int(), skip: z.number().int() }),
+  /** More of the job's created students remain from this row. */
+  nextFromRow: z.number().int().optional(),
+  /** The job row kept only part of its outcomes, so some created students cannot be found by it. */
+  outcomesTruncated: z.boolean(),
+});
+export type ImportUndoResultDto = z.infer<typeof importUndoResultSchema>;

@@ -42,7 +42,8 @@ export interface AuditLogEntry extends BaseEntity {
     | 'DAY_ROUTINE'       // #1692 — hostel/school routine create/update/delete
     | 'CLASS_PERIOD'      // R4B-11 — class period create/update/delete
     | 'ROLLOVER_RUN'      // #1944 ROLL-2/ROLL-4 — rollover run start, step report, undo
-    | 'REPORTING_SNAPSHOT'; // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
+    | 'REPORTING_SNAPSHOT' // Sprint E.1 — CEHRD IEMIS Flash I/II submission lifecycle
+    | 'PDF_TEMPLATE';      // #1858 B1 — a school's document template saved or restored
   targetEntityId: string;
   // Sprint S1.2 added `exam_dates_updated` — isolated from generic `update` so
   // downstream consumers (S1.3 auto-sync, future analytics) can filter cleanly.

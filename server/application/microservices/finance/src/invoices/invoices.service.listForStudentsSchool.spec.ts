@@ -10,7 +10,7 @@
  *    scanIndexForward, exclusiveStartKey)
  */
 
-import { InvoicesService } from './invoices.service';
+import { InvoicesService, LIST_FOR_STUDENTS_CONCURRENCY } from './invoices.service';
 import { encodeCursor } from '../common/entities/base.entity';
 
 const SCHOOL_ID = 'school-uuid';
@@ -92,5 +92,26 @@ describe('InvoicesService.listForStudents — school scope', () => {
     expect(queryGSI).toHaveBeenCalledTimes(2);
     expect(result.items.map((i) => i.id)).toEqual(['inv-1']);
     expect(result.hasMore).toBe(false);
+  });
+});
+
+describe('InvoicesService.listForStudents — concurrency (#1948)', () => {
+  it('reads every student partition, at most LIST_FOR_STUDENTS_CONCURRENCY at once', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const queryGSI = jest.fn(async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 2));
+      inFlight--;
+      return { items: [], hasMore: false };
+    });
+    const { service } = serviceWith(queryGSI);
+    const ids = Array.from({ length: 40 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    await service.listForStudents(SCHOOL_ID, ids, ctx, {});
+    const pks = (queryGSI.mock.calls as unknown as unknown[][]).map((c) => c[2]);
+    expect(new Set(pks).size).toBe(40);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(LIST_FOR_STUDENTS_CONCURRENCY);
   });
 });

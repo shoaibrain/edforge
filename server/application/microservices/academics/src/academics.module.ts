@@ -35,10 +35,12 @@ import { PromotionModule } from './promotion/promotion.module';
 import { ExternalExamsModule } from './external-exams/external-exams.module';
 import { BoardExamsModule } from './board-exams/board-exams.module';
 import { FamiliesModule } from './families/families.module';
+import { PeopleTagsModule } from './people-tags/people-tags.module';
 import { ResidentialModule } from './residential/residential.module';
 import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { NoticesModule } from './notices/notices.module';
+import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
 import { LibraryModule } from './library/library.module';
@@ -46,6 +48,7 @@ import { ExamSetupPreviewModule } from './exams/setup-preview/exam-setup-preview
 import { DevicesModule } from './devices/devices.module';
 import { AcademicAuditModule } from './audit/academic-audit.module';
 import { AcademicRepairsModule } from './repairs/academic-repairs.module';
+import { IssuedDocumentsModule } from './issued-documents/issued-documents.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
@@ -78,10 +81,12 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     ExternalExamsModule,
     BoardExamsModule,
     FamiliesModule,
+    PeopleTagsModule,
     ResidentialModule,
     StandardsModule,
     MessagingModule,
     NoticesModule,
+    PtmModule,
     GuardianFormsModule,
     TransportModule,
     LibraryModule,
@@ -89,6 +94,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     DevicesModule,
     AcademicAuditModule,
     AcademicRepairsModule,
+    IssuedDocumentsModule,
     StudentLeaveModule,
     FeatureSwitchesModule,
   ],
