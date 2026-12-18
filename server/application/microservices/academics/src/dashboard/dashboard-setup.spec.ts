@@ -31,7 +31,7 @@ function make(o: {
   };
   const attendance = { getAttendanceTrend: reject('trend' in o ? o.trend : [DAY(0), DAY(3)]), getAttendanceAlerts: jest.fn() };
   const http = { get: reject('fees' in o ? o.fees : { data: { items: [{ feeStructureId: 'f' }], hasMore: false } }) };
-  const svc = new DashboardService(ddb as never, dataScope as never, identity as never, attendance as never, http as never);
+  const svc = new DashboardService(ddb as never, dataScope as never, identity as never, attendance as never, undefined, http as never);
   const s = svc as unknown as Record<string, jest.Mock>;
   jest.spyOn(s, 'queryEnrollmentSummary' as never).mockResolvedValue({ totalEnrolled: o.enrolled ?? 40, byGradeLevel: {}, byStatus: {}, recentEnrollments: 0, recentWithdrawals: 0 } as never);
   jest.spyOn(s, 'queryActiveSectionsCount' as never).mockResolvedValue((o.sections ?? 4) as never);

@@ -479,16 +479,35 @@ spec is generated from them:
    stale. A new top-level prefix needs a `route-map.json` entry or the
    generator refuses it.
 
+API-B does not list every path. A prefix served by one function whose
+operations all use the authorizer is deployed as two catch-alls,
+`/{prefix}` and `/{prefix}/{proxy+}` (ANY behind the authorizer, plus an
+OPTIONS mock); the function's Nest router does the routing. A prefix with a
+public operation (`tenants`, `calendar-feeds`) or two functions (`internal`)
+stays explicit. This keeps API Gateway's resource count (quota
+L-01C8A9E0) near one pair per prefix. Two consequences:
+
+- The gateway is not an allowlist under a catch-all prefix. A controller
+  route left out of the spec is still reachable by any signed-in caller, so
+  hiding one needs an app-level guard named in `EXEMPT_PATH_GATES`
+  (`lint:routes` check 5).
+- The tenant authorizer must keep returning a stage-wide allow policy: it is
+  cached per token for 30 s across every path. `test_tenant_authorizer_context.py`
+  pins this.
+
 There is no reverse proxy any more (cost-redesign Sprint 6): API Gateway
 invokes the service functions directly through stage variables.
 
 **Symptom diagnosis post-deploy:**
 
 - `403` with `{"message":"Missing Authentication Token"}` or an
-  `Invalid key=value pair … Authorization header` body → the route is not in
-  the deployed API-B spec (API GW fell through to IAM auth).
-- `404` JSON body from the NestJS service → controller missing or path
-  typo'd.
+  `Invalid key=value pair … Authorization header` body → no gateway resource
+  matches: an unknown top-level prefix, or a path or method missing under an
+  explicit prefix (`tenants`, `calendar-feeds`, `internal`).
+- `404` JSON body from the NestJS service → controller missing, path typo'd,
+  or a wrong method. Under a catch-all prefix this is the answer for any
+  unknown path from a signed-in caller; an unsigned one gets `401` from the
+  authorizer.
 - A PDF or zip arriving as base64 text → the client did not send an
   `Accept` naming a binary media type (API Gateway decodes a Lambda proxy's
   base64 body only then); the frontend sends `Accept: application/pdf` on

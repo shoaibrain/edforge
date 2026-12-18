@@ -199,6 +199,11 @@ school of the dev tenant, then deletes everything it made:
 Academic years cannot be deleted, so the suite works in the school's current
 year rather than opening one.
 
+The run's courses and its grade bell use enabled grades that no running shift
+of the school already times (a classroom of a shifted grade may only meet in
+its shift's periods). When every grade follows a shift, A3 is skipped unless
+`GRADE` names one; run the timetable checks on a school without shifts.
+
 **Known gaps.** A check tied to an open #1638 item (the list is `KNOWN_GAPS`
 in `lib/scheduling-calendar-model.ts`) is reported as `skip (gap Bn)` while the
 deployed backend still behaves the old way, and passes once it does. The PR

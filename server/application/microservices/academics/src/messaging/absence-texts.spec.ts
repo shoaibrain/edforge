@@ -10,6 +10,7 @@ import { unknownFields } from '../common/dto/strict-body';
 import { GuardianMessagesController } from './guardian-messages.controller';
 import { AbsenceTextsService } from './absence-texts.service';
 import { sendIdFor } from './messaging-common';
+import { SmsWalletService } from './sms-wallet.service';
 
 const DATE = '2026-11-20';
 const REQ = '22222222-0000-4000-8000-000000000002';
@@ -45,7 +46,7 @@ function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; t
     checkStudentInScope: jest.fn(async (_s: unknown, id: string) => (opts.inScope ? opts.inScope(id) : true)),
   };
   const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
-  return { svc: new AbsenceTextsService(ddb, dataScope, audit), ddb, audit };
+  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb)), ddb, audit };
 }
 
 const guardian = (extra: Record<string, unknown> = {}) => ({ guardianId: 'g-1', relationship: 'mother', firstName: 'A', lastName: 'B', phone: '+977 980-1234567', isPrimary: true, hasPortalAccess: false, canPickup: true, ...extra });

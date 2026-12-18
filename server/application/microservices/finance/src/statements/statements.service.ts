@@ -10,7 +10,7 @@ import { renderStatementToPdfBuffer } from './statement-pdf.renderer';
 import type { StatementTemplateConfig } from '@aibrains/pdf-renderer';
 import { GSIKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { LedgerEntryEntity } from '../common/entities/ledger-entry.entity';
-import { FALLBACK_DEFAULTS } from '@aibrains/shared-types';
+import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import type { AccountStatement, StatementLine } from '@aibrains/shared-types';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { inWriteOrder } from '../common/utils/ledger-order.util';
@@ -464,15 +464,9 @@ export class StatementsService {
     return { delta: round2(delta), complete: false };
   }
 
-  /**
-   * The tenant's default currency. `getWorkspaceSettings` is already
-   * fail-soft (returns null rather than throwing), so an identity outage
-   * costs the correct currency code, not the statement. The fallback is the
-   * canonical one from shared-types — never a hardcoded country guess.
-   */
-  private async resolveCurrency(context: RequestContext): Promise<string> {
-    const settings = await this.identityClient.getWorkspaceSettings(context);
-    return settings?.regional?.defaultCurrency ?? FALLBACK_DEFAULTS.defaultCurrency;
+  /** The school's currency; a statement is never printed in a guessed one. */
+  private resolveCurrency(context: RequestContext): Promise<string> {
+    return resolveTenantCurrency(this.identityClient, undefined, context);
   }
 
   /**

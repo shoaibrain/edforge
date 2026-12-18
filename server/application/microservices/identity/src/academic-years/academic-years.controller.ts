@@ -83,7 +83,7 @@ export class AcademicYearsController {
     const result = await this.academicYearsService.listAcademicYears(
       schoolId,
       context,
-      limit ? parseInt(limit, 10) : 20
+      listLimit(limit)
     );
     return {
       items: result.items,
@@ -340,4 +340,11 @@ export class AcademicYearsController {
       username: tenant.username,
     };
   }
+}
+
+/** #1479: 1..200, default 20; anything that is not a whole number reads as the default. */
+export function listLimit(raw: string | undefined): number {
+  const n = Number(raw);
+  if (!raw || !Number.isInteger(n) || n < 1) return 20;
+  return Math.min(n, 200);
 }

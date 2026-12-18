@@ -188,6 +188,24 @@ export function seedDayState(
   return { ...state, sections, ownerSectionId: projection.ownerSectionId, schoolDay: projection.schoolDay };
 }
 
+/**
+ * #1661: whether a stored day-state still describes the student-day's marks.
+ * A day-state goes stale when marks change on the legacy path (the flag was
+ * switched off after day-states were written); a stale one is dropped and
+ * re-seeded from the marks on the next save, never trusted.
+ */
+export function dayStateMatchesMarks(
+  state: Pick<DayState, 'sections'>,
+  marks: Array<{ sectionId: string; status: string; reason?: string }>,
+): boolean {
+  const ids = Object.keys(state.sections);
+  if (ids.length !== marks.length) return false;
+  return marks.every((m) => {
+    const e = state.sections[m.sectionId];
+    return !!e && e.status === m.status && (e.reason?.trim() || undefined) === (m.reason?.trim() || undefined);
+  });
+}
+
 export type LegacyBucket = 'direct_only' | 'multi_attending' | 'inconsistent_derived';
 
 /**

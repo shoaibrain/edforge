@@ -32,6 +32,8 @@ export const feeFrequencyEnum = z.enum([
   'monthly',
   'quarterly',
   'annual',
+  /** #1515: once per term (grading period) of the school's own academic year. Needs the next shared-types publish before the frontend can send it. */
+  'term',
 ]);
 export type FeeFrequency = z.infer<typeof feeFrequencyEnum>;
 
