@@ -60,8 +60,10 @@ import {
 import { ZipWriter } from './export-zip';
 import {
   DATA_EXPORT_KEEP_DAYS,
+  DATA_EXPORT_REQUEST_PREFIX,
   DATA_EXPORT_SK,
   cooldownCutoff,
+  staleBuildingCutoff,
   type DataExportRecord,
   OFFBOARDING_SK,
   addDaysIso,
@@ -420,26 +422,36 @@ function isConditionFailure(err: unknown): boolean {
 }
 
 /**
- * The school's own export. The start is one conditional write: no row, a row
- * started more than 24 hours ago, a failed one, or this same request (an
- * event retry).
+ * The school's own export. It runs only for a request identity recorded in
+ * the tenant's own identity partition. The start is one conditional write: no
+ * row, a row started more than 24 hours ago, a failed one, a `building` one
+ * the function timeout killed, or this same request (an event retry).
  * Losing it means another export holds the window, so nothing runs.
  */
 async function schoolExport(input: OffboardingInput, tenantId: string, now: () => Date): Promise<OffboardingResult> {
   const requestId = typeof input.requestId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.requestId) ? input.requestId : '';
   if (!requestId) throw new Refusal('school-export needs a requestId');
+  const marker = await ddb.send(new GetItemCommand({
+    TableName: IDENTITY_TABLE,
+    Key: { tenantId: { S: tenantId }, entityKey: { S: `${DATA_EXPORT_REQUEST_PREFIX}${requestId}` } },
+    ConsistentRead: true,
+  }));
+  if (!marker.Item) throw new Refusal('no matching data export request for this tenant');
   const startedAt = now().toISOString();
   const building: DataExportRecord = {
     pk: tenantId, sk: DATA_EXPORT_SK, state: 'building', requestId,
-    requestedBy: auditText(input.requestedBy, 'TenantAdmin'), startedAt, updatedAt: startedAt,
+    requestedBy: auditText(marker.Item.requestedBy?.S, 'TenantAdmin'), startedAt, updatedAt: startedAt,
   };
   try {
     await ddb.send(new PutItemCommand({
       TableName: PLATFORM_TABLE,
       Item: marshall(building),
-      ConditionExpression: 'attribute_not_exists(pk) OR startedAt < :cutoff OR requestId = :rid OR #s = :failed',
+      ConditionExpression: 'attribute_not_exists(pk) OR startedAt < :cutoff OR requestId = :rid OR #s = :failed OR (#s = :building AND startedAt < :stale)',
       ExpressionAttributeNames: { '#s': 'state' },
-      ExpressionAttributeValues: { ':cutoff': { S: cooldownCutoff(now()) }, ':rid': { S: requestId }, ':failed': { S: 'failed' } },
+      ExpressionAttributeValues: {
+        ':cutoff': { S: cooldownCutoff(now()) }, ':rid': { S: requestId }, ':failed': { S: 'failed' },
+        ':building': { S: 'building' }, ':stale': { S: staleBuildingCutoff(now()) },
+      },
     }));
   } catch (err) {
     if (isConditionFailure(err)) throw new Refusal('a data export was already started in the last 24 hours');
