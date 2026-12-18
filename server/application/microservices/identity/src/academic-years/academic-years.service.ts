@@ -191,7 +191,7 @@ export class AcademicYearsService {
     const sameYear = (await this.yearRows(
       await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken), schoolId, context, true,
     )).find((y) => y.startDate === startDate && y.endDate === endDate && sameName(y.name, createDto.name));
-    if (sameYear) return { ...this.toAcademicYearResponse(sameYear), alreadyExisted: true };
+    if (sameYear) return { ...(await this.yearResponse(sameYear, context)), alreadyExisted: true };
 
     // S0.12: reject AYs with date ranges that overlap an existing AY for
     // this school. Two AYs can have OVERLAPPING STATUSES during the
@@ -303,7 +303,7 @@ export class AcademicYearsService {
       ],
     });
 
-    return this.toAcademicYearResponse(academicYear);
+    return this.yearResponse(academicYear, context);
   }
 
   /**
@@ -325,7 +325,7 @@ export class AcademicYearsService {
       throw new NotFoundException('Academic year not found');
     }
 
-    return this.toAcademicYearResponse(year);
+    return this.yearResponse(year, context);
   }
 
   /**
@@ -354,7 +354,7 @@ export class AcademicYearsService {
       });
     }
 
-    return this.toAcademicYearResponse(current);
+    return this.yearResponse(current, context);
   }
 
   /**
@@ -379,7 +379,8 @@ export class AcademicYearsService {
       },
     );
 
-    return { ...result, items: result.items.map(y => this.toAcademicYearResponse(y)) };
+    const showBs = await this.showsBsDates(context);
+    return { ...result, items: result.items.map(y => this.toAcademicYearResponse(y, showBs)) };
   }
 
   /**
@@ -474,7 +475,7 @@ export class AcademicYearsService {
     }
 
     if (updates.length === 0) {
-      return this.toAcademicYearResponse(year);
+      return this.yearResponse(year, context);
     }
 
     updates.push('updatedAt = :updatedAt', 'updatedBy = :updatedBy', '#version = #version + :inc');
@@ -504,7 +505,7 @@ export class AcademicYearsService {
 
     this.logger.log(`Academic year updated: ${yearId}`);
 
-    return this.toAcademicYearResponse(updatedYear);
+    return this.yearResponse(updatedYear, context);
   }
 
   /**
@@ -558,7 +559,7 @@ export class AcademicYearsService {
     });
 
     this.logger.log(`Academic year ${yearId} marked enrollmentsClosedAt=${closedAt}`);
-    return this.toAcademicYearResponse(updatedYear);
+    return this.yearResponse(updatedYear, context);
   }
 
   /**
@@ -748,7 +749,7 @@ export class AcademicYearsService {
       await this.lockWorkspaceAfterActivation(schoolId, yearId, context);
     }
 
-    return this.toAcademicYearResponse(updatedYear);
+    return this.yearResponse(updatedYear, context);
   }
 
   /**
@@ -882,7 +883,7 @@ export class AcademicYearsService {
 
     this.logger.log(`Academic year ${yearId} set as current for school ${schoolId}`);
 
-    return this.toAcademicYearResponse(updatedYear);
+    return this.yearResponse(updatedYear, context);
   }
 
   /** Every academic-year row of the school (terms and holidays share the prefix), all pages. */
@@ -2661,8 +2662,28 @@ export class AcademicYearsService {
   // Response Mappers
   // ============================================
 
-  private toAcademicYearResponse(year: AcademicYear): AcademicYearResponseDto {
-    const bs = this.computeBsDatesOnRead(year);
+  /**
+   * Whether this tenant shows Bikram Sambat dates. A gregorian tenant's years
+   * carry no computed BS dates; a stored hint is still returned as written.
+   * An unreadable setting keeps the earlier behaviour (computed BS).
+   */
+  private async showsBsDates(context: RequestContext): Promise<boolean> {
+    try {
+      const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+      const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, context.tenantId, EntityKeyBuilder.workspaceSettings());
+      const regional = typeof settings?.regional === 'string' ? JSON.parse(settings.regional) : settings?.regional;
+      return regional?.defaultCalendarSystem ? regional.defaultCalendarSystem === 'bikram_sambat' : true;
+    } catch {
+      return true;
+    }
+  }
+
+  private async yearResponse(year: AcademicYear, context: RequestContext): Promise<AcademicYearResponseDto> {
+    return this.toAcademicYearResponse(year, await this.showsBsDates(context));
+  }
+
+  private toAcademicYearResponse(year: AcademicYear, computeBs = true): AcademicYearResponseDto {
+    const bs = this.computeBsDatesOnRead(year, computeBs);
     return {
       yearId: year.yearId,
       schoolId: year.schoolId,
@@ -2688,7 +2709,7 @@ export class AcademicYearsService {
    *   2. Computed from year.startDate / year.endDate via gregorianToBs
    *   3. undefined (BS year out of supported range or conversion error)
    */
-  private computeBsDatesOnRead(year: AcademicYear): {
+  private computeBsDatesOnRead(year: AcademicYear, computeBs = true): {
     startDateBS?: string;
     endDateBS?: string;
   } {
@@ -2696,6 +2717,7 @@ export class AcademicYearsService {
       `${bs.year}/${String(bs.month).padStart(2, '0')}/${String(bs.day).padStart(2, '0')}`;
     let startDateBS = year.startDateBS;
     let endDateBS = year.endDateBS;
+    if (!computeBs) return { startDateBS, endDateBS };
     try {
       if (!startDateBS && year.startDate) startDateBS = fmt(gregorianToBs(year.startDate));
       if (!endDateBS && year.endDate) endDateBS = fmt(gregorianToBs(year.endDate));
