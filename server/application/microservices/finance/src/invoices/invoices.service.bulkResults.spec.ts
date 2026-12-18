@@ -125,6 +125,7 @@ describe('InvoicesService.bulkPreview — duplicates', () => {
       expect.objectContaining({ billingPeriod: 'First Term' }),
       ctx,
       expect.any(Map),
+      undefined,
     );
   });
 

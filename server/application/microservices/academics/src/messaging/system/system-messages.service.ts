@@ -1,0 +1,276 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
+import { academicFlagOn, decodeKey } from '@app/common-utils';
+import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
+import { EntityKeyBuilder } from '../../common/entities/base.entity';
+import {
+  MAX_FANOUT_RECIPIENTS, MessagingQueue, fanoutItem, fanoutTransactPut, isPartyKey,
+  type ChannelAdapter, type ChannelOutcome, type DeliveryChannel, type DeliveryTarget,
+} from '../delivery/message-delivery';
+
+/**
+ * #1798 slice 3 — system messages: one-way notes from the platform or a
+ * school process (a Today nudge, a bus alert, a reminder) to families,
+ * students or staff. A send writes the message row and ONE fan-out item in
+ * one transaction; the delivery spine reaches each person in chunks, and the
+ * `in_app` channel writes that person's inbox row. Nobody can reply to a
+ * system message: replies happen in threads.
+ *
+ * Other modules call `send()` in process with their verified context (the
+ * request context or the job item), never a tenant read from a header. `dedupeKey` makes a send
+ * idempotent per source: the same (source, dedupeKey) writes once and later
+ * calls answer `duplicate`. With `acadSystemMessages` off for the tenant,
+ * nothing is written and the answer is `disabled`.
+ */
+export const SYSTEM_MESSAGE_CATEGORIES = ['attendance', 'transport', 'reminder', 'notice', 'billing', 'general'] as const;
+export type SystemMessageCategory = (typeof SYSTEM_MESSAGE_CATEGORIES)[number];
+export const SYSTEM_MESSAGE_CHANNELS = ['in_app', 'push', 'whatsapp'] as const satisfies readonly DeliveryChannel[];
+export type SystemMessageChannel = (typeof SYSTEM_MESSAGE_CHANNELS)[number];
+export const SYSTEM_TITLE_MAX = 120;
+export const SYSTEM_BODY_MAX = 1000;
+export const SYSTEM_INBOX_PAGE = 50;
+/** Message and inbox rows expire this long after they are written (DynamoDB TTL). */
+export const SYSTEM_MESSAGE_RETENTION_DAYS = 400;
+const expiresAt = (iso: string) => Math.floor(Date.parse(iso) / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400;
+
+export interface SystemMessageInput {
+  schoolId: string;
+  /** Who sends, e.g. `today.nudge` or `transport.bus_alert`: lower case, dots and underscores. */
+  source: string;
+  /** Unique per source for one logical message, e.g. `{routeId}:{date}:late`. */
+  dedupeKey: string;
+  category: SystemMessageCategory;
+  /** Party keys: `guardian:{userId}`, `student:{studentId}`, `staff:{staffId}`. */
+  recipients: string[];
+  title: string;
+  body: string;
+  /** An in-app path such as `/transport/routes/{id}`; never another site. */
+  link?: string;
+  channels?: SystemMessageChannel[];
+  /** Hold delivery until then (quiet hours); the outbox sweep sends it. */
+  notBefore?: Date;
+}
+
+export type SystemSendStatus = 'queued' | 'duplicate' | 'disabled';
+export interface SystemSendResult { status: SystemSendStatus; sendId: string; recipients: number }
+
+export interface SystemMessageEntity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'SYS_MSG';
+  schoolId: string;
+  sendId: string;
+  source: string;
+  category: SystemMessageCategory;
+  title: string;
+  body: string;
+  link?: string;
+  channels: SystemMessageChannel[];
+  recipientCount: number;
+  createdAt: string;
+  notBefore?: string;
+  ttl: number;
+}
+
+export interface SystemInboxEntity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'SYS_INBOX';
+  party: string;
+  schoolId: string;
+  sendId: string;
+  deliveredAt: string;
+  readAt?: string;
+  ttl: number;
+}
+
+export interface SystemInboxItem {
+  sendId: string;
+  category: SystemMessageCategory;
+  title: string;
+  body: string;
+  link?: string;
+  deliveredAt: string;
+  readAt?: string;
+}
+
+/** The verified caller: a request context or a job item. */
+export interface SystemMessageContext { tenantId: string }
+
+export class SystemMessageError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
+
+const SOURCE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/;
+const LINK_RE = /^\/(?!\/)[A-Za-z0-9\-._~/?=&%#]{0,300}$/;
+const ALLOWED_PARTIES = /^(guardian|student|staff|family):/;
+const SEND_ID_RE = /^[0-9a-f]{32}$/;
+
+/** The send's id: the same (tenant, school, source, dedupeKey) always gives the same id. */
+export function systemSendId(tenantId: string, schoolId: string, source: string, dedupeKey: string): string {
+  return createHash('sha256').update(`${tenantId}\u0000${schoolId}\u0000${source}\u0000${dedupeKey}`).digest('hex').slice(0, 32);
+}
+
+/** Drops control characters other than tab, newline and carriage return. */
+const clean = (s: string) => [...s].filter((c) => {
+  const n = c.charCodeAt(0);
+  return !((n < 0x20 && n !== 0x09 && n !== 0x0a && n !== 0x0d) || n === 0x7f);
+}).join('').trim();
+
+export function validateSystemMessage(input: SystemMessageInput): void {
+  const bad = (code: string, msg: string) => { throw new SystemMessageError(code, msg); };
+  if (!input.schoolId) bad('SYSTEM_MESSAGE_SCHOOL_REQUIRED', 'schoolId is required');
+  if (!SOURCE_RE.test(input.source ?? '')) bad('SYSTEM_MESSAGE_SOURCE_INVALID', 'source must look like `area.kind`');
+  if (!input.dedupeKey || input.dedupeKey.length > 200) bad('SYSTEM_MESSAGE_DEDUPE_INVALID', 'dedupeKey is required, at most 200 characters');
+  if (!(SYSTEM_MESSAGE_CATEGORIES as readonly string[]).includes(input.category)) bad('SYSTEM_MESSAGE_CATEGORY_INVALID', 'unknown category');
+  const title = clean(input.title ?? '');
+  const body = clean(input.body ?? '');
+  if (!title || title.length > SYSTEM_TITLE_MAX) bad('SYSTEM_MESSAGE_TITLE_INVALID', `title is required, at most ${SYSTEM_TITLE_MAX} characters`);
+  if (!body || body.length > SYSTEM_BODY_MAX) bad('SYSTEM_MESSAGE_BODY_INVALID', `body is required, at most ${SYSTEM_BODY_MAX} characters`);
+  if (input.link !== undefined && !LINK_RE.test(input.link)) bad('SYSTEM_MESSAGE_LINK_INVALID', 'link must be an in-app path starting with a single /');
+  const recipients = input.recipients ?? [];
+  if (recipients.length === 0) bad('SYSTEM_MESSAGE_NO_RECIPIENTS', 'at least one recipient');
+  if (new Set(recipients).size > MAX_FANOUT_RECIPIENTS) bad('SYSTEM_MESSAGE_TOO_MANY_RECIPIENTS', `at most ${MAX_FANOUT_RECIPIENTS} recipients`);
+  if (!recipients.every((r) => isPartyKey(r) && ALLOWED_PARTIES.test(r))) bad('SYSTEM_MESSAGE_RECIPIENT_INVALID', 'recipients must be guardian:, student:, staff: or family: party keys');
+  const channels = input.channels ?? ['in_app'];
+  if (channels.length === 0 || !channels.every((c) => (SYSTEM_MESSAGE_CHANNELS as readonly string[]).includes(c))) bad('SYSTEM_MESSAGE_CHANNEL_INVALID', 'channels are in_app, push or whatsapp');
+  if (recipients.some((r) => r.startsWith('family:')) && channels.some((c) => c !== 'whatsapp')) bad('SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', 'a family: recipient can only be reached on whatsapp');
+}
+
+function cancelledByCondition(err: unknown): boolean {
+  const e = err as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | null;
+  return e?.name === 'TransactionCanceledException' && (e.CancellationReasons ?? []).some((r) => r?.Code === 'ConditionalCheckFailed');
+}
+
+@Injectable()
+export class SystemMessagesService {
+  private readonly logger = new Logger(SystemMessagesService.name);
+
+  /** Replaced in tests. */
+  queue = new MessagingQueue();
+
+  constructor(private readonly ddb: DynamoDBClientService) {}
+
+  /** Queues one system message. Throws `SystemMessageError` on a bad input. */
+  async send(context: SystemMessageContext, input: SystemMessageInput, now: Date = new Date()): Promise<SystemSendResult> {
+    const tenantId = context?.tenantId;
+    if (!tenantId) throw new SystemMessageError('SYSTEM_MESSAGE_TENANT_REQUIRED', 'tenantId is required');
+    validateSystemMessage(input);
+    const recipients = [...new Set(input.recipients)];
+    const sendId = systemSendId(tenantId, input.schoolId, input.source, input.dedupeKey);
+    if (!(await academicFlagOn('acadSystemMessages', context.tenantId))) {
+      return { status: 'disabled', sendId, recipients: 0 };
+    }
+    const channels: SystemMessageChannel[] = [...new Set<SystemMessageChannel>(input.channels ?? ['in_app'])];
+    const notBefore = input.notBefore && input.notBefore > now ? input.notBefore : undefined;
+    const message: SystemMessageEntity = {
+      tenantId,
+      entityKey: EntityKeyBuilder.systemMessage(input.schoolId, sendId),
+      entityType: 'SYS_MSG',
+      schoolId: input.schoolId,
+      sendId,
+      source: input.source,
+      category: input.category,
+      title: clean(input.title),
+      body: clean(input.body),
+      ...(input.link ? { link: input.link } : {}),
+      channels,
+      recipientCount: recipients.length,
+      createdAt: now.toISOString(),
+      ...(notBefore ? { notBefore: notBefore.toISOString() } : {}),
+      ttl: expiresAt(now.toISOString()),
+    };
+    const item = fanoutItem(tenantId, { schoolId: input.schoolId, sendRef: `send:${sendId}`, recipients, channels }, now, notBefore);
+    const table = this.ddb.getTableName();
+    try {
+      await this.ddb.transactWrite(this.ddb.getSystemClient(), [
+        { Put: { TableName: table, Item: message, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        fanoutTransactPut(table, item),
+      ]);
+    } catch (err) {
+      if (cancelledByCondition(err)) return { status: 'duplicate', sendId, recipients: recipients.length };
+      throw err;
+    }
+    await this.queue.dispatch(item, now);
+    this.logger.log({ action: 'system_message.queued', source: input.source, category: input.category, sendId, recipients: recipients.length, channels, deferred: !!notBefore });
+    return { status: 'queued', sendId, recipients: recipients.length };
+  }
+
+  /** One person's system messages at a school, newest first. */
+  async inbox(tenantId: string, party: string, schoolId: string, cursor?: string): Promise<{ items: SystemInboxItem[]; cursor?: string }> {
+    const client = this.ddb.getSystemClient();
+    const prefix = EntityKeyBuilder.systemInboxPrefix(party, schoolId);
+    const start = decodeKey(cursor);
+    if (start && (start.tenantId !== tenantId || typeof start.entityKey !== 'string' || !start.entityKey.startsWith(prefix))) {
+      throw new SystemMessageError('SYSTEM_INBOX_CURSOR_INVALID', 'cursor does not belong to this inbox');
+    }
+    const page = await this.ddb.query<SystemInboxEntity>(client, tenantId, prefix, undefined, undefined, undefined, SYSTEM_INBOX_PAGE, start);
+    const keys = [...new Set(page.items.map((i) => i.sendId))].map((sendId) => ({ tenantId, entityKey: EntityKeyBuilder.systemMessage(schoolId, sendId) }));
+    const messages = new Map((await this.ddb.batchGetItems<SystemMessageEntity>(client, keys)).map((m) => [m.sendId, m]));
+    const items: SystemInboxItem[] = [];
+    for (const row of page.items) {
+      const m = messages.get(row.sendId);
+      if (!m) continue;
+      items.push({ sendId: m.sendId, category: m.category, title: m.title, body: m.body, ...(m.link ? { link: m.link } : {}), deliveredAt: row.deliveredAt, ...(row.readAt ? { readAt: row.readAt } : {}) });
+    }
+    return { items, ...(page.hasMore && page.lastEvaluatedKey ? { cursor: page.lastEvaluatedKey } : {}) };
+  }
+
+  /** Marks one inbox row read; false when the person has no such row. Idempotent. */
+  async markRead(tenantId: string, party: string, schoolId: string, sendId: string, deliveredAt: string, now: Date = new Date()): Promise<boolean> {
+    if (!SEND_ID_RE.test(sendId) || Number.isNaN(Date.parse(deliveredAt))) return false;
+    try {
+      await this.ddb.updateItem(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.systemInbox(party, schoolId, deliveredAt, sendId),
+        'SET readAt = if_not_exists(readAt, :at)', { ':at': now.toISOString() }, 'attribute_exists(entityKey)');
+      return true;
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'ConditionalCheckFailedException') return false;
+      throw err;
+    }
+  }
+}
+
+/**
+ * The `in_app` channel for system messages: writes the person's inbox row.
+ * Thread messages (`conv:`) keep their own inbox links, so they are skipped.
+ */
+export class SystemInboxAdapter implements ChannelAdapter {
+  readonly channel = 'in_app' as const;
+
+  constructor(
+    private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getTableName'>,
+    private readonly now: () => Date = () => new Date(),
+    private readonly backoffMs = 100,
+  ) {}
+
+  async deliver(target: DeliveryTarget): Promise<ChannelOutcome> {
+    if (!target.sendRef.startsWith('send:')) return { status: 'skipped', reason: 'not_a_system_message' };
+    if (target.party.startsWith('family:')) return { status: 'skipped', reason: 'whatsapp_only' };
+    const sendId = target.sendRef.slice('send:'.length);
+    const deliveredAt = this.now().toISOString();
+    const row: SystemInboxEntity = {
+      tenantId: target.tenantId,
+      entityKey: EntityKeyBuilder.systemInbox(target.party, target.schoolId, deliveredAt, sendId),
+      entityType: 'SYS_INBOX',
+      party: target.party,
+      schoolId: target.schoolId,
+      sendId,
+      deliveredAt,
+      ttl: expiresAt(deliveredAt),
+    };
+    // The person's marker is already claimed, so a chunk retry would skip
+    // them: retry the inbox write here before recording a failure.
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.ddb.getSystemClient().send(new PutCommand({ TableName: this.ddb.getTableName(), Item: row }));
+        return { status: 'sent' };
+      } catch (err) {
+        lastError = err;
+        await new Promise((r) => setTimeout(r, this.backoffMs * 2 ** attempt));
+      }
+    }
+    throw lastError;
+  }
+}

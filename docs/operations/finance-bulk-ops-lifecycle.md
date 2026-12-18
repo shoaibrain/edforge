@@ -111,7 +111,7 @@ ORDER BY requestdatetime DESC;
 SELECT DISTINCT remoteip
 FROM   pdfs_access_logs
 WHERE  operation = 'REST.GET.OBJECT'
-  AND  key LIKE 'tenants/21aea5da-511f-4dfa-a6f2-6971f63a719f/%'
+  AND  key LIKE 'tenants/11111111-1111-4111-8111-000000000003/%'
   AND  substr(requestdatetime, 1, 11) = date_format(current_date, '%d/%b/%Y');
 ```
 

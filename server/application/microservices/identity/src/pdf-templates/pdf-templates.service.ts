@@ -34,12 +34,32 @@
  *   - Reads use the tenant-scoped credentials from `DynamoDBClientService`.
  */
 
-import { Injectable, Logger, BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { v4 as uuid } from 'uuid';
+import { academicFlagOn } from '@app/common-utils';
+import type { RestorePdfTemplateRequest, SavePdfTemplateRequest } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { AuditedWriteService } from '../common/services/audited-write.service';
 import { EntityKeyBuilder, RequestContext } from '../common/entities/base.entity';
 import type { Tenant } from '../common/entities/tenant.entity';
-import { getDescriptor, hasDescriptor, type DocType } from '@aibrains/pdf-renderer';
-import { PdfTemplate, PdfTemplateCurrentResponse } from './pdf-templates.types';
+import type { School } from '../common/entities/school.entity';
+import { DOC_TYPES, isDocType, templateDefaultsFor, type Archetype, type DocType } from '@aibrains/pdf-renderer';
+import {
+  PdfTemplate,
+  PdfTemplateCurrentResponse,
+  PdfTemplateVersion,
+  PdfTemplateVersionsResponse,
+} from './pdf-templates.types';
+
+/** How many versions the history lists, newest first. */
+export const PDF_TEMPLATE_VERSIONS_LISTED = 50;
 
 /**
  * V1 always passes `en-US` to descriptor.defaults. See file header.
@@ -52,7 +72,10 @@ const DEFAULT_LOCALE = 'en-US';
 export class PdfTemplatesService {
   private readonly logger = new Logger(PdfTemplatesService.name);
 
-  constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
+  constructor(
+    private readonly dynamoDBClient: DynamoDBClientService,
+    private readonly auditedWrite: AuditedWriteService,
+  ) {}
 
   /**
    * Resolve the current template for a (school, docType).
@@ -65,8 +88,8 @@ export class PdfTemplatesService {
    * is intentionally permissive on schoolId. The metadata read below is
    * tenant-level, not school-level.
    *
-   * @throws BadRequestException — if `docType` is not a known descriptor
-   *   (registered via `getDescriptor(...)` on the renderer side).
+   * @throws BadRequestException — if `docType` is not one of `DOC_TYPES`.
+   *   A type with no descriptor gets `genericTemplateDefaults`.
    * @throws NotFoundException   — if the **tenant METADATA row** is missing
    *   (errorCode `TENANT_METADATA_NOT_FOUND`). This indicates a deeply
    *   mis-provisioned tenant or a tampered JWT — never a non-existent
@@ -77,17 +100,7 @@ export class PdfTemplatesService {
     docType: string,
     context: RequestContext,
   ): Promise<PdfTemplateCurrentResponse> {
-    // Validate docType up-front so a typo returns 400 cleanly rather than
-    // a confusing "no descriptor" deep-stack error from `getDescriptor`.
-    if (!hasDescriptor(docType as DocType)) {
-      throw new BadRequestException({
-        errorCode: 'PDF_TEMPLATE_UNKNOWN_DOC_TYPE',
-        message:
-          `Unknown docType '${docType}'. Known: see GET /pdf-templates ` +
-          `(future endpoint) or the registry in @aibrains/pdf-renderer.`,
-      });
-    }
-    const typedDocType = docType as DocType;
+    const typedDocType = this.docTypeOf(docType);
 
     const client = await this.dynamoDBClient.getClient(
       context.tenantId,
@@ -139,16 +152,14 @@ export class PdfTemplatesService {
         source: 'persisted',
         templateId: persisted.templateId,
         configVersion: persisted.configVersion,
+        updatedAt: persisted.updatedAt,
       };
     }
 
     // Lazy-default path: compute descriptor defaults for this archetype.
     // No DDB write — the row only exists after explicit operator save in C.2.x.
-    const archetype = (tenant.archetype ?? 'GENERIC') as Parameters<
-      ReturnType<typeof getDescriptor>['defaults']
-    >[0];
-    const descriptor = getDescriptor(typedDocType);
-    const defaults = descriptor.defaults(archetype, DEFAULT_LOCALE);
+    const archetype = (tenant.archetype ?? 'GENERIC') as Archetype;
+    const defaults = templateDefaultsFor(typedDocType, archetype, DEFAULT_LOCALE);
 
     this.logger.debug(
       `Lazy-default template for schoolId=${schoolId} docType=${typedDocType} ` +
@@ -160,5 +171,203 @@ export class PdfTemplatesService {
       templateConfig: defaults as unknown as Record<string, unknown>,
       source: 'default',
     };
+  }
+
+  /**
+   * Save a school's template for one document type as a new version.
+   * `expectedConfigVersion` is the version the editor started from (0 for a
+   * school with none); a save over a newer version answers 409 with the
+   * current version, so two editors never overwrite each other. The CURRENT
+   * row and the immutable VERSION row are written in one transaction.
+   */
+  async saveTemplate(
+    schoolId: string,
+    docType: string,
+    body: SavePdfTemplateRequest,
+    context: RequestContext,
+    restoredFrom?: number,
+  ): Promise<PdfTemplateCurrentResponse> {
+    const typedDocType = this.docTypeOf(docType);
+    await this.assertSchoolPaperOn(context.tenantId);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const [school, current] = await Promise.all([
+      this.dynamoDBClient.getItem<School>(client, context.tenantId, EntityKeyBuilder.school(schoolId)),
+      this.dynamoDBClient.getItem<PdfTemplate>(client, context.tenantId, EntityKeyBuilder.pdfTemplateCurrent(schoolId, typedDocType)),
+    ]);
+    if (!school) {
+      throw new NotFoundException({ errorCode: 'SCHOOL_NOT_FOUND', message: `School ${schoolId} not found` });
+    }
+    const currentVersion = current?.configVersion ?? 0;
+    if (currentVersion !== body.expectedConfigVersion) this.conflict(currentVersion);
+
+    const now = new Date().toISOString();
+    const configVersion = currentVersion + 1;
+    const templateId = current?.templateId ?? uuid();
+    const templateConfig = body.templateConfig as Record<string, unknown>;
+    const note = body.note;
+    const currentRow: PdfTemplate = {
+      tenantId: context.tenantId,
+      entityKey: EntityKeyBuilder.pdfTemplateCurrent(schoolId, typedDocType),
+      entityType: 'PDF_TEMPLATE_CURRENT',
+      schoolId,
+      docType: typedDocType,
+      templateId,
+      templateConfig,
+      configVersion,
+      ...(note ? { note } : {}),
+      ...(restoredFrom ? { restoredFrom } : {}),
+      createdAt: current?.createdAt ?? now,
+      createdBy: current?.createdBy ?? context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: (current?.version ?? 0) + 1,
+    };
+    const versionRow: PdfTemplateVersion = {
+      tenantId: context.tenantId,
+      entityKey: EntityKeyBuilder.pdfTemplateVersion(schoolId, typedDocType, configVersion),
+      entityType: 'PDF_TEMPLATE_VERSION',
+      schoolId,
+      docType: typedDocType,
+      templateId,
+      templateConfig,
+      configVersion,
+      ...(note ? { note } : {}),
+      ...(restoredFrom ? { restoredFrom } : {}),
+      createdAt: now,
+      createdBy: context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: 1,
+    };
+    const tableName = this.dynamoDBClient.getTableName();
+    try {
+      await this.dynamoDBClient.transactWrite(client, [
+        {
+          Put: {
+            TableName: tableName,
+            Item: currentRow,
+            ConditionExpression: current
+              ? '#configVersion = :expected'
+              : 'attribute_not_exists(entityKey)',
+            ...(current
+              ? { ExpressionAttributeNames: { '#configVersion': 'configVersion' }, ExpressionAttributeValues: { ':expected': currentVersion } }
+              : {}),
+          },
+        },
+        { Put: { TableName: tableName, Item: versionRow, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ]);
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'TransactionCanceledException') {
+        const latest = await this.dynamoDBClient.getItem<PdfTemplate>(
+          client, context.tenantId, EntityKeyBuilder.pdfTemplateCurrent(schoolId, typedDocType),
+        );
+        this.conflict(latest?.configVersion ?? currentVersion);
+      }
+      throw err;
+    }
+
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'PDF_TEMPLATE',
+      targetEntityId: `${schoolId}#${typedDocType}`,
+      action: current ? 'version_change' : 'create',
+      changes: [
+        { field: 'configVersion', oldValue: current ? currentVersion : null, newValue: configVersion },
+        ...(restoredFrom ? [{ field: 'restoredFrom', oldValue: null, newValue: restoredFrom }] : []),
+      ],
+      reason: note,
+    });
+
+    return {
+      docType: typedDocType,
+      templateConfig,
+      source: 'persisted',
+      templateId,
+      configVersion,
+      updatedAt: now,
+    };
+  }
+
+  /** The saved versions of one document type's template, newest first. */
+  async listVersions(schoolId: string, docType: string, context: RequestContext): Promise<PdfTemplateVersionsResponse> {
+    const typedDocType = this.docTypeOf(docType);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const page = await this.dynamoDBClient.query<PdfTemplateVersion>(
+      client,
+      context.tenantId,
+      EntityKeyBuilder.pdfTemplateVersionPrefix(schoolId, typedDocType),
+      undefined,
+      undefined,
+      undefined,
+      PDF_TEMPLATE_VERSIONS_LISTED,
+      undefined,
+      false,
+    );
+    return {
+      docType: typedDocType,
+      versions: page.items.map((v) => ({
+        configVersion: v.configVersion,
+        templateConfig: v.templateConfig,
+        ...(v.note ? { note: v.note } : {}),
+        ...(v.restoredFrom ? { restoredFrom: v.restoredFrom } : {}),
+        savedAt: v.createdAt,
+        savedBy: v.createdBy,
+      })),
+    };
+  }
+
+  /** Make an earlier version current again, as a new version that records where it came from. */
+  async restoreVersion(
+    schoolId: string,
+    docType: string,
+    configVersion: number,
+    body: RestorePdfTemplateRequest,
+    context: RequestContext,
+  ): Promise<PdfTemplateCurrentResponse> {
+    const typedDocType = this.docTypeOf(docType);
+    if (!Number.isInteger(configVersion) || configVersion < 1) {
+      throw new BadRequestException({ errorCode: 'PDF_TEMPLATE_VERSION_INVALID', message: 'configVersion must be a whole number from 1' });
+    }
+    await this.assertSchoolPaperOn(context.tenantId);
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const old = await this.dynamoDBClient.getItem<PdfTemplateVersion>(
+      client, context.tenantId, EntityKeyBuilder.pdfTemplateVersion(schoolId, typedDocType, configVersion),
+    );
+    if (!old) {
+      throw new NotFoundException({ errorCode: 'PDF_TEMPLATE_VERSION_NOT_FOUND', message: `Version ${configVersion} of ${typedDocType} not found` });
+    }
+    return this.saveTemplate(
+      schoolId,
+      typedDocType,
+      { templateConfig: old.templateConfig as SavePdfTemplateRequest['templateConfig'], expectedConfigVersion: body.expectedConfigVersion, note: `Restored version ${configVersion}` },
+      context,
+      configVersion,
+    );
+  }
+
+  private docTypeOf(docType: string): DocType {
+    if (!isDocType(docType)) {
+      throw new BadRequestException({
+        errorCode: 'PDF_TEMPLATE_UNKNOWN_DOC_TYPE',
+        message: `Unknown docType '${docType}'. Known: ${DOC_TYPES.join(', ')}.`,
+      });
+    }
+    return docType;
+  }
+
+  private conflict(currentConfigVersion: number): never {
+    throw new ConflictException({
+      errorCode: 'PDF_TEMPLATE_VERSION_CONFLICT',
+      message: `This template changed since it was opened; the current version is ${currentConfigVersion}. Reload and save again.`,
+      currentConfigVersion,
+    });
+  }
+
+  private async assertSchoolPaperOn(tenantId: string): Promise<void> {
+    if (await academicFlagOn('acadSchoolPaper', tenantId)) return;
+    throw new ForbiddenException({
+      errorCode: 'SCHOOL_PAPER_DISABLED',
+      message: 'Saving document templates is not switched on for this school yet.',
+    });
   }
 }
