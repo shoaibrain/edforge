@@ -269,7 +269,7 @@ export const FEATURES: readonly Feature[] = [
     write: inquiriesWrite,
   },
   {
-    key: 'inquiry-public-link', step: 'F', title: 'Inquiry public link, follow-up reminders and one-click admit (#1938)', prs: '#2320, #2321, PR 3',
+    key: 'inquiry-public-link', step: 'F', title: 'Inquiry public link, follow-up reminders and one-click admit (#1938)', prs: '#2320, #2321, #2325',
     offCodes: ['INQUIRIES_DISABLED', 'INQUIRY_PUBLIC_LINK_DISABLED'],
     probes: [
       { method: 'GET', path: '/academics/inquiries/public-link', query: school, expect: [200, 409] },
