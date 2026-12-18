@@ -310,6 +310,7 @@ export class BusTrackingService {
         schoolId: trip.schoolId, mutationId: scan.mutationId,
         action: scan.event === 'boarded' ? 'TRANSPORT_STUDENT_BOARDED' : 'TRANSPORT_STUDENT_DROPPED',
         target: { type: 'student', id: studentId }, after: { routeId: trip.routeId, tripId: trip.tripId, direction: trip.direction, at },
+        ttl: rideExpiry(trip.startedAt),
       }]);
       if (outcome !== 'committed') return 'kept';
     } catch (error) {

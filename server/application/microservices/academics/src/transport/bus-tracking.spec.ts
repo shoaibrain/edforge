@@ -320,6 +320,7 @@ describe('boarding scans (C4.7)', () => {
     expect(update.ExpressionAttributeNames['#f']).toBe('boardedAt');
     expect(update.ConditionExpression).toBe('attribute_not_exists(#f) OR #f > :at');
     expect(update.ExpressionAttributeValues[':ttl']).toBe(rideExpiry(live().startedAt));
+    expect(audit.commit.mock.calls[0][3][0].ttl).toBe(rideExpiry(live().startedAt));
     expect(JSON.stringify(items)).not.toMatch(/latitude|longitude/);
     expect(alertsOf.rideRecorded).toHaveBeenCalledWith(expect.anything(), ctx, expect.objectContaining({ tripId: TRIP }), STUDENT, 'boarded', secondsAgo(60));
     expect(events[0]).toMatchObject({ action: 'TRANSPORT_STUDENT_BOARDED', mutationId: M1, target: { type: 'student', id: STUDENT }, after: { tripId: TRIP, direction: 'to_school' } });
