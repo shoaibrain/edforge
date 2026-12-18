@@ -578,7 +578,7 @@ export const createBillingAgreementSchema = z
     terms: agreementTermsSchema,
     coveredFeeTypes: coveredFeeTypesSchema,
     billingFrequency: agreementBillingFrequencySchema,
-    currency: currencyEnum.default('NPR'),
+    currency: currencyEnum.optional(),
     effectiveFrom: dateSchema,
     effectiveTo: dateSchema,
     notes: z.string().max(500).optional(),

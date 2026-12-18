@@ -43,7 +43,7 @@ describe('people audit rows for user writes (CORE-4.B12)', () => {
         actor: { userId: 'admin-user-id', kind: 'user' },
         target: { type: 'USER', id: U },
         subject: { userId: U },
-        before: expect.objectContaining({ status: 'active', email: 'person@x.test', globalRole: 'TenantUser' }),
+        before: expect.objectContaining({ status: 'active', globalRole: 'TenantUser' }),
         after: expect.objectContaining({ status: 'suspended' }),
       }),
     ]);
@@ -52,7 +52,8 @@ describe('people audit rows for user writes (CORE-4.B12)', () => {
   it('a name change is USER_UPDATED', async () => {
     const { users, audit } = setup();
     await users.updateUser(U, { firstName: 'Asmita' } as never, ctx);
-    expect(audit()).toEqual([expect.objectContaining({ action: 'USER_UPDATED', before: expect.objectContaining({ firstName: 'Asha' }), after: expect.objectContaining({ firstName: 'Asmita' }) })]);
+    expect(audit()).toEqual([expect.objectContaining({ action: 'USER_UPDATED', after: expect.objectContaining({ fieldsChanged: ['firstName'] }) })]);
+    expect(JSON.stringify(audit())).not.toMatch(/Asha|Asmita|person@x/);
   });
 
   it('a soft delete records the role it cascades off and the account; re-enabling records both back', async () => {

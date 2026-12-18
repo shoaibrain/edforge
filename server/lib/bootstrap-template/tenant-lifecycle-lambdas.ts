@@ -21,6 +21,8 @@ import type * as sbt from '@cdklabs/sbt-aws';
 import { documentsBucketName } from '../documents/documents-storage';
 import { TENANT_UUID_PATTERN } from './plan-clock';
 
+/** #1981 sibling — identity's event when a TenantAdmin asks for a copy of the school's data. */
+export const DATA_EXPORT_REQUESTED = { source: 'edforge.identity-service', detailType: 'TenantDataExportRequested' } as const;
 /** Platform-table access by the lifecycle functions stays in tenant partitions (bare tenant UUIDs). */
 const tenantPartitions = { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': [TENANT_UUID_PATTERN] } };
 
@@ -109,6 +111,9 @@ export class TenantLifecycleLambdas extends Construct {
     const pdfAssetsBucket = `edforge-pdf-assets-${stack.account}-${stack.region}`;
     const documentsBucket = documentsBucketName(stack.account, stack.region);
     const tenantObjectBuckets = [pdfsBucket, pdfAssetsBucket, documentsBucket];
+    // Report CSVs (IEMIS Flash I/II, student rows) live in the analytics-stack
+    // reporting buckets under `tenant=<tid>/`; school deletion empties them too.
+    const tenantReportBuckets = [`edforge-reports-staging-${stack.account}-${stack.region}`, `edforge-reports-archive-${stack.account}-${stack.region}`];
     const bucketArn = (b: string, key?: string) => `arn:${stack.partition}:s3:::${b}${key === undefined ? '' : `/${key}`}`;
     this.deprovisioner = new lambdaNodejs.NodejsFunction(this, 'Deprovisioner', {
       functionName: TENANT_DEPROVISIONER_FUNCTION_NAME,
@@ -129,6 +134,7 @@ export class TenantLifecycleLambdas extends Construct {
         ANALYTICS_TABLE_NAME: analyticsTables[0],
         USER_SESSION_EVENTS_TABLE_NAME: analyticsTables[1],
         TENANT_OBJECT_BUCKETS: tenantObjectBuckets.join(','),
+        TENANT_REPORT_BUCKETS: tenantReportBuckets.join(','),
         PLATFORM_TABLE_NAME: props.platformTable.name,
       },
     });
@@ -166,8 +172,18 @@ export class TenantLifecycleLambdas extends Construct {
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:GetItem'], resources: [tableArn(props.tableNames.identity)] }));
     this.deprovisioner.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem'],
+        actions: ['dynamodb:Query'],
         resources: [props.tableNames.identity, props.tableNames.academics, props.tableNames.finance].map(tableArn),
+      }),
+    );
+    // The code only deletes. BatchWriteItem also allows puts, so the request may name no attribute but the key:
+    // a put of a key-only row is all that is left, and nothing trusts one. Kept off the Query statement, whose
+    // ProjectionExpression names other attributes.
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:BatchWriteItem'],
+        resources: [props.tableNames.identity, props.tableNames.academics, props.tableNames.finance].map(tableArn),
+        conditions: { 'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['tenantId', 'entityKey'] } },
       }),
     );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['dynamodb:Query', 'dynamodb:BatchWriteItem'], resources: analyticsTables.map(tableArn) }));
@@ -184,20 +200,55 @@ export class TenantLifecycleLambdas extends Construct {
         resources: tenantObjectBuckets.map((b) => `arn:${stack.partition}:s3:::${b}/tenants/*`),
       }),
     );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucketVersions'],
+        resources: tenantReportBuckets.map((b) => bucketArn(b)),
+        conditions: { StringLike: { 's3:prefix': ['tenant=*'] } },
+      }),
+    );
+    this.deprovisioner.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
+        resources: tenantReportBuckets.map((b) => bucketArn(b, 'tenant=*')),
+      }),
+    );
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({ actions: ['sns:DeleteTopic'], resources: [tenantAlertTopicArns] }));
     // #1981 — read the offboarding gate, write the deletion receipt.
     this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({
       actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'], resources: [props.platformTable.arn], conditions: tenantPartitions,
     }));
+    // #1858 B4 — the school's public QR verify rows; each delete is conditioned on the row's tenantId.
+    this.deprovisioner.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['dynamodb:DeleteItem'], resources: [props.platformTable.arn],
+      conditions: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['DOC_VERIFY#*'] } },
+    }));
 
     this.offboarding = this.createOffboarding(props, { pdfsBucket, pdfAssetsBucket, documentsBucket }, provisioningAlertTopicArn, tableArn, bucketArn);
+    // The school's own export: identity puts the request on the SBT bus; the tenant id comes from the caller's verified token there.
+    new events.Rule(this, 'DataExportRule', {
+      ruleName: 'edforge-tenant-data-export',
+      description: `${DATA_EXPORT_REQUESTED.detailType} → ${TENANT_OFFBOARDING_FUNCTION_NAME} (school-export)`,
+      eventBus: bus,
+      eventPattern: { source: [DATA_EXPORT_REQUESTED.source], detailType: [DATA_EXPORT_REQUESTED.detailType], account: [stack.account] },
+      targets: [new targets.LambdaFunction(this.offboarding, {
+        retryAttempts: 2,
+        maxEventAge: cdk.Duration.minutes(15),
+        event: events.RuleTargetInput.fromObject({
+          action: 'school-export',
+          tenantId: events.EventField.fromPath('$.detail.tenantId'),
+          requestId: events.EventField.fromPath('$.detail.requestId'),
+          requestedBy: events.EventField.fromPath('$.detail.requestedBy'),
+        }),
+      })],
+    });
 
     if (props.signup) this.signupProvisioner = this.createSignupProvisioner(props.signup, bus, provisioningAlertTopicArn);
   }
 
   /**
    * #1981 — school offboarding and data export, invoked by the operator
-   * script only (no event rule, no API route, no resource policy). Its role
+   * script, and by one event rule for a school's own copy (school-export). Its role
    * reads the three service tables and the tenant's identity METADATA row,
    * reads and writes offboarding records on the platform table, reads clean
    * documents and branding under `tenants/`, and writes archives only under

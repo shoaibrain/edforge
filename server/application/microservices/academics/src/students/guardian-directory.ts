@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { decodeOffset, encodeKey } from '@app/common-utils';
 import { maskEmail } from '@app/logger';
 import type {
@@ -14,6 +14,8 @@ import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.enti
 import type { Guardian, Student } from '../common/entities/student.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { normaliseEmail, normalisePhone } from './contacts/contact-match';
+import { PeopleTagsService } from '../people-tags/people-tags.service';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 
 const DEFAULT_LIMIT = 50;
 /** Students no longer at the school; their guardians are not listed. */
@@ -124,6 +126,8 @@ export class GuardianDirectoryService {
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
+    @Optional() private readonly peopleTags?: PeopleTagsService,
+    @Optional() private readonly peopleGroups?: PeopleGroupsService,
   ) {}
 
   /**
@@ -141,7 +145,8 @@ export class GuardianDirectoryService {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const roster = await this.roster(client, context.tenantId, schoolId);
     const inScope = scope.type === 'school' ? roster : roster.filter((s) => scope.studentIds?.includes(s.studentId));
-    const current = inScope.filter((s) => !GONE.has(s.status));
+    const narrowTo = await this.studentsInTagsAndGroup(schoolId, query, context);
+    const current = inScope.filter((s) => !GONE.has(s.status) && (!narrowTo || narrowTo.has(s.studentId)));
 
     const fullContact = seesFullContact(scope.role, context.role);
     const all = gatherGuardians(context.tenantId, current)
@@ -153,6 +158,20 @@ export class GuardianDirectoryService {
     const items = all.slice(offset, offset + limit).map((g) => toDirectoryItem(g, fullContact));
     const next = offset + limit < all.length ? offset + limit : undefined;
     return { items, hasMore: next !== undefined, total: all.length, ...(next !== undefined && { lastEvaluatedKey: encodeKey({ o: next }) }) };
+  }
+
+  /** #1948 — the students the tag and group filters keep (both resolved under the caller, today), or undefined with no filter. */
+  private async studentsInTagsAndGroup(schoolId: string, query: GuardianDirectoryQueryDto, context: RequestContext): Promise<Set<string> | undefined> {
+    const tagIds = [...new Set((query.tagId ?? '').split(',').map((t) => t.trim()).filter(Boolean))];
+    if (tagIds.length === 0 && !query.groupId) return undefined;
+    if (!this.peopleTags || !this.peopleGroups) throw new Error('tag and group filters need PeopleTagsModule');
+    let kept: Set<string> | undefined;
+    if (tagIds.length) kept = await this.peopleTags.tagStudentIds(schoolId, tagIds, context);
+    if (query.groupId) {
+      const group = new Set(await this.peopleGroups.resolveGroupStudentIds(schoolId, query.groupId, context));
+      kept = kept ? new Set([...kept].filter((id) => group.has(id))) : group;
+    }
+    return kept;
   }
 
   /** Every student row on the school's roster, every status, every page. */

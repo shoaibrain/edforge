@@ -3,6 +3,7 @@
  * `student` grants. A Teacher granted Parent keeps Teacher, and a
  * Parent+Teacher whose employment ends keeps Parent.
  */
+import { Logger } from '@nestjs/common';
 import { RoleSyncService } from './role-sync.service';
 import { MemoryRoleTable } from './memory-role-table.fixture';
 import type { RoleAssignment } from '../common/entities/role-assignment.entity';
@@ -73,5 +74,42 @@ describe('guardian and student grants (CORE-4.B04)', () => {
     await sync.assignSchoolRole(U, S, 'Student', ctx, 'student-9');
     expect(state(row())).toEqual({ isActive: true, role: 'Student', roles: ['Student'], grants: ['Student:student:student-9'] });
   });
-});
 
+  it('linked to two children then unlinked from the first: Parent stays, holding only the second child', async () => {
+    const { sync, row } = setup();
+    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-1');
+    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-2');
+    const unlinkedAt = new Date(Date.now() + 1000).toISOString();
+    await expect(sync.endGuardianGrant(U, S, 'student-1', 1, unlinkedAt, ctx)).resolves.toBe('kept');
+    expect(state(row())).toEqual({ isActive: true, role: 'Parent', roles: ['Parent'], grants: ['Parent:guardian:student-2'] });
+  });
+
+  it('a failed grant write is thrown, not swallowed (parent-accounts answers PARENT_ROLE_WRITE_FAILED; consumers retry)', async () => {
+    const table = new MemoryRoleTable();
+    jest.spyOn(table, 'getItem').mockRejectedValueOnce(new Error('ddb down'));
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    await expect(new RoleSyncService(table as never).assignSchoolRole(U, S, 'Parent', ctx, 'student-1')).rejects.toThrow('ddb down');
+  });
+
+  it('an unlink leaves a marker even with no grant to end; only a link made after it grants', async () => {
+    const { sync, row } = setup();
+    const linkedAt = '2026-01-01T00:00:00.000Z';
+    const unlinkedAt = '2026-01-01T00:00:05.000Z';
+    await expect(sync.guardianEndedSince(U, S, 'student-1', linkedAt, ctx)).resolves.toBe(false);
+    await expect(sync.endGuardianGrant(U, S, 'student-1', 0, unlinkedAt, ctx)).resolves.toBe('none');
+    expect(row()).toBeUndefined();
+    await expect(sync.guardianEndedSince(U, S, 'student-1', linkedAt, ctx)).resolves.toBe(true);
+    await expect(sync.guardianEndedSince(U, S, 'student-2', linkedAt, ctx)).resolves.toBe(false);
+    await expect(sync.guardianEndedSince(U, S, 'student-1', '2026-01-01T00:00:09.000Z', ctx)).resolves.toBe(false);
+  });
+
+  it('revoking a late grant ends only that child\'s grant and keeps the other child\'s', async () => {
+    const { sync, row } = setup();
+    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-1');
+    await sync.assignSchoolRole(U, S, 'Parent', ctx, 'student-2');
+    await expect(sync.revokeGuardianGrant(U, S, 'student-1', ctx)).resolves.toBe('kept');
+    expect(state(row()).grants).toEqual(['Parent:guardian:student-2']);
+    await expect(sync.revokeGuardianGrant(U, S, 'student-2', ctx)).resolves.toBe('removed');
+    expect(row().isActive).toBe(false);
+  });
+});

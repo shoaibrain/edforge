@@ -3,7 +3,7 @@
  *
  * Pre-conditions (verified manually before running):
  *   - The 2083 AY exists and its calendar has been generated (364 days, 27 holidays)
- *   - JWT in /tmp/dev-jwt.txt is fresh + valid (custom:tenantId 21aea5da-...)
+ *   - JWT in /tmp/dev-jwt.txt is fresh + valid (custom:tenantId matches the target tenant)
  *
  * What this script does:
  *   1. Confirms the 2083 AY exists.
@@ -13,26 +13,28 @@
  *   4. Prints exact dates the operator should navigate to in the UI to see
  *      the orange day-cells.
  *
- * Hard-rejects the real-prod Saraswati schoolId.
+ * Hard-rejects any schoolId listed in EDFORGE_PROTECTED_SCHOOL_IDS.
  *
- * Run:  npx ts-node scripts/smoke-tests/s1-tier2-seed-exam-window-2083.ts
+ * Run:  SMOKE_BASE_URL=... SCHOOL_ID=<school-id> ACADEMIC_YEAR_ID=<ay-id> \
+ *       EDFORGE_PROTECTED_SCHOOL_IDS=<id,id> npx ts-node scripts/smoke-tests/s1-tier2-seed-exam-window-2083.ts
  */
 
+import { requireApiBase } from './lib/api-base';
+import { requireEnv, requireEnvList } from './lib/require-env';
 import axios from 'axios';
 import type { AxiosError } from 'axios';
 import * as fs from 'fs';
 
 const BASE_URL =
-  process.env.SMOKE_BASE_URL ||
-  'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+  requireApiBase('SMOKE_BASE_URL');
 const JWT_PATH = process.env.SMOKE_JWT_PATH || '/tmp/dev-jwt.txt';
 
-const SCHOOL_ID: string = '4209e3d8-d2e2-4e0e-9961-790341c264f4'; // dev-pabson-primary Saraswati
-const REAL_PROD_SARASWATI: string = '61a247a4-44d6-4fc0-a414-062fd4d7e694';
-const AY_2083_ID = '0167de00-cc49-476b-9654-ef98a8cf9014';
+const PROTECTED_SCHOOL_IDS = requireEnvList('EDFORGE_PROTECTED_SCHOOL_IDS', 'the production school ids that must never be touched');
+const SCHOOL_ID: string = requireEnv('SCHOOL_ID');
+const AY_2083_ID = requireEnv('ACADEMIC_YEAR_ID');
 
-if (SCHOOL_ID === REAL_PROD_SARASWATI) {
-  console.error('FATAL: would not target real-prod Saraswati.');
+if (PROTECTED_SCHOOL_IDS.includes(SCHOOL_ID)) {
+  console.error('FATAL: would not target a protected production school.');
   process.exit(2);
 }
 if (!fs.existsSync(JWT_PATH)) {

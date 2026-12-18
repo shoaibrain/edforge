@@ -18,6 +18,7 @@ import {
   ConflictException,
   ForbiddenException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ResolveSchoolDayDto } from '@aibrains/shared-types';
 import { expectedAbsenceStanding, measureAbsence } from './absence-measure';
@@ -80,9 +81,11 @@ import { meetsOn } from '../common/school-calendar';
 import { assertAttendanceDate, identityAttendanceDateReads } from '../common/attendance-date';
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { listAttendance } from './attendance-list';
+import { PeopleGroupsService } from '../people-tags/people-groups.service';
 import { attendanceDue } from './attendance-due';
 import { attendanceBacklog } from './attendance-backlog';
-import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto } from '@aibrains/shared-types';
+import type { AttendanceBacklogResponseDto, AttendanceListItemDto, AttendanceListQueryDto, AttendanceStreakDto } from '@aibrains/shared-types';
+import { attendanceStreaks } from './attendance-streaks';
 import { associationCoversDate, enrollmentCoversDate } from '../sections/roster-as-of';
 
 const POLICY_CACHE_TTL_MS = 60_000;
@@ -387,6 +390,7 @@ export class AttendanceService {
     @Optional() private readonly policyResolver?: AttendancePolicyResolverService,
     @Optional() private readonly schoolCalendar?: SchoolCalendarService,
     @Optional() private readonly audit?: AcademicAuditService,
+    @Optional() private readonly peopleGroups?: PeopleGroupsService,
   ) {}
 
   private academicAudit(): AcademicAuditService {
@@ -463,6 +467,8 @@ export class AttendanceService {
     date: string,
     context: RequestContext,
   ): Promise<PresenceLockResponseDto> {
+    // #1688: the caller's scope first, so a caller with no access to the school reads nothing.
+    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const NON_ATTENDING = new Set<string>(['absent', 'excused']);
 
@@ -513,7 +519,6 @@ export class AttendanceService {
 
     // Row-level security: a section-scoped Teacher only sees locks for students on
     // their own rosters (mirrors getAttendanceByDate); school-scoped roles see all.
-    const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     const scopedLocks = this.dataScopeService.filterByStudentScope(scope, locks);
 
     this.logger.debug(`getPresenceLocks: school=${schoolId} date=${date} locks=${scopedLocks.length}/${locks.length}`);
@@ -547,7 +552,7 @@ export class AttendanceService {
   /** #1628 R4B-3: a day's records with status, classroom, paging and guardian-contact options. */
   async listAttendance(query: AttendanceListQueryDto, context: RequestContext): Promise<PaginatedResult<AttendanceListItemDto>> {
     return listAttendance(
-      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient },
+      { dynamoDBClient: this.dynamoDBClient, dataScope: this.dataScopeService, identityClient: this.identityClient, peopleGroups: this.peopleGroups },
       query,
       context,
     );
@@ -1802,9 +1807,9 @@ export class AttendanceService {
     context: RequestContext,
   ): Promise<any> {
     const trimmedDate = date?.trim();
-    const effectiveDate = trimmedDate || localIsoDate(
-      await this.identityClient?.getTenantTimezone?.(context).catch(() => null) ?? null,
-    );
+    let zone: Promise<string | null> | undefined;
+    const timeZone = () => (zone ??= Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).then((z) => z ?? null, () => null));
+    const effectiveDate = trimmedDate || localIsoDate(await timeZone());
     if (
       !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate) ||
       Number.isNaN(Date.parse(`${effectiveDate}T00:00:00Z`))
@@ -1883,7 +1888,7 @@ export class AttendanceService {
           academicYear: periodMetrics.academicYear.markedRate,
         };
 
-        return { trend, todaySummary, periodAverages, periodMetrics };
+        return { trend, todaySummary, periodAverages, periodMetrics, schoolDays: schoolDays30.filter((d) => !d.offDay).map((d) => d.date) };
       })(),
 
       // Track B: each classroom's own attendance for the day (ACAD-1.B09)
@@ -1909,7 +1914,8 @@ export class AttendanceService {
     ]);
 
     // Destructure parallel results
-    const { trend, todaySummary, periodAverages, periodMetrics } = trendTrack;
+    const { trend, todaySummary, periodAverages, periodMetrics, schoolDays } = trendTrack;
+    const attendanceStreaks = await this.streaks(client, context, schoolId, schoolDays, effectiveDate, scope, timeZone);
     await this.applyRegisterPolicy(sectionCompletion, dayStatus, context.tenantId, effectiveMode);
     const atRiskStudents = alertsResult.alerts;
     const totalAtRiskCount = alertsResult.totalAtRiskCount;
@@ -1964,6 +1970,7 @@ export class AttendanceService {
       ...dayStatus,
       ...(breakdowns && { breakdowns }),
       ...(effectiveMode && { effectiveMode }),
+      ...(attendanceStreaks && { attendanceStreaks }),
     };
 
     // Cache the result
@@ -2043,6 +2050,29 @@ export class AttendanceService {
     } catch (err) {
       this.logger.warn(`overview day status unavailable for ${schoolId} ${date}: ${(err as Error).message}`);
       return {};
+    }
+  }
+
+  /** #1895 — the good news; left out (not empty) when a marker read fails. */
+  private async streaks(
+    client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, schoolDays: readonly string[], today: string, scope: DataScope,
+    zone: () => Promise<string | null>,
+  ): Promise<AttendanceStreakDto[] | undefined> {
+    try {
+      const days = [...new Set(schoolDays)].filter((d) => d <= today);
+      const timeZone = await zone();
+      const perDay = await Promise.all(days.map((date) => queryEveryPage<SectionAttendanceTaken>(async (startKey, limit) => {
+        const page = await this.dynamoDBClient.queryGSI<SectionAttendanceTaken>(
+          client, 'GSI3', GSIKeyBuilder.attendanceDate(context.tenantId, schoolId, date), 'SEC_ATTEND_TAKEN#', 'begins_with',
+          undefined, undefined, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      })));
+      const markers = perDay.flat().filter((m) => m.entityType === 'SECTION_ATTENDANCE_TAKEN' && m.schoolId === schoolId);
+      return attendanceStreaks(days, markers, today, timeZone, (id) => this.dataScopeService.isSectionInScope(scope, id));
+    } catch (err) {
+      this.logger.warn(`overview attendance streaks unavailable for ${schoolId}: ${(err as Error).message}`);
+      return undefined;
     }
   }
 
@@ -2209,7 +2239,16 @@ export class AttendanceService {
       );
       if (marks.length) {
         if (!this.policyResolver) throw new Error('AttendanceService: AttendancePolicyResolverService is not provided');
-        const { effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context);
+        let effectiveMode;
+        try {
+          ({ effectiveMode } = await this.policyResolver.resolveEffectivePolicy(dto.schoolId, context, { strict: true }));
+        } catch (err) {
+          this.logger.warn(`resolveSchoolDay: attendance policy read failed for ${dto.schoolId}: ${(err as Error).message}`);
+          throw new ServiceUnavailableException({
+            code: 'ATTENDANCE_POLICY_UNAVAILABLE',
+            message: 'The school attendance policy could not be read. Try again; nothing was saved.',
+          });
+        }
         sections = seedDayState({ schoolId: dto.schoolId, studentId, date }, effectiveMode, marks.map((m) => ({
           sectionId: m.sectionId, status: m.status, reason: m.reason, environment: m.educationalEnvironment, createdAt: m.createdAt, version: m.version,
         })));

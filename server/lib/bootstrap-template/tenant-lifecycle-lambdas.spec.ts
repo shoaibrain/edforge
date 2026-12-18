@@ -1,7 +1,8 @@
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as sbt from '@cdklabs/sbt-aws';
-import { TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { TENANT_OFFBOARDING_FUNCTION_NAME, TenantLifecycleLambdas } from './tenant-lifecycle-lambdas';
+import { DATA_EXPORT_STALE_MINUTES } from './lambda/tenant-lifecycle/offboarding-rules';
 
 function synth() {
   const app = new cdk.App();
@@ -45,7 +46,7 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(deprov.Properties.Timeout).toBe(600);
   });
 
-  it('listens for the two request events on the SBT bus with the control-plane source', () => {
+  it('listens for the two request events on the SBT bus with the control-plane source, and the school data-export request', () => {
     t.hasResourceProperties('AWS::Events::Rule', {
       Name: 'edforge-tenant-provisioner',
       EventPattern: { source: ['sbt.control.plane'], 'detail-type': ['sbt_aws_onboardingRequest'] },
@@ -54,7 +55,7 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
       Name: 'edforge-tenant-deprovisioner',
       EventPattern: { source: ['sbt.control.plane'], 'detail-type': ['sbt_aws_offboardingRequest'] },
     });
-    t.resourceCountIs('AWS::Events::Rule', 2);
+    t.resourceCountIs('AWS::Events::Rule', 3);
   });
 
   it('grants each function only its own calls and never a wildcard resource', () => {
@@ -101,10 +102,15 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(json).toContain('table/edforge-analytics');
     expect(json).toContain('table/edforge-user-session-events');
     const list = has('s3:ListBucketVersions');
-    expect(list).toHaveLength(1);
+    expect(list).toHaveLength(2);
     expect(list[0].Condition).toEqual({ StringLike: { 's3:prefix': ['tenants/*'] } });
+    expect(list[1].Condition).toEqual({ StringLike: { 's3:prefix': ['tenant=*'] } });
+    expect(JSON.stringify(list[1].Resource)).toMatch(/edforge-reports-staging-.*edforge-reports-archive-/);
     const del = has('s3:DeleteObjectVersion');
+    expect(del).toHaveLength(2);
     expect(JSON.stringify(del[0].Resource)).toContain('/tenants/*');
+    expect(JSON.stringify(del[1].Resource)).toContain('/tenant=*');
+    expect(JSON.stringify(del[1].Resource)).not.toMatch(/\/\*"/);
     t.hasResourceProperties('AWS::Lambda::Function', {
       FunctionName: 'edforge-tenant-deprovisioner',
       Timeout: 600,
@@ -124,23 +130,62 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(named('edforge-tenant-deprovisioner').Properties.Environment.Variables.PLATFORM_TABLE_NAME).toBe('edforge-platform-basic');
     expect(JSON.stringify(named('edforge-tenant-deprovisioner').Properties.Environment.Variables.TENANT_OBJECT_BUCKETS)).toContain('edforge-documents-');
     const platform = roleStatements('edforge-tenant-deprovisioner').filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-    expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:GetItem', 'dynamodb:UpdateItem']);
+    expect(platform.flatMap(actionsOf).sort()).toEqual(['dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:UpdateItem']);
+  });
+
+  it('the deprovisioner may name only key attributes in a service-table write, so it can delete but not put a row with data', () => {
+    const policies = t.findResources('AWS::IAM::Policy');
+    const statements = Object.values(policies).flatMap((p: any) => p.Properties.PolicyDocument.Statement);
+    const writes = statements.filter((st: any) => ([] as string[]).concat(st.Action).includes('dynamodb:BatchWriteItem')
+      && JSON.stringify(st.Resource).includes('edforge-identity'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].Action).toBe('dynamodb:BatchWriteItem');
+    expect(writes[0].Condition).toEqual({ 'ForAllValues:StringEquals': { 'dynamodb:Attributes': ['tenantId', 'entityKey'] } });
+    // Query projects other attributes, so it must never share the attributes condition.
+    const queries = statements.filter((st: any) => ([] as string[]).concat(st.Action).includes('dynamodb:Query')
+      && JSON.stringify(st.Resource).includes('edforge-identity'));
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) expect(JSON.stringify(q.Condition ?? {})).not.toContain('dynamodb:Attributes');
+  });
+
+  it('#1981: the offboarding function is triggered only by the school data-export rule, with the tenant id from the event', () => {
+    const rules = Object.values(t.findResources('AWS::Events::Rule')) as Array<{ Properties: Record<string, any> }>;
+    const rule = rules.find((r) => r.Properties.Name === 'edforge-tenant-data-export')!;
+    expect(rule.Properties.EventPattern).toMatchObject({ source: ['edforge.identity-service'], 'detail-type': ['TenantDataExportRequested'] });
+    expect(rule.Properties.EventPattern.account).toHaveLength(1);
+    const target = rule.Properties.Targets[0];
+    expect(target.InputTransformer.InputPathsMap).toEqual({ 'detail-tenantId': '$.detail.tenantId', 'detail-requestId': '$.detail.requestId', 'detail-requestedBy': '$.detail.requestedBy' });
+    expect(target.InputTransformer.InputTemplate).toContain('"action":"school-export"');
+    const permissions = Object.values(t.findResources('AWS::Lambda::Permission')) as Array<{ Properties: Record<string, any> }>;
+    const offboardingPerms = permissions.filter((p) => JSON.stringify(p.Properties.FunctionName).includes('Offboarding'));
+    expect(offboardingPerms).toHaveLength(1);
+    expect(offboardingPerms[0].Properties.Principal).toBe('events.amazonaws.com');
   });
 
   it('#1981: platform-table access is bound to tenant-UUID partitions', () => {
     for (const fnName of ['edforge-tenant-offboarding', 'edforge-tenant-deprovisioner']) {
       const platform = roleStatements(fnName).filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic'));
-      expect(platform).toHaveLength(1);
-      expect(platform[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
+      const tenant = platform.filter((s) => !JSON.stringify(s.Condition).includes('DOC_VERIFY'));
+      expect(tenant).toHaveLength(1);
+      expect(tenant[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['????????-????-????-????-????????????'] } });
     }
   });
 
-  it('#1981: the offboarding function has no trigger and a narrow role', () => {
+  it('#1858 B4: the deprovisioner may only delete DOC_VERIFY# rows outside the tenant partition; the offboarding function none', () => {
+    const verify = (fnName: string) => roleStatements(fnName)
+      .filter((s) => JSON.stringify(s.Resource).includes('edforge-platform-basic') && JSON.stringify(s.Condition).includes('DOC_VERIFY'));
+    const deprov = verify('edforge-tenant-deprovisioner');
+    expect(deprov).toHaveLength(1);
+    expect(actionsOf(deprov[0])).toEqual(['dynamodb:DeleteItem']);
+    expect(deprov[0].Condition).toEqual({ 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['DOC_VERIFY#*'] } });
+    expect(verify('edforge-tenant-offboarding')).toEqual([]);
+  });
+
+  it('#1981: the offboarding function has a narrow role', () => {
     const fn = named('edforge-tenant-offboarding');
     expect(fn.Properties.Runtime).toBe('nodejs22.x');
     expect(fn.Properties.Timeout).toBe(900);
     expect(fn.Properties.Environment.Variables).toMatchObject({ PLATFORM_TABLE_NAME: 'edforge-platform-basic', IDENTITY_TABLE_NAME: 'edforge-identity-basic' });
-    expect(t.findResources('AWS::Lambda::Permission', { Properties: { FunctionName: Match.objectLike({ 'Fn::GetAtt': Match.arrayWith([Match.stringLikeRegexp('Offboarding')]) }) } })).toEqual({});
 
     const statements = roleStatements('edforge-tenant-offboarding');
     const actions = statements.flatMap(actionsOf);
@@ -199,7 +244,7 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
   it('adds nothing when the sign-up props are absent', () => {
     const t = synthWithSignup(false);
     t.resourceCountIs('AWS::SecretsManager::Secret', 0);
-    t.resourceCountIs('AWS::Events::Rule', 2);
+    t.resourceCountIs('AWS::Events::Rule', 3);
   });
 
   it('listens for SignupApproved, reads only SIGNUP# rows, and writes only the provisioning claim', () => {
@@ -250,5 +295,11 @@ describe('TenantLifecycleLambdas — sign-up provisioner', () => {
     const putEvents = policies.flatMap((p) => p.Properties.PolicyDocument.Statement).filter((s) => s.Action === 'events:PutEvents' && s.Condition);
     expect(putEvents).toHaveLength(1);
     expect(putEvents[0].Condition).toEqual({ StringEquals: { 'events:source': 'edforge.signup', 'events:detail-type': 'SignupProvisionRefused' } });
+  });
+
+  it('keeps the export stale cutoff at least 5 minutes past the offboarding function timeout', () => {
+    const fns = Object.values(synth().findResources('AWS::Lambda::Function')) as Array<{ Properties: Record<string, any> }>;
+    const timeoutSeconds = fns.find((f) => f.Properties.FunctionName === TENANT_OFFBOARDING_FUNCTION_NAME)!.Properties.Timeout;
+    expect(timeoutSeconds + 5 * 60).toBeLessThanOrEqual(DATA_EXPORT_STALE_MINUTES * 60);
   });
 });

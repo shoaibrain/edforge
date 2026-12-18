@@ -613,7 +613,10 @@ export class UsersService {
         : 'USER_UPDATED',
       ...userAuditTarget(userId),
       before: userAuditSnapshot(user),
-      after: userAuditSnapshot(updatedUser),
+      after: {
+        ...userAuditSnapshot(updatedUser),
+        fieldsChanged: (['firstName', 'lastName'] as const).filter((f) => updatedUser[f] !== user[f]),
+      },
     });
     return this.toUserResponse(updatedUser);
   }

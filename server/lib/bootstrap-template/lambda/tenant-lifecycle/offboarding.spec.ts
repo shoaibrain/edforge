@@ -40,6 +40,8 @@ const calls = (mock: jest.Mock, ctor: string) => mock.mock.calls.map((c) => c[0]
 interface World {
   metadata?: Record<string, unknown> | null;
   record?: Record<string, unknown>;
+  /** Identity's request marker; absent = identity never recorded the request. */
+  marker?: Record<string, unknown> | null;
   rows: Record<string, Array<Record<string, unknown>>>;
   objects: Record<string, Array<{ key: string; body: string; clean?: boolean }>>;
 }
@@ -54,6 +56,9 @@ function install(): void {
     switch (name(cmd)) {
       case 'GetItemCommand':
         if (cmd.input.TableName === 'edforge-platform-basic') return world.record ? { Item: marshall(world.record, { removeUndefinedValues: true }) } : {};
+        if (String(cmd.input.Key.entityKey?.S).startsWith('DATA_EXPORT_REQUEST#')) {
+          return world.marker ? { Item: marshall({ tenantId: cmd.input.Key.tenantId.S, entityKey: cmd.input.Key.entityKey.S, ...world.marker }) } : {};
+        }
         return world.metadata ? { Item: marshall({ tenantId: T, entityKey: 'METADATA', ...world.metadata }) } : {};
       case 'QueryCommand':
         return { Items: (world.rows[cmd.input.TableName] ?? []).map((r) => marshall(r, { removeUndefinedValues: true })) };
@@ -123,6 +128,7 @@ function school(): World {
       'documents-bucket': [
         { key: `tenants/${T}/documents/st1/birth.pdf`, body: 'PDF-1' },
         { key: `tenants/${T}/documents/st2/bad.pdf`, body: 'EVIL', clean: false },
+        { key: `tenants/${T}/documents/st1/d1/v1/derived/w96.jpg`, body: 'THUMB' },
       ],
       'assets-bucket': [{ key: `tenants/${T}/schools/s1/branding/logo/a.png`, body: 'PNG' }],
     },
@@ -134,7 +140,7 @@ beforeEach(() => {
   s3Send.mockReset();
   snsSend.mockReset().mockResolvedValue({});
   sleep.mockClear();
-  world = school();
+  world = { ...school(), marker: { requestedBy: 'user-1' } };
   install();
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -325,5 +331,68 @@ describe('export, cancel, status', () => {
     const run = freshRun();
     expect(await run({ action: 'status', tenantId: T }, deps)).toMatchObject({ ok: true, record: { state: 'requested' } });
     expect(await run({ action: 'delete' as never, tenantId: T }, deps)).toMatchObject({ ok: false, refused: expect.stringMatching(/unknown action/) });
+  });
+});
+
+describe('school-export (the school asks for its own copy)', () => {
+  const REQ = 'req-0001-abcd';
+
+  it('takes the 24-hour window with one conditional write, builds a 7-day copy and records it as ready', async () => {
+    const res = await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ, requestedBy: 'user-1' }, deps);
+    expect(res).toMatchObject({ ok: true, dataExport: { state: 'ready', requestId: REQ, expiresAt: '2026-12-23T05:00:00.000Z', rows: 5, documents: 2 } });
+    const puts = calls(ddbSend, 'PutItemCommand');
+    expect(puts).toHaveLength(2);
+    expect(puts[0].input.ConditionExpression).toBe(
+      'attribute_not_exists(pk) OR startedAt < :cutoff OR requestId = :rid OR #s = :failed OR (#s = :building AND startedAt < :stale)',
+    );
+    expect(puts[0].input.ExpressionAttributeValues[':cutoff']).toEqual({ S: '2026-12-15T05:00:00.000Z' });
+    expect(puts[0].input.ExpressionAttributeValues[':stale']).toEqual({ S: '2026-12-16T04:40:00.000Z' });
+    const marker = calls(ddbSend, 'GetItemCommand').find((g) => String(g.input.Key.entityKey?.S).startsWith('DATA_EXPORT_REQUEST#'))!.input;
+    expect(marker).toMatchObject({ TableName: 'edforge-identity-basic', ConsistentRead: true, Key: { tenantId: { S: T }, entityKey: { S: `DATA_EXPORT_REQUEST#${REQ}` } } });
+    expect(unmarshall(puts[0].input.Item)).toMatchObject({ pk: T, sk: 'DATA_EXPORT', state: 'building', requestedBy: 'user-1' });
+    expect(puts[1].input.ConditionExpression).toBe('requestId = :rid');
+    for (const p of puts) expect(p.input.TableName).toBe('edforge-platform-basic');
+    const create = calls(s3Send, 'CreateMultipartUploadCommand')[0].input;
+    expect(create.Key).toMatch(new RegExp(`^tenants/${T}/data-export/`));
+    expect(create.Tagging).toBe('lifecycle=pdf-jobs');
+    expect(sleep).not.toHaveBeenCalled();
+    expect(world.record).toMatchObject({ sk: 'DATA_EXPORT', state: 'ready', archiveKey: create.Key });
+  });
+
+  it('a second click inside the window loses the conditional write and builds nothing', async () => {
+    ddbSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'PutItemCommand') throw Object.assign(new Error('cond'), { name: 'ConditionalCheckFailedException' });
+      if (name(cmd) === 'GetItemCommand') return { Item: marshall({ requestedBy: 'user-1' }) };
+      return {};
+    });
+    expect(await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ }, deps)).toMatchObject({ ok: false, refused: expect.stringMatching(/last 24 hours/) });
+    expect(calls(ddbSend, 'QueryCommand')).toHaveLength(0);
+    expect(s3Send).not.toHaveBeenCalled();
+  });
+
+  it('a failed build marks the row failed (so the school may try again) and throws for the event retry', async () => {
+    world.rows['edforge-finance-basic'].push({ tenantId: 'tenant-2', entityKey: 'X', entityType: 'INVOICE' });
+    await expect(freshRun()({ action: 'school-export', tenantId: T, requestId: REQ }, deps)).rejects.toThrow(/isolation check failed/);
+    expect(world.record).toMatchObject({ state: 'failed', requestId: REQ });
+    expect(calls(ddbSend, 'PutItemCommand')[1].input.ConditionExpression).toBe('requestId = :rid');
+  });
+
+  it('runs only for a request identity recorded for this tenant, and takes requestedBy from that record', async () => {
+    world.marker = null;
+    expect(await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ, requestedBy: 'someone-else' }, deps))
+      .toMatchObject({ ok: false, refused: 'no matching data export request for this tenant' });
+    expect(calls(ddbSend, 'PutItemCommand')).toHaveLength(0);
+    expect(s3Send).not.toHaveBeenCalled();
+    world.marker = {};
+    expect(await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ }, deps))
+      .toMatchObject({ ok: false, refused: 'no matching data export request for this tenant' });
+    world.marker = { requestedBy: 'user-1' };
+    await freshRun()({ action: 'school-export', tenantId: T, requestId: REQ, requestedBy: 'someone-else' }, deps);
+    expect(unmarshall(calls(ddbSend, 'PutItemCommand')[0].input.Item)).toMatchObject({ requestedBy: 'user-1' });
+  });
+
+  it.each([undefined, '', 'short', 'has/slash-1234'])('refuses a missing or malformed request id %p', async (requestId) => {
+    expect(await freshRun()({ action: 'school-export', tenantId: T, requestId }, deps)).toMatchObject({ ok: false, refused: 'school-export needs a requestId' });
+    expect(ddbSend).not.toHaveBeenCalled();
   });
 });

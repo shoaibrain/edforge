@@ -59,6 +59,7 @@ export function billDateOf(billingPeriod: string | undefined, billDate: string, 
  */
 export function billedThrough(billingPeriod: string | undefined, billDate: string, year: ProRateYear | undefined): string | null {
   if (!billingPeriod?.trim()) return billDate.slice(0, 10);
-  const period = year ? billedPeriodOf(billingPeriod, year) : undefined;
-  return period ? period.range.end : null;
+  if (!year) return null;
+  const term = year.terms?.length ? termOfLabel(billingPeriod, year.terms, year) : undefined;
+  return term?.end ?? billedPeriodOf(billingPeriod, year)?.range.end ?? null;
 }

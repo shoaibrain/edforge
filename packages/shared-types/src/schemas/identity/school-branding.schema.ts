@@ -74,6 +74,46 @@ const addressLineSchema = z
   .min(1)
   .max(120, 'Address line must be 120 characters or fewer');
 
+/**
+ * Who signs a school's papers. The principal is one of them; a school adds
+ * the exam controller, the accountant, the chairperson and so on, and each
+ * document's template picks which of them sign it, in order.
+ */
+export const SIGNATORY_ROLES = [
+  'principal',
+  'vice_principal',
+  'exam_controller',
+  'class_teacher',
+  'accountant',
+  'chairperson',
+  'other',
+] as const;
+export type SignatoryRole = (typeof SIGNATORY_ROLES)[number];
+
+export const signatorySchema = z.object({
+  /** Stable handle the templates refer to, e.g. `principal` or `exam-controller`. */
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'Use lowercase letters, digits and hyphens'),
+  role: z.enum(SIGNATORY_ROLES),
+  /** The line printed under the signature, when the role's own wording is not wanted. */
+  title: z.string().min(1).max(60).optional(),
+  titleNe: z.string().min(1).max(60).optional(),
+  name: z.string().min(1).max(100).optional(),
+  nameNe: z.string().min(1).max(100).optional(),
+  signatureS3Key: s3KeySchema.optional(),
+});
+export type SignatoryDto = z.infer<typeof signatorySchema>;
+
+/** An extra letterhead line, such as an affiliation, an establishment year or a registration number. */
+export const letterheadLineSchema = z.object({
+  text: z.string().min(1).max(120),
+  textNe: z.string().min(1).max(120).optional(),
+});
+export type LetterheadLineDto = z.infer<typeof letterheadLineSchema>;
+
+/** Typefaces the renderer ships with Devanagari pairs. */
+export const DOCUMENT_TYPEFACES = ['sans', 'serif'] as const;
+export type DocumentTypeface = (typeof DOCUMENT_TYPEFACES)[number];
+
 export const schoolBrandingSchema = z.object({
   /**
    * Long-form school name shown on the letterhead (e.g.,
@@ -127,6 +167,37 @@ export const schoolBrandingSchema = z.object({
 
   /** Short tagline / motto shown under the school name on PDFs. */
   tagline: z.string().max(100).optional(),
+
+  /** The formal name in Devanagari, printed with or instead of `formalName` on Nepali documents. */
+  formalNameNe: z.string().max(200).optional(),
+
+  /** The letterhead address in Devanagari, up to 4 lines. */
+  addressLinesNe: z.array(addressLineSchema).max(4).optional(),
+
+  /** The tagline or motto in Devanagari. */
+  taglineNe: z.string().max(100).optional(),
+
+  /** Extra letterhead lines under the name: affiliation, establishment year, registration number. */
+  headerLines: z.array(letterheadLineSchema).max(3).optional(),
+
+  /** S3 key for the school seal (stamp), printed beside the signatures. */
+  sealS3Key: s3KeySchema.optional(),
+
+  /** The people who sign the school's papers. Ids are unique. */
+  signatories: z
+    .array(signatorySchema)
+    .max(6)
+    .refine((list) => new Set(list.map((s) => s.id)).size === list.length, {
+      message: 'Each signatory needs its own id',
+    })
+    .optional(),
+
+  /** A line at the foot of every page, e.g. "This document is computer generated". */
+  footerText: z.string().min(1).max(300).optional(),
+  footerTextNe: z.string().min(1).max(300).optional(),
+
+  /** The typeface of the school's papers. Absent means sans. */
+  typeface: z.enum(DOCUMENT_TYPEFACES).optional(),
 
   /**
    * Opaque UUID that changes whenever ANY branding field is updated. PDF

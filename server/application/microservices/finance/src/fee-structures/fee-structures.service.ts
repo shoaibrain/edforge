@@ -18,6 +18,7 @@ import { buildFeeFamilies, type FeeFamilies } from './fee-families';
 import { normalizeFeeName } from './fee-structure-identity';
 import { summarizeFeeUsage } from './fee-usage';
 import { billedThrough, pendingPrice, scheduledPriceOn, type ScheduledPrice } from './price-schedule';
+import type { ProRateYear } from '../common/services/pro-rate.service';
 import { sameYear } from './fee-billable';
 import { feeCleanupReport, findPossibleDuplicates, type FeeCleanupReport, type PossibleDuplicate } from './fee-reports';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
@@ -29,6 +30,7 @@ import type {
   FeeStructure, CreateFeeStructureDto, UpdateFeeStructureDto, FeeStructureUsageResponse, FeeStructureImportDto, FeeStructureImportResultDto,
 } from '@aibrains/shared-types';
 import { checkFeeRows, feeStructureImportResult } from './fee-structure-import';
+import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 
 /**
  * Resolve the array of grade codes a fee structure can be assigned to for
@@ -149,18 +151,7 @@ export class FeeStructuresService {
       throw new NotFoundException(`School ${schoolId} not found`);
     }
 
-    // Validate currency matches workspace settings
-    if (dto.currency) {
-      const ws = await this.identityClient.getWorkspaceSettings(context);
-      if (ws?.regional?.defaultCurrency && dto.currency !== ws.regional.defaultCurrency) {
-        this.logger.warn(
-          `Currency mismatch: received ${dto.currency}, expected ${ws.regional.defaultCurrency} for tenant ${context.tenantId}`,
-        );
-        throw new BadRequestException(
-          `Currency mismatch: tenant is configured for ${ws.regional.defaultCurrency} but received ${dto.currency}`,
-        );
-      }
-    }
+    const currency = await resolveTenantCurrency(this.identityClient, dto.currency, context);
 
     // P3.4: Soft-warn (NOT block) on grade levels outside the school's
     // configured set. The validator now prefers `enabledGradeLevels`
@@ -199,7 +190,7 @@ export class FeeStructuresService {
 
     await this.assertNoActiveCopy(schoolId, { ...dto, schoolId }, null, context);
 
-    const entity = createFeeStructureEntity(context.tenantId, schoolId, dto, context.userId);
+    const entity = createFeeStructureEntity(context.tenantId, schoolId, { ...dto, currency }, context.userId);
     await this.writeNew(client, schoolId, entity, context);
     return feeStructureEntityToDto(entity);
   }
@@ -248,10 +239,9 @@ export class FeeStructuresService {
    * year's first day.
    */
   async importFees(schoolId: string, dto: FeeStructureImportDto, context: RequestContext): Promise<FeeStructureImportResultDto> {
-    const [years, school, ws] = await Promise.all([
+    const [years, school] = await Promise.all([
       this.identityClient.getAcademicYears(schoolId, context),
       this.identityClient.getSchoolDetails(schoolId, context),
-      this.identityClient.getWorkspaceSettings(context),
     ]);
     if (!years || !school) {
       throw new ServiceUnavailableException({
@@ -268,6 +258,7 @@ export class FeeStructuresService {
     const rows = checkFeeRows(dto.rows, resolveValidGradeCodes(school), existing);
     if (dto.dryRun) return feeStructureImportResult(rows, year.name, true, 0);
 
+    const currency = await resolveTenantCurrency(this.identityClient, undefined, context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     let written = 0;
     for (const r of rows) {
@@ -276,7 +267,7 @@ export class FeeStructuresService {
         ...r.fee,
         academicYear: year.name,
         academicYearId: year.yearId,
-        currency: ws?.regional?.defaultCurrency || 'NPR',
+        currency,
         effectiveFrom,
       }, context.userId);
       await this.writeNew(client, schoolId, entity, context);
@@ -1002,6 +993,18 @@ export class FeeStructuresService {
       throw err;
     }
 
+    // A bill written between the first check and the transaction kept the old price. Look again now
+    // that the schedule is in place; if one slipped in, take the change back out and say so.
+    try {
+      await this.assertNotBilledFrom(schoolId, existing, from, context);
+    } catch (err) {
+      if (err instanceof ConflictException) {
+        await this.cancelScheduledPrice(schoolId, row, context, true);
+        throw err;
+      }
+      this.logger.warn(`Price change ${newId} kept without the second billed check: ${(err as Error).message}`);
+    }
+
     this.eventsService.publishFeeStructureUpdated(context.tenantId, schoolId, existing.feeStructureId, ['priceSchedule'])
       .catch(err => this.logger.error(`Failed to publish FeeStructureUpdated: ${err.message}`));
     this.auditLogger.log(
@@ -1035,7 +1038,14 @@ export class FeeStructuresService {
       });
     }
     const year = years.find((y) => y.yearId === fee.academicYearId || sameYear(y.name, fee.academicYear));
-    const range = year?.startDate && year.endDate ? { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) } : undefined;
+    const range: ProRateYear | undefined = year?.startDate && year.endDate ? { startDate: year.startDate.slice(0, 10), endDate: year.endDate.slice(0, 10) } : undefined;
+    if (range && fee.frequency === 'term') {
+      const terms = await this.identityClient.getTermsForYear(schoolId, year!.yearId, context);
+      if (!terms) {
+        throw new ServiceUnavailableException({ code: FinanceErrors.IDENTITY_UNAVAILABLE, message: 'The school\'s terms could not be looked up; try again' });
+      }
+      range.terms = terms;
+    }
     const family = buildFeeFamilies(catalog, [fee.feeStructureId]).get(fee.feeStructureId)!;
     const billed = invoiceRead.items.filter((inv) => {
       if (inv.status === 'cancelled' || !(inv.lineItems ?? []).some((line) => family.has(line.feeStructureId))) return false;
@@ -1053,13 +1063,19 @@ export class FeeStructuresService {
   }
 
   /** #1512 — deleting a version that waits for its date cancels that price change. */
-  private async cancelScheduledPrice(schoolId: string, version: FeeStructureEntity, context: RequestContext): Promise<void> {
+  private async cancelScheduledPrice(
+    schoolId: string,
+    version: FeeStructureEntity,
+    context: RequestContext,
+    /** Taking back a change a bill raced past: the bill is the reason, so the billed check would only refuse it. */
+    raced = false,
+  ): Promise<void> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const owner = await this.dynamoDBClient.getItem<FeeStructureEntity>(
       client, context.tenantId, EntityKeyBuilder.feeStructure(schoolId, version.scheduledForFeeStructureId!),
     );
     const entry = owner?.priceSchedule?.find((e) => e.feeStructureId === version.feeStructureId);
-    if (owner && entry) {
+    if (owner && entry && !raced) {
       if (entry.effectiveFrom <= await this.schoolToday(context)) {
         throw notCurrent(version.feeStructureId, `This price is in force since ${entry.effectiveFrom}; change the price again instead.`);
       }
@@ -1110,6 +1126,7 @@ export class FeeStructuresService {
       ]);
     } catch (err) {
       if (isConditionalCancel(err)) {
+        if (raced) this.logger.warn(`Price change rollback lost its condition for fee ${version.feeStructureId}; the raced change stays scheduled`);
         throw notCurrent(version.feeStructureId, 'This fee was changed since it was opened. Reload it and try again.');
       }
       throw err;

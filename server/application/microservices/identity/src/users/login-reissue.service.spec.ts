@@ -280,7 +280,7 @@ describe('LoginReissueService.changeStaffLoginEmail', () => {
 
     expect(s.rowsOf('PEOPLE_AUDIT')).toEqual([expect.objectContaining({
       action: 'LOGIN_REISSUED', actor: { userId: 'admin-1', kind: 'user' }, target: { type: 'USER', id: sub }, reason: 'placeholder from the import',
-      before: expect.objectContaining({ email: PLACEHOLDER, userId: 'u-1' }), after: expect.objectContaining({ email: REAL, userId: sub }),
+      before: expect.objectContaining({ userId: 'u-1' }), after: expect.objectContaining({ emailChanged: true, userId: sub }),
     })]);
     expect(s.lock()).toMatchObject({ status: 'committed', newUserId: sub, newEmail: REAL, result: res, ttl: expect.any(Number) });
     const outbox = s.rowsOf('OUTBOX');

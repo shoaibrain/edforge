@@ -244,8 +244,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'courses:*',
     'scheduling:*',
     'reports:*',
-    'settings:school',
-    'education-organizations:*',
+    'education-organizations:view',
     'staff-assignments:*',
     'employment-history:view',
     'billing:*',
@@ -256,6 +255,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:*',
     'exam-scores:*',
     'result-cards:*',
+    'inquiries:*',  // #1938
+    'transport:*',  // #1935
     'library:*',  // #1936
   ],
   VicePrincipal: [
@@ -291,6 +292,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:view,create,update,transition',  // D2 — no exams:delete
     'exam-scores:enter',
     'result-cards:view,update,publish',
+    'inquiries:view,create,edit',
+    'transport:view,manage,edit',
     'library:view,manage,edit,approve',
   ],
   Teacher: [
@@ -305,6 +308,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'exams:view',
     'enrollment:view',  // exam mark sheet roster (FE#1141); students:view already lists every student
     'exam-scores:enter',  // D1 — academics limits it to the teacher's own course sections
+    'transport:view',  // a teacher's own students only
     'library:view',
   ],
   Accountant: [
@@ -314,6 +318,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'payroll:view',
     'expenses:*',
     'reports:finance',
+    'transport:view',
     'library:view,approve',  // bills or waives late fines
   ],
   Staff: [
@@ -324,6 +329,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'scheduling:view',
     'billing:view',
     'gradelevels:view',  // Phase 1 — Staff reads grade levels for filters
+    'inquiries:view,create,edit',  // #1938 — the front office keeps the leads
+    'transport:view,edit',  // #1935 — the transport office assigns riders
     'library:view,edit',  // #1936 — the librarian is usually Staff; edit = issue and return
   ],
   Counselor: [

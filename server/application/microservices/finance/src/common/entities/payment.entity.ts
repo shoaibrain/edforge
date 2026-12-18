@@ -110,6 +110,8 @@ export interface PaymentEntity extends BaseEntity {
   receiptNumber: string | null;
   metadata: Record<string, unknown>;
   refunds: RefundData[];
+  /** #536 — the amounts of refund requests closed against this payment, in paisa; moved with each close. Absent before the first close. */
+  refundRequestsClosedPaisa?: number;
   idempotencyKey?: string;
 
   /**
@@ -126,6 +128,16 @@ export interface PaymentEntity extends BaseEntity {
    * snapshots in lockstep).
    */
   gradeLevel?: string;
+  /**
+   * #1505 — cheque clearance. Set to `pending` when a cheque is recorded with
+   * the `finCheques` switch on; `cleared` or `bounced` after the bank answers.
+   * Absent on every other payment and on cheques recorded before the switch,
+   * which are never counted as not cleared.
+   */
+  clearance?: 'pending' | 'cleared' | 'bounced';
+  clearanceAt?: string;
+  clearanceBy?: string;
+  bounceReason?: string;
   /**
    * Sprint A.2 — companion to `gradeLevel`. Same `'resolved' | 'unresolved'`
    * semantics as on InvoiceEntity. Internal-only per CLAUDE.md `[P1d]`
@@ -314,6 +326,8 @@ export function createPaymentEntity(
      * invoiceId/studentAccountId/studentId are null.
      */
     applications?: PaymentApplication[];
+    /** #1505 — `pending` for a cheque recorded with the switch on. */
+    clearance?: 'pending';
   },
   userId: string,
 ): PaymentEntity {
@@ -341,6 +355,7 @@ export function createPaymentEntity(
     refunds: [],
     idempotencyKey: data.idempotencyKey,
     ...(data.familyId ? { familyId: data.familyId } : {}),
+    ...(data.clearance ? { clearance: data.clearance } : {}),
     gradeLevel: data.gradeLevel,
     gradeLevelResolutionStatus: data.gradeLevelResolutionStatus,
     // PD.2.1 — sparse; only set when caller supplies (post-PD flow).

@@ -158,3 +158,53 @@ export function receiptText(record: Pick<OffboardingRecord, 'tenantName' | 'requ
   }
   return lines.join('\n');
 }
+
+/**
+ * #1981 sibling — the school's own "download all my data" copy. One row,
+ * `{tenantId}/DATA_EXPORT` in the platform table, written only by the export
+ * function; identity reads it with the tenant-scoped platform read grant.
+ */
+export const DATA_EXPORT_SK = 'DATA_EXPORT';
+/** One school-started export per this many hours; enforced by a conditional write, not a read. */
+export const DATA_EXPORT_COOLDOWN_HOURS = 24;
+/**
+ * A `building` row older than this is a run the function timeout (15 min)
+ * killed: a new request may take it over instead of waiting out the 24 hours.
+ */
+export const DATA_EXPORT_STALE_MINUTES = 20;
+/** Identity's marker for one request, in the identity table's tenant partition; the export starts only when it exists. */
+export const DATA_EXPORT_REQUEST_PREFIX = 'DATA_EXPORT_REQUEST#';
+/** The pdfs bucket's tag rule removes a copy after 7 days; the link is refused after this. */
+export const DATA_EXPORT_KEEP_DAYS = 7;
+
+export type DataExportState = 'building' | 'ready' | 'failed';
+
+export interface DataExportRecord {
+  pk: string;
+  sk: typeof DATA_EXPORT_SK;
+  state: DataExportState;
+  requestId: string;
+  requestedBy: string;
+  startedAt: string;
+  readyAt?: string;
+  expiresAt?: string;
+  archiveKey?: string;
+  sha256?: string;
+  bytes?: number;
+  rows?: number;
+  documents?: number;
+  updatedAt: string;
+}
+
+export function cooldownCutoff(now: Date): string {
+  return new Date(now.getTime() - DATA_EXPORT_COOLDOWN_HOURS * 3_600_000).toISOString();
+}
+
+export function staleBuildingCutoff(now: Date): string {
+  return new Date(now.getTime() - DATA_EXPORT_STALE_MINUTES * 60_000).toISOString();
+}
+
+/** When the next school-started export may begin, given the last start. */
+export function nextExportAllowedAt(startedAt: string): string {
+  return new Date(new Date(startedAt).getTime() + DATA_EXPORT_COOLDOWN_HOURS * 3_600_000).toISOString();
+}
