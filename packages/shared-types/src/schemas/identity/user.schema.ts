@@ -212,9 +212,18 @@ export type TimeFormat = z.infer<typeof timeFormatSchema>;
 export const weekStartSchema = z.enum(['sunday', 'monday']);
 export type WeekStart = z.infer<typeof weekStartSchema>;
 
+/**
+ * The languages the app is written in: English and Nepali. A region tag
+ * (en-US, ne-NP) is accepted and stored as the bare language.
+ */
+export const preferredLanguageSchema = z.preprocess(
+  (v) => (typeof v === 'string' ? v.trim().toLowerCase().replace(/_/g, '-').replace(/^(en|ne)-[a-z]{2}$/, '$1') : v),
+  z.enum(['en', 'ne']),
+);
+
 export const updatePreferencesSchema = z.object({
   theme: themeSchema.default('system').optional(),
-  language: z.string().default('en-US').optional(),
+  language: preferredLanguageSchema.optional(),
   timezone: z.string().default('America/New_York').optional(),
   dateFormat: z.string().default('MM/DD/YYYY').optional(),
   timeFormat: timeFormatSchema.default('12h').optional(),
