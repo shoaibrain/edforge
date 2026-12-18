@@ -109,6 +109,7 @@ const exempt: Record<string, string> = {
   'StudentsController.updateStudent': 'the student record (people data), not on #1266.1',
   'StudentsController.updateStudentDescriptors': 'the student record (people data), not on #1266.1',
   'StudentsController.deleteStudent': 'the student record (people data), not on #1266.1',
+  'StudentsController.undoGenericImport': 'undo of an import job; each removal is the one-student removal (deleteStudent, exempt above) and each enrollment it ends goes through withdrawStudent',
 };
 
 const controllers = [GradesController, GradingPolicyController, SectionAttendanceController, AttendanceController, SectionsController, EnrollmentController, AdmissionsController, StudentsController, ApprovalsController];

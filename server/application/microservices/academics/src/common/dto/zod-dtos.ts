@@ -99,6 +99,7 @@ import {
   familySearchQuerySchema,
   createSiblingDismissalSchema,
   genericStudentImportSchema,
+  importUndoSchema,
   saveImportMappingSchema,
   standardsSchoolQuerySchema,
   messagingSchoolQuerySchema,
@@ -143,6 +144,7 @@ import {
   updateStudentLeaveSchema,
   studentLeaveQueueQuerySchema,
   addStudentDocumentSchema,
+  studentDocumentLegalHoldSchema,
   guardianConsentQuerySchema,
   recordGuardianConsentSchema,
   updateSharedContactSchema,
@@ -387,6 +389,7 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class StudentDocumentLegalHoldDtoZ extends createZodDto(studentDocumentLegalHoldSchema) {}
 export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
 export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchoolQuerySchema) {}
@@ -394,6 +397,7 @@ export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchem
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
+export class ImportUndoDtoZ extends createZodDto(importUndoSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
 export class LinkSharedContactDtoZ extends createZodDto(linkSharedContactSchema) {}

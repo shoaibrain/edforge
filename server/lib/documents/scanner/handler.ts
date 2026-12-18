@@ -35,6 +35,17 @@ async function download(bucket: string, key: string, to: string, versionId?: str
   return res.ETag;
 }
 
+/**
+ * S3 answers a HEAD of a missing key with 404 only to a caller that may list the bucket; this role
+ * cannot, so a missing key comes back 403 (and a database stored under neither name still stops the
+ * scan with "no definitions stored"). Any other failure is real and is rethrown.
+ */
+function absentFromHead(error: unknown): boolean {
+  const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+  const name = (error as { name?: string }).name;
+  return status === 404 || status === 403 || name === 'NotFound' || name === 'AccessDenied';
+}
+
 /** The newest stored copy of a database (`.cvd` or `.cld`); undefined when none is stored. */
 async function newestStored(bucket: string, base: string): Promise<DefinitionCandidate | undefined> {
   const found: DefinitionCandidate[] = [];
@@ -43,7 +54,7 @@ async function newestStored(bucket: string, base: string): Promise<DefinitionCan
       const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: `${DEFINITIONS_PREFIX}${base}.${extension}` }));
       found.push({ extension, lastModified: head.LastModified?.getTime() ?? 0, etag: head.ETag ?? '' });
     } catch (error) {
-      if ((error as { name?: string }).name !== 'NotFound' && (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 404) throw error;
+      if (!absentFromHead(error)) throw error;
     }
   }
   return pickDefinition(found);
@@ -51,10 +62,11 @@ async function newestStored(bucket: string, base: string): Promise<DefinitionCan
 
 /** Pull the three databases from S3, each under the extension it was stored with (never renamed), reusing a warm container's copy while the ETag still matches. */
 export async function ensureDefinitions(bucket: string): Promise<void> {
+  console.log(JSON.stringify({ msg: 'loading definitions' }));
   await mkdir(DB_DIR, { recursive: true });
   for (const base of DEFINITION_BASES) {
     const newest = await newestStored(bucket, base);
-    if (!newest) throw new Error(`no ${base} definitions stored`);
+    if (!newest) throw new Error(`no ${base} definitions stored (tried ${DEFINITION_EXTENSIONS.map((e) => `${base}.${e}`).join(', ')})`);
     const name = `${base}.${newest.extension}`;
     if (loadedEtags[base] === `${name}:${newest.etag}`) continue;
     await download(bucket, DEFINITIONS_PREFIX + name, `${DB_DIR}/${name}`);
