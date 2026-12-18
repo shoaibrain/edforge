@@ -93,6 +93,7 @@ interface MockCollaborators {
     seedStudentGradeMemo: jest.Mock;
     seedEnrollmentTypeMemo: jest.Mock;
     seedFeeAssignmentMemo: jest.Mock;
+    stayPeriodFor: jest.Mock;
     resolveBulkStudent: jest.Mock;
     isZeroTotalBatch: jest.Mock;
   };
@@ -159,6 +160,7 @@ function makeWorker(overrides: Partial<{
     seedStudentGradeMemo: jest.fn().mockResolvedValue(undefined),
     seedEnrollmentTypeMemo: jest.fn().mockResolvedValue(undefined),
     seedFeeAssignmentMemo: jest.fn().mockResolvedValue(new Map()),
+    stayPeriodFor: jest.fn().mockResolvedValue(undefined),
     // The service's test at list prices (no fee here has a price schedule).
     isZeroTotalBatch: jest.fn(
       async (_s: string, fees: Array<{ amount?: number }>, dto: { customLineItems?: Array<{ amount: number }> }) =>
