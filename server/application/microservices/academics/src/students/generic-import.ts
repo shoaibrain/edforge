@@ -22,15 +22,17 @@ export interface ImportClassroom {
   sectionId: string;
   gradeLevel?: string;
   sectionName?: string;
+  sectionNumber?: string;
 }
 
-/** Classrooms by `grade|section`, both compared without case, accents or extra spaces. */
+/** Classrooms by `grade|section` (the name or the section number), both compared without case, accents or extra spaces. */
 export function classroomIndex(classrooms: ImportClassroom[]): Map<string, string[]> {
   const index = new Map<string, string[]>();
   for (const c of classrooms) {
-    if (!c.gradeLevel || !c.sectionName) continue;
-    const key = placementKey(c.gradeLevel, c.sectionName);
-    index.set(key, [...(index.get(key) ?? []), c.sectionId]);
+    if (!c.gradeLevel) continue;
+    // A classroom made in bulk has a section number (A, B) and no name; a sheet may write either.
+    const keys = new Set([c.sectionName, c.sectionNumber].filter((v): v is string => !!v?.trim()).map((v) => placementKey(c.gradeLevel as string, v)));
+    for (const key of keys) index.set(key, [...(index.get(key) ?? []), c.sectionId]);
   }
   return index;
 }
