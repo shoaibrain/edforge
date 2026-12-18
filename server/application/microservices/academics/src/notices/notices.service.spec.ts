@@ -94,7 +94,8 @@ describe('NoticesService (#1779)', () => {
   });
 
   describe('go-live announcement for a scheduled notice', () => {
-    const later = '2026-12-30T03:00:00.000Z';
+    const later = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const evenLater = new Date(Date.now() + 31 * 86_400_000).toISOString();
     const outboxOf = (items: any[]) => items.filter((i) => i.Put?.Item?.entityType === 'OUTBOX').map((i) => i.Put.Item);
 
     it('writes the go-live job with the notice, due at its publish time, and announces nothing now', async () => {
@@ -123,8 +124,17 @@ describe('NoticesService (#1779)', () => {
 
       const scheduled = notice({ status: 'published', publishAt: later });
       const resched = setup(principalScope, { stored: scheduled });
-      await resched.service.update(SCHOOL, NOTICE, { publishAt: '2026-12-31T03:00:00.000Z', version: 1 }, ctx('Principal'));
-      expect(outboxOf(resched.audit.commit.mock.calls[0][2])[0].payload.publishAt).toBe('2026-12-31T03:00:00.000Z');
+      await resched.service.update(SCHOOL, NOTICE, { publishAt: evenLater, version: 1 }, ctx('Principal'));
+      expect(outboxOf(resched.audit.commit.mock.calls[0][2])[0].payload.publishAt).toBe(evenLater);
+
+      const toNow = setup(principalScope, { stored: scheduled });
+      await toNow.service.update(SCHOOL, NOTICE, { publishAt: NOW, version: 1 }, ctx('Principal'));
+      expect(toNow.announcer.announce).toHaveBeenCalledTimes(1);
+      expect(toNow.announcer.announce.mock.calls[0][0]).toMatchObject({ noticeId: NOTICE, publishAt: NOW });
+
+      const laterAgain = setup(principalScope, { stored: scheduled });
+      await laterAgain.service.update(SCHOOL, NOTICE, { publishAt: evenLater, version: 1 }, ctx('Principal'));
+      expect(laterAgain.announcer.announce).not.toHaveBeenCalled();
 
       const edit = setup(principalScope, { stored: scheduled });
       await edit.service.update(SCHOOL, NOTICE, { title: 'Fixed typo', version: 1 }, ctx('Principal'));
