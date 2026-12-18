@@ -2,7 +2,9 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey } from '@app/common-utils';
+import { MESSAGE_ATTACHMENT_MAX_BYTES } from '@aibrains/shared-types';
 import type {
+  ConversationAttachmentDownloadDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
   MarkConversationReadDto, SendConversationMessageDto, StartConversationDto, StartConversationResultDto,
 } from '@aibrains/shared-types';
@@ -11,6 +13,7 @@ import { IdentityClientService } from '../../common/services/identity-client.ser
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { RequestContext } from '../../common/entities';
 import { AcademicAuditService } from '../../common/services/academic-audit.service';
+import { AcademicFileStorageService, UPLOAD_URL_SECONDS } from '../../common/services/academic-file-storage.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
 import type { Student } from '../../common/entities/student.entity';
 import { ChildTeachersService } from './child-teachers.service';
@@ -94,7 +97,22 @@ interface MessageEntity {
   replyToSeq?: number;
   /** For a message sent as the school office: the staff member who wrote it. */
   sentBy?: string;
+  attachments?: MessageAttachmentDto[];
   sentAt: string;
+  ttl: number;
+}
+
+interface AttachmentEntity {
+  tenantId: string;
+  entityKey: string;
+  entityType: 'CONV_ATT';
+  attachmentId: string;
+  uploadedBy: string;
+  fileName: string;
+  fileType: MessageAttachmentDto['fileType'];
+  fileSize: number;
+  storageKey: string;
+  attState: 'pending' | 'sent';
   ttl: number;
 }
 
@@ -144,6 +162,7 @@ export class ConversationsService {
     private readonly dataScope: DataScopeService,
     private readonly childTeachers: ChildTeachersService,
     private readonly audit: AcademicAuditService,
+    private readonly storage: AcademicFileStorageService,
   ) {}
 
   /** The caller's own party at the school and, for a guardian or student, the children they are linked to. */
@@ -158,6 +177,78 @@ export class ConversationsService {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const linked = scope.studentIds ?? [];
     return { party, kind, studentIds: kind === 'student' ? linked.slice(0, 1) : linked, office: false };
+  }
+
+  /** Announces a file for a conversation and returns the presigned upload. The file is attached by naming its id in a send. */
+  async createAttachment(conversationId: string, dto: CreateConversationAttachmentDto, context: RequestContext, now: Date = new Date()): Promise<ConversationAttachmentUploadDto> {
+    await this.assertAttachmentsOn(context);
+    const who = await this.caller(dto.schoolId, context);
+    const { tenantId } = context;
+    const own = await this.ownLink(who, dto.schoolId, conversationId, tenantId);
+    const conv = own ? await this.ddb.getItem<ConversationEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.conversation(dto.schoolId, conversationId)) : null;
+    if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    this.assertStillTheirs(who, conv);
+    if (own.readOnly) throw new ForbiddenException({ code: 'CONVERSATION_READ_ONLY', message: 'You can read this conversation but not write in it' });
+    const attachmentId = randomUUID();
+    const storageKey = AcademicFileStorageService.documentKey(tenantId, 'messages', dto.schoolId, conversationId, attachmentId);
+    const row: AttachmentEntity = {
+      tenantId, entityKey: EntityKeyBuilder.conversationAttachment(dto.schoolId, conversationId, attachmentId), entityType: 'CONV_ATT', attachmentId,
+      uploadedBy: who.party, fileName: dto.fileName, fileType: dto.fileType, fileSize: dto.fileSize, storageKey, attState: 'pending', ttl: expiresAt(now.toISOString()),
+    };
+    await this.ddb.putItem(this.ddb.getSystemClient(), row, 'attribute_not_exists(entityKey)');
+    return { attachmentId, uploadUrl: await this.storage.uploadUrl(context.jwtToken, storageKey, dto.fileType, dto.fileSize, 'documents'), uploadExpiresIn: UPLOAD_URL_SECONDS };
+  }
+
+  /** A short-lived download link for a file on a message, for a member of the conversation (a watching guardian too). */
+  async attachmentDownload(conversationId: string, attachmentId: string, query: { schoolId: string }, context: RequestContext): Promise<ConversationAttachmentDownloadDto> {
+    await this.assertAttachmentsOn(context);
+    const who = await this.caller(query.schoolId, context);
+    const { tenantId } = context;
+    const own = await this.ownLink(who, query.schoolId, conversationId, tenantId);
+    const conv = own ? await this.ddb.getItem<ConversationEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
+    if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    this.assertStillTheirs(who, conv);
+    const att = await this.ddb.getItem<AttachmentEntity>(this.ddb.getSystemClient(), tenantId, EntityKeyBuilder.conversationAttachment(query.schoolId, conversationId, attachmentId));
+    // A file not yet on a message is visible only to the one who announced it, so they can see when the scan is done.
+    if (!att || (att.attState !== 'sent' && att.uploadedBy !== who.party)) throw new NotFoundException({ code: 'ATTACHMENT_NOT_FOUND', message: 'No such attachment' });
+    const scan = (await this.storage.scanState(context.jwtToken, att.storageKey)) ?? 'pending';
+    return {
+      ...attachmentDto(att), scan,
+      ...(scan === 'clean' ? { downloadUrl: await this.storage.downloadUrl(context.jwtToken, att.storageKey, att.fileName, 'documents') } : {}),
+    };
+  }
+
+  private async assertAttachmentsOn(context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadMessageAttachments', context.tenantId))) {
+      throw new ConflictException({ code: 'MESSAGE_ATTACHMENTS_DISABLED', message: 'Message attachments are not turned on for this tenant', meta: { flag: 'acadMessageAttachments' } });
+    }
+  }
+
+  /** The files a send names: announced by the sender here, still unsent, and uploaded as announced. */
+  private async loadAttachments(schoolId: string, conversationId: string, ids: string[], caller: string, context: RequestContext): Promise<AttachmentEntity[]> {
+    await this.assertAttachmentsOn(context);
+    const { tenantId } = context;
+    const unique = [...new Set(ids)];
+    const rows = await this.ddb.batchGetItems<AttachmentEntity>(this.ddb.getSystemClient(), unique.map((id) => ({ tenantId, entityKey: EntityKeyBuilder.conversationAttachment(schoolId, conversationId, id) })));
+    const byId = new Map(rows.map((r) => [r.attachmentId, r]));
+    const found = unique.map((id) => byId.get(id));
+    if (found.some((r) => !r || r.uploadedBy !== caller || r.attState !== 'pending')) {
+      throw new BadRequestException({ code: 'ATTACHMENT_NOT_AVAILABLE', message: 'An attachment is unknown, not yours, or already sent' });
+    }
+    const ready: AttachmentEntity[] = [];
+    for (const a of found as AttachmentEntity[]) {
+      // Only a file the scanner passed can go on a message; its type was checked from the bytes, and an image may have been rewritten, so the size is read back.
+      const scan = await this.storage.scanState(context.jwtToken, a.storageKey);
+      if (scan === null) throw new ConflictException({ code: 'ATTACHMENT_NOT_UPLOADED', message: 'The file has not been uploaded yet', meta: { attachmentId: a.attachmentId } });
+      if (scan === 'pending') throw new ConflictException({ code: 'ATTACHMENT_SCANNING', message: 'The file is still being checked. Try again in a moment.', meta: { attachmentId: a.attachmentId } });
+      if (scan === 'rejected') throw new ConflictException({ code: 'ATTACHMENT_REJECTED', message: 'The file did not pass the safety check', meta: { attachmentId: a.attachmentId } });
+      const stored = await this.storage.head(context.jwtToken, a.storageKey, 'documents');
+      if (!stored || stored.contentType !== a.fileType || (stored.contentLength ?? 0) > MESSAGE_ATTACHMENT_MAX_BYTES) {
+        throw new ConflictException({ code: 'ATTACHMENT_UPLOAD_MISMATCH', message: 'The uploaded file is not the one announced', meta: { attachmentId: a.attachmentId } });
+      }
+      ready.push({ ...a, fileSize: stored.contentLength ?? a.fileSize });
+    }
+    return ready;
   }
 
   /** The caller's own link, or for office staff the school office's shared one. */
@@ -375,11 +466,12 @@ export class ConversationsService {
 
   private async sendInto(
     schoolId: string, conversationId: string, who: Caller,
-    dto: { text: string; clientMessageId: string; replyToSeq?: number }, context: RequestContext, now: Date,
+    dto: { text: string; clientMessageId: string; replyToSeq?: number; attachmentIds?: string[] }, context: RequestContext, now: Date,
   ): Promise<StartConversationResultDto> {
     const caller = who.party;
     const { tenantId } = context;
     let checked = false;
+    let attached: AttachmentEntity[] | undefined;
     const client = this.ddb.getSystemClient();
     const markerKey = EntityKeyBuilder.conversationClient(schoolId, caller, dto.clientMessageId);
     for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
@@ -397,9 +489,10 @@ export class ConversationsService {
       }
       checked = true;
       if (dto.replyToSeq !== undefined && dto.replyToSeq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_REPLY_INVALID', message: 'That message does not exist' });
+      if (dto.attachmentIds?.length && !attached) attached = await this.loadAttachments(schoolId, conversationId, dto.attachmentIds, caller, context);
       const seq = conv.lastSeq + 1;
       const at = now.toISOString();
-      const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined);
+      const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined, attached);
       try {
         await this.ddb.transactWrite(client, [
           {
@@ -424,6 +517,15 @@ export class ConversationsService {
               ExpressionAttributeValues: { ':next': seq, ':ttl': expiresAt(at) },
             },
           },
+          ...(attached ?? []).map((a): TransactItem => ({
+            Update: {
+              TableName: this.ddb.getTableName(),
+              Key: { tenantId, entityKey: a.entityKey },
+              UpdateExpression: 'SET attState = :sent',
+              ConditionExpression: 'attState = :pending',
+              ExpressionAttributeValues: { ':sent': 'sent', ':pending': 'pending' },
+            },
+          })),
           ...(conv.supervised ? [{
             Update: {
               TableName: this.ddb.getTableName(),
@@ -574,10 +676,11 @@ export class ConversationsService {
     return { tenantId, entityKey: EntityKeyBuilder.conversationLink(party, schoolId, conversationId), entityType: 'MY_CONV', party, schoolId, conversationId, lastReadSeq, ttl: expiresAt(at) };
   }
 
-  private messageRow(tenantId: string, schoolId: string, conversationId: string, seq: number, sender: string, text: string, at: string, replyToSeq?: number, sentBy?: string): MessageEntity {
+  private messageRow(tenantId: string, schoolId: string, conversationId: string, seq: number, sender: string, text: string, at: string, replyToSeq?: number, sentBy?: string, attached?: AttachmentEntity[]): MessageEntity {
     return {
       tenantId, entityKey: EntityKeyBuilder.conversationMessage(schoolId, conversationId, seq), entityType: 'CONV_MSG', conversationId, seq, sender, text,
-      ...(replyToSeq ? { replyToSeq } : {}), ...(sentBy ? { sentBy } : {}), sentAt: at, ttl: expiresAt(at),
+      ...(replyToSeq ? { replyToSeq } : {}), ...(sentBy ? { sentBy } : {}),
+      ...(attached?.length ? { attachments: attached.map(attachmentDto) } : {}), sentAt: at, ttl: expiresAt(at),
     };
   }
 
@@ -603,6 +706,10 @@ function summary(c: ConversationEntity, unread: number, viewer: string): Convers
   };
 }
 
+function attachmentDto(a: AttachmentEntity): MessageAttachmentDto {
+  return { attachmentId: a.attachmentId, fileName: a.fileName, fileType: a.fileType, fileSize: a.fileSize };
+}
+
 function toMessage(m: MessageEntity, staffView = false): ConversationMessageDto {
-  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), sentAt: m.sentAt };
+  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), sentAt: m.sentAt };
 }

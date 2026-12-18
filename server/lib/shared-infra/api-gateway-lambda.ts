@@ -16,6 +16,11 @@ export const CALENDAR_FEED_THROTTLE = { rateLimit: 5, burstLimit: 10 };
 /** #1858 B4 — the unauthenticated document verify read (QR on printed papers). Per stage, not per caller; answers are cacheable for a minute. */
 export const DOC_VERIFY_THROTTLE_KEY = '/tenants/verify/{token}/GET';
 export const DOC_VERIFY_THROTTLE = { rateLimit: 20, burstLimit: 40 };
+/** #1938 — a school's public inquiry form (no authorizer; the token in the path is the credential). The service also counts sends per link and caller. */
+export const PUBLIC_INQUIRY_FORM_THROTTLE_KEY = '/public-inquiries/{token}/GET';
+export const PUBLIC_INQUIRY_SEND_THROTTLE_KEY = '/public-inquiries/{token}/POST';
+export const PUBLIC_INQUIRY_FORM_THROTTLE = { rateLimit: 5, burstLimit: 10 };
+export const PUBLIC_INQUIRY_SEND_THROTTLE = { rateLimit: 2, burstLimit: 5 };
 
 /**
  * Stage-wide default throttle: a flood on any route is cut at API Gateway before it can take
@@ -119,6 +124,18 @@ export class ApiGatewayLambda extends Construct {
             loggingLevel: apigateway.MethodLoggingLevel.ERROR,
             throttlingRateLimit: DOC_VERIFY_THROTTLE.rateLimit,
             throttlingBurstLimit: DOC_VERIFY_THROTTLE.burstLimit,
+          },
+          [PUBLIC_INQUIRY_FORM_THROTTLE_KEY]: {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: PUBLIC_INQUIRY_FORM_THROTTLE.rateLimit,
+            throttlingBurstLimit: PUBLIC_INQUIRY_FORM_THROTTLE.burstLimit,
+          },
+          [PUBLIC_INQUIRY_SEND_THROTTLE_KEY]: {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: PUBLIC_INQUIRY_SEND_THROTTLE.rateLimit,
+            throttlingBurstLimit: PUBLIC_INQUIRY_SEND_THROTTLE.burstLimit,
           },
         },
         variables: {

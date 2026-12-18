@@ -273,6 +273,7 @@ every time.
 | 14g | `diary` | #2144 | `acadDiary` | the first classroom's last 7 days; a 40-day range is 400 | a note six days ahead (a day that already has one is left alone), listed, a second write without the version is 409, then removed |
 | 14h | `lesson-log` | #2145 | `acadLessonLog` | the first classroom's lessons with `coverage { total, covered, overdue }` | lesson `QA <runId>` planned, marked covered, a stale version is 409, covered in the future is 400, then removed |
 | 15 | `sign-in-config` | #1785 (#2110) | none | public read with no token: only `{ userPoolId, appClientId, region }` (and `migrating`); a bad subdomain is 400 | none |
+| F | `inquiry-public-link` | #2320, #2321, #2325 | `acadInquiries`, `acadInquiryPublicLink` (reminders: `acadInquiryReminders`, no route) | link status; unknown public token is a bare 404 on GET and POST with no token; admit with `fromLead` for an unknown inquiry is 404 | a link made then revoked, only when the school has no live link |
 | F | `missing-papers` | #2097 | none | students `include=documents` carry `documentTypes` | none |
 | F | `principal-staff` | #2105, #2114 | none | school staff and one staff record, read as the Principal | none |
 | F | `function-only` | #2093, #2079, #2064, #2066, #2068, #2069, #2065 | none | attendance overview (notes `attendanceStreaks`), setup problems (notes `readiness`), fee structures, agreements, finance dashboard | none |
