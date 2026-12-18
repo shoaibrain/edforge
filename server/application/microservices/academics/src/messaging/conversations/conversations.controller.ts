@@ -31,6 +31,18 @@ export class ConversationsController {
     return this.conversations.list(q, contextOf(tenant, req));
   }
 
+  /** GET /messages/conversations/supervised?schoolId=&cursor= — school leaders only */
+  @Get('supervised')
+  supervised(@Query() q: ConversationListQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationListDto> {
+    return this.conversations.supervisedList(q, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/supervised/:conversationId/messages?schoolId=&before=&limit= — school leaders only, audited */
+  @Get('supervised/:conversationId/messages')
+  supervisedMessages(@Param('conversationId', ParseUUIDPipe) id: string, @Query() q: ConversationMessagesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationMessagesDto> {
+    return this.conversations.supervisedMessages(id, q, contextOf(tenant, req));
+  }
+
   /** POST /messages/conversations */
   @Post()
   @HttpCode(200)
