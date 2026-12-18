@@ -6,23 +6,43 @@ const TENANT = '1c4d8e0f-2a3b-4c5d-9e6f-8091a2b3c4d5';
 const STUDENT = '2d5e9f10-3b4c-4d5e-8f60-9102b3c4d5e6';
 const NEW_ID = '3e6f0a21-4c5d-4e6f-9a71-a213c4d5e6f7';
 const STAFF = '4f7a1b32-5d6e-4f70-8b82-b324d5e6f708';
+const SECTION = '5a8b2c43-6e7f-4a81-9c93-c435e6f70819';
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const TOKEN = `${b64({ alg: 'none' })}.${b64({ 'custom:tenantId': TENANT })}.sig`;
+const TEACHER = `${b64({ alg: 'none' })}.${b64({ 'custom:tenantId': TENANT, 'custom:userRole': 'TenantUser', role: 'teacher' })}.sig`;
 const BASE = 'https://api.example.test/prod';
 
-type Call = { url: string; method: string; body?: unknown; auth?: string };
-type Reply = { status: number; body?: unknown };
+type Call = { url: string; method: string; body?: unknown; auth?: string; accept?: string };
+type Reply = { status: number; body?: unknown; raw?: string };
 type Route = (call: Call) => Reply | undefined;
 
 function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
   const calls: Call[] = [];
   const fetchImpl = async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
-    const call = { url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, auth: init.headers.Authorization };
+    const call = { url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, auth: init.headers.Authorization, accept: init.headers.Accept };
     calls.push(call);
     const reply = ((): Reply => {
       if (url.endsWith(`/tenants/${TENANT}`)) return { status: 200, body: opts.tenant ?? { name: 'Scoggins', tenantTag: 'internal-dev' } };
       const custom = opts.route?.(call);
       if (custom) return custom;
+      if (call.auth === `Bearer ${TEACHER}`) return { status: 403, body: { code: 'FORBIDDEN' } };
+      if (url.includes('.pdf')) return url.includes('/exams/') ? { status: 404, body: { code: 'EXAM_NOT_FOUND' } } : { status: 200, raw: '%PDF-1.7 fake' };
+      if (url.includes('/diary')) {
+        if (init.method === 'GET') return url.includes('from=2026-11-07') ? { status: 400, body: { code: 'DIARY_RANGE_TOO_LONG' } } : { status: 200, body: { items: [{ date: '2026-12-23' }] } };
+        if (init.method === 'PUT') return (call.body as { homework?: string }).homework ? { status: 200, body: { version: 1 } } : { status: 409, body: { code: 'DIARY_ENTRY_EXISTS' } };
+      }
+      if (url.includes('/lessons') && init.method === 'GET') return { status: 200, body: { items: [], coverage: { total: 3, covered: 1, overdue: 0 } } };
+      if (url.includes('/lessons/') && init.method === 'PATCH') {
+        const b = call.body as { version: number; coveredOn?: string | null };
+        if (b.coveredOn && b.coveredOn > '2026-12-17') return { status: 400, body: { code: 'LESSON_COVERED_IN_FUTURE' } };
+        return b.coveredOn === null ? { status: 409, body: { code: 'LESSON_CHANGED' } } : { status: 200, body: { coveredOn: b.coveredOn, version: 2 } };
+      }
+      if (/\/ptm\/[0-9a-f-]{36}\/slots/.test(url) && init.method === 'POST') {
+        const b = call.body as { teacherStaffId?: string };
+        if (!b.teacherStaffId) return { status: 400, body: { code: 'PTM_TEACHER_STAFF_REQUIRED' } };
+        return b.teacherStaffId === STAFF ? { status: 201, body: { items: [] } } : { status: 400, body: { code: 'PTM_TEACHER_STAFF_INVALID' } };
+      }
+      if (url.includes('/academics/sections?') && url.includes('limit=1')) return { status: 200, body: { items: [{ sectionId: SECTION }] } };
       if (url.includes('/tenants/sign-in-config')) {
         return url.includes('subdomain=qa-pack-check') ? { status: 200, body: { userPoolId: 'p', appClientId: 'c', region: 'r', migrating: false } } : { status: 400, body: {} };
       }
@@ -36,12 +56,12 @@ function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
       if (url.includes('/photo')) return { status: call.method === 'POST' ? 400 : 404, body: {} };
       if (url.includes('/grade-sheets')) return { status: 400, body: { code: 'VALIDATION_FAILED' } };
       if (url.includes('/documents/') && url.endsWith('/restore')) return { status: 404, body: { code: 'NOT_FOUND' } };
-      if (url.endsWith('/data-exports/latest')) return { status: 404 };
-      if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, ptmId: NEW_ID, version: 1 } };
+      if (url.endsWith('/data-exports/latest')) return { status: 200, body: { state: 'none' } };
+      if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, ptmId: NEW_ID, residenceId: NEW_ID, lessonId: NEW_ID, version: 1 } };
       if (init.method === 'PATCH' || init.method === 'DELETE') return { status: 200, body: {} };
       return { status: 200, body: { items: [{ tagId: NEW_ID }] } };
     })();
-    return { status: reply.status, text: async () => (reply.body === undefined ? '' : JSON.stringify(reply.body)) };
+    return { status: reply.status, text: async () => reply.raw ?? (reply.body === undefined ? '' : JSON.stringify(reply.body)) };
   };
   return { calls, fetchImpl };
 }
@@ -63,9 +83,12 @@ describe('post-deploy feature pack', () => {
     ]);
     expect(writes[0].body).toEqual({ schoolId: SCHOOL, dryRun: true });
     expect(out.failed).toBe(0);
-    expect(out.checks.filter((c) => c.verdict === 'skip').map((c) => c.detail)).toEqual(['no principal token (SMOKE_PRINCIPAL_*)', 'no principal token (SMOKE_PRINCIPAL_*)']);
-    expect(out.lines.at(-1)).toMatch(/^FEATURES_RESULT passed=\d+ failed=0 skipped=2 total=\d+$/);
-    expect(new Set(out.checks.map((c) => c.area))).toEqual(new Set(FEATURES.map((f) => f.key)));
+    const skips = out.checks.filter((c) => c.verdict === 'skip').map((c) => c.detail);
+    expect(skips.filter((d) => d === 'no principal token (SMOKE_PRINCIPAL_*)')).toHaveLength(4);
+    expect(skips.filter((d) => d === 'no teacher token (SMOKE_TEACHER_*)')).toHaveLength(7);
+    expect(skips).toHaveLength(11);
+    expect(out.lines.at(-1)).toMatch(/^FEATURES_RESULT passed=\d+ failed=0 skipped=11 total=\d+$/);
+    expect(new Set(out.checks.map((c) => c.area))).toEqual(new Set(FEATURES.filter((f) => f.probes.length).map((f) => f.key)));
   });
 
   it('a flag that is off is a skip, and a path API Gateway lacks is NOT_DEPLOYED', async () => {
@@ -164,7 +187,98 @@ describe('post-deploy feature pack', () => {
     expect(selected({ only: ['notices'] }).map((f) => f.key)).toEqual(['notices']);
     expect(() => selected({ through: '8' as never })).toThrow(/--through/);
     expect(() => selected({ only: ['nope'] })).toThrow(/unknown feature/);
+    expect(() => selected({ expectOff: ['nope'] })).toThrow(/--expect-off: unknown feature/);
+    expect(() => selected({ expectOn: ['diary'], expectOff: ['diary'] })).toThrow(/both name diary/);
+    expect(selected({ through: '14c4' }).map((f) => f.key)).toEqual(expect.arrayContaining(['id-cards', 'staff-id-cards', 'admit-cards', 'seat-plans', 'invigilation']));
+    expect(selected({ through: '14c4' }).map((f) => f.key)).not.toContain('residential');
+    expect(parseArgs(['--expect-off', 'diary,lesson-log', '--expect-on', 'residential'])).toMatchObject({ expectOff: ['diary', 'lesson-log'], expectOn: ['residential'] });
     expect(parseArgs(['--through', '9a', '--writes', '--only', 'tags-groups, notices'])).toEqual({ through: '9a', only: ['tags-groups', 'notices'], writes: true, exportRun: false });
+  });
+
+  it('asks for PDFs with Accept: application/pdf and fails one that comes back as base64 text', async () => {
+    const { calls, fetchImpl } = fakeApi();
+    const out = await run(fetchImpl, { only: ['id-cards', 'staff-id-cards', 'admit-cards', 'seat-plans', 'invigilation'] });
+    expect(out.failed).toBe(0);
+    expect(calls.filter((c) => c.url.includes('.pdf')).every((c) => c.accept === 'application/pdf')).toBe(true);
+    expect(calls.find((c) => c.url.includes('staff-id-cards.pdf'))?.url).toContain(`staff=${STAFF}`);
+    const b64 = fakeApi({ route: (c) => (c.url.includes('id-cards.pdf') ? { status: 200, raw: 'JVBERi0xLjcK' } : undefined) });
+    const bad = await run(b64.fetchImpl, { only: ['id-cards'] });
+    expect(bad.checks[0]).toMatchObject({ verdict: 'fail', detail: '200 PDF arrived as base64 text' });
+  });
+
+  it('an exam printing 404 counts only with the handler\'s own code, not a bare catch-all 404', async () => {
+    const keys = ['admit-cards', 'seat-plans', 'invigilation'];
+    const good = await run(fakeApi().fetchImpl, { only: keys });
+    expect(good.failed).toBe(0);
+    const bare = fakeApi({ route: (c) => (c.url.includes('/exams/') ? { status: 404, body: { message: 'Cannot GET' } } : undefined) });
+    const bad = await run(bare.fetchImpl, { only: keys });
+    expect(bad.failed).toBe(3);
+    expect(bad.checks.filter((c) => c.verdict === 'fail').every((c) => /expected EXAM_NOT_FOUND/.test(c.detail ?? ''))).toBe(true);
+  });
+
+  it('the teacher role denials use the teacher token and fail when a teacher is let in', async () => {
+    const { calls, fetchImpl } = fakeApi();
+    const keys = ['data-export', 'id-cards', 'staff-id-cards', 'admit-cards', 'seat-plans', 'invigilation', 'residential'];
+    const out = await run(fetchImpl, { only: keys, teacherToken: TEACHER });
+    expect(out.failed).toBe(0);
+    expect(calls.filter((c) => c.auth === `Bearer ${TEACHER}`)).toHaveLength(7);
+    const open = fakeApi({ route: (c) => (c.auth === `Bearer ${TEACHER}` && c.url.includes('/residences') ? { status: 200, body: { items: [] } } : undefined) });
+    const leak = await run(open.fetchImpl, { only: ['residential'], teacherToken: TEACHER });
+    expect(leak.checks.filter((c) => c.verdict === 'fail').map((c) => c.name)).toEqual(['GET /academics/schools/{schoolId}/residences']);
+    const ADMIN = `${b64({ alg: 'none' })}.${b64({ 'custom:tenantId': TENANT, 'custom:userRole': 'TenantAdmin' })}.sig`;
+    await expect(run(fakeApi().fetchImpl, { teacherToken: ADMIN })).rejects.toThrow(/teacher token is a TenantAdmin/);
+  });
+
+  it('--expect-off passes the flag-off answer and fails a feature that is on; --expect-on fails the flag-off answer', async () => {
+    const off = (c: Call): Reply | undefined => {
+      if (c.auth === `Bearer ${TEACHER}`) return { status: 403, body: { code: 'RESIDENTIAL_FORBIDDEN' } };
+      if (c.url.includes('/residen')) return { status: 409, body: { code: 'RESIDENTIAL_DISABLED' } };
+      if (c.url.includes('/diary')) return { status: 404, body: { code: 'DIARY_DISABLED' } };
+      return undefined;
+    };
+    const a = fakeApi({ route: off });
+    const out = await run(a.fetchImpl, { only: ['residential', 'diary', 'lesson-log'], expectOff: ['residential', 'diary', 'lesson-log'], teacherToken: TEACHER, writes: true });
+    const area = (k: string) => out.checks.filter((c) => c.area === k);
+    expect(area('residential').filter((c) => c.name !== 'writes').every((c) => c.verdict === 'pass' || /principal/.test(c.detail ?? ''))).toBe(true);
+    expect(area('diary').filter((c) => c.name !== 'writes').every((c) => c.verdict === 'pass' && /as expected/.test(c.detail!))).toBe(true);
+    expect(area('lesson-log')[0]).toMatchObject({ verdict: 'fail', detail: '200 (expected the flag-off answer)' });
+    expect(out.checks.filter((c) => c.name === 'writes').map((c) => c.detail)).toEqual(['flag expected off', 'flag expected off', 'flag expected off']);
+    expect(a.calls.some((c) => c.method !== 'GET')).toBe(false);
+    const on = await run(fakeApi({ route: off }).fetchImpl, { only: ['diary'], expectOn: ['diary'] });
+    expect(on.checks.map((c) => c.verdict)).toEqual(['fail', 'fail']);
+    expect(on.checks[0].detail).toMatch(/flag off, expected on/);
+  });
+
+  it('--writes for residential, diary and lesson log cleans up, and a diary day that has a note is left alone', async () => {
+    const { calls, fetchImpl } = fakeApi();
+    const out = await run(fetchImpl, { only: ['residential', 'diary', 'lesson-log'], writes: true });
+    expect(out.failed).toBe(0);
+    const did = (method: string, re: RegExp) => calls.some((c) => c.method === method && re.test(c.url));
+    expect(did('PATCH', /\/residences\/[0-9a-f-]{36}$/)).toBe(true);
+    expect(calls.find((c) => c.method === 'PATCH' && c.url.includes('/residences/'))?.body).toEqual({ isActive: false });
+    expect(did('PUT', /\/diary\/2026-12-23\?/)).toBe(true);
+    expect(did('DELETE', /\/diary\/2026-12-23\?/)).toBe(true);
+    expect(did('DELETE', /\/lessons\/[0-9a-f-]{36}\?/)).toBe(true);
+    const taken = fakeApi({ route: (c) => (c.method === 'PUT' && c.url.includes('/diary/') ? { status: 409, body: { code: 'DIARY_ENTRY_EXISTS' } } : undefined) });
+    const kept = await run(taken.fetchImpl, { only: ['diary'], writes: true });
+    expect(kept.checks.at(-1)).toMatchObject({ verdict: 'skip' });
+    expect(taken.calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('PTM own teachers: an unknown staff id is refused, an unlinked slot shows the flag state, and the draft is closed', async () => {
+    const { calls, fetchImpl } = fakeApi();
+    const out = await run(fetchImpl, { only: ['ptm-own-teachers'], writes: true, expectOn: ['ptm-own-teachers'] });
+    expect(out.failed).toBe(0);
+    const slotBodies = calls.filter((c) => c.method === 'POST' && c.url.includes('/slots')).map((c) => c.body as Record<string, unknown>);
+    expect(slotBodies).toHaveLength(3);
+    expect(slotBodies.every((b) => b.teacherUserId !== undefined)).toBe(true);
+    expect(slotBodies[2].teacherStaffId).toBe(STAFF);
+    expect(out.checks.find((c) => c.name.includes('no staff link'))?.name).toMatch(/refused: flag on, expected on/);
+    expect(calls.some((c) => c.method === 'PATCH' && (c.body as { action?: string }).action === 'close')).toBe(true);
+    const offApi = fakeApi({ route: (c) => (c.method === 'POST' && c.url.includes('/slots') && !(c.body as { teacherStaffId?: string }).teacherStaffId ? { status: 201, body: { items: [] } } : undefined) });
+    const wrong = await run(offApi.fetchImpl, { only: ['ptm-own-teachers'], writes: true, expectOn: ['ptm-own-teachers'] });
+    expect(wrong.checks.filter((c) => c.verdict === 'fail').map((c) => c.name)).toEqual([expect.stringMatching(/opened: flag off, expected on/)]);
+    expect(offApi.calls.some((c) => c.method === 'PATCH' && (c.body as { action?: string }).action === 'close')).toBe(true);
   });
 
   it('prints no id, host or token', async () => {
