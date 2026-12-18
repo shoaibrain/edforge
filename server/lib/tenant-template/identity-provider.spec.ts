@@ -116,17 +116,14 @@ describe('IdentityProvider — app client attribute permissions (FIN-H.1, S-01)'
     expect(client('false').WriteAttributes).not.toContain('email_verified');
   });
 
-  it('still reads every custom attribute, so tokens keep carrying them', () => {
+  it('still reads every custom attribute in use, so tokens keep carrying them', () => {
     expect(client('false').ReadAttributes).toEqual(
-      expect.arrayContaining([
-        'email',
-        'custom:tenantId',
-        'custom:userRole',
-        'custom:apiKey',
-        'custom:tenantTier',
-        'custom:tenantName',
-      ]),
+      expect.arrayContaining(['email', 'custom:tenantId', 'custom:userRole', 'custom:tenantTier', 'custom:tenantName', 'custom:edforgeUserId']),
     );
+  });
+
+  it('#1787: no longer puts the unused apiKey attribute in tokens (it stays in the pool schema, which cannot drop it)', () => {
+    expect(client('false').ReadAttributes).not.toContain('custom:apiKey');
   });
 });
 
@@ -215,6 +212,15 @@ describe('IdentityProvider — token lifetime (CORE-9.B03, POL-09)', () => {
     const client = Object.values(synth().findResources('AWS::Cognito::UserPoolClient'))[0] as { Properties: Record<string, unknown> };
     expect(client.Properties).not.toHaveProperty('AccessTokenValidity');
     expect(client.Properties).not.toHaveProperty('IdTokenValidity');
+  });
+
+  it('#1906: refresh tokens last 7 days whether or not the access lifetime is set', () => {
+    for (const t of [synth(15), synth()]) {
+      t.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+        RefreshTokenValidity: 10080,
+        TokenValidityUnits: Match.objectLike({ RefreshToken: 'minutes' }),
+      });
+    }
   });
 
   it('the user pool is identical either way, so the change cannot replace it', () => {

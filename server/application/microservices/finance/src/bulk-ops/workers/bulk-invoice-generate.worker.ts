@@ -264,29 +264,14 @@ export class BulkInvoiceGenerateWorker {
       }
 
       // ─── skipZeroTotal pre-filter (PR #341 review F4) ──────────
-      // Match the sync `generateBulk()` semantics at invoices.service.ts
-      // §1418-1442: when `skipZeroTotal` is true AND the projected gross
-      // (customLineItems + fee-structure amounts) is exactly 0, the
-      // entire batch is skipped without any sequence-number reservation
-      // or generate() calls. Today's fee structures have flat `amount`
-      // (no per-grade band logic — Phase 2), so the projection is the
-      // same for every student in the batch.
+      // The sync path's test (`InvoicesService.isZeroTotalBatch`, fees at
+      // the price in force for the period): a batch with projected gross 0
+      // is skipped whole.
       //
       // CRITICAL: this gate fires BEFORE `incrementSequenceBy` so we
       // don't waste sequence numbers on a batch we're about to drop.
-      // The math here MUST stay in lockstep with the sync path — see
-      // `invoices.service.ts` skipZeroTotal block. If you change one,
-      // change both.
       if (input.skipZeroTotal) {
-        const customSum = (input.customLineItems ?? []).reduce(
-          (s, l) => s + (Number(l.amount) || 0),
-          0,
-        );
-        const projectedFeeSum = feeStructures.reduce(
-          (s, fs) => s + (Number(fs.amount) || 0),
-          0,
-        );
-        if (customSum + projectedFeeSum === 0) {
+        if (await this.invoicesService.isZeroTotalBatch(input.schoolId, feeStructures, input, context)) {
           const skippedCount = input.resolvedStudentIds.length;
           const output = await this.saveResult(
             jobId,

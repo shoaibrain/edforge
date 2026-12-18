@@ -22,6 +22,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PdfTemplatesService } from './pdf-templates.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { AuditedWriteService } from '../common/services/audited-write.service';
 import { RequestContext, GlobalRole, EntityKeyBuilder } from '../common/entities/base.entity';
 import type { Tenant } from '../common/entities/tenant.entity';
 import { PdfTemplate } from './pdf-templates.types';
@@ -33,8 +34,8 @@ describe('PdfTemplatesService', () => {
     getItem: jest.Mock;
   };
 
-  const TENANT_ID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
-  const SCHOOL_ID = '3c28654f-c623-449b-8211-67c729784d37';
+  const TENANT_ID = '11111111-1111-4111-8111-000000000003';
+  const SCHOOL_ID = '11111111-1111-4111-8111-000000000007';
   const USER_ID = 'admin-user-id';
 
   const mockContext: RequestContext = {
@@ -86,6 +87,7 @@ describe('PdfTemplatesService', () => {
       providers: [
         PdfTemplatesService,
         { provide: DynamoDBClientService, useValue: mockDynamoDBClient },
+        { provide: AuditedWriteService, useValue: { emit: jest.fn() } },
       ],
     }).compile();
 

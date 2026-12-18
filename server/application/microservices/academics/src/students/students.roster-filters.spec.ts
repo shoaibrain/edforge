@@ -41,3 +41,25 @@ describe('StudentsService.narrowByRosterFilters', () => {
     expect(out).toEqual({ ids: new Set(), partial: true });
   });
 });
+
+describe('#1948 — tag and group filters', () => {
+  function withPeople(tagged: string[], grouped: string[]) {
+    const svc: any = service({ a: ['1', '2', '3'] });
+    svc.peopleTags = { tagStudentIds: jest.fn<any>(async () => new Set(tagged)) };
+    svc.peopleGroups = { resolveGroupStudentIds: jest.fn<any>(async () => grouped) };
+    return svc;
+  }
+
+  it('tagId keeps the holders; several tags are any-of, passed through deduplicated', async () => {
+    const svc = withPeople(['2', '3'], []);
+    const out = await svc.narrowByRosterFilters({}, 's', { tagId: 'x, y,x' }, ctx);
+    expect([...out!.ids].sort()).toEqual(['2', '3']);
+    expect(svc.peopleTags.tagStudentIds).toHaveBeenCalledWith('s', ['x', 'y'], ctx);
+  });
+
+  it('groupId intersects with the other filters', async () => {
+    const svc = withPeople(['2', '3'], ['3', '4']);
+    const out = await svc.narrowByRosterFilters({}, 's', { sectionId: 'a', tagId: 'x', groupId: 'g' }, ctx);
+    expect([...out!.ids]).toEqual(['3']);
+  });
+});

@@ -11,6 +11,7 @@
 #   2. Fresh dev-pabson-primary TenantAdmin JWT at /private/tmp/c0-c-3-prod-jwt.txt
 #
 # Usage:
+#   DEV_TENANT_ID=<tenant-id> DEV_SCHOOL_ID=<school-id> API_BASE_URL=https://<api-id>.execute-api.<region>.amazonaws.com/prod \
 #   ./scripts/dress-rehearsal/d0a-2-iemis-runner.sh [json-file-path]
 #
 # If no path supplied, picks the newest /tmp/dress-rehearsal-d0a-2-*.json.
@@ -30,10 +31,11 @@ set -e
 
 JWT_FILE=/private/tmp/c0-c-3-prod-jwt.txt
 JSON_FILE="${1:-$(ls -t /tmp/dress-rehearsal-d0a-2-*.json 2>/dev/null | head -1)}"
-DEV_TENANT_ID="21aea5da-511f-4dfa-a6f2-6971f63a719f"
-DEV_SCHOOL_ID="4209e3d8-d2e2-4e0e-9961-790341c264f4"
+DEV_TENANT_ID="${DEV_TENANT_ID:?DEV_TENANT_ID is not set. Export the dev tenant id under test (never commit it).}"
+DEV_SCHOOL_ID="${DEV_SCHOOL_ID:?DEV_SCHOOL_ID is not set. Export the dev school id under test (never commit it).}"
 DEV_AY_ID=""   # set below from API if needed
-API="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"
+API_BASE_URL="${API_BASE_URL:?API_BASE_URL is not set. Export the API Gateway invoke URL of the environment under test (never commit it).}"
+API="${API_BASE_URL%/}"
 SHA=$(git rev-parse --short HEAD)
 TS=$(date +%Y%m%d-%H%M%S)
 LOG_DIR="${EDFORGE_DEPLOY_LOG_DIR:-${TMPDIR:-/tmp}/edforge-deploys}"

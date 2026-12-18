@@ -68,11 +68,13 @@ export class EducationOrganizationsController {
    */
   @Get('hierarchy')
   async getHierarchy(
+    @Query('status') status: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<OrganizationHierarchyResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.edOrgService.getHierarchy(context);
+    const statuses = status ? status.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    return this.edOrgService.getHierarchy(context, statuses);
   }
 
   // ============================================

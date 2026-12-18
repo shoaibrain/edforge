@@ -15,7 +15,7 @@ import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/commo
 import { bsToGregorian } from '@aibrains/shared-types';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
-import { IdentityClientService } from '../common/services/identity-client.service';
+import { IdentityClientService, type AcademicYearRow } from '../common/services/identity-client.service';
 import { TenantSettingsService } from '../common/services/tenant-settings.service';
 import { InvoiceEntity } from '../common/entities/invoice.entity';
 import { PaymentEntity } from '../common/entities/payment.entity';
@@ -28,6 +28,8 @@ import { addDays, daysBetween } from '../common/utils/school-days';
 import { resolvePaymentTargets, targetSummary } from '../payments/payment-targets';
 import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals';
 import { dailyCollections, type DailyCollection } from './daily-collections';
+import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
+import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -135,6 +137,11 @@ export interface DashboardMonth {
   byMethod: MethodTotals;
 }
 
+export const chequesNotCleared = (collected: PaymentEntity[]): { count: number; amount: number } => {
+  const pending = collected.filter(p => p.clearance === 'pending');
+  return { count: pending.length, amount: roundMoney(pending.reduce((sum, p) => sum + netOfRefunds(p), 0)) };
+};
+
 const methodBucket = (gateway: string | undefined): keyof MethodTotals =>
   gateway === 'cash' ? 'cash' : gateway === 'bank_transfer' ? 'bank' : gateway === 'cheque' ? 'cheque' : 'wallet';
 
@@ -205,8 +212,14 @@ export interface DashboardSummary {
   invoicesByStatus: Record<string, number>;
   /** FB-0.1(d) — the overlap block: past-due partially_paid count + amountDue. */
   pastDuePartiallyPaid: { count: number; amount: number };
-  /** FB-0.3(b) — draft exposure (count + grandTotal sum), always reported. */
-  draftTotals: { count: number; amount: number };
+  /** FB-0.3(b) — draft exposure (count + grandTotal sum), always reported; `byRun` (#1612) says which grade and period wait. */
+  draftTotals: { count: number; amount: number; byRun: DraftRun[] };
+  /**
+   * #1505 — cheques recorded and not yet cleared (count and amount, net of refunds).
+   * Present once any cheque in the school carries a clearance, so it stays on
+   * (at zero) after the last one clears; absent before clearance is switched on.
+   */
+  chequesNotCleared?: { count: number; amount: number };
   /**
    * EPIC-FB FB-5.5 — agreement coverage tile (additive).
    *
@@ -246,6 +259,8 @@ export interface DashboardSummary {
   months: DashboardMonth[];
   /** #1501 — discounts given on the invoices counted in `totalInvoiced`. */
   discounts: number;
+  /** #1501 — absent when there is no previous year with bills by the matching day. */
+  lastYearSameDate?: LastYearSameDate;
   recentPayments: Array<{
     id: string;
     amount: number;
@@ -392,6 +407,7 @@ export class DashboardService {
     let pastDuePartialAmount = 0;
     let draftCount = 0;
     let draftAmount = 0;
+    const draftRuns = new Map<string, DraftRunTally>();
     let agreementInvoiceCount = 0;
     let agreementInvoiceAmount = 0;
     // #1793: agreement coverage on the school's day, like the rest of this method.
@@ -444,6 +460,7 @@ export class DashboardService {
       if (inv.status === 'draft') {
         draftCount++;
         draftAmount += inv.grandTotal;
+        addDraftRun(draftRuns, inv);
         // FB-0.3(b) — legacy draft-inclusive view: drafts fold into the
         // headline invoiced/outstanding figures only (never overdue, never
         // the breakdowns/aging/monthly, which stay issued-and-later).
@@ -683,6 +700,18 @@ export class DashboardService {
         )
       : [];
 
+    const years = await this.academicYears(schoolId, context);
+    const lastYear = years
+      ? lastYearSameDate({
+          years,
+          academicYearId: filters.academicYearId,
+          today: todayLocal,
+          invoices: allInvoices,
+          payments: allPayments,
+          dayOf: (value) => schoolDayOf(value, tz),
+        })
+      : null;
+
     const summary: DashboardSummary = {
       totalInvoiced: roundMoney(totalInvoiced),
       totalCollected: fromPaisa(collectedPaisa),
@@ -701,7 +730,8 @@ export class DashboardService {
         count: pastDuePartialCount,
         amount: roundMoney(pastDuePartialAmount),
       },
-      draftTotals: { count: draftCount, amount: roundMoney(draftAmount) },
+      draftTotals: { count: draftCount, amount: roundMoney(draftAmount), byRun: sortDraftRuns(draftRuns) },
+      ...(payments.some(p => p.clearance) ? { chequesNotCleared: chequesNotCleared(collectedPayments) } : {}),
       agreementCoverage: {
         studentsCovered: coveredStudentIds.size,
         activeAgreements: liveAgreements.length,
@@ -776,6 +806,7 @@ export class DashboardService {
           byMethod: roundMethods(m.byMethod),
         })),
       discounts: roundMoney(discountsGiven),
+      ...(lastYear ? { lastYearSameDate: lastYear } : {}),
       recentPayments,
       recentInvoices,
     };
@@ -825,6 +856,15 @@ export class DashboardService {
       }
     }
     return out;
+  }
+
+  /** The school's academic years, or null when they cannot be read: the comparison is left out, never the summary. */
+  private async academicYears(schoolId: string, context: RequestContext): Promise<AcademicYearRow[] | null> {
+    try {
+      return (await this.identityClient?.getAcademicYears(schoolId, context)) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private async displayNames(userIds: Array<string | null | undefined>, context: RequestContext): Promise<Map<string, string>> {
