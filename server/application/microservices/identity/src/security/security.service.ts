@@ -24,8 +24,9 @@ import {
 import * as crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { recordSignIn } from '../users/account-status';
+import { recordJoined, recordSignIn } from '../users/account-status';
 import { sessionIdForOrigin } from '@app/auth';
+import { recordCoreMetric } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   Session,
@@ -315,7 +316,18 @@ export class SecurityService {
     nowIso: string,
   ): Promise<void> {
     try {
-      await recordSignIn(this.dynamoDBClient, client, tenantId, userId, { ipAddress, now: nowIso });
+      await recordSignIn(this.dynamoDBClient, client, tenantId, userId, {
+        ipAddress,
+        now: nowIso,
+        onActivated: async (user) => {
+          try {
+            await recordJoined(this.dynamoDBClient, client, tenantId, user);
+          } catch (err) {
+            this.logger.error(`people audit write failed: action=USER_JOINED user=${userId} error=${(err as Error).message}`);
+            recordCoreMetric('PeopleAuditWriteFailure', { Service: 'identity', Action: 'USER_JOINED' });
+          }
+        },
+      });
     } catch (err) {
       this.logger.warn(
         `Failed to refresh lastLoginAt for user ${userId}: ${(err as Error).message}`,

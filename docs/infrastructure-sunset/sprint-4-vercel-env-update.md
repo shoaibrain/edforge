@@ -19,12 +19,12 @@ status: ✅ COMPLETED 2026-05-12 (T4.3.3 Preview environment closeout + API_BASE
 
 | Key | New value |
 |---|---|
-| `VITE_API_URL` | `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod` |
+| `VITE_API_URL` | `https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod` |
 | `VITE_COGNITO_REGION` | `ap-south-1` |
 | `VITE_COGNITO_USER_POOL_ID` | `ap-south-1_spYeNvNJt` |
 | `VITE_COGNITO_CLIENT_ID` | `5bqleabcb6j9aeu4uipfppgb94` |
 | `VITE_COGNITO_DOMAIN` | `edforge.auth.ap-south-1.amazoncognito.com` |
-| `API_BASE_URL` | `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod` |
+| `API_BASE_URL` | `https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod` |
 
 3. Repeat for the **Preview** environment if it has a separate config (PR previews).
 
@@ -51,7 +51,7 @@ A second, sneakier failure mode: `API_BASE_URL` set to **empty string** (`""`). 
 | When | Env | Var | Action | Operator |
 |---|---|---|---|---|
 | 2026-05-12T03:13Z | Preview | 7 vars (`VITE_*` + `API_BASE_URL`) | Removed stale values; added prod ap-south-1 values from production snapshot | shoaibrain |
-| 2026-05-12T15:30Z | Production | `API_BASE_URL` | Was `""` (empty — latent time-bomb); set to `https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod` | shoaibrain |
+| 2026-05-12T15:30Z | Production | `API_BASE_URL` | Was `""` (empty — latent time-bomb); set to `https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod` | shoaibrain |
 | 2026-05-12T15:30Z | Preview | `API_BASE_URL` | Was unset (broken since the Preview-vars cleanup earlier the same day); added same prod backend URL | shoaibrain |
 | 2026-05-12T15:32Z | — | — | Empty commit pushed to PR #45 branch (`14f568f`); Vercel preview rebuild `jfnvv8hkf` confirmed `/api/users/me` now returns JSON 200 (no longer 304/HTML SPA-fallback) | (auto on push) |
 | 2026-05-12T15:40Z | Production | (rebuild) | PR #45 merged into main → Vercel auto-deployed Production `9ztknibsq` with corrected `API_BASE_URL` baked into routing manifest | (auto on merge) |

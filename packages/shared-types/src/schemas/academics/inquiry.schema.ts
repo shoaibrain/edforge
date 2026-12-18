@@ -1,0 +1,152 @@
+/**
+ * #1938 — admissions inquiries (the lead pipeline): the lead, its stage, the
+ * next follow-up date, a dated activity log, and admission of the lead
+ * through the one-call admission (#1259). Routes: `/academics/inquiries*`,
+ * behind the `acadInquiries` flag.
+ */
+import { z } from 'zod';
+import { admissionResponseSchema, admissionSchema } from '../enrollment/admission.schema';
+
+export const INQUIRY_STAGES = ['inquiry', 'visit', 'test', 'offer', 'admitted', 'lost'] as const;
+export type InquiryStage = (typeof INQUIRY_STAGES)[number];
+export const INQUIRY_OPEN_STAGES: readonly InquiryStage[] = ['inquiry', 'visit', 'test', 'offer'];
+/** `admitted` is reached only through the admit route, never set by hand. */
+export const INQUIRY_MANUAL_STAGES = ['inquiry', 'visit', 'test', 'offer', 'lost'] as const;
+export const INQUIRY_SOURCES = ['walk_in', 'phone', 'referral', 'social', 'website', 'event', 'other'] as const;
+export type InquirySource = (typeof INQUIRY_SOURCES)[number];
+export const INQUIRY_ACTIVITY_KINDS = ['call', 'message', 'visit', 'test', 'meeting', 'note'] as const;
+export type InquiryActivityKind = (typeof INQUIRY_ACTIVITY_KINDS)[number];
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+
+export const inquiryChildSchema = z.object({
+  givenName: z.string().trim().min(1).max(80),
+  familyName: z.string().trim().min(1).max(80),
+  dateOfBirth: isoDate.optional(),
+  gender: z.enum(['male', 'female', 'other']).optional(),
+}).strict();
+
+export const inquiryGuardianSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  phone: z.string().trim().min(6).max(24),
+  email: z.string().email().max(200).optional(),
+  relation: z.string().trim().min(1).max(40).optional(),
+}).strict();
+
+export const inquirySchoolQuerySchema = z.object({ schoolId: z.string().uuid() }).strict();
+
+export const inquiryListQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  stage: z.enum(INQUIRY_STAGES).optional(),
+  /** `due` lists open inquiries whose follow-up date is today or earlier on the school's calendar. */
+  due: z.literal('true').optional(),
+  assignedStaffId: z.string().uuid().optional(),
+}).strict();
+
+export const createInquirySchema = z.object({
+  schoolId: z.string().uuid(),
+  child: inquiryChildSchema,
+  gradeSought: z.string().trim().min(1).max(20),
+  academicYearId: z.string().uuid().optional(),
+  guardian: inquiryGuardianSchema,
+  source: z.enum(INQUIRY_SOURCES),
+  note: z.string().trim().min(1).max(1000).optional(),
+  nextFollowUpOn: isoDate.optional(),
+  assignedStaffId: z.string().uuid().optional(),
+  /** Record it although an open inquiry for the same child exists. */
+  confirmNew: z.boolean().optional(),
+}).strict();
+
+export const updateInquirySchema = z.object({
+  child: inquiryChildSchema.optional(),
+  gradeSought: z.string().trim().min(1).max(20).optional(),
+  academicYearId: z.string().uuid().nullable().optional(),
+  guardian: inquiryGuardianSchema.optional(),
+  source: z.enum(INQUIRY_SOURCES).optional(),
+  stage: z.enum(INQUIRY_MANUAL_STAGES).optional(),
+  lostReason: z.string().trim().min(1).max(300).optional(),
+  nextFollowUpOn: isoDate.nullable().optional(),
+  assignedStaffId: z.string().uuid().nullable().optional(),
+  version: z.number().int().min(1),
+}).strict().refine((b) => b.stage !== 'lost' || !!b.lostReason, { message: 'Say why the lead was lost', path: ['lostReason'] })
+  .refine((b) => !b.lostReason || b.stage === 'lost', { message: 'lostReason goes with stage lost', path: ['lostReason'] });
+
+export const addInquiryActivitySchema = z.object({
+  kind: z.enum(INQUIRY_ACTIVITY_KINDS),
+  note: z.string().trim().min(1).max(1000),
+  occurredOn: isoDate.optional(),
+  /** Set (or with null, clear) the next follow-up date in the same write. */
+  nextFollowUpOn: isoDate.nullable().optional(),
+}).strict();
+
+export const admitInquirySchema = z.object({
+  academicYearId: z.string().uuid(),
+  /** The one-call admission body (#1259); its requestId is the inquiry id, so a retry admits once. */
+  admission: admissionSchema,
+}).strict();
+
+export type InquiryListQueryDto = z.infer<typeof inquiryListQuerySchema>;
+export type CreateInquiryDto = z.infer<typeof createInquirySchema>;
+export type UpdateInquiryDto = z.infer<typeof updateInquirySchema>;
+export type AddInquiryActivityDto = z.infer<typeof addInquiryActivitySchema>;
+export type AdmitInquiryDto = z.infer<typeof admitInquirySchema>;
+
+export const inquiryResponseSchema = z.object({
+  schoolId: z.string(),
+  inquiryId: z.string(),
+  child: z.object({ givenName: z.string(), familyName: z.string(), dateOfBirth: z.string().optional(), gender: z.string().optional() }),
+  gradeSought: z.string(),
+  academicYearId: z.string().optional(),
+  guardian: z.object({ name: z.string(), phone: z.string(), email: z.string().optional(), relation: z.string().optional() }),
+  source: z.string(),
+  stage: z.enum(INQUIRY_STAGES),
+  lostReason: z.string().optional(),
+  nextFollowUpOn: z.string().optional(),
+  assignedStaffId: z.string().optional(),
+  lastActivityOn: z.string().optional(),
+  activityCount: z.number().int(),
+  admittedStudentId: z.string().optional(),
+  admittedEnrollmentId: z.string().optional(),
+  admittedAt: z.string().optional(),
+  createdAt: z.string(),
+  createdBy: z.string(),
+  updatedAt: z.string(),
+  updatedBy: z.string(),
+  /** Send it back as `version` on the next update. */
+  version: z.number().int(),
+});
+export type InquiryResponseDto = z.infer<typeof inquiryResponseSchema>;
+
+export const inquiryListResponseSchema = z.object({ items: z.array(inquiryResponseSchema) });
+export type InquiryListResponseDto = z.infer<typeof inquiryListResponseSchema>;
+
+export const inquiryActivityResponseSchema = z.object({
+  schoolId: z.string(),
+  inquiryId: z.string(),
+  activityId: z.string(),
+  kind: z.string(),
+  note: z.string(),
+  occurredOn: z.string(),
+  createdAt: z.string(),
+  createdBy: z.string(),
+});
+export type InquiryActivityResponseDto = z.infer<typeof inquiryActivityResponseSchema>;
+
+export const inquiryActivityListResponseSchema = z.object({ items: z.array(inquiryActivityResponseSchema) });
+export type InquiryActivityListResponseDto = z.infer<typeof inquiryActivityListResponseSchema>;
+
+export const inquirySummaryResponseSchema = z.object({
+  total: z.number().int(),
+  byStage: z.record(z.number().int()),
+  bySource: z.record(z.number().int()),
+  followUpsDue: z.number().int(),
+  /** Admitted out of every inquiry that reached an end (admitted or lost); null before any did. */
+  conversionRate: z.number().nullable(),
+});
+export type InquirySummaryResponseDto = z.infer<typeof inquirySummaryResponseSchema>;
+
+export const admitInquiryResponseSchema = z.object({
+  inquiry: inquiryResponseSchema,
+  admission: admissionResponseSchema,
+});
+export type AdmitInquiryResponseDto = z.infer<typeof admitInquiryResponseSchema>;

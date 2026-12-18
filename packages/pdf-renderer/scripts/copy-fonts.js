@@ -35,6 +35,22 @@ const COPIES = [
     from: 'node_modules/@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-700-normal.woff',
     to: 'NotoSansDevanagari-Bold.woff',
   },
+  {
+    from: 'node_modules/@fontsource/noto-serif/files/noto-serif-latin-400-normal.woff',
+    to: 'NotoSerif-Regular.woff',
+  },
+  {
+    from: 'node_modules/@fontsource/noto-serif/files/noto-serif-latin-700-normal.woff',
+    to: 'NotoSerif-Bold.woff',
+  },
+  {
+    from: 'node_modules/@fontsource/noto-serif-devanagari/files/noto-serif-devanagari-devanagari-400-normal.woff',
+    to: 'NotoSerifDevanagari-Regular.woff',
+  },
+  {
+    from: 'node_modules/@fontsource/noto-serif-devanagari/files/noto-serif-devanagari-devanagari-700-normal.woff',
+    to: 'NotoSerifDevanagari-Bold.woff',
+  },
 ];
 
 // @fontsource lives at the monorepo root, not inside this package's node_modules.

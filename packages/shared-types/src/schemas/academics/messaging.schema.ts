@@ -218,3 +218,213 @@ export const absenceTextSendSchema = z.object({
   sentBy: z.string().optional(),
 });
 export type AbsenceTextSendDto = z.infer<typeof absenceTextSendSchema>;
+
+/** #1798 — the caller's in-app system messages (nudges, alerts, reminders). One-way: nobody replies to them. */
+export const SYSTEM_MESSAGE_CATEGORY_VALUES = ['attendance', 'transport', 'reminder', 'notice', 'billing', 'general'] as const;
+export const systemMessageCategorySchema = z.enum(SYSTEM_MESSAGE_CATEGORY_VALUES);
+export type SystemMessageCategoryDto = z.infer<typeof systemMessageCategorySchema>;
+
+export const systemInboxQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  cursor: z.string().optional(),
+});
+export type SystemInboxQueryDto = z.infer<typeof systemInboxQuerySchema>;
+
+export const systemInboxItemSchema = z.object({
+  sendId: z.string().regex(/^[0-9a-f]{32}$/),
+  category: systemMessageCategorySchema,
+  title: z.string(),
+  body: z.string(),
+  /** An in-app path such as `/transport/routes/{id}`. */
+  link: z.string().optional(),
+  deliveredAt: isoDateSchema,
+  readAt: isoDateSchema.optional(),
+});
+export type SystemInboxItemDto = z.infer<typeof systemInboxItemSchema>;
+
+export const systemInboxSchema = z.object({
+  items: z.array(systemInboxItemSchema),
+  /** Pass back as `cursor` for the next page; absent on the last page. */
+  cursor: z.string().optional(),
+});
+export type SystemInboxDto = z.infer<typeof systemInboxSchema>;
+
+/** A message is named by its `sendId` and the `deliveredAt` the inbox returned for it. */
+export const markSystemMessageReadSchema = z.object({
+  schoolId: z.string().uuid(),
+  sendId: z.string().regex(/^[0-9a-f]{32}$/),
+  deliveredAt: isoDateSchema,
+});
+export type MarkSystemMessageReadDto = z.infer<typeof markSystemMessageReadSchema>;
+
+/** #1798 — one person's message preferences (per user, not per school). */
+const quietTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24 hour');
+export const messagePrefsSchema = z.object({
+  /** Whether this person's devices get push notifications at all. */
+  push: z.boolean(),
+  /** No pushes in this window (school time zone); the message still lands in the inbox. Null = always allowed. */
+  quietHours: z.object({ start: quietTimeSchema, end: quietTimeSchema }).nullable(),
+  /** System message categories this person does not want pushed. */
+  mutedCategories: z.array(systemMessageCategorySchema).max(SYSTEM_MESSAGE_CATEGORY_VALUES.length),
+});
+export type MessagePrefsDto = z.infer<typeof messagePrefsSchema>;
+
+/**
+ * Preferences and push devices belong to the person in the role the request acts in at the
+ * school (a parent, a student or a staff member), so the school names which role that is.
+ */
+export const messagePrefsQuerySchema = z.object({ schoolId: z.string().uuid() });
+export type MessagePrefsQueryDto = z.infer<typeof messagePrefsQuerySchema>;
+export const updateMessagePrefsSchema = messagePrefsSchema.extend({ schoolId: z.string().uuid() });
+export type UpdateMessagePrefsDto = z.infer<typeof updateMessagePrefsSchema>;
+
+/** A browser's push subscription (RFC 8030/8291): the endpoint plus the two keys it hands out. */
+export const pushSubscribeSchema = z.object({
+  schoolId: z.string().uuid(),
+  endpoint: z.string().url().max(600).startsWith('https://'),
+  keys: z.object({
+    p256dh: z.string().regex(/^[A-Za-z0-9_-]{80,100}$/),
+    auth: z.string().regex(/^[A-Za-z0-9_-]{20,30}$/),
+  }),
+});
+export type PushSubscribeDto = z.infer<typeof pushSubscribeSchema>;
+
+export const pushUnsubscribeSchema = z.object({
+  schoolId: z.string().uuid(),
+  endpoint: z.string().url().max(600),
+});
+export type PushUnsubscribeDto = z.infer<typeof pushUnsubscribeSchema>;
+
+export const pushKeySchema = z.object({ publicKey: z.string() });
+export type PushKeyDto = z.infer<typeof pushKeySchema>;
+
+/**
+ * #1798 — conversations: direct and group messages at a school. A person in a
+ * conversation is a party: `staff` (a staff id), `guardian` (the guardian's
+ * user id), `student` (a student id) or `office` (the school id). The server
+ * decides who may message whom from live school records, never from the request.
+ */
+export const CONVERSATION_PARTY_KINDS = ['staff', 'guardian', 'student', 'office'] as const;
+export const conversationPartySchema = z.object({
+  kind: z.enum(CONVERSATION_PARTY_KINDS),
+  id: z.string().uuid(),
+});
+export type ConversationPartyDto = z.infer<typeof conversationPartySchema>;
+
+export const CONVERSATION_KINDS = ['direct', 'group'] as const;
+export const MAX_GROUP_PARTIES = 50;
+export const MAX_CONVERSATION_MESSAGE_LENGTH = 4000;
+const conversationTextSchema = z.string().trim().min(1).max(MAX_CONVERSATION_MESSAGE_LENGTH);
+
+export const conversationListQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  cursor: z.string().optional(),
+});
+export type ConversationListQueryDto = z.infer<typeof conversationListQuerySchema>;
+
+export const startConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  kind: z.enum(CONVERSATION_KINDS),
+  /** Everyone except the caller. A direct conversation names exactly one. */
+  parties: z.array(conversationPartySchema).min(1).max(MAX_GROUP_PARTIES - 1),
+  /** A group's name; a direct conversation has none. */
+  title: z.string().trim().min(1).max(120).optional(),
+  /** Sent with the start, so a conversation is never empty. */
+  text: conversationTextSchema,
+  /** The child a family conversation is about: required when a guardian or student is on either side. */
+  studentId: z.string().uuid().optional(),
+  /** Retrying with the same id returns the first result instead of sending again. */
+  clientMessageId: z.string().uuid(),
+}).superRefine((v, ctx) => {
+  if (v.kind === 'group' && v.parties.some((p) => p.kind !== 'staff')) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A group is for school staff' });
+  if (v.kind === 'group' && v.studentId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['studentId'], message: 'A group is not about a child' });
+  if (v.kind === 'direct' && v.parties.length !== 1) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A direct conversation names exactly one other party' });
+  if (v.kind === 'direct' && v.title) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'A direct conversation has no title' });
+  if (v.kind === 'group' && !v.title) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['title'], message: 'A group needs a title' });
+  const keys = v.parties.map((p) => `${p.kind}:${p.id}`);
+  if (new Set(keys).size !== keys.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parties'], message: 'A party is named twice' });
+});
+export type StartConversationDto = z.infer<typeof startConversationSchema>;
+
+export const sendConversationMessageSchema = z.object({
+  schoolId: z.string().uuid(),
+  text: conversationTextSchema,
+  clientMessageId: z.string().uuid(),
+  /** Quote an earlier message by its number. */
+  replyToSeq: z.number().int().min(1).optional(),
+});
+export type SendConversationMessageDto = z.infer<typeof sendConversationMessageSchema>;
+
+export const markConversationReadSchema = z.object({
+  schoolId: z.string().uuid(),
+  /** The newest message number the reader has seen. */
+  seq: z.number().int().min(1),
+});
+export type MarkConversationReadDto = z.infer<typeof markConversationReadSchema>;
+
+export const conversationMessagesQuerySchema = z.object({
+  schoolId: z.string().uuid(),
+  /** Messages numbered below this one; omitted, the newest page. */
+  before: z.coerce.number().int().min(2).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+export type ConversationMessagesQueryDto = z.infer<typeof conversationMessagesQuerySchema>;
+
+export const conversationMemberSchema = z.object({
+  party: conversationPartySchema,
+  /** A display name captured when the party joined. */
+  label: z.string().optional(),
+  /** A guardian watching a child's conversation with a teacher: reads, never writes. */
+  readOnly: z.boolean().optional(),
+});
+export type ConversationMemberDto = z.infer<typeof conversationMemberSchema>;
+
+export const conversationSummarySchema = z.object({
+  conversationId: z.string().uuid(),
+  schoolId: z.string().uuid(),
+  kind: z.enum(CONVERSATION_KINDS),
+  title: z.string().optional(),
+  members: z.array(conversationMemberSchema),
+  /** Set on a conversation about a child (student or family with a teacher). */
+  studentId: z.string().uuid().optional(),
+  /** The caller may read but not write (a guardian watching a child's conversation). */
+  readOnly: z.boolean().optional(),
+  lastSeq: z.number().int(),
+  lastMessageAt: isoDateSchema,
+  lastMessagePreview: z.string(),
+  /** Messages the caller has not read. */
+  unread: z.number().int(),
+  createdAt: isoDateSchema,
+});
+export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
+
+export const conversationListSchema = z.object({
+  items: z.array(conversationSummarySchema),
+  /** Pass back as `cursor` for the next page; absent on the last page. */
+  cursor: z.string().optional(),
+});
+export type ConversationListDto = z.infer<typeof conversationListSchema>;
+
+export const conversationMessageSchema = z.object({
+  seq: z.number().int(),
+  sender: conversationPartySchema,
+  text: z.string(),
+  replyToSeq: z.number().int().optional(),
+  sentAt: isoDateSchema,
+});
+export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;
+
+export const conversationMessagesSchema = z.object({
+  items: z.array(conversationMessageSchema),
+  /** The newest message number each member has read: read receipts. */
+  reads: z.array(z.object({ party: conversationPartySchema, lastReadSeq: z.number().int() })),
+  /** Pass as `before` for older messages; absent at the first message. */
+  nextBefore: z.number().int().optional(),
+});
+export type ConversationMessagesDto = z.infer<typeof conversationMessagesSchema>;
+
+export const startConversationResultSchema = z.object({
+  conversation: conversationSummarySchema,
+  message: conversationMessageSchema,
+});
+export type StartConversationResultDto = z.infer<typeof startConversationResultSchema>;

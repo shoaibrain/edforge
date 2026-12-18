@@ -17,6 +17,7 @@ import {
   hasDescriptor,
   type Archetype as PdfArchetype,
   type DocType,
+  type SchoolBrandingSource,
 } from '@aibrains/pdf-renderer';
 // NOTE: `getDescriptor` / `hasDescriptor` are runtime imports, so academics
 // bundles @react-pdf transitively through @aibrains/pdf-renderer (~3 MB).
@@ -50,6 +51,9 @@ export interface SchoolResponse {
    * `Exam.gradeLevels[]` ⊆ school's enabled set.
    */
   enabledGradeLevels?: string[];
+  phone?: string;
+  address?: Record<string, unknown>;
+  contactInfo?: { primaryPhone?: string };
   status: string;
   timezone: string;
   locale: string;
@@ -87,6 +91,8 @@ export interface StaffResponse {
   primarySchoolId?: string;
   department?: string;
   title?: string;
+  /** Set when the staff member has a profile photo (R4B-6). */
+  photoVersion?: string;
   schoolAssignments?: Array<{
     schoolId: string;
     isPrimary: boolean;
@@ -230,15 +236,8 @@ export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
 
 /** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
 export interface SchoolBrandingFetchResponse {
-  branding: {
-    formalName?: string;
-    addressLines?: string[];
-    phone?: string;
-    email?: string;
-    tagline?: string;
-    colorPalette?: { primary: string; accent: string };
-  } | null;
-  urls?: { logo?: string };
+  branding: (NonNullable<SchoolBrandingSource['branding']> & { brandingVersionId?: string }) | null;
+  urls?: SchoolBrandingSource['urls'];
 }
 
 /**
@@ -249,6 +248,9 @@ export interface LocationResponse {
   schoolId: string;
   roomNumber: string;
   locationType: string;
+  buildingName?: string;
+  capacity?: number;
+  isActive?: boolean;
 }
 
 /**
@@ -882,11 +884,12 @@ export class IdentityClientService {
   async getSchoolStaff(
     schoolId: string,
     context: RequestContext,
-    filters?: { role?: string; limit?: number; cursor?: string },
+    filters?: { role?: string; employmentStatus?: string; limit?: number; cursor?: string },
   ): Promise<StaffListResponse> {
     try {
       const params: Record<string, any> = {};
       if (filters?.role) params.role = filters.role;
+      if (filters?.employmentStatus) params.employmentStatus = filters.employmentStatus;
       if (filters?.limit) params.limit = filters.limit;
       if (filters?.cursor) params.cursor = filters.cursor;
 
@@ -898,6 +901,28 @@ export class IdentityClientService {
       return response.data;
     } catch (error: any) {
       this.handleError(error, 'getSchoolStaff', schoolId);
+    }
+  }
+
+  /**
+   * #1777 — a staff member's profile photo bytes through identity's own read
+   * (`GET /staff/:staffId/photo`, StaffPhotoReadGuard decides on the caller's
+   * token); null when there is none or identity refuses.
+   */
+  async getStaffPhoto(staffId: string, version: string | undefined, context: RequestContext): Promise<Buffer | null> {
+    try {
+      const response = await this.httpClient.get<ArrayBuffer>(
+        `${this.identityServiceUrl}/staff/${encodeURIComponent(staffId)}/photo`,
+        // API Gateway passes the image through as bytes only when the request accepts an image type.
+        { params: version ? { v: version } : {}, responseType: 'arraybuffer', headers: { Accept: 'image/*' } },
+        context,
+      );
+      return Buffer.from(response.data);
+    } catch (error: any) {
+      const status = error?.response?.status ?? error?.status;
+      if (status === 404 || status === 403) return null;
+      this.handleError(error, 'getStaffPhoto', staffId);
+      throw error;
     }
   }
 
@@ -1264,7 +1289,7 @@ export class IdentityClientService {
   async getSchoolConfiguration(
     schoolId: string,
     context: RequestContext,
-  ): Promise<{ startTime?: string; endTime?: string; schoolDays?: number[]; periodDuration?: number; attendancePolicy?: AttendancePolicy; attendanceBacklogDays?: number } | null> {
+  ): Promise<{ startTime?: string; endTime?: string; schoolDays?: number[]; periodDuration?: number; attendancePolicy?: AttendancePolicy; attendanceBacklogDays?: number; features?: { studentSelfPhotoUpload?: boolean } } | null> {
     try {
       const response = await this.httpClient.get<any>(
         `${this.identityServiceUrl}/schools/${schoolId}/configuration`,
