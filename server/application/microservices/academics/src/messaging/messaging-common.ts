@@ -37,3 +37,8 @@ export function conditionFailedAt(error: unknown, index: number): boolean {
   const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | null;
   return e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
 }
+
+/** The text one guardian would receive: the template with this student's first name and the day. */
+export function renderAbsenceText(body: string, student: { firstName?: string }, date: string): string {
+  return body.replace(/\{studentFirstName\}/g, student.firstName ?? '').replace(/\{date\}/g, date);
+}

@@ -259,17 +259,30 @@ every time.
 | 9 | `student-leave` | #2098 | `acadStudentLeave` | the school queue, a student's requests | none |
 | 9a | `notices` | #2102, #2104 | `acadNotices` | manage and reader lists | staff notice scheduled a year ahead, checked hidden, withdrawn |
 | 9c | `ptm` | #2109 | `acadPtm` | meetings list | draft meeting a year ahead, read, then closed |
+| 9c | `ptm-own-teachers` | #2141, #2142 | `acadPtmOwnTeachers` (no off code: checked in the writes) | none | on a draft meeting a year ahead, for a made-up teacher with no sign-in: a staff id not at the school is 400 `PTM_TEACHER_STAFF_INVALID`; slots with no staff link are 400 `PTM_TEACHER_STAFF_REQUIRED` with the flag on and opened with it off; slots naming the first staff member open; the meeting is closed |
 | 9d | `guardian-forms` | #2115 | `acadGuardianForms` | forms list | none |
 | 11 | `student-documents` | #2074, #2088, #2103 | none | restore of an unknown document is 404 | none |
-| 13 | `data-export` | #2052, #2073 | none | latest export (404 before the first) | with `--export` only: one full export request |
+| 13 | `data-export` | #2052, #2073, #2086 | none | latest export (404 before the first); the Principal and the Teacher are refused (403) | with `--export` only: one full export request |
 | 14 | `record-documents` | #2101, #2116 | `acadRecordDocuments` | school documents, expiring list, the first staff member's documents | none |
+| 14b | `id-cards` | #2122 | `acadIdCards` | the first classroom's ID cards as one card a page: a binary PDF; the Teacher is refused | none |
+| 14c | `staff-id-cards` | #2124, #2140, #2143 | `acadIdCards` | the first staff member's card: a binary PDF; the Teacher is refused | none |
+| 14c2 | `admit-cards` | #2128 | `acadAdmitCards` | an exam that does not exist is 404 after the flag and role checks; the Teacher is refused | none |
+| 14c3 | `seat-plans` | #2129 | `acadSeatPlans` | the same, for a made-up exam and room | none |
+| 14c4 | `invigilation` | #2130, #2131, #2133 | `acadInvigilationRoster` | the same | none |
+| 14e | `residential` | #2134, #2136-#2139 | `acadResidential` | residences, live stays, open leaves; residences read as the Principal; the Teacher is refused | residence `QA <runId>` created, its occupancy read, then closed |
+| 14g | `diary` | #2144 | `acadDiary` | the first classroom's last 7 days; a 40-day range is 400 | a note six days ahead (a day that already has one is left alone), listed, a second write without the version is 409, then removed |
+| 14h | `lesson-log` | #2145 | `acadLessonLog` | the first classroom's lessons with `coverage { total, covered, overdue }` | lesson `QA <runId>` planned, marked covered, a stale version is 409, covered in the future is 400, then removed |
 | 15 | `sign-in-config` | #1785 (#2110) | none | public read with no token: only `{ userPoolId, appClientId, region }` (and `migrating`); a bad subdomain is 400 | none |
 | F | `inquiry-public-link` | #2320, #2321, #2325 | `acadInquiries`, `acadInquiryPublicLink` (reminders: `acadInquiryReminders`, no route) | link status; unknown public token is a bare 404 on GET and POST with no token; admit with `fromLead` for an unknown inquiry is 404 | a link made then revoked, only when the school has no live link |
 | F | `missing-papers` | #2097 | none | students `include=documents` carry `documentTypes` | none |
 | F | `principal-staff` | #2105, #2114 | none | school staff and one staff record, read as the Principal | none |
 | F | `function-only` | #2093, #2079, #2064, #2066, #2068, #2069, #2065 | none | attendance overview (notes `attendanceStreaks`), setup problems (notes `readiness`), fee structures, agreements, finance dashboard | none |
 
-Not covered here, on purpose: offboarding itself (#2052) deletes a tenant and
+Not covered here, on purpose: printing a real exam's admit cards, seat plan or
+roster (the test school's exams change; the draft-exam refusal and the layouts
+are unit-tested), residential stays and leaves (they would move a real student
+into a bed), and a guardian reading the diary or booking a teacher's slot (needs
+a guardian sign-in). Offboarding itself (#2052) deletes a tenant and
 is checked with `tenant-lifecycle-lambda.ts` on a throwaway tenant, never on
 the test school; the duplicate-bill guard, termly fees and agreement changes
 write money and are covered by their unit tests and `finance-term-rehearsal`;
@@ -285,7 +298,9 @@ Same environment as `post-deploy-readonly.ts` (`EDFORGE_API_BASE`,
 `SMOKE_USER_POOL_ID`, `SMOKE_CLIENT_ID`, `SMOKE_USERNAME`, `SMOKE_PASSWORD`,
 `SMOKE_SCHOOL_ID`, `SMOKE_TENANT_NAME`). Optional: `SMOKE_PRINCIPAL_USERNAME` and
 `SMOKE_PRINCIPAL_PASSWORD` (a Principal of the same tenant; without them the
-principal checks are skipped) and `SMOKE_SUBDOMAIN` (the test tenant's sign-in
+principal checks are skipped), `SMOKE_TEACHER_USERNAME` and
+`SMOKE_TEACHER_PASSWORD` (a Teacher of the same tenant, for the role denials;
+skipped without them) and `SMOKE_SUBDOMAIN` (the test tenant's sign-in
 subdomain; a made-up one otherwise, which still answers the default pool).
 The user is the test tenant's
 TenantAdmin; the pack refuses any tenant not tagged `internal-dev` or not
@@ -297,6 +312,8 @@ $PACK --through 3                 # after merge-order steps 1-3 are deployed: re
 $PACK --through 3 --writes        # then the write checks for the same steps
 $PACK --only notices --writes     # one feature
 $PACK --through 13 --export       # the once-a-day data export request
+$PACK --through 14h --expect-off residential,diary,lesson-log   # right after the deploy, flags still off
+$PACK --only diary,lesson-log --writes --expect-on diary,lesson-log   # after turning them on for the test tenant
 ```
 
 1. After each deploy phase, run with `--through` set to the last deployed
@@ -306,6 +323,13 @@ $PACK --through 13 --export       # the once-a-day data export request
 3. A `skip ... (flag off)` is expected until the flag is turned on for the
    test tenant. Turn it on, wait a minute for the flag cache, and run again
    with `--only <feature>`.
+   `--expect-off <features>` checks the flag-off path on purpose: the off code
+   passes and any other answer fails (a role denial refused before the flag is
+   read still passes), and those features' writes are skipped. Run it right
+   after a deploy, when every new flag should still be off.
+   `--expect-on <features>` turns the off code into a failure. For
+   `ptm-own-teachers`, whose flag has no off code, the two options decide which
+   answer the unlinked-slot write must give.
 4. Run `--writes` only once reads pass. Each record is named `QA <runId>`
    (the id is printed on the first line). A failed clean-up step fails the run;
    find the record by that name and close it by hand.

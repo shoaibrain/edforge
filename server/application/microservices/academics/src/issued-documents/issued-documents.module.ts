@@ -14,6 +14,7 @@ import { ResultPapersService } from './result-papers.service';
 import { IssuedDocumentsController } from './issued-documents.controller';
 import { IdCardsService } from './id-cards.service';
 import { GradeSheetBatchService } from './grade-sheet-batch.service';
+import { GradeSheetMergeService } from './grade-sheet-merge.service';
 import { AdmitCardsController, IdCardsController, InvigilationRosterController, SeatPlanController, StaffIdCardsController } from './id-cards.controller';
 import { InvigilationRosterService } from './invigilation-roster.service';
 import { SeatPlanService } from './seat-plan.service';
@@ -31,6 +32,7 @@ import { StaffIdCardsService } from './staff-id-cards.service';
     ResultPapersService,
     IdCardsService,
     GradeSheetBatchService,
+    GradeSheetMergeService,
     StaffIdCardsService,
     AdmitCardsService,
     SeatPlanService,

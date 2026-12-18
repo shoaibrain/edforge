@@ -12,7 +12,7 @@ const settings: any = { defaultLocale: 'en-US', defaultCurrency: '', defaultCale
 const student = { name: 'Test Student', studentNumber: '2079-0142', dateOfBirth: '2010-04-14' };
 const subjects = [
   { name: 'English', creditHours: 4, grade: 'A+', gradePoint: 4 },
-  { name: 'Science', creditHours: 5, grade: 'A', gradePoint: 3.6, parts: [{ label: 'Th', grade: 'A', gradePoint: 3.6 }, { label: 'Pr', grade: 'A+', gradePoint: 4 }] },
+  { name: 'Science', creditHours: 5, grade: 'A', gradePoint: 3.6, parts: [{ label: 'Th', obtained: 60, fullMarks: 75 }, { label: 'Pr', obtained: 20, fullMarks: 25 }] },
   { name: 'Nepali', creditHours: 4, grade: 'NG', notGraded: true },
 ];
 

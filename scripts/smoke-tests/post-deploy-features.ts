@@ -2,7 +2,8 @@
 /**
  * Post-deploy feature pack for the 2026-12-17 backend releases.
  * `npx ts-node --compiler-options '{"module":"commonjs"}' scripts/smoke-tests/post-deploy-features.ts \
- *    [--through <step>] [--only a,b] [--writes] [--export]` (runbook: README.md)
+ *    [--through <step>] [--only a,b] [--writes] [--export] [--expect-on a,b] [--expect-off c,d]`
+ *    (runbook: README.md)
  *
  * One entry per feature, in the order of the route merge order
  * (project file edforge-plan/2026-12-17-route-merge-order.md); features that
@@ -21,7 +22,9 @@
  * - `--export` also asks for a full data export of the tenant (TenantAdmin
  *   only, once per 24 hours). It is never part of `--writes`.
  * - A feature behind a flag that is off answers its `*_DISABLED` code: that is
- *   a skip, not a failure.
+ *   a skip, not a failure. `--expect-off <features>` turns that answer into the
+ *   pass and anything else into a failure (the flag-off path, before a flag is
+ *   turned on); `--expect-on <features>` makes the off code a failure.
  *
  * Output is route templates, statuses, error codes and counts only; it is
  * checked by the deploy-evidence sanitizer before it is printed.
@@ -30,39 +33,57 @@
  * SMOKE_USER_POOL_ID, SMOKE_CLIENT_ID, SMOKE_USERNAME, SMOKE_PASSWORD,
  * SMOKE_SCHOOL_ID, SMOKE_TENANT_NAME). Optional: SMOKE_PRINCIPAL_USERNAME and
  * SMOKE_PRINCIPAL_PASSWORD (a Principal of the same tenant, for the principal
- * checks) and SMOKE_SUBDOMAIN (the tenant's sign-in subdomain).
+ * checks), SMOKE_TEACHER_USERNAME and SMOKE_TEACHER_PASSWORD (a Teacher of the
+ * same tenant, for the role denials) and SMOKE_SUBDOMAIN (the tenant's sign-in
+ * subdomain).
  */
 import { randomUUID } from 'crypto';
 import { Api, ApiResult, assertRoleToken, assertTestTenant, sanitizationIssues, Check, FetchLike, itemsOf, newRunId, ok, statusText, tenantOfToken } from './lib/qa-harness';
 import { checkedOutput, signIn } from './post-deploy-readonly';
 
-export type Step = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '9' | '9a' | '9c' | '9d' | '11' | '13' | '14' | '15' | 'F';
-export const STEP_ORDER: readonly Step[] = ['1', '2', '3', '4', '5', '6', '7', '9', '9a', '9c', '9d', '11', '13', '14', '15', 'F'];
+export type Step = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '9' | '9a' | '9c' | '9d' | '11' | '13' | '14'
+  | '14b' | '14c' | '14c2' | '14c3' | '14c4' | '14e' | '14f' | '14g' | '14h' | '15' | 'F';
+export const STEP_ORDER: readonly Step[] = [
+  '1', '2', '3', '4', '5', '6', '7', '9', '9a', '9c', '9d', '11', '13', '14',
+  '14b', '14c', '14c2', '14c3', '14c4', '14e', '14f', '14g', '14h', '15', 'F',
+];
 
 /** What the pack learns about the school before it starts. */
 export interface Ctx {
   schoolId: string;
   studentId?: string;
   staffId?: string;
+  sectionId?: string;
   gradeLevel?: string;
   runId: string;
   today: string;
   /** The test tenant's sign-in subdomain (SMOKE_SUBDOMAIN); a made-up one otherwise. */
   subdomain?: string;
+  /** Features whose flag the run was told is on (`--expect-on`) or off (`--expect-off`). */
+  expectOn?: readonly string[];
+  expectOff?: readonly string[];
 }
 
 export interface Probe {
   method: 'GET' | 'POST';
-  /** Route template: `{schoolId}`, `{studentId}` and `{missing}` (a random id) are filled in. */
+  /** Route template: `{schoolId}`, `{studentId}`, `{staffId}`, `{sectionId}` and `{missing}` (a random id) are filled in. */
   path: string;
   query?: Record<string, string>;
   body?: (c: Ctx) => unknown;
   /** Statuses that pass. Default: any 2xx. */
   expect?: number[];
+  /** The handler's own error code an error answer must carry: /academics is a catch-all prefix, so a route that is not deployed also answers a bare 404. */
+  expectCode?: string;
   /** Needs a student on the school; skipped when it has none. */
   needsStudent?: boolean;
   /** Needs a staff member on the school; skipped when it has none. */
   needsStaff?: boolean;
+  /** Needs a classroom on the school; skipped when it has none. */
+  needsSection?: boolean;
+  /** Asks for a PDF (`Accept: application/pdf`); a 2xx must be a binary PDF, not base64 text. */
+  pdf?: boolean;
+  /** Sent with the Teacher's token (SMOKE_TEACHER_*); skipped without one. */
+  asTeacher?: boolean;
   /** Sent with the Principal's token (SMOKE_PRINCIPAL_*); skipped without one. */
   asPrincipal?: boolean;
   /** Sent with no token at all (a public route). */
@@ -81,6 +102,8 @@ export interface Feature {
   /** Codes the feature answers while its flag is off. */
   offCodes?: string[];
   probes: Probe[];
+  /** Its flag has no off code; the write checks both paths itself (`--expect-on/-off` still apply there). */
+  flagInWrite?: boolean;
   /** With --writes: create, check and clean up. Returns its checks. */
   write?: (api: Api, c: Ctx) => Promise<Check[]>;
 }
@@ -238,6 +261,114 @@ async function ptmWrite(api: Api, c: Ctx): Promise<Check[]> {
   return out;
 }
 
+const dayFrom = (today: string, days: number) => new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+const flagState = (c: Ctx, key: string): 'on' | 'off' | undefined => (c.expectOn?.includes(key) ? 'on' : c.expectOff?.includes(key) ? 'off' : undefined);
+
+/**
+ * #2141: the open-slots call on a QA draft meeting (closed by the same run). The
+ * teacher is a random user id with no login, so no real teacher gets slots.
+ */
+async function ptmOwnTeachersWrite(api: Api, c: Ctx): Promise<Check[]> {
+  const q = { schoolId: c.schoolId };
+  const out: Check[] = [];
+  const date = dayFrom(c.today, 365);
+  const created = await api.post<{ ptmId?: string; version?: number }>('/academics/ptm', { title: `QA ${c.runId}`, date, open: false }, q);
+  if (created.code === 'PTM_DISABLED') return [{ area: 'ptm-own-teachers', name: 'POST /ptm', verdict: 'skip', detail: `${statusText(created)} (meetings flag off)` }];
+  out.push(check('ptm-own-teachers', 'POST /ptm (draft a year ahead)', created));
+  const id = created.body?.ptmId;
+  if (!id) return out;
+  const slots = `/academics/ptm/${id}/slots`;
+  const window = { from: '09:00', to: '09:10', slotMinutes: 10 };
+  try {
+    const wrongStaff = await api.post(slots, { ...window, teacherUserId: randomUUID(), teacherStaffId: randomUUID() }, q);
+    out.push({
+      area: 'ptm-own-teachers', name: 'POST /ptm/{ptmId}/slots naming a staff id not at the school is refused',
+      verdict: wrongStaff.status === 400 && wrongStaff.code === 'PTM_TEACHER_STAFF_INVALID' ? 'pass' : 'fail', detail: statusText(wrongStaff),
+    });
+    const unlinked = await api.post(slots, { ...window, teacherUserId: randomUUID() }, q);
+    const refused = unlinked.status === 400 && unlinked.code === 'PTM_TEACHER_STAFF_REQUIRED';
+    const want = flagState(c, 'ptm-own-teachers');
+    const verdict = want === 'on' ? refused : want === 'off' ? ok(unlinked) : refused || ok(unlinked);
+    out.push({
+      area: 'ptm-own-teachers',
+      name: `POST /ptm/{ptmId}/slots with no staff link (${refused ? 'refused: flag on' : ok(unlinked) ? 'opened: flag off' : 'unexpected'}${want ? `, expected ${want}` : ''})`,
+      verdict: verdict ? 'pass' : 'fail', detail: statusText(unlinked),
+    });
+    if (c.staffId) {
+      out.push(check('ptm-own-teachers', 'POST /ptm/{ptmId}/slots naming a staff id at the school',
+        await api.post(slots, { from: '09:10', to: '09:20', slotMinutes: 10, teacherUserId: randomUUID(), teacherStaffId: c.staffId }, q)));
+    } else {
+      out.push({ area: 'ptm-own-teachers', name: 'linked slot check', verdict: 'skip', detail: 'school has no staff' });
+    }
+  } finally {
+    const got = await api.get<{ version?: number }>(`/academics/ptm/${id}`, q);
+    out.push(check('ptm-own-teachers', 'PATCH /ptm/{ptmId} close (clean-up)',
+      await api.patch(`/academics/ptm/${id}`, { action: 'close', version: got.body?.version ?? created.body?.version ?? 1 }, q)));
+  }
+  return out;
+}
+
+async function residentialWrite(api: Api, c: Ctx): Promise<Check[]> {
+  const base = `/academics/schools/${encodeURIComponent(c.schoolId)}`;
+  const out: Check[] = [];
+  const created = await api.post<{ residenceId?: string }>(`${base}/residences`, { name: `QA ${c.runId}`, notes: 'Post-deploy QA check; closed by the same run.' });
+  out.push(check('residential', 'POST /residences (create)', created));
+  const id = created.body?.residenceId;
+  if (id) {
+    try {
+      out.push(check('residential', 'GET /residences/{residenceId}/occupancy', await api.get(`${base}/residences/${id}/occupancy`)));
+    } finally {
+      out.push(check('residential', 'PATCH /residences/{residenceId} close (clean-up)', await api.patch(`${base}/residences/${id}`, { isActive: false })));
+    }
+  }
+  return out;
+}
+
+/** A note on a day six days ahead; a day that already has a note is left alone. */
+async function diaryWrite(api: Api, c: Ctx): Promise<Check[]> {
+  if (!c.sectionId) return [{ area: 'diary', name: 'diary writes', verdict: 'skip', detail: 'school has no classroom' }];
+  const q = { schoolId: c.schoolId };
+  const date = dayFrom(c.today, 6);
+  const path = `/academics/sections/${encodeURIComponent(c.sectionId)}/diary`;
+  const out: Check[] = [];
+  const saved = await api.put(`${path}/${date}`, { note: `QA ${c.runId}`, homework: 'Post-deploy QA check; removed by the same run.' }, q);
+  if (saved.code === 'DIARY_ENTRY_EXISTS') return [{ area: 'diary', name: 'PUT /diary/{date}', verdict: 'skip', detail: `${statusText(saved)} (that day has a note; left alone)` }];
+  out.push(check('diary', 'PUT /diary/{date} (new note)', saved));
+  if (!ok(saved)) return out;
+  try {
+    const list = await api.get(path, { ...q, from: date, to: date });
+    out.push(check('diary', 'GET /diary lists the note', ok(list) && itemsOf<{ date: string }>(list.body).some((e) => e.date === date)));
+    const stale = await api.put(`${path}/${date}`, { note: `QA ${c.runId}` }, q);
+    out.push(check('diary', 'PUT /diary/{date} without the version read is refused', stale, [409]));
+  } finally {
+    out.push(check('diary', 'DELETE /diary/{date} (clean-up)', await api.delete(`${path}/${date}`, q)));
+  }
+  return out;
+}
+
+async function lessonLogWrite(api: Api, c: Ctx): Promise<Check[]> {
+  if (!c.sectionId) return [{ area: 'lesson-log', name: 'lesson writes', verdict: 'skip', detail: 'school has no classroom' }];
+  const q = { schoolId: c.schoolId };
+  const path = `/academics/sections/${encodeURIComponent(c.sectionId)}/lessons`;
+  const out: Check[] = [];
+  const created = await api.post<{ lessonId?: string; version?: number }>(path, { title: `QA ${c.runId}`, plannedOn: c.today, notes: 'Post-deploy QA check; removed by the same run.' }, q);
+  out.push(check('lesson-log', 'POST /lessons (plan)', created));
+  const id = created.body?.lessonId;
+  if (id) {
+    try {
+      const covered = await api.patch<{ coveredOn?: string }>(`${path}/${id}`, { version: created.body?.version ?? 1, coveredOn: c.today }, q);
+      out.push(check('lesson-log', 'PATCH /lessons/{lessonId} mark covered', ok(covered) && covered.body?.coveredOn === c.today));
+      out.push(check('lesson-log', 'PATCH /lessons/{lessonId} with a stale version is refused',
+        await api.patch(`${path}/${id}`, { version: created.body?.version ?? 1, coveredOn: null }, q), [409]));
+      out.push(check('lesson-log', 'PATCH /lessons/{lessonId} covered in the future is refused',
+        await api.patch(`${path}/${id}`, { version: (created.body?.version ?? 1) + 1, coveredOn: dayFrom(c.today, 3) }, q), [400]));
+    } finally {
+      out.push(check('lesson-log', 'DELETE /lessons/{lessonId} (clean-up)', await api.delete(`${path}/${id}`, q)));
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // The features, by merge-order step
 // ---------------------------------------------------------------------------
@@ -332,6 +463,12 @@ export const FEATURES: readonly Feature[] = [
     write: ptmWrite,
   },
   {
+    key: 'ptm-own-teachers', step: '9c', title: 'Meeting slots linked to a teacher (writes only; flag acadPtmOwnTeachers)', prs: '#2141, #2142',
+    probes: [],
+    flagInWrite: true,
+    write: ptmOwnTeachersWrite,
+  },
+  {
     key: 'guardian-forms', step: '9d', title: 'Guardian forms', prs: '#2115', offCodes: ['FORMS_DISABLED'],
     probes: [{ method: 'GET', path: '/academics/forms', query: school }],
   },
@@ -342,8 +479,12 @@ export const FEATURES: readonly Feature[] = [
   },
   {
     key: 'data-export', step: '13', title: 'School data export (offboarding itself is not run here)', prs: '#2052, #2073',
-    // 404 is the answer before the tenant's first export.
-    probes: [{ method: 'GET', path: '/data-exports/latest', expect: [200, 404] }],
+    probes: [
+      // 404 is the answer before the tenant's first export.
+      { method: 'GET', path: '/data-exports/latest', expect: [200], assert: (b) => (typeof b?.state === 'string' ? undefined : 'no state in the answer') },
+      { method: 'GET', path: '/data-exports/latest', asPrincipal: true, expect: [403] },
+      { method: 'GET', path: '/data-exports/latest', asTeacher: true, expect: [403] },
+    ],
   },
   {
     key: 'record-documents', step: '14', title: 'Staff and school documents', prs: '#2101', offCodes: ['RECORD_DOCUMENTS_DISABLED'],
@@ -352,6 +493,71 @@ export const FEATURES: readonly Feature[] = [
       { method: 'GET', path: '/academics/school-documents/expiring', query: school },
       { method: 'GET', path: '/academics/staff/{staffId}/documents', query: school, needsStaff: true },
     ],
+  },
+  // Exam printing: an exam or room id that does not exist answers 404 after the
+  // flag and role checks, so these prove the route without printing a real exam.
+  {
+    key: 'id-cards', step: '14b', title: 'Student ID cards PDF', prs: '#2122', offCodes: ['ID_CARDS_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/sections/{sectionId}/id-cards.pdf', query: { ...school, layout: 'single' }, pdf: true, needsSection: true },
+      { method: 'GET', path: '/academics/sections/{sectionId}/id-cards.pdf', query: school, pdf: true, needsSection: true, asTeacher: true, expect: [403] },
+    ],
+  },
+  {
+    key: 'staff-id-cards', step: '14c', title: 'Staff ID cards PDF', prs: '#2124, #2140, #2143', offCodes: ['ID_CARDS_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/staff-id-cards.pdf', query: { ...school, staff: '{staffId}', layout: 'single' }, pdf: true, needsStaff: true },
+      { method: 'GET', path: '/academics/staff-id-cards.pdf', query: school, pdf: true, asTeacher: true, expect: [403] },
+    ],
+  },
+  {
+    key: 'admit-cards', step: '14c2', title: 'Exam admit cards PDF', prs: '#2128', offCodes: ['ADMIT_CARDS_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/exams/{missing}/admit-cards.pdf', query: { ...school, sectionId: '{missing}' }, pdf: true, expect: [404], expectCode: 'EXAM_NOT_FOUND' },
+      { method: 'GET', path: '/academics/exams/{missing}/admit-cards.pdf', query: { ...school, sectionId: '{missing}' }, pdf: true, asTeacher: true, expect: [403] },
+    ],
+  },
+  {
+    key: 'seat-plans', step: '14c3', title: 'Exam seat plans PDF', prs: '#2129', offCodes: ['SEAT_PLANS_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/exams/{missing}/seat-plan.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, expect: [404], expectCode: 'EXAM_NOT_FOUND' },
+      { method: 'GET', path: '/academics/exams/{missing}/seat-plan.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, asTeacher: true, expect: [403] },
+    ],
+  },
+  {
+    key: 'invigilation', step: '14c4', title: 'Exam invigilation roster PDF', prs: '#2130, #2131, #2133', offCodes: ['INVIGILATION_ROSTER_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/exams/{missing}/invigilation.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, expect: [404], expectCode: 'EXAM_NOT_FOUND' },
+      { method: 'GET', path: '/academics/exams/{missing}/invigilation.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, asTeacher: true, expect: [403] },
+    ],
+  },
+  {
+    key: 'residential', step: '14e', title: 'Residential life: residences, stays and leave of absence', prs: '#2134, #2136-#2139', offCodes: ['RESIDENTIAL_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/schools/{schoolId}/residences' },
+      { method: 'GET', path: '/academics/schools/{schoolId}/residencies' },
+      { method: 'GET', path: '/academics/schools/{schoolId}/residential-leaves', query: { status: 'open' } },
+      { method: 'GET', path: '/academics/schools/{schoolId}/residences', asPrincipal: true },
+      { method: 'GET', path: '/academics/schools/{schoolId}/residences', asTeacher: true, expect: [403] },
+    ],
+    write: residentialWrite,
+  },
+  {
+    key: 'diary', step: '14g', title: 'Class daily diary', prs: '#2144', offCodes: ['DIARY_DISABLED'],
+    probes: [
+      { method: 'GET', path: '/academics/sections/{sectionId}/diary', query: { ...school, from: '{today-7}', to: '{today}' }, needsSection: true },
+      { method: 'GET', path: '/academics/sections/{sectionId}/diary', query: { ...school, from: '{today-40}', to: '{today}' }, needsSection: true, expect: [400] },
+    ],
+    write: diaryWrite,
+  },
+  {
+    key: 'lesson-log', step: '14h', title: 'Lesson plan and syllabus coverage', prs: '#2145', offCodes: ['LESSON_LOG_DISABLED'],
+    probes: [{
+      method: 'GET', path: '/academics/sections/{sectionId}/lessons', query: school, needsSection: true,
+      assert: (b) => (['total', 'covered', 'overdue'].every((k) => typeof b?.coverage?.[k] === 'number') ? undefined : 'coverage is not { total, covered, overdue }'),
+      note: (b) => (b?.coverage ? `covered ${b.coverage.covered}/${b.coverage.total}` : undefined),
+    }],
+    write: lessonLogWrite,
   },
   {
     key: 'sign-in-config', step: '15', title: 'Public sign-in config (which pool a school signs in with)', prs: '#1785 (#2110)',
@@ -419,13 +625,21 @@ export interface RunOptions {
   only?: string[];
   writes?: boolean;
   exportRun?: boolean;
+  /** Features whose flag should be on: their off code fails. */
+  expectOn?: string[];
+  /** Features whose flag should be off: their off code passes and any other answer fails. */
+  expectOff?: string[];
 }
 
 export function selected(opts: RunOptions): Feature[] {
   const limit = opts.through ? STEP_ORDER.indexOf(opts.through) : STEP_ORDER.length - 1;
   if (limit < 0) throw new Error(`--through must be one of ${STEP_ORDER.join(', ')}`);
-  const unknown = (opts.only ?? []).filter((k) => !FEATURES.some((f) => f.key === k));
-  if (unknown.length) throw new Error(`--only: unknown feature ${unknown.join(', ')}`);
+  for (const [name, keys] of [['--only', opts.only], ['--expect-on', opts.expectOn], ['--expect-off', opts.expectOff]] as const) {
+    const unknown = (keys ?? []).filter((k) => !FEATURES.some((f) => f.key === k));
+    if (unknown.length) throw new Error(`${name}: unknown feature ${unknown.join(', ')}`);
+  }
+  const both = (opts.expectOn ?? []).filter((k) => opts.expectOff?.includes(k));
+  if (both.length) throw new Error(`--expect-on and --expect-off both name ${both.join(', ')}`);
   return FEATURES.filter((f) => (opts.only?.length ? opts.only.includes(f.key) : f.step === 'F' || STEP_ORDER.indexOf(f.step) <= limit));
 }
 
@@ -434,6 +648,8 @@ function fill(template: string, c: Ctx): string {
     .replace('{schoolId}', encodeURIComponent(c.schoolId))
     .replace('{studentId}', encodeURIComponent(c.studentId ?? ''))
     .replace('{staffId}', encodeURIComponent(c.staffId ?? ''))
+    .replace('{sectionId}', encodeURIComponent(c.sectionId ?? ''))
+    .replace(/\{today(?:-(\d+))?\}/, (_m, days?: string) => dayFrom(c.today, -Number(days ?? 0)))
     .replace('{subdomain}', c.subdomain ?? 'qa-pack-check')
     .replace('{missing}', randomUUID());
 }
@@ -447,42 +663,78 @@ export function anonymousFetch(fetchImpl: FetchLike): FetchLike {
   };
 }
 
+/**
+ * A fetch that asks for a PDF. A 2xx body is replaced by what it was, since the
+ * pack prints shapes, not bytes: `%PDF` is a binary PDF, `JVBER` is the same
+ * PDF left base64 by API Gateway (the binary media type was not honoured).
+ */
+export function pdfFetch(fetchImpl: FetchLike): FetchLike {
+  return async (url, init) => {
+    const res = await fetchImpl(url, { ...init, headers: { ...init.headers, Accept: 'application/pdf' } });
+    if (res.status < 200 || res.status >= 300) return res;
+    const text = await res.text();
+    return { status: res.status, text: async () => JSON.stringify({ pdf: text.startsWith('%PDF'), base64: text.startsWith('JVBER') }) };
+  };
+}
+
+const pdfProblem = (b: { pdf?: boolean; base64?: boolean } | undefined) =>
+  (b?.pdf ? undefined : b?.base64 ? 'PDF arrived as base64 text' : 'answer is not a PDF');
+
 /** API Gateway's answer for a path it does not have: the route is not deployed yet. */
 export function notDeployed(r: ApiResult): boolean {
   const message = (r.body as { message?: string } | undefined)?.message ?? '';
   return r.status === 403 && /Missing Authentication Token|Invalid key=value pair/.test(message);
 }
 
-export interface Apis { admin: Api; principal?: Api; anonymous: Api }
+export interface Apis { admin: Api; principal?: Api; teacher?: Api; anonymous: Api; adminPdf: Api; teacherPdf?: Api }
 
 async function probe(apis: Apis, f: Feature, p: Probe, c: Ctx): Promise<Check> {
   const name = `${p.method} ${p.path}${p.query ? `?${Object.keys(p.query).map((k) => (k === 'schoolId' ? k : `${k}=${p.query![k]}`)).join('&')}` : ''}`;
   if (p.needsStudent && !c.studentId) return { area: f.key, name, verdict: 'skip', detail: 'school has no student' };
   if (p.needsStaff && !c.staffId) return { area: f.key, name, verdict: 'skip', detail: 'school has no staff' };
+  if (p.needsSection && !c.sectionId) return { area: f.key, name, verdict: 'skip', detail: 'school has no classroom' };
   if (p.asPrincipal && !apis.principal) return { area: f.key, name, verdict: 'skip', detail: 'no principal token (SMOKE_PRINCIPAL_*)' };
-  const api = p.anonymous ? apis.anonymous : p.asPrincipal ? apis.principal! : apis.admin;
+  if (p.asTeacher && !apis.teacher) return { area: f.key, name, verdict: 'skip', detail: 'no teacher token (SMOKE_TEACHER_*)' };
+  const api = p.anonymous ? apis.anonymous
+    : p.asPrincipal ? apis.principal!
+      : p.asTeacher ? (p.pdf ? apis.teacherPdf! : apis.teacher!)
+        : p.pdf ? apis.adminPdf : apis.admin;
   const query = p.query ? Object.fromEntries(Object.entries(p.query).map(([k, v]) => [k, fill(v, c)])) : undefined;
   const r = p.method === 'GET' ? await api.get(fill(p.path, c), query) : await api.post(fill(p.path, c), p.body?.(c), query);
   if (notDeployed(r)) return { area: f.key, name, verdict: 'fail', detail: `${r.status} NOT_DEPLOYED` };
-  if (r.code && f.offCodes?.includes(r.code)) return { area: f.key, name, verdict: 'skip', detail: `${statusText(r)} (flag off)` };
+  const isOff = !!r.code && !!f.offCodes?.includes(r.code);
+  const want = flagState(c, f.key);
+  if (isOff) {
+    if (want === 'on') return { area: f.key, name, verdict: 'fail', detail: `${statusText(r)} (flag off, expected on)` };
+    return { area: f.key, name, verdict: want === 'off' ? 'pass' : 'skip', detail: `${statusText(r)} (flag off${want === 'off' ? ', as expected' : ''})` };
+  }
+  // A role denial may be refused before the flag is read; with the flag off it still passes.
+  const denial = r.status >= 400 && !!p.expect?.includes(r.status);
+  if (want === 'off' && !denial) return { area: f.key, name, verdict: 'fail', detail: `${statusText(r)} (expected the flag-off answer)` };
   const pass = p.expect ? p.expect.includes(r.status) : ok(r);
   if (!pass) return { area: f.key, name, verdict: 'fail', detail: statusText(r) };
-  const problem = ok(r) ? p.assert?.(r.body) : undefined;
+  if (p.expectCode && r.status >= 400 && r.code !== p.expectCode) return { area: f.key, name, verdict: 'fail', detail: `${statusText(r)} (expected ${p.expectCode} from the handler)` };
+  const problem = ok(r) ? (p.pdf ? pdfProblem(r.body) : undefined) ?? p.assert?.(r.body) : undefined;
   if (problem) return { area: f.key, name, verdict: 'fail', detail: `${r.status} ${problem}` };
   const note = ok(r) ? p.note?.(r.body) : undefined;
   return { area: f.key, name, verdict: 'pass', detail: note ? `${r.status} ${note}` : String(r.status) };
 }
 
-/** The school's first student and first grade level, read-only. */
+/** The school's first student, staff member, classroom and grade level, read-only. */
 export async function discover(api: Api, schoolId: string, runId: string, today: string): Promise<Ctx> {
-  const [students, schoolRow, staff] = await Promise.all([
+  const [students, schoolRow, staff, sections] = await Promise.all([
     api.get('/academics/students', { schoolId, limit: 1 }),
     api.get<{ enabledGradeLevels?: string[] }>(`/schools/${encodeURIComponent(schoolId)}`),
     api.get(`/schools/${encodeURIComponent(schoolId)}/staff`, { limit: 1 }),
+    api.get('/academics/sections', { schoolId, limit: 1 }),
   ]);
   const first = itemsOf<{ studentId?: string }>(students.body)[0];
   const firstStaff = itemsOf<{ staffId?: string }>(staff.body)[0];
-  return { schoolId, runId, today, studentId: first?.studentId, staffId: firstStaff?.staffId, gradeLevel: schoolRow.body?.enabledGradeLevels?.[0] };
+  const firstSection = itemsOf<{ sectionId?: string }>(sections.body)[0];
+  return {
+    schoolId, runId, today, studentId: first?.studentId, staffId: firstStaff?.staffId, sectionId: firstSection?.sectionId,
+    gradeLevel: schoolRow.body?.enabledGradeLevels?.[0],
+  };
 }
 
 export interface FeatureInput extends RunOptions {
@@ -491,6 +743,8 @@ export interface FeatureInput extends RunOptions {
   token: string;
   /** A Principal (TenantUser) of the same tenant, for the principal checks. */
   principalToken?: string;
+  /** A Teacher (TenantUser) of the same tenant, for the role denials. */
+  teacherToken?: string;
   subdomain?: string;
   schoolId: string;
   tenantName: string;
@@ -511,21 +765,33 @@ export async function runFeatures(input: FeatureInput): Promise<FeatureOutcome> 
 
   const features = selected(input);
   if (input.principalToken) assertRoleToken(input.principalToken, tenantOfToken(input.token), 'principal');
+  if (input.teacherToken) assertRoleToken(input.teacherToken, tenantOfToken(input.token), 'teacher');
   const apis: Apis = {
     admin: api,
     anonymous: new Api(anonymousFetch(input.fetchImpl), input.base, ''),
+    adminPdf: new Api(pdfFetch(input.fetchImpl), input.base, input.token),
     ...(input.principalToken && { principal: new Api(input.fetchImpl, input.base, input.principalToken) }),
+    ...(input.teacherToken && {
+      teacher: new Api(input.fetchImpl, input.base, input.teacherToken),
+      teacherPdf: new Api(pdfFetch(input.fetchImpl), input.base, input.teacherToken),
+    }),
   };
-  const c = { ...(await discover(api, input.schoolId, input.runId ?? newRunId(), input.today ?? new Date().toISOString().slice(0, 10))), subdomain: input.subdomain };
+  const c: Ctx = {
+    ...(await discover(api, input.schoolId, input.runId ?? newRunId(), input.today ?? new Date().toISOString().slice(0, 10))),
+    subdomain: input.subdomain, expectOn: input.expectOn, expectOff: input.expectOff,
+  };
   const checks: Check[] = [];
-  const lines: string[] = [`run QA ${c.runId}  writes=${input.writes ? 'on' : 'off'}  export=${input.exportRun ? 'on' : 'off'}`];
+  const lines: string[] = [`run QA ${c.runId}  writes=${input.writes ? 'on' : 'off'}  export=${input.exportRun ? 'on' : 'off'}`
+    + `${c.expectOn?.length ? `  expect-on=${c.expectOn.join(',')}` : ''}${c.expectOff?.length ? `  expect-off=${c.expectOff.join(',')}` : ''}`];
   for (const f of features) {
     lines.push(`step ${f.step}  ${f.key}  ${f.title} (${f.prs})`);
     const own: Check[] = [];
     for (const p of f.probes) own.push(await probe(apis, f, p, c));
-    const readsPassed = own.every((k) => k.verdict === 'pass');
+    // A role check skipped for want of that role's sign-in does not hold back the admin's writes.
+    const readsPassed = own.every((k) => k.verdict === 'pass' || (k.verdict === 'skip' && /^no (principal|teacher) token/.test(k.detail ?? '')));
     if (input.writes && f.write) {
-      if (readsPassed) own.push(...(await f.write(api, c)));
+      if (flagState(c, f.key) === 'off' && !f.flagInWrite) own.push({ area: f.key, name: 'writes', verdict: 'skip', detail: 'flag expected off' });
+      else if (readsPassed) own.push(...(await f.write(api, c)));
       else own.push({ area: f.key, name: 'writes', verdict: 'skip', detail: 'reads did not all pass' });
     }
     if (input.exportRun && f.key === 'data-export') {
@@ -548,19 +814,24 @@ export function parseArgs(argv: string[]): RunOptions {
     const i = argv.indexOf(name);
     return i >= 0 ? argv[i + 1] : undefined;
   };
+  const list = (name: string) => value(name)?.split(',').map((s) => s.trim()).filter(Boolean);
   return {
     through: value('--through') as Step | undefined,
-    only: value('--only')?.split(',').map((s) => s.trim()).filter(Boolean),
+    only: list('--only'),
     writes: argv.includes('--writes'),
     exportRun: argv.includes('--export'),
+    expectOn: list('--expect-on'),
+    expectOff: list('--expect-off'),
   };
 }
 
 const REQUIRED = ['EDFORGE_API_BASE', 'SMOKE_USER_POOL_ID', 'SMOKE_CLIENT_ID', 'SMOKE_USERNAME', 'SMOKE_PASSWORD', 'SMOKE_SCHOOL_ID', 'SMOKE_TENANT_NAME'] as const;
 
-async function principalToken(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  if (!env.SMOKE_PRINCIPAL_USERNAME || !env.SMOKE_PRINCIPAL_PASSWORD) return undefined;
-  return signIn(env.SMOKE_USER_POOL_ID!, env.SMOKE_CLIENT_ID!, env.SMOKE_PRINCIPAL_USERNAME, env.SMOKE_PRINCIPAL_PASSWORD);
+async function roleToken(env: NodeJS.ProcessEnv, role: 'PRINCIPAL' | 'TEACHER'): Promise<string | undefined> {
+  const user = env[`SMOKE_${role}_USERNAME`];
+  const password = env[`SMOKE_${role}_PASSWORD`];
+  if (!user || !password) return undefined;
+  return signIn(env.SMOKE_USER_POOL_ID!, env.SMOKE_CLIENT_ID!, user, password);
 }
 
 async function main(): Promise<number> {
@@ -577,7 +848,8 @@ async function main(): Promise<number> {
     fetchImpl: fetch as unknown as FetchLike,
     base: env.EDFORGE_API_BASE,
     token,
-    principalToken: await principalToken(process.env),
+    principalToken: await roleToken(process.env, 'PRINCIPAL'),
+    teacherToken: await roleToken(process.env, 'TEACHER'),
     subdomain: process.env.SMOKE_SUBDOMAIN,
     schoolId: env.SMOKE_SCHOOL_ID,
     tenantName: env.SMOKE_TENANT_NAME,
