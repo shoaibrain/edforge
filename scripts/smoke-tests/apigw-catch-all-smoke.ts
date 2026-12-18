@@ -67,6 +67,8 @@ async function main(): Promise<number> {
   record('public GET /tenants/lookup has no authorizer', lookup.status !== 401 && lookup.status !== 403 && lookup.status < 500, `${lookup.status}`);
   const feed = await call('GET', '/calendar-feeds/__catch_all_probe__');
   record('public GET /calendar-feeds/{token} has no authorizer', feed.status !== 401 && feed.status !== 403 && feed.status < 500, `${feed.status}`);
+  const inquiryForm = await call('GET', '/public-inquiries/__catch_all_probe__');
+  record('public GET /public-inquiries/{token} has no authorizer', inquiryForm.status !== 401 && inquiryForm.status !== 403 && inquiryForm.status < 500, `${inquiryForm.status}`);
 
   const me = await call('GET', '/users/me/permissions', { auth: true });
   record('signed-in GET /users/me/permissions', me.status === 200, `${me.status}`);

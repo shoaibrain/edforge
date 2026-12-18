@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnprocessableEntityException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
@@ -8,13 +8,17 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import { AdmissionsService } from '../students/admissions.service';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { followUpDueAt, inquiryFollowUpItem } from './inquiry-follow-up';
 import { InquiryKeys, failedAt, likelyDuplicates, normalisePhone, stageChangeProblem } from './inquiry-rules';
 import {
+  admissionSchema,
   INQUIRY_OPEN_STAGES,
   INQUIRY_SOURCES,
   INQUIRY_STAGES,
   type AddInquiryActivityDto,
   type AdmissionDto,
+  type AdmitFromLeadDto,
   type AdmissionResponseDto,
   type AdmitInquiryDto,
   type CreateInquiryDto,
@@ -167,6 +171,7 @@ export class InquiriesService {
       { Put: { TableName: this.table(), Item: inquiry, ConditionExpression: 'attribute_not_exists(entityKey)' } },
     ];
     if (body.note) items.push({ Put: { TableName: this.table(), Item: this.activityRow(context, body.schoolId, inquiryId, 'note', body.note, today!, now), ConditionExpression: 'attribute_not_exists(entityKey)' } });
+    items.push(...(await this.followUpPut(context, body.schoolId, inquiryId, body.nextFollowUpOn)));
     await this.audit.commit(client, context, items, [{
       schoolId: body.schoolId, action: 'INQUIRY_CREATED', target: { type: 'Inquiry', id: inquiryId },
       after: { stage: 'inquiry', source: inquiry.source, gradeSought: inquiry.gradeSought },
@@ -206,11 +211,14 @@ export class InquiriesService {
     if (stage === 'lost') next.lostReason = body.lostReason;
     else delete next.lostReason;
 
+    const reminder = next.nextFollowUpOn !== current.nextFollowUpOn || next.assignedStaffId !== current.assignedStaffId
+      ? await this.followUpPut(context, schoolId, inquiryId, next.nextFollowUpOn)
+      : [];
     try {
       await this.audit.commit(client, context, [{ Put: {
         TableName: this.table(), Item: next,
         ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version },
-      } }], [{
+      } }, ...reminder], [{
         schoolId, action: current.stage === stage ? 'INQUIRY_UPDATED' : 'INQUIRY_STAGE_CHANGED', target: { type: 'Inquiry', id: inquiryId },
         before: { stage: current.stage, nextFollowUpOn: current.nextFollowUpOn ?? null, assignedStaffId: current.assignedStaffId ?? null },
         after: { stage, nextFollowUpOn: next.nextFollowUpOn ?? null, assignedStaffId: next.assignedStaffId ?? null },
@@ -254,6 +262,7 @@ export class InquiriesService {
           ExpressionAttributeNames: { '#v': 'version' },
           ExpressionAttributeValues: values,
         } },
+        ...(body.nextFollowUpOn && body.nextFollowUpOn !== current.nextFollowUpOn ? await this.followUpPut(context, schoolId, inquiryId, body.nextFollowUpOn) : []),
       ], [{
         schoolId, action: 'INQUIRY_ACTIVITY_ADDED', target: { type: 'Inquiry', id: inquiryId },
         after: { activityId: row.activityId, kind: row.kind, occurredOn, ...(body.nextFollowUpOn !== undefined && { nextFollowUpOn: body.nextFollowUpOn }) },
@@ -276,7 +285,8 @@ export class InquiriesService {
     if (current.stage === 'lost') {
       throw new ConflictException({ code: 'INQUIRY_LOST', message: 'Reopen the inquiry before admitting it', meta: { inquiryId } });
     }
-    const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...(body.admission as AdmissionDto), requestId: inquiryId }, { ...context, schoolId });
+    const request = body.fromLead ? this.admissionFromLead(current, schoolId, body.fromLead) : body.admission as AdmissionDto;
+    const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...request, requestId: inquiryId }, { ...context, schoolId });
     if (current.stage === 'admitted') {
       if (current.admittedStudentId !== admission.studentId) {
         this.logger.error(`inquiry ${inquiryId} admitted twice with different students: ${current.admittedStudentId} then ${admission.studentId}`);
@@ -305,6 +315,49 @@ export class InquiriesService {
     }
     this.logger.log(`inquiry admitted: inquiryId=${inquiryId} studentId=${admission.studentId} outcome=${admission.outcome}`);
     return { inquiry: next, admission };
+  }
+
+  /**
+   * The one-call admission body built from the lead. The guardian becomes the
+   * new family's payer contact, so the family and its contact are created with
+   * the student; a sibling's family is joined by familyId instead. Anything the
+   * admission rules need that the lead lacks comes back as one 422 naming the
+   * fields, so the office fills them on the same screen.
+   */
+  admissionFromLead(lead: Inquiry, schoolId: string, f: AdmitFromLeadDto): AdmissionDto {
+    const gradeLevel = f.gradeLevel ?? lead.gradeSought;
+    const candidate = {
+      student: {
+        schoolId,
+        firstName: lead.child.givenName,
+        lastName: lead.child.familyName,
+        dateOfBirth: f.dateOfBirth ?? lead.child.dateOfBirth,
+        gender: f.gender ?? lead.child.gender,
+        currentGradeLevel: gradeLevel,
+      },
+      enrollment: { gradeLevel, enrollmentDate: f.enrollmentDate, ...(f.sectionId ? { sectionId: f.sectionId } : {}) },
+      family: f.familyId
+        ? { familyId: f.familyId }
+        : { create: { name: `${lead.child.familyName} family`.slice(0, 120), primaryContact: { name: lead.guardian.name, phone: lead.guardian.phone.slice(0, 20), ...(lead.guardian.email ? { email: lead.guardian.email } : {}) } } },
+    };
+    const parsed = admissionSchema.safeParse(candidate);
+    if (!parsed.success) {
+      const missing = [...new Set(parsed.error.issues.map((i) => i.path.join('.')))];
+      throw new UnprocessableEntityException({ code: 'INQUIRY_ADMIT_DETAILS_MISSING', message: 'The lead lacks details the admission needs; add them and admit again', meta: { fields: missing } });
+    }
+    return parsed.data;
+  }
+
+  /**
+   * The reminder for the follow-up day, written with the inquiry: an outbox item
+   * due at 08:00 on the school's clock. A moved day gets a new item and the old
+   * one finds the inquiry changed and sends nothing.
+   */
+  private async followUpPut(context: RequestContext, schoolId: string, inquiryId: string, followUpOn: string | undefined): Promise<Parameters<AcademicAuditService['commit']>[2]> {
+    if (!followUpOn || !(await academicFlagOn('acadInquiryReminders', context.tenantId))) return [];
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    const item = inquiryFollowUpItem(context.tenantId, { schoolId, inquiryId, followUpOn, dueAt: followUpDueAt(followUpOn, timeZone) });
+    return [new AcademicsOutbox(this.dynamoDb).transactPut(item)];
   }
 
   private activityRow(context: RequestContext, schoolId: string, inquiryId: string, kind: string, note: string, occurredOn: string, now: string): InquiryActivity {

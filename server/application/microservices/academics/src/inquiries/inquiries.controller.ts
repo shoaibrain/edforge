@@ -1,17 +1,18 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { InquiriesService } from './inquiries.service';
+import { InquiryPublicLinkService } from './inquiry-public-link.service';
 import { AddActivityDto, AdmitInquiryDto, CreateInquiryDto, InquiryListQueryDto, InquirySchoolQueryDto, UpdateInquiryDto } from './inquiry.dto';
 
 /** #1938 (C7, slice 1) — admissions inquiries; every route answers 409 INQUIRIES_DISABLED until `acadInquiries` is on. */
 @Controller('academics/inquiries')
 @UseGuards(JwtAuthGuard, PermissionGuard)
 export class InquiriesController {
-  constructor(private readonly inquiries: InquiriesService) {}
+  constructor(private readonly inquiries: InquiriesService, private readonly publicLink: InquiryPublicLinkService) {}
 
   @Get()
   @RequirePermission({ resource: 'inquiries', action: 'view' })
@@ -29,6 +30,26 @@ export class InquiriesController {
   @RequirePermission({ resource: 'inquiries', action: 'view' })
   summary(@Query() q: InquirySchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.inquiries.summary(q.schoolId, contextOf(t, req));
+  }
+
+  /** The school's public inquiry link (#1938): status, make or rotate (token shown once), revoke. */
+  @Get('public-link')
+  @RequirePermission({ resource: 'inquiries', action: 'view' })
+  publicLinkStatus(@Query() q: InquirySchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.publicLink.status(q.schoolId, contextOf(t, req));
+  }
+
+  @Post('public-link')
+  @RequirePermission({ resource: 'inquiries', action: 'edit' })
+  createPublicLink(@Body() dto: InquirySchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.publicLink.createOrRotate(dto.schoolId, contextOf(t, req));
+  }
+
+  @Delete('public-link')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermission({ resource: 'inquiries', action: 'edit' })
+  async revokePublicLink(@Query() q: InquirySchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request): Promise<void> {
+    await this.publicLink.revoke(q.schoolId, contextOf(t, req));
   }
 
   @Get(':inquiryId')

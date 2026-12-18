@@ -9,7 +9,7 @@ import { SystemMessagesService } from '../messaging/system/system-messages.servi
 import { TransportKeys } from './transport-rules';
 import type { TransportRider, TransportRoute } from './transport.service';
 import type { LocationFix } from '@aibrains/shared-types';
-import { alertGuardians, stopsNear } from './bus-tracking-rules';
+import { RIDE_RETENTION_DAYS, alertGuardians, stopsNear } from './bus-tracking-rules';
 import type { LiveTrip } from './bus-tracking.service';
 
 const SOURCE = 'transport.bus_alert';
@@ -52,7 +52,7 @@ export class BusAlertsService {
         title: event === 'boarded' ? 'On the bus' : 'Off the bus',
         body: event === 'boarded' ? `${name} got on ${routeName} at ${time}.` : `${name} got off ${routeName} at ${time}.`,
         link: `/transport/students/${studentId}/bus`,
-        channels: ['in_app'],
+        channels: ['in_app'], retentionDays: RIDE_RETENTION_DAYS,
       });
     } catch (error) {
       this.logger.warn({ action: 'bus_alert.failed', kind: event, tripId: trip.tripId, error: error instanceof Error ? error.message : String(error) });
@@ -84,7 +84,7 @@ export class BusAlertsService {
           recipients,
           title: 'Bus near your stop',
           body: `${route.name} is close to ${stop.name}.`,
-          channels: ['in_app'],
+          channels: ['in_app'], retentionDays: RIDE_RETENTION_DAYS,
         });
       }
     } catch (error) {

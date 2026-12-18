@@ -2,8 +2,11 @@
  * #1938 (C7, slice 1) — inquiry rules and the service's writes against a mocked table.
  */
 import { InquiryKeys, likelyDuplicates, normalisePhone, phoneMatchKey, stageChangeProblem } from './inquiry-rules';
-import { addInquiryActivitySchema, createInquirySchema, updateInquirySchema } from '@aibrains/shared-types';
+import { addInquiryActivitySchema, createInquirySchema, publicInquirySubmitSchema, updateInquirySchema } from '@aibrains/shared-types';
 import { InquiriesService, type Inquiry } from './inquiries.service';
+import { InquiryPublicLinkService, INQLINK_PARTITION, PUBLIC_FORM_ACTOR, hashToken } from './inquiry-public-link.service';
+import { PublicInquiriesController } from './public-inquiries.controller';
+import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler, followUpDueAt, inquiryFollowUpItem } from './inquiry-follow-up';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const INQ = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -173,5 +176,245 @@ describe('InquiriesService', () => {
     expect(lost.admissions.admit).not.toHaveBeenCalled();
 
     expect(await code(build(row, { commitError: cancelled(0) }).service.admit(SCHOOL, INQ, { academicYearId: YEAR, admission }, ctx))).toBe('INQUIRY_CHANGED');
+  });
+  it('admit fromLead builds the admission from the lead: student, enrollment and a family with the guardian as payer', async () => {
+    flags({ acadInquiries: 'on' });
+    const lead = inquiry({ stage: 'offer', child: { givenName: 'Aarav', familyName: 'Shrestha', dateOfBirth: '2018-05-01', gender: 'male' }, guardian: { name: 'Sita Shrestha', phone: '+9779800000001', email: 's@example.test' } });
+    const { service, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: lead });
+    await service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14', sectionId: STAFF } }, ctx);
+    const sent = admissions.admit.mock.calls[0][2];
+    expect(sent).toMatchObject({
+      requestId: INQ,
+      student: { schoolId: SCHOOL, firstName: 'Aarav', lastName: 'Shrestha', dateOfBirth: '2018-05-01', gender: 'male', currentGradeLevel: '3' },
+      enrollment: { gradeLevel: '3', enrollmentDate: '2027-04-14', sectionId: STAFF },
+      family: { create: { name: 'Shrestha family', primaryContact: { name: 'Sita Shrestha', phone: '+9779800000001', email: 's@example.test' } } },
+    });
+  });
+
+  it('admit fromLead: the body fills what the lead lacks, a sibling family is joined, and missing details are one 422 naming them', async () => {
+    flags({ acadInquiries: 'on' });
+    const bare = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry() });
+    const err = await bare.service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }, ctx).catch((e) => e.response);
+    expect(err.code).toBe('INQUIRY_ADMIT_DETAILS_MISSING');
+    expect(err.meta.fields).toEqual(expect.arrayContaining(['student.dateOfBirth', 'student.gender']));
+    expect(bare.admissions.admit).not.toHaveBeenCalled();
+
+    const filled = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry() });
+    await filled.service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14', dateOfBirth: '2018-05-01', gender: 'female', gradeLevel: '4', familyId: YEAR } }, ctx);
+    expect(filled.admissions.admit.mock.calls[0][2]).toMatchObject({ student: { dateOfBirth: '2018-05-01', gender: 'female', currentGradeLevel: '4' }, enrollment: { gradeLevel: '4' }, family: { familyId: YEAR } });
+  });
+
+  it('admit body is either the full admission or fromLead, not both and not neither', async () => {
+    const { admitInquirySchema } = await import('@aibrains/shared-types');
+    expect(admitInquirySchema.safeParse({ academicYearId: YEAR }).success).toBe(false);
+    expect(admitInquirySchema.safeParse({ academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' }, admission: { enrollment: { gradeLevel: '3', enrollmentDate: '2027-04-14' }, reEnrollStudentId: STUDENT } }).success).toBe(false);
+    expect(admitInquirySchema.safeParse({ academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }).success).toBe(true);
+  });
+});
+
+describe('#1938 follow-up reminders', () => {
+  const outboxOf = (items: any[]) => items.filter((x) => x.Put?.Item?.entityType === 'OUTBOX').map((x) => x.Put.Item);
+  function svc(rows: Record<string, any>) {
+    const ddb: any = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
+      getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+      query: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
+    };
+    const audit: any = { commit: jest.fn(async () => 'committed') };
+    const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'), getStaffIfExists: jest.fn().mockResolvedValue({ staffId: STAFF }) };
+    const service = new InquiriesService(ddb, { resolveScope: jest.fn().mockResolvedValue({ type: 'school' }) } as any, audit, identity, {} as any);
+    return { service, audit };
+  }
+
+  it('the reminder is due at 08:00 on the school clock of the follow-up day', () => {
+    expect(followUpDueAt('2026-12-20', 'Asia/Kathmandu')).toBe('2026-12-20T02:15:00.000Z');
+    expect(followUpDueAt('2026-12-20', 'America/Chicago')).toBe('2026-12-20T14:00:00.000Z');
+    const item = inquiryFollowUpItem('t', { schoolId: SCHOOL, inquiryId: INQ, followUpOn: '2026-12-20', dueAt: '2026-12-20T02:15:00.000Z' });
+    expect(item).toMatchObject({ kind: INQUIRY_FOLLOW_UP, nextAttemptAt: '2026-12-20T02:15:00.000Z', gsi15sk: '2026-12-20T02:15:00.000Z' });
+  });
+
+  it('a set or moved follow-up day writes one reminder with the inquiry; none while acadInquiryReminders is off or the day is unchanged', async () => {
+    flags({ acadInquiries: 'on', acadInquiryReminders: 'on' });
+    const c = svc({});
+    await c.service.create({ ...createBody, nextFollowUpOn: '2026-12-20' }, ctx);
+    expect(outboxOf(c.audit.commit.mock.calls[0][2])).toEqual([expect.objectContaining({ kind: INQUIRY_FOLLOW_UP, payload: { schoolId: SCHOOL, inquiryId: expect.any(String), followUpOn: '2026-12-20', dueAt: '2026-12-20T02:15:00.000Z' } })]);
+
+    const u = svc({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ nextFollowUpOn: '2026-12-20' }) });
+    await u.service.update(SCHOOL, INQ, { nextFollowUpOn: '2026-12-22', version: 3 }, ctx);
+    expect(outboxOf(u.audit.commit.mock.calls[0][2])).toHaveLength(1);
+    expect(u.audit.commit.mock.calls[0][2][0].Put.Item.entityType).toBe('INQUIRY');
+    await u.service.update(SCHOOL, INQ, { gradeSought: '4', version: 3 }, ctx);
+    expect(outboxOf(u.audit.commit.mock.calls[1][2])).toHaveLength(0);
+    await u.service.update(SCHOOL, INQ, { assignedStaffId: STAFF, version: 3 }, ctx);
+    expect(outboxOf(u.audit.commit.mock.calls[2][2])).toHaveLength(1);
+
+    flags({ acadInquiries: 'on' });
+    const off = svc({});
+    await off.service.create({ ...createBody, nextFollowUpOn: '2026-12-20' }, ctx);
+    expect(outboxOf(off.audit.commit.mock.calls[0][2])).toHaveLength(0);
+  });
+
+  it('an activity that moves the follow-up day writes the reminder after the activity and the inquiry update', async () => {
+    flags({ acadInquiries: 'on', acadInquiryReminders: 'on' });
+    jest.useFakeTimers({ now: new Date('2026-12-18T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const a = svc({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ nextFollowUpOn: '2026-12-19' }) });
+    await a.service.addActivity(SCHOOL, INQ, { kind: 'call', note: 'Will visit', nextFollowUpOn: '2026-12-21' }, ctx);
+    const items = a.audit.commit.mock.calls[0][2];
+    expect(items).toHaveLength(3);
+    expect(items[2].Put.Item.payload.followUpOn).toBe('2026-12-21');
+  });
+
+  it('the handler reminds the assigned staff member once, and skips a closed, moved or unassigned lead', async () => {
+    const payload = { schoolId: SCHOOL, inquiryId: INQ, followUpOn: '2026-12-20', dueAt: '2026-12-20T02:15:00.000Z' };
+    const item = inquiryFollowUpItem('t', payload);
+    const run = (lead: any, now = '2026-12-20T03:00:00Z') => {
+      const messages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 's', recipients: 1 }) };
+      const ddb = { getSystemClient: () => ({}) as any, getItem: jest.fn().mockResolvedValue(lead) };
+      return { messages, h: new InquiryFollowUpHandler(ddb as any, messages as any, () => new Date(now)) };
+    };
+    flags({ acadInquiryReminders: 'on' });
+    const ok = run(inquiry({ nextFollowUpOn: '2026-12-20', assignedStaffId: STAFF }));
+    expect(await ok.h.handle(item)).toBe('reminded');
+    expect(ok.messages.send.mock.calls[0][1]).toMatchObject({ source: 'inquiries.follow_up', dedupeKey: `${INQ}:2026-12-20`, recipients: [`staff:${STAFF}`], channels: ['in_app'] });
+    expect(ok.messages.send.mock.calls[0][1].body).not.toMatch(/Sita|9800000001|Shrestha/);
+
+    await expect(run(inquiry({ nextFollowUpOn: '2026-12-20', assignedStaffId: STAFF }), '2026-12-20T01:00:00Z').h.handle(item)).rejects.toThrow('not yet');
+    for (const lead of [inquiry({ nextFollowUpOn: '2026-12-21', assignedStaffId: STAFF }), inquiry({ nextFollowUpOn: '2026-12-20', stage: 'lost', assignedStaffId: STAFF }), inquiry({ nextFollowUpOn: '2026-12-20' }), null]) {
+      const r = run(lead);
+      expect(await r.h.handle(item)).toBe('skipped');
+      expect(r.messages.send).not.toHaveBeenCalled();
+    }
+    flags({});
+    expect(await run(inquiry({ nextFollowUpOn: '2026-12-20', assignedStaffId: STAFF })).h.handle(item)).toBe('skipped');
+  });
+});
+
+describe('#1938 public inquiry link', () => {
+  const TOKEN = 'A'.repeat(43);
+  const ON = { acadInquiries: 'on', acadInquiryPublicLink: 'on' };
+  const tokenRow = (over: Record<string, unknown> = {}) => ({ tenantId: INQLINK_PARTITION, entityKey: `TOKEN#${hashToken(TOKEN)}`, entityType: 'INQUIRY_LINK_TOKEN', linkTenantId: 't', schoolId: SCHOOL, schoolName: 'Scoggins', grades: ['1', '2', '3'], createdAt: 'x', ...over });
+  const body = { child: { givenName: 'Aarav', familyName: 'Shrestha' }, gradeSought: '3', guardian: { name: 'Sita', phone: '980-000-0001' }, elapsedMs: 20_000 };
+
+  function build(rows: Record<string, any>, opts: { counts?: [number, number]; open?: unknown[]; school?: any; scope?: any } = {}) {
+    let n = 0;
+    const ddb: any = {
+      getClient: jest.fn().mockResolvedValue({ tenant: true }),
+      getSystemClient: jest.fn().mockReturnValue({ system: true }),
+      getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
+      getItem: jest.fn(async (_c: unknown, pk: string, key: string) => rows[`${pk}|${key}`] ?? null),
+      putItem: jest.fn().mockResolvedValue(undefined),
+      updateItem: jest.fn().mockResolvedValue(undefined),
+      atomicIncrement: jest.fn(async () => (opts.counts ?? [1, 1])[n++ % 2]),
+      query: jest.fn().mockResolvedValue({ items: opts.open ?? [], hasMore: false }),
+    };
+    const scope: any = { resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'school' }) };
+    const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
+    const identity: any = { getSchool: jest.fn().mockResolvedValue(opts.school === undefined ? { name: 'Scoggins', enabledGradeLevels: ['1', '2'], status: 'active' } : opts.school) };
+    return { svc: new InquiryPublicLinkService(ddb, scope, audit, identity), ddb, audit, identity };
+  }
+
+  it('makes a link storing only the hash, rotates it and revokes it; flag off or a class-only caller is refused', async () => {
+    flags(ON);
+    const { svc, ddb, audit } = build({});
+    const made = await svc.createOrRotate(SCHOOL, ctx);
+    expect(made.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(made.path).toBe(`/public-inquiries/${made.token}`);
+    const stored = ddb.putItem.mock.calls[0][1];
+    expect(stored).toMatchObject({ tenantId: INQLINK_PARTITION, entityKey: `TOKEN#${hashToken(made.token)}`, linkTenantId: 't', schoolName: 'Scoggins', grades: ['1', '2'] });
+    expect(JSON.stringify(ddb.putItem.mock.calls)).not.toContain(made.token);
+    expect(audit.commit.mock.calls[0][3][0].action).toBe('INQUIRY_LINK_CREATED');
+
+    const live = { tenantId: 't', entityKey: `INQUIRY_LINK#${SCHOOL}`, entityType: 'INQUIRY_LINK', schoolId: SCHOOL, tokenHash: 'old', grades: [], createdAt: 'c', createdBy: 'u' };
+    const rot = build({ [`t|INQUIRY_LINK#${SCHOOL}`]: live });
+    await rot.svc.createOrRotate(SCHOOL, ctx);
+    expect(rot.ddb.updateItem).toHaveBeenCalledWith({ system: true }, INQLINK_PARTITION, 'TOKEN#old', 'SET revokedAt = :now', expect.any(Object));
+    expect(rot.audit.commit.mock.calls[0][3][0].action).toBe('INQUIRY_LINK_ROTATED');
+    expect(rot.audit.commit.mock.calls[0][2][0].Put.Item).toMatchObject({ createdAt: 'c', lastRotatedAt: expect.any(String) });
+    expect(await rot.svc.status(SCHOOL, ctx)).toMatchObject({ active: true, createdAt: 'c' });
+    await rot.svc.revoke(SCHOOL, ctx);
+    expect(rot.audit.commit.mock.calls[1][3][0].action).toBe('INQUIRY_LINK_REVOKED');
+
+    expect(await code(build({}, { school: { name: 'x', status: 'archived' } }).svc.createOrRotate(SCHOOL, ctx))).toBe('SCHOOL_NOT_FOUND');
+    expect(await code(build({}, { scope: { type: 'section' } }).svc.status(SCHOOL, ctx))).toBe('INQUIRY_SCHOOL_ONLY');
+    flags({ acadInquiries: 'on' });
+    expect(await code(build({}).svc.status(SCHOOL, ctx))).toBe('INQUIRY_PUBLIC_LINK_DISABLED');
+  });
+
+  it('answers the form only for a live token with both flags on, the same null otherwise', async () => {
+    flags(ON);
+    const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
+    expect(await build({ [key]: tokenRow() }).svc.form(TOKEN)).toEqual({ schoolName: 'Scoggins', grades: ['1', '2', '3'] });
+    expect(await build({ [key]: tokenRow({ revokedAt: 'r' }) }).svc.form(TOKEN)).toBeNull();
+    expect(await build({}).svc.form(TOKEN)).toBeNull();
+    const bad = build({ [key]: tokenRow() });
+    expect(await bad.svc.form('short')).toBeNull();
+    expect(bad.ddb.getItem).not.toHaveBeenCalled();
+    flags({ acadInquiries: 'on' });
+    expect(await build({ [key]: tokenRow() }).svc.form(TOKEN)).toBeNull();
+  });
+
+  it('records a website inquiry under the system actor, joins a likely duplicate, drops bots quietly and limits per caller and link', async () => {
+    flags(ON);
+    const key = `${INQLINK_PARTITION}|TOKEN#${hashToken(TOKEN)}`;
+    const ok = build({ [key]: tokenRow() });
+    expect(await ok.svc.submit(TOKEN, body, '203.0.113.9')).toBe('accepted');
+    const [client, context, items, events] = ok.audit.commit.mock.calls[0];
+    expect(client).toEqual({ system: true });
+    expect(context).toMatchObject({ tenantId: 't', userId: PUBLIC_FORM_ACTOR, jwtToken: '' });
+    expect(items[0].Put.Item).toMatchObject({ tenantId: 't', source: 'website', stage: 'inquiry', guardian: { phone: '9800000001' }, createdBy: PUBLIC_FORM_ACTOR });
+    expect(items[1].Put.Item).toMatchObject({ entityType: 'INQUIRY_ACTIVITY', kind: 'message' });
+    expect(events[0]).toMatchObject({ action: 'INQUIRY_CREATED', after: { source: 'website' } });
+    expect(JSON.stringify(ok.ddb.atomicIncrement.mock.calls)).not.toContain('203.0.113.9');
+
+    const dup = build({ [key]: tokenRow() }, { open: [inquiry({ guardian: { name: 'S', phone: '+9779800000001' } })] });
+    expect(await dup.svc.submit(TOKEN, { ...body, note: 'Any bus from Baneshwor?' }, 'ip')).toBe('accepted');
+    const dupItems = dup.audit.commit.mock.calls[0][2];
+    expect(dupItems[0].Put.Item.note).toContain('Baneshwor');
+    expect(dupItems[1].Update.Key.entityKey).toBe(InquiryKeys.inquiry(SCHOOL, INQ));
+
+    for (const bot of [{ ...body, website: 'http://spam' }, { ...body, elapsedMs: 500 }]) {
+      const b = build({ [key]: tokenRow() });
+      expect(await b.svc.submit(TOKEN, bot, 'ip')).toBe('accepted');
+      expect(b.audit.commit).not.toHaveBeenCalled();
+    }
+    expect(await build({ [key]: tokenRow() }, { counts: [1, 6] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
+    expect(await build({ [key]: tokenRow() }, { counts: [61, 1] }).svc.submit(TOKEN, body, 'ip')).toBe('limited');
+    expect(await build({ [key]: tokenRow() }).svc.submit(TOKEN, { ...body, guardian: { name: 'S', phone: 'abcdefg' } }, 'ip')).toBe('bad-phone');
+    const none = build({});
+    expect(await none.svc.submit(TOKEN, body, 'ip')).toBe('not-found');
+    expect(none.ddb.atomicIncrement).not.toHaveBeenCalled();
+    expect(publicInquirySubmitSchema.safeParse({ ...body, source: 'x' }).success).toBe(false);
+  });
+
+  it('the public controller answers by hand: bare 404, 400 fields, 429, 202, no-store', async () => {
+    const res = () => { const r: any = { headers: {} as Record<string, string> }; r.setHeader = (k: string, v: string) => { r.headers[k] = v; }; r.status = (s: number) => { r.code = s; return r; }; r.json = (b: unknown) => { r.body = b; return r; }; return r; };
+    const req = { headers: {}, socket: { remoteAddress: '10.0.0.1' } } as any;
+    const link: any = { form: jest.fn().mockResolvedValue(null), submit: jest.fn() };
+    const c = new PublicInquiriesController(link);
+    let r = res();
+    await c.form(TOKEN, r);
+    expect([r.code, r.body.errorCode, r.headers['Cache-Control']]).toEqual([404, 'NOT_FOUND', 'no-store']);
+    r = res();
+    await c.submit(TOKEN, { child: {} }, req, r);
+    expect(r.code).toBe(404);
+    link.form.mockResolvedValue({ schoolName: 'S', grades: [] });
+    r = res();
+    await c.submit(TOKEN, { child: {} }, req, r);
+    expect([r.code, r.body.meta.fields]).toEqual([400, expect.arrayContaining(['child.givenName', 'gradeSought', 'guardian'])]);
+    for (const [outcome, status] of [['limited', 429], ['accepted', 202], ['not-found', 404], ['bad-phone', 400]] as const) {
+      link.submit.mockResolvedValueOnce(outcome);
+      r = res();
+      await c.submit(TOKEN, body, req, r);
+      expect(r.code).toBe(status);
+    }
+    expect(link.submit).toHaveBeenLastCalledWith(TOKEN, expect.objectContaining({ gradeSought: '3' }), '10.0.0.1');
+    link.submit.mockRejectedValueOnce(new Error('ddb down'));
+    r = res();
+    await c.submit(TOKEN, body, req, r);
+    expect(r.code).toBe(503);
+    r = res();
+    await c.submit(TOKEN, body, { headers: { 'content-length': '9000' } } as any, r);
+    expect(r.code).toBe(413);
   });
 });
