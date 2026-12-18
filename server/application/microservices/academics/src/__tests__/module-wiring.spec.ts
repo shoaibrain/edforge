@@ -33,6 +33,9 @@ import { MessagingModule } from '../messaging/messaging.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
+import { ConversationsController } from '../messaging/conversations/conversations.controller';
+import { ConversationsService } from '../messaging/conversations/conversations.service';
+import { ConversationsFlagGuard } from '../messaging/conversations/conversations-flag.guard';
 import { MessagePrefsController } from '../messaging/prefs/message-prefs.controller';
 import { MessagePrefsService } from '../messaging/prefs/message-prefs.service';
 import { MessagePrefsFlagGuard } from '../messaging/prefs/message-prefs-flag.guard';
@@ -746,6 +749,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([MessagePrefsService, MessagePrefsFlagGuard, DynamoDBClientService]));
       expect(Reflect.getMetadata('design:paramtypes', MessagePrefsService)).toEqual([DynamoDBClientService]);
       expect(Reflect.getMetadata('design:paramtypes', MessagePrefsController)).toEqual([MessagePrefsService, SystemInboxService, IdentityClientService]);
+    });
+
+    it('MessagingModule registers the conversation routes with the readers they need (#1798)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(ConversationsController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([ConversationsService, ConversationsFlagGuard, SystemInboxService, SystemMessagesService, DynamoDBClientService]));
+      expect(Reflect.getMetadata('design:paramtypes', ConversationsService)).toEqual([DynamoDBClientService, SystemInboxService, IdentityClientService, SystemMessagesService]);
+      expect(Reflect.getMetadata('design:paramtypes', ConversationsController)).toEqual([ConversationsService]);
     });
 
     it('MessagingModule registers the system inbox routes with the readers they need (#1798)', () => {
