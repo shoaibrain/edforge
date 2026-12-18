@@ -13,6 +13,14 @@ export const UPLOAD_URL_SECONDS = 300;
 /** A signed read is short because every issue is audited and a leaked link should die fast. */
 export const DOWNLOAD_URL_SECONDS = 120;
 export const SCAN_TAG = 'scan';
+/** The 96px copy the scanner writes beside an image original (#1844 D3, #2200 decision 6). */
+export const THUMBNAIL_NAME = 'w96.jpg';
+export const THUMBNAIL_MAX_BYTES = 256 * 1024;
+
+/** `.../v<n>/original` -> `.../v<n>/derived/w96.jpg`; any other key has no copy. */
+export function thumbnailKey(originalKey: string): string | undefined {
+  return /\/original$/.test(originalKey) ? originalKey.replace(/\/original$/, `/derived/${THUMBNAIL_NAME}`) : undefined;
+}
 export type DocumentScanState = 'clean' | 'infected' | 'rejected' | 'pending';
 export type StoredDocumentStatus = 'pending' | 'scanning' | 'ready' | 'quarantined';
 
@@ -103,6 +111,27 @@ export class DocumentObjectStorage {
     if (scan !== 'clean') return { scan };
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     return { contentType: head.ContentType, contentLength: uploadedLength(head.ContentLength, tags.TagSet), scan };
+  }
+
+  /**
+   * A small clean object's bytes, or null when it is missing or not readable
+   * (no clean tag: the role policy refuses it; S3 answers 403 for a missing
+   * key without list rights). Larger than `maxBytes` is refused, never streamed.
+   */
+  async readSmall(jwtToken: string, key: string, maxBytes: number): Promise<Buffer | null> {
+    const client = await this.clientFactory(jwtToken);
+    let out;
+    try {
+      out = await client.send(new GetObjectCommand({ Bucket: DocumentObjectStorage.bucket(), Key: key }));
+    } catch (error) {
+      if (isMissing(error) || (error as { name?: string }).name === 'NoSuchKey' || (error as { name?: string }).name === 'AccessDenied') return null;
+      throw error;
+    }
+    if ((out.ContentLength ?? 0) > maxBytes) {
+      (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
+      return null;
+    }
+    return out.Body ? Buffer.from(await out.Body.transformToByteArray()) : null;
   }
 
   /** A clean object's bytes, or null when it is larger than `maxBytes` (S3 refuses an unscanned one). */
