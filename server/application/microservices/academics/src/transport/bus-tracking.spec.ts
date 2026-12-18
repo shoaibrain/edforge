@@ -249,6 +249,21 @@ describe('BusTrackingService', () => {
     expect(scope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), STUDENT, expect.anything());
   });
 
+  it('a guardian marked contactRestricted sees the route and stops but no position or ride times', async () => {
+    on();
+    const rows = (guardians: object[]) => ({
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'chowk', dropStopId: 'chowk' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(20), accuracyM: 8 }),
+      [`STUDENT#${STUDENT}`]: { guardians },
+    });
+    const restricted = [{ userId: 'parent', contactRestricted: true }, { userId: 'other-parent' }];
+    const bus = await build(rows(restricted)).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
+    expect(bus).toMatchObject({ routeId: ROUTE, pickupStopId: 'chowk', stops, trip: null, ride: null });
+    const other = await build(rows(restricted)).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'other-parent' });
+    expect(other!.trip).not.toBeNull();
+  });
+
   it('a guardian of another child gets 404; no assignment or no trip gives nothing to show', async () => {
     on();
     expect(await code(build({}, { inScope: false }).service.forStudent(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_FOUND');
