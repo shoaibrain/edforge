@@ -448,3 +448,63 @@ describe('AttendanceDayWriter — a whole class in one save (#1806)', () => {
     expect(db.mark('sec-a', 'stu-02')).toMatchObject({ status: 'absent', version: 1 });
   });
 });
+
+describe('AttendanceDayWriter — scan station marks (#1934)', () => {
+  const scan = (studentId: string) => set(studentId, 'present', undefined, { expectedVersion: 'any', checkInTime: '07:42', source: 'scan' });
+
+  it('a scan creates the mark with its source and check-in time, and the audit row says it was a scan', async () => {
+    const db = school();
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'scan-1#sec-a', [scan('stu-1')]));
+    expect(out).toMatchObject({ result: 'created', version: 1 });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'present', checkInTime: '07:42', source: 'scan' });
+    expect(db.events[0]).toMatchObject({ action: 'SECTION_ATTENDANCE_RECORDED', after: { status: 'present', source: 'scan' } });
+  });
+
+  it("a scan never changes a mark already there: a teacher's absent stays absent", async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'teacher-1', [set('stu-1', 'absent')]));
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'scan-1#sec-a', [scan('stu-1')]));
+    expect(out).toMatchObject({ result: 'unchanged', version: 1 });
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ status: 'absent' });
+    expect(db.mark('sec-a', 'stu-1')!.source).toBeUndefined();
+  });
+
+  it("a second scan keeps the first scan's time", async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'scan-1#sec-a', [scan('stu-1')]));
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'scan-2#sec-a', [{ ...scan('stu-1'), checkInTime: '09:10' }]));
+    expect(out.result).toBe('unchanged');
+    expect(db.mark('sec-a', 'stu-1')).toMatchObject({ checkInTime: '07:42' });
+  });
+
+  it("a teacher's correction of a scanned mark removes the scan source", async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'scan-1#sec-a', [scan('stu-1')]));
+    const [out] = await db.writer.write({} as never, ctx, req('sec-a', 'teacher-1', [set('stu-1', 'tardy', 1)]));
+    expect(out).toMatchObject({ result: 'updated', version: 2 });
+    const update = db.writes[1].find((it) => it.Update)!.Update;
+    expect(update.UpdateExpression).toMatch(/ REMOVE #source$/);
+    expect(update.ExpressionAttributeNames).toMatchObject({ '#source': 'source' });
+    expect(db.events[1]).toMatchObject({ before: { source: 'scan' }, after: { status: 'tardy' } });
+    expect(db.events[1].after.source).toBeUndefined();
+  });
+
+  it("a correction of a person's mark has no REMOVE clause, as before", async () => {
+    const db = school();
+    await db.writer.write({} as never, ctx, req('sec-a', 'teacher-1', [set('stu-1', 'present')]));
+    await db.writer.write({} as never, ctx, req('sec-a', 'teacher-2', [set('stu-1', 'absent', 1)]));
+    const update = db.writes[1].find((it) => it.Update)!.Update;
+    expect(update.UpdateExpression).not.toMatch(/REMOVE/);
+    expect(update.ExpressionAttributeNames).not.toHaveProperty('#source');
+  });
+
+  it('the save hash of a non-scan row is unchanged, so stored mutation records still replay', () => {
+    const { payloadHash } = jest.requireActual('./attendance-day-writer');
+    const r = req('sec-a', 'm', []);
+    expect(payloadHash(r, set('stu-1', 'present'))).toBe(payloadHash(r, { ...set('stu-1', 'present'), source: undefined }));
+    expect(payloadHash(r, set('stu-1', 'present'))).not.toBe(payloadHash(r, { ...set('stu-1', 'present'), source: 'scan' }));
+    expect(payloadHash(r, set('stu-1', 'present'))).toBe(
+      require('crypto').createHash('sha256').update(JSON.stringify([SCHOOL, 'sec-a', DATE, 'stu-1', 'set', 'present', null, null, 0, null])).digest('hex'),
+    );
+  });
+});

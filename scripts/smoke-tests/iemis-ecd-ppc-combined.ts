@@ -22,19 +22,20 @@
  * Usage:
  *   export ADMIN_TOKEN="<JWT for the target tenant>"
  *   export SCHOOL_ID="<existing PABSON school uuid>"
- *   export API_BASE="https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod"  # UAT
- *   #  or   https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod          # prod
+ *   export API_BASE="<api-gateway-invoke-url>"  # UAT
+ *   #  or   <api-gateway-invoke-url>          # prod
  *   npx ts-node --compiler-options '{"module":"commonjs"}' \
  *     scripts/smoke-tests/iemis-ecd-ppc-combined.ts
  *
  * Exit 0 = green; exit 1 = any check failed.
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 
 const TOKEN = process.env.ADMIN_TOKEN ?? '';
 const SCHOOL_ID = process.env.SCHOOL_ID ?? '';
-const API_BASE = process.env.API_BASE ?? 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const API_BASE = requireApiBase('API_BASE');
 
 for (const [name, val] of Object.entries({ ADMIN_TOKEN: TOKEN, SCHOOL_ID })) {
   if (!val) {

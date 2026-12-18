@@ -1119,11 +1119,32 @@ export class AnalyticsStack extends cdk.Stack {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       versioned: true,
       enforceSSL: true,
-      // No lifecycle rules — branding assets are referenced by historical
-      // documents indefinitely (a 5-year-old invoice rendered today must show
-      // the logo that was active when it was issued). Storage growth is
-      // bounded by template-edit cadence; V1.5 may add a manual-sweep tool
-      // (R49) once telemetry confirms growth rate.
+      // Lifecycle: ONLY the `photo-upload/` prefix expires (#1777). A profile
+      // photo is uploaded there, checked, and saved under tenants/<id>/...;
+      // the service role cannot delete, so this rule is what removes the
+      // original bytes (and any location data in them) after a day. Branding
+      // assets and everything else under tenants/ are referenced by
+      // historical documents indefinitely (a 5-year-old invoice rendered
+      // today must show the logo that was active when it was issued), so they
+      // have no rule. The bucket is versioned, so one rule expires the
+      // current version into a delete marker and the old versions; the other
+      // removes the leftover delete marker.
+      lifecycleRules: [
+        {
+          id: 'expire-photo-uploads-1d',
+          enabled: true,
+          prefix: 'photo-upload/',
+          expiration: cdk.Duration.days(1),
+          noncurrentVersionExpiration: cdk.Duration.days(1),
+          abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
+        },
+        {
+          id: 'clear-photo-upload-delete-markers',
+          enabled: true,
+          prefix: 'photo-upload/',
+          expiredObjectDeleteMarker: true,
+        },
+      ],
       //
       // CORS — required for the browser-direct presigned-PUT flow Sprint
       // M3 phase 2 introduced. Without these rules, Chrome's OPTIONS
