@@ -43,6 +43,8 @@ export const MESSAGES_DEFAULT_LIMIT = 30;
 const PREVIEW_LENGTH = 120;
 const SEND_ATTEMPTS = 3;
 const MAX_WATCHERS = 6;
+/** The bucket's lifecycle rule expires objects carrying this tag after the conversation retention period. */
+export const MESSAGE_ATTACHMENT_TAG = 'lifecycle=conv-attachments';
 const MAX_OFFICE_WATCHERS = 25;
 const OFFICE_WATCH_DAYS = 30;
 /** One push when a conversation first has something unread, then a reminder every fifth unread message: a busy thread does not buzz a phone for every line. */
@@ -195,7 +197,7 @@ export class ConversationsService {
       uploadedBy: who.party, fileName: dto.fileName, fileType: dto.fileType, fileSize: dto.fileSize, storageKey, attState: 'pending', ttl: expiresAt(now.toISOString()),
     };
     await this.ddb.putItem(this.ddb.getSystemClient(), row, 'attribute_not_exists(entityKey)');
-    return { attachmentId, uploadUrl: await this.storage.uploadUrl(context.jwtToken, storageKey, dto.fileType, dto.fileSize), uploadExpiresIn: UPLOAD_URL_SECONDS };
+    return { attachmentId, uploadUrl: await this.storage.uploadUrl(context.jwtToken, storageKey, dto.fileType, dto.fileSize, MESSAGE_ATTACHMENT_TAG), uploadExpiresIn: UPLOAD_URL_SECONDS };
   }
 
   /** A short-lived download link for a file on a message, for a member of the conversation (a watching guardian too). */

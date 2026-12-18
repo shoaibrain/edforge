@@ -661,12 +661,23 @@ describe('pdf-assets bucket — profile photo uploads expire (#1777)', () => {
     const buckets = Object.values(t.findResources('AWS::S3::Bucket')).filter((b) => String(b.Properties.BucketName ?? '').includes('edforge-pdf-assets'));
     expect(buckets).toHaveLength(1);
     const rules = buckets[0].Properties.LifecycleConfiguration.Rules as Array<Record<string, unknown>>;
-    expect(rules).toHaveLength(2);
-    expect(rules.every((r) => r.Prefix === 'photo-upload/' && r.Status === 'Enabled')).toBe(true);
+    expect(rules).toHaveLength(3);
+    const photo = rules.filter((r) => r.Prefix === 'photo-upload/');
+    expect(photo).toHaveLength(2);
+    expect(photo.every((r) => r.Status === 'Enabled')).toBe(true);
     expect(rules.find((r) => r.Id === 'expire-photo-uploads-1d')).toEqual(expect.objectContaining({
       ExpirationInDays: 1, NoncurrentVersionExpiration: { NoncurrentDays: 1 }, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
     }));
     expect(rules.find((r) => r.Id === 'clear-photo-upload-delete-markers')).toEqual(expect.objectContaining({ ExpiredObjectDeleteMarker: true }));
+  });
+
+  it('expires conversation attachments by tag after 400 days, and only objects with that tag (#1798 M6)', () => {
+    const t = synth();
+    const bucket = Object.values(t.findResources('AWS::S3::Bucket')).find((b) => String(b.Properties.BucketName ?? '').includes('edforge-pdf-assets'))!;
+    const rule = (bucket.Properties.LifecycleConfiguration.Rules as Array<Record<string, any>>).find((r) => r.Id === 'expire-conversation-attachments-400d')!;
+    expect(rule).toEqual(expect.objectContaining({ Status: 'Enabled', ExpirationInDays: 400, NoncurrentVersionExpiration: { NoncurrentDays: 30 } }));
+    expect(rule.Prefix).toBeUndefined();
+    expect(rule.TagFilters).toEqual([{ Key: 'lifecycle', Value: 'conv-attachments' }]);
   });
 });
 

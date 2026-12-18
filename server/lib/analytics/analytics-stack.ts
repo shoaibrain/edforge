@@ -1144,6 +1144,18 @@ export class AnalyticsStack extends cdk.Stack {
           prefix: 'photo-upload/',
           expiredObjectDeleteMarker: true,
         },
+        // #1798 M6: a conversation attachment is tagged lifecycle=conv-attachments
+        // by its presigned upload (the key has the tenant in the middle, so a
+        // prefix cannot select it). It goes when its message rows do, after the
+        // 400 day conversation retention; old versions follow a month later.
+        {
+          id: 'expire-conversation-attachments-400d',
+          enabled: true,
+          tagFilters: { lifecycle: 'conv-attachments' },
+          expiration: cdk.Duration.days(400),
+          noncurrentVersionExpiration: cdk.Duration.days(30),
+          abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
+        },
       ],
       //
       // CORS — required for the browser-direct presigned-PUT flow Sprint
