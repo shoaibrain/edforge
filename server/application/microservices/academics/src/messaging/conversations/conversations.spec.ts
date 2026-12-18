@@ -1,0 +1,456 @@
+/**
+ * #1798 — conversations (staff to staff): membership, numbering, retries,
+ * the inbox, read positions, and who is refused.
+ */
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, type ExecutionContext } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { EntityKeyBuilder } from '../../common/entities/base.entity';
+import { ConversationsController } from './conversations.controller';
+import { ConversationsFlagGuard } from './conversations-flag.guard';
+import { CONVERSATION_IDLE_HIDE_DAYS, CONVERSATION_PAGE, ConversationsService } from './conversations.service';
+
+const TENANT = 'tenant-a';
+const SCHOOL = '33333333-0000-4000-8000-000000000001';
+const sid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const ME = `staff:${sid(1)}`;
+const cid = (n: number) => `99999999-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const context = (userId = 'u-1') => ({ tenantId: TENANT, userId, jwtToken: 'j', role: 'User' }) as never;
+const T0 = new Date('2026-12-17T10:00:00.000Z');
+
+type Row = Record<string, unknown> & { tenantId: string; entityKey: string };
+
+/** An in-memory table with the few DynamoDB behaviours the service relies on. */
+function fakeDdb() {
+  const rows = new Map<string, Row>();
+  const k = (t: string, e: string) => `${t}|${e}`;
+  const cond = (row: Row | undefined, expr: string | undefined, values: Record<string, unknown> = {}): boolean => {
+    if (!expr) return true;
+    if (expr === 'attribute_not_exists(entityKey)') return !row;
+    if (expr === 'attribute_exists(entityKey)') return !!row;
+    if (expr === 'lastSeq = :cur') return !!row && row.lastSeq === values[':cur'];
+    if (expr === 'lastReadSeq < :seq') return !!row && (row.lastReadSeq as number) < (values[':seq'] as number);
+    throw new Error(`unsupported condition ${expr}`);
+  };
+  const applySet = (row: Row, expr: string, values: Record<string, unknown>, names: Record<string, string> = {}) => {
+    // DynamoDB rejects reserved words (ttl) used bare; every placeholder must be defined.
+    if (/(^|[\s,])ttl\s*=/.test(expr)) throw new Error('ValidationException: reserved keyword: ttl');
+    for (const part of expr.replace(/^SET /, '').split(',')) {
+      const [rawName, value] = part.split('=').map((s) => s.trim());
+      if (rawName.startsWith('#') && !names[rawName]) throw new Error(`ValidationException: undefined attribute name ${rawName}`);
+      (row as Record<string, unknown>)[names[rawName] ?? rawName] = values[value];
+    }
+  };
+  const err = (name: string) => Object.assign(new Error(name), { name });
+  const ddb = {
+    getSystemClient: () => ({}),
+    getTableName: () => 'tbl',
+    getItem: jest.fn(async (_c: unknown, t: string, e: string) => rows.get(k(t, e)) ?? null),
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ tenantId: string; entityKey: string }>) => keys.map((x) => rows.get(k(x.tenantId, x.entityKey))).filter(Boolean)),
+    query: jest.fn(async (_c: unknown, t: string, prefix: string, _f?: unknown, _v?: unknown, _n?: unknown, limit = 1000, start?: { entityKey: string }) => {
+      const all = [...rows.values()].filter((r) => r.tenantId === t && r.entityKey.startsWith(prefix)).sort((a, b) => a.entityKey.localeCompare(b.entityKey))
+        .filter((r) => !start || r.entityKey > start.entityKey);
+      const items = all.slice(0, limit);
+      return { items, hasMore: all.length > limit, lastEvaluatedKey: all.length > limit ? Buffer.from(JSON.stringify({ tenantId: t, entityKey: items[items.length - 1].entityKey })).toString('base64') : undefined };
+    }),
+    updateItem: jest.fn(async (_c: unknown, t: string, e: string, expr: string, values: Record<string, unknown>, condition?: string, names?: Record<string, string>) => {
+      const row = rows.get(k(t, e));
+      if (!cond(row, condition, values)) throw err('ConditionalCheckFailedException');
+      applySet(row as Row, expr, values, names);
+    }),
+    transactWrite: jest.fn(async (_c: unknown, items: Array<Record<string, any>>) => {
+      for (const it of items) {
+        if (it.Put) { if (!cond(rows.get(k(it.Put.Item.tenantId, it.Put.Item.entityKey)), it.Put.ConditionExpression)) throw err('TransactionCanceledException'); }
+        else if (it.Update && !cond(rows.get(k(it.Update.Key.tenantId, it.Update.Key.entityKey)), it.Update.ConditionExpression, it.Update.ExpressionAttributeValues)) throw err('TransactionCanceledException');
+      }
+      for (const it of items) {
+        if (it.Put) rows.set(k(it.Put.Item.tenantId, it.Put.Item.entityKey), { ...it.Put.Item });
+        else applySet(rows.get(k(it.Update.Key.tenantId, it.Update.Key.entityKey)) as Row, it.Update.UpdateExpression, it.Update.ExpressionAttributeValues, it.Update.ExpressionAttributeNames);
+      }
+    }),
+  };
+  return { ddb, rows };
+}
+
+const STUDENT = sid(50);
+const OTHER_CHILD = sid(51);
+const G1 = sid(60);
+const G2 = sid(61);
+
+function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?: string[]; teachers?: Set<string> } = {}) {
+  const { ddb, rows } = fakeDdb();
+  const k = (e: string) => `${TENANT}|${e}`;
+  const student = (id: string, firstName: string) => ({
+    tenantId: TENANT, entityKey: EntityKeyBuilder.student(id), studentId: id, firstName, lastName: 'Rai', status: 'active',
+    guardians: [{ userId: G1, firstName: 'Gita', lastName: 'Rai' }, { userId: G2, firstName: 'Hari', lastName: 'Rai' }, { firstName: 'No', lastName: 'Login' }],
+  });
+  rows.set(k(EntityKeyBuilder.student(STUDENT)), student(STUDENT, 'Sam') as never);
+  rows.set(k(EntityKeyBuilder.student(OTHER_CHILD)), student(OTHER_CHILD, 'Tia') as never);
+  const party = { party: jest.fn().mockResolvedValue(opts.party ?? ME) };
+  const scope: { studentIds: string[]; role?: string } = { studentIds: opts.studentIds ?? [] };
+  const dataScope = { resolveScope: jest.fn(async () => scope) };
+  const teachers = { set: opts.teachers ?? new Set<string>() };
+  const childTeachers = { teachingStaffIds: jest.fn(async () => teachers.set) };
+  const staffAt = opts.staffAtSchool ?? new Set([sid(1), sid(2), sid(3), sid(4)]);
+  const identity = {
+    getStaffIfExists: jest.fn(async (id: string) => (staffAt.has(id) ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Teacher', primarySchoolId: SCHOOL, employmentStatus: 'Active' } : null)),
+  };
+  const systemMessages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
+  const audit = { commit: jest.fn().mockResolvedValue('committed') };
+  const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never);
+  /** Acts as someone else on the next calls. */
+  const as = (p: string, studentIds: string[] = []) => { party.party.mockResolvedValue(p); scope.studentIds = studentIds; };
+  return { svc, rows, ddb, party, identity, systemMessages, scope, teachers, childTeachers, audit, as };
+}
+
+const startDirect = (svc: ConversationsService, other = 2, n = 1, now = T0) =>
+  svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(other) }], text: 'Hello', clientMessageId: cid(n) }, context(), now);
+
+describe('starting a conversation', () => {
+  it('creates a direct conversation with the first message, a link per member, and "New message" to the other person only', async () => {
+    const { svc, rows, systemMessages } = build();
+    const r = await startDirect(svc);
+    expect(r.message).toMatchObject({ seq: 1, text: 'Hello', sender: { kind: 'staff', id: sid(1) } });
+    expect(r.conversation).toMatchObject({ kind: 'direct', lastSeq: 1, unread: 0 });
+    const keys = [...rows.keys()];
+    expect(keys.filter((x) => x.includes('|MY_CONV#'))).toHaveLength(2);
+    expect(keys.some((x) => x.includes('|CONV_DIRECT#'))).toBe(true);
+    expect(systemMessages.send).toHaveBeenCalledTimes(1);
+    const [ctx, input] = systemMessages.send.mock.calls[0];
+    expect(ctx).toEqual({ tenantId: TENANT });
+    expect(input).toMatchObject({ source: 'messages.new', recipients: [`staff:${sid(2)}`], body: 'New message', channels: ['push'] });
+    expect(JSON.stringify(input)).not.toContain('Hello');
+  });
+
+  it('a retry with the same client message id answers the first result and sends nothing twice', async () => {
+    const { svc, systemMessages } = build();
+    const a = await startDirect(svc);
+    const b = await startDirect(svc);
+    expect(b.conversation.conversationId).toBe(a.conversation.conversationId);
+    expect(b.message.seq).toBe(1);
+    expect(systemMessages.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second direct start with the same person adds to the existing conversation', async () => {
+    const { svc } = build();
+    const a = await startDirect(svc, 2, 1);
+    const b = await startDirect(svc, 2, 2);
+    expect(b.conversation.conversationId).toBe(a.conversation.conversationId);
+    expect(b.message.seq).toBe(2);
+  });
+
+  it('a group takes a title and up to everyone named, each as a member', async () => {
+    const { svc } = build();
+    const r = await svc.start({ schoolId: SCHOOL, kind: 'group', title: 'Grade 6', parties: [{ kind: 'staff', id: sid(2) }, { kind: 'staff', id: sid(3) }], text: 'Hi all', clientMessageId: cid(1) }, context(), T0);
+    expect(r.conversation.members).toHaveLength(3);
+    expect(r.conversation.title).toBe('Grade 6');
+  });
+
+  it('refuses yourself, someone who is not staff at this school, a non-staff party, and non-staff callers', async () => {
+    const { svc } = build();
+    await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(1) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(99) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'guardian', id: G1 }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
+    const parent = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+    await expect(startDirect(parent.svc)).rejects.toBeInstanceOf(BadRequestException);
+    const none = build();
+    none.party.party.mockResolvedValue(undefined);
+    await expect(startDirect(none.svc)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('a staff member who left the school cannot be messaged', async () => {
+    const { svc, identity } = build();
+    identity.getStaffIfExists.mockResolvedValueOnce({ staffId: sid(2), firstName: 'A', lastSurname: 'B', primarySchoolId: SCHOOL, employmentStatus: 'Terminated' } as never);
+    await expect(startDirect(svc)).rejects.toBeInstanceOf(BadRequestException);
+    identity.getStaffIfExists.mockResolvedValueOnce({ staffId: sid(2), firstName: 'A', lastSurname: 'B', primarySchoolId: 'other-school', employmentStatus: 'Active' } as never);
+    await expect(startDirect(svc)).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('sending, reading and the inbox', () => {
+  async function seeded() {
+    const h = build();
+    const first = await startDirect(h.svc);
+    const conversationId = first.conversation.conversationId;
+    return { ...h, conversationId };
+  }
+
+  it('numbers messages one after another, and the sender has read their own', async () => {
+    const { svc, conversationId } = await seeded();
+    const m = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
+    expect(m.seq).toBe(2);
+    const list = await svc.list({ schoolId: SCHOOL }, context(), T0);
+    expect(list.items[0]).toMatchObject({ lastSeq: 2, unread: 0, lastMessagePreview: 'Second' });
+  });
+
+  it('the other person sees the unread count, reads up to a message, and a stale read never moves it back', async () => {
+    const { svc, party, conversationId } = await seeded();
+    await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
+    party.party.mockResolvedValue(`staff:${sid(2)}`);
+    expect((await svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items[0].unread).toBe(2);
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 2 }, context('u-2'));
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    expect((await svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items[0].unread).toBe(0);
+    const page = await svc.messages(conversationId, { schoolId: SCHOOL }, context('u-2'));
+    expect(page.reads.find((r) => r.party.id === sid(2))?.lastReadSeq).toBe(2);
+    await expect(svc.markRead(conversationId, { schoolId: SCHOOL, seq: 9 }, context('u-2'))).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('reading refreshes the reader\'s own ttl even when the position does not move', async () => {
+    const { svc, rows, party, conversationId } = await seeded();
+    party.party.mockResolvedValue(`staff:${sid(2)}`);
+    const link = [...rows.values()].find((r) => r.entityKey.startsWith(`MY_CONV#staff:${sid(2)}#`))!;
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    link.ttl = 1;
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    expect(link.ttl).toBeGreaterThan(1_700_000_000);
+  });
+
+  it('a retried send answers the first message and does not number a second', async () => {
+    const { svc, conversationId, systemMessages } = await seeded();
+    const a = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
+    const b = await svc.send(conversationId, { schoolId: SCHOOL, text: 'Second', clientMessageId: cid(2) }, context(), T0);
+    expect(b.seq).toBe(a.seq);
+    expect((await svc.messages(conversationId, { schoolId: SCHOOL }, context())).items).toHaveLength(2);
+    expect(systemMessages.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('two sends that race for the same number both land, one after the other', async () => {
+    const { svc, conversationId, ddb } = await seeded();
+    const real = ddb.getItem.getMockImplementation()!;
+    let stale = 0;
+    // The first read of the conversation by the second sender is stale (it still sees lastSeq 1).
+    ddb.getItem.mockImplementation(async (c: unknown, t: string, e: string) => {
+      const row = await real(c, t, e);
+      if (row && (row as { entityType?: string }).entityType === 'CONV' && stale++ === 1) return { ...row, lastSeq: 1 };
+      return row;
+    });
+    const a = await svc.send(conversationId, { schoolId: SCHOOL, text: 'A', clientMessageId: cid(2) }, context(), T0);
+    const b = await svc.send(conversationId, { schoolId: SCHOOL, text: 'B', clientMessageId: cid(3) }, context(), T0);
+    expect([a.seq, b.seq]).toEqual([2, 3]);
+  });
+
+  it('messages come newest first with a way back to older ones', async () => {
+    const { svc, conversationId } = await seeded();
+    for (let i = 2; i <= 5; i++) await svc.send(conversationId, { schoolId: SCHOOL, text: `m${i}`, clientMessageId: cid(i) }, context(), T0);
+    const first = await svc.messages(conversationId, { schoolId: SCHOOL, limit: 2 }, context());
+    expect(first.items.map((m) => m.seq)).toEqual([5, 4]);
+    expect(first.nextBefore).toBe(4);
+    const older = await svc.messages(conversationId, { schoolId: SCHOOL, limit: 10, before: first.nextBefore }, context());
+    expect(older.items.map((m) => m.seq)).toEqual([3, 2, 1]);
+    expect(older.nextBefore).toBeUndefined();
+  });
+
+  it('a person outside the conversation gets a 404 for every read and write', async () => {
+    const { svc, party, conversationId } = await seeded();
+    party.party.mockResolvedValue(`staff:${sid(3)}`);
+    await expect(svc.messages(conversationId, { schoolId: SCHOOL }, context('u-3'))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(svc.send(conversationId, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(8) }, context('u-3'))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-3'))).rejects.toBeInstanceOf(NotFoundException);
+    expect((await svc.list({ schoolId: SCHOOL }, context('u-3'), T0)).items).toEqual([]);
+  });
+
+  it('a reply to a message that does not exist is refused', async () => {
+    const { svc, conversationId } = await seeded();
+    await expect(svc.send(conversationId, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(2), replyToSeq: 9 }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('a notification failure never fails the send', async () => {
+    const { svc, conversationId, systemMessages } = await seeded();
+    systemMessages.send.mockRejectedValue(new Error('down'));
+    await expect(svc.send(conversationId, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(2) }, context(), T0)).resolves.toMatchObject({ seq: 2 });
+  });
+
+  it('gives up with a conflict when the conversation stays busy', async () => {
+    const { svc, conversationId, ddb } = await seeded();
+    ddb.transactWrite.mockRejectedValue(Object.assign(new Error('c'), { name: 'TransactionCanceledException' }));
+    await expect(svc.send(conversationId, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(2) }, context(), T0)).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('the inbox list', () => {
+  it('sorts newest first, hides conversations idle for 90 days, and pages with a stable cursor', async () => {
+    const { svc } = build();
+    const day = 86_400_000;
+    for (let i = 0; i < CONVERSATION_PAGE + 3; i++) {
+      await svc.start({ schoolId: SCHOOL, kind: 'group', title: `g${i}`, parties: [{ kind: 'staff', id: sid(2) }], text: 'hi', clientMessageId: cid(100 + i) }, context(), new Date(T0.getTime() - i * 60_000));
+    }
+    await svc.start({ schoolId: SCHOOL, kind: 'group', title: 'old', parties: [{ kind: 'staff', id: sid(3) }], text: 'hi', clientMessageId: cid(500) }, context(), new Date(T0.getTime() - (CONVERSATION_IDLE_HIDE_DAYS + 1) * day));
+    const first = await svc.list({ schoolId: SCHOOL }, context(), T0);
+    expect(first.items).toHaveLength(CONVERSATION_PAGE);
+    expect(first.items[0].title).toBe('g0');
+    expect(first.cursor).toBeDefined();
+    const second = await svc.list({ schoolId: SCHOOL, cursor: first.cursor }, context(), T0);
+    expect(second.items.map((c) => c.title)).toEqual(['g50', 'g51', 'g52']);
+    expect(second.cursor).toBeUndefined();
+    await expect(svc.list({ schoolId: SCHOOL, cursor: 'not-a-cursor' }, context(), T0)).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('ConversationsFlagGuard', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const ctx = (user?: { tenantId?: string }) => ({ switchToHttp: () => ({ getRequest: () => ({ user }) }) }) as unknown as ExecutionContext;
+  const flags = (value: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: value }); };
+
+  it('404s when off, unset or without a verified tenant, and passes only for the tenant it is on for', async () => {
+    const guard = new ConversationsFlagGuard();
+    for (const f of [{}, { acadConversations: 'off' }, { acadConversations: 'warn' }]) {
+      flags(f);
+      await expect(guard.canActivate(ctx({ tenantId: TENANT }))).rejects.toBeInstanceOf(NotFoundException);
+    }
+    flags({ [`acadConversations@tenant:${TENANT}`]: 'on' });
+    await expect(guard.canActivate(ctx({ tenantId: TENANT }))).resolves.toBe(true);
+    await expect(guard.canActivate(ctx({ tenantId: 'tenant-b' }))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(guard.canActivate(ctx())).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('the controller applies the sign-in guard, then the flag guard, to every route', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, ConversationsController)).toEqual([JwtAuthGuard, ConversationsFlagGuard]);
+  });
+});
+
+describe('families and students', () => {
+  const T = sid(2); // a teacher of the child
+  const startFamily = (svc: ConversationsService, other: { kind: 'staff' | 'guardian' | 'student'; id: string }, studentId: string | undefined, n = 1) =>
+    svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [other], studentId, text: 'Hello', clientMessageId: cid(n) }, context(), T0);
+  const family = () => build({ party: `guardian:${G1}`, studentIds: [STUDENT], teachers: new Set([T]) });
+
+  it('a guardian messages a teacher of their child, about that child; the child is not added', async () => {
+    const { svc, systemMessages } = family();
+    const r = await startFamily(svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.studentId).toBe(STUDENT);
+    expect(r.conversation.members.map((m) => m.party)).toEqual([{ kind: 'guardian', id: G1 }, { kind: 'staff', id: T }]);
+    expect(systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`staff:${T}`], body: 'New message' });
+  });
+
+  it('refuses a child who is not theirs, a teacher who does not teach the child, and a missing child', async () => {
+    const { svc, teachers } = family();
+    await expect(startFamily(svc, { kind: 'staff', id: T }, OTHER_CHILD)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_YOUR_CHILD' } });
+    await expect(startFamily(svc, { kind: 'staff', id: T }, undefined)).rejects.toMatchObject({ response: { code: 'CONVERSATION_STUDENT_REQUIRED' } });
+    teachers.set = new Set([sid(3)]);
+    await expect(startFamily(svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+  });
+
+  it('a student messages their own teacher; each guardian with a login watches read-only and is not pushed', async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
+    const r = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id).sort()).toEqual([G1, G2].sort());
+    expect(h.systemMessages.send.mock.calls[0][1].recipients).toEqual([`staff:${T}`]);
+    const id = r.conversation.conversationId;
+    h.as(`guardian:${G2}`, [STUDENT]);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('g2'), T0)).items[0]).toMatchObject({ readOnly: true, unread: 1 });
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('g2'))).items).toHaveLength(1);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context('g2'));
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context('g2'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_READ_ONLY' } });
+    h.as(`staff:${T}`);
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'Hi Sam', clientMessageId: cid(10) }, context('t'), T0);
+    expect(h.systemMessages.send.mock.calls[1][1].recipients).toEqual([`student:${STUDENT}`]);
+  });
+
+  it('a teacher of the child messages the child or one of their guardians, and no one else', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    expect((await startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).conversation.members[1].label).toBe('Gita Rai');
+    await startFamily(h.svc, { kind: 'student', id: STUDENT }, STUDENT, 2);
+    await expect(startFamily(h.svc, { kind: 'guardian', id: sid(77) }, STUDENT, 3)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(h.svc, { kind: 'student', id: OTHER_CHILD }, STUDENT, 4)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    h.teachers.set = new Set();
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 5)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+  });
+
+  it('families and students never message each other, a group is staff only, and office is not open yet', async () => {
+    const g = family();
+    await expect(startFamily(g.svc, { kind: 'student', id: STUDENT }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(g.svc, { kind: 'guardian', id: G2 }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(g.svc.start({ schoolId: SCHOOL, kind: 'group', title: 'x', parties: [{ kind: 'staff', id: T }, { kind: 'staff', id: sid(3) }], text: 'x', clientMessageId: cid(1) }, context(), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATIONS_STAFF_ONLY' } });
+    const s = build({ party: `student:${STUDENT}`, studentIds: [STUDENT] });
+    await expect(startFamily(s.svc, { kind: 'guardian', id: G1 }, STUDENT)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(s.svc, { kind: 'student', id: STUDENT }, STUDENT)).rejects.toBeDefined();
+  });
+
+  it('is one conversation per pair and child: a second start adds to it, another child starts another', async () => {
+    const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT, OTHER_CHILD], teachers: new Set([T]) });
+    const a = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT, 1);
+    const b = await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT, 2);
+    const c = await startFamily(h.svc, { kind: 'staff', id: T }, OTHER_CHILD, 3);
+    expect(b.conversation.conversationId).toBe(a.conversation.conversationId);
+    expect(c.conversation.conversationId).not.toBe(a.conversation.conversationId);
+  });
+
+  it('a guardian who is no longer linked to the child loses the list entry, the history and the right to write', async () => {
+    const h = family();
+    const id = (await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).conversation.conversationId;
+    h.as(`guardian:${G1}`, []);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context(), T0)).items).toEqual([]);
+    await expect(h.svc.messages(id, { schoolId: SCHOOL }, context())).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context(), T0)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context())).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('a teacher who stops teaching the child can read the history but not write', async () => {
+    const h = family();
+    const id = (await startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).conversation.conversationId;
+    h.as(`staff:${T}`);
+    await h.svc.send(id, { schoolId: SCHOOL, text: 'reply', clientMessageId: cid(8) }, context('t'), T0);
+    h.teachers.set = new Set();
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'x', clientMessageId: cid(9) }, context('t'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_CHILDS_TEACHER' } });
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('t'))).items).toHaveLength(2);
+  });
+});
+
+describe('the supervised view for school leaders', () => {
+  const T = sid(2);
+  const setup = async () => {
+    const h = build({ party: `student:${STUDENT}`, studentIds: [STUDENT], teachers: new Set([T]) });
+    const id = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: T }], studentId: STUDENT, text: 'Hello sir', clientMessageId: cid(1) }, context(), T0)).conversation.conversationId;
+    await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'x', clientMessageId: cid(2) }, context(), T0).catch(() => undefined);
+    return { ...h, id };
+  };
+
+  it('a principal sees family and student conversations of the school, never staff-only ones, and reads are audited', async () => {
+    const h = await setup();
+    h.as(ME); // a staff member starts a staff-only conversation
+    await startDirect(h.svc, 2, 5);
+    h.scope.role = 'Principal';
+    const list = await h.svc.supervisedList({ schoolId: SCHOOL }, context(), T0);
+    expect(list.items.map((c) => c.conversationId)).toEqual([h.id]);
+    expect(list.items[0]).toMatchObject({ studentId: STUDENT, unread: 0, lastMessagePreview: '' });
+    const page = await h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context());
+    expect(page.items.map((m) => m.text)).toEqual(['Hello sir']);
+    expect(h.audit.commit).toHaveBeenCalledTimes(1);
+    expect(h.audit.commit.mock.calls[0][3][0]).toMatchObject({ schoolId: SCHOOL, action: 'CONVERSATION_SUPERVISED_READ', target: { type: 'conversation', id: h.id } });
+  });
+
+  it('a message sent later refreshes the leaders\' link ttl so it outlives the conversation', async () => {
+    const h = await setup();
+    const link = [...h.rows.values()].find((r) => r.entityKey.startsWith(`MY_CONV#lead:${SCHOOL}#`))!;
+    link.ttl = 1;
+    h.as(`staff:${T}`);
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Hi', clientMessageId: cid(7) }, context('t'), T0);
+    expect(link.ttl).toBeGreaterThan(1_700_000_000);
+  });
+
+  it('a failed audit write refuses the read', async () => {
+    const h = await setup();
+    h.scope.role = 'VicePrincipal';
+    h.audit.commit.mockRejectedValue(new Error('down'));
+    await expect(h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context())).rejects.toThrow('down');
+  });
+
+  it('teachers, parents, students and other staff are refused, and a staff-only conversation is 404 even to a principal', async () => {
+    const h = await setup();
+    for (const role of ['Teacher', 'Parent', 'Student', 'Accountant', undefined]) {
+      h.scope.role = role;
+      await expect(h.svc.supervisedList({ schoolId: SCHOOL }, context(), T0)).rejects.toMatchObject({ response: { code: 'SUPERVISION_NOT_ALLOWED' } });
+      await expect(h.svc.supervisedMessages(h.id, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'SUPERVISION_NOT_ALLOWED' } });
+    }
+    h.as(ME);
+    const staffOnly = (await startDirect(h.svc, 2, 6)).conversation.conversationId;
+    h.scope.role = 'TenantAdmin';
+    await expect(h.svc.supervisedMessages(staffOnly, { schoolId: SCHOOL }, context())).rejects.toBeInstanceOf(NotFoundException);
+    expect(h.audit.commit).not.toHaveBeenCalled();
+  });
+});

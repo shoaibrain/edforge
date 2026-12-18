@@ -26,6 +26,8 @@ const envelope = (d: unknown) => ({ source: 'edforge.academics-service', 'detail
 
 function roleSyncMock(order: string[] = []) {
   return {
+    guardianEndedSince: jest.fn(async () => false),
+    revokeGuardianGrant: jest.fn(async () => 'removed'),
     assignSchoolRole: jest.fn(async (...a: unknown[]) => { order.push(`grant:${a[1]}:${a[2]}`); }),
     endGuardianGrant: jest.fn(async (...a: unknown[]) => { order.push(`end-guardian:${a[1]}`); return 'removed'; }),
     endStudentGrant: jest.fn(async (...a: unknown[]) => { order.push(`end-student:${a[1]}`); return 'removed'; }),
@@ -81,6 +83,47 @@ describe('PortalAccessChanged consumer (CORE-11.B01)', () => {
     expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
     expect(roleSync.endGuardianGrant).not.toHaveBeenCalled();
     expect(roleSync.endStudentGrant).toHaveBeenCalledWith('u1', 'school-old', 's1', d.timestamp, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+  });
+
+  it('a link at one school (same school both sides) grants that child only and ends nothing', async () => {
+    const order: string[] = [];
+    const roleSync = roleSyncMock(order);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1' })))).resolves.toEqual({ granted: true, ended: 'none' });
+    expect(order).toEqual(['grant:school-1:Parent']);
+    expect(roleSync.assignSchoolRole).toHaveBeenCalledWith('u1', 'school-1', 'Parent', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }), 's1');
+    expect(roleSync.endGuardianGrant).not.toHaveBeenCalled();
+  });
+
+  it('a link grant older than the recorded unlink is dropped, not applied', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.guardianEndedSince.mockResolvedValueOnce(true);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    const linkedAt = '2026-12-17T10:00:00.000Z';
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt })))).resolves.toEqual({ granted: false, ended: 'none' });
+    expect(roleSync.guardianEndedSince).toHaveBeenCalledWith('u1', 'school-1', 's1', linkedAt, expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+    expect(roleSync.assignSchoolRole).not.toHaveBeenCalled();
+  });
+
+  it('a record that appears while the grant is being written revokes that child\'s grant', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.guardianEndedSince.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    await expect(consumer.handle(envelope(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: '2026-12-17T10:00:00.000Z' })))).resolves.toEqual({ granted: false, ended: 'removed' });
+    expect(roleSync.assignSchoolRole).toHaveBeenCalledTimes(1);
+    expect(roleSync.revokeGuardianGrant).toHaveBeenCalledWith('u1', 'school-1', 's1', expect.objectContaining({ userId: PORTAL_ACCESS_ACTOR }));
+  });
+
+  it('a malformed linkedAt is refused', () => {
+    expect(verifyPortalAccessChanged(detail({ fromSchoolId: 'school-1', toSchoolId: 'school-1', linkedAt: 'soon' }), KEY)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('a failed grant throws, so the event retries and the old school is not ended first', async () => {
+    const roleSync = roleSyncMock();
+    roleSync.assignSchoolRole.mockRejectedValueOnce(new Error('ddb down'));
+    const consumer = new PortalAccessChangedConsumer(async () => ({ get: () => roleSync }) as never, { JOB_CONTEXT_KEY: KEY });
+    await expect(consumer.handle(envelope(detail()))).rejects.toThrow('ddb down');
+    expect(roleSync.endGuardianGrant).not.toHaveBeenCalled();
   });
 
   it('the jobs function routes the event to the consumer; a refusal is not retried, a missing key is', async () => {

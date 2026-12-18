@@ -227,6 +227,40 @@ def write_token(path: str, repo: str, permission: str) -> int:
     return 0
 
 
+def superseded() -> int:
+    """--superseded: exit 3 when this build's commit is no longer the open PR's head (a newer push
+    or a closed PR), so a queued build stops within a minute. Any doubt exits 0 and the build runs."""
+    pr, repo = os.environ.get("PR_NUMBER", ""), os.environ.get("REPO", "")
+    sha, branch = os.environ.get("COMMIT_SHA", ""), os.environ.get("HEAD_BRANCH", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        print("superseded check: no commit or repo; building")
+        return 0
+    try:
+        creds = (os.environ["GH_TOKEN"], "") if os.environ.get("GH_TOKEN") else app_token(repo, {"pull_requests": "read"})
+        if not creds:
+            print("superseded check: no GitHub token; building")
+            return 0
+        if not re.fullmatch(r"\d{1,7}", pr):
+            pr = find_pr(repo, branch, creds[0]) if branch else ""
+        if not pr:
+            print("superseded check: no open pull request found; building")
+            return 0
+        pull = github("GET", f"/repos/{repo}/pulls/{pr}", creds[0]) or {}
+    except Exception as err:
+        detail = getattr(err, "code", "") or redact(str(err))[:200]
+        print(f"superseded check: GitHub lookup failed ({type(err).__name__}: {detail}); building")
+        return 0
+    head = (pull.get("head") or {}).get("sha", "")
+    if pull.get("state") != "open":
+        print(f"SKIP: pull request #{pr} is {pull.get('state') or 'unknown'}; this build is not needed")
+        return 3
+    if head and head != sha:
+        print(f"SKIP: pull request #{pr} moved on to {head[:8]}; the build for that commit covers it")
+        return 3
+    print(f"superseded check: {sha[:8]} is the head of #{pr}; building")
+    return 0
+
+
 def main() -> int:
     directory = os.environ.get("CI_CAPTURE_DIR", "/workspace/ci")
     expected = [g for g in os.environ.get("EXPECTED_GATES", "").split(",") if re.fullmatch(r"[a-z0-9-]{1,40}", g)]
@@ -263,6 +297,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "--superseded":
+        sys.exit(superseded())
     if len(sys.argv) == 4 and sys.argv[1] == "--write-token":
         sys.exit(write_token(sys.argv[2], os.environ.get("REPO", ""), sys.argv[3]))
     sys.exit(main())

@@ -14,6 +14,8 @@
  * the call site via `descriptor.defaults(...)` typing.
  */
 
+import { createZodDto } from 'nestjs-zod';
+import { restorePdfTemplateRequestSchema, savePdfTemplateRequestSchema } from '@aibrains/shared-types';
 import type { BaseEntity } from '../common/entities/base.entity';
 import type { DocType } from '@aibrains/pdf-renderer';
 
@@ -48,6 +50,36 @@ export interface PdfTemplate extends BaseEntity {
    * — that one counts DDB UpdateItem revisions.
    */
   configVersion: number;
+  /** Who saved this version and why; also on the version row. */
+  note?: string;
+  restoredFrom?: number;
+}
+
+/** One immutable saved version of a (school, docType) template. */
+export interface PdfTemplateVersion extends BaseEntity {
+  entityType: 'PDF_TEMPLATE_VERSION';
+  schoolId: string;
+  docType: DocType;
+  templateId: string;
+  configVersion: number;
+  templateConfig: Record<string, unknown>;
+  note?: string;
+  restoredFrom?: number;
+}
+
+export class SavePdfTemplateRequestDtoZ extends createZodDto(savePdfTemplateRequestSchema) {}
+export class RestorePdfTemplateRequestDtoZ extends createZodDto(restorePdfTemplateRequestSchema) {}
+
+export interface PdfTemplateVersionsResponse {
+  docType: DocType;
+  versions: Array<{
+    configVersion: number;
+    templateConfig: Record<string, unknown>;
+    note?: string;
+    restoredFrom?: number;
+    savedAt: string;
+    savedBy: string;
+  }>;
 }
 
 /**
@@ -77,4 +109,6 @@ export interface PdfTemplateCurrentResponse {
    * Present only when `source === 'persisted'`. Editor-save version.
    */
   configVersion?: number;
+  /** Present only when `source === 'persisted'`. */
+  updatedAt?: string;
 }
