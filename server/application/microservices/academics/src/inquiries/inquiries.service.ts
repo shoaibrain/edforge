@@ -8,6 +8,8 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
 import { AdmissionsService } from '../students/admissions.service';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { followUpDueAt, inquiryFollowUpItem } from './inquiry-follow-up';
 import { InquiryKeys, failedAt, likelyDuplicates, normalisePhone, stageChangeProblem } from './inquiry-rules';
 import {
   admissionSchema,
@@ -169,6 +171,7 @@ export class InquiriesService {
       { Put: { TableName: this.table(), Item: inquiry, ConditionExpression: 'attribute_not_exists(entityKey)' } },
     ];
     if (body.note) items.push({ Put: { TableName: this.table(), Item: this.activityRow(context, body.schoolId, inquiryId, 'note', body.note, today!, now), ConditionExpression: 'attribute_not_exists(entityKey)' } });
+    items.push(...(await this.followUpPut(context, body.schoolId, inquiryId, body.nextFollowUpOn)));
     await this.audit.commit(client, context, items, [{
       schoolId: body.schoolId, action: 'INQUIRY_CREATED', target: { type: 'Inquiry', id: inquiryId },
       after: { stage: 'inquiry', source: inquiry.source, gradeSought: inquiry.gradeSought },
@@ -208,11 +211,14 @@ export class InquiriesService {
     if (stage === 'lost') next.lostReason = body.lostReason;
     else delete next.lostReason;
 
+    const reminder = next.nextFollowUpOn !== current.nextFollowUpOn || next.assignedStaffId !== current.assignedStaffId
+      ? await this.followUpPut(context, schoolId, inquiryId, next.nextFollowUpOn)
+      : [];
     try {
       await this.audit.commit(client, context, [{ Put: {
         TableName: this.table(), Item: next,
         ConditionExpression: '#v = :v', ExpressionAttributeNames: { '#v': 'version' }, ExpressionAttributeValues: { ':v': current.version },
-      } }], [{
+      } }, ...reminder], [{
         schoolId, action: current.stage === stage ? 'INQUIRY_UPDATED' : 'INQUIRY_STAGE_CHANGED', target: { type: 'Inquiry', id: inquiryId },
         before: { stage: current.stage, nextFollowUpOn: current.nextFollowUpOn ?? null, assignedStaffId: current.assignedStaffId ?? null },
         after: { stage, nextFollowUpOn: next.nextFollowUpOn ?? null, assignedStaffId: next.assignedStaffId ?? null },
@@ -256,6 +262,7 @@ export class InquiriesService {
           ExpressionAttributeNames: { '#v': 'version' },
           ExpressionAttributeValues: values,
         } },
+        ...(body.nextFollowUpOn && body.nextFollowUpOn !== current.nextFollowUpOn ? await this.followUpPut(context, schoolId, inquiryId, body.nextFollowUpOn) : []),
       ], [{
         schoolId, action: 'INQUIRY_ACTIVITY_ADDED', target: { type: 'Inquiry', id: inquiryId },
         after: { activityId: row.activityId, kind: row.kind, occurredOn, ...(body.nextFollowUpOn !== undefined && { nextFollowUpOn: body.nextFollowUpOn }) },
@@ -339,6 +346,18 @@ export class InquiriesService {
       throw new UnprocessableEntityException({ code: 'INQUIRY_ADMIT_DETAILS_MISSING', message: 'The lead lacks details the admission needs; add them and admit again', meta: { fields: missing } });
     }
     return parsed.data;
+  }
+
+  /**
+   * The reminder for the follow-up day, written with the inquiry: an outbox item
+   * due at 08:00 on the school's clock. A moved day gets a new item and the old
+   * one finds the inquiry changed and sends nothing.
+   */
+  private async followUpPut(context: RequestContext, schoolId: string, inquiryId: string, followUpOn: string | undefined): Promise<Parameters<AcademicAuditService['commit']>[2]> {
+    if (!followUpOn || !(await academicFlagOn('acadInquiryReminders', context.tenantId))) return [];
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    const item = inquiryFollowUpItem(context.tenantId, { schoolId, inquiryId, followUpOn, dueAt: followUpDueAt(followUpOn, timeZone) });
+    return [new AcademicsOutbox(this.dynamoDb).transactPut(item)];
   }
 
   private activityRow(context: RequestContext, schoolId: string, inquiryId: string, kind: string, note: string, occurredOn: string, now: string): InquiryActivity {
