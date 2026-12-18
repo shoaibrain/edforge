@@ -78,6 +78,10 @@ export type EntityType =
   // #1778 — one day of a student's pending or approved leave, claimed so two requests cannot overlap
   | 'STUDENT_LEAVE_DAY'
   | 'TRANSFER_CERTIFICATE_NUMBER'
+  // #1858 B3 — a certificate the school issued; its serial counter; the one live TC per student
+  | 'ISSUED_DOCUMENT'
+  | 'ISSUED_DOCUMENT_SERIAL'
+  | 'ISSUED_DOCUMENT_ACTIVE'
   // ACAD-9.B01 — a message send and its log; a staff inbox row; a school's messaging choices
   | 'MESSAGE_SEND'
   | 'MESSAGE_INBOX'
@@ -89,6 +93,10 @@ export type EntityType =
   // #1779 — a school notice; one reader's read/acknowledge receipt
   | 'NOTICE'
   | 'NOTICE_READ'
+  // #1779 — a parent-teacher meeting day, a teacher's slot in it, one child's booking lock per teacher
+  | 'PTM'
+  | 'PTM_SLOT'
+  | 'PTM_BOOKING'
   // #1778 — a guardian form and one student's response to it
   | 'GUARDIAN_FORM'
   | 'FORM_RESPONSE'
@@ -131,7 +139,12 @@ export type EntityType =
   // #1625 — Ed-Fi Contact, its dedupe lookups and StudentContactAssociation
   | 'CONTACT'
   | 'CONTACT_LOOKUP'
-  | 'STUDENT_CONTACT';
+  | 'STUDENT_CONTACT'
+  // #1948 — a school's tag, one person's hold of it, and a saved group
+  | 'PEOPLE_TAG'
+  | 'PEOPLE_TAG_ASSIGN'
+  | 'PEOPLE_TAG_NAME'
+  | 'PEOPLE_GROUP';
 
 /**
  * Entity key builder for consistent key generation
@@ -422,6 +435,30 @@ export const EntityKeyBuilder = {
 
   studentContactPrefix: (studentId: string): string => `STUDENT_CONTACT#${studentId}#`,
 
+  /** #1948 — a school's tag definition. */
+  peopleTag: (schoolId: string, tagId: string): string => {
+    warnIfMissing('peopleTag', { schoolId, tagId });
+    return `TAG#${schoolId}#${tagId}`;
+  },
+
+  /** #1948 — one person's hold of a tag; `begins_with` on the person prefix lists their tags. */
+  peopleTagAssignment: (schoolId: string, personType: string, personId: string, tagId: string): string => {
+    warnIfMissing('peopleTagAssignment', { schoolId, personType, personId, tagId });
+    return `TAG_ASSIGN#${schoolId}#${personType}#${personId}#${tagId}`;
+  },
+
+  /** #1948 — claims a tag name (trimmed, lower-cased) at a school, so two creates cannot both take it. */
+  peopleTagName: (schoolId: string, nameKey: string): string => {
+    warnIfMissing('peopleTagName', { schoolId, nameKey });
+    return `TAG_NAME#${schoolId}#${nameKey}`;
+  },
+
+  /** #1948 — a saved group (static list or rule). */
+  peopleGroup: (schoolId: string, groupId: string): string => {
+    warnIfMissing('peopleGroup', { schoolId, groupId });
+    return `GROUP#${schoolId}#${groupId}`;
+  },
+
   /** ACAD-6.B05 — a dismissed sibling suggestion; `pairKey` is the sorted student ids joined by commas. */
   siblingDismissal: (schoolId: string, pairKey: string): string => {
     warnIfMissing('siblingDismissal', { schoolId, pairKey });
@@ -617,6 +654,22 @@ export const EntityKeyBuilder = {
   noticeReadPrefix: (schoolId: string, noticeId: string): string => {
     warnIfMissing('noticeReadPrefix', { schoolId, noticeId });
     return `NOTICE_READ#${schoolId}#${noticeId}#`;
+  },
+  ptm: (schoolId: string, ptmId: string): string => {
+    warnIfMissing('ptm', { schoolId, ptmId });
+    return `PTM#${schoolId}#${ptmId}`;
+  },
+  ptmSlot: (schoolId: string, ptmId: string, teacherUserId: string, startTime: string): string => {
+    warnIfMissing('ptmSlot', { schoolId, ptmId, teacherUserId, startTime });
+    return `PTM_SLOT#${schoolId}#${ptmId}#${teacherUserId}#${startTime}`;
+  },
+  ptmSlotPrefix: (schoolId: string, ptmId: string, teacherUserId?: string): string => {
+    warnIfMissing('ptmSlotPrefix', { schoolId, ptmId });
+    return `PTM_SLOT#${schoolId}#${ptmId}#${teacherUserId ? `${teacherUserId}#` : ''}`;
+  },
+  ptmBooking: (schoolId: string, ptmId: string, teacherUserId: string, studentId: string): string => {
+    warnIfMissing('ptmBooking', { schoolId, ptmId, teacherUserId, studentId });
+    return `PTM_BOOKING#${schoolId}#${ptmId}#${teacherUserId}#${studentId}`;
   },
   guardianForm: (schoolId: string, formId: string): string => {
     warnIfMissing('guardianForm', { schoolId, formId });

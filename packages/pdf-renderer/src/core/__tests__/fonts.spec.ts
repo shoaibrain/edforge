@@ -10,6 +10,8 @@ import {
   pickFontFamily,
   FONT_FAMILY_LATIN,
   FONT_FAMILY_DEVANAGARI,
+  FONT_FAMILY_SERIF_LATIN,
+  FONT_FAMILY_SERIF_DEVANAGARI,
   MIXED_SCRIPT_FONT_STACK,
 } from '../fonts';
 
@@ -26,7 +28,7 @@ describe('font directory override (single-file bundles such as Lambda)', () => {
     expect(resolveFontDir({ [FONT_DIR_ENV]: '/var/task/fonts' })).toBe(path.resolve('/var/task/fonts'));
   });
 
-  it('registers all four fonts from the override directory, read at registration time', () => {
+  it('registers all eight fonts from the override directory, read at registration time', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-renderer-fonts-'));
     for (const f of fs.readdirSync(FONT_DIR)) fs.copyFileSync(path.join(FONT_DIR, f), path.join(dir, f));
     const spy = jest.spyOn(Font, 'register');
@@ -40,7 +42,7 @@ describe('font directory override (single-file bundles such as Lambda)', () => {
       else process.env[FONT_DIR_ENV] = previous;
     }
     const sources = spy.mock.calls.flatMap(([cfg]) => (cfg as { fonts: { src: string }[] }).fonts.map((f) => f.src));
-    expect(sources).toHaveLength(4);
+    expect(sources).toHaveLength(8);
     for (const src of sources) {
       expect(path.dirname(src)).toBe(dir);
       expect(fs.existsSync(src)).toBe(true);
@@ -52,6 +54,16 @@ describe('font directory override (single-file bundles such as Lambda)', () => {
 });
 
 describe('font infrastructure', () => {
+  it('the serif pair exists on disk and picks its own Devanagari face', () => {
+    for (const f of ['NotoSerif-Regular', 'NotoSerif-Bold', 'NotoSerifDevanagari-Regular', 'NotoSerifDevanagari-Bold']) {
+      expect(fs.existsSync(path.join(FONT_DIR, `${f}.woff`))).toBe(true);
+    }
+    expect(pickFontFamily('Transfer Certificate', 'serif')).toBe(FONT_FAMILY_SERIF_LATIN);
+    expect(pickFontFamily('', 'serif')).toBe(FONT_FAMILY_SERIF_LATIN);
+    expect(pickFontFamily('स्थानान्तरण प्रमाणपत्र', 'serif')).toEqual([FONT_FAMILY_SERIF_LATIN, FONT_FAMILY_SERIF_DEVANAGARI]);
+    expect(pickFontFamily('Invoice / बिल', 'sans')).toEqual([...MIXED_SCRIPT_FONT_STACK]);
+  });
+
   it('all four bundled font files exist on disk after `npm run build`', () => {
     expect(fs.existsSync(path.join(FONT_DIR, 'NotoSans-Regular.woff'))).toBe(true);
     expect(fs.existsSync(path.join(FONT_DIR, 'NotoSans-Bold.woff'))).toBe(true);

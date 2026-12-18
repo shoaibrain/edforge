@@ -53,6 +53,27 @@
                 "events:PutEvents"
               ],
               "Resource": "arn:aws:events:<REGION>:<ACCOUNT_ID>:event-bus/<EVENT_BUS_NAME>"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "dynamodb:GetItem"
+              ],
+              "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/edforge-platform-basic",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "DOC_VERIFY#*"
+                  ]
+                }
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ssm:GetParameter"
+              ],
+              "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/doc-verify/public-keys"
             }
           ]
         },
@@ -63,6 +84,8 @@
           "CURSOR_KEY": "<CURSOR_KEY>",
           "PORT": "3010",
           "ANALYTICS_ENABLED": "true",
+          "PLATFORM_TABLE_NAME": "edforge-platform-basic",
+          "DOC_VERIFY_PUBLIC_KEYS_PARAM": "/edforge/doc-verify/public-keys",
           "ACADEMICS_SERVICE_URL": "<API_B_URL>"
         }
       },
@@ -112,6 +135,46 @@
                 "events:PutEvents"
               ],
               "Resource": "arn:aws:events:<REGION>:<ACCOUNT_ID>:event-bus/<EVENT_BUS_NAME>"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "dynamodb:PutItem",
+                "dynamodb:UpdateItem",
+                "dynamodb:DeleteItem"
+              ],
+              "Resource": "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/edforge-platform-basic",
+              "Condition": {
+                "ForAllValues:StringLike": {
+                  "dynamodb:LeadingKeys": [
+                    "DOC_VERIFY#*"
+                  ]
+                },
+                "ForAllValues:StringEquals": {
+                  "dynamodb:Attributes": [
+                    "pk",
+                    "sk",
+                    "tenantId",
+                    "schoolName",
+                    "documentType",
+                    "issuedOn",
+                    "duplicateNumber",
+                    "status",
+                    "contentHash",
+                    "updatedAt"
+                  ]
+                },
+                "StringEqualsIfExists": {
+                  "dynamodb:ReturnValues": "NONE"
+                }
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ssm:GetParameter"
+              ],
+              "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/doc-verify/signing-key"
             }
           ]
         },
@@ -128,7 +191,9 @@
           "FAMILY_GROUPS_ENABLED": "true",
           "JOBS_TRANSPORT": "sqs",
           "ACADEMICS_JOBS_QUEUE_URL": "https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/edforge-academics-jobs-<TIER>",
-          "SCOPE_EMAIL_FALLBACK": "on"
+          "SCOPE_EMAIL_FALLBACK": "on",
+          "PLATFORM_TABLE_NAME": "edforge-platform-basic",
+          "DOC_VERIFY_SIGNING_KEY_PARAM": "/edforge/doc-verify/signing-key"
         }
       },
       {

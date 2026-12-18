@@ -359,6 +359,9 @@ export function createSiblingDiscountMemo(): SiblingDiscountMemo {
   return { rules: new Map(), counts: new Map(), academicYearIds: new Map() };
 }
 
+/** Student partitions `listForStudents` reads at once. */
+export const LIST_FOR_STUDENTS_CONCURRENCY = 16;
+
 /**
  * #477 — per-run cache of each student's grade level, keyed by studentId.
  *
@@ -4002,19 +4005,23 @@ export class InvoicesService {
     const expression = ['schoolId = :schoolId', filter.expression].filter(Boolean).join(' AND ');
     const values = { ...filter.values, ':schoolId': schoolId };
 
-    for (const studentId of studentIds) {
-      const gsi2pk = GSIKeyBuilder.studentScope(context.tenantId, studentId);
-      const result = await this.queryInvoicesPage(
+    // A saved group can name up to 500 students (#1948): read the partitions
+    // LIST_FOR_STUDENTS_CONCURRENCY at a time, not one after another, so a
+    // page stays well inside the API Gateway timeout.
+    for (let i = 0; i < studentIds.length; i += LIST_FOR_STUDENTS_CONCURRENCY) {
+      const batch = studentIds.slice(i, i + LIST_FOR_STUDENTS_CONCURRENCY);
+      const results = await Promise.all(batch.map((studentId) => this.queryInvoicesPage(
         client,
         'GSI2',
-        gsi2pk,
+        GSIKeyBuilder.studentScope(context.tenantId, studentId),
         { expression, values, names: filter.names },
         limit,
         incoming[studentId],
-      );
-
-      for (const entity of result.items) fetched.push({ studentId, entity });
-      if (result.hasMore) anyPartitionHasMore = true;
+      )));
+      results.forEach((result, j) => {
+        for (const entity of result.items) fetched.push({ studentId: batch[j], entity });
+        if (result.hasMore) anyPartitionHasMore = true;
+      });
     }
 
     // Display order stays createdAt-descending, as before.
@@ -7255,6 +7262,8 @@ export class InvoicesService {
   async *streamInvoicesCsvRows(
     schoolId: string,
     context: RequestContext,
+    /** #1948 — only these students' invoices (a saved group); absent means the whole school. */
+    onlyStudentIds?: ReadonlySet<string>,
   ): AsyncGenerator<string> {
 
     // CSV header
@@ -7284,6 +7293,7 @@ export class InvoicesService {
 
       for (const entity of result.items) {
         if (totalRows >= MAX_ROWS) break;
+        if (onlyStudentIds && !onlyStudentIds.has(entity.studentId)) continue;
         yield `${csvCell(entity.invoiceNumber)},${csvCell(entity.studentName)},${entity.grandTotal},${entity.amountCredited ?? 0},${entity.amountPaid},${entity.amountDue},${csvCell(entity.status)},${csvCell(entity.dueDate)},${csvCell(entity.issuedDate)},${csvCell(entity.academicYear || '')}\n`;
         totalRows++;
       }

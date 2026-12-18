@@ -238,3 +238,73 @@ The report lists route templates, statuses, codes, counts and times only; it
 is checked against the `lint:deploy-evidence` patterns before it is printed.
 Add a sanitized summary line to `docs/deploys/INDEX.md` only when the suite
 runs as part of a deploy.
+
+## Post-deploy feature pack (`post-deploy-features.ts`, 2026-12-17 releases)
+
+Checks each backend feature of the 2026-12-17 phased deploys on the internal
+test school after its phase is deployed. It follows the route merge order
+(project file `edforge-plan/2026-12-17-route-merge-order.md`): each feature
+carries that order's step, and the features that add no route run as step `F`
+every time.
+
+| Step | Feature | PRs | Flag (off = skip) | Reads | `--writes` |
+|---|---|---|---|---|---|
+| 1 | `library` | #2057 | `acadLibrary` | settings, titles, overdue loans, fines | none |
+| 2 | `transport` | #2061 | `acadTransport` | vehicles, routes | vehicle created, then deactivated |
+| 3 | `inquiries` | #2062 | `acadInquiries` | list, summary | inquiry created, read, then closed as lost |
+| 4 | `onboarding` | #2047 | none | overview `include=setup` (8 steps); undo of an unknown job is 404 | none |
+| 5 | `consent` | #2048 | none | a student's consents | none |
+| 6 | `qr-scan` | #2056 | `acadQrScan` | an empty scan batch is 400 | none |
+| 7 | `tags-groups` | #2051, #2072 | none | tags, groups, a student's tags | the one `QA post-deploy` tag created (or reactivated) then archived; rule group previewed, created, read, deleted |
+| 9 | `student-leave` | #2098 | `acadStudentLeave` | the school queue, a student's requests | none |
+| 9a | `notices` | #2102, #2104 | `acadNotices` | manage and reader lists | staff notice scheduled a year ahead, checked hidden, withdrawn |
+| 9c | `ptm` | #2109 | `acadPtm` | meetings list | draft meeting a year ahead, read, then closed |
+| 9d | `guardian-forms` | #2115 | `acadGuardianForms` | forms list | none |
+| 11 | `student-documents` | #2074, #2088, #2103 | none | restore of an unknown document is 404 | none |
+| 13 | `data-export` | #2052, #2073 | none | latest export (404 before the first) | with `--export` only: one full export request |
+| 14 | `record-documents` | #2101, #2116 | `acadRecordDocuments` | school documents, expiring list, the first staff member's documents | none |
+| 15 | `sign-in-config` | #1785 (#2110) | none | public read with no token: only `{ userPoolId, appClientId, region }` (and `migrating`); a bad subdomain is 400 | none |
+| F | `missing-papers` | #2097 | none | students `include=documents` carry `documentTypes` | none |
+| F | `principal-staff` | #2105, #2114 | none | school staff and one staff record, read as the Principal | none |
+| F | `function-only` | #2093, #2079, #2064, #2066, #2068, #2069, #2065 | none | attendance overview (notes `attendanceStreaks`), setup problems (notes `readiness`), fee structures, agreements, finance dashboard | none |
+
+Not covered here, on purpose: offboarding itself (#2052) deletes a tenant and
+is checked with `tenant-lifecycle-lambda.ts` on a throwaway tenant, never on
+the test school; the duplicate-bill guard, termly fees and agreement changes
+write money and are covered by their unit tests and `finance-term-rehearsal`;
+QR scans, library loans and leave requests would mark attendance, lend a copy
+or need a guardian token; guardian forms and slot bookings need a guardian;
+a principal adding staff would create a sign-in and send an invitation, so
+the principal checks only read. Notices to a tag or group (#2104) add no route
+and are covered by the notice reads.
+
+### Run it
+
+Same environment as `post-deploy-readonly.ts` (`EDFORGE_API_BASE`,
+`SMOKE_USER_POOL_ID`, `SMOKE_CLIENT_ID`, `SMOKE_USERNAME`, `SMOKE_PASSWORD`,
+`SMOKE_SCHOOL_ID`, `SMOKE_TENANT_NAME`). Optional: `SMOKE_PRINCIPAL_USERNAME` and
+`SMOKE_PRINCIPAL_PASSWORD` (a Principal of the same tenant; without them the
+principal checks are skipped) and `SMOKE_SUBDOMAIN` (the test tenant's sign-in
+subdomain; a made-up one otherwise, which still answers the default pool).
+The user is the test tenant's
+TenantAdmin; the pack refuses any tenant not tagged `internal-dev` or not
+named `SMOKE_TENANT_NAME`.
+
+```bash
+PACK="npx ts-node --compiler-options {\"module\":\"commonjs\"} scripts/smoke-tests/post-deploy-features.ts"
+$PACK --through 3                 # after merge-order steps 1-3 are deployed: reads only
+$PACK --through 3 --writes        # then the write checks for the same steps
+$PACK --only notices --writes     # one feature
+$PACK --through 13 --export       # the once-a-day data export request
+```
+
+1. After each deploy phase, run with `--through` set to the last deployed
+   step. Read the `FEATURES_RESULT` line; the exit code is 1 on any failure.
+2. `NOT_DEPLOYED` means API Gateway has no such path: the phase did not reach
+   `shared-infra-stack`, or the route regenerate missed it.
+3. A `skip ... (flag off)` is expected until the flag is turned on for the
+   test tenant. Turn it on, wait a minute for the flag cache, and run again
+   with `--only <feature>`.
+4. Run `--writes` only once reads pass. Each record is named `QA <runId>`
+   (the id is printed on the first line). A failed clean-up step fails the run;
+   find the record by that name and close it by hand.

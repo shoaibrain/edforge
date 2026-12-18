@@ -99,6 +99,7 @@ import {
   familySearchQuerySchema,
   createSiblingDismissalSchema,
   genericStudentImportSchema,
+  importUndoSchema,
   saveImportMappingSchema,
   standardsSchoolQuerySchema,
   messagingSchoolQuerySchema,
@@ -143,6 +144,16 @@ import {
   updateStudentLeaveSchema,
   studentLeaveQueueQuerySchema,
   addStudentDocumentSchema,
+  issueDocumentSchema,
+  issuedDocumentQuerySchema,
+  idCardsQuerySchema,
+  staffIdCardsQuerySchema,
+  admitCardsQuerySchema,
+  seatPlanQuerySchema,
+  invigilationRosterQuerySchema,
+  reissueDocumentSchema,
+  revokeDocumentSchema,
+  studentDocumentLegalHoldSchema,
   guardianConsentQuerySchema,
   recordGuardianConsentSchema,
   updateSharedContactSchema,
@@ -387,6 +398,16 @@ export class ClassworkItemScopeQueryDtoZ extends createZodDto(classworkItemScope
 export class AddClassworkAttachmentDtoZ extends createZodDto(addClassworkAttachmentSchema) {}
 export class StudentDocumentQueryDtoZ extends createZodDto(studentDocumentQuerySchema) {}
 export class AddStudentDocumentDtoZ extends createZodDto(addStudentDocumentSchema) {}
+export class IssuedDocumentQueryDtoZ extends createZodDto(issuedDocumentQuerySchema) {}
+export class IssueDocumentDtoZ extends createZodDto(issueDocumentSchema) {}
+export class IdCardsQueryDtoZ extends createZodDto(idCardsQuerySchema) {}
+export class StaffIdCardsQueryDtoZ extends createZodDto(staffIdCardsQuerySchema) {}
+export class AdmitCardsQueryDtoZ extends createZodDto(admitCardsQuerySchema) {}
+export class SeatPlanQueryDtoZ extends createZodDto(seatPlanQuerySchema) {}
+export class InvigilationRosterQueryDtoZ extends createZodDto(invigilationRosterQuerySchema) {}
+export class ReissueDocumentDtoZ extends createZodDto(reissueDocumentSchema) {}
+export class RevokeDocumentDtoZ extends createZodDto(revokeDocumentSchema) {}
+export class StudentDocumentLegalHoldDtoZ extends createZodDto(studentDocumentLegalHoldSchema) {}
 export class GuardianConsentQueryDtoZ extends createZodDto(guardianConsentQuerySchema) {}
 export class RecordGuardianConsentDtoZ extends createZodDto(recordGuardianConsentSchema) {}
 export class StudentLeaveSchoolQueryDtoZ extends createZodDto(studentLeaveSchoolQuerySchema) {}
@@ -394,6 +415,7 @@ export class CreateStudentLeaveDtoZ extends createZodDto(createStudentLeaveSchem
 export class UpdateStudentLeaveDtoZ extends createZodDto(updateStudentLeaveSchema) {}
 export class StudentLeaveQueueQueryDtoZ extends createZodDto(studentLeaveQueueQuerySchema) {}
 export class GenericStudentImportDtoZ extends createZodDto(genericStudentImportSchema) {}
+export class ImportUndoDtoZ extends createZodDto(importUndoSchema) {}
 export class CreateSiblingDismissalDtoZ extends createZodDto(createSiblingDismissalSchema) {}
 export class FamilySearchQueryDtoZ extends createZodDto(familySearchQuerySchema) {}
 export class LinkSharedContactDtoZ extends createZodDto(linkSharedContactSchema) {}
@@ -545,6 +567,22 @@ export class NoticeSchoolQueryDtoZ extends createZodDto(sharedTypes.noticeSchool
 export class NoticeListQueryDtoZ extends createZodDto(sharedTypes.noticeListQuerySchema) {}
 export class CreateNoticeDtoZ extends createZodDto(sharedTypes.createNoticeSchema) {}
 export class UpdateNoticeDtoZ extends createZodDto(sharedTypes.updateNoticeSchema) {}
+
+// #1948 — tags and saved groups
+export class CreatePeopleTagDtoZ extends createZodDto(sharedTypes.createPeopleTagSchema) {}
+export class UpdatePeopleTagDtoZ extends createZodDto(sharedTypes.updatePeopleTagSchema) {}
+export class UpdatePeopleTagMembersDtoZ extends createZodDto(sharedTypes.updatePeopleTagMembersSchema) {}
+export class CreatePeopleGroupDtoZ extends createZodDto(sharedTypes.createPeopleGroupSchema) {}
+export class UpdatePeopleGroupDtoZ extends createZodDto(sharedTypes.updatePeopleGroupSchema) {}
+export class PreviewPeopleGroupDtoZ extends createZodDto(sharedTypes.previewPeopleGroupSchema) {}
+export class PtmSchoolQueryDtoZ extends createZodDto(sharedTypes.ptmSchoolQuerySchema) {}
+export class PtmListQueryDtoZ extends createZodDto(sharedTypes.ptmListQuerySchema) {}
+export class CreatePtmDtoZ extends createZodDto(sharedTypes.createPtmSchema) {}
+export class UpdatePtmDtoZ extends createZodDto(sharedTypes.updatePtmSchema) {}
+export class CreatePtmSlotsDtoZ extends createZodDto(sharedTypes.createPtmSlotsSchema) {}
+export class PtmSlotsQueryDtoZ extends createZodDto(sharedTypes.ptmSlotsQuerySchema) {}
+export class BookPtmSlotDtoZ extends createZodDto(sharedTypes.bookPtmSlotSchema) {}
+export class UpdatePtmSlotDtoZ extends createZodDto(sharedTypes.updatePtmSlotSchema) {}
 export class GuardianFormSchoolQueryDtoZ extends createZodDto(sharedTypes.guardianFormSchoolQuerySchema) {}
 export class GuardianFormListQueryDtoZ extends createZodDto(sharedTypes.guardianFormListQuerySchema) {}
 export class CreateGuardianFormDtoZ extends createZodDto(sharedTypes.createGuardianFormSchema) {}

@@ -144,6 +144,9 @@ export const FinanceErrors = {
   // #1589 — opt-in fee structures and student fee assignments.
   // Assigning students to a fee that bills by grade.
   FEE_NOT_OPT_IN: 'FEE_NOT_OPT_IN',
+  // #1948 — fee targeting by a saved academics group
+  FEE_GROUP_NOT_FOUND: 'FEE_GROUP_NOT_FOUND',
+  FEE_GROUP_TOO_LARGE: 'FEE_GROUP_TOO_LARGE',
   // An invoice names an opt-in fee the student is not assigned on the billing date.
   FEE_NOT_ASSIGNED: 'FEE_NOT_ASSIGNED',
   FEE_ASSIGNMENT_NOT_FOUND: 'FEE_ASSIGNMENT_NOT_FOUND',

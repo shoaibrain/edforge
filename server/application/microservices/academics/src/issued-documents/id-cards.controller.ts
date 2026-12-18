@@ -1,0 +1,158 @@
+import { Controller, Get, Logger, Param, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Request, Response } from 'express';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
+import { PermissionGuard } from '../common/guards/permission.guard';
+import { AdmitCardsQueryDtoZ, IdCardsQueryDtoZ, SeatPlanQueryDtoZ, StaffIdCardsQueryDtoZ, InvigilationRosterQueryDtoZ } from '../common/dto/zod-dtos';
+import { contextOf } from './issued-documents.controller';
+import { IdCardsService } from './id-cards.service';
+import { StaffIdCardsService } from './staff-id-cards.service';
+import { AdmitCardsService } from './admit-cards.service';
+import { SeatPlanService } from './seat-plan.service';
+import { InvigilationRosterService } from './invigilation-roster.service';
+
+/**
+ * #1858 B6 — a classroom's student ID cards as a PDF. The guard asks for the
+ * students permission; the service then allows TenantAdmin, Principal and
+ * VicePrincipal at the school only.
+ */
+@Controller('academics/sections')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class IdCardsController {
+  private readonly logger = new Logger(IdCardsController.name);
+
+  constructor(private readonly cards: IdCardsService) {}
+
+  /**
+   * GET /academics/sections/:id/id-cards.pdf?schoolId&layout=sheet|single&students=<ids>&validUntil=
+   * The client sends `Accept: application/pdf`: API Gateway decodes a Lambda
+   * proxy's base64 body only for a binary media type the request accepts.
+   */
+  @Get(':id/id-cards.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getIdCards(
+    @Param('id') sectionId: string,
+    @Query() query: IdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/sections/${sectionId}/id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(sectionId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+/**
+ * #1777 — a school's staff ID cards as a PDF. The guard asks for the teachers
+ * permission; the service then allows TenantAdmin, Principal and
+ * VicePrincipal at the school only, and identity's own staff reads decide
+ * which records and photos come back.
+ */
+@Controller('academics')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class StaffIdCardsController {
+  private readonly logger = new Logger(StaffIdCardsController.name);
+
+  constructor(private readonly cards: StaffIdCardsService) {}
+
+  /** GET /academics/staff-id-cards.pdf?schoolId&role&staff=<ids>&layout=sheet|single&validUntil= (send `Accept: application/pdf`). */
+  @Get('staff-id-cards.pdf')
+  @RequirePermission({ resource: 'teachers', action: 'view' })
+  async getStaffIdCards(
+    @Query() query: StaffIdCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/staff-id-cards.pdf — schoolId=${query.schoolId} layout=${query.layout}`);
+    const { buffer, fileName } = await this.cards.render(query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+export function sendPdf(res: Response, buffer: Buffer, fileName: string): void {
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
+    'Content-Length': String(buffer.length),
+    'Cache-Control': 'private, no-store',
+  });
+  res.send(buffer);
+}
+
+/**
+ * #1782 — admit cards for a classroom sitting a school exam, as a PDF. The
+ * guard asks for the students permission; the service then allows
+ * TenantAdmin, Principal and VicePrincipal at the school only.
+ */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class AdmitCardsController {
+  private readonly logger = new Logger(AdmitCardsController.name);
+
+  constructor(private readonly cards: AdmitCardsService) {}
+
+  /** GET /academics/exams/:examId/admit-cards.pdf?schoolId&sectionId&students=<ids> (send `Accept: application/pdf`). */
+  @Get(':examId/admit-cards.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getAdmitCards(
+    @Param('examId') examId: string,
+    @Query() query: AdmitCardsQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/admit-cards.pdf — schoolId=${query.schoolId} sectionId=${query.sectionId}`);
+    const { buffer, fileName } = await this.cards.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+/** #1782 — the exam seat plan across the rooms the school picks. */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class SeatPlanController {
+  private readonly logger = new Logger(SeatPlanController.name);
+
+  constructor(private readonly plans: SeatPlanService) {}
+
+  /** GET /academics/exams/:examId/seat-plan.pdf?schoolId&rooms=<ids>&date&seatsPerRoom (send `Accept: application/pdf`). */
+  @Get(':examId/seat-plan.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getSeatPlan(
+    @Param('examId') examId: string,
+    @Query() query: SeatPlanQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/seat-plan.pdf — schoolId=${query.schoolId} rooms=${query.rooms.length}`);
+    const { buffer, fileName } = await this.plans.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}
+
+/** #1782 — the exam invigilation duty roster. */
+@Controller('academics/exams')
+@UseGuards(JwtAuthGuard, PermissionGuard)
+export class InvigilationRosterController {
+  private readonly logger = new Logger(InvigilationRosterController.name);
+
+  constructor(private readonly rosters: InvigilationRosterService) {}
+
+  /** GET /academics/exams/:examId/invigilation.pdf?schoolId&rooms=<ids>&staff=<ids>&perRoom&from&to (send `Accept: application/pdf`). */
+  @Get(':examId/invigilation.pdf')
+  @RequirePermission({ resource: 'students', action: 'view' })
+  async getInvigilationRoster(
+    @Param('examId') examId: string,
+    @Query() query: InvigilationRosterQueryDtoZ,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    this.logger.log(`GET /academics/exams/${examId}/invigilation.pdf — schoolId=${query.schoolId} rooms=${query.rooms.length}`);
+    const { buffer, fileName } = await this.rosters.render(examId, query, contextOf(tenant, req));
+    sendPdf(res, buffer, fileName);
+  }
+}

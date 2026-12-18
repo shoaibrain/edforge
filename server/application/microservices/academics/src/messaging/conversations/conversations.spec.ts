@@ -31,10 +31,13 @@ function fakeDdb() {
     if (expr === 'lastReadSeq < :seq') return !!row && (row.lastReadSeq as number) < (values[':seq'] as number);
     throw new Error(`unsupported condition ${expr}`);
   };
-  const applySet = (row: Row, expr: string, values: Record<string, unknown>) => {
+  const applySet = (row: Row, expr: string, values: Record<string, unknown>, names: Record<string, string> = {}) => {
+    // DynamoDB rejects reserved words (ttl) used bare; every placeholder must be defined.
+    if (/(^|[\s,])ttl\s*=/.test(expr)) throw new Error('ValidationException: reserved keyword: ttl');
     for (const part of expr.replace(/^SET /, '').split(',')) {
-      const [name, value] = part.split('=').map((s) => s.trim());
-      (row as Record<string, unknown>)[name] = values[value];
+      const [rawName, value] = part.split('=').map((s) => s.trim());
+      if (rawName.startsWith('#') && !names[rawName]) throw new Error(`ValidationException: undefined attribute name ${rawName}`);
+      (row as Record<string, unknown>)[names[rawName] ?? rawName] = values[value];
     }
   };
   const err = (name: string) => Object.assign(new Error(name), { name });
@@ -49,10 +52,10 @@ function fakeDdb() {
       const items = all.slice(0, limit);
       return { items, hasMore: all.length > limit, lastEvaluatedKey: all.length > limit ? Buffer.from(JSON.stringify({ tenantId: t, entityKey: items[items.length - 1].entityKey })).toString('base64') : undefined };
     }),
-    updateItem: jest.fn(async (_c: unknown, t: string, e: string, expr: string, values: Record<string, unknown>, condition?: string) => {
+    updateItem: jest.fn(async (_c: unknown, t: string, e: string, expr: string, values: Record<string, unknown>, condition?: string, names?: Record<string, string>) => {
       const row = rows.get(k(t, e));
       if (!cond(row, condition, values)) throw err('ConditionalCheckFailedException');
-      applySet(row as Row, expr, values);
+      applySet(row as Row, expr, values, names);
     }),
     transactWrite: jest.fn(async (_c: unknown, items: Array<Record<string, any>>) => {
       for (const it of items) {
@@ -61,7 +64,7 @@ function fakeDdb() {
       }
       for (const it of items) {
         if (it.Put) rows.set(k(it.Put.Item.tenantId, it.Put.Item.entityKey), { ...it.Put.Item });
-        else applySet(rows.get(k(it.Update.Key.tenantId, it.Update.Key.entityKey)) as Row, it.Update.UpdateExpression, it.Update.ExpressionAttributeValues);
+        else applySet(rows.get(k(it.Update.Key.tenantId, it.Update.Key.entityKey)) as Row, it.Update.UpdateExpression, it.Update.ExpressionAttributeValues, it.Update.ExpressionAttributeNames);
       }
     }),
   };
@@ -171,6 +174,16 @@ describe('sending, reading and the inbox', () => {
     const page = await svc.messages(conversationId, { schoolId: SCHOOL }, context('u-2'));
     expect(page.reads.find((r) => r.party.id === sid(2))?.lastReadSeq).toBe(2);
     await expect(svc.markRead(conversationId, { schoolId: SCHOOL, seq: 9 }, context('u-2'))).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('reading refreshes the reader\'s own ttl even when the position does not move', async () => {
+    const { svc, rows, party, conversationId } = await seeded();
+    party.party.mockResolvedValue(`staff:${sid(2)}`);
+    const link = [...rows.values()].find((r) => r.entityKey.startsWith(`MY_CONV#staff:${sid(2)}#`))!;
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    link.ttl = 1;
+    await svc.markRead(conversationId, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    expect(link.ttl).toBeGreaterThan(1_700_000_000);
   });
 
   it('a retried send answers the first message and does not number a second', async () => {
