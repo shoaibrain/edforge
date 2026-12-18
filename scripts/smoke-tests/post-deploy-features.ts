@@ -72,6 +72,8 @@ export interface Probe {
   body?: (c: Ctx) => unknown;
   /** Statuses that pass. Default: any 2xx. */
   expect?: number[];
+  /** The handler's own error code an error answer must carry: /academics is a catch-all prefix, so a route that is not deployed also answers a bare 404. */
+  expectCode?: string;
   /** Needs a student on the school; skipped when it has none. */
   needsStudent?: boolean;
   /** Needs a staff member on the school; skipped when it has none. */
@@ -451,7 +453,7 @@ export const FEATURES: readonly Feature[] = [
     key: 'data-export', step: '13', title: 'School data export (offboarding itself is not run here)', prs: '#2052, #2073',
     probes: [
       // 404 is the answer before the tenant's first export.
-      { method: 'GET', path: '/data-exports/latest', expect: [200, 404] },
+      { method: 'GET', path: '/data-exports/latest', expect: [200], assert: (b) => (typeof b?.state === 'string' ? undefined : 'no state in the answer') },
       { method: 'GET', path: '/data-exports/latest', asPrincipal: true, expect: [403] },
       { method: 'GET', path: '/data-exports/latest', asTeacher: true, expect: [403] },
     ],
@@ -483,21 +485,21 @@ export const FEATURES: readonly Feature[] = [
   {
     key: 'admit-cards', step: '14c2', title: 'Exam admit cards PDF', prs: '#2128', offCodes: ['ADMIT_CARDS_DISABLED'],
     probes: [
-      { method: 'GET', path: '/academics/exams/{missing}/admit-cards.pdf', query: { ...school, sectionId: '{missing}' }, pdf: true, expect: [404] },
+      { method: 'GET', path: '/academics/exams/{missing}/admit-cards.pdf', query: { ...school, sectionId: '{missing}' }, pdf: true, expect: [404], expectCode: 'EXAM_NOT_FOUND' },
       { method: 'GET', path: '/academics/exams/{missing}/admit-cards.pdf', query: { ...school, sectionId: '{missing}' }, pdf: true, asTeacher: true, expect: [403] },
     ],
   },
   {
     key: 'seat-plans', step: '14c3', title: 'Exam seat plans PDF', prs: '#2129', offCodes: ['SEAT_PLANS_DISABLED'],
     probes: [
-      { method: 'GET', path: '/academics/exams/{missing}/seat-plan.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, expect: [404] },
+      { method: 'GET', path: '/academics/exams/{missing}/seat-plan.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, expect: [404], expectCode: 'EXAM_NOT_FOUND' },
       { method: 'GET', path: '/academics/exams/{missing}/seat-plan.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, asTeacher: true, expect: [403] },
     ],
   },
   {
     key: 'invigilation', step: '14c4', title: 'Exam invigilation roster PDF', prs: '#2130, #2131, #2133', offCodes: ['INVIGILATION_ROSTER_DISABLED'],
     probes: [
-      { method: 'GET', path: '/academics/exams/{missing}/invigilation.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, expect: [404] },
+      { method: 'GET', path: '/academics/exams/{missing}/invigilation.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, expect: [404], expectCode: 'EXAM_NOT_FOUND' },
       { method: 'GET', path: '/academics/exams/{missing}/invigilation.pdf', query: { ...school, rooms: '{missing}' }, pdf: true, asTeacher: true, expect: [403] },
     ],
   },
@@ -683,6 +685,7 @@ async function probe(apis: Apis, f: Feature, p: Probe, c: Ctx): Promise<Check> {
   if (want === 'off' && !denial) return { area: f.key, name, verdict: 'fail', detail: `${statusText(r)} (expected the flag-off answer)` };
   const pass = p.expect ? p.expect.includes(r.status) : ok(r);
   if (!pass) return { area: f.key, name, verdict: 'fail', detail: statusText(r) };
+  if (p.expectCode && r.status >= 400 && r.code !== p.expectCode) return { area: f.key, name, verdict: 'fail', detail: `${statusText(r)} (expected ${p.expectCode} from the handler)` };
   const problem = ok(r) ? (p.pdf ? pdfProblem(r.body) : undefined) ?? p.assert?.(r.body) : undefined;
   if (problem) return { area: f.key, name, verdict: 'fail', detail: `${r.status} ${problem}` };
   const note = ok(r) ? p.note?.(r.body) : undefined;

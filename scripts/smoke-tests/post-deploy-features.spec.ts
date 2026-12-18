@@ -56,7 +56,7 @@ function fakeApi(opts: { tenant?: object; route?: Route } = {}) {
       if (url.includes('/photo')) return { status: call.method === 'POST' ? 400 : 404, body: {} };
       if (url.includes('/grade-sheets')) return { status: 400, body: { code: 'VALIDATION_FAILED' } };
       if (url.includes('/documents/') && url.endsWith('/restore')) return { status: 404, body: { code: 'NOT_FOUND' } };
-      if (url.endsWith('/data-exports/latest')) return { status: 404 };
+      if (url.endsWith('/data-exports/latest')) return { status: 200, body: { state: 'none' } };
       if (init.method === 'POST') return { status: 201, body: { tagId: NEW_ID, groupId: NEW_ID, vehicleId: NEW_ID, inquiryId: NEW_ID, noticeId: NEW_ID, ptmId: NEW_ID, residenceId: NEW_ID, lessonId: NEW_ID, version: 1 } };
       if (init.method === 'PATCH' || init.method === 'DELETE') return { status: 200, body: {} };
       return { status: 200, body: { items: [{ tagId: NEW_ID }] } };
@@ -204,6 +204,16 @@ describe('post-deploy feature pack', () => {
     const b64 = fakeApi({ route: (c) => (c.url.includes('id-cards.pdf') ? { status: 200, raw: 'JVBERi0xLjcK' } : undefined) });
     const bad = await run(b64.fetchImpl, { only: ['id-cards'] });
     expect(bad.checks[0]).toMatchObject({ verdict: 'fail', detail: '200 PDF arrived as base64 text' });
+  });
+
+  it('an exam printing 404 counts only with the handler\'s own code, not a bare catch-all 404', async () => {
+    const keys = ['admit-cards', 'seat-plans', 'invigilation'];
+    const good = await run(fakeApi().fetchImpl, { only: keys });
+    expect(good.failed).toBe(0);
+    const bare = fakeApi({ route: (c) => (c.url.includes('/exams/') ? { status: 404, body: { message: 'Cannot GET' } } : undefined) });
+    const bad = await run(bare.fetchImpl, { only: keys });
+    expect(bad.failed).toBe(3);
+    expect(bad.checks.filter((c) => c.verdict === 'fail').every((c) => /expected EXAM_NOT_FOUND/.test(c.detail ?? ''))).toBe(true);
   });
 
   it('the teacher role denials use the teacher token and fail when a teacher is let in', async () => {
