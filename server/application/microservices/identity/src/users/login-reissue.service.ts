@@ -352,7 +352,7 @@ export class LoginReissueService {
             action: 'LOGIN_REISSUED',
             ...userAuditTarget(newId),
             before: { ...userAuditSnapshot(user), userId: oldId },
-            after: { ...userAuditSnapshot(moved), userId: newId },
+            after: { ...userAuditSnapshot(moved), userId: newId, emailChanged: true },
             reason,
           }),
         },

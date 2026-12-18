@@ -60,13 +60,10 @@ export function roleAuditTarget(userId: string, schoolId: string): Pick<PeopleAu
   return { target: { type: 'ROLE_ASSIGNMENT', id: `USER#${userId}#ROLE#${schoolId}` }, subject: { userId, schoolId } };
 }
 
-/** The account fields of a user, for `before` / `after` (no secrets, no contact details beyond the login email). */
+/** The account fields of a user, for `before` / `after`: no secrets and no personal details (name, email), which an audit row would keep after the person's own record is corrected or erased. */
 export function userAuditSnapshot(user: Partial<User> | null | undefined): Record<string, unknown> | undefined {
   if (!user) return undefined;
   return {
-    email: user.email,
-    firstName: user.firstName,
-    lastName: user.lastName,
     globalRole: user.globalRole,
     status: user.status,
     ...(user.staffId !== undefined && { staffId: user.staffId }),
