@@ -38,7 +38,7 @@ describe('absence texts (DynamoDB Local, ACAD-9.B02)', () => {
     const ddb = new DynamoDBClientService();
     jest.spyOn(ddb, 'getClient').mockResolvedValue(client);
     const dataScope: any = { resolveScope: async () => ({ type: 'school', schoolId }), checkStudentInScope: async () => true };
-    svc = new AbsenceTextsService(ddb, dataScope, new AcademicAuditService(ddb), new SmsWalletService(ddb));
+    svc = new AbsenceTextsService(ddb, dataScope, new AcademicAuditService(ddb), new SmsWalletService(ddb), { send: jest.fn() } as never);
     for (const [studentId, phone] of [[asha, '9801234567'], [bikash, '9807654321'], [chandra, undefined]] as const) {
       await client.send(new PutCommand({ TableName: table, Item: { tenantId, entityKey: EntityKeyBuilder.student(studentId), entityType: 'STUDENT', studentId, firstName: 'S', guardians: [guardian(phone)] } }));
       await client.send(new PutCommand({ TableName: table, Item: { tenantId, entityKey: EntityKeyBuilder.schoolAttendance(date, studentId), entityType: 'SCHOOL_ATTENDANCE', studentId, schoolId, date, status: 'absent' } }));
