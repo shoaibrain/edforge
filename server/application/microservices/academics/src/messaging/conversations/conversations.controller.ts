@@ -3,12 +3,12 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext, TenantCredentials } from '@app/auth';
 import {
-  markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
-  type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
+  createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
+  type ConversationAttachmentDownloadDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
 import {
-  ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
+  ConversationAttachmentQueryDtoZ, ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, CreateConversationAttachmentDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
 } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
 import { ConversationsFlagGuard } from './conversations-flag.guard';
@@ -63,6 +63,20 @@ export class ConversationsController {
   @StrictBody(sendConversationMessageSchema, 'messages.conversations.send')
   send(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: SendConversationMessageDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationMessageDto> {
     return this.conversations.send(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/attachments — announce a file, get its presigned upload */
+  @Post(':conversationId/attachments')
+  @HttpCode(200)
+  @StrictBody(createConversationAttachmentSchema, 'messages.conversations.attachments.create')
+  createAttachment(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: CreateConversationAttachmentDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentUploadDto> {
+    return this.conversations.createAttachment(id, dto, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/:conversationId/attachments/:attachmentId?schoolId= — a short-lived download link */
+  @Get(':conversationId/attachments/:attachmentId')
+  attachment(@Param('conversationId', ParseUUIDPipe) id: string, @Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentDownloadDto> {
+    return this.conversations.attachmentDownload(id, attachmentId, q, contextOf(tenant, req));
   }
 
   /** POST /messages/conversations/:conversationId/read */
