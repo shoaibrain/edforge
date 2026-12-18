@@ -48,6 +48,8 @@ export interface RecordDocumentEntity extends BaseEntity {
   gsi1sk?: string;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const recordDocumentKey = (ownerType: RecordDocumentOwnerType, ownerId: string, documentId: string): string =>
   `RECORD_DOCUMENT#${ownerType}#${ownerId}#${documentId}`;
 export const recordDocumentPrefix = (ownerType: RecordDocumentOwnerType, ownerId: string): string => `RECORD_DOCUMENT#${ownerType}#${ownerId}#`;
@@ -189,12 +191,14 @@ export class RecordDocumentsService {
     const rows = await queryEveryPage<RecordDocumentEntity>(async (startKey, limit) => {
       const page = await this.dynamoDb.queryGSI<RecordDocumentEntity>(
         client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), EXPIRY_PREFIX, 'begins_with',
-        'entityType = :t AND isActive = :live AND expiresOn <= :through', { ':t': 'RECORD_DOCUMENT', ':live': true, ':through': through }, undefined, limit, true, startKey,
+        'entityType = :t AND isActive = :live AND expiresOn <= :through AND #status IN (:ready, :scanning)',
+        { ':t': 'RECORD_DOCUMENT', ':live': true, ':through': through, ':ready': 'ready', ':scanning': 'scanning' }, { '#status': 'status' }, limit, true, startKey,
       );
       return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
     });
     const items = rows
-      .filter((d) => d.schoolId === schoolId && !!d.expiresOn && d.expiresOn <= through && canReadDocument(d.documentType, [role]))
+      // A paper never uploaded, or refused by the scan, is not on file, so it cannot expire.
+      .filter((d) => d.schoolId === schoolId && (d.status === 'ready' || d.status === 'scanning') && !!d.expiresOn && d.expiresOn <= through && canReadDocument(d.documentType, [role]))
       .sort((a, b) => a.expiresOn!.localeCompare(b.expiresOn!) || a.documentId.localeCompare(b.documentId))
       .map((d) => ({
         documentId: d.documentId, ownerType: d.ownerType, ownerId: d.ownerId, documentType: d.documentType,
@@ -221,6 +225,9 @@ export class RecordDocumentsService {
     await this.enabled(context);
     if (owner.ownerType === 'school' && owner.ownerId !== schoolId) {
       throw new BadRequestException({ code: 'DOCUMENT_OWNER_MISMATCH', message: 'A school document belongs to the school in the query' });
+    }
+    if (owner.ownerType === 'staff' && !UUID.test(owner.ownerId)) {
+      throw new BadRequestException({ code: 'INVALID_STAFF_ID', message: 'The staff id is not a valid id', meta: { staffId: owner.ownerId } });
     }
     const role = await this.schoolRole(schoolId, context);
     if (!role) throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot manage these documents' });
