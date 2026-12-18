@@ -24,6 +24,7 @@ const TUITION = { feeStructureId: 'fs-tuition', schoolId: SCHOOL_ID, name: 'Tuit
 const DELETED = { ...BUS, feeStructureId: 'fs-gone', deletedAt: '2026-01-01T00:00:00.000Z' };
 const HOSTEL = { feeStructureId: 'fs-hostel', schoolId: SCHOOL_ID, name: 'Hostel', feeType: 'hostel', assignmentMode: 'opt_in', isActive: true };
 const HOSTEL_RETIRED = { ...HOSTEL, feeStructureId: 'fs-hostel-old', isActive: false };
+const TRANSPORT = { feeStructureId: 'fs-transport', schoolId: SCHOOL_ID, name: 'Bus', feeType: 'transport', assignmentMode: 'opt_in', isActive: true };
 const HOSTEL_BY_GRADE = { ...HOSTEL, feeStructureId: 'fs-hostel-grade', assignmentMode: 'grade' };
 
 const RESERVED = new Set(['status', 'version']);
@@ -43,7 +44,7 @@ function applyUpdate(item: Record<string, any>, expr: string, values: Record<str
 
 function harness(opts: { students?: Record<string, string | null>; today?: string } = {}) {
   const table = new Map<string, Record<string, any>>();
-  for (const f of [BUS, BUS_V2, TUITION, DELETED, HOSTEL, HOSTEL_RETIRED, HOSTEL_BY_GRADE]) table.set(EntityKeyBuilder.feeStructure(SCHOOL_ID, f.feeStructureId), { ...f });
+  for (const f of [BUS, BUS_V2, TUITION, DELETED, HOSTEL, HOSTEL_RETIRED, HOSTEL_BY_GRADE, TRANSPORT]) table.set(EntityKeyBuilder.feeStructure(SCHOOL_ID, f.feeStructureId), { ...f });
   const audits: any[] = [];
 
   const dynamoDBClient = {
@@ -348,6 +349,17 @@ describe('#1947 residential stay periods', () => {
     // A retired fee can still close a period it was billing.
     expect(await reason(apply({ periods: [{ ...open('s-1', 'fs-hostel-old', '2026-04-01'), effectiveTo: '2026-06-30' }] }))).toBe('ok');
     expect([...table.keys()].filter(k => k.startsWith('FEE_ASSIGNMENT#')).length).toBe(1);
+  });
+
+  it('a transport period needs an opt-in transport fee, and answers TRANSPORT_FEE_INVALID', async () => {
+    const { service, row } = harness();
+    const apply = (dto: any) => service.applyStayPeriods(SCHOOL_ID, { feeType: 'transport', checkFeeStructureIds: [], periods: [], ...dto }, ctx);
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-transport'] }))).toBe('ok');
+    expect(await reason(apply({ checkFeeStructureIds: ['fs-hostel'] }))).toBe('not_transport');
+    await expect(service.applyStayPeriods(SCHOOL_ID, { feeType: 'transport', checkFeeStructureIds: ['fs-hostel'], periods: [] }, ctx)).rejects.toMatchObject({ response: { code: 'TRANSPORT_FEE_INVALID' } });
+    expect(await reason(service.applyStayPeriods(SCHOOL_ID, { checkFeeStructureIds: ['fs-transport'], periods: [] }, ctx))).toBe('not_hostel');
+    await service.applyStayPeriods(SCHOOL_ID, { feeType: 'transport', checkFeeStructureIds: [], periods: [open('s-1', 'fs-transport', '2026-04-01', 'p-1')] }, ctx);
+    expect(row('s-1', 'fs-transport')).toMatchObject({ status: 'active', effectiveFrom: '2026-04-01' });
   });
 
   it('refuses to open a period for a student the school does not have, writing nothing', async () => {

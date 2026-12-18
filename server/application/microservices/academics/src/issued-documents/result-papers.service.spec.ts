@@ -70,7 +70,7 @@ describe('ResultPapersService', () => {
     const out = await svc.gradeSheet({} as any, SCHOOL, STUDENT, 'rc-1', ctx);
     expect(out.format).toBe('see');
     expect(out.term).toMatchObject({ academicYear: '2083', gradeLevel: 'Class 10', examName: 'Final exam', gpa: 3.6, finalGrade: 'A' });
-    expect(out.term.subjects[0]).toEqual({ name: 'Science', creditHours: 4, grade: 'A', gradePoint: 3.6, parts: [{ label: 'Theory' }, { label: 'PR' }] });
+    expect(out.term.subjects[0]).toEqual({ name: 'Science', creditHours: 4, grade: 'A', gradePoint: 3.6, parts: [{ label: 'Theory', obtained: 60, fullMarks: 75 }, { label: 'PR', obtained: 20, fullMarks: 25 }] });
     expect(out.term.subjects[1]).toEqual({ name: 'English', grade: 'NG', notGraded: true });
   });
 
