@@ -4,6 +4,7 @@
  */
 import 'reflect-metadata';
 import { addSchoolDocumentSchema, addStaffDocumentSchema, expiringDocumentsQuerySchema } from '@aibrains/shared-types';
+import { localIsoDate } from '@app/common-utils';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
 import { RecordDocumentsService, recordDocumentKey } from './record-documents.service';
 import { SchoolDocumentsController, StaffDocumentsController } from './record-documents.controller';
@@ -149,7 +150,7 @@ describe('RecordDocumentsService', () => {
 
   it('expiring reads the school expiry index through the window, marks expired ones, and keeps only kinds the caller reads', async () => {
     flags({ acadRecordDocuments: 'on' });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localIsoDate('Asia/Kathmandu');
     const rows = [
       row({ documentType: 'licence', expiresOn: '2000-01-01' }),
       row({ documentType: 'agreement', ownerType: 'school', ownerId: SCHOOL, expiresOn: today, documentId: 'dddddddd-0000-4000-8000-000000000002' }),
