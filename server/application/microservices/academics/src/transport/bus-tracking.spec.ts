@@ -34,12 +34,12 @@ const consent = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.cons
 const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'to_school', driverStaffId: DRIVER, driverUserId: 'driver-user', startedAt: secondsAgo(1800), ttl: 0, ...over });
 const fix = (over: object = {}) => ({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(5), ...over });
 
-function build(rows: Record<string, any>, opts: { staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[] } = {}) {
+function build(rows: Record<string, any>, opts: { staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean } = {}) {
   const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send }),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
-    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? (key === `STUDENT#${STUDENT}` && !opts.noStudent ? { guardians: [] } : null)),
     query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
   };
   const scope: any = {
@@ -249,6 +249,22 @@ describe('BusTrackingService', () => {
     expect(scope.checkStudentInScope).toHaveBeenCalledWith(expect.anything(), STUDENT, expect.anything());
   });
 
+  it('a guardian marked contactRestricted sees nothing of the child bus, and an unreadable student fails closed', async () => {
+    on();
+    const rows = (guardians: object[]) => ({
+      [TransportKeys.assignment(SCHOOL, STUDENT)]: { routeId: ROUTE, pickupStopId: 'chowk', dropStopId: 'chowk' },
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(20), accuracyM: 8 }),
+      [`STUDENT#${STUDENT}`]: { guardians },
+    });
+    const restricted = [{ userId: 'parent', contactRestricted: true }, { userId: 'other-parent' }];
+    const bus = await build(rows(restricted)).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
+    expect(bus).toBeNull();
+    expect(await build(Object.fromEntries(Object.entries(rows([])).filter(([k]) => !k.startsWith('STUDENT#'))), { noStudent: true }).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' })).toBeNull();
+    const other = await build(rows(restricted)).service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'other-parent' });
+    expect(other!.trip).not.toBeNull();
+  });
+
   it('a guardian of another child gets 404; no assignment or no trip gives nothing to show', async () => {
     on();
     expect(await code(build({}, { inScope: false }).service.forStudent(SCHOOL, STUDENT, ctx))).toBe('STUDENT_NOT_FOUND');
@@ -304,6 +320,7 @@ describe('boarding scans (C4.7)', () => {
     expect(update.ExpressionAttributeNames['#f']).toBe('boardedAt');
     expect(update.ConditionExpression).toBe('attribute_not_exists(#f) OR #f > :at');
     expect(update.ExpressionAttributeValues[':ttl']).toBe(rideExpiry(live().startedAt));
+    expect(audit.commit.mock.calls[0][3][0].ttl).toBe(rideExpiry(live().startedAt));
     expect(JSON.stringify(items)).not.toMatch(/latitude|longitude/);
     expect(alertsOf.rideRecorded).toHaveBeenCalledWith(expect.anything(), ctx, expect.objectContaining({ tripId: TRIP }), STUDENT, 'boarded', secondsAgo(60));
     expect(events[0]).toMatchObject({ action: 'TRANSPORT_STUDENT_BOARDED', mutationId: M1, target: { type: 'student', id: STUDENT }, after: { tripId: TRIP, direction: 'to_school' } });
