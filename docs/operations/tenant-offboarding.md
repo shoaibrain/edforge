@@ -24,6 +24,28 @@ go-ahead.** Starting offboarding on a production school needs
 `cancel --execute` at steps 2–4 makes the school writable again and removes
 its offboarding archives. A cancelled school can be started again later.
 
+### Step 2a. Switch the public inquiry link off
+
+Do this when step 2 starts. The public inquiry form (`/public-inquiries/<token>`)
+takes no sign-in, so the read-only plan check at step 2 does not stop it, and
+the function cannot read the offboarding record. Until the school is
+deprovisioned the form would keep accepting inquiries into a school that is
+leaving. Deprovisioning does not delete the link's token row (it lives outside
+the tenant partition); the form still refuses it, because the school's
+identity records are gone.
+
+1. In the `/edforge/core-flags/academics` SSM parameter, add the key
+   `acadInquiryPublicLink@tenant:<tenantId>` with the value `off`. Follow the
+   per-tenant override procedure in
+   [wave-1-flags.md](../academics-core/wave-1-flags.md) (read the parameter,
+   merge the key with `jq`, write it back, read it back to confirm).
+2. Check: `GET /public-inquiries/<any token>` for that school answers a bare
+   404 on the next request (the flag is read on every public request).
+3. On `cancel`, remove the key (or set it `on`) to restore the link. A school
+   archived or deprovisioned later is refused by the code regardless of the flag.
+
+No IAM change is needed.
+
 ## What the archive holds
 
 One ZIP, `edforge-export-<date>.zip`, under

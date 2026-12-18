@@ -9,15 +9,18 @@
  * (`INQUIRY_LINK#{schoolId}`) says which hash is live, so rotating or revoking
  * retires the old address.
  *
- * Every refusal (malformed, unknown or revoked token, flag off for that tenant)
+ * Every refusal (malformed, unknown or revoked token, flag off for that tenant,
+ * a school that is archived, gone or in a deprovisioned tenant)
  * is the same `null`, which the controller answers as a bare 404. Submissions
- * are counted per link and per caller (an HMAC of the source IP keyed by the
+ * are counted per link, per school and per caller (an HMAC of the source IP keyed by the
  * link hash, so the stored key reveals no address) in hourly rows that expire.
  * A filled hidden field or a form sent within 3 seconds of opening is accepted
  * without being stored. Logs carry ids only.
  */
 import { createHash, createHmac, randomBytes, randomUUID } from 'crypto';
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey } from '@app/common-utils';
 import {
   INQUIRY_OPEN_STAGES,
@@ -39,7 +42,7 @@ export const INQLINK_RATE_PARTITION = 'INQLINK_RATE';
 export const PUBLIC_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** The actor recorded on rows the public form writes. */
 export const PUBLIC_FORM_ACTOR = 'public-inquiry-link';
-export const PUBLIC_LIMITS = { perCallerPerHour: 5, perLinkPerHour: 60, minFillMs: 3000 };
+export const PUBLIC_LIMITS = { perCallerPerHour: 5, perLinkPerHour: 60, perSchoolPerHour: 120, minFillMs: 3000 };
 const RETIRED_SCHOOL_STATUSES = new Set(['archived', 'closed', 'inactive']);
 const PAGE = 500;
 
@@ -68,6 +71,24 @@ export interface InquiryLinkRow {
   revokedAt?: string;
 }
 
+export interface IdentityRow { status?: string; archivedAt?: string }
+/** One GetItem on the identity table (the function role already holds it); undefined when the row is missing. */
+export type IdentityRead = (tenantId: string, entityKey: string) => Promise<IdentityRow | undefined>;
+
+function defaultIdentityRead(): IdentityRead {
+  let doc: DynamoDBDocumentClient | undefined;
+  return async (tenantId, entityKey) => {
+    doc ??= DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION, maxAttempts: 2 }));
+    const out = await doc.send(new GetCommand({
+      TableName: process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
+      Key: { tenantId, entityKey },
+      ProjectionExpression: '#s, archivedAt',
+      ExpressionAttributeNames: { '#s': 'status' },
+    }));
+    return out.Item as IdentityRow | undefined;
+  };
+}
+
 export type PublicSubmitOutcome = 'not-found' | 'limited' | 'bad-phone' | 'accepted';
 
 export const hashToken = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex');
@@ -78,6 +99,8 @@ const hourBucket = (now: Date) => now.toISOString().slice(0, 13);
 @Injectable()
 export class InquiryPublicLinkService {
   private readonly logger = new Logger(InquiryPublicLinkService.name);
+  /** Replaceable in tests. */
+  identityRead: IdentityRead = defaultIdentityRead();
 
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
@@ -151,7 +174,7 @@ export class InquiryPublicLinkService {
     const link = await this.resolve(token);
     if (!link) return 'not-found';
     const tokenHash = hashToken(token);
-    if (!(await this.withinLimits(tokenHash, sourceIp, now))) return 'limited';
+    if (!(await this.withinLimits(tokenHash, link.linkTenantId, link.schoolId, sourceIp, now))) return 'limited';
     if (body.website || (body.elapsedMs !== undefined && body.elapsedMs < PUBLIC_LIMITS.minFillMs)) {
       this.logger.warn(`public inquiry dropped as automated: schoolId=${link.schoolId}`);
       return 'accepted';
@@ -206,20 +229,33 @@ export class InquiryPublicLinkService {
     // The verified tenant here is the one our own token row names; the request carries none.
     const tenant = { tenantId: row.linkTenantId };
     if (!(await academicFlagOn('acadInquiries', tenant.tenantId)) || !(await academicFlagOn('acadInquiryPublicLink', tenant.tenantId))) return null;
-    return row;
+    return (await this.schoolOpen(tenant.tenantId, row.schoolId)) ? row : null;
   }
 
-  /** One count per link and one per caller per hour; the rows expire a day later. */
-  private async withinLimits(tokenHash: string, sourceIp: string, now: Date): Promise<boolean> {
+  /**
+   * The school must still exist and not be retired, and its tenant must still
+   * have a METADATA row: a deprovisioned tenant has neither. A failed read
+   * refuses (the controller answers 503), so a family never writes into a school
+   * that may be closed.
+   */
+  private async schoolOpen(tenantId: string, schoolId: string): Promise<boolean> {
+    const [school, tenant] = await Promise.all([this.identityRead(tenantId, `SCHOOL#${schoolId}`), this.identityRead(tenantId, 'METADATA')]);
+    if (!school || !tenant) return false;
+    return !RETIRED_SCHOOL_STATUSES.has(String(school.status)) && !school.archivedAt;
+  }
+
+  /** One count per link, per school (a rotated link does not reset it) and per caller per hour; the rows expire a day later. */
+  private async withinLimits(tokenHash: string, tenantId: string, schoolId: string, sourceIp: string, now: Date): Promise<boolean> {
     const bucket = hourBucket(now);
     const ttl = Math.floor(now.getTime() / 1000) + 86_400;
     const system = this.dynamoDb.getSystemClient();
     const caller = createHmac('sha256', tokenHash).update(sourceIp || 'unknown').digest('hex').slice(0, 32);
-    const [perLink, perCaller] = await Promise.all([
+    const [perLink, perSchool, perCaller] = await Promise.all([
       this.dynamoDb.atomicIncrement(system, INQLINK_RATE_PARTITION, `LINK#${tokenHash}#${bucket}`, 1, { ttl }),
+      this.dynamoDb.atomicIncrement(system, INQLINK_RATE_PARTITION, `SCHOOL#${tenantId}#${schoolId}#${bucket}`, 1, { ttl }),
       this.dynamoDb.atomicIncrement(system, INQLINK_RATE_PARTITION, `CALLER#${caller}#${bucket}`, 1, { ttl }),
     ]);
-    return perLink <= PUBLIC_LIMITS.perLinkPerHour && perCaller <= PUBLIC_LIMITS.perCallerPerHour;
+    return perLink <= PUBLIC_LIMITS.perLinkPerHour && perSchool <= PUBLIC_LIMITS.perSchoolPerHour && perCaller <= PUBLIC_LIMITS.perCallerPerHour;
   }
 
   private async retire(tokenHash: string, now: string): Promise<void> {
