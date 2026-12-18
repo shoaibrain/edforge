@@ -3,6 +3,9 @@ import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import type { User } from '../common/entities/user.entity';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import type { RequestContext } from '../common/entities/base.entity';
+import type { RoleAssignment } from '../common/entities/role-assignment.entity';
+import { peopleAuditRow, userAuditTarget } from '../common/services/people-audit.service';
 
 /** Cognito's default temporary-password validity: an invitation older than this can no longer be accepted. */
 export const INVITE_VALID_DAYS = 7;
@@ -52,7 +55,7 @@ export async function recordSignIn(
   client: DynamoDBDocumentClient,
   tenantId: string,
   userId: string,
-  opts: { ipAddress?: string; now?: string } = {},
+  opts: { ipAddress?: string; now?: string; onActivated?: (user: User) => Promise<void> } = {},
 ): Promise<User | undefined> {
   const now = opts.now ?? new Date().toISOString();
   const sets = ['lastLoginAt = :now', 'updatedAt = :now'];
@@ -70,8 +73,9 @@ export async function recordSignIn(
     throw err;
   }
   if (user?.status !== 'pending') return user;
+  let activated: User;
   try {
-    return await ddb.updateItem<User>(
+    activated = await ddb.updateItem<User>(
       client, tenantId, key,
       'SET #status = :active, activatedAt = :now',
       { ':active': 'active', ':pending': 'pending', ':now': now },
@@ -82,6 +86,32 @@ export async function recordSignIn(
     if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return user;
     throw err;
   }
+  // Only the sign-in that won the pending → active condition gets here, so the hook runs once per account.
+  await opts.onActivated?.(activated);
+  return activated;
+}
+
+/**
+ * #1886 — the `USER_JOINED` people audit rows for an account's first
+ * sign-in: one per school where the user holds a live role, so a principal's
+ * school-scoped read sees it, or one with no school when they hold none yet.
+ */
+export async function recordJoined(
+  ddb: Pick<DynamoDBClientService, 'query' | 'putItem'>,
+  client: DynamoDBDocumentClient,
+  tenantId: string,
+  user: Pick<User, 'userId'>,
+  now: Date = new Date(),
+): Promise<number> {
+  const roles = await ddb.query<RoleAssignment>(client, tenantId, `USER#${user.userId}#ROLE#`, 'isActive = :isActive', { ':isActive': true });
+  const schools = [...new Set(roles.items
+    .filter((r) => r.schoolId && (!r.expiresAt || Date.parse(r.expiresAt) > now.getTime()))
+    .map((r) => r.schoolId))];
+  const context = { tenantId, userId: user.userId } as RequestContext;
+  for (const schoolId of schools.length ? schools : [undefined]) {
+    await ddb.putItem(client, peopleAuditRow(context, { action: 'USER_JOINED', ...userAuditTarget(user.userId, schoolId), after: { status: 'active' } }));
+  }
+  return Math.max(schools.length, 1);
 }
 
 export const PRESENCE_MIN_INTERVAL_MS = 90_000;

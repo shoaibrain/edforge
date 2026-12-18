@@ -23,6 +23,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentDocumentsController } from './student-documents.controller';
 import { StudentDocumentsService } from './student-documents.service';
+import { GuardianConsentController } from './guardian-consent.controller';
+import { GuardianConsentService } from './guardian-consent.service';
 import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { DocumentObjectStorage } from '@app/common-utils';
 import { IemisAuditLogger } from '../common/services/iemis-audit-logger.service';
@@ -39,6 +41,8 @@ import { GuardianDirectoryService } from './guardian-directory';
 import { GuardianDirectoryController } from './guardian-directory.controller';
 import { AdmissionsController } from './admissions.controller';
 import { AdmissionsService } from './admissions.service';
+import { InquiriesController } from '../inquiries/inquiries.controller';
+import { InquiriesService } from '../inquiries/inquiries.service';
 import { StudentMergeService } from './student-merge.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { ContactsService } from './contacts/contacts.service';
@@ -47,6 +51,7 @@ import { SharedContactsController } from './shared-contacts.controller';
 import { ImportMappingsService } from './import-mappings';
 import { ImportMappingsController } from './import-mappings.controller';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
+import { ImportUndoService } from './import-undo.service';
 
 @Module({
   imports: [
@@ -59,7 +64,7 @@ import { PeopleTagsModule } from '../people-tags/people-tags.module';
     // #1948 — tag and group filters on the student list.
     PeopleTagsModule,
   ],
-  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController],
+  controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, GuardianConsentController, InquiriesController],
   providers: [
     StudentsService,
     StudentIdService,
@@ -68,11 +73,13 @@ import { PeopleTagsModule } from '../people-tags/people-tags.module';
     { provide: IemisImportStagingService, useFactory: () => new IemisImportStagingService() },
     { provide: AcademicsJobsDispatcherService, useFactory: (st: IemisImportStagingService) => new AcademicsJobsDispatcherService(st), inject: [IemisImportStagingService] },
     StudentTimelineService,
+    ImportUndoService,
     DynamoDBClientService,
     AcademicsEventsService,
     IdentityClientService,
     DataScopeService,
     StudentDocumentsService,
+    GuardianConsentService,
     { provide: DocumentObjectStorage, useFactory: () => new DocumentObjectStorage(AcademicFileStorageService.vendedClient) },
     PermissionGuard,
     StudentWriteSchoolGuard,
@@ -81,6 +88,8 @@ import { PeopleTagsModule } from '../people-tags/people-tags.module';
     GuardianDirectoryService,
     // ACAD-5.B08 — one-call admission.
     AdmissionsService,
+    // #1938 (C7) — admissions inquiries; admits through AdmissionsService.
+    InquiriesService,
     AcademicAuditService,
     // ACAD-5.B06 — merge two records of one child.
     StudentMergeService,

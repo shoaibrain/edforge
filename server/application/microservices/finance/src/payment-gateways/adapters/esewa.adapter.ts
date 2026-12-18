@@ -24,7 +24,7 @@ import type {
   GatewayVerifyInput,
   GatewayVerifyResult,
 } from './gateway-adapter.interface';
-import type { GatewayConfigEntity } from '../../common/entities/gateway-config.entity';
+import type { ResolvedGatewayConfig } from '../../common/entities/gateway-config.entity';
 
 const ESEWA_URLS = {
   test: {
@@ -46,7 +46,7 @@ export class EsewaAdapter implements GatewayAdapter {
 
   async initiatePayment(
     input: GatewayInitiateInput,
-    config: GatewayConfigEntity,
+    config: ResolvedGatewayConfig,
   ): Promise<GatewayInitiateResult> {
     const urls = config.isTestMode ? ESEWA_URLS.test : ESEWA_URLS.production;
     const secretKey = config.credentials.secretKey;
@@ -91,7 +91,7 @@ export class EsewaAdapter implements GatewayAdapter {
 
   async verifyPayment(
     input: GatewayVerifyInput,
-    config: GatewayConfigEntity,
+    config: ResolvedGatewayConfig,
   ): Promise<GatewayVerifyResult> {
     const urls = config.isTestMode ? ESEWA_URLS.test : ESEWA_URLS.production;
     const productCode = config.credentials.merchantCode;

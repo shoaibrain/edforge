@@ -15,6 +15,7 @@
 import * as React from 'react';
 import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
 import {
+  schoolPaperFields,
   StatementPdf,
   type StatementTemplateConfig,
   type StatementDocumentData,
@@ -106,6 +107,7 @@ export async function renderStatementToPdfBuffer(
     accentColor: branding?.colorPalette?.accent,
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
+    ...schoolPaperFields({ branding, urls }),
   };
 
   const settings: PdfLocaleSettings = {
