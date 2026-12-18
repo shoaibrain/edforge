@@ -20,6 +20,7 @@ import { SystemMessagesFlagGuard } from './system/system-messages-flag.guard';
 import { MessagePrefsService } from './prefs/message-prefs.service';
 import { MessagePrefsController } from './prefs/message-prefs.controller';
 import { MessagePrefsFlagGuard } from './prefs/message-prefs-flag.guard';
+import { AcademicFileStorageService } from '../common/services/academic-file-storage.service';
 import { ConversationsController } from './conversations/conversations.controller';
 import { ConversationsService } from './conversations/conversations.service';
 import { ConversationsFlagGuard } from './conversations/conversations-flag.guard';
@@ -33,7 +34,7 @@ import { WhatsappQueueFlagGuard } from './whatsapp/whatsapp-queue-flag.guard';
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [MessagesController, GuardianMessagesController, SystemInboxController, MessagePrefsController, ConversationsController, WhatsappQueueController],
-  providers: [WhatsappQueueService, WhatsappQueueFlagGuard, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
+  providers: [WhatsappQueueService, WhatsappQueueFlagGuard, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
   // #1798 — other modules (Today nudges, bus alerts) send through it.
   exports: [SystemMessagesService],
 })

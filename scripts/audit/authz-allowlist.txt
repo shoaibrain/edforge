@@ -229,6 +229,9 @@ POST /messages/conversations
 GET /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/messages
 POST /messages/conversations/:conversationId/read
+# Attachments (#1798 M6): members only (404 otherwise); a send must name files the sender announced; flag acadMessageAttachments off = 409.
+POST /messages/conversations/:conversationId/attachments
+GET /messages/conversations/:conversationId/attachments/:attachmentId
 # Supervised view: school leaders only (checked in the service from the live role); each page read is audited.
 GET /messages/conversations/supervised
 GET /messages/conversations/supervised/:conversationId/messages
