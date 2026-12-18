@@ -620,6 +620,15 @@ export const EntityKeyBuilder = {
     warnIfMissing('conversationLinkPrefix', { party, schoolId });
     return `MY_CONV#${party}#${schoolId}#`;
   },
+  /** #1798 — a staff member who reads the school office inbox: they are pushed when a family writes. ttl 30 days from their last visit. */
+  officeWatch: (schoolId: string, staffId: string): string => {
+    warnIfMissing('officeWatch', { schoolId, staffId });
+    return `OFFICE_WATCH#${schoolId}#${staffId}`;
+  },
+  officeWatchPrefix: (schoolId: string): string => {
+    warnIfMissing('officeWatchPrefix', { schoolId });
+    return `OFFICE_WATCH#${schoolId}#`;
+  },
   /** Makes a retried send (same client message id) answer the first result. */
   conversationClient: (schoolId: string, party: string, clientMessageId: string): string => {
     warnIfMissing('conversationClient', { schoolId, party, clientMessageId });

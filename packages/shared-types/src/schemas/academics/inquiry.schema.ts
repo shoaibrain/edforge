@@ -79,17 +79,35 @@ export const addInquiryActivitySchema = z.object({
   nextFollowUpOn: isoDate.nullable().optional(),
 }).strict();
 
+/**
+ * One-click admission from the lead: the server builds the one-call admission
+ * body from the inquiry (child, grade sought, guardian as the family's payer),
+ * and these fields fill or override what the lead lacks.
+ */
+export const admitFromLeadSchema = z.object({
+  enrollmentDate: isoDate,
+  sectionId: z.string().uuid().optional(),
+  /** Defaults to the grade sought. */
+  gradeLevel: z.string().trim().min(1).max(10).optional(),
+  dateOfBirth: isoDate.optional(),
+  gender: z.enum(['male', 'female', 'other', 'prefer_not_to_say']).optional(),
+  /** Join an existing family (a sibling's) instead of creating one from the guardian. */
+  familyId: z.string().uuid().optional(),
+}).strict();
+
 export const admitInquirySchema = z.object({
   academicYearId: z.string().uuid(),
   /** The one-call admission body (#1259); its requestId is the inquiry id, so a retry admits once. */
-  admission: admissionSchema,
-}).strict();
+  admission: admissionSchema.optional(),
+  fromLead: admitFromLeadSchema.optional(),
+}).strict().refine((b) => !!b.admission !== !!b.fromLead, { message: 'Send either admission (the full body) or fromLead', path: ['fromLead'] });
 
 export type InquiryListQueryDto = z.infer<typeof inquiryListQuerySchema>;
 export type CreateInquiryDto = z.infer<typeof createInquirySchema>;
 export type UpdateInquiryDto = z.infer<typeof updateInquirySchema>;
 export type AddInquiryActivityDto = z.infer<typeof addInquiryActivitySchema>;
 export type AdmitInquiryDto = z.infer<typeof admitInquirySchema>;
+export type AdmitFromLeadDto = z.infer<typeof admitFromLeadSchema>;
 
 export const inquiryResponseSchema = z.object({
   schoolId: z.string(),

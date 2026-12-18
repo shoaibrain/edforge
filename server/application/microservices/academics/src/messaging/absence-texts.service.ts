@@ -19,7 +19,7 @@ import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../commo
 import type { Guardian, Student } from '../common/entities/student.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import { normalisePhone } from '../students/contacts/contact-match';
-import { conditionFailedAt, countOutcomes, requireMessaging, sendIdFor } from './messaging-common';
+import { conditionFailedAt, countOutcomes, renderAbsenceText, requireMessaging, sendIdFor } from './messaging-common';
 import { insufficient, SmsWalletService } from './sms-wallet.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { absenceWhatsappItem } from './absence-whatsapp';
@@ -46,11 +46,6 @@ export interface MessageConsentEntity extends BaseEntity, Omit<MessageConsentDto
 function phoneDigest(tenantId: string, phone: string | undefined): string | undefined {
   const digits = normalisePhone(phone);
   return digits && createHash('sha256').update(`${tenantId}\u0000${digits}`).digest('hex');
-}
-
-/** The text one guardian would receive: the template with this student's first name and the day. */
-export function renderAbsenceText(body: string, student: Pick<Student, 'firstName'>, date: string): string {
-  return body.replace(/\{studentFirstName\}/g, student.firstName ?? '').replace(/\{date\}/g, date);
 }
 
 function sendDto(e: AbsenceTextSendEntity, dryRun = false): AbsenceTextSendDto {
@@ -156,11 +151,11 @@ export class AbsenceTextsService {
       .map((r) => renderAbsenceText(template.body, students.get(r.studentId)!, date));
     const charge = await this.wallet.planCharge(client, context, { sendId, schoolId, texts }, now);
 
-    // #1798 — an opted-in send also queues each absent student's family on the WhatsApp tap queue, from the outbox, in the same transaction.
+    // #1798 — an opted-in send also queues each absent student's family on the WhatsApp tap queue, from the outbox, in the same transaction. The item holds ids only; the handler renders each child's text, so no child name sits in an outbox row.
     const families = dto.whatsapp && (await academicFlagOn('acadWhatsappQueue', context.tenantId))
-      ? [...absent].filter((id) => students.get(id)?.guardians?.length).map((studentId) => ({ studentId, text: renderAbsenceText(template.body, students.get(studentId)!, date) }))
+      ? [...absent].filter((id) => students.get(id)?.guardians?.length)
       : [];
-    const whatsapp: TransactItem[] = families.length ? [new AcademicsOutbox(this.dynamoDb).transactPut(absenceWhatsappItem(context.tenantId, { schoolId, sendId, families }, now))] : [];
+    const whatsapp: TransactItem[] = families.length ? [new AcademicsOutbox(this.dynamoDb).transactPut(absenceWhatsappItem(context.tenantId, { schoolId, sendId, date, body: template.body, studentIds: families }, now))] : [];
 
     const put: TransactItem = { Put: { TableName: this.dynamoDb.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } };
     try {
