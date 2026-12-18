@@ -59,6 +59,7 @@ function recordingResult(name: string, calls: Call[]): unknown {
     get(_t, prop) {
       if (prop === 'then') return undefined;
       if (prop === Symbol.iterator) return function* () {};
+      if (prop === Symbol.toPrimitive) return () => 'stand-in';
       if (prop === 'length') return 0;
       if (prop === 'items' || prop === 'data') return [];
       return recordingResult(name, calls);
@@ -101,6 +102,7 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
     const type = Number(key.split(':')[0]);
     if (key.includes('__customRouteArgs__')) args[entry.index] = tenantContext;
     else if (type === RouteParamtypes.REQUEST) args[entry.index] = request;
+    else if (type === RouteParamtypes.RESPONSE) args[entry.index] = responseStandIn();
     else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     else if (type === RouteParamtypes.QUERY || type === RouteParamtypes.PARAM) {
       args[entry.index] = entry.data && VALID_SHAPE[entry.data] ? VALID_SHAPE[entry.data] : entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
@@ -112,6 +114,15 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
   }
   return args;
 }
+
+/** An Express response that accepts every call, so a handler that streams a file still reaches its tenant check instead of throwing on `res.set`. */
+const responseStandIn = (): unknown => {
+  const res: object = new Proxy(function () {} as unknown as object, {
+    get: (_t, prop) => (prop === 'then' || typeof prop === 'symbol' ? undefined : res),
+    apply: () => res,
+  });
+  return res;
+};
 
 const foreignBody = () =>
   new Proxy({}, { get: (t, p) => (p in t ? (t as Record<string | symbol, unknown>)[p] : FOREIGN_ID) });
