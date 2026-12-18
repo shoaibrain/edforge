@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import { isoDateSchema } from '../common';
 
-export const peopleAuditTargetTypeSchema = z.enum(['ROLE_ASSIGNMENT', 'USER', 'STAFF']);
+export const peopleAuditTargetTypeSchema = z.enum(['ROLE_ASSIGNMENT', 'USER', 'STAFF', 'TENANT', 'WORKSPACE_SETTINGS', 'EDUCATION_ORGANIZATION']);
 export type PeopleAuditTargetType = z.infer<typeof peopleAuditTargetTypeSchema>;
 
 export const peopleAuditEventSchema = z.object({

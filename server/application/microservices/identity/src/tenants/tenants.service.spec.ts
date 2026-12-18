@@ -361,6 +361,16 @@ describe('TenantsService', () => {
       expect(mockDynamoDBClientService.updateItem).not.toHaveBeenCalled();
     });
 
+    it('records an audit row naming the fields changed, never their values', async () => {
+      mockDynamoDBClientService.putItem.mockClear();
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'Old' });
+      mockDynamoDBClientService.updateItem.mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'New' });
+      await service.updateTenant('tenant-123', { name: 'New' } as never, mockContext);
+      const row = mockDynamoDBClientService.putItem.mock.calls.map((c: unknown[]) => c[1] as Record<string, any>).find((r) => r.entityType === 'PEOPLE_AUDIT');
+      expect(row).toMatchObject({ action: 'TENANT_UPDATED', target: { type: 'TENANT', id: 'tenant-123' }, after: { fieldsChanged: ['name'] } });
+      expect(JSON.stringify(row)).not.toMatch(/"New"|"Old"/);
+    });
+
     it('still lets a tenant admin update the name', async () => {
       mockDynamoDBClientService.getItem.mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'Old' });
       mockDynamoDBClientService.updateItem.mockResolvedValueOnce({ tenantId: 'tenant-123', name: 'New' });
@@ -440,6 +450,27 @@ describe('TenantsService', () => {
         'tenant-123',
         ['regional'],
       );
+    });
+
+    it('records a durable audit row with the changed school-wide values, and branding by field name only', async () => {
+      mockDynamoDBClientService.putItem.mockClear();
+      mockDynamoDBClientService.getItem.mockResolvedValueOnce(existingSettings);
+      mockDynamoDBClientService.updateItem.mockResolvedValueOnce(existingSettings);
+
+      await service.updateWorkspaceSettings(
+        'tenant-123',
+        { regional: { defaultTimezone: 'America/New_York', defaultCurrency: 'NPR' }, branding: { organizationName: 'Renamed School' } },
+        mockContext,
+      );
+
+      const row = mockDynamoDBClientService.putItem.mock.calls.map((c: unknown[]) => c[1] as Record<string, any>).find((r) => r.entityType === 'PEOPLE_AUDIT');
+      expect(row).toMatchObject({
+        action: 'WORKSPACE_SETTINGS_UPDATED',
+        target: { type: 'WORKSPACE_SETTINGS', id: 'tenant-123' },
+        before: { 'regional.defaultTimezone': 'Asia/Kathmandu' },
+        after: { 'regional.defaultTimezone': 'America/New_York', brandingFieldsChanged: ['organizationName'] },
+      });
+      expect(JSON.stringify(row)).not.toContain('Renamed School');
     });
 
     it('reports multiple changed sections when several are updated together', async () => {
