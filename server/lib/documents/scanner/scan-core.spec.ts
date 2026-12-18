@@ -1,4 +1,4 @@
-import { decodeS3Key, isScannable, tagFor, verdictFromExit, MAX_SCAN_BYTES } from './scan-core';
+import { decodeS3Key, isScannable, tagFor, verdictFromExit, MAX_SCAN_BYTES, isPatchedDatabase } from './scan-core';
 
 describe('document scan decisions (#1842)', () => {
   it('scans originals under a tenant documents prefix only', () => {
@@ -26,5 +26,14 @@ describe('document scan decisions (#1842)', () => {
 
   it('refuses objects over the scan size cap', () => {
     expect(MAX_SCAN_BYTES).toBeGreaterThan(10 * 1024 * 1024);
+  });
+});
+
+describe('isPatchedDatabase', () => {
+  const head = (md5: string, dsig: string) => Buffer.from(`ClamAV-VDB:16 Dec 2026 11-41 +0000:28000:2000000:90:${md5}:${dsig}:sigmgr:1765000000`.padEnd(512, '\0'));
+  it('tells a patched .cld header from a signed .cvd one', () => {
+    expect(isPatchedDatabase(head('X', 'X'))).toBe(true);
+    expect(isPatchedDatabase(head('0123456789abcdef0123456789abcdef', 'MEUCIQ'))).toBe(false);
+    expect(isPatchedDatabase(Buffer.from('not a database'))).toBe(false);
   });
 });

@@ -6,7 +6,7 @@
 
 import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
 
-export const DASHBOARD_INCLUDES = ['trend', 'alerts'] as const;
+export const DASHBOARD_INCLUDES = ['trend', 'alerts', 'marksLeft', 'setup'] as const;
 export type DashboardInclude = (typeof DASHBOARD_INCLUDES)[number];
 
 export interface DashboardEnrollmentSummary {
@@ -34,6 +34,23 @@ export interface DashboardAttendanceSummary {
   unknownStatusRecords?: number;
 }
 
+/** The first-day setup steps, in the order a new school does them. */
+export const SETUP_STEPS = ['schoolProfile', 'gradeLevels', 'academicYear', 'sections', 'staff', 'students', 'fees', 'attendance'] as const;
+export type SetupStepKey = (typeof SETUP_STEPS)[number];
+
+export interface DashboardSetupStep {
+  key: SetupStepKey;
+  /** null when the check could not be made (a read failed or stopped early). */
+  done: boolean | null;
+}
+
+export interface DashboardSetup {
+  steps: DashboardSetupStep[];
+  doneCount: number;
+  /** Every step is done; false while any step is not done or unknown. */
+  complete: boolean;
+}
+
 export interface DashboardOverviewDto {
   schoolId: string;
   academicYearId: string;
@@ -54,6 +71,37 @@ export interface DashboardOverviewDto {
   /** include=alerts: the at-risk total GET /academics/attendance/alerts reports for the 90 days to `date`; left out when that read is partial or fails. */
   alertCount?: number;
 
+  /** include=setup: the first-day setup steps (school-wide callers only). */
+  setup?: DashboardSetup;
+
+  /** include=marksLeft (#1612, flag acadClassroomMarksLeft, needs exams:view): marks still to enter per classroom for the year's open exams; left out when a read fails. */
+  marksLeft?: DashboardMarksLeft;
+
   /** Internal: whether this response was served from cache */
   _cached: boolean;
+}
+
+export interface DashboardMarksLeftRow {
+  examId: string;
+  examName: string;
+  examStatus: string;
+  examCourseId: string;
+  sectionId: string;
+  sectionName?: string;
+  courseId: string;
+  courseName?: string;
+  gradeLevel?: string;
+  primaryTeacherId?: string;
+  primaryTeacherName?: string;
+  expected: number;
+  entered: number;
+  marksLeft: number;
+}
+
+export interface DashboardMarksLeft {
+  /** The open exams counted: scheduled, in progress or closed, of the overview's year. */
+  examIds: string[];
+  total: number;
+  /** One row per classroom and open exam that has a paper for the classroom's course; most marks left first. */
+  sections: DashboardMarksLeftRow[];
 }

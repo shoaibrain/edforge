@@ -1785,7 +1785,7 @@ export class SchoolsService {
     const simpleFields = [
       'academicCalendarType', 'attendanceRequired', 'attendancePolicy', 'startTime', 'endTime',
       'periodDuration', 'notificationsEnabled', 'emailNotifications', 'smsNotifications',
-      'attendanceBacklogDays',
+      'attendanceBacklogDays', 'attendanceCounting',
     ];
 
     for (const field of simpleFields) {
@@ -1972,6 +1972,7 @@ export class SchoolsService {
       // Sprint E.0.2 — surface per-school municipality binding when set.
       municipalityConfig: config.municipalityConfig,
       attendanceBacklogDays: config.attendanceBacklogDays ?? DEFAULT_ATTENDANCE_BACKLOG_DAYS,
+      ...(config.attendanceCounting && { attendanceCounting: config.attendanceCounting }),
       createdAt: config.createdAt,
       updatedAt: config.updatedAt,
     };

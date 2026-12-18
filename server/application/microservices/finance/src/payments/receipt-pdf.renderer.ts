@@ -31,6 +31,7 @@
 import * as React from 'react';
 import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
 import {
+  schoolPaperFields,
   ReceiptPdf,
   type ReceiptTemplateConfig,
   type ReceiptDocumentData,
@@ -347,6 +348,7 @@ export async function renderReceiptToPdfBuffer(input: RenderReceiptInput): Promi
     accentColor: branding?.colorPalette?.accent,
     logoSrc: urls?.logo,
     principalSignatureSrc: urls?.principalSignature,
+    ...schoolPaperFields({ branding, urls }),
     // **V1 letterhead-deferred** (Path E decision 2026-05-27 PM) — mirrors
     // the invoice-pdf.renderer.ts comment. Custom letterhead PNGs are not
     // forwarded to the renderer in V1; <BrandedHeader> + <BrandedFooter>

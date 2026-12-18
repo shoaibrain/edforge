@@ -27,6 +27,7 @@
  *   3. Run: npx ts-node scripts/smoke-tests/gb1-calendar-derivation.ts
  */
 
+import { requireApiBase } from './lib/api-base';
 import axios from 'axios';
 import { readFileSync } from 'fs';
 
@@ -41,7 +42,7 @@ const ID_TOKEN =
   (process.env.GB1_JWT_FILE ? readFileSync(process.env.GB1_JWT_FILE, 'utf8').trim() : '') ||
   'PASTE_YOUR_JWT_HERE';
 // UAT first; swap to the prod API GW base URL for the prod leg.
-const BASE_URL = 'https://w5ulch7iyf.execute-api.ap-south-1.amazonaws.com/prod';
+const BASE_URL = requireApiBase('API_BASE_URL');
 const TENANT_ARCHETYPE: 'PABSON' | 'GENERIC' = 'PABSON';
 
 const EXPECTED_DERIVED = TENANT_ARCHETYPE === 'PABSON' ? 'bikram_sambat' : 'gregorian';

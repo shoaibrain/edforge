@@ -63,7 +63,7 @@ Sprint 5 (Safe optimizations) ───┘
 
 ## T1.1 — Add account/region/profile guards to `cleanup.sh`
 - **Files:** `scripts/cleanup/cleanup.sh`.
-- **Change:** Resolve `ACCOUNT_ID` (sts), `REGION` (ec2 describe-availability-zones), and read `AWS_PROFILE` at the top of the script. Refuse to proceed if `ACCOUNT_ID == 257526644020`, if `AWS_PROFILE == prod`, or if `ACCOUNT_ID != 715860911762` / `REGION != us-east-2`. Display all three resolved values in the existing confirmation banner.
+- **Change:** Resolve `ACCOUNT_ID` (sts), `REGION` (ec2 describe-availability-zones), and read `AWS_PROFILE` at the top of the script. Refuse to proceed if `ACCOUNT_ID == 000000000000`, if `AWS_PROFILE == prod`, or if `ACCOUNT_ID != 715860911762` / `REGION != us-east-2`. Display all three resolved values in the existing confirmation banner.
 - **Validation:**
   1. With `AWS_PROFILE=prod` exported, run `cleanup.sh`; confirm exit code != 0 and banner shows "REFUSING".
   2. With `AWS_PROFILE=uat`, run `cleanup.sh`; confirm the prompt reaches `[y/N]` (do not type `y`).
@@ -144,13 +144,13 @@ Sprint 5 (Safe optimizations) ───┘
 
 ## T2.3 — Reconcile Cost Explorer baseline against the audit's bottom-up inventory
 - **Files:** new `docs/infrastructure-sunset/cost-baseline-reconciliation.md`.
-- **Change:** Pull the last-30-day Cost Explorer breakdown for account `257526644020` filtered to `ap-south-1` (group by service). Compare line-by-line against the inventory in `01-audit-report.md` §2.3. Document any line item where realized cost differs from projection by >20%. If material, re-anchor the savings projections in §7 of the audit before Sprint 6 lands.
+- **Change:** Pull the last-30-day Cost Explorer breakdown for account `000000000000` filtered to `ap-south-1` (group by service). Compare line-by-line against the inventory in `01-audit-report.md` §2.3. Document any line item where realized cost differs from projection by >20%. If material, re-anchor the savings projections in §7 of the audit before Sprint 6 lands.
 - **Validation:** doc reviewable; reconciliation table complete; any deltas explained.
 - **Risk:** GREEN.
 
 ## T2.4 — Termination protection on all five prod stacks (single PR)
 - **Files:** `server/bin/ecs-saas-ref-template.ts` — five property additions in one PR.
-- **Change:** Add `terminationProtection: true` to: `shared-infra-stack`, `controlplane-stack`, `analytics-stack`, `core-appplane-stack`, `tenant-template-stack-basic`. Gate on an account-id check (`app.account === '257526644020'` or equivalent), NOT on `EDFORGE_ENV`. The existing comment block at `ecs-saas-ref-template.ts:225-228` documenting the `DestroyPolicySetter`-removed status MUST remain intact in this PR — explicit code-review checklist item.
+- **Change:** Add `terminationProtection: true` to: `shared-infra-stack`, `controlplane-stack`, `analytics-stack`, `core-appplane-stack`, `tenant-template-stack-basic`. Gate on an account-id check (`app.account === '000000000000'` or equivalent), NOT on `EDFORGE_ENV`. The existing comment block at `ecs-saas-ref-template.ts:225-228` documenting the `DestroyPolicySetter`-removed status MUST remain intact in this PR — explicit code-review checklist item.
 - **Deploy:** `./scripts/deploy-analytics.sh shared-infra-stack prod`, then the four others in dependency order. Each deploy is in-place; no resource recreation.
 - **Validation:**
   1. `npx cdk synth <stack>` against prod profile shows `EnableTerminationProtection: true` in synthesized JSON for each.

@@ -16,7 +16,7 @@ describe('studentListItemLimitedSchema (CORE-2.B00, POL-13)', () => {
   });
 
   it('retains optional sections and attendanceRate enrichments on both full and limited schemas', () => {
-    expect(STUDENT_LIST_INCLUDES).toEqual(['sections', 'attendanceRate']);
+    expect(STUDENT_LIST_INCLUDES).toEqual(['sections', 'attendanceRate', 'documents', 'classSection']);
     expect(studentListIncludeSchema.safeParse('sections').success).toBe(true);
     expect(studentListIncludeSchema.safeParse('attendanceRate').success).toBe(true);
     expect(studentListIncludeSchema.safeParse('unknown').success).toBe(false);
