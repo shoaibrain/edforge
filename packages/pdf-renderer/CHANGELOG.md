@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). History before
 
 ## [Unreleased]
 
+## [0.15.0] — prepared 2026-12-18 (publish is an owner action)
+
+### Added
+- New school-branded documents: `CertificatePdf`, `GradeSheetPdf` and `TranscriptPdf`, `IdCardPdf`, `AdmitCardPdf`, `SeatPlanPdf` and `InvigilationRosterPdf`, each with its `render*Pdf` function and data types, plus Nepali strings for them.
+- Grade-sheet parts print the marks the card holds.
+
+### Changed
+- `BrandedHeader` and `Page`: the school name, tagline and address use one mixed-script font stack instead of picking a font per string, so Nepali and Latin text can sit on one line. The layout of existing documents can shift slightly; no props changed.
+
+
 ## [0.14.0] — prepared 2026-12-08 (publish is an owner action)
 
 ### Fixed (R4B-10)
