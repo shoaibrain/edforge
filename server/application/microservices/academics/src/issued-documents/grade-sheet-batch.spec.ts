@@ -38,12 +38,12 @@ function build(o: { role?: string; inSection?: boolean; students?: string[]; noC
   };
   return { svc: new GradeSheetBatchService(ddb, scope, cards, results, documents), documents, results };
 }
-const body = (limit = 20) => ({ examId: EXAM, limit });
+const body = (limit = 5) => ({ examId: EXAM, limit });
 
 describe('bulk grade-sheets body', () => {
-  it('needs the exam; limit defaults to 20 and never exceeds it; no other keys', () => {
-    expect(bulkGradeSheetsSchema.parse({ examId: EXAM }).limit).toBe(20);
-    expect(bulkGradeSheetsSchema.safeParse({ examId: EXAM, limit: 21 }).success).toBe(false);
+  it('needs the exam; limit defaults to 5 and never exceeds it; no other keys', () => {
+    expect(bulkGradeSheetsSchema.parse({ examId: EXAM }).limit).toBe(5);
+    expect(bulkGradeSheetsSchema.safeParse({ examId: EXAM, limit: 6 }).success).toBe(false);
     expect(bulkGradeSheetsSchema.safeParse({ limit: 5 }).success).toBe(false);
     expect(bulkGradeSheetsSchema.safeParse({ examId: EXAM, students: ['s1'] }).success).toBe(false);
   });
