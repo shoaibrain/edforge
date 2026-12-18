@@ -20,6 +20,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
@@ -30,6 +31,8 @@ import { S3PresignerService } from '../common/services/s3-presigner.service';
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { RequestContext, GlobalRole, EntityKeyBuilder } from '../common/entities/base.entity';
 import { School } from '../common/entities/school.entity';
+import { tenantFlagKey } from '@app/common-utils/academic-flags';
+import { updateBrandingRequestSchema } from './branding.types';
 
 describe('BrandingService', () => {
   let service: BrandingService;
@@ -38,8 +41,8 @@ describe('BrandingService', () => {
   let mockAuditedWrite: any;
   let mockObjectStorage: any;
 
-  const TENANT_ID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
-  const SCHOOL_ID = '3c28654f-c623-449b-8211-67c729784d37';
+  const TENANT_ID = '11111111-1111-4111-8111-000000000003';
+  const SCHOOL_ID = '11111111-1111-4111-8111-000000000007';
   const USER_ID = 'admin-user-id';
 
   const mockContext: RequestContext = {
@@ -425,6 +428,84 @@ describe('BrandingService', () => {
       await expect(service.getLogo(logoKey, LOGO_UUID, mockContext)).resolves.toMatchObject({ contentType: 'image/png' });
       mockObjectStorage.get.mockResolvedValueOnce(null);
       await expect(service.getLogo(logoKey, LOGO_UUID, mockContext)).rejects.toThrow(NotFoundException);
+    });
+  });
+  // ============================================================
+  describe('school paper (seal, signatories, Nepali letterhead)', () => {
+    const sealKey = `${tenantKeyPrefix}/seal/5b0c4e1a-2b3c-4d5e-8f90-112233445566.png`;
+    const examSignKey = `${tenantKeyPrefix}/signature/6c1d5f2b-3c4d-4e5f-9a01-223344556677.png`;
+    const paper = {
+      formalNameNe: 'सनसाइन निजी एकेडेमी',
+      addressLinesNe: ['ललितपुर'],
+      headerLines: [{ text: 'Estd. 2045 B.S.', textNe: 'स्थापना २०४५' }],
+      sealS3Key: sealKey,
+      signatories: [
+        { id: 'principal', role: 'principal' as const, name: 'Hari Sharma' },
+        { id: 'exam-controller', role: 'exam_controller' as const, nameNe: 'सीता थापा', signatureS3Key: examSignKey },
+      ],
+      footerText: 'Computer generated',
+      typeface: 'serif' as const,
+    };
+    const flagOn = () => {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [tenantFlagKey('acadSchoolPaper', TENANT_ID)]: 'on' } });
+    };
+    afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+    it('refuses the new fields while acadSchoolPaper is off, before any read or write', async () => {
+      await expect(service.updateBranding(SCHOOL_ID, { sealS3Key: sealKey }, mockContext)).rejects.toThrow(ForbiddenException);
+      await expect(service.updateBranding(SCHOOL_ID, { typeface: 'serif' }, mockContext))
+        .rejects.toMatchObject({ response: { errorCode: 'SCHOOL_PAPER_DISABLED' } });
+      expect(mockDynamoDBClient.getItem).not.toHaveBeenCalled();
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('still saves the older fields while the flag is off', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
+      await expect(service.updateBranding(SCHOOL_ID, { tagline: 'Learn' }, mockContext)).resolves.toMatchObject({ branding: { tagline: 'Learn' } });
+    });
+
+    it('refuses a seal upload link while the flag is off, and gives one under the seal folder when on', async () => {
+      const body = { assetType: 'seal' as const, contentType: 'image/png', contentLength: 2048 };
+      await expect(service.presignUploadUrl(SCHOOL_ID, body, mockContext)).rejects.toThrow(ForbiddenException);
+      flagOn();
+      mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
+      const result = await service.presignUploadUrl(SCHOOL_ID, body, mockContext);
+      expect(result.key.startsWith(`${tenantKeyPrefix}/seal/`)).toBe(true);
+    });
+
+    it('saves the school paper and returns seal and per-signatory signature links', async () => {
+      flagOn();
+      mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
+      const result = await service.updateBranding(SCHOOL_ID, paper, mockContext);
+      expect(result.branding).toMatchObject(paper);
+      expect(result.urls?.seal).toContain(sealKey);
+      expect(result.urls?.signatories).toEqual({ 'exam-controller': expect.stringContaining(examSignKey) });
+    });
+
+    it('refuses a signatory signature from another tenant', async () => {
+      flagOn();
+      mockDynamoDBClient.getItem.mockResolvedValue(mockSchoolWithoutBranding);
+      const forged = { signatories: [{ id: 'x', role: 'other' as const, signatureS3Key: 'tenants/other/schools/s/branding/signature/a.png' }] };
+      await expect(service.updateBranding(SCHOOL_ID, forged, mockContext)).rejects.toThrow(/signatories\.x\.signatureS3Key/);
+      expect(mockDynamoDBClient.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('keeps the other links when one signature cannot be signed', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ ...mockSchoolWithoutBranding, branding: paper });
+      mockS3Presigner.presignGet.mockImplementation((_jwt: string, key: string) =>
+        key === examSignKey ? Promise.reject(new Error('boom')) : Promise.resolve(`https://s/${key}`));
+      const result = await service.getBranding(SCHOOL_ID, mockContext);
+      expect(result.urls).toEqual({ seal: `https://s/${sealKey}` });
+    });
+
+    it('validates the request shape: unique signatory ids, id pattern, at most 3 header lines', () => {
+      expect(updateBrandingRequestSchema.safeParse(paper).success).toBe(true);
+      const twice = { signatories: [{ id: 'a', role: 'principal' }, { id: 'a', role: 'accountant' }] };
+      expect(updateBrandingRequestSchema.safeParse(twice).success).toBe(false);
+      expect(updateBrandingRequestSchema.safeParse({ signatories: [{ id: 'Exam Controller', role: 'other' }] }).success).toBe(false);
+      const four = { headerLines: [1, 2, 3, 4].map((n) => ({ text: `line ${n}` })) };
+      expect(updateBrandingRequestSchema.safeParse(four).success).toBe(false);
+      expect(updateBrandingRequestSchema.safeParse({ typeface: 'comic' }).success).toBe(false);
     });
   });
 });

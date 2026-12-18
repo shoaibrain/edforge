@@ -19,6 +19,7 @@ export * from './people-audit.schema';
 export * from './user-timeline.schema';
 export * from './session.schema';
 export * from './academic-year.schema';
+export * from './rollover-run.schema';
 export * from './department.schema';
 // Sprint E.1.1 — ReportingSnapshot for CEHRD IEMIS Flash I/II + future external authorities
 export * from './reporting-snapshot.schema';
@@ -66,3 +67,4 @@ export * from '../../identity/country-config';
 
 // Field Governance
 export * from '../../identity/field-governance';
+export * from './pdf-template.schema';

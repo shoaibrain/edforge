@@ -8,6 +8,8 @@ import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { passportJwtSecret } from 'jwks-rsa';
 import { AuthConfig } from './auth-config';
 import { TenantContext, TenantTier, GlobalRole } from './tenant-context.interface';
+import { stableUserId } from './stable-user-id';
+import { updateLogContext } from '@app/logger';
 
 /**
  * JWT Cognito Payload Interface
@@ -21,6 +23,7 @@ interface CognitoJwtPayload {
   'custom:tenantTier': string;
   'custom:tenantName': string;
   'custom:userRole'?: string;
+  'custom:edforgeUserId'?: string;
   email: string;
   email_verified?: boolean | string;
   phone_number?: string;
@@ -138,7 +141,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     const context: TenantContext = {
-      userId: payload.sub,
+      userId: stableUserId(payload) ?? payload.sub,
       username: payload['cognito:username'],
       tenantId: payload['custom:tenantId'],
       tenantTier,
@@ -150,6 +153,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       appClientId: payload.aud,
     };
 
+    updateLogContext({ tenantId: context.tenantId, userId: context.userId });
     this.logger.debug(`JWT validated for user ${context.userId} in tenant ${context.tenantId}`);
     
     return context;

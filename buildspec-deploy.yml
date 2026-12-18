@@ -41,7 +41,7 @@ phases:
   pre_build:
     commands:
       - bash scripts/deploy/codebuild-run.sh emulation
-      - npm ci --ignore-scripts --no-audit --no-fund
+      - if [ "$MODE" != "inspect" ]; then npm ci --ignore-scripts --no-audit --no-fund --prefer-offline; fi
       - bash scripts/deploy/codebuild-run.sh packages
 
   build:
@@ -58,6 +58,11 @@ phases:
       - RETEST_FAILURES="$(bash scripts/deploy/codebuild-run.sh retest-failures)" && export RETEST_FAILURES
       - PUBLISH_FAILURE="$(bash scripts/deploy/codebuild-run.sh publish-failure)" && export PUBLISH_FAILURE
       - INSPECT_RESULT="$(bash scripts/deploy/codebuild-run.sh inspect-result)" && export INSPECT_RESULT
+
+# Reused only when the next build lands on the same host soon after (local cache, no storage cost).
+cache:
+  paths:
+    - '/root/.npm/**/*'
 
 # Kept 30 days in the runner's artifact bucket for byte-level comparisons.
 artifacts:

@@ -229,7 +229,7 @@ describe('invoiceResponseSchema — EPIC-FB agreement provenance + derived isOve
     studentAccountId: '919ebb1d-5b1e-426b-8baf-e397105e2da1',
     studentId: '80095d95-3ecf-44c7-bddb-2d9f1876357a',
     studentName: 'Aastha Uraw',
-    schoolId: '4209e3d8-d2e2-4e0e-9961-790341c264f4',
+    schoolId: '11111111-1111-4111-8111-000000000009',
     schoolName: 'Espresso English Academy',
     academicYear: 'S1Test-2026-05-',
     lineItems: [
