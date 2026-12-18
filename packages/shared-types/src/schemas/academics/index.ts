@@ -54,6 +54,9 @@ export * from './promotion-evaluation.schema';
 // EPIC-FB Sprint FB-1 — FamilyGroup (sibling linkage for family billing)
 export * from './family.schema';
 
+// #1948 — tags and saved groups
+export * from './people-tags.schema';
+
 // Sprint D.3 — ExternalAssessment family (foundation)
 export * from './external-exam-shared.schema';
 export * from './rubric-category.schema';

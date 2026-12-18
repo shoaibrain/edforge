@@ -184,6 +184,8 @@ export class StudentsController {
     @Query('absentToday') absentToday?: string,
     @Query('backToday') backToday?: string,
     @Query('feeOverdue') feeOverdue?: string,
+    @Query('tagId') tagId?: string,
+    @Query('groupId') groupId?: string,
   ): Promise<StudentListResponseDto> {
     if (feeOverdue !== undefined && feeOverdue !== '') {
       throw new BadRequestException({
@@ -256,7 +258,7 @@ export class StudentsController {
       context,
       limit ? parseInt(limit, 10) : 50,
       cursor,
-      { gradeLevel, status, search, sort: sorted?.data, ...(sectionId && { sectionId }), ...(absentToday === 'true' && { absentToday: true }), ...(backToday === 'true' && { backToday: true }) },
+      { gradeLevel, status, search, sort: sorted?.data, ...(sectionId && { sectionId }), ...(absentToday === 'true' && { absentToday: true }), ...(backToday === 'true' && { backToday: true }), ...(tagId && { tagId }), ...(groupId && { groupId }) },
       {
         linkedOnly: linked === 'true',
         withTotal: total === 'true',

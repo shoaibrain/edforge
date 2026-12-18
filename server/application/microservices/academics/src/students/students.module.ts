@@ -50,6 +50,7 @@ import { SharedContactsService } from './shared-contacts';
 import { SharedContactsController } from './shared-contacts.controller';
 import { ImportMappingsService } from './import-mappings';
 import { ImportMappingsController } from './import-mappings.controller';
+import { PeopleTagsModule } from '../people-tags/people-tags.module';
 import { ImportUndoService } from './import-undo.service';
 
 @Module({
@@ -60,6 +61,8 @@ import { ImportUndoService } from './import-undo.service';
     forwardRef(() => AttendanceModule),
     forwardRef(() => SectionsModule),
     forwardRef(() => GradesModule),
+    // #1948 — tag and group filters on the student list.
+    PeopleTagsModule,
   ],
   controllers: [StudentsController, StudentTimelineController, GuardianDirectoryController, AdmissionsController, SharedContactsController, ImportMappingsController, StudentDocumentsController, GuardianConsentController, InquiriesController],
   providers: [
