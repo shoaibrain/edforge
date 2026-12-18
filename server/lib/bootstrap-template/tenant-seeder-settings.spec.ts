@@ -81,9 +81,20 @@ describe('seeder SETTINGS write (CORE-13.B07)', () => {
     expect(settingsItem!.regional).toHaveProperty('M');
     expect(settingsItem!.regional).not.toHaveProperty('S');
     expect(settingsItem!.branding).toEqual({ M: { organizationName: { S: 'Test School' } } });
-    expect(settingsItem!.policies).toEqual({ M: { defaultAttendancePolicy: { S: 'daily_presence' } } });
+    expect(settingsItem!.policies).toEqual({ M: { defaultAttendancePolicy: { S: 'per_section_granular' } } });
     const regionalMap = settingsItem!.regional.M as Record<string, Record<string, unknown>>;
     expect(regionalMap.defaultTimezone).toEqual({ S: 'America/New_York' });
     expect(regionalMap.enableDualDateDisplay).toEqual({ BOOL: false });
   });
+
+  it.each([['PABSON', 'daily_presence'], ['GENERIC', 'per_section_granular'], ['', 'per_section_granular']])(
+    'the default attendance policy follows the archetype (%p -> %s)',
+    async (archetype, expected) => {
+      let item: Record<string, Record<string, unknown>> | undefined;
+      await handlerWith(async (c) => { if (keyOf(c) === 'SETTINGS#WORKSPACE') item = c.input.Item as unknown as Record<string, Record<string, unknown>>; return {}; })(
+        { detail: { ...event.detail, archetype } },
+      );
+      expect(item!.policies).toEqual({ M: { defaultAttendancePolicy: { S: expected } } });
+    },
+  );
 });
