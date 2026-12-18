@@ -156,6 +156,24 @@ Group (PK tenantId, SK GROUP#{schoolId}#{groupId})                   no GSI
 
 A person's tags are a base-table `begins_with` on `TAG_ASSIGN#{schoolId}#{personType}#{personId}#`; a tag's holders are GSI1 `begins_with 'TAG_ASSIGN#{tagId}#'`. `TAG#` is not a prefix of `TAG_ASSIGN#`, and no existing GSI1 sort key starts with `TAG`. Rule groups are resolved on read (the school's `STUDENT#` rows on GSI1, plus the named tags' holders and `SEC_ENROLL#` rosters), so membership is never fanned out into rows. A static group keeps at most 2,000 member ids in its own row (about 80 KB). Key builders: `EntityKeyBuilder.peopleTag` / `peopleTagAssignment` / `peopleGroup` in `academics/src/common/entities/base.entity.ts`; key strings pinned by `people-tags/people-tags.spec.ts`.
 
+### **GSI1 overload — Parent-teacher meetings (#1779, academics table)**
+
+**No new GSI slot claimed.** One sort-key prefix on GSI1 under the school partition, and two base-table-only row shapes.
+
+Use case: "the school's meeting days from a date" — drives `GET /academics/ptm`.
+
+```
+Meeting day (PK tenantId, SK PTM#{schoolId}#{ptmId}):
+  gsi1pk = TENANT#{tid}#SCHOOL#{schoolId}
+  gsi1sk = PTM#{date}#{ptmId}   (re-keyed when the date changes)
+```
+
+The list queries `gsi1sk BETWEEN PTM#{from} AND PTM#~` (from defaults to 90 days back), capped at 10 pages with `partial`.
+
+`PTM_SLOT#{schoolId}#{ptmId}#{teacherUserId}#{HH:MM}` and the booking lock `PTM_BOOKING#{schoolId}#{ptmId}#{teacherUserId}#{studentId}` populate **no GSI**: a meeting's slots are one base prefix query (a teacher's, a longer prefix), and the lock exists only for the booking transaction's `attribute_not_exists` (one slot per teacher per child), deleted on cancel. `PTM_SLOT#` and `PTM_BOOKING#` are base sort keys, so `PTM#`-prefixed GSI1 reads never meet them.
+
+Non-pollution: no academics GSI1 consumer reads the school partition without a sort-key condition, and none uses a prefix that `PTM#` matches.
+
 ### **GSI1 overload — StudentLeave (#1778, academics table)**
 
 **No new GSI slot claimed.** A guardian's leave request for a student is base-table `STUDENT_LEAVE#{schoolId}#{studentId}#{leaveId}` and, on GSI1, `gsi1pk = TENANT#{tid}#SCHOOL#{sid}` with `gsi1sk = STUDENT_LEAVE#{fromDate}#{leaveId}`. The school's leave queue reads `gsi1sk BETWEEN STUDENT_LEAVE#{from - 30 days} AND STUDENT_LEAVE#{to}~` (a request lasts at most 31 days) and filters overlap and status after the read. Non-pollution: student rows sort as `STUDENT#…`, so no `begins_with 'STUDENT#'` read matches `STUDENT_LEAVE#`.
