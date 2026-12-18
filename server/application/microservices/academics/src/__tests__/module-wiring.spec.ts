@@ -30,6 +30,7 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
@@ -123,7 +124,6 @@ import { SectionAttendanceModule } from '../section-attendance/section-attendanc
 import { SectionAttendanceService } from '../section-attendance/section-attendance.service';
 import { ClassworkModule } from '../classwork/classwork.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
-import { HttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { ApprovalsInboxService } from '../approvals/approvals-inbox.service';
 import { ApprovalsNudgesService } from '../approvals/approvals-nudges.service';
@@ -165,6 +165,9 @@ import { SharedContactsService } from '../students/shared-contacts';
 import { ContactsService } from '../students/contacts/contacts.service';
 import { SharedContactsController } from '../students/shared-contacts.controller';
 import { ImportMappingsService } from '../students/import-mappings';
+import { ImportUndoService } from '../students/import-undo.service';
+import { IemisImportJobsService } from '../students/iemis-import-jobs.service';
+import { HttpClientModule, HttpClientService } from '@app/http-client';
 import { ImportMappingsController } from '../students/import-mappings.controller';
 import { InquiriesController } from '../inquiries/inquiries.controller';
 import { InquiriesService } from '../inquiries/inquiries.service';
@@ -223,6 +226,9 @@ const consumerModules = [
   // ACAD-S9 — messaging; audited sends, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: MessagingModule, name: 'MessagingModule' },
+  // #1779 — parent-teacher meetings; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: PtmModule, name: 'PtmModule' },
   // #1778 — guardian forms; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: GuardianFormsModule, name: 'GuardianFormsModule' },
@@ -368,6 +374,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'FamiliesModule' &&
         m.name !== 'StandardsModule' &&
         m.name !== 'MessagingModule' &&
+        m.name !== 'PtmModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&
         m.name !== 'DevicesModule' &&
@@ -680,6 +687,16 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(StudentsModule)).toContain(ImportMappingsService);
       expect(Reflect.getMetadata('controllers', StudentsModule)).toContain(ImportMappingsController);
       expect(Reflect.getMetadata('design:paramtypes', ImportMappingsService)).toEqual([DynamoDBClientService]);
+    });
+  });
+
+  describe('ImportUndoService wiring (#1939)', () => {
+    it('StudentsModule provides ImportUndoService and every provider it needs', () => {
+      const providers = getModuleProviders(StudentsModule);
+      expect(providers).toContain(ImportUndoService);
+      expect(Reflect.getMetadata('design:paramtypes', ImportUndoService)).toEqual([DynamoDBClientService, IemisImportJobsService, StudentsService, HttpClientService]);
+      expect(providers).toEqual(expect.arrayContaining([DynamoDBClientService, IemisImportJobsService, StudentsService]));
+      expect(Reflect.getMetadata('imports', StudentsModule)).toContain(HttpClientModule);
     });
   });
 
