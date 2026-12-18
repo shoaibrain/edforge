@@ -38,6 +38,8 @@ export interface IssuedDocumentEntity extends BaseEntity {
   duplicateOf?: string;
   duplicateNumber?: number;
   reissueReason?: string;
+  /** A grade-sheet: the published result card it prints (the class batch skips a card already printed). */
+  resultCardId?: string;
   /** On an original: how many duplicates exist. */
   duplicates?: number;
   status: Status;
@@ -220,7 +222,7 @@ export class IssuedDocumentsService {
       const serialNumber = formatSerial(body.documentType, year, next, look.template.numbering);
       const content = this.content(student, body, serialNumber, issuedOn, printed);
       const mark = verifiable ? await this.verify.mark(issuedDocumentId, content) : undefined;
-      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn }, issuedDocumentId, mark);
+      const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn, ...(body.documentType === 'grade_sheet' && body.resultCardId && { resultCardId: body.resultCardId }) }, issuedDocumentId, mark);
       if (mark) {
         // Indexed before the commit, so a paper that exists always verifies; an issue that fails removes it again.
         await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash });
@@ -424,7 +426,7 @@ export class IssuedDocumentsService {
   /** Renders and stores the PDF; returns the row to write (not yet written). */
   private async store(
     schoolId: string, studentId: string, documentType: IssuedDocumentType, content: IssuedPaperContent, look: Look, context: RequestContext,
-    fields: { serialNumber: string; issuedOn: string; duplicateOf?: string; duplicateNumber?: number; reissueReason?: string },
+    fields: { serialNumber: string; issuedOn: string; duplicateOf?: string; duplicateNumber?: number; reissueReason?: string; resultCardId?: string },
     issuedDocumentId: string = randomUUID(),
     mark?: { url: string; contentHash: string },
   ): Promise<IssuedDocumentEntity> {
