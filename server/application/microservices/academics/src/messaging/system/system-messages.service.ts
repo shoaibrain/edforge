@@ -104,7 +104,7 @@ export class SystemMessageError extends Error {
 
 const SOURCE_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/;
 const LINK_RE = /^\/(?!\/)[A-Za-z0-9\-._~/?=&%#]{0,300}$/;
-const ALLOWED_PARTIES = /^(guardian|student|staff):/;
+const ALLOWED_PARTIES = /^(guardian|student|staff|family):/;
 const SEND_ID_RE = /^[0-9a-f]{32}$/;
 
 /** The send's id: the same (tenant, school, source, dedupeKey) always gives the same id. */
@@ -132,9 +132,10 @@ export function validateSystemMessage(input: SystemMessageInput): void {
   const recipients = input.recipients ?? [];
   if (recipients.length === 0) bad('SYSTEM_MESSAGE_NO_RECIPIENTS', 'at least one recipient');
   if (new Set(recipients).size > MAX_FANOUT_RECIPIENTS) bad('SYSTEM_MESSAGE_TOO_MANY_RECIPIENTS', `at most ${MAX_FANOUT_RECIPIENTS} recipients`);
-  if (!recipients.every((r) => isPartyKey(r) && ALLOWED_PARTIES.test(r))) bad('SYSTEM_MESSAGE_RECIPIENT_INVALID', 'recipients must be guardian:, student: or staff: party keys');
+  if (!recipients.every((r) => isPartyKey(r) && ALLOWED_PARTIES.test(r))) bad('SYSTEM_MESSAGE_RECIPIENT_INVALID', 'recipients must be guardian:, student:, staff: or family: party keys');
   const channels = input.channels ?? ['in_app'];
   if (channels.length === 0 || !channels.every((c) => (SYSTEM_MESSAGE_CHANNELS as readonly string[]).includes(c))) bad('SYSTEM_MESSAGE_CHANNEL_INVALID', 'channels are in_app, push or whatsapp');
+  if (recipients.some((r) => r.startsWith('family:')) && channels.some((c) => c !== 'whatsapp')) bad('SYSTEM_MESSAGE_FAMILY_WHATSAPP_ONLY', 'a family: recipient can only be reached on whatsapp');
 }
 
 function cancelledByCondition(err: unknown): boolean {
@@ -245,6 +246,7 @@ export class SystemInboxAdapter implements ChannelAdapter {
 
   async deliver(target: DeliveryTarget): Promise<ChannelOutcome> {
     if (!target.sendRef.startsWith('send:')) return { status: 'skipped', reason: 'not_a_system_message' };
+    if (target.party.startsWith('family:')) return { status: 'skipped', reason: 'whatsapp_only' };
     const sendId = target.sendRef.slice('send:'.length);
     const deliveredAt = this.now().toISOString();
     const row: SystemInboxEntity = {
