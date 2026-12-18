@@ -1289,7 +1289,7 @@ export class IdentityClientService {
   async getSchoolConfiguration(
     schoolId: string,
     context: RequestContext,
-  ): Promise<{ startTime?: string; endTime?: string; schoolDays?: number[]; periodDuration?: number; attendancePolicy?: AttendancePolicy; attendanceBacklogDays?: number } | null> {
+  ): Promise<{ startTime?: string; endTime?: string; schoolDays?: number[]; periodDuration?: number; attendancePolicy?: AttendancePolicy; attendanceBacklogDays?: number; features?: { studentSelfPhotoUpload?: boolean } } | null> {
     try {
       const response = await this.httpClient.get<any>(
         `${this.identityServiceUrl}/schools/${schoolId}/configuration`,

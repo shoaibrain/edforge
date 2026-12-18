@@ -154,6 +154,33 @@ export class StudentDocumentsService {
     if (!canUploadDocument(studentDocumentCatalogId(body.documentType), [actor.role])) {
       throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot add this kind of document', meta: { documentType: body.documentType } });
     }
+    return this.store(client, schoolId, studentId, body, context);
+  }
+
+  /**
+   * #1777 — a student adding their own profile photo. The caller (the self
+   * photo service) has already proved the caller is that student and the
+   * school setting and age allow it; this still refuses any other type.
+   */
+  async addOwnPhoto(schoolId: string, studentId: string, body: AddStudentDocumentDto, context: RequestContext): Promise<AddStudentDocumentResponseDto> {
+    if (body.documentType !== 'photo') {
+      throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Students may upload only their own profile photo', meta: { documentType: body.documentType } });
+    }
+    return this.store(await this.dynamoDb.getClient(context.tenantId, context.jwtToken), schoolId, studentId, body, context);
+  }
+
+  /** Settles a self-uploaded photo; refuses any document that is not a photo. */
+  async completeOwnPhoto(schoolId: string, studentId: string, documentId: string, context: RequestContext): Promise<StudentDocumentResponseDto> {
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const doc = await this.load(client, schoolId, studentId, documentId, context);
+    if (doc.documentType !== 'photo') {
+      throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Students may complete only their own profile photo', meta: { documentType: doc.documentType } });
+    }
+    if (doc.status === 'ready') return dto(doc);
+    return dto(await this.settle(client, doc, context));
+  }
+
+  private async store(client: DynamoDBDocumentClient, schoolId: string, studentId: string, body: AddStudentDocumentDto, context: RequestContext): Promise<AddStudentDocumentResponseDto> {
     const entity = this.newDocument(schoolId, studentId, body, context);
     const uploadUrl = await this.storage.uploadUrl(context.jwtToken, entity.storageKey, entity.fileType, entity.fileSize);
     await this.dynamoDb.putItem(client, entity, 'attribute_not_exists(entityKey)');
