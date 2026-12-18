@@ -654,6 +654,21 @@ describe('reports-staging bucket — IEMIS staging expiry (cost-redesign C3.11)'
   });
 });
 
+describe('pdf-assets bucket — profile photo uploads expire (#1777)', () => {
+  it('expires only the photo-upload/ prefix after a day, noncurrent versions and delete markers included', () => {
+    const t = synth();
+    const buckets = Object.values(t.findResources('AWS::S3::Bucket')).filter((b) => String(b.Properties.BucketName ?? '').includes('edforge-pdf-assets'));
+    expect(buckets).toHaveLength(1);
+    const rules = buckets[0].Properties.LifecycleConfiguration.Rules as Array<Record<string, unknown>>;
+    expect(rules).toHaveLength(2);
+    expect(rules.every((r) => r.Prefix === 'photo-upload/' && r.Status === 'Enabled')).toBe(true);
+    expect(rules.find((r) => r.Id === 'expire-photo-uploads-1d')).toEqual(expect.objectContaining({
+      ExpirationInDays: 1, NoncurrentVersionExpiration: { NoncurrentDays: 1 }, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+    }));
+    expect(rules.find((r) => r.Id === 'clear-photo-upload-delete-markers')).toEqual(expect.objectContaining({ ExpiredObjectDeleteMarker: true }));
+  });
+});
+
 describe('job janitors — cost-redesign Sprint 8 (sparse running-jobs index)', () => {
   const t = synth();
   const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{

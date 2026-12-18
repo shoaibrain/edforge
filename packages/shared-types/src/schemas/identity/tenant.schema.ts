@@ -278,6 +278,10 @@ export const workspaceSettingsResponseSchema = z.object({
   features: featureFlagsSchema.optional(),
   isLocked: z.boolean().default(false),
   lockReason: z.string().optional(),
+  /** #1569 BA3: when the workspace first locked (kept across a support unlock). */
+  firstLockedAt: z.string().optional(),
+  /** #1569 BA3: the school year whose activation first locked it. */
+  firstLockedBy: z.object({ schoolId: z.string(), yearId: z.string() }).optional(),
   /**
    * Present when `isLocked=true`. Enumerates every (school, active-year)
    * pair currently blocking edits to data-integrity-critical regional
@@ -293,6 +297,13 @@ export const workspaceSettingsResponseSchema = z.object({
    * undeployed features on internal tenants without shipping a tenant-id list.
    */
   isInternalTenant: z.boolean().optional(),
+  /**
+   * Set by `GET /tenants/my/settings?include=switches` only (#2200 decision
+   * 5): each runtime `acad*` feature switch, true when it is on for the
+   * caller's tenant. A switch missing from the map reads as off (academics'
+   * half is omitted when academics does not answer).
+   */
+  featureSwitches: z.record(z.string(), z.boolean()).optional(),
   createdAt: isoDateSchema,
   updatedAt: isoDateSchema,
 });

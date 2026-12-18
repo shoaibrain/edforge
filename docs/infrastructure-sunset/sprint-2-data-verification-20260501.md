@@ -1,7 +1,7 @@
 ---
 title: Sprint 2 — Pilot Data Verification (T2.2)
 date: 2026-05-01
-account: 257526644020 (ap-south-1, prod)
+account: 000000000000 (ap-south-1, prod)
 purpose: Confirm production tables hold real pilot tenant data before any Sprint 2/5/6 protection or optimization deploy lands.
 ---
 
@@ -15,9 +15,9 @@ The audit assumed pilot tenant rows in `edforge-identity-basic` would carry an e
 
 | tenantId (UUID) | entityKey | Status |
 |---|---|---|
-| `fc9ea1c1-1cc2-45b3-b8c4-7e953e8e30d7` | `SETTINGS#WORKSPACE` | Active |
-| `04ce4a00-c39a-4185-afd4-6e764ef44647` | `SETTINGS#WORKSPACE` | Active |
-| `34f49822-ae1d-4188-95f0-04e14bc6c662` | `SETTINGS#WORKSPACE` | Active |
+| `11111111-1111-4111-8111-00000000001a` | `SETTINGS#WORKSPACE` | Active |
+| `11111111-1111-4111-8111-000000000002` | `SETTINGS#WORKSPACE` | Active |
+| `11111111-1111-4111-8111-000000000006` | `SETTINGS#WORKSPACE` | Active |
 
 # Item-count baseline (from snapshot doc)
 

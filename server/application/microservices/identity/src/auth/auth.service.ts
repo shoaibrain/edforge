@@ -26,6 +26,7 @@ import {
 } from '../common/entities/session.entity';
 import { User, UserPreferences, createDefaultPreferences } from '../common/entities/user.entity';
 import { normaliseEmail, recordCoreMetric } from '@app/common-utils';
+import { STABLE_USER_ID_CLAIM } from '@app/auth';
 import { syncAccountEmail } from '../users/email-change';
 import { RoleAssignment, EntityKeyBuilder, GSIKeyBuilder, RequestContext } from '../common/entities';
 import type {
@@ -284,7 +285,7 @@ export class AuthService {
     }, {} as Record<string, string>) || {};
 
     // Extract user info from Cognito (always available)
-    const userId = userAttributes['sub'] || context.userId;
+    const userId = userAttributes[STABLE_USER_ID_CLAIM] || userAttributes['sub'] || context.userId;
     // CORE-13.B08 (DATA-13) — the stored form is trimmed and lower-cased.
     const email = normaliseEmail(userAttributes['email'] || context.email) ?? '';
     const firstName = userAttributes['given_name'] || '';

@@ -496,8 +496,9 @@ const coveredFeeTypesSchema = z
  * partial payments against that one invoice, and the duplicate-billing
  * guard blocks any second agreement-priced invoice for the same
  * (agreementId, studentId) regardless of billingPeriod label.
+ * Not `term` (#1515): agreements do not bill per school term.
  */
-const agreementBillingFrequencySchema = feeFrequencyEnum;
+const agreementBillingFrequencySchema = feeFrequencyEnum.exclude(['term']);
 
 // ============================================================================
 // RESPONSE
@@ -534,6 +535,11 @@ export const billingAgreementResponseSchema = z
     /** FIN-AG.9 — chain position of the terms: 1 at activation, +1 per financial re-version; a title edit keeps it. */
     termsVersion: z.number().int().min(1).optional(),
     notes: z.string().optional(),
+    /** #1489 — a version replaced by a change from a later date still prices bills up to this day. */
+    pricesUntil: z.string().optional(),
+    /** #1489 — the earlier version that prices bills up to `predecessorPricesUntil`, before this one starts. */
+    predecessorId: uuidSchema.optional(),
+    predecessorPricesUntil: z.string().optional(),
 
     // P1d — `isActive` (soft-delete flag) is intentionally NOT in the
     // response DTO. It stays on the entity + filter schemas; soft-deleted
@@ -572,7 +578,7 @@ export const createBillingAgreementSchema = z
     terms: agreementTermsSchema,
     coveredFeeTypes: coveredFeeTypesSchema,
     billingFrequency: agreementBillingFrequencySchema,
-    currency: currencyEnum.default('NPR'),
+    currency: currencyEnum.optional(),
     effectiveFrom: dateSchema,
     effectiveTo: dateSchema,
     notes: z.string().max(500).optional(),
@@ -618,6 +624,8 @@ export const updateBillingAgreementSchema = z
     effectiveFrom: dateSchema.optional(),
     effectiveTo: dateSchema.optional(),
     notes: z.string().max(500).optional(),
+    /** #1489 — required when an in-force agreement's new terms start on a later `effectiveFrom`; kept in the audit trail. */
+    reason: z.string().trim().min(1).max(500).optional(),
     version: z.number().int().min(1),
     acknowledgeDateWarning: acknowledgeDateWarningSchema,
   })

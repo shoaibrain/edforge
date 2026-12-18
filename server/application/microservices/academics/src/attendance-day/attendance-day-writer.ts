@@ -59,6 +59,12 @@ export interface DayWriteRow {
    * before versions were carried.
    */
   expectedVersion?: number | 'any';
+  /**
+   * #1934: `scan` for a scan station's mark. A scan never changes a mark that
+   * is already there (a person's mark, or an earlier scan with its time);
+   * a person's save over a scanned mark removes `source`.
+   */
+  source?: 'scan';
 }
 
 export interface DayWriteRequest {
@@ -101,6 +107,8 @@ export function payloadHash(req: Pick<DayWriteRequest, 'schoolId' | 'sectionId' 
   const canonical = JSON.stringify([
     req.schoolId, req.sectionId, req.date, row.studentId, row.op,
     row.status ?? null, row.reason?.trim() || null, row.note ?? null, row.expectedVersion ?? 0, row.checkInTime ?? null,
+    // Appended only for a scan, so the hash of every other save (and its stored mutation record) is unchanged.
+    ...(row.source ? [row.source] : []),
   ]);
   return createHash('sha256').update(canonical).digest('hex');
 }
@@ -276,7 +284,7 @@ export class AttendanceDayWriter {
     if (row.expectedVersion !== 'any' && (row.expectedVersion ?? 0) !== current) {
       return refuse({ studentId: row.studentId, result: 'conflict', code: 'ATTENDANCE_VERSION_CONFLICT', currentVersion: current });
     }
-    if ((row.op === 'clear' && !mark) || (row.op === 'set' && mark && sameMark(mark, row))) {
+    if ((row.op === 'clear' && !mark) || (row.op === 'set' && mark && (row.source === 'scan' || sameMark(mark, row)))) {
       return refuse({ studentId: row.studentId, result: 'unchanged', version: current, ownerSectionId: day?.ownerSectionId });
     }
 
@@ -313,6 +321,7 @@ export class AttendanceDayWriter {
         status: row.status!, courseName: section.courseName, academicYearId: req.academicYearId,
         studentName: row.studentName, checkInTime: row.checkInTime, note: row.note, reason: row.reason?.trim() || undefined, ...edfi!,
         ...(recordedContext ? { recordedContext } : {}),
+        ...(row.source ? { source: row.source } : {}),
         recordedBy: context.userId, createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
       } as never);
       items.push({ Put: { TableName: table, Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } });
@@ -324,9 +333,10 @@ export class AttendanceDayWriter {
           Key: { tenantId: t, entityKey: markKey },
           UpdateExpression: 'SET #status = :status, note = :note, reason = :reason, checkInTime = :cit, attendanceEventCategory = :aec, '
             + 'educationalEnvironment = :ee, attendanceEventReason = :aer, updatedAt = :now, updatedBy = :by, #version = :next'
-            + (row.studentName ? ', studentName = :name' : '') + (!mark.academicYearId && req.academicYearId ? ', academicYearId = :year' : ''),
+            + (row.studentName ? ', studentName = :name' : '') + (!mark.academicYearId && req.academicYearId ? ', academicYearId = :year' : '')
+            + (mark.source ? ' REMOVE #source' : ''),
           ConditionExpression: markVersion.cond,
-          ExpressionAttributeNames: { '#status': 'status', '#version': 'version' },
+          ExpressionAttributeNames: { '#status': 'status', '#version': 'version', ...(mark.source && { '#source': 'source' }) },
           ExpressionAttributeValues: {
             ':status': row.status, ':note': row.note ?? null, ':reason': row.reason?.trim() || null,
             ':aec': edfi!.attendanceEventCategory, ':ee': edfi!.educationalEnvironment, ':aer': edfi!.attendanceEventReason ?? null,
@@ -386,7 +396,7 @@ export class AttendanceDayWriter {
         before: Object.fromEntries(Object.entries(mark!).filter(([k]) => k !== 'tenantId' && k !== 'entityKey' && !/^gsi\d+(pk|sk)$/.test(k))),
         mutationId,
       }
-      : { ...markEvent(req.schoolId, markKey, mark ?? undefined, { status: row.status, reason: row.reason?.trim() || undefined, note: row.note }), mutationId };
+      : { ...markEvent(req.schoolId, markKey, mark ?? undefined, { status: row.status, reason: row.reason?.trim() || undefined, note: row.note, source: row.source }), mutationId };
     return { items, events: [event], outcome };
   }
 }

@@ -114,6 +114,16 @@ exam-scores:enter | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 result-cards:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 result-cards:update | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 result-cards:publish | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+inquiries:view | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+inquiries:create | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+inquiries:edit | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+transport:view | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗
+transport:manage | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+transport:edit | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+library:view | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗
+library:manage | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
+library:edit | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗
+library:approve | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:view | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:create | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
 staff-assignments:edit | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗
