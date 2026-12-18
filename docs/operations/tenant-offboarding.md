@@ -73,6 +73,11 @@ If a service cannot read the offboarding record, it allows the write and logs
 that result. Such a write would miss the archive, which is why step 5 makes a
 fresh export just before deletion.
 
+Deletion also removes the school's public QR verify rows (`DOC_VERIFY#<id>` in
+the platform table, #1858 B4). The deprovisioner finds them from the school's
+`ISSUED_DOCUMENT#` rows before it deletes the academics partition, and each
+delete holds only if the row names this tenant.
+
 ## Deploy
 
 Code: `controlplane-stack` (the new function, the deprovisioner's gate, receipt
