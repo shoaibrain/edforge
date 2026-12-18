@@ -62,36 +62,6 @@ export class StudentIdService {
   }
 
   /**
-   * Check if a student unique ID already exists for a tenant.
-   */
-  async isUniqueIdTaken(
-    tenantId: string,
-    studentUniqueId: string,
-    jwtToken: string,
-  ): Promise<boolean> {
-    this.logger.debug(`isUniqueIdTaken: entry, studentUniqueId=${studentUniqueId}`);
-    const client = await this.dynamoDBClient.getClient(tenantId, jwtToken);
-
-    // Query all students and check studentNumber (in-memory for now)
-    // In production, would use a GSI on studentNumber
-    const result = await this.dynamoDBClient.queryGSI<any>(
-      client,
-      'GSI1',
-      `TENANT#${tenantId}`,
-      'STUDENT#',
-      'begins_with',
-      'studentNumber = :usi',
-      { ':usi': studentUniqueId },
-      undefined,
-      1,
-    );
-
-    const isTaken = result.items.length > 0;
-    this.logger.debug(`isUniqueIdTaken: result=${isTaken}`);
-    return isTaken;
-  }
-
-  /**
    * Build a school prefix from school code or ID.
    * Takes first 3-6 chars of school code, or generates from schoolId.
    */

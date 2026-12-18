@@ -300,7 +300,9 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     // Past-due DRAFT is never overdue exposure.
     expect(summary.overdue).toBe(0);
     expect(summary.invoicesByStatus.draft).toBe(2);
-    expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
+    expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
+    expect(summary.draftTotals.byRun.reduce((n, r) => n + r.count, 0)).toBe(2);
+    expect(summary.draftTotals.byRun.reduce((n, r) => n + r.amount, 0)).toBe(1500);
   });
 
   it('excludeDrafts=true explicitly → identical to the default', async () => {
@@ -308,7 +310,7 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
 
     expect(summary.totalInvoiced).toBe(2700);
     expect(summary.outstanding).toBe(2000);
-    expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
+    expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
   });
 
   it('excludeDrafts=false → drafts fold back into totalInvoiced + outstanding (draft-inclusive view)', async () => {
@@ -318,7 +320,7 @@ describe('DashboardService — FB-0.3(b) excludeDrafts (default TRUE) + draftTot
     expect(summary.outstanding).toBe(2000 + 1500);
     expect(summary.overdue).toBe(0);          // still never overdue exposure
     expect(summary.invoicesByStatus.draft).toBe(2);
-    expect(summary.draftTotals).toEqual({ count: 2, amount: 1500 });
+    expect(summary.draftTotals).toMatchObject({ count: 2, amount: 1500 });
   });
 
   it('the two excludeDrafts states are cached independently', async () => {
@@ -866,6 +868,41 @@ describe('DashboardService — monthlyCollections by school month', () => {
       expect(res.monthlyCollections).toEqual([
         { month: '2026-11', collected: 40, invoiced: 140, paymentCount: 2, startDate: '2026-11-01', endDate: '2026-11-30' },
       ]);
+    }
+  });
+});
+
+describe('DashboardService — #1501 lastYearSameDate', () => {
+  const rows = {
+    INVOICE: [
+      { invoiceId: 'old', academicYear: '2082-83', status: 'partially_paid', grandTotal: 1000, amountDue: 600, amountPaid: 400, dueDate: '2099-01-01', issuedDate: '2025-05-01', createdAt: '2025-05-01T00:00:00Z' },
+    ],
+    PAYMENT: [
+      { paymentId: 'p1', invoiceId: 'old', status: 'completed', gateway: 'cash', amount: 400, paidAt: '2025-06-01T05:00:00Z', createdAt: '2025-06-01T05:00:00Z' },
+    ],
+  } as Record<string, unknown[]>;
+
+  function build(getAcademicYears: jest.Mock) {
+    const ddb = makeMockDdb();
+    ddb.queryGSI.mockImplementation(async (...args: AnyArgs) => ({ items: rows[args[3] as string] ?? [], hasMore: false }));
+    const identity = { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu'), getAcademicYears };
+    return new DashboardService(ddb as never, identity as never);
+  }
+
+  it('compares this year with last year at the same point, and leaves it out when the years cannot be read', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-17T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const years = [
+        { yearId: 'y82', name: '2082-83', startDate: '2025-04-14', endDate: '2026-04-13' },
+        { yearId: 'y83', name: '2083-84', startDate: '2026-04-14', endDate: '2027-04-13' },
+      ];
+      const res = await build(jest.fn(async () => years)).getSummary(SCHOOL, CTX);
+      expect(res.lastYearSameDate).toEqual({ paidShare: 0.4, asOf: '2025-12-17', academicYear: '2082-83' });
+
+      const down = await build(jest.fn(async () => null)).getSummary(SCHOOL, CTX);
+      expect(down).not.toHaveProperty('lastYearSameDate');
+    } finally {
+      jest.useRealTimers();
     }
   });
 });

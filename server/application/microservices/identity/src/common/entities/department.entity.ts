@@ -9,7 +9,7 @@
 import {
   BaseEntity,
 } from './base.entity';
-import type { AttendancePolicy } from '@aibrains/shared-types';
+import type { AttendancePolicy, SchoolAttendanceCounting } from '@aibrains/shared-types';
 
 /**
  * Department entity stored in DynamoDB
@@ -63,6 +63,8 @@ export interface SchoolConfiguration extends BaseEntity {
   attendancePolicy?: AttendancePolicy;
   /** #1628 R4B-4: school days before today checked for missing attendance. */
   attendanceBacklogDays?: number;
+  /** #1791: how excused absences and half days count for this school. */
+  attendanceCounting?: SchoolAttendanceCounting;
 
   // Schedule Settings
   schoolDays: number[];    // 0=Sun, 1=Mon, ... 6=Sat
@@ -149,6 +151,8 @@ export interface SchoolFeatures {
   studentPortal: boolean;
   /** Staff attendance (hajiri) in People; absent on rows made before it existed, which reads as off. */
   staffAttendance?: boolean;
+  /** #2200 (Q16): students aged 13–18 upload their own profile photo; absent reads as off. */
+  studentSelfPhotoUpload?: boolean;
 }
 
 /**

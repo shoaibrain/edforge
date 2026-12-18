@@ -12,6 +12,7 @@ describe('fee list import: reading the cells', () => {
     expect(importFeeType('Bus')).toBe('transport');
     expect(importFeeType('canteen')).toBeUndefined();
     expect(importFrequency('Yearly')).toBe('annual');
+    for (const w of ['Term', 'termly', 'Per term', 'terminal', 'each term']) expect(importFrequency(w)).toBe('term');
     expect(importFrequency('one-time')).toBe('one_time');
     expect(importFrequency('weekly')).toBeUndefined();
     expect(importGrades('Class 1; lkg, 1', GRADES)).toEqual({ grades: ['1', 'LKG'] });
@@ -71,7 +72,7 @@ describe('FeeStructuresService.importFees', () => {
     const identity = {
       getAcademicYears: jest.fn().mockResolvedValue('years' in over ? over.years : years),
       getSchoolDetails: jest.fn().mockResolvedValue('school' in over ? over.school : { enabledGradeLevels: GRADES }),
-      getWorkspaceSettings: jest.fn().mockResolvedValue({ regional: { defaultCurrency: 'NPR' } }),
+      getTenantCurrency: jest.fn().mockResolvedValue('NPR'),
       getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
     };
     const events = { publishFeeStructureCreated: jest.fn().mockResolvedValue(undefined) };

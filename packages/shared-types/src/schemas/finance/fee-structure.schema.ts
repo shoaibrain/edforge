@@ -72,6 +72,20 @@ export const feeStructureResponseSchema = z.object({
   isOverride: z.boolean().optional().default(false),
   dueDateRule: dueDateRuleSchema.optional().nullable(),
   enrollmentTypes: z.array(enrollmentTypeEnum).optional().default([]),
+  // #1512: prices the fee takes from later dates, in date order. A bill takes
+  // the last one whose date is on or before its period's first day (or its
+  // date, when it names no period); before the first, `amount` applies.
+  priceSchedule: z.array(z.object({
+    versionId: uuidSchema,
+    effectiveFrom: z.string(),
+    amount: amountSchema,
+    taxRate: z.number().min(0).max(100),
+    taxType: taxTypeEnum,
+  })).optional(),
+  // #1512: on the version a dated price change created, the fee whose price it changes.
+  scheduledForFeeStructureId: uuidSchema.optional(),
+  // #1512: the reason given for this version's price change.
+  changeReason: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -89,7 +103,7 @@ export const createFeeStructureSchema = z.object({
   academicYearId: uuidSchema,
   feeType: feeTypeEnum,
   amount: moneyAmount(),
-  currency: currencyEnum.default('NPR'),
+  currency: currencyEnum.optional(),
   taxRate: taxRateSchema,
   taxType: taxTypeEnum.default('none'),
   frequency: feeFrequencyEnum,
