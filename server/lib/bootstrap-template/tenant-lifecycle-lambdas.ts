@@ -215,7 +215,7 @@ export class TenantLifecycleLambdas extends Construct {
       ruleName: 'edforge-tenant-data-export',
       description: `${DATA_EXPORT_REQUESTED.detailType} → ${TENANT_OFFBOARDING_FUNCTION_NAME} (school-export)`,
       eventBus: bus,
-      eventPattern: { source: [DATA_EXPORT_REQUESTED.source], detailType: [DATA_EXPORT_REQUESTED.detailType] },
+      eventPattern: { source: [DATA_EXPORT_REQUESTED.source], detailType: [DATA_EXPORT_REQUESTED.detailType], account: [stack.account] },
       targets: [new targets.LambdaFunction(this.offboarding, {
         retryAttempts: 2,
         maxEventAge: cdk.Duration.minutes(15),

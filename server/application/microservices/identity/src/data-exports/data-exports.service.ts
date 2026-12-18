@@ -12,10 +12,14 @@
  * use the caller's tenant-vended (ABAC) credentials, so IAM keeps them inside
  * the caller's tenant: the platform read is bound by LeadingKeys and the
  * link can only sign keys under `tenants/<tenant>/data-export/`.
+ *
+ * Each request is first recorded as `DATA_EXPORT_REQUEST#<requestId>` in the
+ * caller's own identity partition; the export function builds only for a
+ * request it finds there.
  */
 import { HttpException, HttpStatus, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { GetCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -26,6 +30,9 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 export const DATA_EXPORT_REQUESTED = 'TenantDataExportRequested';
 export const DATA_EXPORT_COOLDOWN_MS = 24 * 3_600_000;
 export const DOWNLOAD_LINK_SECONDS = 600;
+/** Past the export function's 15-minute timeout: a `building` row this old is a killed run, shown as failed. Mirrors DATA_EXPORT_STALE_MINUTES. */
+export const DATA_EXPORT_STALE_MS = 20 * 60_000;
+export const DATA_EXPORT_REQUEST_PREFIX = 'DATA_EXPORT_REQUEST#';
 
 export interface DataExportRow {
   state: 'building' | 'ready' | 'failed';
@@ -60,15 +67,21 @@ export interface DataExportCaller {
   jwtToken: string;
 }
 
+/** The row's state as the school should see it: a `building` row past the stale limit is a run that died. */
+export function effectiveState(row: Pick<DataExportRow, 'state' | 'startedAt'>, now: Date): DataExportRow['state'] {
+  const stale = row.state === 'building' && new Date(row.startedAt).getTime() + DATA_EXPORT_STALE_MS < now.getTime();
+  return stale ? 'failed' : row.state;
+}
+
 /** When a new export may start after `row`, or null when it may start now. Mirrors the export function's condition. */
 export function cooldownUntil(row: Pick<DataExportRow, 'state' | 'startedAt'> | undefined, now: Date): string | null {
-  if (!row || row.state === 'failed') return null;
+  if (!row || effectiveState(row, now) === 'failed') return null;
   const until = new Date(row.startedAt).getTime() + DATA_EXPORT_COOLDOWN_MS;
   return until > now.getTime() ? new Date(until).toISOString() : null;
 }
 
 export interface DataExportDeps {
-  platformClient: (tenantId: string, jwtToken: string) => Promise<DynamoDBDocumentClient>;
+  tenantDb: (tenantId: string, jwtToken: string) => Promise<DynamoDBDocumentClient>;
   s3Client: (jwtToken: string) => Promise<S3Client>;
   eventBridge: () => EventBridgeClient;
   presign: typeof getSignedUrl;
@@ -84,7 +97,7 @@ export class DataExportsService {
   constructor(dynamoDBClient: DynamoDBClientService) {
     let bus: EventBridgeClient | undefined;
     this.deps = {
-      platformClient: (tenantId, jwt) => dynamoDBClient.getClient(tenantId, jwt),
+      tenantDb: (tenantId, jwt) => dynamoDBClient.getClient(tenantId, jwt),
       s3Client: async (jwt) => {
         const creds = JSON.parse(await new TokenVendingMachine(false).assumeRole(jwt, 900));
         return new S3Client({
@@ -107,7 +120,7 @@ export class DataExportsService {
   }
 
   private async readRow(caller: DataExportCaller): Promise<DataExportRow | undefined> {
-    const client = await this.deps.platformClient(caller.tenantId, caller.jwtToken);
+    const client = await this.deps.tenantDb(caller.tenantId, caller.jwtToken);
     const out = await client.send(new GetCommand({
       TableName: this.deps.env.PLATFORM_TABLE_NAME || 'edforge-platform-basic',
       Key: { pk: caller.tenantId, sk: 'DATA_EXPORT' },
@@ -126,12 +139,22 @@ export class DataExportsService {
     const busName = this.deps.env.EVENT_BUS_NAME;
     if (!busName) throw new InternalServerErrorException('EVENT_BUS_NAME is not set');
     const requestId = randomUUID();
+    const requestedAt = this.deps.now().toISOString();
+    const db = await this.deps.tenantDb(caller.tenantId, caller.jwtToken);
+    await db.send(new PutCommand({
+      TableName: this.deps.env.TABLE_NAME || 'edforge-identity-basic',
+      Item: {
+        tenantId: caller.tenantId, entityKey: `${DATA_EXPORT_REQUEST_PREFIX}${requestId}`, entityType: 'DATA_EXPORT_REQUEST',
+        requestId, requestedBy: caller.userId, requestedAt,
+      },
+      ConditionExpression: 'attribute_not_exists(entityKey)',
+    }));
     const out = await this.deps.eventBridge().send(new PutEventsCommand({
       Entries: [{
         EventBusName: busName,
         Source: IDENTITY_EVENT_SOURCE,
         DetailType: DATA_EXPORT_REQUESTED,
-        Detail: JSON.stringify({ tenantId: caller.tenantId, requestId, requestedBy: caller.userId, requestedAt: this.deps.now().toISOString() }),
+        Detail: JSON.stringify({ tenantId: caller.tenantId, requestId, requestedBy: caller.userId, requestedAt }),
       }],
     }));
     if (out.FailedEntryCount) throw new InternalServerErrorException('The export request was not accepted; try again.');
@@ -145,7 +168,7 @@ export class DataExportsService {
     if (!row) return { state: 'none' };
     const nextAllowedAt = cooldownUntil(row, now) ?? undefined;
     const base = { startedAt: row.startedAt, nextAllowedAt };
-    if (row.state !== 'ready') return { state: row.state, ...base };
+    if (row.state !== 'ready') return { state: effectiveState(row, now), ...base };
     const view = {
       ...base, readyAt: row.readyAt, expiresAt: row.expiresAt,
       sha256: row.sha256, bytes: row.bytes, rows: row.rows, documents: row.documents,
