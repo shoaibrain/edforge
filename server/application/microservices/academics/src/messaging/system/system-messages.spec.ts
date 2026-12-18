@@ -104,6 +104,15 @@ describe('SystemMessagesService.send', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('a sender may keep its message for fewer days, never more than the default', async () => {
+    const { svc, rows } = build();
+    flags('on', TENANT);
+    const short = await svc.send({ tenantId: TENANT }, input({ retentionDays: 90 }), NOW);
+    expect(rows.get(`SYS_MSG#${SCHOOL}#${short.sendId}`)!.ttl).toBe(Math.floor(NOW.getTime() / 1000) + 90 * 86_400);
+    const long = await svc.send({ tenantId: TENANT }, input({ dedupeKey: 'other', retentionDays: 9999 }), NOW);
+    expect(rows.get(`SYS_MSG#${SCHOOL}#${long.sendId}`)!.ttl).toBe(Math.floor(NOW.getTime() / 1000) + SYSTEM_MESSAGE_RETENTION_DAYS * 86_400);
+  });
+
   it('writes one message row and one fan-out item in one transaction, then dispatches', async () => {
     const { svc, ddb, rows, dispatch } = build();
     flags('on', TENANT);

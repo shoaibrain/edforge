@@ -31,6 +31,12 @@ describe('academic audit row (ACAD-1.B13)', () => {
     });
   });
 
+  it('carries a ttl only when the event asks for one', () => {
+    const now = new Date('2026-11-20T00:00:00.000Z');
+    expect(academicAuditRow(actor, event, now)).not.toHaveProperty('ttl');
+    expect(academicAuditRow(actor, { ...event, ttl: 1800000000 }, now).ttl).toBe(1800000000);
+  });
+
   it('gives a retried mutation the same key, and distinct mutations distinct keys', () => {
     const first = academicAuditRow(actor, { ...event, mutationId: 'm-1' });
     const retry = academicAuditRow(actor, { ...event, mutationId: 'm-1' }, new Date(Date.now() + 5000));
