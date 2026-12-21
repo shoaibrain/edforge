@@ -40,10 +40,13 @@ describe('visibleUsers', () => {
     );
   });
 
-  it('a teacher sees colleagues only: no parents, no students, no other school', () => {
-    expect(sorted(visibleUsers('teacher-a', roles({ [S1]: ['Teacher'] }), members, new Set()))).toEqual(
-      ['accountant', 'principal', 'teacher-b'],
-    );
+  it('a teacher sees colleagues only, coarsely: no parents, no students, no other school', () => {
+    const t = visibleUsers('teacher-a', roles({ [S1]: ['Teacher'] }), members, new Set());
+    expect([...t.entries()].sort()).toEqual([
+      ['accountant', 'coarse'],
+      ['principal', 'coarse'],
+      ['teacher-b', 'coarse'],
+    ]);
   });
 
   it('a colleague who hid their presence disappears for staff but not for the principal', () => {
@@ -72,9 +75,29 @@ describe('visibleUsers', () => {
     expect(sorted(visibleUsers('principal', roles({ [S1]: ['Principal'] }), members, hidden, asked))).toEqual(['parent', 'student', 'teacher-b']);
   });
 
-  it('a principal asking by id sees just those people, exactly', () => {
+  it('a principal or vice principal asking by id sees just those people, exactly', () => {
     const p = visibleUsers('principal', roles({ [S1]: ['Principal'] }), members, new Set(), new Set(['parent', 'teacher-a', 'other-school-teacher']));
     expect([...p.entries()].sort()).toEqual([['parent', 'exact'], ['teacher-a', 'exact']]);
+    const vp = visibleUsers('vp', roles({ [S1]: ['VicePrincipal'] }), members, new Set(), new Set(['teacher-a']));
+    expect([...vp.entries()]).toEqual([['teacher-a', 'exact']]);
+  });
+
+  it('keeps exact visibility when caller leads one shared school and teaches at another', () => {
+    const multiSchoolMembers: SchoolMember[] = [
+      { userId: 'dual-colleague', schoolId: S2, roles: ['Teacher'] },
+      { userId: 'dual-colleague', schoolId: S1, roles: ['Teacher'] },
+      { userId: 's1-only-colleague', schoolId: S1, roles: ['Teacher'] },
+    ];
+    const m = visibleUsers(
+      'caller',
+      roles({ [S1]: ['Teacher'], [S2]: ['Principal'] }),
+      multiSchoolMembers,
+      new Set(),
+    );
+    expect([...m.entries()].sort()).toEqual([
+      ['dual-colleague', 'exact'],
+      ['s1-only-colleague', 'coarse'],
+    ]);
   });
 
   it('a teacher cannot reach a portal user at a school where they do not teach', () => {
@@ -95,12 +118,16 @@ describe('UsersService.presence', () => {
   const seen = (mins: number) => new Date(Date.now() - mins * MIN).toISOString();
   const users = [
     { userId: 'admin', entityType: 'USER', lastSeenAt: seen(1) },
+    { userId: 'principal', entityType: 'USER', lastSeenAt: seen(3) },
+    { userId: 'vp', entityType: 'USER', lastSeenAt: seen(4) },
     { userId: 'teacher-a', entityType: 'USER', lastSeenAt: seen(2) },
     { userId: 'teacher-b', entityType: 'USER', lastSeenAt: seen(30), presenceHidden: true },
     { userId: 'accountant', entityType: 'USER' },
     { userId: 'parent', entityType: 'USER', lastSeenAt: seen(5) },
   ];
   const roleRows = [
+    { userId: 'principal', schoolId: S1, role: 'Principal', isActive: true },
+    { userId: 'vp', schoolId: S1, role: 'VicePrincipal', isActive: true },
     { userId: 'teacher-a', schoolId: S1, role: 'Teacher', isActive: true },
     { userId: 'teacher-b', schoolId: S1, role: 'Teacher', isActive: true },
     { userId: 'accountant', schoolId: S1, role: 'Accountant', isActive: true },
@@ -120,26 +147,59 @@ describe('UsersService.presence', () => {
   };
   const ctx = (userId: string) => ({ tenantId: T, userId, jwtToken: 'j' }) as never;
 
-  it('an admin sees every other user, with a band', async () => {
+  it('an admin sees every other user, with exact lastSeenAt and a band', async () => {
     const out = await svc().presence(ctx('admin'), true);
-    expect(out.items.map((i) => i.userId).sort()).toEqual(['accountant', 'parent', 'teacher-a', 'teacher-b']);
+    expect(out.items.map((i) => i.userId).sort()).toEqual(['accountant', 'parent', 'principal', 'teacher-a', 'teacher-b', 'vp']);
     expect(out.items.find((i) => i.userId === 'accountant')).toEqual({ userId: 'accountant', band: 'never' });
-    expect(out.items.find((i) => i.userId === 'teacher-a')?.band).toBe('today');
+    const ta = out.items.find((i) => i.userId === 'teacher-a');
+    expect(ta?.band).toBe('today');
+    expect(typeof ta?.lastSeenAt).toBe('string');
+    expect(ta?.coarse).toBeUndefined();
   });
 
-  it('a teacher sees staff colleagues who have not hidden, and no parents', async () => {
+  it('a principal and vice principal see exact lastSeenAt for school colleagues and hidden users', async () => {
+    const pOut = await svc().presence(ctx('principal'), false);
+    const ta = pOut.items.find((i) => i.userId === 'teacher-a');
+    expect(typeof ta?.lastSeenAt).toBe('string');
+    expect(ta?.coarse).toBeUndefined();
+    expect(pOut.items.some((i) => i.userId === 'teacher-b')).toBe(true);
+
+    const vpOut = await svc().presence(ctx('vp'), false);
+    const vpTa = vpOut.items.find((i) => i.userId === 'teacher-a');
+    expect(typeof vpTa?.lastSeenAt).toBe('string');
+    expect(vpTa?.coarse).toBeUndefined();
+  });
+
+  it('a teacher sees staff colleagues coarsely with lastSeenAt omitted, and no parents', async () => {
     const out = await svc().presence(ctx('teacher-a'), false);
-    expect(out.items.map((i) => i.userId)).toEqual(['accountant']);
+    expect(out.items.map((i) => i.userId).sort()).toEqual(['accountant', 'principal', 'vp']);
+    for (const item of out.items) {
+      expect('lastSeenAt' in item).toBe(false);
+      expect(item.coarse).toBe(true);
+    }
+    expect(out.items.find((i) => i.userId === 'principal')).toEqual({ userId: 'principal', band: 'today', coarse: true });
+    expect(out.items.find((i) => i.userId === 'accountant')).toEqual({ userId: 'accountant', band: 'never', coarse: true });
+  });
+
+  it('non-leader staff (accountant) also sees colleagues coarsely with lastSeenAt omitted', async () => {
+    const out = await svc().presence(ctx('accountant'), false);
+    const ta = out.items.find((i) => i.userId === 'teacher-a');
+    expect(ta).toEqual({ userId: 'teacher-a', band: 'today', coarse: true });
+    expect('lastSeenAt' in ta!).toBe(false);
   });
 
   it('a teacher asking for a parent by id gets a band, no time, flagged coarse', async () => {
     const out = await svc().presence(ctx('teacher-a'), false, ['parent']);
     expect(out.items).toEqual([{ userId: 'parent', band: 'today', coarse: true }]);
+    expect('lastSeenAt' in out.items[0]).toBe(false);
   });
 
-  it('a teacher asking for colleagues by id gets just those colleagues', async () => {
-    const out = await svc().presence(ctx('teacher-a'), false, ['accountant', 'teacher-b']);
-    expect(out.items.map((i) => i.userId)).toEqual(['accountant']);
+  it('a teacher asking for colleagues by id gets just those colleagues coarsely without lastSeenAt', async () => {
+    const out = await svc().presence(ctx('teacher-a'), false, ['principal', 'accountant', 'teacher-b']);
+    expect(out.items).toEqual([
+      { userId: 'principal', band: 'today', coarse: true },
+      { userId: 'accountant', band: 'never', coarse: true },
+    ]);
   });
 
   it('a parent sees no one', async () => {
