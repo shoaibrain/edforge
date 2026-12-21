@@ -14,6 +14,7 @@ import {
 import { matchesSearch, searchTerm } from '@app/common-utils';
 import { v4 as uuid } from 'uuid';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { PeopleAuditService } from '../common/services/people-audit.service';
 import { queryEveryPage } from '../common/services/query-pages';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -69,10 +70,24 @@ import type {
 export class EducationOrganizationsService {
   private readonly logger = new Logger(EducationOrganizationsService.name);
 
+  private readonly peopleAudit: PeopleAuditService;
+
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
     private readonly eventsService: IdentityEventsService,
-  ) {}
+  ) {
+    this.peopleAudit = new PeopleAuditService(dynamoDBClient);
+  }
+
+  /** #1569 BA8: a durable row for each change to the organization tree; ids and field names only. */
+  private recordChange(context: RequestContext, action: string, id: string, fieldsChanged?: string[]): Promise<void> {
+    return this.peopleAudit.record(context, {
+      action,
+      target: { type: 'EDUCATION_ORGANIZATION', id },
+      subject: {},
+      ...(fieldsChanged ? { after: { fieldsChanged } } : {}),
+    });
+  }
 
   // ============================================
   // SEA Operations (singleton per tenant)
@@ -152,6 +167,7 @@ export class EducationOrganizationsService {
       );
 
       this.logger.log(`SEA updated for tenant ${context.tenantId}`);
+      await this.recordChange(context, 'SEA_UPDATED', sea.id, Object.keys(dto));
       this.eventsService.publishSEAUpdated(context.tenantId, sea.id, Object.keys(dto))
         .catch(err => this.logger.error('Failed to publish SEAUpdated event', err));
       return this.toSeaResponse(updated);
@@ -179,6 +195,7 @@ export class EducationOrganizationsService {
 
     await this.dynamoDBClient.putItem(client, sea);
     this.logger.log(`SEA created: ${sea.nameOfInstitution} (${seaId})`);
+    await this.recordChange(context, 'SEA_CREATED', seaId);
     this.eventsService.publishSEACreated(context.tenantId, seaId, dto.nameOfInstitution)
       .catch(err => this.logger.error('Failed to publish SEACreated event', err));
 
@@ -275,6 +292,7 @@ export class EducationOrganizationsService {
 
     await this.dynamoDBClient.putItem(client, lea);
     this.logger.log(`LEA created: ${lea.nameOfInstitution} (${leaId})`);
+    await this.recordChange(context, 'LEA_CREATED', leaId);
     this.eventsService.publishLEACreated(context.tenantId, leaId, dto.nameOfInstitution, dto.leaCategoryDescriptor)
       .catch(err => this.logger.error('Failed to publish LEACreated event', err));
 
@@ -364,6 +382,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`LEA updated: ${leaId}`);
+    await this.recordChange(context, 'LEA_UPDATED', leaId, Object.keys(dto));
     this.eventsService.publishLEAUpdated(context.tenantId, leaId, Object.keys(dto))
       .catch(err => this.logger.error('Failed to publish LEAUpdated event', err));
     return this.toLeaResponse(updated);
@@ -415,6 +434,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`LEA soft-deleted: ${leaId}`);
+    await this.recordChange(context, 'LEA_DELETED', leaId);
     this.eventsService.publishLEADeleted(context.tenantId, leaId)
       .catch(err => this.logger.error('Failed to publish LEADeleted event', err));
   }
@@ -497,6 +517,7 @@ export class EducationOrganizationsService {
 
     await this.dynamoDBClient.putItem(client, esc);
     this.logger.log(`ESC created: ${esc.nameOfInstitution} (${escId})`);
+    await this.recordChange(context, 'ESC_CREATED', escId);
     this.eventsService.publishESCCreated(context.tenantId, escId, dto.nameOfInstitution)
       .catch(err => this.logger.error('Failed to publish ESCCreated event', err));
 
@@ -574,6 +595,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`ESC updated: ${escId}`);
+    await this.recordChange(context, 'ESC_UPDATED', escId, Object.keys(dto));
     this.eventsService.publishESCUpdated(context.tenantId, escId, Object.keys(dto))
       .catch(err => this.logger.error('Failed to publish ESCUpdated event', err));
     return this.toEscResponse(updated);
@@ -610,6 +632,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`ESC soft-deleted: ${escId}`);
+    await this.recordChange(context, 'ESC_DELETED', escId);
     this.eventsService.publishESCDeleted(context.tenantId, escId)
       .catch(err => this.logger.error('Failed to publish ESCDeleted event', err));
   }
@@ -686,6 +709,7 @@ export class EducationOrganizationsService {
 
     await this.dynamoDBClient.putItem(client, network);
     this.logger.log(`Network created: ${network.nameOfInstitution} (${networkId})`);
+    await this.recordChange(context, 'NETWORK_CREATED', networkId);
     this.eventsService.publishNetworkCreated(context.tenantId, networkId, dto.nameOfInstitution, dto.networkPurposeDescriptor)
       .catch(err => this.logger.error('Failed to publish NetworkCreated event', err));
 
@@ -750,6 +774,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`Network updated: ${networkId}`);
+    await this.recordChange(context, 'NETWORK_UPDATED', networkId, Object.keys(dto));
     this.eventsService.publishNetworkUpdated(context.tenantId, networkId, Object.keys(dto))
       .catch(err => this.logger.error('Failed to publish NetworkUpdated event', err));
     return this.toNetworkResponse(updated);
@@ -786,6 +811,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`Network soft-deleted: ${networkId}`);
+    await this.recordChange(context, 'NETWORK_DELETED', networkId);
     this.eventsService.publishNetworkDeleted(context.tenantId, networkId)
       .catch(err => this.logger.error('Failed to publish NetworkDeleted event', err));
   }
@@ -850,6 +876,7 @@ export class EducationOrganizationsService {
 
     await this.dynamoDBClient.putItem(client, association);
     this.logger.log(`Network member added: ${dto.memberEducationOrganizationId} → network ${networkId}`);
+    await this.recordChange(context, 'NETWORK_MEMBER_ADDED', `${networkId}#${dto.memberEducationOrganizationId}`);
 
     return this.toNetworkAssociationResponse(association);
   }
@@ -907,6 +934,7 @@ export class EducationOrganizationsService {
     );
 
     this.logger.log(`Network member updated: ${memberId} in network ${networkId}`);
+    await this.recordChange(context, 'NETWORK_MEMBER_UPDATED', `${networkId}#${memberId}`, Object.keys(dto));
     return this.toNetworkAssociationResponse(updated);
   }
 
@@ -933,6 +961,7 @@ export class EducationOrganizationsService {
 
     await this.dynamoDBClient.deleteItem(client, context.tenantId, association.entityKey);
     this.logger.log(`Network member removed: ${memberId} from network ${networkId}`);
+    await this.recordChange(context, 'NETWORK_MEMBER_REMOVED', `${networkId}#${memberId}`);
   }
 
   private async resolveOrgName(

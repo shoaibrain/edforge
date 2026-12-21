@@ -182,7 +182,8 @@ describe('EducationOrganizationsService', () => {
       );
 
       expect(mockDynamoDBClient.updateItem).toHaveBeenCalled();
-      expect(mockDynamoDBClient.putItem).not.toHaveBeenCalled();
+      // the only write besides the update is its audit row
+      expect(mockDynamoDBClient.putItem.mock.calls.filter((c: any[]) => c[1]?.entityType !== 'PEOPLE_AUDIT')).toHaveLength(0);
       expect(result.nameOfInstitution).toBe('Updated SEA Name');
     });
   });
@@ -383,6 +384,20 @@ describe('EducationOrganizationsService', () => {
   // ============================================
   // Hierarchy Tests
   // ============================================
+
+  describe('audit rows (#1569 BA8)', () => {
+    const auditRows = () => mockDynamoDBClient.putItem.mock.calls.map((c: any[]) => c[1]).filter((r: any) => r?.entityType === 'PEOPLE_AUDIT');
+
+    it('an agency update records the action, the id and the field names, not the values', async () => {
+      mockDynamoDBClient.getItem.mockResolvedValue({ localEducationAgencyId: 'x', entityKey: 'LEA#lea-1', nameOfInstitution: 'Old Name', operationalStatusDescriptor: 'Active' });
+      mockDynamoDBClient.updateItem.mockResolvedValue({ localEducationAgencyId: 'x', nameOfInstitution: 'Secret New Name', operationalStatusDescriptor: 'Active' });
+      await service.updateLEA('lea-1', { nameOfInstitution: 'Secret New Name' } as any, mockContext);
+      expect(auditRows()).toEqual([expect.objectContaining({
+        action: 'LEA_UPDATED', target: { type: 'EDUCATION_ORGANIZATION', id: 'lea-1' }, after: { fieldsChanged: ['nameOfInstitution'] },
+      })]);
+      expect(JSON.stringify(auditRows())).not.toContain('Secret New Name');
+    });
+  });
 
   describe('getHierarchy', () => {
     it('reads every page of each read, not just the first (#1569 BA16)', async () => {

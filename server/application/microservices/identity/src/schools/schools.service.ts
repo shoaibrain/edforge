@@ -1676,6 +1676,15 @@ export class SchoolsService {
 
     this.logger.log(`School soft-deleted (${currentStatus} → inactive): ${schoolId}`);
 
+    await this.auditedWrite.emit(context, {
+      schoolId,
+      targetEntity: 'SCHOOL',
+      targetEntityId: schoolId,
+      action: 'status_change',
+      changes: [{ field: 'status', oldValue: currentStatus, newValue: 'inactive' }],
+      reason: 'school deleted',
+    });
+
     this.eventsService.publishSchoolUpdated(
       context.tenantId,
       schoolId,
