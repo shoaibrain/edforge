@@ -220,7 +220,13 @@ export class AttendanceDayWriter {
       const plan = await this.plan(client, context, req, row, hash);
       if ('replay' in plan) return plan.replay;
       try {
-        await commit(() => this.audit.transact(client, context, plan.items, plan.events));
+        await commit(async () => {
+          if (plan.alwaysAudit) {
+            await this.audit.commit(client, context, plan.items, plan.events);
+          } else {
+            await this.audit.transact(client, context, plan.items, plan.events);
+          }
+        });
         return plan.outcome;
       } catch (error) {
         if (cancelledOnCondition(error)) continue;
@@ -239,7 +245,7 @@ export class AttendanceDayWriter {
   /** Reads what the row depends on, strongly consistent, and decides the outcome and the items that commit it. */
   private async plan(
     client: DynamoDBDocumentClient, context: RequestContext, req: DayWriteRequest, row: DayWriteRow, hash: string,
-  ): Promise<{ replay: ReplayableOutcome } | { items: TransactItem[]; events: AcademicAuditEvent[]; outcome: RowOutcome }> {
+  ): Promise<{ replay: ReplayableOutcome } | { items: TransactItem[]; events: AcademicAuditEvent[]; outcome: RowOutcome; alwaysAudit?: boolean }> {
     const t = context.tenantId;
     const markKey = EntityKeyBuilder.sectionAttendance(req.date, req.sectionId, row.studentId);
     const sectionKey = EntityKeyBuilder.section(req.schoolId, req.sectionId);
@@ -397,6 +403,6 @@ export class AttendanceDayWriter {
         mutationId,
       }
       : { ...markEvent(req.schoolId, markKey, mark ?? undefined, { status: row.status, reason: row.reason?.trim() || undefined, note: row.note, source: row.source }), mutationId };
-    return { items, events: [event], outcome };
+    return { items, events: [event], outcome, alwaysAudit: row.op === 'clear' };
   }
 }
