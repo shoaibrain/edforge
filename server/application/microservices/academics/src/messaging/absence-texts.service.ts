@@ -19,10 +19,12 @@ import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../commo
 import type { Guardian, Student } from '../common/entities/student.entity';
 import type { SchoolAttendance } from '../common/entities/school-attendance.entity';
 import { normalisePhone } from '../students/contacts/contact-match';
-import { conditionFailedAt, countOutcomes, renderAbsenceText, requireMessaging, sendIdFor } from './messaging-common';
+import { conditionFailedAt, countOutcomes, formatAbsenceDate, renderAbsenceText, requireMessaging, sendIdFor } from './messaging-common';
 import { insufficient, SmsWalletService } from './sms-wallet.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
 import { absenceWhatsappItem } from './absence-whatsapp';
+import { TenantMetadataReaderService } from '../common/services/tenant-metadata-reader.service';
+import { resolveArchetypeOrDegrade } from '../common/services/resolve-archetype';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -81,6 +83,8 @@ function consentDto(e: MessageConsentEntity, guardian: Guardian | undefined, ten
 @Injectable()
 export class AbsenceTextsService {
   private readonly logger = new Logger(AbsenceTextsService.name);
+  /** Replaceable in tests; lazily initialised so module wiring stays unchanged. */
+  tenantMetadata?: Pick<TenantMetadataReaderService, 'getArchetype'>;
 
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
@@ -88,6 +92,10 @@ export class AbsenceTextsService {
     private readonly audit: AcademicAuditService,
     private readonly wallet: SmsWalletService,
   ) {}
+
+  private metadataReader(): Pick<TenantMetadataReaderService, 'getArchetype'> {
+    return (this.tenantMetadata ??= new TenantMetadataReaderService());
+  }
 
   async send(dto: SendAbsenceTextDto, context: RequestContext, now = new Date()): Promise<AbsenceTextSendDto> {
     const dryRun = dto.dryRun === true;
@@ -145,17 +153,24 @@ export class AbsenceTextsService {
     };
     if (dryRun) return sendDto(entity, true);
 
+    const archetype = await resolveArchetypeOrDegrade(this.metadataReader(), context.tenantId, this.logger, 'absence text date falls back to ISO');
+    const displayDate = formatAbsenceDate(date, archetype);
+
     // #1933: once a provider can take texts, the prepaid wallet pays for every part of every text in this same transaction.
     const texts = recipients
       .filter((r) => r.status === 'not_sent' && r.reason === 'channel_unavailable')
-      .map((r) => renderAbsenceText(template.body, students.get(r.studentId)!, date));
+      .map((r) => renderAbsenceText(template.body, students.get(r.studentId)!, displayDate));
     const charge = await this.wallet.planCharge(client, context, { sendId, schoolId, texts }, now);
 
     // #1798 — an opted-in send also queues each absent student's family on the WhatsApp tap queue, from the outbox, in the same transaction. The item holds ids only; the handler renders each child's text, so no child name sits in an outbox row.
     const families = dto.whatsapp && (await academicFlagOn('acadWhatsappQueue', context.tenantId))
       ? [...absent].filter((id) => students.get(id)?.guardians?.length)
       : [];
-    const whatsapp: TransactItem[] = families.length ? [new AcademicsOutbox(this.dynamoDb).transactPut(absenceWhatsappItem(context.tenantId, { schoolId, sendId, date, body: template.body, studentIds: families }, now))] : [];
+    const whatsapp: TransactItem[] = families.length
+      ? [new AcademicsOutbox(this.dynamoDb).transactPut(absenceWhatsappItem(context.tenantId, {
+        schoolId, sendId, date, ...(displayDate !== date && { displayDate }), body: template.body, studentIds: families,
+      }, now))]
+      : [];
 
     const put: TransactItem = { Put: { TableName: this.dynamoDb.getTableName(), Item: entity, ConditionExpression: 'attribute_not_exists(entityKey)' } };
     try {

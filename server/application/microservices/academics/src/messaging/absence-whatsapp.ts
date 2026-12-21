@@ -12,6 +12,8 @@ export interface AbsenceWhatsappPayload extends Record<string, unknown> {
   schoolId: string;
   sendId: string;
   date: string;
+  /** Calendar-formatted date for `{date}` substitution (e.g. BS date for BS tenants). */
+  displayDate?: string;
   /** The school's template; the child's name is filled in by the handler, so the row holds no child data beyond ids. */
   body: string;
   studentIds: string[];
@@ -39,7 +41,8 @@ export class AbsenceWhatsappHandler {
       return 0;
     }
     const students = new Map((await this.ddb.batchGetItems<Student>(this.ddb.getSystemClient(), p.studentIds.map((id) => ({ tenantId: item.tenantId, entityKey: EntityKeyBuilder.student(id) })))).map((s) => [s.studentId, s]));
-    const families = p.studentIds.filter((id) => students.get(id)?.status !== 'inactive' && students.has(id)).map((studentId) => ({ studentId, text: renderAbsenceText(p.body!, students.get(studentId)!, p.date!) }));
+    const displayDate = p.displayDate ?? p.date!;
+    const families = p.studentIds.filter((id) => students.get(id)?.status !== 'inactive' && students.has(id)).map((studentId) => ({ studentId, text: renderAbsenceText(p.body!, students.get(studentId)!, displayDate) }));
     let queued = 0;
     let failed = 0;
     for (const f of families) {
