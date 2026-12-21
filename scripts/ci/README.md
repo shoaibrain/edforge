@@ -20,15 +20,17 @@ authority (the deploy runner also ignores any comment holding the `ci-gate-failu
 
 1. **Trigger comment control (do this before anything else).** `COMMENTS_DISABLED` means every PR
    build runs automatically, including PRs from forks and outside contributors, and a PR build can read
-   what the build service account can read. The backend trigger uses `COMMENTS_ENABLED` (Shoaib,
-   2026-12-17): a build starts only when a writer comments `/gcbrun` on the PR, so agents' fix-up pushes
-   don't queue 35-minute builds or spend the free build minutes. Comment `/gcbrun` once a PR is ready
-   for review, and again after the last push before merge. The `superseded` step also stops a queued
-   build within a minute when the PR has a newer commit or is closed.
+   what the build service account can read. The backend trigger uses
+   `COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY` (Shoaib, 2026-12-18): every push by a writer builds,
+   and a build from a non-writer needs a `/gcbrun` comment from the owner. Agents cannot start builds by
+   comment (their tools rewrite `/gcbrun`), which is why `COMMENTS_ENABLED` was dropped. The `superseded`
+   step stops a queued build within a minute when the PR has a newer commit or is closed. The CLI has no
+   update flag for this trigger type; export, edit and import it:
 
 ```bash
-gcloud builds triggers update github be-pr-gates --project=edforge-technologies --region=us-south1 \
-  --comment-control=COMMENTS_ENABLED
+gcloud beta builds triggers export be-pr-gates --project=edforge-technologies --region=us-south1 --destination=be-pr-gates.yaml
+python3 -c "import yaml;f='be-pr-gates.yaml';d=yaml.safe_load(open(f));pr=d['repositoryEventConfig']['pullRequest'];pr['commentControl']='COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY';yaml.safe_dump(d,open(f,'w'),sort_keys=False);print(pr)"
+gcloud beta builds triggers import --project=edforge-technologies --region=us-south1 --source=be-pr-gates.yaml
 ```
 
 2. **Create a GitHub App** (GitHub, Settings, Developer settings, GitHub Apps, New): name it

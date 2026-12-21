@@ -3,8 +3,8 @@
 # while the account's Actions billing is blocked.
 #
 # One trigger (Shoaib creates it): GitHub app, event "Pull request", base branch
-# ^main$, config file cloudbuild-pr.yaml, comment control COMMENTS_ENABLED (Shoaib 2026-12-17: a build starts only on a
-# `/gcbrun` PR comment from a writer, to keep within the free build minutes). Its status check
+# ^main$, config file cloudbuild-pr.yaml, comment control COMMENTS_ENABLED_FOR_EXTERNAL_CONTRIBUTORS_ONLY (Shoaib 2026-12-18: every push by
+# a writer builds; a stale commit stops in about a minute at the `superseded` step). Its status check
 # is what branch protection should require. Heavy/nightly suites stay in
 # cloudbuild.yaml.
 #
