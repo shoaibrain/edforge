@@ -315,6 +315,7 @@ export const staffResponseSchema = z.object({
   email: z.string(),
   phone: z.string().optional(),
   addresses: z.array(staffAddressSchema).optional(),
+  emergencyContacts: z.array(staffEmergencyContactSchema).optional(),
   
   // Employment
   primarySchoolId: z.string().uuid(),
