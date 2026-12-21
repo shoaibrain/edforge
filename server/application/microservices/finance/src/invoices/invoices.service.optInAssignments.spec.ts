@@ -188,6 +188,15 @@ describe('single invoice — previewInvoice and generate', () => {
     expect(preview.blockers).toEqual([
       expect.objectContaining({ code: 'FEE_NOT_ASSIGNED', feeStructureIds: ['fs-bus'] }),
     ]);
+    expect(preview.lines.map((l: any) => l.feeStructureId)).toEqual(['fs-tuition']);
+    expect(preview.total).toBe(1000);
+
+    const onlyUnassigned = await h.service.previewInvoice(SCHOOL_ID, dto({ studentId: UNASSIGNED, feeStructureIds: ['fs-bus'] }), ctx);
+    expect(onlyUnassigned.blockers).toEqual([
+      expect.objectContaining({ code: 'FEE_NOT_ASSIGNED', feeStructureIds: ['fs-bus'] }),
+    ]);
+    expect(onlyUnassigned.lines).toEqual([]);
+    expect(onlyUnassigned.total).toBe(0);
 
     await expect(h.service.generate(SCHOOL_ID, dto({ studentId: UNASSIGNED }), ctx)).rejects.toThrow(BadRequestException);
     await expect(h.service.generate(SCHOOL_ID, dto({ studentId: UNASSIGNED }), ctx)).rejects.toMatchObject(notAssigned);

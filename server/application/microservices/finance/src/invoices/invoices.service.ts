@@ -2301,6 +2301,11 @@ export class InvoicesService {
           { code: 'FEE_NOT_ASSIGNED', message, feeStructureIds },
           new BadRequestException({ code: FinanceErrors.FEE_NOT_ASSIGNED, message, feeStructureIds }),
         );
+        const unassignedIds = new Set(feeStructureIds);
+        for (let i = feeStructures.length - 1; i >= 0; i--) {
+          if (unassignedIds.has(feeStructures[i].feeStructureId)) feeStructures.splice(i, 1);
+        }
+        dto = { ...dto, feeStructureIds: dto.feeStructureIds.filter(id => !unassignedIds.has(id)) };
       }
     }
 
