@@ -6,7 +6,7 @@ export interface PresenceItem {
   userId: string;
   lastSeenAt?: string;
   band: PresenceBand;
-  /** Only the band is given, never a time: a teacher's view of a parent or student. */
+  /** Only the band is given, never a time: any non-leader view of another user. */
   coarse?: boolean;
 }
 
@@ -31,10 +31,10 @@ export interface SchoolMember {
 /**
  * Who a signed-in non-admin may see, per school they hold a role at, and how
  * exactly: a principal or vice principal sees everyone at that school
- * (exact); any other staff role sees the school's staff (exact, colleagues
- * who hid themselves left out). A Teacher also sees the parents and students
- * they ask for by id (`requested`), coarsely (a band, never a time). Parents
- * and students see no one. A user who hid themselves stays visible to
+ * (exact); any other staff role sees the school's staff (coarsely — a band,
+ * never a time; colleagues who hid themselves are left out). A Teacher also
+ * sees the parents and students they ask for by id (`requested`), coarsely.
+ * Parents and students see no one. A user who hid themselves stays visible to
  * leaders only, parents and students included. `requested` narrows what anyone sees.
  */
 export function visibleUsers(
@@ -56,7 +56,11 @@ export function visibleUsers(
     const memberIsStaff = m.roles.some((r) => !PORTAL.includes(r));
     if (leader || memberIsStaff) {
       if (!leader && hidden.has(m.userId)) continue;
-      out.set(m.userId, 'exact');
+      if (leader) {
+        out.set(m.userId, 'exact');
+      } else if (out.get(m.userId) !== 'exact') {
+        out.set(m.userId, 'coarse');
+      }
     } else if (requested && mine.includes('Teacher') && !hidden.has(m.userId) && !out.has(m.userId)) {
       out.set(m.userId, 'coarse');
     }
