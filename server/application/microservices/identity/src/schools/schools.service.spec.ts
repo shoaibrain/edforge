@@ -1378,9 +1378,12 @@ describe('SchoolsService', () => {
         status: 'inactive',
       });
 
+      mockDynamoDBClient.putItem.mockClear();
       await service.deleteSchool('school-123', mockContext);
 
       expect(mockDynamoDBClient.updateItem).toHaveBeenCalled();
+      const audit = mockDynamoDBClient.putItem.mock.calls.map((c: any[]) => c[1]).find((r: any) => r?.targetEntity === 'SCHOOL');
+      expect(audit).toMatchObject({ action: 'status_change', targetEntityId: 'school-123', reason: 'school deleted' });
     });
 
     it('should throw NotFoundException when school not found', async () => {

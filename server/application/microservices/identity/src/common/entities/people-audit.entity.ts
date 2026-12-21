@@ -13,7 +13,7 @@ import type { BaseEntity } from './base.entity';
 
 export const PEOPLE_AUDIT_PREFIX = 'AUDIT#PEOPLE#';
 
-export type PeopleAuditTargetType = 'ROLE_ASSIGNMENT' | 'USER' | 'STAFF';
+export type PeopleAuditTargetType = 'ROLE_ASSIGNMENT' | 'USER' | 'STAFF' | 'TENANT' | 'WORKSPACE_SETTINGS' | 'EDUCATION_ORGANIZATION';
 
 export interface PeopleAuditEntry extends Omit<BaseEntity, 'createdBy' | 'updatedAt' | 'updatedBy' | 'version'> {
   entityType: 'PEOPLE_AUDIT';
