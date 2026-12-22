@@ -53,6 +53,17 @@
                 "events:PutEvents"
               ],
               "Resource": "arn:aws:events:<REGION>:<ACCOUNT_ID>:event-bus/<EVENT_BUS_NAME>"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ssm:GetParameter",
+                "ssm:GetParametersByPath"
+              ],
+              "Resource": [
+                "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/tenant-idp",
+                "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/tenant-idp/*"
+              ]
             }
           ]
         },
@@ -111,6 +122,17 @@
                 "events:PutEvents"
               ],
               "Resource": "arn:aws:events:<REGION>:<ACCOUNT_ID>:event-bus/<EVENT_BUS_NAME>"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ssm:GetParameter",
+                "ssm:GetParametersByPath"
+              ],
+              "Resource": [
+                "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/tenant-idp",
+                "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/tenant-idp/*"
+              ]
             }
           ]
         },
@@ -184,6 +206,17 @@
                 "cloudwatch:PutMetricData"
               ],
               "Resource": "*"
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "ssm:GetParameter",
+                "ssm:GetParametersByPath"
+              ],
+              "Resource": [
+                "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/tenant-idp",
+                "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/edforge/tenant-idp/*"
+              ]
             }
           ]
         },
