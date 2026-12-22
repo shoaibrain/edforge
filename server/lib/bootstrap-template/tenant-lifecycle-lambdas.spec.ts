@@ -93,6 +93,20 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     expect(json).toContain('stack/tenant-template-stack-basic/*');
   });
 
+  it('#1785: the user-migration trigger may only read users and pools, and only Cognito in this account may invoke it', () => {
+    const fn = named('edforge-tenant-user-migration');
+    expect(fn.Properties.Timeout).toBe(5);
+    const perms = Object.values(t.findResources('AWS::Lambda::Permission')) as Array<{ Properties: Record<string, any> }>;
+    const invoke = perms.filter((p) => p.Properties.Principal === 'cognito-idp.amazonaws.com');
+    expect(invoke).toHaveLength(1);
+    expect(invoke[0].Properties.SourceAccount).toBe('111111111111');
+    expect(JSON.stringify(invoke[0].Properties.SourceArn)).toContain('userpool/*');
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { Roles: unknown; PolicyDocument: { Statement: Array<{ Action: string | string[] }> } } }>;
+    const mine = policies.filter((p) => JSON.stringify(p.Properties.Roles).includes('UserMigration'));
+    const actions = mine.flatMap((p) => p.Properties.PolicyDocument.Statement.flatMap((st) => (Array.isArray(st.Action) ? st.Action : [st.Action])));
+    expect(actions.sort()).toEqual(['cloudformation:DescribeStacks', 'cognito-idp:AdminGetUser', 'cognito-idp:DescribeUserPool']);
+  });
+
   it('#1785: a pool per tenant is off by default and its grants stay on the tenant-idp parameters and user pools', () => {
     expect(named('edforge-tenant-provisioner').Properties.Environment.Variables.POOL_PER_TENANT).toBe('false');
     const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown }> } } }>;

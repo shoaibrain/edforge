@@ -162,7 +162,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // Validate and normalize global role
     const globalRole = this.normalizeGlobalRole(payload['custom:userRole']);
 
-    const mode = claimCheckMode();
+    // A tenant pool's tokens are already pinned to its tenant; a migrated user has no tenant group there yet.
+    const mode = pool?.tenantId ? 'off' : claimCheckMode();
     if (mode !== 'off') {
       const mismatch = tenantClaimMismatch(payload);
       if (mismatch) {

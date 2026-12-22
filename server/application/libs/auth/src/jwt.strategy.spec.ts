@@ -232,6 +232,16 @@ describe('JwtStrategy — #1785 tokens from a tenant\'s own pool', () => {
     expect(ctx).toMatchObject({ tenantId: 'tenant-uuid', userPoolId: 'us-east-1_TENANTPOOL', appClientId: 'tenant-client' });
   });
 
+  it('does not need the tenant group in its own pool (a migrated user has none), even with the claim check enforced', async () => {
+    process.env.AUTH_CLAIM_CHECK = 'enforce';
+    try {
+      const ctx = await strategy.validate({ ...basePayload, iss: TENANT_ISS, aud: 'tenant-client', 'cognito:groups': undefined });
+      expect(ctx.tenantId).toBe('tenant-uuid');
+    } finally {
+      delete process.env.AUTH_CLAIM_CHECK;
+    }
+  });
+
   it('refuses another tenant\'s claim from that pool', async () => {
     await expect(strategy.validate({ ...basePayload, iss: TENANT_ISS, aud: 'tenant-client', 'custom:tenantId': 'other', 'cognito:groups': ['other'] })).rejects.toBeInstanceOf(
       UnauthorizedException,

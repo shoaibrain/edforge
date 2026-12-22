@@ -26,6 +26,7 @@ export const TENANT_ALERT_TOPIC_PREFIX = 'edforge-alerts-tenant-';
 export const TENANT_PROVISIONER_FUNCTION_NAME = 'edforge-tenant-provisioner';
 export const TENANT_DEPROVISIONER_FUNCTION_NAME = 'edforge-tenant-deprovisioner';
 export const SIGNUP_PROVISIONER_FUNCTION_NAME = 'edforge-signup-provisioner';
+export const TENANT_USER_MIGRATION_FUNCTION_NAME = 'edforge-tenant-user-migration';
 
 /** What the sign-up provisioner needs to call the control plane as SBT's machine client. */
 export interface SignupProvisionerProps {
@@ -56,6 +57,8 @@ export interface TenantLifecycleLambdasProps {
 export class TenantLifecycleLambdas extends Construct {
   public readonly provisioner: lambda.Function;
   public readonly deprovisioner: lambda.Function;
+  /** #1785: the user-migration trigger a migrating tenant's own pool is created with. Invoked by Cognito only. */
+  public readonly userMigration: lambda.Function;
   public readonly signupProvisioner?: lambda.Function;
 
   constructor(scope: Construct, id: string, props: TenantLifecycleLambdasProps) {
@@ -121,6 +124,25 @@ export class TenantLifecycleLambdas extends Construct {
         USER_SESSION_EVENTS_TABLE_NAME: analyticsTables[1],
         TENANT_OBJECT_BUCKETS: tenantObjectBuckets.join(','),
       },
+    });
+
+    this.userMigration = new lambdaNodejs.NodejsFunction(this, 'UserMigration', {
+      functionName: TENANT_USER_MIGRATION_FUNCTION_NAME,
+      runtime: lambda.Runtime.NODEJS_22_X,
+      entry: path.join(__dirname, 'lambda/tenant-lifecycle/user-migration.ts'),
+      handler: 'handler',
+      timeout: cdk.Duration.seconds(5),
+      memorySize: 256,
+      logRetention: logs.RetentionDays.ONE_MONTH,
+      description: '#1785 — user-migration trigger of a tenant pool: moves that tenant\'s users from the shared pool on sign-in or password reset.',
+      environment: { TENANT_STACK_NAME: props.tenantStackName },
+    });
+    this.userMigration.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudformation:DescribeStacks'], resources: [tenantStack] }));
+    this.userMigration.addToRolePolicy(new iam.PolicyStatement({ actions: ['cognito-idp:AdminGetUser', 'cognito-idp:DescribeUserPool'], resources: [userPools] }));
+    this.userMigration.addPermission('CognitoInvoke', {
+      principal: new iam.ServicePrincipal('cognito-idp.amazonaws.com'),
+      sourceArn: userPools,
+      sourceAccount: stack.account,
     });
 
     for (const [fn, request, ruleName] of [
