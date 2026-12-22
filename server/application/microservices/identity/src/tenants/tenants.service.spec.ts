@@ -4,6 +4,7 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { TenantsService } from './tenants.service';
+import { setTenantPoolDirectory, type TenantPoolDirectory } from '@app/auth';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import { RequestContext, GlobalRole } from '../common/entities/base.entity';
@@ -409,6 +410,43 @@ describe('TenantsService', () => {
           mockContext,
         ),
       ).resolves.toBeDefined();
+    });
+  });
+
+  describe('#1785 signInConfig — public, before sign-in', () => {
+    const SHARED = { userPoolId: 'shared-pool', appClientId: 'shared-client' };
+    let poolFor: jest.Mock;
+    beforeEach(() => {
+      poolFor = jest.fn(async (tenantId: string) => (tenantId === 't-own' ? { userPoolId: 'own-pool', appClientId: 'own-client', migrating: true } : SHARED));
+      setTenantPoolDirectory({ poolFor } as unknown as TenantPoolDirectory);
+      process.env.AWS_REGION = 'ap-south-1';
+    });
+    afterEach(() => setTenantPoolDirectory(undefined));
+
+    it('returns the own pool of the tenant on that subdomain, with the migrating mark, and nothing else', async () => {
+      mockDynamoDBClientService.queryGSI.mockResolvedValueOnce({ items: [{ tenantId: 't-own', name: 'Secret School', status: 'active' }] });
+      const out = await service.signInConfig('  Own-School ');
+      expect(out).toEqual({ userPoolId: 'own-pool', appClientId: 'own-client', region: 'ap-south-1', migrating: true });
+      expect(mockDynamoDBClientService.queryGSI).toHaveBeenLastCalledWith(expect.anything(), 'GSI1', 'SUBDOMAIN#own-school', 'TENANT', 'eq', undefined, undefined, undefined, 1);
+      expect(mockDynamoDBClientService.getClient).not.toHaveBeenCalledWith(expect.anything(), expect.anything());
+    });
+
+    it('answers an unknown subdomain exactly like a tenant still on the shared pool', async () => {
+      mockDynamoDBClientService.queryGSI.mockResolvedValueOnce({ items: [] });
+      const unknown = await service.signInConfig('nobody-here');
+      mockDynamoDBClientService.queryGSI.mockResolvedValueOnce({ items: [{ tenantId: 't-shared' }] });
+      const shared = await service.signInConfig('shared-school');
+      expect(unknown).toEqual({ ...SHARED, region: 'ap-south-1', migrating: false });
+      expect(shared).toEqual(unknown);
+    });
+
+    it('refuses a malformed subdomain before any read', async () => {
+      mockDynamoDBClientService.queryGSI.mockClear();
+      for (const bad of ['', '-x', 'x-', 'a_b', 'a.b', 'a'.repeat(64), undefined]) {
+        await expect(service.signInConfig(bad)).rejects.toThrow('subdomain is invalid');
+      }
+      expect(mockDynamoDBClientService.queryGSI).not.toHaveBeenCalled();
+      expect(poolFor).not.toHaveBeenCalled();
     });
   });
 });

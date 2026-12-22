@@ -7,7 +7,9 @@ import {
   Logger,
   NotFoundException,
   ForbiddenException,
+  BadRequestException,
 } from '@nestjs/common';
+import { tenantPoolDirectory } from '@app/auth';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityEventsService } from '../common/services/identity-events.service';
 import {
@@ -34,6 +36,16 @@ import type {
   FieldLockViolation,
 } from '@aibrains/shared-types';
 import { classifyWorkspaceUpdate, coerceAttendancePolicy } from '@aibrains/shared-types';
+
+const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** What the sign-in page needs before a user signs in (#1785). Holds no tenant data. */
+export interface SignInConfig {
+  userPoolId: string;
+  appClientId: string;
+  region: string;
+  migrating: boolean;
+}
 
 @Injectable()
 export class TenantsService {
@@ -92,6 +104,36 @@ export class TenantsService {
       tier: tenant.tier,
       status: tenant.status,
       branding: tenant.branding,
+    };
+  }
+
+  /**
+   * Public: the user pool and app client a school signs in with (#1785). A
+   * subdomain with no tenant, and a tenant still on the shared pool, both get
+   * the shared pool, so the answer says no more about a tenant's existence
+   * than `lookup` already does.
+   */
+  async signInConfig(subdomain: unknown): Promise<SignInConfig> {
+    const slug = String(subdomain ?? '').trim().toLowerCase();
+    if (!SUBDOMAIN.test(slug)) throw new BadRequestException('subdomain is invalid');
+    const result = await this.dynamoDBClient.queryGSI<Tenant>(
+      this.dynamoDBClient.getSystemClient(),
+      'GSI1',
+      GSIKeyBuilder.subdomain(slug),
+      'TENANT',
+      'eq',
+      undefined,
+      undefined,
+      undefined,
+      1
+    );
+    const tenantId = result.items[0]?.tenantId;
+    const pool = await tenantPoolDirectory().poolFor(tenantId ?? '');
+    return {
+      userPoolId: pool.userPoolId,
+      appClientId: pool.appClientId,
+      region: process.env.AWS_REGION ?? '',
+      migrating: pool.migrating === true,
     };
   }
 

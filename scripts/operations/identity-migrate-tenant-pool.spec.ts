@@ -93,7 +93,7 @@ describe('#1785 pilot migration script', () => {
       expect(f.calls.filter((n) => n === 'CreateUserPoolCommand')).toHaveLength(1);
 
       expect(await run({ ...base, mode: 'publish' }, f.c, () => undefined)).toBe(0);
-      expect(JSON.parse(f.param()!)).toEqual({ userPoolId: 'own', appClientId: 'own-client', tenantId: T });
+      expect(JSON.parse(f.param()!)).toEqual({ userPoolId: 'own', appClientId: 'own-client', tenantId: T, migrating: true });
 
       expect(await run({ ...base, mode: 'rollback' }, f.c, () => undefined)).toBe(0);
       expect(f.param()).toBeUndefined();

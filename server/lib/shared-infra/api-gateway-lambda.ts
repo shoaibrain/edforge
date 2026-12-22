@@ -13,6 +13,9 @@ export const TENANT_API_LAMBDA_NAME = 'TenantAPILambda';
 /** R4B-9 — the unauthenticated ICS feed route's method-settings key and stage throttle. */
 export const CALENDAR_FEED_THROTTLE_KEY = '/calendar-feeds/{token}/GET';
 export const CALENDAR_FEED_THROTTLE = { rateLimit: 5, burstLimit: 10 };
+/** #1785 — the unauthenticated sign-in config read. The throttle is per stage, not per caller, so it is set well above sign-in traffic and the answer is cacheable. */
+export const SIGN_IN_CONFIG_THROTTLE_KEY = '/tenants/sign-in-config/GET';
+export const SIGN_IN_CONFIG_THROTTLE = { rateLimit: 50, burstLimit: 100 };
 
 export interface ApiGatewayLambdaProps {
   stageName: string;
@@ -98,6 +101,12 @@ export class ApiGatewayLambda extends Construct {
             loggingLevel: apigateway.MethodLoggingLevel.ERROR,
             throttlingRateLimit: CALENDAR_FEED_THROTTLE.rateLimit,
             throttlingBurstLimit: CALENDAR_FEED_THROTTLE.burstLimit,
+          },
+          [SIGN_IN_CONFIG_THROTTLE_KEY]: {
+            dataTraceEnabled: false,
+            loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+            throttlingRateLimit: SIGN_IN_CONFIG_THROTTLE.rateLimit,
+            throttlingBurstLimit: SIGN_IN_CONFIG_THROTTLE.burstLimit,
           },
         },
         variables: {

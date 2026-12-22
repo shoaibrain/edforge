@@ -203,7 +203,7 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; l
     delete state.rolledBack;
     writeState(file, state);
   } else if (args.mode === 'publish') {
-    await publishTenantPool(clients.ssm, args.tenantId, { userPoolId: facts.ownPool!.userPoolId, appClientId: facts.ownPool!.appClientId });
+    await publishTenantPool(clients.ssm, args.tenantId, { userPoolId: facts.ownPool!.userPoolId, appClientId: facts.ownPool!.appClientId, migrating: true });
     state.created ??= { at: new Date().toISOString(), userPoolId: facts.ownPool!.userPoolId, appClientId: facts.ownPool!.appClientId };
     state.published = { at: new Date().toISOString() };
     delete state.rolledBack;

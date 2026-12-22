@@ -40,6 +40,8 @@ export interface Sender {
 export interface TenantPool {
   userPoolId: string;
   appClientId: string;
+  /** Users are still moving in from the shared pool: the sign-in page must use USER_PASSWORD_AUTH so the migration trigger runs. */
+  migrating?: true;
 }
 
 export function tenantPoolName(tenantId: string): string {
@@ -233,7 +235,7 @@ export async function publishTenantPool(ssm: Sender, tenantId: string, pool: Ten
       Name: tenantPoolParameterName(tenantId),
       Type: 'String',
       Overwrite: true,
-      Value: JSON.stringify({ userPoolId: pool.userPoolId, appClientId: pool.appClientId, tenantId }),
+      Value: JSON.stringify({ userPoolId: pool.userPoolId, appClientId: pool.appClientId, tenantId, ...(pool.migrating && { migrating: true }) }),
       Description: `User pool and app client of tenant ${tenantId}; the tenant API authorizer pins its tokens to that tenant`,
     }),
   );
@@ -242,7 +244,8 @@ export async function publishTenantPool(ssm: Sender, tenantId: string, pool: Ten
 /** The tenant's own pool, if it has one. */
 export async function tenantPoolOf(ssm: Sender, tenantId: string): Promise<TenantPool | undefined> {
   const published = await readParameter(ssm, tenantId);
-  return published && published.tenantId === tenantId ? { userPoolId: published.userPoolId, appClientId: published.appClientId } : undefined;
+  if (!published || published.tenantId !== tenantId) return undefined;
+  return { userPoolId: published.userPoolId, appClientId: published.appClientId, ...(published.migrating === true && { migrating: true as const }) };
 }
 
 /**

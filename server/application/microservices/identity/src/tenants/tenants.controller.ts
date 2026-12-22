@@ -13,9 +13,10 @@ import {
   UseGuards,
   Req,
   ForbiddenException,
+  Header,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { TenantsService } from './tenants.service';
+import { TenantsService, type SignInConfig } from './tenants.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
 import { UpdateTenantDtoZ, UpdateWorkspaceSettingsDtoZ } from '../common/dto/zod-dtos';
@@ -37,6 +38,16 @@ export class TenantsController {
     @Query('subdomain') subdomain: string
   ): Promise<TenantLookupResponseDto> {
     return this.tenantsService.lookupBySubdomain(subdomain);
+  }
+
+  /**
+   * #1785 — public, before sign-in: GET /tenants/sign-in-config?subdomain=xxx.
+   * Rate-limited by its own stage method throttle (shared-infra-stack).
+   */
+  @Get('sign-in-config')
+  @Header('Cache-Control', 'public, max-age=300')
+  async signInConfig(@Query('subdomain') subdomain: string): Promise<SignInConfig> {
+    return this.tenantsService.signInConfig(subdomain);
   }
 
   /**

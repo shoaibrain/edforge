@@ -42,4 +42,11 @@ describe('#1785 tenant pool directory', () => {
     await dir.poolFor('t1');
     expect(ssm.send).toHaveBeenCalledTimes(2);
   });
+
+  it('carries the migrating mark only when the parameter sets it to true', async () => {
+    expect(await new TenantPoolDirectory(SHARED, holding({ userPoolId: 'p', appClientId: 'c', tenantId: 't1', migrating: true })).poolFor('t1'))
+      .toEqual({ userPoolId: 'p', appClientId: 'c', migrating: true });
+    expect(await new TenantPoolDirectory(SHARED, holding({ userPoolId: 'p', appClientId: 'c', tenantId: 't1', migrating: 'yes' })).poolFor('t1'))
+      .toEqual({ userPoolId: 'p', appClientId: 'c' });
+  });
 });

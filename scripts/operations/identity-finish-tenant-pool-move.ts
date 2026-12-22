@@ -55,7 +55,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
 import { SSMClient } from '@aws-sdk/client-ssm';
-import { tenantPoolOf, type Sender } from '../../server/lib/bootstrap-template/lambda/tenant-lifecycle/tenant-pool';
+import { publishTenantPool, tenantPoolOf, type Sender } from '../../server/lib/bootstrap-template/lambda/tenant-lifecycle/tenant-pool';
 import { migratedAttributes } from '../../server/lib/bootstrap-template/lambda/tenant-lifecycle/user-migration';
 
 export type Mode = 'dry-run' | 'apply' | 'retire-shared' | 'undo';
@@ -259,7 +259,12 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; c
 
   if (args.mode === 'undo') {
     out(`will re-enable ${state.disabled.length} shared account(s)${pool ? '' : ` and delete up to ${state.created.length} account(s) this tool created`}`);
+    const retired = state.disabled.length > 0;
     await undo(clients.cognito, sharedId, tenantPoolId, Boolean(pool), state, file, out);
+    if (pool && retired && !pool.migrating) {
+      await publishTenantPool(clients.ssm, args.tenantId, { userPoolId: pool.userPoolId, appClientId: pool.appClientId, migrating: true });
+      out('marked the tenant pool as migrating again');
+    }
     out(`done; state in ${file}`);
     return 0;
   }
@@ -279,9 +284,10 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; c
   if (!facts.tenantGroupExists && args.mode !== 'retire-shared') out(`${verb}: create the tenant group in the tenant pool`);
   if (plan.toGroup.length) out(`${verb}: add ${plan.toGroup.length} user(s) to the tenant group`);
   if (args.mode !== 'apply' && plan.toDisable.length) out(`${args.mode === 'dry-run' ? 'then --retire-shared would' : 'will'}: disable ${plan.toDisable.length} moved user(s) in the shared pool`);
+  if (args.mode !== 'apply' && pool.migrating) out(`${args.mode === 'dry-run' ? 'then --retire-shared would' : 'will'}: clear the migrating mark, so sign-in goes back to SRP`);
   if (plan.blockers.length) return 3;
   const changes = plan.toCreate.length + plan.toGroup.length + (facts.tenantGroupExists ? 0 : 1);
-  if (args.mode === 'dry-run') return changes + plan.toDisable.length ? 2 : 0;
+  if (args.mode === 'dry-run') return changes + plan.toDisable.length + (pool.migrating ? 1 : 0) ? 2 : 0;
 
   state.userPoolId = tenantPoolId;
   if (args.mode === 'apply') {
@@ -323,6 +329,7 @@ export async function run(args: Args, clients: { cognito: Sender; ssm: Sender; c
       state.disabled.push(username);
       writeState(file, state);
     }
+    if (pool.migrating) await publishTenantPool(clients.ssm, args.tenantId, { userPoolId: pool.userPoolId, appClientId: pool.appClientId });
   }
   writeState(file, state);
   out(`done; state in ${file}`);

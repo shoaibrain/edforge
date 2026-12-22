@@ -18,6 +18,8 @@ interface Sender {
 export interface TenantPoolRef {
   userPoolId: string;
   appClientId: string;
+  /** Set while users are still moving in from the shared pool: sign-in must use USER_PASSWORD_AUTH so the migration trigger runs. */
+  migrating?: true;
 }
 
 export class TenantPoolDirectory {
@@ -56,7 +58,7 @@ export class TenantPoolDirectory {
     if (value.tenantId !== tenantId || typeof value.userPoolId !== 'string' || !value.userPoolId || typeof value.appClientId !== 'string' || !value.appClientId) {
       throw new Error(`tenant-idp parameter of ${tenantId} is malformed or names another tenant`);
     }
-    return { userPoolId: value.userPoolId, appClientId: value.appClientId };
+    return { userPoolId: value.userPoolId, appClientId: value.appClientId, ...(value.migrating === true && { migrating: true as const }) };
   }
 }
 
