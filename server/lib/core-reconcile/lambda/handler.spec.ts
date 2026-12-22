@@ -4,7 +4,7 @@
  * whose totals rose since the previous run are counted. Nothing is written
  * and no identifier reaches the output.
  */
-import { runReconcile, FINDINGS_METRIC, INCREASED_METRIC, type ReconcileDeps } from './handler';
+import { registeredTenantPools, runReconcile, FINDINGS_METRIC, INCREASED_METRIC, type ReconcileDeps } from './handler';
 import { FINDING_CODES } from '../../../../scripts/operations/core-iam-reconcile';
 
 const T1 = '11111111-1111-4111-8111-111111111111';
@@ -78,6 +78,25 @@ describe('nightly IAM reconciliation (CORE-10.B05)', () => {
     expect(run.totals.R1_GROUP_MEMBER_WITHOUT_USER).toBe(1);
     expect(metric(FINDINGS_METRIC, 'R2_PENDING_AFTER_SIGN_IN')).toMatchObject({ Check: 'R2_PENDING_AFTER_SIGN_IN', ReconcileFindings: 2 });
     expect(metric(FINDINGS_METRIC, 'R6_ENDED_STAFF_LOGIN_ENABLED')).toMatchObject({ ReconcileFindings: 0 });
+  });
+
+  it('#1785: a tenant with its own pool is checked in that pool, and not twice', async () => {
+    const T3 = '44444444-4444-4444-8444-444444444444';
+    const { d, sent } = deps({ rows: rows(), members });
+    const run = await runReconcile({ ...d, tenantPools: async () => new Map([[T3, 'own-pool'], [T2, 'own-pool-2']]) });
+    expect(run.tenants).toBe(3);
+    const memberCalls = sent.filter((s) => s.name === 'ListUsersInGroupCommand');
+    expect(memberCalls.map((s) => `${s.input.GroupName}@${s.input.UserPoolId}`).sort()).toEqual([`${T1}@pool-1`, `${T2}@own-pool-2`, `${T3}@own-pool`]);
+  });
+
+  it('#1785: the registry maps tenant to pool; no read grant yet means none', async () => {
+    const ssm = { send: jest.fn().mockResolvedValue({ Parameters: [
+      { Value: JSON.stringify({ userPoolId: 'shared', appClientId: 'c' }) },
+      { Value: JSON.stringify({ userPoolId: 'own', appClientId: 'c', tenantId: T1 }) },
+    ] }) };
+    expect([...(await registeredTenantPools(ssm)).entries()]).toEqual([[T1, 'own']]);
+    const denied = { send: jest.fn().mockRejectedValue(Object.assign(new Error('no'), { name: 'AccessDeniedException' })) };
+    expect((await registeredTenantPools(denied)).size).toBe(0);
   });
 
   it('publishes one ReconcileFindings line per check, under Check, and one increase line', async () => {

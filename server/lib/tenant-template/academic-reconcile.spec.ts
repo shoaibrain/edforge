@@ -62,8 +62,9 @@ describe('AcademicReconcile (ACAD-10.B02)', () => {
     expect(policies).toHaveLength(1);
     const statements = (policies[0] as any).Properties.PolicyDocument.Statement;
     expect(statements.flatMap((s: any) => [].concat(s.Action)).sort()).toEqual([
-      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'dynamodb:GetItem', 'dynamodb:Query', 'events:PutEvents',
+      'cloudwatch:GetMetricData', 'cognito-idp:ListGroups', 'dynamodb:GetItem', 'dynamodb:Query', 'events:PutEvents', 'ssm:GetParametersByPath',
     ]);
+    expect(JSON.stringify(statements.find((s: any) => s.Sid === 'ReadTenantIdpRegistry').Resource)).toMatch(/parameter\/edforge\/tenant-idp\/\*/);
     expect(statements.find((s: any) => s.Sid === 'ReadAcademicsTable').Resource).toBe(TABLE_ARN);
     expect(JSON.stringify(statements.find((s: any) => s.Sid === 'ReadTenantMetadata').Resource)).toMatch(/table\/edforge-identity-basic/);
     expect(statements.find((s: any) => s.Sid === 'ListTenantGroups').Resource).toEqual({ 'Fn::GetAtt': [poolId, 'Arn'] });

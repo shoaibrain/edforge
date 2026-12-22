@@ -56,6 +56,18 @@ export class CoreReconcile extends Construct {
       actions: ['cognito-idp:ListGroups', 'cognito-idp:ListUsersInGroup', 'cognito-idp:ListUsers'],
       resources: [props.userPool.userPoolArn],
     }));
+    // #1785: tenants with their own pool, from the registry; their pools carry the tenant tag.
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'ReadTenantIdpRegistry',
+      actions: ['ssm:GetParametersByPath'],
+      resources: [`arn:aws:ssm:${region}:${account}:parameter/edforge/tenant-idp`, `arn:aws:ssm:${region}:${account}:parameter/edforge/tenant-idp/*`],
+    }));
+    this.fn.addToRolePolicy(new iam.PolicyStatement({
+      sid: 'ReadTenantOwnPools',
+      actions: ['cognito-idp:ListUsersInGroup', 'cognito-idp:ListUsers'],
+      resources: [`arn:aws:cognito-idp:${region}:${account}:userpool/*`],
+      conditions: { Null: { 'aws:ResourceTag/edforge:tenantId': 'false' } },
+    }));
     this.fn.addToRolePolicy(new iam.PolicyStatement({
       sid: 'ReadPreviousCounts',
       actions: ['cloudwatch:GetMetricData'],

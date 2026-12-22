@@ -11,7 +11,7 @@ jest.mock('@aws-sdk/client-eventbridge', () => ({
   PutEventsCommand: class { constructor(public input: unknown) {} },
 }));
 
-import { FAILED_TENANTS_METRIC, runAcademicReconcile } from './reconcile-handler';
+import { FAILED_TENANTS_METRIC, registeredTenantIds, runAcademicReconcile } from './reconcile-handler';
 
 /**
  * #1958 — the nightly active-student count rides the existing reconcile run,
@@ -60,6 +60,28 @@ describe('runAcademicReconcile — active-student count event (#1958)', () => {
     expect(emit).toHaveBeenCalledTimes(2);
     expect(emit).toHaveBeenCalledWith(T1, 1, '2026-11-20');
     expect(emit).toHaveBeenCalledWith(T2, 1, '2026-11-20');
+  });
+
+  it('#1785: a tenant with its own pool (no group in the shared pool) is counted once', async () => {
+    const T3 = '33333333-3333-4333-8333-333333333333';
+    const { d, emit } = deps();
+    const run = await runAcademicReconcile({ ...d, emitActiveStudents: emit, tenantsWithOwnPool: async () => [T3, T2] });
+    expect(run.tenants).toBe(3);
+    expect(emit.mock.calls.map((c) => c[0]).sort()).toEqual([T1, T2, T3]);
+  });
+
+  it('#1785: the registry lists tenant pools only; no read grant yet means none', async () => {
+    const T3 = '33333333-3333-4333-8333-333333333333';
+    const ssm = { send: jest.fn().mockResolvedValue({ Parameters: [
+      { Value: JSON.stringify({ userPoolId: 'shared', appClientId: 'c' }) },
+      { Value: JSON.stringify({ userPoolId: 'own', appClientId: 'c', tenantId: T3 }) },
+      { Value: 'not json' },
+    ] }) };
+    expect(await registeredTenantIds(ssm)).toEqual([T3]);
+    const denied = { send: jest.fn().mockRejectedValue(Object.assign(new Error('no'), { name: 'AccessDeniedException' })) };
+    expect(await registeredTenantIds(denied)).toEqual([]);
+    const broken = { send: jest.fn().mockRejectedValue(Object.assign(new Error('slow down'), { name: 'ThrottlingException' })) };
+    await expect(registeredTenantIds(broken)).rejects.toThrow('slow down');
   });
 
   it('does nothing and reads nothing extra when the flag is off (no emitter)', async () => {
