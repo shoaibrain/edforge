@@ -14,7 +14,7 @@ type Row = Record<string, any>;
  * An in-memory table that enforces the conditions this writer uses, all or
  * nothing per transaction, so races and retries run for real.
  */
-function table({ inFlightMs = 0 }: { inFlightMs?: number } = {}) {
+function table({ inFlightMs = 0, auditCoverage = true }: { inFlightMs?: number; auditCoverage?: boolean } = {}) {
   const rows = new Map<string, Row>();
   /** Items a transaction holds while it runs: DynamoDB cancels another transaction that touches one (TransactionConflict). */
   const inFlight = new Set<string>();
@@ -80,11 +80,20 @@ function table({ inFlightMs = 0 }: { inFlightMs?: number } = {}) {
     }),
   };
   const events: Row[] = [];
-  const audit = { transact: jest.fn(async (c: unknown, _ctx: unknown, items: Row[], ev: Row[]) => { await ddb.transactWrite(c, items); events.push(...ev); }) };
+  const audit = {
+    transact: jest.fn(async (c: unknown, _ctx: unknown, items: Row[], ev: Row[]) => {
+      await ddb.transactWrite(c, items);
+      if (auditCoverage) events.push(...ev);
+    }),
+    commit: jest.fn(async (c: unknown, _ctx: unknown, items: Row[], ev: Row[]) => {
+      await ddb.transactWrite(c, items);
+      events.push(...ev);
+    }),
+  };
   let tick = 0;
   const writer = new AttendanceDayWriter(ddb as never, audit as never, () => `2027-01-05T08:00:${String(tick++).padStart(2, '0')}Z`);
   return {
-    rows, writes, events, writer, ddb, conflicts: () => conflicts,
+    rows, writes, events, audit, writer, ddb, conflicts: () => conflicts,
     land: (fn: () => void) => { beforeCommit = fn; },
     section: (id: string, extra: Row = {}) => rows.set(EntityKeyBuilder.section(SCHOOL, id), { entityKey: EntityKeyBuilder.section(SCHOOL, id), sectionId: id, courseName: 'Math', ...extra }),
     enroll: (sectionId: string, studentId: string, extra: Row = {}) => {
@@ -146,6 +155,21 @@ describe('AttendanceDayWriter — create, update and clear (ATT-S1.02)', () => {
     expect(db.mark('sec-a', 'stu-1')).toBeUndefined();
     expect(db.day('stu-1')).toMatchObject({ sections: {}, version: 2 });
     expect(db.events.at(-1)).toMatchObject({ action: 'SECTION_ATTENDANCE_CLEARED', before: expect.objectContaining({ status: 'present' }) });
+  });
+
+  it('clear commits SECTION_ATTENDANCE_CLEARED unconditionally via audit.commit even when acadAuditCoverage is off', async () => {
+    const db = table({ auditCoverage: false });
+    db.section('sec-a');
+    db.enroll('sec-a', 'stu-1');
+    await db.writer.write({} as never, ctx, req('sec-a', 'm1', [set('stu-1', 'present')]));
+    expect(db.audit.transact).toHaveBeenCalledTimes(1);
+    expect(db.events).toHaveLength(0);
+
+    const [cleared] = await db.writer.write({} as never, ctx, req('sec-a', 'm2', [{ studentId: 'stu-1', op: 'clear', expectedVersion: 1 }]));
+    expect(cleared).toMatchObject({ result: 'cleared', version: 0 });
+    expect(db.audit.commit).toHaveBeenCalledTimes(1);
+    expect(db.events).toHaveLength(1);
+    expect(db.events[0]).toMatchObject({ action: 'SECTION_ATTENDANCE_CLEARED', before: expect.objectContaining({ status: 'present' }) });
   });
 
   it('a legacy mark saved without a version is edited and cleared as version 0, not retried into contention', async () => {
