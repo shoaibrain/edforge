@@ -40,6 +40,33 @@
             {
               "Effect": "Allow",
               "Action": [
+                "cognito-idp:AdminDeleteUser",
+                "cognito-idp:AdminEnableUser",
+                "cognito-idp:AdminCreateUser",
+                "cognito-idp:CreateGroup",
+                "cognito-idp:AdminDisableUser",
+                "cognito-idp:AdminAddUserToGroup",
+                "cognito-idp:GetGroup",
+                "cognito-idp:AdminUpdateUserAttributes",
+                "cognito-idp:AdminGetUser",
+                "cognito-idp:ListUsers",
+                "cognito-idp:ListUsersInGroup",
+                "cognito-idp:AdminListGroupsForUser",
+                "cognito-idp:AdminInitiateAuth",
+                "cognito-idp:AdminRespondToAuthChallenge",
+                "cognito-idp:AdminSetUserMFAPreference",
+                "cognito-idp:AdminUserGlobalSignOut"
+              ],
+              "Resource": "arn:aws:cognito-idp:<REGION>:<ACCOUNT_ID>:userpool/*",
+              "Condition": {
+                "Null": {
+                  "aws:ResourceTag/edforge:tenantId": "false"
+                }
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
                 "ssmmessages:CreateControlChannel",
                 "ssmmessages:CreateDataChannel",
                 "ssmmessages:OpenControlChannel",
