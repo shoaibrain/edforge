@@ -409,7 +409,8 @@ export async function queryEntity<T>(doc: DynamoDBDocumentClient, table: string,
 }
 
 export function cognitoMember(u: UserType): CognitoMember | undefined {
-  const sub = u.Attributes?.find((a) => a.Name === 'sub')?.Value ?? u.Username;
+  // A user moved into a tenant's own pool (#1785) has a new sub; its stable id is the old one.
+  const sub = u.Attributes?.find((a) => a.Name === 'custom:edforgeUserId')?.Value || u.Attributes?.find((a) => a.Name === 'sub')?.Value || u.Username;
   return sub ? { sub, enabled: u.Enabled !== false } : undefined;
 }
 

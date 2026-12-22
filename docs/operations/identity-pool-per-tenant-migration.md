@@ -14,7 +14,7 @@ A refusal looks the same as an unknown user. The trigger never reveals whether a
 
 1. The whole #1785 stack is deployed: #2076, #2077, #2082, #2084, #2085, #2091, #2092, #2094, and the PR that adds the trigger.
 2. Every shared-pool user of the tenant has `custom:edforgeUserId`. Run `scripts/operations/identity-backfill-stable-user-id.ts` (dry run first, then `--apply` with the owner's yes). The migration script refuses to go on until this is true.
-3. The frontend can point this tenant at its own pool. Its sign-in must use `USER_PASSWORD_AUTH` while users are moving, because Cognito does not call the migration trigger on an SRP sign-in. **Not built yet:** the tenant-config endpoint and the frontend change.
+3. The frontend can point this tenant at its own pool and signs in with `USER_PASSWORD_AUTH` while users are moving. See [Frontend sign-in spec](#frontend-sign-in-spec). **Not built yet.**
 
 ## Steps
 
@@ -29,6 +29,30 @@ Each step is recorded in `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/identi
 
 Publish only together with the frontend cutover for that tenant. From publish on, the authorizer and the services refuse any token that claims this tenant but comes from another pool, so the tenant's old shared-pool logins stop working at once (within the 5-minute registry cache). Users who have not moved can still move: the trigger checks their password against the shared pool directly.
 
+## Finishing the move: users who never sign in
+
+The trigger moves a user only when they sign in or reset their password. Some users never come back, and until they move, identity cannot manage them (it now looks only in the tenant's pool). A week or so after publish, finish the move:
+
+```bash
+npx ts-node --compiler-options '{"module":"commonjs"}' scripts/operations/identity-finish-tenant-pool-move.ts \
+  --tenant <tenantId> --region <region>                                   # dry run: who moved, who did not, what would change
+  ... --apply         --confirm-tenant <tenantId>                         # create the rest in the tenant pool, add everyone to the tenant group
+  ... --retire-shared --confirm-tenant <tenantId>                         # disable the moved users' shared-pool accounts
+```
+
+- `--apply` creates each user who has not moved with the same username, attributes and `custom:edforgeUserId`, and a random password nobody knows. **No email is sent.** Those users sign in with "Forgot password" (the reset code goes to their verified email). Whether and how to tell them is the owner's call; the tool never messages anyone.
+- `--apply` also creates the tenant group in the tenant pool and adds every user to it. The lazy trigger cannot add groups, and the nightly reconcile reads group members, so run `--apply` before the first reconcile that matters.
+- `--retire-shared` runs only once nobody is left to move. The API already refuses the tenant's shared-pool tokens from publish on; disabling the old accounts also stops the old password from signing in at Cognito at all, and keeps them from coming back if the pool is ever withdrawn by mistake.
+- The state file is `${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys}/identity-finish-tenant-pool-move-<tenantId>.json` (0600). Every change is recorded as it happens, so a re-run resumes. Exit codes are the same as the migration script's.
+
+Undo:
+
+```bash
+... --undo --confirm-tenant <tenantId>
+```
+
+This re-enables the shared accounts the tool disabled. While the pool is still published it deletes nothing else, because the accounts it created may be in use. After the migration script's `--rollback`, run `--undo` again: it then deletes the tenant-pool accounts the tool created, except any that changed after creation (most likely a user who set their own password), which are listed and kept. Group memberships are left in place; they are harmless in a withdrawn pool.
+
 ## Rollback
 
 ```bash
@@ -41,10 +65,42 @@ What rollback cannot undo:
 
 - A password a user changed in the new pool is not carried back. That user signs in with their old password, or resets it.
 - A user created in the new pool after publish (a new staff login) exists only there. List those before rolling back and recreate them in the shared pool.
+- If `--retire-shared` ran, run `identity-finish-tenant-pool-move.ts --undo` too, or moved users stay disabled in the shared pool.
+
+## Frontend sign-in spec
+
+For the frontend project. Nothing here changes until a tenant is published with its own pool.
+
+1. **Which pool.** Before sign-in the app needs the tenant's `userPoolId` and `appClientId`. The backend does not expose them yet: it needs a public, unauthenticated read of the tenant's sign-in config (by tenant slug or sign-in domain) that returns only `{ userPoolId, appClientId, region, migrating }`, from the same `/edforge/tenant-idp/pool-<tenantId>` parameter, falling back to the shared pool. That is a new route (lane L2's route files) and is **not built**.
+2. **Sign-in flow.** While `migrating` is true, sign in with `USER_PASSWORD_AUTH` (`signIn` with `authFlowType: 'USER_PASSWORD_AUTH'` in Amplify v6, or `InitiateAuth` with that flow). Cognito does not call the migration trigger on an SRP sign-in, so an SRP attempt fails with "user not found" for a user who has not moved. After the move is finished (`--retire-shared` done), switch back to SRP.
+3. **Errors.** A refused move reads exactly like an unknown user or a wrong password (`NotAuthorizedException` / `UserNotFoundException`). Show the usual "email or password is incorrect" and offer "Forgot password"; never say the account exists elsewhere.
+4. **Forgot password.** Unchanged API. For a user who has not moved, Cognito runs the trigger and then sends the reset code from the tenant's pool. For a user created by `--apply`, this is how they set a password.
+5. **MFA.** A user who had TOTP set up is asked to enrol again after moving (`MFA_SETUP` challenge). Check that the sign-in screen handles that challenge (not verified from here).
+6. **Tokens.** Tokens from the tenant's pool carry the same `custom:tenantId`, `custom:userRole` and `custom:edforgeUserId` claims. The API accepts them with no change in the app. Refresh must use the same pool's client that issued the token.
+7. **Rollback.** If the tenant is rolled back, the config read returns the shared pool again. Users signed in with tenant-pool tokens get 401 within about 5 minutes and must sign in again.
+
+## Floci rehearsal (run before any pilot cutover)
+
+Not yet run. Uses `scripts/floci/` from PR #2036 (not merged yet: run from a branch that has both #2036 and this stack). All steps are local; no AWS account.
+
+1. Start Floci and deploy the stacks: `bash scripts/floci/up.sh && bash scripts/floci/wire.sh`. `CDK_PARAM_POOL_PER_TENANT` can stay off; moving an existing tenant does not need it.
+2. Onboard a test tenant into the shared pool: `bash scripts/floci/onboard.sh`. Create two more users in its group: one who will sign in, and one who will not.
+3. Backfill the stable id: `identity-backfill-stable-user-id.ts --apply`, pointed at Floci (`AWS_ENDPOINT_URL=http://localhost:4566`, account `000000000000`).
+4. `identity-migrate-tenant-pool.ts` dry run (expect exit 2), `--apply` (expect a pool `edforge-tenant-<id>` with the trigger), then `--publish`.
+5. Sign in as the first user with `USER_PASSWORD_AUTH` against the **new** pool's client with their old password. Expect tokens, a new `sub`, and `custom:edforgeUserId` equal to the old id. Call `GET /users/me` through API-B with the token and expect 200 with the same profile. Try a wrong password and a user of another tenant: both must read as "user not found".
+6. `identity-finish-tenant-pool-move.ts` dry run (expect one user to create), `--apply`, then confirm the second user exists in the new pool, every user is in the tenant group, and the core reconcile reports no new findings for the tenant.
+7. `--retire-shared`, then confirm the shared-pool password of a moved user is refused.
+8. Roll back: `identity-finish-tenant-pool-move.ts --undo` (re-enables shared accounts), `identity-migrate-tenant-pool.ts --rollback`, then `--undo` again (deletes the created accounts). Confirm shared-pool sign-in works again for both users, and a tenant-pool token gets 401 once the authorizer cache expires.
+9. Deprovision the test tenant and confirm the pool and its parameter are gone.
+10. Record a sanitized summary (no ids) in `docs/architecture/` like `signup-floci-rehearsal.md`.
+
+Floci limits to keep in mind (from `scripts/floci/FIDELITY.md`): token issuers use the Floci host, and IAM enforcement differs from AWS for index reads. The tag-conditioned Cognito grants from #2082 and #2091 must still be confirmed once in non-prod AWS.
 
 ## Known gaps before the pilot cutover
 
-- After publish, identity manages the tenant's users in the new pool only. An admin action (disable, resend invitation, change email) on a user who has not moved yet fails with "user not found" until that user signs in once. Close this before the pilot cutover: either a migration-aware fallback in identity, or a final forced move of the stragglers.
+- The tenant sign-in config read and the frontend change above are not built.
 - TOTP secrets cannot be moved. A user whose sign-in needs a second factor is not moved on sign-in (the password alone would get them in); they move through "Forgot password" and set MFA up again.
-- The stragglers' forced reset (the last step in #1785) is not built.
+- Between publish and `--apply` of the finishing step, identity admin actions on a user who has not moved fail with "user not found". Keep that window short.
+- The nightly reconcile looks guardian ids up in the pool by `sub` (`lookUpInPool`). A moved guardian has a new `sub`, so that informational check can report them until it looks them up by `custom:edforgeUserId` (Cognito cannot filter on a custom attribute; it needs a scan of the pool). Group members are already matched by their stable id.
+- Production tenant pools have deletion protection copied from the shared pool, so deprovisioning a production tenant keeps its pool and emails the operator, who turns protection off and deletes it.
 - Not rehearsed on Floci yet, and nothing here has run against AWS.
