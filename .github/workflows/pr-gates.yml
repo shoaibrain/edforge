@@ -263,3 +263,51 @@ jobs:
           npm run build:shared-types
           npm --workspace=packages/pdf-renderer run build
           cd server/application && npm run test:integration -- finance- --ci
+
+  main-full-suite:
+    name: full backend suite (merges to main)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies and build workspace packages
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:shared-types
+          npm --workspace=packages/pdf-renderer run build
+
+      - name: Full backend Jest test suite
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: cd server/application && npx jest --ci --maxWorkers=2
+
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [detect-changes, fast-guards, node-gates, authorizer-python]
+    steps:
+      - name: Verify all required checks passed or were cleanly skipped
+        run: |
+          for res in \
+            "detect-changes:${{ needs.detect-changes.result }}" \
+            "fast-guards:${{ needs.fast-guards.result }}" \
+            "node-gates:${{ needs.node-gates.result }}" \
+            "authorizer-python:${{ needs.authorizer-python.result }}"; do
+            name="${res%%:*}"
+            status="${res#*:}"
+            echo "  ${name}: ${status}"
+            if [[ "$status" != "success" && "$status" != "skipped" ]]; then
+              echo "FAIL: ${name} finished with status=${status}" >&2
+              exit 1
+            fi
+          done
+          echo "PASS: all required PR gates succeeded."
