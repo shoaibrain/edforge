@@ -14,8 +14,8 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { AuditedWriteService } from '../common/services/audited-write.service';
 import { EntityKeyBuilder, GlobalRole, RequestContext } from '../common/entities/base.entity';
 
-const TENANT_ID = '21aea5da-511f-4dfa-a6f2-6971f63a719f';
-const SCHOOL_ID = '3c28654f-c623-449b-8211-67c729784d37';
+const TENANT_ID = '11111111-1111-4111-8111-000000000001';
+const SCHOOL_ID = '22222222-2222-4222-8222-000000000002';
 const ctx: RequestContext = { userId: 'u1', tenantId: TENANT_ID, email: 'a@b.c', globalRole: 'TenantAdmin' as GlobalRole, jwtToken: 'jwt' };
 const school = { tenantId: TENANT_ID, entityKey: EntityKeyBuilder.school(SCHOOL_ID), schoolId: SCHOOL_ID, name: 'S' };
 const tenant = { tenantId: TENANT_ID, entityKey: 'METADATA', archetype: 'PABSON' };
