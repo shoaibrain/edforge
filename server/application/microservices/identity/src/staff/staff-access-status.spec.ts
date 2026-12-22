@@ -29,24 +29,24 @@ describe('accessStatusOf (CORE-7.B04)', () => {
 
 describe('CognitoEnabledLookup', () => {
   let now = 0;
-  const lookup = (send: jest.Mock) => new CognitoEnabledLookup({ send } as never, 'pool-1', 60_000, () => now);
+  const lookup = (send: jest.Mock) => new CognitoEnabledLookup({ send } as never, () => 'pool-1', 60_000, () => now);
   beforeEach(() => { now = 1_000; jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); });
   afterEach(() => jest.restoreAllMocks());
 
   it('asks AdminGetUser once, then serves the cache until it expires', async () => {
     const send = jest.fn().mockResolvedValue({ Enabled: false });
     const l = lookup(send);
-    expect(l.cached('a@example.test')).toBeUndefined();
-    await expect(l.enabled('a@example.test')).resolves.toBe(false);
+    expect(l.cached('t1', 'a@example.test')).toBeUndefined();
+    await expect(l.enabled('t1', 'a@example.test')).resolves.toBe(false);
     const cmd = send.mock.calls[0][0];
     expect(cmd.type).toBe('AdminGetUserCommand');
     expect(cmd.params).toEqual({ UserPoolId: 'pool-1', Username: 'a@example.test' });
-    await l.enabled('a@example.test');
-    expect(l.cached('a@example.test')).toBe(false);
+    await l.enabled('t1', 'a@example.test');
+    expect(l.cached('t1', 'a@example.test')).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
     now += 60_001;
-    expect(l.cached('a@example.test')).toBeUndefined();
-    await l.enabled('a@example.test');
+    expect(l.cached('t1', 'a@example.test')).toBeUndefined();
+    await l.enabled('t1', 'a@example.test');
     expect(send).toHaveBeenCalledTimes(2);
   });
 
@@ -55,14 +55,14 @@ describe('CognitoEnabledLookup', () => {
       .mockRejectedValueOnce(Object.assign(new Error('gone'), { name: 'UserNotFoundException' }))
       .mockRejectedValueOnce(Object.assign(new Error('slow'), { name: 'TooManyRequestsException' }));
     const l = lookup(send);
-    await expect(l.enabled('gone@example.test')).resolves.toBe(false);
-    await expect(l.enabled('busy@example.test')).resolves.toBeUndefined();
-    expect(l.cached('busy@example.test')).toBeUndefined();
+    await expect(l.enabled('t1', 'gone@example.test')).resolves.toBe(false);
+    await expect(l.enabled('t1', 'busy@example.test')).resolves.toBeUndefined();
+    expect(l.cached('t1', 'busy@example.test')).toBeUndefined();
   });
 
   it('no pool configured: unknown, no call', async () => {
     const send = jest.fn();
-    await expect(new CognitoEnabledLookup({ send } as never, '').enabled('a@example.test')).resolves.toBeUndefined();
+    await expect(new CognitoEnabledLookup({ send } as never, () => '').enabled('t1', 'a@example.test')).resolves.toBeUndefined();
     expect(send).not.toHaveBeenCalled();
   });
 });
@@ -80,7 +80,7 @@ describe('StaffAccessService.withAccess', () => {
         keys.map((k) => k.entityKey.replace('USER#', '')).filter((id) => !batchMisses.includes(id)).map((id) => users[id]).filter(Boolean)),
       getItem: jest.fn(async (_c: unknown, _t: string, key: string) => users[key.replace('USER#', '')] ?? null),
     };
-    const cognito = { cached: jest.fn((u: string) => (u === 'u3@example.test' ? false : undefined)), enabled: jest.fn(async () => false) };
+    const cognito = { cached: jest.fn((_t: string, u: string) => (u === 'u3@example.test' ? false : undefined)), enabled: jest.fn(async () => false) };
     return { svc: new StaffAccessService(ddb as never, cognito as never), ddb, cognito };
   }
 
@@ -99,7 +99,7 @@ describe('StaffAccessService.withAccess', () => {
   it('a single record asks Cognito', async () => {
     const { svc, cognito } = build();
     const [item] = await svc.withAccess([{ staffId: 's2', userId: 'u2' }], ctx, { cognito: true });
-    expect(cognito.enabled).toHaveBeenCalledWith('u2@example.test');
+    expect(cognito.enabled).toHaveBeenCalledWith('tenant-1', 'u2@example.test');
     expect(item.accessStatus).toBe('disabled');
   });
 

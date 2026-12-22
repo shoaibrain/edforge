@@ -19,6 +19,7 @@ import {
   RequestContext,
 } from '../common/entities/base.entity';
 import { User } from '../common/entities/user.entity';
+import { tenantPoolDirectory } from '@app/auth';
 import {
   CognitoIdentityProviderClient,
   AdminUserGlobalSignOutCommand,
@@ -34,7 +35,6 @@ import type {
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
   private readonly cognitoClient: CognitoIdentityProviderClient;
-  private readonly userPoolId: string;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -43,7 +43,6 @@ export class SessionsService {
     this.cognitoClient = new CognitoIdentityProviderClient({
       region: process.env.AWS_REGION || 'us-east-1',
     });
-    this.userPoolId = process.env.COGNITO_USER_POOL_ID || '';
   }
 
   /**
@@ -63,7 +62,8 @@ export class SessionsService {
     // AdminUserGlobalSignOut call can't succeed, and the DDB revoke would
     // otherwise report success while the Cognito teeth silently don't bite.
     // Surface it loudly and skip the doomed call rather than defaulting to ''.
-    if (!this.userPoolId) {
+    const userPoolId = await tenantPoolDirectory().userPoolIdFor(tenantId);
+    if (!userPoolId) {
       this.logger.error(
         `COGNITO_USER_POOL_ID not configured — Cognito global sign-out skipped for ${userId}; refresh tokens NOT revoked`
       );
@@ -81,7 +81,7 @@ export class SessionsService {
       }
       await this.cognitoClient.send(
         new AdminUserGlobalSignOutCommand({
-          UserPoolId: this.userPoolId,
+          UserPoolId: userPoolId,
           Username: user.cognitoUsername,
         })
       );

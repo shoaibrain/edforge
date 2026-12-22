@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { AdminGetUserCommand, CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
+import { tenantPoolDirectory } from '@app/auth';
 import type { StaffAccessStatus } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -19,33 +20,35 @@ export class CognitoEnabledLookup {
 
   constructor(
     private client?: Pick<CognitoIdentityProviderClient, 'send'>,
-    private readonly userPoolId: string | undefined = process.env.COGNITO_USER_POOL_ID,
+    private readonly poolFor: (tenantId: string) => Promise<string | undefined> | string | undefined = (tenantId) => tenantPoolDirectory().userPoolIdFor(tenantId),
     private readonly ttlMs = 5 * 60_000,
     private readonly now: () => number = Date.now,
   ) {}
 
-  cached(username: string | undefined): boolean | undefined {
-    const hit = username ? this.cache.get(username) : undefined;
+  cached(tenantId: string, username: string | undefined): boolean | undefined {
+    const hit = username ? this.cache.get(`${tenantId}:${username}`) : undefined;
     return hit && this.now() - hit.at < this.ttlMs ? hit.enabled : undefined;
   }
 
-  async enabled(username: string | undefined): Promise<boolean | undefined> {
-    if (!username || !this.userPoolId) return undefined;
-    const hit = this.cached(username);
+  async enabled(tenantId: string, username: string | undefined): Promise<boolean | undefined> {
+    if (!username) return undefined;
+    const hit = this.cached(tenantId, username);
     if (hit !== undefined) return hit;
     this.client ??= new CognitoIdentityProviderClient({ region: process.env.AWS_REGION });
     try {
-      const out = await this.client.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: username }));
-      return this.remember(username, out.Enabled !== false);
+      const userPoolId = await this.poolFor(tenantId);
+      if (!userPoolId) return undefined;
+      const out = await this.client.send(new AdminGetUserCommand({ UserPoolId: userPoolId, Username: username }));
+      return this.remember(`${tenantId}:${username}`, out.Enabled !== false);
     } catch (err: unknown) {
-      if ((err as { name?: string }).name === 'UserNotFoundException') return this.remember(username, false);
+      if ((err as { name?: string }).name === 'UserNotFoundException') return this.remember(`${tenantId}:${username}`, false);
       this.logger.warn({ action: 'staff_access.cognito_unavailable', error: (err as { name?: string }).name });
       return undefined;
     }
   }
 
-  private remember(username: string, enabled: boolean): boolean {
-    this.cache.set(username, { enabled, at: this.now() });
+  private remember(key: string, enabled: boolean): boolean {
+    this.cache.set(key, { enabled, at: this.now() });
     return enabled;
   }
 }
@@ -68,7 +71,7 @@ export class StaffAccessService {
     return Promise.all(items.map(async (item) => {
       if (item.projection === 'directory') return item;
       const user = item.userId ? users.get(item.userId) : undefined;
-      const enabled = user ? (opts.cognito ? await this.cognito.enabled(user.cognitoUsername) : this.cognito.cached(user.cognitoUsername)) : undefined;
+      const enabled = user ? (opts.cognito ? await this.cognito.enabled(context.tenantId, user.cognitoUsername) : this.cognito.cached(context.tenantId, user.cognitoUsername)) : undefined;
       return { ...item, accessStatus: accessStatusOf(user, enabled) };
     }));
   }

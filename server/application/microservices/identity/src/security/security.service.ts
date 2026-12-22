@@ -25,7 +25,7 @@ import * as crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { recordSignIn } from '../users/account-status';
-import { sessionIdForOrigin } from '@app/auth';
+import { sessionIdForOrigin, tenantPoolDirectory } from '@app/auth';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import {
   Session,
@@ -99,7 +99,6 @@ const LOGIN_EVENT_ENRICH_WINDOW_MS = 5 * 60 * 1000;
 export class SecurityService {
   private readonly logger = new Logger(SecurityService.name);
   private readonly cognitoClient: CognitoIdentityProviderClient;
-  private readonly userPoolId: string;
 
   constructor(
     private readonly dynamoDBClient: DynamoDBClientService,
@@ -107,7 +106,6 @@ export class SecurityService {
     this.cognitoClient = new CognitoIdentityProviderClient({
       region: process.env.AWS_REGION || 'us-east-1',
     });
-    this.userPoolId = process.env.COGNITO_USER_POOL_ID || '';
   }
 
   /**
@@ -619,7 +617,7 @@ export class SecurityService {
       try {
         await this.cognitoClient.send(
           new AdminUserGlobalSignOutCommand({
-            UserPoolId: this.userPoolId,
+            UserPoolId: await tenantPoolDirectory().userPoolIdFor(context.tenantId),
             Username: context.username ?? userId,
           })
         );
@@ -961,7 +959,7 @@ export class SecurityService {
   private async readCognitoMfa(user: User): Promise<{ enabled: boolean | null; method?: MfaMethod }> {
     try {
       const out = await this.cognitoClient.send(
-        new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: user.cognitoUsername || user.email }),
+        new AdminGetUserCommand({ UserPoolId: await tenantPoolDirectory().userPoolIdFor(user.tenantId), Username: user.cognitoUsername || user.email }),
       );
       const methods = out.UserMFASettingList ?? [];
       const preferred = out.PreferredMfaSetting;

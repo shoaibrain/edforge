@@ -23,7 +23,8 @@ function build(user: Record<string, unknown> | null, cognito: Record<string, unk
   const send = jest.fn(async (cmd: { type?: string; params?: Record<string, unknown> }) => (cmd.type === 'AdminGetUserCommand' ? cognito : {}));
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const svc = new UsersService(table as never, noop as never, noop as never, noop as never, noop as never, noop as never, noop as never);
-  Object.assign(svc, { cognitoClient: { send }, userPoolId: 'pool-1', peopleAudit: audit });
+  process.env.COGNITO_USER_POOL_ID = 'pool-1';
+  Object.assign(svc, { cognitoClient: { send }, peopleAudit: audit });
   return { svc, table, send, audit };
 }
 const resendCalls = (send: jest.Mock) => send.mock.calls.map(([c]) => c).filter((c) => c.type === 'AdminCreateUserCommand');

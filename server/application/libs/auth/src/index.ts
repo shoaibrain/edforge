@@ -13,5 +13,6 @@ export * from './internal-claim-tenant.guard';
 export * from './session-revocation';
 export * from './stable-user-id';
 export * from './trusted-pools';
+export * from './tenant-pool-directory';
 export * from './plan-gate';
 export * from './student-cap';
