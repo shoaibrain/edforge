@@ -167,6 +167,26 @@ describe('AbsenceTextsService.send', () => {
     expect(b.audit.commit).not.toHaveBeenCalled();
     expect(await code(build({ existing: { ...earlier, kind: 'staff' } }).svc.get(SCHOOL, sendId, ctx))).toBe('MESSAGE_SEND_NOT_FOUND');
   });
+
+  it('Q71: formats {date} in Bikram Sambat for PABSON WhatsApp outbox while keeping GENERIC as ISO', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: 'on' } });
+    const students = [student(1)];
+    const attendance = [absent(1)];
+
+    const pabson = build({ students, attendance });
+    pabson.svc.tenantMetadata = { getArchetype: jest.fn().mockResolvedValue('PABSON') };
+    await pabson.svc.send(body([1], { whatsapp: true }), ctx);
+    const pabsonJob = pabson.audit.commit.mock.calls[0][2].find((i: any) => i.Put?.Item?.entityType === 'OUTBOX').Put.Item;
+    expect(pabsonJob.payload.date).toBe(DATE);
+    expect(pabsonJob.payload.displayDate).toMatch(/^2083-08-\d{2}$/);
+
+    const generic = build({ students, attendance });
+    generic.svc.tenantMetadata = { getArchetype: jest.fn().mockResolvedValue('GENERIC') };
+    await generic.svc.send(body([1], { whatsapp: true }), ctx);
+    const genericJob = generic.audit.commit.mock.calls[0][2].find((i: any) => i.Put?.Item?.entityType === 'OUTBOX').Put.Item;
+    expect(genericJob.payload.date).toBe(DATE);
+    expect(genericJob.payload.displayDate).toBeUndefined();
+  });
 });
 
 describe('templates and consents', () => {
