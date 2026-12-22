@@ -294,7 +294,7 @@ jobs:
     name: ci-gate
     runs-on: ubuntu-24.04
     if: always()
-    needs: [detect-changes, fast-guards, node-gates, authorizer-python]
+    needs: [detect-changes, fast-guards, node-gates, authorizer-python, main-full-suite]
     steps:
       - name: Verify all required checks passed or were cleanly skipped
         run: |
@@ -302,7 +302,8 @@ jobs:
             "detect-changes:${{ needs.detect-changes.result }}" \
             "fast-guards:${{ needs.fast-guards.result }}" \
             "node-gates:${{ needs.node-gates.result }}" \
-            "authorizer-python:${{ needs.authorizer-python.result }}"; do
+            "authorizer-python:${{ needs.authorizer-python.result }}" \
+            "main-full-suite:${{ needs.main-full-suite.result }}"; do
             name="${res%%:*}"
             status="${res#*:}"
             echo "  ${name}: ${status}"

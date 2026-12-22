@@ -34,34 +34,42 @@ scan() {
 }
 
 check() {
-  local root="$1" baseline="$2" status=0
-  declare -A allowed=()
-  if [[ -f "$baseline" ]]; then
-    while read -r count path; do
-      [[ -z "${count:-}" || "$count" == \#* ]] && continue
-      allowed["$path"]="$count"
-    done < "$baseline"
-  fi
-  declare -A found=()
-  while read -r path; do
-    [[ -z "$path" ]] && continue
-    found["$path"]=$(( ${found["$path"]:-0} + 1 ))
-  done < <(scan "$root")
-  for path in "${!found[@]}"; do
-    local n="${found[$path]}" max="${allowed[$path]:-0}"
-    if (( n > max )); then
-      echo "UTC today: $path has $n site(s), baseline allows $max. Use localIsoDate(<tenant timezone>) or mark the line // allow-utc-today: <reason>." >&2
-      status=1
-    fi
-  done
-  for path in "${!allowed[@]}"; do
-    local n="${found[$path]:-0}" max="${allowed[$path]}"
-    if (( n < max )); then
-      echo "UTC today: $path now has $n site(s); lower its baseline from $max to $n in $(basename "$baseline")." >&2
-      status=1
-    fi
-  done
-  return $status
+  local root="$1" baseline="$2"
+  scan "$root" | awk -v baseline="$baseline" -v base_name="$(basename "$baseline")" '
+    BEGIN {
+      if (baseline != "") {
+        while ((getline line < baseline) > 0) {
+          if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) continue
+          n = split(line, parts, /[[:space:]]+/)
+          if (n >= 2) allowed[parts[2]] = parts[1] + 0
+        }
+        close(baseline)
+      }
+    }
+    NF >= 1 {
+      found[$1] = found[$1] + 1
+    }
+    END {
+      status = 0
+      for (p in found) {
+        n = found[p] + 0
+        m = (p in allowed) ? allowed[p] : 0
+        if (n > m) {
+          printf "UTC today: %s has %d site(s), baseline allows %d. Use localIsoDate(<tenant timezone>) or mark the line // allow-utc-today: <reason>.\n", p, n, m > "/dev/stderr"
+          status = 1
+        }
+      }
+      for (p in allowed) {
+        n = (p in found) ? found[p] : 0
+        m = allowed[p] + 0
+        if (n < m) {
+          printf "UTC today: %s now has %d site(s); lower its baseline from %d to %d in %s.\n", p, n, m, n, base_name > "/dev/stderr"
+          status = 1
+        }
+      }
+      exit status
+    }
+  '
 }
 
 self_test() {
