@@ -36,6 +36,7 @@ import { DynamoDBClient, GetItemCommand, QueryCommand, BatchWriteItemCommand, Up
 import { SNSClient, DeleteTopicCommand, PublishCommand } from '@aws-sdk/client-sns';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import {
   PermanentFailure,
   DEPROVISION_FAILURE_STATUS,
@@ -46,6 +47,7 @@ import {
   tenantAlertTopicName,
   type OffboardingDetail,
 } from './sbt-lifecycle';
+import { removeTenantPool, tenantPoolOf, unpublishedTenantPool } from './tenant-pool';
 import { OFFBOARDING_SK, deletionRefusal, receiptText, type OffboardingRecord } from './offboarding-rules';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 
@@ -64,6 +66,7 @@ const PLATFORM_TABLE = process.env.PLATFORM_TABLE_NAME ?? 'edforge-platform-basi
 const TENANT_OBJECT_BUCKETS = (process.env.TENANT_OBJECT_BUCKETS ?? '').split(',').map((b) => b.trim()).filter(Boolean);
 
 const cognito = new CognitoIdentityProviderClient({});
+const ssm = new SSMClient({});
 const ddb = new DynamoDBClient({});
 const sns = new SNSClient({});
 const eventBridge = new EventBridgeClient({});
@@ -382,7 +385,8 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
     const offboardingRefusal = metadata ? deletionRefusal(offboarding, metadata.tenantTag, new Date()) : null;
     if (offboardingRefusal) throw new PermanentFailure(offboardingRefusal);
 
-    const userPoolId = await tenantUserPoolId();
+    const ownPool = await tenantPoolOf(ssm, tenantId);
+    const userPoolId = ownPool?.userPoolId ?? (await tenantUserPoolId());
     const { deleted: groupUsersDeleted, foreignSkipped, subs } = await deleteUsersAndGroup(userPoolId, tenantId);
     const claimUsers = await deleteClaimUsers(userPoolId, tenantId);
     const usersDeleted = groupUsersDeleted + claimUsers.deleted;
@@ -401,13 +405,22 @@ export async function handler(event: EventBridgeEvent<string, OffboardingDetail>
     itemsDeleted.analytics = await deleteAnalytics(tenantId, userIds);
     for (const [i, bucket] of TENANT_OBJECT_BUCKETS.entries()) itemsDeleted[`objects${i}`] = await deleteTenantObjects(bucket, tenantId);
     await deleteAlertTopic(context, tenantId);
+    const poolToRemove = ownPool ?? (await unpublishedTenantPool(cognito, tenantId));
+    const poolRemoval = poolToRemove ? await removeTenantPool(cognito, ssm, tenantId, poolToRemove) : undefined;
+    if (poolRemoval === 'protected') {
+      await alertOperator(`[EdForge] Deprovisioning kept the user pool of ${tenantId}`, {
+        ...ctx,
+        userPoolId: poolToRemove?.userPoolId,
+        action: 'The pool has deletion protection on. It is no longer trusted by the API authorizer; turn protection off and delete it.',
+      }).catch((e) => log('error', `could not publish the operator alert: ${(e as Error).message}`, ctx));
+    }
     if (offboarding) {
       await recordDeletion(offboarding, tenantId, usersDeleted, itemsDeleted).catch((e) =>
         log('error', `could not record the deletion receipt: ${(e as Error).message}`, ctx),
       );
     }
     await putLifecycleEvent(SUCCESS_DETAIL_TYPE, deprovisionSuccessDetail(tenantRegistrationId, tenantId));
-    log('info', 'tenant deprovisioned', { ...ctx, tenantTag: metadata?.tenantTag, usersDeleted, claimUsersDeleted: claimUsers.deleted, foreignSkipped, itemsDeleted });
+    log('info', 'tenant deprovisioned', { ...ctx, tenantTag: metadata?.tenantTag, userPoolId, poolRemoval, usersDeleted, claimUsersDeleted: claimUsers.deleted, foreignSkipped, itemsDeleted });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const permanent = err instanceof PermanentFailure;

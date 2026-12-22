@@ -85,11 +85,33 @@ describe('TenantLifecycleLambdas — C7.1/C7.2', () => {
     // The CDK log-retention helper legitimately holds logs:* on '*'; none of the lifecycle grants may.
     const lifecycleStatements = statements.filter((s) => !(Array.isArray(s.Action) ? s.Action : [s.Action]).some((a) => a.startsWith('logs:')));
     expect(lifecycleStatements.length).toBeGreaterThan(5);
-    expect(lifecycleStatements.some((s) => s.Resource === '*')).toBe(false);
+    const wildcard = lifecycleStatements.filter((s) => s.Resource === '*');
+    expect(wildcard.map((s) => s.Action).sort()).toEqual(['cognito-idp:CreateUserPool', 'cognito-idp:ListUserPools', 'cognito-idp:ListUserPools']);
+    expect(JSON.stringify(wildcard)).toContain('aws:RequestTag/edforge:tenantId');
     const json = JSON.stringify(statements);
     expect(json).toContain('edforge-alerts-tenant-*');
     expect(json).toContain('edforge-provisioning-alerts');
     expect(json).toContain('stack/tenant-template-stack-basic/*');
+  });
+
+  it('#1785: a pool per tenant is off by default and its grants stay on the tenant-idp parameters and user pools', () => {
+    expect(named('edforge-tenant-provisioner').Properties.Environment.Variables.POOL_PER_TENANT).toBe('false');
+    const policies = Object.values(t.findResources('AWS::IAM::Policy')) as Array<{ Properties: { PolicyDocument: { Statement: Array<{ Action: string | string[]; Resource: unknown }> } } }>;
+    const statements = policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+    const grants = (action: string) => statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes(action));
+    for (const action of ['ssm:PutParameter', 'ssm:DeleteParameter']) {
+      expect(grants(action)).toHaveLength(1);
+      const resource = JSON.stringify(grants(action)[0].Resource);
+      expect(resource).toContain('parameter/edforge/tenant-idp/pool-*');
+      // The shared pool publishes /edforge/tenant-idp/tenant-template-stack-basic; the lifecycle roles must not reach it.
+      expect(resource).not.toContain('tenant-idp/tenant-');
+    }
+    for (const action of ['cognito-idp:DeleteUserPool', 'cognito-idp:SetUserPoolMfaConfig', 'cognito-idp:CreateUserPoolClient']) {
+      expect(grants(action)).toHaveLength(1);
+      const grant = grants(action)[0] as { Resource: unknown; Condition?: unknown };
+      expect(JSON.stringify(grant.Resource)).toContain('userpool/*');
+      expect(grant.Condition).toEqual({ Null: { 'aws:ResourceTag/edforge:tenantId': 'false' } });
+    }
   });
 
   it('CORE-13.B06: the deprovisioner may clear residue — claim users, analytics rows and tenant objects only', () => {

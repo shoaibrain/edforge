@@ -5,6 +5,7 @@ const snsSend = jest.fn();
 const eventsSend = jest.fn();
 const cfnSend = jest.fn();
 const s3Send = jest.fn();
+const ssmSend = jest.fn();
 
 jest.mock('@aws-sdk/client-cognito-identity-provider', () => {
   const actual = jest.requireActual('@aws-sdk/client-cognito-identity-provider');
@@ -25,6 +26,10 @@ jest.mock('@aws-sdk/client-eventbridge', () => {
 jest.mock('@aws-sdk/client-s3', () => {
   const actual = jest.requireActual('@aws-sdk/client-s3');
   return { ...actual, S3Client: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => s3Send(...a) })) };
+});
+jest.mock('@aws-sdk/client-ssm', () => {
+  const actual = jest.requireActual('@aws-sdk/client-ssm');
+  return { ...actual, SSMClient: jest.fn().mockImplementation(() => ({ send: (...a: unknown[]) => ssmSend(...a) })) };
 });
 jest.mock('@aws-sdk/client-cloudformation', () => {
   const actual = jest.requireActual('@aws-sdk/client-cloudformation');
@@ -113,6 +118,7 @@ beforeEach(() => {
   eventsSend.mockReset().mockResolvedValue({ FailedEntryCount: 0, Entries: [{ EventId: 'e' }] });
   cfnSend.mockReset().mockResolvedValue({ Stacks: [{ Outputs: [{ OutputKey: 'TenantUserpoolId', OutputValue: 'ap-south-1_pool' }] }] });
   s3Send.mockReset().mockResolvedValue({});
+  ssmSend.mockReset().mockRejectedValue(Object.assign(new Error('not found'), { name: 'ParameterNotFound' }));
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -143,6 +149,61 @@ describe('tenant deprovisioner', () => {
       jobOutput: { tenantData: {}, tenantRegistrationData: { registrationStatus: 'Deleted' } },
     });
     expect(calls(snsSend, 'PublishCommand')).toHaveLength(0);
+  });
+
+  it('#1785: a tenant with its own pool is cleared in that pool, withdrawn from the trusted set, and its pool deleted', async () => {
+    ddbWith('internal-dev');
+    ssmSend.mockImplementation(async (cmd: Cmd) =>
+      name(cmd) === 'GetParameterCommand' ? { Parameter: { Value: JSON.stringify({ userPoolId: 'own-pool', appClientId: 'own-client', tenantId: 'tenant-1' }) } } : {},
+    );
+    cognitoSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'ListUsersInGroupCommand') return { Users: [member('admin@example.com', 'tenant-1')] };
+      if (name(cmd) === 'DescribeUserPoolCommand') return { UserPool: { Id: 'own-pool', DeletionProtection: 'INACTIVE', UserPoolTags: { 'edforge:tenantId': 'tenant-1' } } };
+      return {};
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+
+    expect(calls(cfnSend, 'DescribeStacksCommand')).toHaveLength(0);
+    expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input.UserPoolId).toBe('own-pool');
+    expect(calls(ssmSend, 'DeleteParameterCommand')[0].input.Name).toBe('/edforge/tenant-idp/pool-tenant-1');
+    expect(calls(cognitoSend, 'DeleteUserPoolCommand')[0].input).toEqual({ UserPoolId: 'own-pool' });
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('#1785: a retry after the parameter was withdrawn finds the tenant pool by name and deletes it', async () => {
+    ddbWith('internal-dev');
+    ssmSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'GetParameterCommand') throw Object.assign(new Error('nf'), { name: 'ParameterNotFound' });
+      return {};
+    });
+    cognitoSend.mockImplementation(async (cmd: Cmd) => {
+      if (name(cmd) === 'ListUserPoolsCommand') return { UserPools: [{ Id: 'other', Name: 'edforge-tenant-tenant-2' }, { Id: 'own-pool', Name: 'edforge-tenant-tenant-1' }] };
+      if (name(cmd) === 'DescribeUserPoolCommand') return { UserPool: { Id: 'own-pool', DeletionProtection: 'INACTIVE', UserPoolTags: { 'edforge:tenantId': 'tenant-1' } } };
+      return {};
+    });
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+
+    expect(calls(cognitoSend, 'DeleteGroupCommand')[0].input.UserPoolId).toBe('ap-south-1_pool');
+    expect(calls(cognitoSend, 'DeleteUserPoolCommand')[0].input).toEqual({ UserPoolId: 'own-pool' });
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
+  });
+
+  it('#1785: a protected tenant pool is kept, the operator is told, and deprovisioning still succeeds', async () => {
+    ddbWith('internal-dev');
+    ssmSend.mockImplementation(async (cmd: Cmd) =>
+      name(cmd) === 'GetParameterCommand' ? { Parameter: { Value: JSON.stringify({ userPoolId: 'own-pool', appClientId: 'own-client', tenantId: 'tenant-1' }) } } : {},
+    );
+    cognitoSend.mockImplementation(async (cmd: Cmd) =>
+      name(cmd) === 'DescribeUserPoolCommand' ? { UserPool: { Id: 'own-pool', DeletionProtection: 'ACTIVE', UserPoolTags: { 'edforge:tenantId': 'tenant-1' } } } : {},
+    );
+    const handler = freshHandler();
+    await handler(offboarding(), CONTEXT);
+
+    expect(calls(cognitoSend, 'DeleteUserPoolCommand')).toHaveLength(0);
+    expect(calls(snsSend, 'PublishCommand')[0].input.Subject).toMatch(/kept the user pool/);
+    expect(calls(eventsSend, 'PutEventsCommand')[0].input.Entries[0].DetailType).toBe('sbt_aws_deprovisionSuccess');
   });
 
   it('never deletes a group member that belongs to another tenant (SEC-04): skips it, counts it, alerts, still succeeds', async () => {
