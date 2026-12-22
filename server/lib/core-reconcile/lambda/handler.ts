@@ -103,23 +103,18 @@ function emf(metric: string, value: number, dims: Record<string, string>, at: nu
 export async function registeredTenantPools(ssm: Pick<SSMClient, 'send'>): Promise<Map<string, string>> {
   const pools = new Map<string, string>();
   let token: string | undefined;
-  try {
-    do {
-      const page = await ssm.send(new GetParametersByPathCommand({ Path: '/edforge/tenant-idp/', Recursive: false, NextToken: token }));
-      for (const p of page.Parameters ?? []) {
-        try {
-          const v = JSON.parse(p.Value ?? '');
-          if (typeof v.tenantId === 'string' && TENANT_ID.test(v.tenantId) && typeof v.userPoolId === 'string' && v.userPoolId) pools.set(v.tenantId, v.userPoolId);
-        } catch {
-          // not a tenant pool entry
-        }
+  do {
+    const page = await ssm.send(new GetParametersByPathCommand({ Path: '/edforge/tenant-idp/', Recursive: false, NextToken: token }));
+    for (const p of page.Parameters ?? []) {
+      try {
+        const v = JSON.parse(p.Value ?? '');
+        if (typeof v.tenantId === 'string' && TENANT_ID.test(v.tenantId) && typeof v.userPoolId === 'string' && v.userPoolId) pools.set(v.tenantId, v.userPoolId);
+      } catch {
+        // not a tenant pool entry
       }
-      token = page.NextToken;
-    } while (token);
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AccessDeniedException') return pools;
-    throw err;
-  }
+    }
+    token = page.NextToken;
+  } while (token);
   return pools;
 }
 

@@ -132,7 +132,8 @@ export class TenantLifecycleLambdas extends Construct {
       entry: path.join(__dirname, 'lambda/tenant-lifecycle/user-migration.ts'),
       handler: 'handler',
       timeout: cdk.Duration.seconds(5),
-      memorySize: 256,
+      // Cognito gives this trigger 5 seconds; more memory buys CPU for the cold start.
+      memorySize: 512,
       logRetention: logs.RetentionDays.ONE_MONTH,
       description: '#1785 — user-migration trigger of a tenant pool: moves that tenant\'s users from the shared pool on sign-in or password reset.',
       environment: { TENANT_STACK_NAME: props.tenantStackName },
