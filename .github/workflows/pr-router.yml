@@ -1,0 +1,101 @@
+name: PR Router & Intelligent CEO Approval Gate
+
+# DR-071:
+# 1. Requests @shoaibrain as reviewer on EVERY PR for executive visibility (never blocks routine PRs).
+# 2. `ceo-approval-gate` auto-passes for routine Tier 0/1 PRs, and blocks ONLY when a PR touches
+#    Red-Line / Tier 2 paths (CI, CDK/IAM/stateful infra, deploy scripts, shared-types publish,
+#    gitleaks config) or carries `needs-ceo-approval`, until @shoaibrain submits an explicit APPROVED review.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+    branches: [main, uat]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  request-ceo-visibility:
+    name: request CEO visibility (@shoaibrain)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'ready_for_review')
+    steps:
+      - name: Add @shoaibrain as reviewer (non-blocking)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [[ "$PR_AUTHOR" != "shoaibrain" ]]; then
+            gh pr edit "$PR_NUMBER" -R "${{ github.repository }}" --add-reviewer shoaibrain || true
+          fi
+
+  ceo-approval-gate:
+    name: ceo-approval-gate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Evaluate Tier 2 / Red-Line paths and CEO approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          repo = os.environ["REPO"]
+          pr = os.environ["PR_NUMBER"]
+          author = os.environ["PR_AUTHOR"]
+          head_sha = os.environ["HEAD_SHA"]
+
+          def gh(*args):
+              return json.loads(subprocess.check_output(["gh", *args], text=True))
+
+          pr_data = gh("api", f"repos/{repo}/pulls/{pr}")
+          labels = {l["name"] for l in pr_data.get("labels", [])}
+          files = [f["filename"] for f in gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/files?per_page=100")]
+
+          high_risk_patterns = [
+              r"^\.github/",
+              r"^\.gitleaks\.toml$",
+              r"^server/lib/",
+              r"^server/bin/",
+              r"^server/service-info\.txt$",
+              r"^scripts/deploy",
+              r"^scripts/operations/iam/",
+              r"^packages/shared-types/package\.json$",
+              r"^buildspec.*\.yml$",
+              r"^cloudbuild\.yaml$",
+          ]
+          flagged = [f for f in files if any(re.search(p, f) for p in high_risk_patterns)]
+          needs_ceo = bool(flagged) or ("needs-ceo-approval" in labels)
+
+          if not needs_ceo:
+              print("PASS: Routine Tier 0/1 PR — CEO requested for visibility; autonomous merge permitted once ci-gate + QE approve.")
+              sys.exit(0)
+
+          if author == "shoaibrain":
+              print(f"PASS: High-risk paths ({len(flagged)}) authored directly by @shoaibrain.")
+              sys.exit(0)
+
+          reviews = gh("api", "--paginate", f"repos/{repo}/pulls/{pr}/reviews?per_page=100")
+          approved_at_head = any(
+              r.get("user", {}).get("login") == "shoaibrain"
+              and r.get("state") == "APPROVED"
+              and r.get("commit_id") == head_sha
+              for r in reviews
+          )
+          if approved_at_head:
+              print(f"PASS: Explicit @shoaibrain APPROVED review verified at {head_sha[:12]}.")
+              sys.exit(0)
+
+          print("BLOCKED: High-risk / Tier 2 paths require explicit GitHub APPROVED review from @shoaibrain at " + head_sha[:12], file=sys.stderr)
+          for f in flagged[:15]:
+              print(f"  - {f}", file=sys.stderr)
+          sys.exit(1)
+          PY
