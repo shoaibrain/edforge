@@ -47,6 +47,8 @@ import { BrandingModule } from '../branding/branding.module';
 import { PdfTemplatesModule } from '../pdf-templates/pdf-templates.module';
 import { MasterScheduleModule } from '../schools/master-schedule.module';
 import { StaffModule } from '../staff/staff.module';
+import { StaffService } from '../staff/staff.service';
+import { SchoolSearchController } from '../staff/school-search.controller';
 import { StaffLifecycleService } from '../staff/staff-lifecycle.service';
 import { StaffAccountService } from '../staff/staff-account.service';
 import { StaffAccessService } from '../staff/staff-access.service';
@@ -286,6 +288,12 @@ describe('Module wiring contract — DI graph completeness', () => {
 
     it('StaffModule.providers contains StaffReadScopeService (CORE-2.B05; injected by StaffController and SchoolStaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(StaffReadScopeService);
+    });
+
+    it('StaffModule registers SchoolSearchController, whose deps it provides (#2401)', () => {
+      expect(Reflect.getMetadata('controllers', StaffModule)).toContain(SchoolSearchController);
+      expect(Reflect.getMetadata('design:paramtypes', SchoolSearchController)).toEqual([StaffService, StaffReadScopeService]);
+      expect(getModuleProviders(StaffModule)).toEqual(expect.arrayContaining([StaffService, StaffReadScopeService, StaffReadGuard]));
     });
 
     it('StaffModule.providers contains StaffLifecycleService (CORE-6.B02; injected by StaffController)', () => {

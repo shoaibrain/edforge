@@ -17,6 +17,7 @@ import { PaymentsController } from '../payments/payments.controller';
 import { FamilyBillingController } from '../family-billing/family-billing.controller';
 import { StudentAgreementsController } from '../agreements/agreements.controller';
 import { ApprovalsController } from '../approvals/approvals.controller';
+import { FinanceSearchController } from '../common/search/finance-search.controller';
 
 const GUARDED: Array<[any, string[]]> = [
   [StudentAccountsController, ['list', 'summary']],
@@ -31,6 +32,8 @@ const GUARDED: Array<[any, string[]]> = [
   [StudentAgreementsController, ['summaryForStudent']],
   // #2200 decision 4 — the combined waiting-for-approval read.
   [ApprovalsController, ['waiting']],
+  // #2401 — the school search's invoices and receipts.
+  [FinanceSearchController, ['search']],
 ];
 
 const routes = GUARDED.flatMap(([controller, names]) =>

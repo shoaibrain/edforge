@@ -155,6 +155,9 @@ import { PromotionModule } from '../promotion/promotion.module';
 import { ExternalExamsModule } from '../external-exams/external-exams.module';
 import { BoardExamsModule } from '../board-exams/board-exams.module';
 import { FamiliesModule } from '../families/families.module';
+import { AcademicsSearchModule } from '../search/search.module';
+import { AcademicsSearchService } from '../search/search.service';
+import { SectionsService } from '../sections/sections.service';
 import { PeopleTagsModule } from '../people-tags/people-tags.module';
 import { ResidentialModule } from '../residential/residential.module';
 import { FamiliesService } from '../families/families.service';
@@ -1021,5 +1024,18 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(ExamsModule)).toEqual(expect.arrayContaining([DataScopeService, IdentityClientService, DynamoDBClientService]));
       expect(Reflect.getMetadata('design:paramtypes', ExamScoresService)).toEqual([DynamoDBClientService, AcademicsEventsService, DataScopeService]);
     });
+  });
+});
+
+// #2401 — the school search checks permission per group, so it declares no PermissionGuard.
+describe('AcademicsSearchModule wiring (#2401)', () => {
+  it('provides every dependency of AcademicsSearchService and imports the modules that export the rest', () => {
+    const providers = getModuleProviders(AcademicsSearchModule);
+    expect(providers).toEqual(expect.arrayContaining([AcademicsSearchService, GuardianDirectoryService, DataScopeService, DynamoDBClientService, IdentityClientService]));
+    expect(Reflect.getMetadata('imports', AcademicsSearchModule)).toEqual(expect.arrayContaining([StudentsModule, SectionsModule]));
+    expect(Reflect.getMetadata('exports', StudentsModule)).toContain(StudentsService);
+    expect(Reflect.getMetadata('exports', SectionsModule)).toContain(SectionsService);
+    expect(Reflect.getMetadata('design:paramtypes', AcademicsSearchService))
+      .toEqual([DataScopeService, IdentityClientService, StudentsService, SectionsService, GuardianDirectoryService]);
   });
 });

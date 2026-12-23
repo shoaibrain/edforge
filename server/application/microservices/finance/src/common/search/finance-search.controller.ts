@@ -1,0 +1,96 @@
+import { BadRequestException, Controller, Get, Logger, Param, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
+import {
+  globalSearchQuerySchema,
+  type GlobalSearchGroupDto, type GlobalSearchResponseDto, type GlobalSearchRowDto, type Invoice, type Payment,
+} from '@aibrains/shared-types';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { RequirePermission, TenantCredentials, type TenantContext } from '@app/auth';
+import { PermissionGuard } from '../guards/permission.guard';
+import { FinanceStaffGuard } from '../guards/finance-staff.guard';
+import { buildRequestContext } from '../entities/base.entity';
+import { InvoicesService } from '../../invoices/invoices.service';
+import { PaymentsService } from '../../payments/payments.service';
+import { numberSearch } from './finance-search';
+
+const EMPTY: GlobalSearchGroupDto = { items: [], hasMore: false };
+
+export function invoiceRow(i: Invoice, schoolId: string): GlobalSearchRowDto {
+  return {
+    id: i.id,
+    kind: 'invoice',
+    schoolId,
+    title: i.invoiceNumber,
+    subtitle: [i.studentName, i.status].filter(Boolean).join(' · '),
+    open: { invoiceId: i.id, studentId: i.studentId },
+  };
+}
+
+export function receiptRow(p: Payment, schoolId: string): GlobalSearchRowDto {
+  const subtitle = [p.studentName ?? p.payerName, p.status].filter(Boolean).join(' · ');
+  return {
+    id: p.id,
+    kind: 'receipt',
+    schoolId,
+    title: p.receiptNumber ?? p.id,
+    ...(subtitle && { subtitle }),
+    open: { paymentId: p.id, ...(p.studentId && { studentId: p.studentId }) },
+  };
+}
+
+/**
+ * #2401 — the finance part of the school search: invoices and receipts by
+ * number (`INV…`, `RCP…`, a prefix on GSI3), under the school-wide invoice
+ * and payment lists' guards. Other text finds neither; a student's name is
+ * the students group's.
+ */
+@Controller('finance/schools/:schoolId/search')
+@UseGuards(JwtAuthGuard)
+export class FinanceSearchController {
+  private readonly logger = new Logger(FinanceSearchController.name);
+
+  constructor(
+    private readonly invoicesService: InvoicesService,
+    private readonly paymentsService: PaymentsService,
+  ) {}
+
+  /** GET /finance/schools/:schoolId/search?q=&limit= */
+  @Get()
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async search(
+    @Param('schoolId') schoolId: string,
+    @Query() raw: Record<string, unknown>,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<GlobalSearchResponseDto> {
+    const parsed = globalSearchQuerySchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        code: 'SEARCH_QUERY_INVALID',
+        message: 'q must be 2 to 100 characters and limit 1 to 20',
+        meta: { fields: [...new Set(parsed.error.issues.map((i) => String(i.path[0])))] },
+      });
+    }
+    const { q, limit } = parsed.data;
+    const context = buildRequestContext(tenant, req, schoolId);
+    const number = numberSearch(q);
+
+    const [invoices, receipts] = await Promise.allSettled([
+      number?.kind === 'invoice'
+        ? this.invoicesService.list(schoolId, context, { invoiceNumber: number.prefix, limit })
+          .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((i) => invoiceRow(i, schoolId)), hasMore: page.hasMore }))
+        : Promise.resolve(EMPTY),
+      number?.kind === 'receipt'
+        ? this.paymentsService.listBySchool(schoolId, context, { search: number.prefix, limit })
+          .then((page): GlobalSearchGroupDto => ({ items: page.items.slice(0, limit).map((p) => receiptRow(p, schoolId)), hasMore: page.hasMore }))
+        : Promise.resolve(EMPTY),
+    ]);
+    const settle = (key: string, r: PromiseSettledResult<GlobalSearchGroupDto>): GlobalSearchGroupDto => {
+      if (r.status === 'fulfilled') return r.value;
+      this.logger.warn(`search: the ${key} group failed — ${(r.reason as Error)?.message ?? r.reason}`);
+      return { items: [], hasMore: false, unavailable: true };
+    };
+    return { schoolId, q, groups: { invoices: settle('invoices', invoices), receipts: settle('receipts', receipts) } };
+  }
+}
