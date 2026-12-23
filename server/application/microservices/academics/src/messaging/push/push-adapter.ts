@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
@@ -38,6 +39,7 @@ export class PushAdapter implements ChannelAdapter {
     private readonly keys: Pick<VapidKeyStore, 'get'>,
     private readonly fetchFn: Fetch = (url, init) => fetch(url, { ...init, body: new Uint8Array(init.body) }),
     private readonly now: () => Date = () => new Date(),
+    private readonly titleOnly: (tenantId: string) => Promise<boolean> = (tenantId) => academicFlagOn('acadPushTitleOnly', tenantId),
   ) {}
 
   async deliver(target: DeliveryTarget): Promise<ChannelOutcome> {
@@ -59,13 +61,18 @@ export class PushAdapter implements ChannelAdapter {
     const keys = await this.keys.get();
     if (!keys) return { status: 'skipped', reason: 'push_not_configured' };
 
-    const payload = Buffer.from(JSON.stringify({
-      title: message.title,
-      body: message.body.length > BODY_MAX ? `${message.body.slice(0, BODY_MAX - 1)}…` : message.body,
-      ...(message.link ? { link: message.link } : {}),
-      category: message.category,
-      tag: message.sendId,
-    }));
+    // A lock screen is public: with acadPushTitleOnly the push carries the title, the link and the collapse tag, never the body.
+    const payload = Buffer.from(JSON.stringify(
+      (await this.titleOnly(target.tenantId))
+        ? { title: message.title, ...(message.link ? { link: message.link } : {}), tag: message.sendId }
+        : {
+            title: message.title,
+            body: message.body.length > BODY_MAX ? `${message.body.slice(0, BODY_MAX - 1)}…` : message.body,
+            ...(message.link ? { link: message.link } : {}),
+            category: message.category,
+            tag: message.sendId,
+          },
+    ));
 
     let sent = 0;
     let lastFailure = 'push_failed';

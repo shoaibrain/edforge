@@ -3,8 +3,16 @@
  * devices removed, nothing followed or retried.
  */
 import { createECDH } from 'crypto';
+import { academicFlagOn } from '@app/common-utils';
 import { PushAdapter } from './push-adapter';
+import * as webPush from './web-push';
 import { generateVapidKeyPair } from './web-push';
+
+jest.mock('@app/common-utils', () => ({ ...jest.requireActual('@app/common-utils'), academicFlagOn: jest.fn(async () => false) }));
+jest.mock('./web-push', () => {
+  const actual = jest.requireActual('./web-push');
+  return { ...actual, encryptPushPayload: jest.fn(actual.encryptPushPayload) };
+});
 import { endpointHash } from '../prefs/message-prefs.service';
 
 const TENANT = 'tenant-a';
@@ -116,5 +124,42 @@ describe('PushAdapter sending', () => {
     expect(await adapter.deliver(target)).toEqual({ status: 'failed', reason: 'push_timeout' });
     fetchFn.mockRejectedValueOnce(new Error('reset'));
     expect(await adapter.deliver(target)).toEqual({ status: 'failed', reason: 'push_error' });
+  });
+});
+
+describe('PushAdapter lock-screen payload (acadPushTitleOnly)', () => {
+  const sentPayload = () => JSON.parse((jest.mocked(webPush.encryptPushPayload).mock.calls.at(-1)![1] as Buffer).toString('utf8'));
+  const body = 'Leo Ortiz was marked absent from Grade 4 this morning.';
+
+  beforeEach(() => jest.mocked(academicFlagOn).mockClear());
+
+  it('off: the push carries the body as before', async () => {
+    jest.mocked(academicFlagOn).mockResolvedValue(false);
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { body } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+    expect(academicFlagOn).toHaveBeenCalledWith('acadPushTitleOnly', TENANT);
+    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', body, link: '/transport', category: 'transport', tag: SEND });
+  });
+
+  it('on: the push carries the title, the link and the tag, never the body', async () => {
+    jest.mocked(academicFlagOn).mockResolvedValue(true);
+    const { adapter } = build({ subs: [sub(fcm(1)), sub(fcm(2))], message: { body } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+    const payload = sentPayload();
+    expect(payload).toEqual({ title: 'Bus 4 is late', link: '/transport', tag: SEND });
+    expect(JSON.stringify(payload)).not.toContain('Leo');
+  });
+
+  it('on, with no link: only the title and the tag', async () => {
+    jest.mocked(academicFlagOn).mockResolvedValue(true);
+    const { adapter } = build({ subs: [sub(fcm(1))], message: { body, link: undefined } });
+    expect(await adapter.deliver(target)).toEqual({ status: 'sent' });
+    expect(sentPayload()).toEqual({ title: 'Bus 4 is late', tag: SEND });
+  });
+
+  it('the switch is not read when nothing would be sent', async () => {
+    const { adapter } = build({ subs: [] });
+    expect(await adapter.deliver(target)).toEqual({ status: 'skipped', reason: 'no_subscription' });
+    expect(academicFlagOn).not.toHaveBeenCalled();
   });
 });
