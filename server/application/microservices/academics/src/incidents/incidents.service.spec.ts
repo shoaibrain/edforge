@@ -45,7 +45,7 @@ const scopes: Record<string, DataScope> = {
 };
 const ROLE_BY_PREFIX: Record<string, string> = {
   tenantadmin: 'TenantAdmin', principal: 'Principal', viceprincipal: 'VicePrincipal', counselor: 'Counselor', nurse: 'Nurse', staff: 'Staff',
-  accountant: 'Accountant', teacher: 'Teacher', parent: 'Parent', student: 'Student', warden: 'Accountant',
+  accountant: 'Accountant', teacher: 'Teacher', parent: 'Parent', student: 'Student', warden: 'Staff', acctwarden: 'Accountant',
 };
 
 function student(id: string, first: string, last: string, guardians: unknown[], over: Record<string, unknown> = {}) {
@@ -106,7 +106,7 @@ function setup(opts: { studentsOver?: Record<string, Record<string, unknown>>; l
     getOwnStaffId: jest.fn().mockResolvedValue({ staffId: 'staff-x', failed: false }),
     getStaffIfExists: jest.fn().mockResolvedValue({ firstName: 'Lee', lastSurname: 'Writer' }),
   };
-  const wardens = { wardenOf: jest.fn().mockImplementation(async (c: RequestContext) => new Set(c.userId.startsWith('warden') ? ['res-1'] : [])) };
+  const wardens = { wardenOf: jest.fn().mockImplementation(async (c: RequestContext) => new Set(/warden/.test(c.userId) ? ['res-1'] : [])) };
   const audit = {
     commit: jest.fn().mockImplementation(async (_c: unknown, _x: unknown, items: Array<{ Put?: { Item: Record<string, unknown> }; Delete?: { Key: { entityKey: string } }; Update?: StoredUpdate }>) => {
       for (const i of items) {
@@ -208,29 +208,41 @@ describe('IncidentsService (#2419)', () => {
     });
   });
 
-  describe('a warden reads incidents of students in their own residences', () => {
-    it('sees the resident\'s incident, adds what we did, reports only for residents, never closes', async () => {
+  describe('a warden (staff with a residence assignment) reads incidents of students in their own residences', () => {
+    it('sees the resident\'s incident, adds what we did, never closes', async () => {
       const { service } = setup();
-      const list = await service.list({ schoolId: SCHOOL }, ctx('Accountant', 'warden-1'));
+      const warden = ctx('Staff', 'warden-1');
+      const list = await service.list({ schoolId: SCHOOL }, warden);
       expect(list.items.map((i) => i.incidentId)).toEqual([SEEDED]);
-      const noted = await service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, ctx('Accountant', 'warden-1'));
+      const noted = await service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, warden);
       expect(noted.notes).toEqual([expect.objectContaining({ text: NOTE, reason: null, afterClose: false })]);
-      await expect(service.get(SCHOOL, OTHERS, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_NOT_FOUND' } });
-      await expect(service.create({ ...report, students: on(ASHA) }, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
-      await expect(service.create({ ...report, students: on(BLAKE) }, ctx('Accountant', 'warden-1'))).resolves.toMatchObject({ studentCount: 1 });
-      await expect(service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_CLOSE_NOT_ALLOWED' } });
+      await expect(service.get(SCHOOL, OTHERS, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_NOT_FOUND' } });
+      await expect(service.create({ ...report, students: on(BLAKE) }, warden)).resolves.toMatchObject({ studentCount: 1 });
+      await expect(service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_CLOSE_NOT_ALLOWED' } });
+    });
+
+    it('an Accountant who keeps a residence reads its residents\' incidents and reports only for them', async () => {
+      const { service } = setup();
+      const warden = ctx('Accountant', 'acctwarden-1');
+      const list = await service.list({ schoolId: SCHOOL }, warden);
+      expect(list.items.map((i) => i.incidentId)).toEqual([SEEDED]);
+      await expect(service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, warden)).resolves.toMatchObject({ notes: [expect.objectContaining({ text: NOTE })] });
+      await expect(service.get(SCHOOL, OTHERS, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_NOT_FOUND' } });
+      await expect(service.create({ ...report, students: on(ASHA) }, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
+      await expect(service.create({ ...report, students: on(BLAKE) }, warden)).resolves.toMatchObject({ studentCount: 1 });
+      await expect(service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_CLOSE_NOT_ALLOWED' } });
     });
   });
 
   describe('a warden has nothing on a student of another residence', () => {
-    it('cannot read, report for or note a student staying in residence B', async () => {
+    it('cannot read or note a student staying in residence B', async () => {
       const { service, put, audit } = setup();
       put({ tenantId: TENANT, entityKey: `RESIDENCY#${SCHOOL}#r3`, entityType: 'RESIDENCY', status: 'active', residenceId: 'res-2', studentId: CARO });
-      const warden = ctx('Accountant', 'warden-1');
+      const warden = ctx('Staff', 'warden-1');
       const unseen = { response: { code: 'INCIDENT_NOT_FOUND' } };
       await expect(service.get(SCHOOL, OTHERS, warden)).rejects.toMatchObject(unseen);
-      await expect(service.create({ ...report, students: on(CARO) }, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
       await expect(service.addNote(OTHERS, { schoolId: SCHOOL, text: NOTE }, warden)).rejects.toMatchObject(unseen);
+      await expect(service.create({ ...report, students: on(CARO) }, ctx('Accountant', 'acctwarden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
       expect(audit.commit).not.toHaveBeenCalled();
     });
   });
@@ -489,9 +501,9 @@ describe('IncidentsService (#2419)', () => {
       expect(systemMessages.send).not.toHaveBeenCalled();
     });
 
-    it.each(['Teacher', 'Accountant'])('is [] when the caller (%s) cannot tell the family', async (role) => {
+    it.each([['Teacher', undefined], ['Staff', 'warden-1'], ['Accountant', 'acctwarden-1']])('is [] when the caller (%s %s) cannot tell the family', async (role, userId) => {
       const { service } = setup();
-      const one = await service.get(SCHOOL, SEEDED, ctx(role, role === 'Accountant' ? 'warden-1' : undefined));
+      const one = await service.get(SCHOOL, SEEDED, ctx(role, userId));
       expect(one).toMatchObject({ canTellFamily: false, familyRecipients: [] });
     });
   });
@@ -548,7 +560,7 @@ describe('IncidentsService (#2419)', () => {
       const made = await service.create({ ...report, whatWasDone: WHAT_DONE, idempotencyKey: 'retry-key-0001' }, ctx('Teacher'));
       await service.create({ ...report, whatWasDone: WHAT_DONE, idempotencyKey: 'retry-key-0001' }, ctx('Teacher'));
       await service.update(made.incidentId, { schoolId: SCHOOL, location: 'Hall', summary: `${SUMMARY} again`, whatWasDone: `${WHAT_DONE} again`, howTheyAreNow: HOW_NOW }, ctx('Teacher'));
-      await service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, ctx('Accountant', 'warden-1'));
+      await service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, ctx('Staff', 'warden-1'));
       await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Principal'));
       await service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, ctx('Principal'));
       await service.acknowledge(SEEDED, ASHA, ctx('Parent', 'parent-1'));
