@@ -693,3 +693,145 @@ describe('attachments on messages', () => {
   });
 });
 
+
+describe('#2372 a file on the first message, and image thumbnails', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flags = (on: Partial<Record<'acadMessageAttachments' | 'acadFirstMessageFiles' | 'acadImageThumbnails' | 'acadOfficeInbox', boolean>>) => {
+    const all = { acadMessageAttachments: true, acadFirstMessageFiles: true, acadImageThumbnails: false, acadOfficeInbox: true, ...on };
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: Object.fromEntries(Object.entries(all).map(([k, v]) => [`${k}@tenant:${TENANT}`, v ? 'on' : 'off'])) });
+  };
+  beforeEach(() => flags({}));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const pdf = { schoolId: SCHOOL, fileName: 'form.pdf', fileType: 'application/pdf' as const, fileSize: 1000 };
+  const photo = { schoolId: SCHOOL, fileName: 'rash.jpg', fileType: 'image/jpeg' as const, fileSize: 1000 };
+  const family = () => build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+  const toOffice = (svc: ConversationsService, attachmentIds: string[], n = 1) =>
+    svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'The signed form', clientMessageId: cid(n), attachmentIds }, context(), T0);
+
+  it('a guardian announces a file before the office conversation exists, and the first message carries it to the office', async () => {
+    const h = family();
+    const up = await h.svc.createDraftAttachment(pdf, context(), T0);
+    expect(up).toMatchObject({ uploadUrl: 'https://upload.example/x', uploadExpiresIn: 300 });
+    expect(h.storage.uploadUrl).toHaveBeenCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${up.attachmentId}`, 'application/pdf', 1000, 'documents');
+    h.storage.scanState.mockResolvedValueOnce('pending');
+    expect(await h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context())).toMatchObject({ scan: 'pending', fileName: 'form.pdf' });
+    h.as(`guardian:${G2}`, [STUDENT]);
+    await expect(h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context('g2'))).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    await expect(toOffice(h.svc, [up.attachmentId], 2)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+    h.as(`guardian:${G1}`, [STUDENT]);
+
+    const r = await toOffice(h.svc, [up.attachmentId]);
+    expect(r.message.attachments).toEqual([{ attachmentId: up.attachmentId, fileName: 'form.pdf', fileType: 'application/pdf', fileSize: 1000 }]);
+    const id = r.conversation.conversationId;
+    const draft = h.rows.get(`${TENANT}|${EntityKeyBuilder.conversationDraftAttachment(SCHOOL, `guardian:${G1}`, up.attachmentId)}`);
+    expect(draft).toMatchObject({ attState: 'sent', conversationId: id });
+    await expect(h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+
+    h.as(`staff:${sid(2)}`);
+    h.scope.role = 'Staff';
+    expect((await h.svc.messages(id, { schoolId: SCHOOL }, context('s2'))).items[0].attachments).toHaveLength(1);
+    expect(await h.svc.attachmentDownload(id, up.attachmentId, { schoolId: SCHOOL }, context('s2'))).toMatchObject({ scan: 'clean', downloadUrl: 'https://download.example/x' });
+    h.as(`guardian:${G1}`, [STUDENT]);
+    h.scope.role = undefined;
+    await expect(toOffice(h.svc, [up.attachmentId], 3)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+  });
+
+  it('a retried start answers the first result; a start into an existing conversation puts the file on the new message', async () => {
+    const h = build();
+    await startDirect(h.svc);
+    const up = await h.svc.createDraftAttachment(pdf, context(), T0);
+    const args = { schoolId: SCHOOL, kind: 'direct' as const, parties: [{ kind: 'staff' as const, id: sid(2) }], text: 'Rota attached', clientMessageId: cid(5), attachmentIds: [up.attachmentId] };
+    const r = await h.svc.start(args, context(), T0);
+    expect(r.message).toMatchObject({ seq: 2, attachments: [{ attachmentId: up.attachmentId }] });
+    expect(await h.svc.start(args, context(), T0)).toMatchObject({ message: { seq: 2 } });
+    h.as(`staff:${sid(2)}`);
+    expect(await h.svc.attachmentDownload(r.conversation.conversationId, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toMatchObject({ scan: 'clean' });
+  });
+
+  it('only a file the scanner passed starts a conversation, and a refused start writes nothing', async () => {
+    const h = family();
+    const up = await h.svc.createDraftAttachment(pdf, context(), T0);
+    h.storage.scanState.mockResolvedValueOnce(null);
+    await expect(toOffice(h.svc, [up.attachmentId], 1)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_UPLOADED' } });
+    h.storage.scanState.mockResolvedValueOnce('pending');
+    await expect(toOffice(h.svc, [up.attachmentId], 2)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_SCANNING' } });
+    h.storage.scanState.mockResolvedValueOnce('rejected');
+    await expect(toOffice(h.svc, [up.attachmentId], 3)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_REJECTED' } });
+    h.storage.head.mockResolvedValueOnce({ contentType: 'application/pdf', contentLength: 6 * 1024 * 1024 });
+    await expect(toOffice(h.svc, [up.attachmentId], 4)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_UPLOAD_MISMATCH' } });
+    await expect(toOffice(h.svc, [cid(98)], 5)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
+    expect([...h.rows.keys()].some((x) => x.includes('|CONV#'))).toBe(false);
+  });
+
+  it('is off with either switch, and a start without files works as before', async () => {
+    const h = family();
+    flags({ acadFirstMessageFiles: false });
+    await expect(h.svc.createDraftAttachment(pdf, context(), T0)).rejects.toMatchObject({ response: { code: 'FIRST_MESSAGE_FILES_DISABLED' } });
+    await expect(toOffice(h.svc, [cid(97)])).rejects.toMatchObject({ response: { code: 'FIRST_MESSAGE_FILES_DISABLED' } });
+    expect((await toOffice(h.svc, [], 2)).message.attachments).toBeUndefined();
+    flags({ acadMessageAttachments: false });
+    await expect(h.svc.createDraftAttachment(pdf, context(), T0)).rejects.toMatchObject({ response: { code: 'MESSAGE_ATTACHMENTS_DISABLED' } });
+  });
+
+  it('with thumbnails on, an image is stored for the scanner to make its 96px copy, and members get a link once it is there', async () => {
+    flags({ acadImageThumbnails: true });
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    const up = await h.svc.createAttachment(id, photo, context());
+    const key = `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${up.attachmentId}/original`;
+    expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', key, 'image/jpeg', 1000, 'documents');
+    const doc = await h.svc.createAttachment(id, pdf, context());
+    expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${doc.attachmentId}`, 'application/pdf', 1000, 'documents');
+    h.storage.head.mockResolvedValueOnce({ contentType: 'image/jpeg', contentLength: 900 });
+    const sent = await h.svc.send(id, { schoolId: SCHOOL, text: 'Photo and form', clientMessageId: cid(50), attachmentIds: [up.attachmentId, doc.attachmentId] }, context(), T0);
+    expect(sent.attachments).toEqual([
+      { attachmentId: up.attachmentId, fileName: 'rash.jpg', fileType: 'image/jpeg', fileSize: 900, thumbnail: true },
+      { attachmentId: doc.attachmentId, fileName: 'form.pdf', fileType: 'application/pdf', fileSize: 1000 },
+    ]);
+
+    h.as(`staff:${sid(2)}`);
+    const thumbKey = `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${up.attachmentId}/derived/w96.jpg`;
+    (h.storage.scanState as jest.Mock).mockImplementation(async (_j: string, k: string) => (k === thumbKey ? null : 'clean'));
+    expect(await h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toEqual({ attachmentId: up.attachmentId, scan: 'pending' });
+    h.storage.scanState.mockImplementation(async () => 'clean');
+    expect(await h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toEqual({ attachmentId: up.attachmentId, scan: 'clean', thumbnailUrl: 'https://download.example/x' });
+    expect(h.storage.downloadUrl).toHaveBeenLastCalledWith('j', thumbKey, `${up.attachmentId}.jpg`, 'documents', 'inline');
+    await expect(h.svc.attachmentThumbnail(id, doc.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'THUMBNAIL_NOT_AVAILABLE' } });
+    h.as(`staff:${sid(4)}`);
+    await expect(h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u4'))).rejects.toMatchObject({ response: { code: 'CONVERSATION_NOT_FOUND' } });
+    h.as(`staff:${sid(2)}`);
+    flags({ acadImageThumbnails: false });
+    await expect(h.svc.attachmentThumbnail(id, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'IMAGE_THUMBNAILS_DISABLED' } });
+  });
+
+  it('an unsent image is the uploader\'s alone; a draft image gets a thumbnail too; an image announced before the switch has none', async () => {
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    const before = await h.svc.createAttachment(id, photo, context());
+    flags({ acadImageThumbnails: true });
+    const pending = await h.svc.createAttachment(id, photo, context());
+    h.as(`staff:${sid(2)}`);
+    await expect(h.svc.attachmentThumbnail(id, pending.attachmentId, { schoolId: SCHOOL }, context('u2'))).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
+    h.as(ME);
+    h.storage.head.mockResolvedValue({ contentType: 'image/jpeg', contentLength: 1000 });
+    const old = await h.svc.send(id, { schoolId: SCHOOL, text: 'old', clientMessageId: cid(60), attachmentIds: [before.attachmentId] }, context(), T0);
+    expect(old.attachments?.[0].thumbnail).toBeUndefined();
+    await expect(h.svc.attachmentThumbnail(id, before.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'THUMBNAIL_NOT_AVAILABLE' } });
+
+    const draft = await h.svc.createDraftAttachment(photo, context(), T0);
+    expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${draft.attachmentId}/original`, 'image/jpeg', 1000, 'documents');
+    const r = await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'Photo', clientMessageId: cid(61), attachmentIds: [draft.attachmentId] }, context(), T0);
+    expect(r.message.attachments?.[0]).toMatchObject({ attachmentId: draft.attachmentId, thumbnail: true });
+    h.as(`staff:${sid(3)}`);
+    expect(await h.svc.attachmentThumbnail(r.conversation.conversationId, draft.attachmentId, { schoolId: SCHOOL }, context('u3'))).toMatchObject({ scan: 'clean', thumbnailUrl: 'https://download.example/x' });
+  });
+
+  it('the controller serves the draft and thumbnail routes behind the conversations switch', () => {
+    const guards = Reflect.getMetadata(GUARDS_METADATA, ConversationsController) as unknown[];
+    expect(guards).toEqual([JwtAuthGuard, ConversationsFlagGuard]);
+    for (const m of ['createDraftAttachment', 'draftAttachment', 'thumbnail'] as const) expect(typeof ConversationsController.prototype[m]).toBe('function');
+  });
+});

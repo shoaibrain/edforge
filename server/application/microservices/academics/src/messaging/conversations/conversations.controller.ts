@@ -4,7 +4,7 @@ import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext, TenantCredentials } from '@app/auth';
 import {
   createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
-  type ConversationAttachmentDownloadDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
+  type ConversationAttachmentDownloadDto, type ConversationAttachmentThumbnailDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
 import {
@@ -51,6 +51,20 @@ export class ConversationsController {
     return this.conversations.start(dto, contextOf(tenant, req));
   }
 
+  /** POST /messages/conversations/draft-attachments — #2372: announce a file for the first message of a conversation, get its presigned upload */
+  @Post('draft-attachments')
+  @HttpCode(200)
+  @StrictBody(createConversationAttachmentSchema, 'messages.conversations.draftAttachments.create')
+  createDraftAttachment(@Body() dto: CreateConversationAttachmentDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentUploadDto> {
+    return this.conversations.createDraftAttachment(dto, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/draft-attachments/:attachmentId?schoolId= — the uploader's own unsent file: scan state, and a link once clean */
+  @Get('draft-attachments/:attachmentId')
+  draftAttachment(@Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentDownloadDto> {
+    return this.conversations.draftAttachmentDownload(attachmentId, q, contextOf(tenant, req));
+  }
+
   /** GET /messages/conversations/:conversationId/messages?schoolId=&before=&limit= */
   @Get(':conversationId/messages')
   messages(@Param('conversationId', ParseUUIDPipe) id: string, @Query() q: ConversationMessagesQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationMessagesDto> {
@@ -77,6 +91,12 @@ export class ConversationsController {
   @Get(':conversationId/attachments/:attachmentId')
   attachment(@Param('conversationId', ParseUUIDPipe) id: string, @Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentDownloadDto> {
     return this.conversations.attachmentDownload(id, attachmentId, q, contextOf(tenant, req));
+  }
+
+  /** GET /messages/conversations/:conversationId/attachments/:attachmentId/thumbnail?schoolId= — #2372: a short-lived link to an image's 96px copy */
+  @Get(':conversationId/attachments/:attachmentId/thumbnail')
+  thumbnail(@Param('conversationId', ParseUUIDPipe) id: string, @Param('attachmentId', ParseUUIDPipe) attachmentId: string, @Query() q: ConversationAttachmentQueryDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationAttachmentThumbnailDto> {
+    return this.conversations.attachmentThumbnail(id, attachmentId, q, contextOf(tenant, req));
   }
 
   /** POST /messages/conversations/:conversationId/read */

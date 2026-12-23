@@ -66,9 +66,9 @@ export class AcademicFileStorageService {
     return getSignedUrl(client, new PutObjectCommand({ Bucket: AcademicFileStorageService.bucketFor(store), Key: key, ContentType: contentType, ContentLength: contentLength }), { expiresIn: UPLOAD_URL_SECONDS });
   }
 
-  async downloadUrl(jwtToken: string, key: string, fileName: string, store: FileStore = 'assets'): Promise<string> {
+  async downloadUrl(jwtToken: string, key: string, fileName: string, store: FileStore = 'assets', mode: 'attachment' | 'inline' = 'attachment'): Promise<string> {
     const client = await this.clientFactory(jwtToken);
-    const disposition = `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+    const disposition = `${mode}; filename*=UTF-8''${encodeURIComponent(fileName)}`;
     return getSignedUrl(client, new GetObjectCommand({ Bucket: AcademicFileStorageService.bucketFor(store), Key: key, ResponseContentDisposition: disposition }), { expiresIn: DOWNLOAD_URL_SECONDS });
   }
 
