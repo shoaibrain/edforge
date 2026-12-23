@@ -169,6 +169,8 @@ describe('signup provisioner', () => {
       expect(isTestSignupEmail(email, listed)).toBe(false);
     }
     for (const entry of ['example.test', '@example.test', 'a+b@example.test', 'a@b', '*@example.test']) expect(isTestSignupEmail('a@example.test', [entry])).toBe(false);
+    // A malformed entry never matches, even the identical address: a +suffix entry would list one run, a dotless domain is no address.
+    for (const entry of ['a+b@example.test', 'a@b', 'a b@example.test']) expect(isTestSignupEmail(entry, [entry])).toBe(false);
   });
 
   it('passes the deps list through to the registration', async () => {
