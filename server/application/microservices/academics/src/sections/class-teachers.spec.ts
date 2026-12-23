@@ -1,0 +1,115 @@
+/** #2376: `GET /academics/sections/class-teachers`. */
+import { ForbiddenException } from '@nestjs/common';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
+import { classTeachers } from './class-teachers';
+import { SectionsController } from './sections.controller';
+import { SectionsService } from './sections.service';
+
+const DATE = '2026-12-04';
+const ofRecord = (staffId: string) => [{ staffId, classroomPosition: 'TeacherOfRecord' as const }];
+const room = (sectionId: string, over: Record<string, unknown> = {}) =>
+  ({ entityType: 'SECTION', sectionId, courseId: 'sci', courseName: 'Science', sectionNumber: 'A', gradeLevel: '7', isActive: true, ...over }) as any;
+const run = (sections: any[], grades: [string, string[]][] = []) => classTeachers(sections, new Map(grades), DATE);
+
+describe('classTeachers', () => {
+  it('takes the register classroom\'s teacher, not the subject teachers', () => {
+    expect(run([
+      room('sci', { staff: ofRecord('t1') }),
+      room('home', { courseId: 'hr', courseName: 'Homeroom', sectionName: 'Grade 7 A', keepsDailyRegister: true, staff: ofRecord('t2') }),
+    ])).toEqual([{ staffId: 't2', sections: [{ sectionId: 'home', sectionName: 'Grade 7 A', gradeLevel: '7', sectionLetter: 'A' }] }]);
+  });
+
+  it('without a register classroom, names the sole teacher of the class once, and nobody when teachers differ', () => {
+    expect(run([
+      room('m', { courseName: 'Maths', primaryTeacherId: 't1' }),
+      room('s', { primaryTeacherId: 't1' }),
+      room('b1', { sectionNumber: 'B', primaryTeacherId: 't1' }),
+      room('b2', { sectionNumber: 'B', courseName: 'Maths', primaryTeacherId: 't2' }),
+    ])).toEqual([{ staffId: 't1', sections: [{ sectionId: 'm', sectionName: 'Maths A', gradeLevel: '7', sectionLetter: 'A' }] }]);
+  });
+
+  it('reads the grade from the course, and from the identifier for a course of several grades', () => {
+    const [item] = run(
+      [
+        room('one', { courseId: 'c7', gradeLevel: undefined, sectionNumber: '7A', primaryTeacherId: 't1' }),
+        room('two', { courseId: 'c910', gradeLevel: undefined, sectionNumber: '10 A', primaryTeacherId: 't1' }),
+      ],
+      [['c7', ['7']], ['c910', ['9', '10']]],
+    );
+    expect(item.sections.map((s) => [s.sectionId, s.gradeLevel, s.sectionLetter])).toEqual([['one', '7', 'A'], ['two', '10', 'A']]);
+  });
+
+  it('counts only the teacher of record on the date, not assistants or ended assignments', () => {
+    expect(run([
+      room('r', {
+        keepsDailyRegister: true,
+        staff: [{ staffId: 'new', classroomPosition: 'TeacherOfRecord', beginDate: '2026-12-10' }, { staffId: 'aide', classroomPosition: 'AssistantTeacher' }],
+        staffHistory: [{ staffId: 'old', classroomPosition: 'TeacherOfRecord', endDate: '2026-12-09' }],
+      }),
+    ]).map((i) => i.staffId)).toEqual(['old']);
+  });
+});
+
+const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j' } as any;
+
+function make(rows: any[], currentYear: string | null = 'y2') {
+  const queryGSI = jest.fn(async (..._args: any[]) => ({ items: rows.filter((r) => r.academicYearId === _args[6][':year'] && r.isActive) }));
+  const dynamo = { getClient: jest.fn().mockResolvedValue({}), queryGSI, batchGetItems: jest.fn().mockResolvedValue([]) };
+  const identity = {
+    getCurrentAcademicYear: jest.fn().mockResolvedValue(currentYear ? { yearId: currentYear } : null),
+    getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+  };
+  const service = new SectionsService(dynamo as any, {} as any, identity as any, {} as any, {} as any);
+  return { service, queryGSI, identity };
+}
+
+describe('SectionsService.listClassTeachers', () => {
+  const rows = [
+    room('now', { academicYearId: 'y2', primaryTeacherId: 't1' }),
+    room('now-b', { academicYearId: 'y2', sectionNumber: 'B', primaryTeacherId: 't2' }),
+    room('closed', { academicYearId: 'y2', sectionNumber: 'C', status: 'closed', primaryTeacherId: 't1' }),
+    room('deleted', { academicYearId: 'y2', sectionNumber: 'D', isActive: false, primaryTeacherId: 't1' }),
+    room('last-year', { academicYearId: 'y1', sectionNumber: 'E', primaryTeacherId: 't1' }),
+  ];
+
+  it('reads the current year and leaves out closed and deleted classrooms', async () => {
+    const { service, queryGSI } = make(rows);
+    const out = await service.listClassTeachers('s', ctx);
+    expect(out.academicYearId).toBe('y2');
+    expect(out.items.map((i) => [i.staffId, i.sections.map((s) => s.sectionId)])).toEqual([['t1', ['now']], ['t2', ['now-b']]]);
+    expect(queryGSI.mock.calls[0][5]).toContain('isActive = :live');
+  });
+
+  it('narrows to one person, and to a named year', async () => {
+    const { service, identity } = make(rows);
+    const out = await service.listClassTeachers('s', ctx, { staffId: 't1', academicYearId: 'y1' });
+    expect(out.items.map((i) => i.sections.map((s) => s.sectionId))).toEqual([['last-year']]);
+    expect(identity.getCurrentAcademicYear).not.toHaveBeenCalled();
+  });
+
+  it('is empty when the school has no current year', async () => {
+    const { service, queryGSI } = make(rows, null);
+    await expect(service.listClassTeachers('s', ctx)).resolves.toEqual({ academicYearId: null, items: [] });
+    expect(queryGSI).not.toHaveBeenCalled();
+  });
+});
+
+describe('class-teachers role access', () => {
+  const allowed = (role: string | null, globalRole = 'TenantUser') => {
+    const guard = new AcademicAggregatesStaffOnlyGuard({ getUserRole: jest.fn().mockResolvedValue(role ? { role } : null) } as any);
+    const req = { user: { userId: 'u', tenantId: 't', globalRole }, query: { schoolId: 's' }, headers: {} };
+    return guard.canActivate({ switchToHttp: () => ({ getRequest: () => req }) } as any);
+  };
+
+  it('is guarded by the staff-only guard alone', () => {
+    expect(Reflect.getMetadata('__guards__', SectionsController.prototype.getClassTeachers)).toEqual([AcademicAggregatesStaffOnlyGuard]);
+  });
+
+  it.each(['Principal', 'VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse'])('lets %s read', async (role) => {
+    await expect(allowed(role)).resolves.toBe(true);
+  });
+
+  it.each(['Parent', 'Student', null])('refuses %s', async (role) => {
+    await expect(allowed(role)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+});

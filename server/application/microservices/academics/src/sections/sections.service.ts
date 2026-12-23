@@ -50,6 +50,7 @@ import { sectionEntityToDto } from '../common/mappers/section.mapper';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { SectionRulesService, effectiveDateIssue, sectionRuleException, todayIso } from './section-rules.service';
 import { assertCourseOpen, assertSectionOpen } from '../common/section-state';
+import { classTeachers, type ClassTeacherItem } from './class-teachers';
 import { periodFitsShiftBell, periodsOutsideGradeBell } from './period-hours';
 import { applyMeetingChange, applyStaffChange, currentStaff, meetingIssues, resolveStaff, teacherIdsOf, teachingRoleOnDate } from './section-staff';
 
@@ -425,6 +426,42 @@ export class SectionsService {
     return sections
       .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed')
       .map((s) => ({ sectionId: s.sectionId, gradeLevel: s.gradeLevel, sectionName: s.sectionName, sectionNumber: s.sectionNumber }));
+  }
+
+  /**
+   * #2376: who is class teacher of which classes in a school year (the current
+   * one unless named). School-wide on purpose: staff read it about colleagues,
+   * so a Teacher's section scope does not narrow it.
+   */
+  async listClassTeachers(
+    schoolId: string,
+    context: RequestContext,
+    filters: { academicYearId?: string; staffId?: string } = {},
+  ): Promise<{ academicYearId: string | null; items: ClassTeacherItem[] }> {
+    const academicYearId = filters.academicYearId
+      ?? (await this.identityClient.getCurrentAcademicYear(schoolId, context))?.yearId;
+    if (!academicYearId) return { academicYearId: null, items: [] };
+    const date = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const rows = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
+      const r = await this.dynamoDBClient.queryGSI<CourseSection>(
+        client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), 'SECTION#', 'begins_with',
+        'attribute_exists(courseId) AND isActive = :live AND academicYearId = :year',
+        { ':live': true, ':year': academicYearId },
+        undefined, pageSize, true, startKey,
+      );
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    });
+    const sections = rows.filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.status !== 'closed');
+    const courseIds = [...new Set(sections.filter((s) => !s.gradeLevel).map((s) => s.courseId!))];
+    const courses = courseIds.length
+      ? await this.dynamoDBClient.batchGetItems<Course>(
+        client,
+        courseIds.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.course(schoolId, id) })),
+      )
+      : [];
+    const items = classTeachers(sections, new Map(courses.map((c) => [c.courseId, c.gradeLevels ?? []])), date);
+    return { academicYearId, items: filters.staffId ? items.filter((i) => i.staffId === filters.staffId) : items };
   }
 
   /**
