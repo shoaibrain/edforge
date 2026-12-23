@@ -38,6 +38,7 @@ export const ACADEMIC_FLAGS = {
   acadStudentDocuments: 'academics',
   acadIssuedDocuments: 'academics',
   acadDocVerify: 'academics',
+  acadPaperCheckCodes: 'academics',
   acadResultPapers: 'academics',
   acadIdCards: 'academics',
   acadAdmitCards: 'academics',

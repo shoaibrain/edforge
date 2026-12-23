@@ -240,10 +240,24 @@ describe('IssuedDocumentsService', () => {
     expect(order).toEqual(['put', 'commit']);
     expect(v.mark).toHaveBeenCalledWith(out.issuedDocumentId, expect.objectContaining({ serialNumber: 'TC-2083-0001' }));
     expect(v.mark.mock.calls[0][1]).not.toHaveProperty('verifyUrl');
-    expect(v.put).toHaveBeenCalledWith(out.issuedDocumentId, 't', { schoolName: 'Sample School', documentType: 'transfer_certificate', issuedOn: '2026-12-17', contentHash: 'f'.repeat(64) });
+    expect(v.put).toHaveBeenCalledWith(out.issuedDocumentId, 't', { schoolName: 'Sample School', documentType: 'transfer_certificate', issuedOn: '2026-12-17', contentHash: 'f'.repeat(64), paperNumber: 'TC-2083-0001', holderName: 'Asha R.' });
     const stored = audit.commit.mock.calls[0][2][1].Put.Item;
     expect(stored.contentHash).toBe('f'.repeat(64));
     expect(stored.content).not.toHaveProperty('verifyUrl');
+  }, 30_000);
+
+  it('a reprint retires the codes on the earlier copies when check codes are on (#2386)', async () => {
+    const copyId = 'dddddddd-0000-4000-8000-000000000002';
+    const copy = row({ issuedDocumentId: copyId, entityKey: issuedDocumentKey(STUDENT, copyId), duplicateOf: DOC, duplicateNumber: 1 });
+    for (const [flagOn, expected] of [[false, []], [true, [[DOC, copyId]]]] as const) {
+      flags({ acadIssuedDocuments: 'enforce', ...(flagOn && { acadPaperCheckCodes: 'enforce' }) });
+      const v = verifyMock();
+      const { svc } = build({ verify: v, items: { [issuedDocumentKey(STUDENT, DOC)]: row({ duplicates: 1 }) }, rows: [row({ duplicates: 1 }), copy] });
+      const out = await svc.reissue(SCHOOL, STUDENT, DOC, { reason: 'Lost' }, ctx);
+      expect(v.put).toHaveBeenCalledWith(out.issuedDocumentId, 't', expect.objectContaining({ paperNumber: 'TC-2083-0001', holderName: 'Asha R.' }));
+      const revoked = v.setStatus.mock.calls.filter((c: any[]) => c[2] === 'revoked').map((c: any[]) => [...c[0]].sort());
+      expect(revoked).toEqual(expected.map((ids) => [...ids].sort()));
+    }
   }, 30_000);
 
   it('removes the index row when the issue does not commit', async () => {
