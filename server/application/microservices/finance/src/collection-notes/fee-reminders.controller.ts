@@ -17,9 +17,10 @@ export const sendFeeRemindersSchema = z.object({
 }).strict();
 
 /**
- * #2359 — send a fee reminder to one family or many. Finance staff
- * (TenantAdmin, Principal, Vice Principal, Accountant): a reminder moves no
- * money, so billing view is enough and the vice principal may send it.
+ * #2359 — send a fee reminder to one family or many. TenantAdmin, Principal
+ * or Accountant: a reminder is a money job, so the vice principal, admitted
+ * by FinanceStaffGuard as finance staff, gets 403 FEE_REMINDER_NOT_ALLOWED
+ * from the service (FEE_REMINDER_SENDER_ROLES).
  */
 @Controller('finance/schools/:schoolId/fee-reminders')
 @UseGuards(JwtAuthGuard, FinanceFlagGuard('finRemindSend'))

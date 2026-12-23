@@ -213,8 +213,8 @@ POST /messages/system/read
 
 # ── Fee reminder delivery (#2359): finance hands a checked reminder here ──────
 # FeeReminderDeliveryService resolves the caller's role at the body's school
-# through DataScopeService and allows finance staff only (TenantAdmin,
-# Principal, VicePrincipal, Accountant; 403 otherwise). The body carries
+# through DataScopeService and allows TenantAdmin, Principal and Accountant
+# only (a reminder is a money job: the vice principal gets 403, RULES 9). The body carries
 # figures, never text, and the student must belong to that school (404).
 # Flag acadFeeReminders hides it (404).
 POST /messages/fee-reminders

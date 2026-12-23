@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -51,6 +51,13 @@ const INVOICE_NAMES = {
   '#amountDue': 'amountDue', '#dueDate': 'dueDate', '#currency': 'currency',
 };
 
+/**
+ * Who may press Remind: the role FinanceStaffGuard admitted the caller under
+ * (request.financeSchoolRole, carried as context.schoolRole). A reminder is a
+ * money job, and the vice principal never acts on money (RULES 9).
+ */
+export const FEE_REMINDER_SENDER_ROLES: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'Accountant']);
+
 const isConditionFailure = (err: unknown) => (err as { name?: string } | null)?.name === 'ConditionalCheckFailedException';
 
 /**
@@ -76,6 +83,9 @@ export class FeeRemindersService {
   ) {}
 
   async send(schoolId: string, studentIds: string[], idempotencyKey: string, context: RequestContext, now: Date = new Date()): Promise<FeeReminderResponse> {
+    if (!FEE_REMINDER_SENDER_ROLES.has(context.schoolRole ?? '')) {
+      throw new ForbiddenException({ code: 'FEE_REMINDER_NOT_ALLOWED', message: 'Only the principal, an accountant or an admin can send a fee reminder' });
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const today = localIsoDate(await this.identityClient.getTenantTimezone(context).catch(() => null), now);
     const results: FeeReminderResult[] = [];

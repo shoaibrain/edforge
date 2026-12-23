@@ -1,6 +1,6 @@
 import { FeeRemindersService } from './fee-reminders.service';
 import { billsOf, nextAllowedOn, reminderNoteId } from './fee-reminders';
-import { sendFeeRemindersSchema } from './fee-reminders.controller';
+import { FeeRemindersController, sendFeeRemindersSchema } from './fee-reminders.controller';
 import { FeeReminderMessagingClient } from './fee-reminder-messaging';
 import { noteToDto } from './promise-state';
 import { toPaisa } from '../common/utils/money';
@@ -9,7 +9,7 @@ const T = 'tenant-a';
 const S = '22222222-2222-4222-8222-222222222222';
 const STU = '11111111-1111-4111-8111-111111111111';
 const STU2 = '33333333-3333-4333-8333-333333333333';
-const ctx = { tenantId: T, userId: 'user-accountant', jwtToken: 'j', role: 'Accountant' } as any;
+const ctx = { tenantId: T, userId: 'user-accountant', jwtToken: 'j', role: 'Accountant', schoolRole: 'Accountant' } as any;
 const NOW = new Date('2083-03-10T04:00:00.000Z');
 const TODAY = '2083-03-10';
 
@@ -117,6 +117,31 @@ describe('reminderNoteId', () => {
 });
 
 describe('FeeRemindersService.send', () => {
+  it.each(['TenantAdmin', 'Principal', 'Accountant'])('lets %s send', async (role) => {
+    const { service } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01')] } });
+    await expect(service.send(S, [STU], 'remind-0001', { ...ctx, schoolRole: role }, NOW)).resolves.toMatchObject({ results: [{ status: 'sent' }] });
+  });
+
+  it.each([['VicePrincipal'], [undefined]])('refuses school role %s with 403 before reading or sending anything', async (role) => {
+    const { service, ddb, messaging } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01')] } });
+    await expect(service.send(S, [STU], 'remind-0001', { ...ctx, schoolRole: role }, NOW))
+      .rejects.toMatchObject({ status: 403, response: { code: 'FEE_REMINDER_NOT_ALLOWED' } });
+    expect(ddb.getClient).not.toHaveBeenCalled();
+    expect(messaging.deliver).not.toHaveBeenCalled();
+  });
+
+  it('the route gives a vice principal admitted as finance staff 403', async () => {
+    const { service, messaging } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01')] } });
+    const controller = new FeeRemindersController(service);
+    const tenant = { tenantId: T, userId: 'user-vp', email: '', globalRole: 'VicePrincipal' };
+    const req = { headers: { authorization: 'Bearer j' }, financeSchoolRole: 'VicePrincipal' } as any;
+    await expect(controller.send(S, { studentIds: [STU], idempotencyKey: 'remind-0001' }, tenant, req))
+      .rejects.toMatchObject({ status: 403, response: { code: 'FEE_REMINDER_NOT_ALLOWED' } });
+    expect(messaging.deliver).not.toHaveBeenCalled();
+    await expect(controller.send(S, { studentIds: [STU], idempotencyKey: 'remind-0001' }, tenant, { ...req, financeSchoolRole: 'Accountant' }))
+      .resolves.toMatchObject({ results: [{ status: 'sent' }] });
+  });
+
   it('sends, and keeps the record on the account with when, who and which bills', async () => {
     const { service, messaging, notes } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01'), invoice(2, 500, '2083-02-15')] } });
     const r = await service.send(S, [STU], 'remind-0001', ctx, NOW);

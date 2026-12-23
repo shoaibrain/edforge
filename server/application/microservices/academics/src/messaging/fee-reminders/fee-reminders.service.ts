@@ -9,8 +9,8 @@ import type { RequestContext } from '../../common/entities';
 import { isPartyKey } from '../delivery/message-delivery';
 import { SystemMessageError, SystemMessagesService, type SystemSendResult } from '../system/system-messages.service';
 
-/** Finance staff. A reminder moves no money, so the vice principal may send it. */
-export const FEE_REMINDER_SENDERS: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant']);
+/** A reminder is a money job: the vice principal never acts on money (RULES 9). */
+export const FEE_REMINDER_SENDERS: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'Accountant']);
 export const FEE_REMINDER_SOURCE = 'finance.fee_reminder';
 export const FEE_REMINDER_PUSH_TITLE = 'Message from school';
 export const FEE_REMINDER_PUSH_BODY = 'You have a new message about fees.';
@@ -63,7 +63,7 @@ export class FeeReminderDeliveryService {
   async deliver(dto: FeeReminderDeliveryDto, context: RequestContext): Promise<FeeReminderDeliveryAnswer> {
     const scope = await this.dataScope.resolveScope(context.userId, dto.schoolId, context);
     if (!FEE_REMINDER_SENDERS.has(scope.role ?? '')) {
-      throw new ForbiddenException({ code: 'FEE_REMINDER_NOT_ALLOWED', message: 'Only finance staff can send a fee reminder' });
+      throw new ForbiddenException({ code: 'FEE_REMINDER_NOT_ALLOWED', message: 'Only the principal, an accountant or an admin can send a fee reminder' });
     }
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
     const student = await this.ddb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(dto.studentId));

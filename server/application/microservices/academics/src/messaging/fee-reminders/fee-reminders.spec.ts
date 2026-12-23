@@ -47,9 +47,15 @@ describe('feeReminderText', () => {
 });
 
 describe('FeeReminderDeliveryService.deliver', () => {
-  it.each(['TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant'])('lets %s send', async (role) => {
+  it.each(['TenantAdmin', 'Principal', 'Accountant'])('lets %s send', async (role) => {
     const { svc } = build({ role });
     await expect(svc.deliver(dto(), ctx)).resolves.toMatchObject({ status: 'queued' });
+  });
+
+  it('refuses the vice principal with 403: a reminder is a money job', async () => {
+    const { svc, send } = build({ role: 'VicePrincipal' });
+    await expect(svc.deliver(dto(), ctx)).rejects.toMatchObject({ status: 403, response: { code: 'FEE_REMINDER_NOT_ALLOWED' } });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each(['Teacher', 'Staff', 'Parent', 'Student', 'Nurse'])('refuses %s', async (role) => {
