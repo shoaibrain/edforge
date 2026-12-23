@@ -105,6 +105,9 @@ function guardianFromLead(lead: Inquiry) {
     phone: lead.guardian.phone.slice(0, 20),
     ...(lead.guardian.email ? { email: lead.guardian.email } : {}),
     isPrimary: true,
+    // An inquiry can come from the public website, so nobody has checked who
+    // this is yet: the office confirms pickup during admission.
+    canPickup: false,
   };
 }
 
@@ -316,7 +319,7 @@ export class InquiriesService {
    * requestId, then the inquiry is marked admitted with the student it made.
    * A retry after either step finishes the job without a second student.
    */
-  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryDto, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto }> {
+  async admit(schoolId: string, inquiryId: string, body: AdmitInquiryDto, context: RequestContext): Promise<{ inquiry: Inquiry; admission: AdmissionResponseDto; guardianPickupToConfirm: boolean }> {
     const client = await this.open(schoolId, context);
     const current = await this.load(client, schoolId, inquiryId, context);
     if (current.stage === 'lost') {
@@ -326,11 +329,12 @@ export class InquiriesService {
       ? this.admissionFromLead(current, schoolId, body.fromLead, await this.intakeNote(client, current, context))
       : body.admission as AdmissionDto;
     const admission = await this.admissions.admit(schoolId, body.academicYearId as string, { ...request, requestId: inquiryId }, { ...context, schoolId });
+    const guardianPickupToConfirm = !!body.fromLead;
     if (current.stage === 'admitted') {
       if (current.admittedStudentId !== admission.studentId) {
         this.logger.error(`inquiry ${inquiryId} admitted twice with different students: ${current.admittedStudentId} then ${admission.studentId}`);
       }
-      return { inquiry: current, admission };
+      return { inquiry: current, admission, guardianPickupToConfirm };
     }
     const now = new Date().toISOString();
     const next: Inquiry = {
@@ -353,7 +357,7 @@ export class InquiriesService {
       throw error;
     }
     this.logger.log(`inquiry admitted: inquiryId=${inquiryId} studentId=${admission.studentId} outcome=${admission.outcome}`);
-    return { inquiry: next, admission };
+    return { inquiry: next, admission, guardianPickupToConfirm };
   }
 
   /**

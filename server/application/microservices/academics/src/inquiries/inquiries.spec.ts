@@ -163,6 +163,7 @@ describe('InquiriesService', () => {
     flags({ acadInquiries: 'on' });
     const { service, audit, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: inquiry({ stage: 'offer', nextFollowUpOn: '2026-12-20' }) });
     const r = await service.admit(SCHOOL, INQ, { academicYearId: YEAR, admission }, ctx);
+    expect(r.guardianPickupToConfirm).toBe(false);
     expect(admissions.admit).toHaveBeenCalledWith(SCHOOL, YEAR, expect.objectContaining({ requestId: INQ }), expect.objectContaining({ schoolId: SCHOOL }));
     expect(r.inquiry).toMatchObject({ stage: 'admitted', admittedStudentId: STUDENT, admittedEnrollmentId: 'en-1', academicYearId: YEAR, version: 4 });
     expect(r.inquiry.nextFollowUpOn).toBeUndefined();
@@ -253,9 +254,10 @@ describe('InquiriesService', () => {
       { createdAt: lead.createdAt, note: 'Needs the bus' },
     ];
     const { service, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: lead }, { queryItems: activities });
-    await service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }, ctx);
+    const res = await service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }, ctx);
     const sent = admissions.admit.mock.calls[0][2];
-    expect(sent.student.guardians).toEqual([expect.objectContaining({ firstName: 'Mary Jane', lastName: 'Carter', relationship: 'mother', phone: '5550100200', email: 'mary@example.test', isPrimary: true, hasPortalAccess: false })]);
+    expect(sent.student.guardians).toEqual([expect.objectContaining({ firstName: 'Mary Jane', lastName: 'Carter', relationship: 'mother', phone: '5550100200', email: 'mary@example.test', isPrimary: true, hasPortalAccess: false, canPickup: false })]);
+    expect(res.guardianPickupToConfirm).toBe(true);
     expect(sent.enrollment.notes).toBe('Inquiry source: walk-in\nNeeds the bus');
 
     const one = build({}).service.admissionFromLead(inquiry({ child: lead.child, guardian: { name: 'Mary', phone: '5550100200' } }), SCHOOL, { enrollmentDate: '2027-04-14' });

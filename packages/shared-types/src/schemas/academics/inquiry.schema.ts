@@ -175,6 +175,11 @@ export type InquirySummaryResponseDto = z.infer<typeof inquirySummaryResponseSch
 export const admitInquiryResponseSchema = z.object({
   inquiry: inquiryResponseSchema,
   admission: admissionResponseSchema,
+  /**
+   * True when the guardian was built from the lead (fromLead): they are added
+   * with pickup off, and the office confirms who may collect the child.
+   */
+  guardianPickupToConfirm: z.boolean(),
 });
 export type AdmitInquiryResponseDto = z.infer<typeof admitInquiryResponseSchema>;
 
