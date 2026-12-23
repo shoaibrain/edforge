@@ -739,9 +739,9 @@ export class GradesService {
     );
 
     // Row-level security: verify student is in user's data scope
-    const resolvedSchoolId = schoolId || result.items[0]?.schoolId;
-    if (resolvedSchoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
+    if (!schoolId && context.role !== 'TenantAdmin') return [];
+    if (schoolId) {
+      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
       if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         return []; // Out of scope — return empty for graceful degradation
       }
