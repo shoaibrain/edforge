@@ -1395,6 +1395,17 @@ describe('the invoice reads behind billing count only the billing school (review
     );
   });
 
+  it('single generate period duplicate: with invoices at both schools, the billing school\'s own one comes back', async () => {
+    const h = harness({ invoices: { [S1]: [
+      invoice(S1, { invoiceId: 'inv-other', schoolId: OTHER, billingPeriod: 'First Term', fees: ['fs-tuition'] }),
+      invoice(S1, { invoiceId: 'inv-own', schoolId: SCHOOL_ID, billingPeriod: 'First Term', fees: ['fs-tuition'] }),
+    ] } });
+    await expect(h.service.findDuplicateInvoice(SCHOOL_ID, S1, ['fs-tuition'], 'First Term', ctx)).resolves.toMatchObject({ invoiceId: 'inv-own' });
+
+    const onlyOther = harness({ invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-other', schoolId: OTHER, billingPeriod: 'First Term', fees: ['fs-tuition'] })] } });
+    await expect(onlyOther.service.findDuplicateInvoice(SCHOOL_ID, S1, ['fs-tuition'], 'First Term', ctx)).resolves.toBeNull();
+  });
+
   it('bulk worker agreement chain: a fee priced by an earlier agreement at this school is refused, at another school it is not', async () => {
     const body = { ...dto({ feeStructureIds: ['fs-tuition'] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' };
     const row = (invoiceId: string, schoolId: string) => invoice(S1, {
