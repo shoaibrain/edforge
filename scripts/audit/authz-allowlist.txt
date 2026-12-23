@@ -211,6 +211,20 @@ GET /academics/school-documents/expiring       # catalog read in the service; fi
 GET /messages/system/inbox
 POST /messages/system/read
 
+# ── Invoice and receipt messages (#2360): finance sends and reads them here ────
+# BillingMessagesService resolves the caller's role at the school (body or
+# query) through DataScopeService: the send allows TenantAdmin, Principal and
+# Accountant only (a message about money is a money job: the vice principal
+# gets 403, RULES 9); the delivery read allows finance staff (those three and
+# VicePrincipal; 403 otherwise). The send carries ids
+# only (unknown fields 400); the number, amount and date are read from
+# finance's recorded send under the caller's token (404 when finance has none
+# waiting), and the student must belong to that school (404). The
+# delivery read answers only finance sends of that school. Flag
+# acadBillingMessages hides both (404).
+POST /messages/billing-documents
+GET /messages/billing-documents/delivery
+
 # ── The caller's own message settings and push devices (#1798) ─────────────────
 # The party is resolved from the verified token and the role the request acts
 # in at the school (SystemInboxService.party: 403 without a role there, 404

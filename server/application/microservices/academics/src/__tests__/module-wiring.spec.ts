@@ -36,6 +36,10 @@ import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
+import { BillingMessagesController } from '../messaging/billing-messages/billing-messages.controller';
+import { BillingMessagesService } from '../messaging/billing-messages/billing-messages.service';
+import { FinanceBillingMessageReader } from '../messaging/billing-messages/finance-billing-message-reader';
+import { BillingMessagesFlagGuard } from '../messaging/billing-messages/billing-messages-flag.guard';
 import { ConversationsController } from '../messaging/conversations/conversations.controller';
 import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
 import { ConversationsService } from '../messaging/conversations/conversations.service';
@@ -820,6 +824,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(MessagingModule)).toContain(SystemMessagesService);
       expect(Reflect.getMetadata('exports', MessagingModule)).toContain(SystemMessagesService);
       expect(Reflect.getMetadata('design:paramtypes', SystemMessagesService)).toEqual([DynamoDBClientService]);
+    });
+
+    it('MessagingModule registers the invoice and receipt message routes with the readers they need (#2360)', () => {
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(BillingMessagesController);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([BillingMessagesService, BillingMessagesFlagGuard, FinanceBillingMessageReader, DynamoDBClientService, DataScopeService, SystemMessagesService]));
+      expect(Reflect.getMetadata('design:paramtypes', BillingMessagesService)).toEqual([DynamoDBClientService, DataScopeService, SystemMessagesService, FinanceBillingMessageReader]);
     });
 
     it('MessagingModule registers the preference and push routes with the store they need (#1798)', () => {
