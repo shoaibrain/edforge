@@ -49,6 +49,8 @@ describe('alert rules', () => {
   it('only linked guardians without a contact restriction get alerts', () => {
     expect(alertGuardians({ guardians: [{ userId: 'u1' }, { userId: 'u2', contactRestricted: true }, {}, { userId: 'u1' }] })).toEqual(['guardian:u1']);
     expect(alertGuardians({})).toEqual([]);
+    expect(alertGuardians({ status: 'withdrawn', guardians: [{ userId: 'u1' }] })).toEqual([]);
+    expect(alertGuardians({ primarySchoolId: 'school-b', guardians: [{ userId: 'u1' }] }, 'school-a')).toEqual([]);
   });
 });
 

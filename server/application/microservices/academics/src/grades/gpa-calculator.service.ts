@@ -95,6 +95,7 @@ export class GpaCalculatorService {
     studentId: string,
     academicYearId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<GpaResult> {
     this.logger.debug(
       `calculateGpa: entry, studentId=${studentId}, academicYearId=${academicYearId}`,
@@ -114,7 +115,8 @@ export class GpaCalculatorService {
       100,
     );
 
-    const grades = gradeResult.items;
+    // The index is keyed by student across schools, so only the named school's grades count.
+    const grades = schoolId ? gradeResult.items.filter(g => g.schoolId === schoolId) : gradeResult.items;
 
     // Only use finalized grades for GPA
     const finalGrades = grades.filter(g => g.isFinal && g.gpaPoints !== undefined);
@@ -143,9 +145,9 @@ export class GpaCalculatorService {
     // D.1.4 — resolve scale caps from school's default GradingPolicy.
     // Pulls schoolId from the first finalized Grade (a student belongs to
     // one school per AY by current invariants).
-    const schoolId = finalGrades[0]?.schoolId;
-    const { honorsCap, apCap } = schoolId
-      ? await this.resolveScaleCaps(schoolId, context)
+    const policySchoolId = schoolId ?? finalGrades[0]?.schoolId;
+    const { honorsCap, apCap } = policySchoolId
+      ? await this.resolveScaleCaps(policySchoolId, context)
       : { honorsCap: 4.5, apCap: 5.0 };
 
     let courses: Course[] = [];

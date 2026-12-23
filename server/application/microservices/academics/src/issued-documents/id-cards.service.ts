@@ -19,7 +19,8 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import type { CourseSection } from '../common/entities/course.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
-import { IssuedDocumentsService } from './issued-documents.service';
+import { IssuedDocumentsService, schoolToday } from './issued-documents.service';
+import { CardCheckService } from './card-check.service';
 
 type DdbClient = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 
@@ -65,6 +66,7 @@ export class IdCardsService {
     private readonly audit: AcademicAuditService,
     private readonly identity: IdentityClientService,
     private readonly documents: IssuedDocumentsService,
+    private readonly checks: CardCheckService,
   ) {}
 
   async render(sectionId: string, query: IdCardsQueryDto, context: RequestContext): Promise<IdCardsPdf> {
@@ -101,8 +103,13 @@ export class IdCardsService {
       this.identity.getAcademicYears(schoolId, context).catch(() => []),
     ]);
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
+    const validUntil = query.validUntil ?? years.find((y) => y.yearId === section.academicYearId)?.endDate;
+    const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
+      kind: 'student_id_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), ...(validUntil && { validUntil }),
+    }, context);
     const cards: IdCardData[] = members.map((m) => {
       const s = students.get(m.studentId);
+      const check = checks.get(m.studentId);
       const guardian = s?.guardians?.find((g) => g.isPrimary) ?? s?.guardians?.[0];
       return {
         name: (s && studentName(s)) || m.studentName?.trim() || m.studentNumber || m.studentId,
@@ -112,16 +119,16 @@ export class IdCardsService {
         guardianName: guardian ? [guardian.firstName, guardian.lastName].filter(Boolean).join(' ') : undefined,
         guardianPhone: guardian?.phone,
         photoSrc: photos.get(m.studentId),
+        ...(check && { verifyUrl: check.verifyUrl, cardNumber: check.cardNumber }),
       };
     });
-    const validUntil = query.validUntil ?? years.find((y) => y.yearId === section.academicYearId)?.endDate;
     const buffer = await renderIdCardPdf({
       data: { cards, layout: query.layout, validUntil },
       template: look.template,
       branding: look.branding,
       settings: look.settings,
     });
-    this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'ID_CARDS', schoolId, sectionId, cards: cards.length, photos: photos.size, sizeBytes: buffer.length }));
+    this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'ID_CARDS', schoolId, sectionId, cards: cards.length, photos: photos.size, checkCodes: checks.size, sizeBytes: buffer.length }));
     const slug = className.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'classroom';
     return { buffer, fileName: `${slug}_id-cards.pdf` };
   }

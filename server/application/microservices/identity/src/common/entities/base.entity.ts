@@ -115,7 +115,7 @@ export type GlobalRole = 'TenantAdmin' | 'TenantUser';
 /**
  * School roles (per-school assignment)
  */
-export type SchoolRole = 'Principal' | 'VicePrincipal' | 'Teacher' | 'Accountant' | 'Staff' | 'Counselor' | 'Nurse' | 'Student' | 'Parent';
+export type SchoolRole = 'Principal' | 'VicePrincipal' | 'Teacher' | 'Accountant' | 'Staff' | 'Counselor' | 'Nurse' | 'TransportCrew' | 'Student' | 'Parent';
 
 /**
  * User status
