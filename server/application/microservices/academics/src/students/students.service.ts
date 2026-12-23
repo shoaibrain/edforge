@@ -2373,7 +2373,7 @@ export class StudentsService {
       schoolId, studentIds, createdAt: now, createdBy: context.userId,
     };
     try {
-      await this.auditService!.commit(client, context,
+      await this.academicAudit().commit(client, context,
         [{ Put: { TableName: this.dynamoDBClient.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }],
         [{ schoolId, action: 'STUDENT_DUPLICATE_DISMISSED', target: { type: 'Student', id: studentIds[0] }, after: { otherStudentId: studentIds[1] } }]);
     } catch (error) {
