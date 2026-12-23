@@ -61,6 +61,7 @@ export const BusKeys = {
   live: (schoolId: string, routeId: string) => `TRANSPORT_LIVE#${schoolId}#${routeId}`,
   livePrefix: (schoolId: string) => `TRANSPORT_LIVE#${schoolId}#`,
   ride: (schoolId: string, tripId: string, studentId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#${studentId}`,
+  ridePrefix: (schoolId: string, tripId: string) => `TRANSPORT_RIDE#${schoolId}#${tripId}#`,
   stopTimes: (schoolId: string, routeId: string, direction: string, startedAt: string, tripId: string) =>
     `TRANSPORT_STOP_TIMES#${schoolId}#${routeId}#${direction}#${startedAt}#${tripId}`,
   stopTimesPrefix: (schoolId: string, routeId: string, direction: string) => `TRANSPORT_STOP_TIMES#${schoolId}#${routeId}#${direction}#`,
@@ -85,13 +86,17 @@ export interface TripStopTimes {
 export interface LearnedStopTime {
   stopId: string;
   medianMinutesFromStart: number;
+  /** How much the stop varies: the interquartile range (75th minus 25th percentile) of minutes from start, rounded to whole minutes. */
+  spreadMinutes: number;
   trips: number;
 }
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+/** The q-quantile of sorted values, interpolated between neighbours. */
+function quantile(sorted: readonly number[], q: number): number {
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
 
 /** Minutes from the trip's start to the bus at the stop: when it reached it, or left it when only that was sent. */
@@ -109,7 +114,15 @@ export function learnStopTimes(trips: readonly TripStopTimes[]): LearnedStopTime
       if (minutes !== undefined && minutes >= 0) byStop.set(stopId, [...(byStop.get(stopId) ?? []), minutes]);
     }
   }
-  return [...byStop].map(([stopId, minutes]) => ({ stopId, medianMinutesFromStart: Math.round(median(minutes) * 10) / 10, trips: minutes.length }))
+  return [...byStop].map(([stopId, minutes]) => {
+    const sorted = [...minutes].sort((a, b) => a - b);
+    return {
+      stopId,
+      medianMinutesFromStart: Math.round(quantile(sorted, 0.5) * 10) / 10,
+      spreadMinutes: Math.round(quantile(sorted, 0.75) - quantile(sorted, 0.25)),
+      trips: minutes.length,
+    };
+  })
     .sort((a, b) => a.medianMinutesFromStart - b.medianMinutesFromStart);
 }
 

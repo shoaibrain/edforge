@@ -48,7 +48,7 @@ function build(rows: Record<string, any>, opts: { scope?: any; history?: TripSto
     getClient: jest.fn().mockResolvedValue({ send }),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? (key === `STUDENT#${STUDENT}` ? { guardians: [] } : null)),
-    query: jest.fn().mockResolvedValue({ items: Object.values(rows).filter((r) => r?.entityKey?.startsWith('TRANSPORT_LIVE#')), hasMore: false }),
+    query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: Object.values(rows).filter((r) => r?.entityKey?.startsWith(prefix)), hasMore: false })),
   };
   const scope: any = {
     resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'student', schoolId: SCHOOL, role: 'Parent', studentIds: [STUDENT] }),
@@ -68,14 +68,20 @@ function build(rows: Record<string, any>, opts: { scope?: any; history?: TripSto
 describe('stop time rules', () => {
   it('learns the median minutes from start per stop, ordered along the route', () => {
     expect(learnStopTimes(history)).toEqual([
-      { stopId: 'chowk', medianMinutesFromStart: 10, trips: 3 },
-      { stopId: 'bridge', medianMinutesFromStart: 20, trips: 3 },
-      { stopId: 'gate', medianMinutesFromStart: 40, trips: 3 },
+      { stopId: 'chowk', medianMinutesFromStart: 10, spreadMinutes: 0, trips: 3 },
+      { stopId: 'bridge', medianMinutesFromStart: 20, spreadMinutes: 0, trips: 3 },
+      { stopId: 'gate', medianMinutesFromStart: 40, spreadMinutes: 4, trips: 3 },
     ]);
     const evenly = learnStopTimes([past(1, 38), past(2, 41)]);
     expect(evenly.find((s) => s.stopId === 'gate')!.medianMinutesFromStart).toBe(39.5);
     const leftOnly = { tripId: 'x', startedAt: NOW, left: { chowk: plus(NOW, 12) } };
-    expect(learnStopTimes([leftOnly])).toEqual([{ stopId: 'chowk', medianMinutesFromStart: 12, trips: 1 }]);
+    expect(learnStopTimes([leftOnly])).toEqual([{ stopId: 'chowk', medianMinutesFromStart: 12, spreadMinutes: 0, trips: 1 }]);
+  });
+
+  it('the spread is the interquartile range of the minutes from start, in whole minutes', () => {
+    expect(learnStopTimes([past(1, 38), past(2, 41)]).find((s) => s.stopId === 'gate')!.spreadMinutes).toBe(2);
+    const varied = learnStopTimes([past(1, 30), past(2, 34), past(3, 40), past(4, 46), past(5, 50)]).find((s) => s.stopId === 'gate')!;
+    expect(varied).toMatchObject({ medianMinutesFromStart: 40, spreadMinutes: 12, trips: 5 });
   });
 
   it('a route needs three learned trips before it has a last stop or a lateness', () => {
@@ -214,7 +220,7 @@ describe('trip views and learned times', () => {
   it('the route\'s learned times leave out the running trip and are 404 for an unknown route', async () => {
     on();
     const { service } = build(rows(), { history: [{ ...tripRow, reached: { chowk: minutesAgo(29) } }, ...history] });
-    expect((await service.stopTimes(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx)).items[0]).toEqual({ stopId: 'chowk', medianMinutesFromStart: 10, trips: 3 });
+    expect((await service.stopTimes(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx)).items[0]).toEqual({ stopId: 'chowk', medianMinutesFromStart: 10, spreadMinutes: 0, trips: 3 });
     expect(await code(build({}).service.stopTimes(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx))).toBe('TRANSPORT_ROUTE_NOT_FOUND');
   });
 
@@ -234,9 +240,14 @@ describe('trip views and learned times', () => {
     const { service, audit } = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: due }), { history });
     const bus = await service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
     expect(bus!.trip).toBeNull();
-    const [, , items, events] = audit.commit.mock.calls[0];
+    const [, actor, items, events] = audit.commit.mock.calls[0];
     expect(items[0].Delete).toMatchObject({ Key: { tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE) }, ConditionExpression: 'tripId = :trip' });
-    expect(events[0]).toMatchObject({ action: 'TRANSPORT_TRIP_ENDED', after: { tripId: TRIP, endedBy: 'server' } });
+    expect(actor.userId).toBe('system');
+    expect(events[0]).toMatchObject({ action: 'TRANSPORT_TRIP_ENDED', after: { tripId: TRIP, endedBy: 'server', triggeredBy: 'parent' } });
+    expect(items[1].Update).toMatchObject({
+      Key: { tenantId: 't', entityKey: BusKeys.stopTimes(SCHOOL, ROUTE, 'to_school', minutesAgo(30), TRIP) },
+      ExpressionAttributeValues: { ':by': 'server', ':at': NOW },
+    });
 
     const board = build({ [BusKeys.live(SCHOOL, ROUTE)]: due, [BusKeys.live(SCHOOL, 'r2')]: live({ entityKey: BusKeys.live(SCHOOL, 'r2'), routeId: 'r2', tripId: 'other' }) }, { scope: { type: 'school', schoolId: SCHOOL, role: 'Principal' } });
     expect((await board.service.liveForSchool(SCHOOL, ctx)).items.map((t) => t.tripId)).toEqual(['other']);
@@ -245,6 +256,41 @@ describe('trip views and learned times', () => {
     const notYet = build(rows({ [BusKeys.live(SCHOOL, ROUTE)]: live({ closeBy: plus(NOW, 1) }) }), { history });
     expect((await notYet.service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' }))!.trip).not.toBeNull();
     expect(notYet.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('a driver or the office ending a trip stamps who ended it on the trip\'s stop row', async () => {
+    on();
+    const driver = build(rows(), { history });
+    await driver.service.endTrip(SCHOOL, ROUTE, TRIP, ctx);
+    const [, actor, items, events] = driver.audit.commit.mock.calls[0];
+    expect(actor.userId).toBe('driver-user');
+    expect(items[1].Update.ExpressionAttributeValues).toMatchObject({ ':by': 'driver' });
+    expect(events[0].after).toEqual({ tripId: TRIP, endedBy: 'driver' });
+  });
+
+  it('riders who got on and were never marked off stay readable after the server closes the trip, for school-wide staff only', async () => {
+    on();
+    const ride = (studentId: string, over: object = {}) => ({ entityKey: BusKeys.ride(SCHOOL, TRIP, studentId), entityType: 'TRANSPORT_RIDE', schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, studentId, direction: 'to_school', ...over });
+    const S2 = 'dddddddd-0000-4000-8000-000000000002';
+    const S3 = 'dddddddd-0000-4000-8000-000000000003';
+    const rideRows = {
+      [TransportKeys.route(SCHOOL, ROUTE)]: route(),
+      a: ride(STUDENT, { boardedAt: minutesAgo(20) }),
+      b: ride(S2, { boardedAt: minutesAgo(25), droppedAt: minutesAgo(2) }),
+      c: ride(S3, { boardedAt: minutesAgo(28) }),
+      d: ride('elsewhere', { routeId: 'other-route', boardedAt: minutesAgo(10) }),
+    };
+    const office = build(rideRows, { scope: { type: 'school', schoolId: SCHOOL, role: 'Principal' } });
+    expect(await office.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx)).toEqual({
+      tripId: TRIP, running: false,
+      items: [{ studentId: S3, boardedAt: minutesAgo(28) }, { studentId: STUDENT, boardedAt: minutesAgo(20) }],
+    });
+    expect(office.ddb.query.mock.calls[0][2]).toBe(BusKeys.ridePrefix(SCHOOL, TRIP));
+    const running = build({ ...rideRows, [BusKeys.live(SCHOOL, ROUTE)]: live() }, { scope: { type: 'school', schoolId: SCHOOL, role: 'Principal' } });
+    expect((await running.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx)).running).toBe(true);
+    expect(await code(build(rideRows).service.unaccounted(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_LIVE_SCHOOL_ONLY');
+    off();
+    expect(await code(office.service.unaccounted(SCHOOL, ROUTE, TRIP, ctx))).toBe('TRANSPORT_STOP_TIMES_DISABLED');
   });
 
   it('with the switch off nothing changes: no new fields, the new routes 404, no close time and no stop writes from scans', async () => {
@@ -256,6 +302,10 @@ describe('trip views and learned times', () => {
     expect(send).not.toHaveBeenCalled();
     expect(await code(service.recordStops(ROUTE, TRIP, { schoolId: SCHOOL, events: [{ stopId: 'chowk', kind: 'reached', at: minutesAgo(20), mutationId: M1 }] }, ctx))).toBe('TRANSPORT_STOP_TIMES_DISABLED');
     expect(await code(service.stopTimes(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx))).toBe('TRANSPORT_STOP_TIMES_DISABLED');
+
+    const ended = build(rows(), { history });
+    await ended.service.endTrip(SCHOOL, ROUTE, TRIP, ctx);
+    expect(ended.audit.commit.mock.calls[0][2]).toHaveLength(1);
 
     const start = build({ [TransportKeys.route(SCHOOL, ROUTE)]: route(), [BusKeys.consent(SCHOOL, DRIVER)]: { staffId: DRIVER, consentVersion: BUS_LOCATION_CONSENT_VERSION, status: 'granted' } }, { history });
     await start.service.startTrip(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx);

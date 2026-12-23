@@ -227,16 +227,32 @@ export type StopTimesQueryDto = z.infer<typeof stopTimesQuerySchema>;
  * `GET /academics/transport/routes/{routeId}/stop-times`: per stop, the median
  * minutes from the trip's start to the bus reaching it (or leaving it, when
  * only that was sent), over the route's last 20 trips in that direction, not
- * counting the one running. `trips` is how many of those trips reached the stop.
+ * counting the one running. `spreadMinutes` is how much the stop varies: the
+ * interquartile range (75th minus 25th percentile) of those minutes, rounded
+ * to whole minutes. `trips` is how many of those trips reached the stop.
  */
 export const stopTimesResponseSchema = z.object({
   items: z.array(z.object({
     stopId: z.string(),
     medianMinutesFromStart: z.number(),
+    spreadMinutes: z.number().int(),
     trips: z.number().int(),
   })),
 });
 export type StopTimesResponseDto = z.infer<typeof stopTimesResponseSchema>;
+
+/**
+ * `GET /academics/transport/routes/{routeId}/trips/{tripId}/unaccounted`: the
+ * riders who got on and were never marked off, while the ride rows last. A
+ * trip the server closed (endedBy 'server') is never an empty-bus check, so
+ * its riders stay here. `running` is whether the trip is still on the road.
+ */
+export const unaccountedRidersResponseSchema = z.object({
+  tripId: z.string(),
+  running: z.boolean(),
+  items: z.array(z.object({ studentId: z.string(), boardedAt: z.string() })),
+});
+export type UnaccountedRidersResponseDto = z.infer<typeof unaccountedRidersResponseSchema>;
 
 export type GrantBusConsentDto = z.infer<typeof grantBusConsentSchema>;
 export type StartTripDto = z.infer<typeof startTripSchema>;

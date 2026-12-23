@@ -70,6 +70,13 @@ export class BusTrackingController {
     return this.bus.stopTimes(routeId, q, contextOf(t, req));
   }
 
+  /** #2436 — riders of a trip who got on and were never marked off, a trip the server closed included. */
+  @Get('routes/:routeId/trips/:tripId/unaccounted')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  unaccounted(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.unaccounted(q.schoolId, routeId, tripId, contextOf(t, req));
+  }
+
   @Delete('routes/:routeId/trips/:tripId')
   @HttpCode(204)
   @RequirePermission({ resource: 'transport', action: 'view' })

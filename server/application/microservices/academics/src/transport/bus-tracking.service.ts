@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { QueryCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { QueryCommand, UpdateCommand, type DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import { parseStudentCardCode } from '@aibrains/shared-types';
 import { academicFlagOn, decodeKey, queryEveryPage } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -60,6 +60,8 @@ export interface LiveTrip {
   ttl: number;
 }
 
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
+
 /** #2436: the stop events of one trip (TRANSPORT_STOP_TIMES row). */
 export interface TripStopsRow extends TripStopTimes {
   tenantId: string;
@@ -68,7 +70,18 @@ export interface TripStopsRow extends TripStopTimes {
   schoolId: string;
   routeId: string;
   direction: LiveTrip['direction'];
+  /** Who ended the trip. 'server' is a close nobody made: it is never an empty-bus check. */
+  endedBy?: TripEndedBy;
+  endedAt?: string;
   ttl: number;
+}
+
+export type TripEndedBy = 'driver' | 'office' | 'server';
+
+/** A rider who got on and was never marked off: still to be accounted for. */
+export interface UnaccountedRider {
+  studentId: string;
+  boardedAt: string;
 }
 
 export interface TripStopEventResult {
@@ -401,6 +414,31 @@ export class BusTrackingService {
     return { items: await this.learned(client, context, schoolId, routeId, direction, running?.tripId) };
   }
 
+  /**
+   * #2436 — the riders of a trip who got on and were never marked off, running
+   * or ended (a trip the server closed included), while the ride rows last.
+   * School-wide staff only.
+   */
+  async unaccounted(schoolId: string, routeId: string, tripId: string, context: RequestContext): Promise<{ tripId: string; running: boolean; items: UnaccountedRider[] }> {
+    const client = await this.openStopTimes(context);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school') {
+      throw new ForbiddenException({ code: 'TRANSPORT_LIVE_SCHOOL_ONLY', message: 'Only school-wide staff see who is not accounted for', meta: {} });
+    }
+    const [rides, live] = await Promise.all([
+      queryEveryPage<Ride>(async (startKey, pageSize) => {
+        const r = await this.dynamoDb.query<Ride>(client, context.tenantId, BusKeys.ridePrefix(schoolId, tripId), undefined, undefined, undefined, pageSize, startKey);
+        return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+      }, 200),
+      this.dynamoDb.getItem<LiveTrip>(client, context.tenantId, BusKeys.live(schoolId, routeId), true),
+    ]);
+    const items = rides
+      .filter((r) => r.routeId === routeId && r.boardedAt && !r.droppedAt)
+      .map((r) => ({ studentId: r.studentId, boardedAt: r.boardedAt as string }))
+      .sort((a, b) => a.boardedAt.localeCompare(b.boardedAt));
+    return { tripId, running: live?.tripId === tripId, items };
+  }
+
   /** The driver ends the trip, or a transport manager ends a trip left running; the position is deleted. */
   async endTrip(schoolId: string, routeId: string, tripId: string, context: RequestContext): Promise<void> {
     const client = await this.open(context);
@@ -409,11 +447,13 @@ export class BusTrackingService {
     if (trip.driverUserId !== context.userId && !(await this.identityClient.checkPermission(context.userId, 'transport', 'manage', schoolId, context)).allowed) {
       throw new ForbiddenException({ code: 'TRANSPORT_NOT_TRIP_DRIVER', message: 'Only the driver who started this trip, or the transport office, can end it', meta: { tripId } });
     }
+    const endedBy: TripEndedBy = trip.driverUserId === context.userId ? 'driver' : 'office';
+    const stamp = (await this.stopTimesOn(context)) ? [this.endStamp(trip, endedBy, new Date(), context)] : [];
     try {
       await this.audit.commit(client, context, [{ Delete: {
         TableName: this.table(), Key: this.key(context, trip.entityKey),
         ConditionExpression: 'tripId = :trip', ExpressionAttributeValues: { ':trip': tripId },
-      } }], [{ schoolId, action: 'TRANSPORT_TRIP_ENDED', target: { type: 'transport_route', id: routeId }, after: { tripId, endedBy: trip.driverUserId === context.userId ? 'driver' : 'office' } }]);
+      } }, ...stamp], [{ schoolId, action: 'TRANSPORT_TRIP_ENDED', target: { type: 'transport_route', id: routeId }, after: { tripId, endedBy } }]);
     } catch (error) {
       if (failedAt(error, 0)) throw tripEnded(routeId, tripId);
       throw error;
@@ -560,19 +600,39 @@ export class BusTrackingService {
 
   /**
    * #2436 — a trip past the time it closes by is ended as the office would end
-   * it: the row and its position go, audited with endedBy 'server'. Whoever's
-   * read finds it first does the write, so the audit's actor is that reader.
+   * it: the row and its position go, audited with endedBy 'server' and the
+   * actor 'system'. The read that finds it first only triggers the close, so
+   * its user is kept as triggeredBy, never as the one who ended the trip.
+   * Riders never marked off keep their ride rows to the rows' own expiry.
    */
   private async closeIfDue(client: DynamoDBDocumentClient, trip: LiveTrip, context: RequestContext, now: Date): Promise<void> {
     if (!trip.closeBy || now.getTime() < Date.parse(trip.closeBy)) return;
     try {
-      await this.audit.commit(client, context, [{ Delete: {
+      await this.audit.commit(client, { ...context, userId: 'system' }, [{ Delete: {
         TableName: this.table(), Key: this.key(context, trip.entityKey),
         ConditionExpression: 'tripId = :trip', ExpressionAttributeValues: { ':trip': trip.tripId },
-      } }], [{ schoolId: trip.schoolId, action: 'TRANSPORT_TRIP_ENDED', target: { type: 'transport_route', id: trip.routeId }, after: { tripId: trip.tripId, endedBy: 'server' } }]);
+      } }, this.endStamp(trip, 'server', now, context)], [{
+        schoolId: trip.schoolId, action: 'TRANSPORT_TRIP_ENDED', target: { type: 'transport_route', id: trip.routeId },
+        after: { tripId: trip.tripId, endedBy: 'server', triggeredBy: context.userId },
+      }]);
     } catch (error) {
       if (!failedAt(error, 0)) throw error;
     }
+  }
+
+  /** The trip's stop row records who ended it and when, in the same write that ends it. */
+  private endStamp(trip: LiveTrip, endedBy: TripEndedBy, now: Date, context: RequestContext): TransactItem {
+    return { Update: {
+      TableName: this.table(),
+      Key: this.key(context, BusKeys.stopTimes(trip.schoolId, trip.routeId, trip.direction, trip.startedAt, trip.tripId)),
+      UpdateExpression: 'SET entityType = :type, schoolId = :school, routeId = :route, tripId = :trip, direction = :dir, startedAt = :start, '
+        + 'reached = if_not_exists(reached, :empty), #left = if_not_exists(#left, :empty), endedBy = :by, endedAt = :at, #ttl = if_not_exists(#ttl, :ttl)',
+      ExpressionAttributeNames: { '#left': 'left', '#ttl': 'ttl' },
+      ExpressionAttributeValues: {
+        ':type': 'TRANSPORT_STOP_TIMES', ':school': trip.schoolId, ':route': trip.routeId, ':trip': trip.tripId, ':dir': trip.direction,
+        ':start': trip.startedAt, ':empty': {}, ':by': endedBy, ':at': now.toISOString(), ':ttl': rideExpiry(trip.startedAt),
+      },
+    } };
   }
 
   private async open(context: RequestContext): Promise<DynamoDBDocumentClient> {
