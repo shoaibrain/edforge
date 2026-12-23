@@ -90,6 +90,9 @@ export const ACADEMIC_FLAGS = {
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  // #2398 — test tenants only (tag internal-*): invites and pushes go to the test sink instead.
+  acadTestSinkEmail: 'identity',
+  acadTestSinkPush: 'academics',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
