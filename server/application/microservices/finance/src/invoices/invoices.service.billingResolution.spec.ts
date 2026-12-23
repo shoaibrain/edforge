@@ -1406,6 +1406,26 @@ describe('the invoice reads behind billing count only the billing school (review
     await expect(onlyOther.service.findDuplicateInvoice(SCHOOL_ID, S1, ['fs-tuition'], 'First Term', ctx)).resolves.toBeNull();
   });
 
+  it('single generate: nobody is billed twice for a period, including against an older invoice with no school saved', async () => {
+    const body = dto();
+    const row = (invoiceId: string, schoolId?: string) => invoice(S1, { invoiceId, ...(schoolId ? { schoolId } : {}), billingPeriod: 'First Term', fees: ['fs-tuition'] });
+    for (const [label, existing] of [['own school', row('inv-own', SCHOOL_ID)], ['no school saved', row('inv-legacy')]] as const) {
+      const h = harness({ invoices: { [S1]: [existing] } });
+      expect(existing.schoolId).toBe(label === 'own school' ? SCHOOL_ID : undefined);
+      expect((await h.service.previewInvoice(SCHOOL_ID, body, ctx)).blockers).toEqual([
+        expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: existing.invoiceId }),
+      ]);
+      await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: existing.invoiceId }),
+      });
+    }
+
+    const other = harness({ invoices: { [S1]: [row('inv-other', OTHER)] } });
+    expect((await other.service.previewInvoice(SCHOOL_ID, body, ctx)).blockers).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'DUPLICATE_PERIOD' })]),
+    );
+  });
+
   it('bulk worker agreement chain: a fee priced by an earlier agreement at this school is refused, at another school it is not', async () => {
     const body = { ...dto({ feeStructureIds: ['fs-tuition'] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' };
     const row = (invoiceId: string, schoolId: string) => invoice(S1, {
