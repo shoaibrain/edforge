@@ -63,6 +63,13 @@ export class BusTrackingController {
     return this.bus.endTrip(q.schoolId, routeId, tripId, contextOf(t, req));
   }
 
+  /** #2403 — the caller's own bus as its driver or aide (acadBusAides). */
+  @Get('my-trips')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  myTrips(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.myTrips(q.schoolId, contextOf(t, req));
+  }
+
   @Get('live')
   @RequirePermission({ resource: 'transport', action: 'view' })
   live(@Query() q: BusSchoolQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {

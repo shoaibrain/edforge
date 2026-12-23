@@ -25,6 +25,7 @@ export interface TransportVehicle extends Row {
   label: string;
   seats: number;
   driverStaffId?: string;
+  aideStaffId?: string;
   isActive: boolean;
 }
 
@@ -35,6 +36,7 @@ export interface TransportRoute extends Row {
   stops: RouteStop[];
   vehicleId?: string;
   driverStaffId?: string;
+  aideStaffId?: string;
   feeStructureId?: string;
   riderCount: number;
   isActive: boolean;
@@ -89,10 +91,12 @@ export class TransportService {
     const { schoolId } = body;
     const registrationNumber = this.registrationOf(body.registrationNumber);
     if (body.driverStaffId) await this.staffExists(body.driverStaffId, context);
+    await this.aideOk(body.aideStaffId, context);
     const vehicleId = randomUUID();
     const row: TransportVehicle = {
       tenantId: context.tenantId, entityKey: TransportKeys.vehicle(schoolId, vehicleId), entityType: 'TRANSPORT_VEHICLE', schoolId, vehicleId,
-      registrationNumber, label: body.label, seats: body.seats, ...(body.driverStaffId && { driverStaffId: body.driverStaffId }), isActive: true, ...this.stamp(context),
+      registrationNumber, label: body.label, seats: body.seats, ...(body.driverStaffId && { driverStaffId: body.driverStaffId }),
+      ...(body.aideStaffId && { aideStaffId: body.aideStaffId }), isActive: true, ...this.stamp(context),
     };
     try {
       await this.audit.commit(client, context, [
@@ -110,8 +114,9 @@ export class TransportService {
   async updateVehicle(schoolId: string, vehicleId: string, body: UpdateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
     const client = await this.open(context);
     const current = await this.loadVehicle(client, schoolId, vehicleId, context);
-    const { version, driverStaffId, ...changes } = body;
+    const { version, driverStaffId, aideStaffId, ...changes } = body;
     if (driverStaffId) await this.staffExists(driverStaffId, context);
+    await this.aideOk(aideStaffId, context);
     if (changes.seats !== undefined || changes.isActive === false) {
       const using = (await this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId))).filter((r) => r.isActive && r.vehicleId === vehicleId);
       if (changes.isActive === false && using.length) {
@@ -125,6 +130,8 @@ export class TransportService {
     const next: TransportVehicle = { ...current, ...(changes as Partial<TransportVehicle>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
     if (driverStaffId === null) delete next.driverStaffId;
     else if (driverStaffId) next.driverStaffId = driverStaffId;
+    if (aideStaffId === null) delete next.aideStaffId;
+    else if (aideStaffId) next.aideStaffId = aideStaffId;
     await this.versionedPut(client, context, next, version, 'TRANSPORT_VEHICLE_CHANGED', { schoolId, action: 'transport.vehicle_updated', target: { type: 'transport_vehicle', id: vehicleId }, before: pick(current, Object.keys(body)), after: { ...body } });
     return next;
   }
@@ -147,11 +154,13 @@ export class TransportService {
     const { schoolId } = body;
     this.stopsOk(body.stops as RouteStop[]);
     await this.links(client, schoolId, body, context);
+    await this.aideOk(body.aideStaffId, context);
     const routeId = randomUUID();
     const row: TransportRoute = {
       tenantId: context.tenantId, entityKey: TransportKeys.route(schoolId, routeId), entityType: 'TRANSPORT_ROUTE', schoolId, routeId,
       name: body.name, stops: body.stops as RouteStop[],
       ...(body.vehicleId && { vehicleId: body.vehicleId }), ...(body.driverStaffId && { driverStaffId: body.driverStaffId }), ...(body.feeStructureId && { feeStructureId: body.feeStructureId }),
+      ...(body.aideStaffId && { aideStaffId: body.aideStaffId }),
       riderCount: 0, isActive: true, ...this.stamp(context),
     };
     await this.audit.commit(client, context, [{ Put: { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }],
@@ -167,7 +176,7 @@ export class TransportService {
   async updateRoute(schoolId: string, routeId: string, body: UpdateRouteDto, context: RequestContext): Promise<TransportRoute> {
     const client = await this.open(context);
     const current = await this.loadRoute(client, schoolId, routeId, context);
-    const { version, vehicleId, driverStaffId, feeStructureId, ...changes } = body;
+    const { version, vehicleId, driverStaffId, aideStaffId, feeStructureId, ...changes } = body;
     if (changes.stops) {
       this.stopsOk(changes.stops as RouteStop[]);
       const kept = new Set(changes.stops.map((s) => s.stopId));
@@ -179,8 +188,9 @@ export class TransportService {
       throw new ConflictException({ code: 'TRANSPORT_ROUTE_HAS_RIDERS', message: `This route has ${current.riderCount} riders; move or end them first`, meta: { riders: current.riderCount } });
     }
     await this.links(client, schoolId, { vehicleId: vehicleId ?? undefined, driverStaffId: driverStaffId ?? undefined, feeStructureId: feeStructureId ?? undefined }, context, current.riderCount);
+    await this.aideOk(aideStaffId, context);
     const next: TransportRoute = { ...current, ...(changes as Partial<TransportRoute>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
-    for (const [field, value] of [['vehicleId', vehicleId], ['driverStaffId', driverStaffId], ['feeStructureId', feeStructureId]] as const) {
+    for (const [field, value] of [['vehicleId', vehicleId], ['driverStaffId', driverStaffId], ['aideStaffId', aideStaffId], ['feeStructureId', feeStructureId]] as const) {
       if (value === null) delete next[field];
       else if (value) next[field] = value;
     }
@@ -500,6 +510,15 @@ export class TransportService {
 
   private roster(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<TransportRider[]> {
     return this.every<TransportRider>(client, context, TransportKeys.riderPrefix(schoolId, routeId));
+  }
+
+  /** Naming an aide needs `acadBusAides`; clearing one (null) never does, so turning the flag off cannot strand an assignment. */
+  private async aideOk(aideStaffId: string | null | undefined, context: RequestContext): Promise<void> {
+    if (!aideStaffId) return;
+    if (!(await academicFlagOn('acadBusAides', context.tenantId))) {
+      throw new ConflictException({ code: 'TRANSPORT_AIDES_DISABLED', message: 'Bus aides are not turned on for this school', meta: { flag: 'acadBusAides' } });
+    }
+    await this.staffExists(aideStaffId, context);
   }
 
   private async staffExists(staffId: string, context: RequestContext): Promise<void> {

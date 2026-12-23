@@ -192,6 +192,23 @@ describe('TransportService', () => {
     expect((await build(rows, { queryItems: riders, scope: teacher }).service.riders(SCHOOL, ROUTE, ctx)).items.map((r) => r.studentId)).toEqual([STUDENT]);
   });
 
+  it('an aide on a vehicle or route needs acadBusAides and a real staff member; null clears it', async () => {
+    flags({ acadTransport: 'on' });
+    const vBody = { schoolId: SCHOOL, registrationNumber: 'BA 1', label: 'Bus', seats: 30, aideStaffId: STAFF };
+    expect(await code(build({}).service.createVehicle(vBody, ctx))).toBe('TRANSPORT_AIDES_DISABLED');
+    const rows = { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow({ aideStaffId: STAFF }), [TransportKeys.route(SCHOOL, ROUTE)]: routeRow({ aideStaffId: STAFF }) };
+    expect(await code(build(rows).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_AIDES_DISABLED');
+    expect((await build(rows).service.updateVehicle(SCHOOL, VEHICLE, { aideStaffId: null, version: 1 }, ctx)).aideStaffId).toBeUndefined();
+    expect((await build(rows).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: null, version: 1 }, ctx)).aideStaffId).toBeUndefined();
+
+    flags({ acadTransport: 'on', acadBusAides: 'on' });
+    expect(await build({}).service.createVehicle(vBody, ctx)).toMatchObject({ aideStaffId: STAFF });
+    expect(await build(rows).service.createRoute({ schoolId: SCHOOL, name: 'Route A', stops, vehicleId: VEHICLE, aideStaffId: STAFF }, ctx)).toMatchObject({ aideStaffId: STAFF });
+    expect(await build(rows).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx)).toMatchObject({ aideStaffId: STAFF, version: 2 });
+    expect(await code(build({}, { staff: false }).service.createVehicle(vBody, ctx))).toBe('TRANSPORT_STAFF_NOT_FOUND');
+    expect(await code(build(rows, { staff: false }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_FOUND');
+  });
+
   describe('transport fee periods (acadTransportFees)', () => {
     const PERIOD = '99999999-0000-4000-8000-000000000001';
     const withFee = (over: object = {}) => routeRow({ feeStructureId: FEE, ...over });

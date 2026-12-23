@@ -34,13 +34,14 @@ const consent = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.cons
 const live = (over: object = {}) => ({ tenantId: 't', entityKey: BusKeys.live(SCHOOL, ROUTE), schoolId: SCHOOL, routeId: ROUTE, tripId: TRIP, direction: 'to_school', driverStaffId: DRIVER, driverUserId: 'driver-user', startedAt: secondsAgo(1800), ttl: 0, ...over });
 const fix = (over: object = {}) => ({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(5), ...over });
 
-function build(rows: Record<string, any>, opts: { staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean } = {}) {
+function build(rows: Record<string, any>, opts: { queryByPrefix?: Record<string, unknown[]>; staffId?: string | null; scope?: any; inScope?: boolean; manager?: boolean; commitError?: Error; sendError?: Error; queryItems?: unknown[]; noStudent?: boolean } = {}) {
   const send = jest.fn(async () => { if (opts.sendError) throw opts.sendError; return {}; });
   const ddb: any = {
     getClient: jest.fn().mockResolvedValue({ send }),
     getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? (key === `STUDENT#${STUDENT}` && !opts.noStudent ? { guardians: [] } : null)),
-    query: jest.fn().mockResolvedValue({ items: opts.queryItems ?? [], hasMore: false }),
+    query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: opts.queryByPrefix?.[prefix] ?? opts.queryItems ?? [], hasMore: false })),
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => keys.map((k) => rows[k.entityKey]).filter(Boolean)),
   };
   const scope: any = {
     resolveScope: jest.fn().mockResolvedValue(opts.scope ?? { type: 'student', schoolId: SCHOOL, role: 'Parent', studentIds: [STUDENT] }),
@@ -378,5 +379,108 @@ describe('boarding scans (C4.7)', () => {
     const teacher = await build(rows, { scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' } }).service.forStudent(SCHOOL, STUDENT, ctx);
     expect(teacher!.trip).toBeNull();
     expect(teacher!.ride).toEqual({ boardedAt: secondsAgo(600) });
+  });
+});
+
+describe('bus aides (#2403)', () => {
+  const AIDE = 'eeeeeeee-0000-4000-8000-000000000003';
+  const ROUTE2 = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const VEHICLE2 = 'cccccccc-0000-4000-8000-000000000002';
+  const M1 = '11111111-0000-4000-8000-000000000001';
+  const aideCtx = { ...ctx, userId: 'aide-user' };
+  const aidesOn = () => flags({ acadTransport: 'on', acadBusTracking: 'on', acadBusAides: 'on' });
+  const tap = (over: object = {}) => ({ studentId: STUDENT, event: 'boarded' as const, at: secondsAgo(60), mutationId: M1, ...over });
+  const rows = (over: Record<string, any> = {}) => ({
+    [BusKeys.live(SCHOOL, ROUTE)]: live(),
+    [TransportKeys.rider(SCHOOL, ROUTE, STUDENT)]: { studentId: STUDENT, routeId: ROUTE },
+    [TransportKeys.route(SCHOOL, ROUTE)]: route({ aideStaffId: AIDE }),
+    ...over,
+  });
+
+  it('the route\'s aide records a tap; the audit says the aide tapped', async () => {
+    aidesOn();
+    const { service, audit } = build(rows(), { staffId: AIDE });
+    const out = await service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, aideCtx);
+    expect(out.results).toEqual([{ mutationId: M1, studentId: STUDENT, result: 'recorded' }]);
+    expect(audit.commit.mock.calls[0][3][0]).toMatchObject({ action: 'TRANSPORT_STUDENT_BOARDED', after: { by: 'aide', via: 'tap', tripId: TRIP } });
+  });
+
+  it('the vehicle\'s aide works a route that names none; the route\'s own aide wins over the vehicle\'s', async () => {
+    aidesOn();
+    const viaVehicle = rows({ [TransportKeys.route(SCHOOL, ROUTE)]: route(), [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE, aideStaffId: AIDE } });
+    expect((await build(viaVehicle, { staffId: AIDE }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, aideCtx)).results[0].result).toBe('recorded');
+    const overridden = rows({ [TransportKeys.route(SCHOOL, ROUTE)]: route({ aideStaffId: OTHER }), [TransportKeys.vehicle(SCHOOL, VEHICLE)]: { vehicleId: VEHICLE, aideStaffId: AIDE } });
+    expect(await code(build(overridden, { staffId: AIDE }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, aideCtx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
+
+  it('the driver still scans cards and the audit says so; a stranger or a non-staff caller is refused', async () => {
+    aidesOn();
+    const driver = build(rows());
+    const out = await driver.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [{ code: `edforge:student:${STUDENT}`, event: 'boarded', at: secondsAgo(60), mutationId: M1 }] }, ctx);
+    expect(out.results[0].result).toBe('recorded');
+    expect(driver.audit.commit.mock.calls[0][3][0].after).toMatchObject({ by: 'driver', via: 'card' });
+    expect(await code(build(rows(), { staffId: OTHER }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, { ...ctx, userId: 'stranger' }))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    expect(await code(build(rows(), { staffId: null }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, { ...ctx, userId: 'stranger' }))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+  });
+
+  it('a tapped child not on the route is refused per scan', async () => {
+    aidesOn();
+    const OFF = 'dddddddd-0000-4000-8000-000000000002';
+    const out = await build(rows(), { staffId: AIDE }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap({ studentId: OFF })] }, aideCtx);
+    expect(out.results[0]).toMatchObject({ result: 'refused', code: 'TRANSPORT_SCAN_NOT_ON_ROUTE' });
+  });
+
+  it('with acadBusAides off the aide is refused, a tap is refused per scan and my-trips is 404', async () => {
+    on();
+    expect(await code(build(rows(), { staffId: AIDE }).service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, aideCtx))).toBe('TRANSPORT_NOT_TRIP_DRIVER');
+    const driver = build(rows());
+    const out = await driver.service.recordBoarding(ROUTE, TRIP, { schoolId: SCHOOL, scans: [tap()] }, ctx);
+    expect(out.results[0]).toMatchObject({ result: 'refused', code: 'TRANSPORT_AIDES_DISABLED' });
+    expect(driver.audit.commit).not.toHaveBeenCalled();
+    expect(await code(build({}).service.myTrips(SCHOOL, ctx))).toBe('TRANSPORT_AIDES_DISABLED');
+  });
+
+  it('my-trips lists only the routes the caller drives or rides as aide, with riders\' names and stops and the running trip\'s rides', async () => {
+    aidesOn();
+    const STUDENT2 = 'dddddddd-0000-4000-8000-000000000002';
+    const mineRoute = route({ aideStaffId: AIDE, name: 'Route A' });
+    const viaVehicle = route({ routeId: ROUTE2, entityKey: TransportKeys.route(SCHOOL, ROUTE2), name: 'Route B', vehicleId: VEHICLE2, driverStaffId: OTHER, aideStaffId: undefined });
+    const notMine = route({ routeId: 'r3', name: 'Route C', vehicleId: undefined, driverStaffId: OTHER });
+    const retired = route({ routeId: 'r4', name: 'Route D', aideStaffId: AIDE, isActive: false });
+    const vehicles = [{ vehicleId: VEHICLE, label: 'Bus 1' }, { vehicleId: VEHICLE2, label: 'Bus 2', aideStaffId: AIDE }];
+    const { service } = build({
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(20) }),
+      [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Ashley', lastName: 'Greene', guardians: [{ phone: 'x' }] },
+      [`STUDENT#${STUDENT2}`]: { studentId: STUDENT2, firstName: 'Ryan', lastName: 'Miller' },
+    }, {
+      staffId: AIDE,
+      queryByPrefix: {
+        [TransportKeys.routePrefix(SCHOOL)]: [viaVehicle, notMine, retired, mineRoute],
+        [TransportKeys.vehiclePrefix(SCHOOL)]: vehicles,
+        [TransportKeys.riderPrefix(SCHOOL, ROUTE)]: [
+          { studentId: STUDENT2, routeId: ROUTE, pickupStopId: 'chowk', dropStopId: 'gate' },
+          { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' },
+        ],
+        [TransportKeys.riderPrefix(SCHOOL, ROUTE2)]: [],
+        [BusKeys.ridePrefix(SCHOOL, TRIP)]: [{ studentId: STUDENT, boardedAt: secondsAgo(300), ttl: 1 }],
+      },
+    });
+    const { items } = await service.myTrips(SCHOOL, aideCtx);
+    expect(items.map((i) => [i.routeName, i.crewRole])).toEqual([['Route A', 'aide'], ['Route B', 'aide']]);
+    expect(items[0]).toMatchObject({ vehicle: { vehicleId: VEHICLE, label: 'Bus 1' }, stops, trip: { tripId: TRIP, position: { latitude: 28.97 } } });
+    expect(items[0].riders).toEqual([
+      { studentId: STUDENT, name: 'Ashley Greene', pickupStopId: 'gate', dropStopId: 'gate' },
+      { studentId: STUDENT2, name: 'Ryan Miller', pickupStopId: 'chowk', dropStopId: 'gate' },
+    ]);
+    expect(items[0].rides).toEqual([{ studentId: STUDENT, boardedAt: secondsAgo(300) }]);
+    expect(items[1]).toMatchObject({ trip: null, rides: [], riders: [] });
+    expect(JSON.stringify(items)).not.toMatch(/guardians|phone|fee/i);
+  });
+
+  it('my-trips names the driver as driver and needs a staff record', async () => {
+    aidesOn();
+    const { service } = build({}, { queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()] } });
+    expect((await service.myTrips(SCHOOL, ctx)).items.map((i) => i.crewRole)).toEqual(['driver']);
+    expect(await code(build({}, { staffId: null }).service.myTrips(SCHOOL, ctx))).toBe('TRANSPORT_NOT_STAFF');
   });
 });

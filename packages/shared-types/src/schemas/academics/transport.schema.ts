@@ -18,11 +18,14 @@ export const createVehicleSchema = z.object({
   label: z.string().trim().min(1).max(60),
   seats: z.number().int().min(1).max(120),
   driverStaffId: uuid.optional(),
+  /** The adult who rides the bus with the students (flag `acadBusAides`). */
+  aideStaffId: uuid.optional(),
 }).strict();
 export const updateVehicleSchema = z.object({
   label: z.string().trim().min(1).max(60).optional(),
   seats: z.number().int().min(1).max(120).optional(),
   driverStaffId: uuid.nullable().optional(),
+  aideStaffId: uuid.nullable().optional(),
   isActive: z.boolean().optional(),
   version: z.number().int().min(1),
 }).strict();
@@ -43,6 +46,8 @@ export const createRouteSchema = z.object({
   stops: z.array(routeStopSchema).min(1).max(60),
   vehicleId: uuid.optional(),
   driverStaffId: uuid.optional(),
+  /** Overrides the vehicle's aide for this route (flag `acadBusAides`). */
+  aideStaffId: uuid.optional(),
   /** The finance fee structure (type `transport`) that charges riders of this route. */
   feeStructureId: uuid.optional(),
 }).strict();
@@ -51,6 +56,7 @@ export const updateRouteSchema = z.object({
   stops: z.array(routeStopSchema).min(1).max(60).optional(),
   vehicleId: uuid.nullable().optional(),
   driverStaffId: uuid.nullable().optional(),
+  aideStaffId: uuid.nullable().optional(),
   feeStructureId: uuid.nullable().optional(),
   isActive: z.boolean().optional(),
   version: z.number().int().min(1),
@@ -88,6 +94,7 @@ export const transportVehicleResponseSchema = z.object({
   label: z.string(),
   seats: z.number().int(),
   driverStaffId: z.string().optional(),
+  aideStaffId: z.string().optional(),
   isActive: z.boolean(),
   ...stamp,
 });
@@ -100,6 +107,7 @@ export const transportRouteResponseSchema = z.object({
   stops: z.array(routeStopSchema),
   vehicleId: z.string().optional(),
   driverStaffId: z.string().optional(),
+  aideStaffId: z.string().optional(),
   feeStructureId: z.string().optional(),
   riderCount: z.number().int(),
   isActive: z.boolean(),
@@ -168,15 +176,19 @@ export const tripLocationsSchema = z.object({
   fixes: z.array(locationFixSchema).min(1).max(20),
 }).strict();
 
-/** One card scanned on the bus: `boarded` when the child gets on, `dropped` when they get off. */
+/**
+ * One rider getting on (`boarded`) or off (`dropped`): a card scanned, or a
+ * tap on the child's face (`studentId`, flag `acadBusAides`). Exactly one of the two.
+ */
 export const boardingScanSchema = z.object({
   /** The student ID card's QR text (`edforge:student:<id>`), as at the gate. */
-  code: z.string().trim().min(1).max(200),
+  code: z.string().trim().min(1).max(200).optional(),
+  studentId: uuid.optional(),
   event: z.enum(['boarded', 'dropped']),
   at: z.string().datetime({ offset: true }),
   /** One per scan, sent again with every retry of the queued scan. */
   mutationId: uuid,
-}).strict();
+}).strict().refine((s) => (s.code === undefined) !== (s.studentId === undefined), { message: 'Send the card code or the studentId, not both' });
 
 export const BOARDING_SCAN_MAX = 50;
 
@@ -246,3 +258,27 @@ export const studentBusViewSchema = z.object({
   ride: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional() }).nullable(),
 });
 export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
+
+/**
+ * `GET /academics/transport/my-trips`: the routes the caller drives or rides
+ * as aide (flag `acadBusAides`), with what boarding needs and nothing more.
+ */
+export const myTripSchema = z.object({
+  routeId: z.string(),
+  routeName: z.string(),
+  vehicle: z.object({ vehicleId: z.string(), label: z.string() }).nullable(),
+  crewRole: z.enum(['driver', 'aide']),
+  stops: z.array(routeStopSchema),
+  riders: z.array(z.object({
+    studentId: z.string(),
+    name: z.string(),
+    pickupStopId: z.string(),
+    dropStopId: z.string(),
+  })),
+  trip: tripViewSchema.nullable(),
+  /** On the running trip: when each rider got on and off. */
+  rides: z.array(z.object({ studentId: z.string(), boardedAt: z.string().optional(), droppedAt: z.string().optional() })),
+});
+export type MyTripDto = z.infer<typeof myTripSchema>;
+export const myTripsResponseSchema = z.object({ items: z.array(myTripSchema) });
+export type MyTripsResponseDto = z.infer<typeof myTripsResponseSchema>;
