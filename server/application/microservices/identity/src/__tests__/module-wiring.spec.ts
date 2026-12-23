@@ -40,6 +40,7 @@ import { AcademicYearsModule } from '../academic-years/academic-years.module';
 import { SchoolsModule } from '../schools/schools.module';
 import { CalendarModule } from '../schools/calendar.module';
 import { CalendarBlockModule } from '../calendar-blocks/calendar-block.module';
+import { CalendarEventDetailModule } from '../calendar-events/calendar-event-detail.module';
 import { RolloverRunsModule } from '../academic-years/rollover-runs/rollover-runs.module';
 import { HolidaySeedModule } from '../holiday-seeds/holiday-seed.module';
 import { ReportingSnapshotModule } from '../external-reporting/reporting-snapshot.module';
@@ -139,6 +140,8 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: BrandingModule, name: 'BrandingModule' },
       // R4B-11 — BellScheduleService + ClassPeriodService audit create/update/delete.
       { module: MasterScheduleModule, name: 'MasterScheduleModule' },
+      // #2425 — CalendarEventDetailService audits event detail writes.
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -170,6 +173,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       // Gate 1 (CF-06) — HolidaySeedController uses PermissionGuard (needs DynamoDBClientService).
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
       { module: RolloverRunsModule, name: 'RolloverRunsModule' },
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
@@ -245,6 +249,7 @@ describe('Module wiring contract — DI graph completeness', () => {
       { module: CalendarBlockModule, name: 'CalendarBlockModule' },
       { module: HolidaySeedModule, name: 'HolidaySeedModule' },
       { module: RolloverRunsModule, name: 'RolloverRunsModule' },
+      { module: CalendarEventDetailModule, name: 'CalendarEventDetailModule' },
     ];
 
     it.each(consumerModules)(
