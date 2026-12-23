@@ -3,9 +3,9 @@ import { StaffReadGuard } from './staff-read.guard';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
 import { RoleAssignment } from '../entities/role-assignment.entity';
 
-const ctxFor = (user: unknown, authorization = 'Bearer tok'): ExecutionContext =>
+const ctxFor = (user: unknown, authorization = 'Bearer tok', at: { params?: Record<string, unknown>; query?: Record<string, unknown> } = {}): ExecutionContext =>
   ({
-    switchToHttp: () => ({ getRequest: () => ({ user, headers: { authorization } }) }) as any,
+    switchToHttp: () => ({ getRequest: () => ({ user, headers: { authorization }, params: at.params ?? {}, query: at.query ?? {} }) }) as any,
     getHandler: () => undefined,
     getClass: () => undefined,
   }) as unknown as ExecutionContext;
@@ -92,5 +92,50 @@ describe('StaffReadGuard', () => {
       expect.any(String),
       { ':isActive': true },
     );
+  });
+
+  describe('a school named in the route or the query', () => {
+    const atA = { schoolId: 'school-a', role: 'Teacher' as const, isActive: true };
+    const atB = { schoolId: 'school-b', role: 'Staff' as const, isActive: true };
+
+    it('allows a staff role at that school (path)', async () => {
+      const { guard } = makeGuard([atA]);
+      await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { params: { schoolId: 'school-a' } }))).resolves.toBe(true);
+    });
+
+    it('refuses a staff role at another school only (path and query)', async () => {
+      const { guard } = makeGuard([atB]);
+      await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { params: { schoolId: 'school-a' } })))
+        .rejects.toMatchObject({ response: { code: 'STAFF_SCHOOL_SCOPE' } });
+      await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { query: { schoolId: 'school-a' } })))
+        .rejects.toMatchObject({ response: { code: 'STAFF_SCHOOL_SCOPE' } });
+    });
+
+    it('a member of staff at two schools reads both', async () => {
+      const { guard } = makeGuard([atA, atB]);
+      for (const schoolId of ['school-a', 'school-b']) {
+        await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { params: { schoolId } }))).resolves.toBe(true);
+      }
+    });
+
+    it('a Parent role at that school is not a staff role there', async () => {
+      const { guard } = makeGuard([{ schoolId: 'school-a', role: 'Parent', isActive: true }, atB]);
+      await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { query: { schoolId: 'school-a' } }))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('an expired staff role at that school does not count', async () => {
+      const { guard } = makeGuard([{ ...atA, expiresAt: PAST }, atB]);
+      await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { params: { schoolId: 'school-a' } }))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('a repeated ?schoolId is refused', async () => {
+      const { guard } = makeGuard([atA]);
+      await expect(guard.canActivate(ctxFor(caller, 'Bearer t', { query: { schoolId: ['school-a', 'school-a'] } }))).rejects.toThrow(ForbiddenException);
+    });
+
+    it('TenantAdmin reads any school', async () => {
+      const { guard } = makeGuard([]);
+      await expect(guard.canActivate(ctxFor({ ...caller, globalRole: 'TenantAdmin' }, 'Bearer t', { params: { schoolId: 'school-a' } }))).resolves.toBe(true);
+    });
   });
 });
