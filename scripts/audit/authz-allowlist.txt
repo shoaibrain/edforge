@@ -138,6 +138,7 @@ GET /education-organizations/networks/:networkId
 GET /education-organizations/networks/:networkId/members
 GET /education-organizations/hierarchy
 GET /finance/payments/verify/:sessionId
+GET /finance/flags/my                 # on/off of the caller's own tenant's exposed fin* switches only (tenant from the verified token); the handler refuses Parent/Student and no-role callers at ?schoolId (403 SWITCHES_STAFF_ONLY)
 # IEMIS snapshot reads (SEC-08) are not reference data: they expose school
 # rosters to any tenant user. Moved to authz-baseline.txt until CORE-1.B02.
 # The academics dashboard overview (SEC-17) is guard-enforced (CORE-2.B09,

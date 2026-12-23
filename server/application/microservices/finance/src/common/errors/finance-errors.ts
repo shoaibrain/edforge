@@ -312,6 +312,8 @@ export const FinanceErrors = {
   TRANSACTION_TOO_LARGE: 'TRANSACTION_TOO_LARGE',
   // A route behind a finance runtime switch that is off for the tenant (404).
   FEATURE_DISABLED: 'FEATURE_DISABLED',
+  // GET /finance/flags/my from a family member, or a user with no staff role at the school (403).
+  SWITCHES_STAFF_ONLY: 'SWITCHES_STAFF_ONLY',
 } as const;
 
 export type FinanceErrorCode = typeof FinanceErrors[keyof typeof FinanceErrors];

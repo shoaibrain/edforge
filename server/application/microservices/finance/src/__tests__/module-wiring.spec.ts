@@ -60,6 +60,7 @@ import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { RefundsModule } from '../refunds/refunds.module';
 import { CollectionNotesModule } from '../collection-notes/collection-notes.module';
 import { ApprovalsModule } from '../approvals/approvals.module';
+import { FinanceSwitchesModule } from '../flags/finance-switches.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
 import { FinanceAuditModule } from '../audit/audit.module';
 import { LedgerAuditService } from '../audit/ledger-audit.service';
@@ -191,6 +192,8 @@ describe('Finance module wiring — DI graph completeness', () => {
       // mandatory because Nest can't resolve controller deps from
       // root-module exports.
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      // FinanceSwitchesService reads the caller's school roles to refuse families.
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(consumerModules)(
@@ -679,6 +682,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
       { module: BulkOperationsModule, name: 'BulkOperationsModule' },
+      { module: FinanceSwitchesModule, name: 'FinanceSwitchesModule' },
     ];
 
     it.each(expectedFeatureModules)(
