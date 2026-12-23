@@ -588,6 +588,10 @@ export class UpdateClassworkTopicDtoZ extends createZodDto(sharedTypes.updateCla
 export class DiaryQueryDtoZ extends createZodDto(sharedTypes.diaryQuerySchema) {}
 export class DiarySchoolQueryDtoZ extends createZodDto(sharedTypes.diarySchoolQuerySchema) {}
 export class SaveDiaryEntryDtoZ extends createZodDto(sharedTypes.saveDiaryEntrySchema) {}
+export class ClassroomStreamQueryDtoZ extends createZodDto(sharedTypes.classroomStreamQuerySchema) {}
+export class StreamSchoolQueryDtoZ extends createZodDto(sharedTypes.streamSchoolQuerySchema) {}
+export class CreateStreamCommentDtoZ extends createZodDto(sharedTypes.createStreamCommentSchema) {}
+export class StreamCommentVisibilityDtoZ extends createZodDto(sharedTypes.streamCommentVisibilitySchema) {}
 export class NoticeSchoolQueryDtoZ extends createZodDto(sharedTypes.noticeSchoolQuerySchema) {}
 export class NoticeListQueryDtoZ extends createZodDto(sharedTypes.noticeListQuerySchema) {}
 export class CreateNoticeDtoZ extends createZodDto(sharedTypes.createNoticeSchema) {}

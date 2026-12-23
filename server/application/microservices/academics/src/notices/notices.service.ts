@@ -49,6 +49,8 @@ export interface NoticeEntity extends BaseEntity {
   publishAt?: string;
   expiresAt?: string;
   requiresAck: boolean;
+  /** #2379 — the classroom stream takes comments under this notice. */
+  allowComments?: boolean;
   isActive: boolean;
 }
 
@@ -133,6 +135,7 @@ export class NoticesService {
       ...(publishAt && { publishAt }),
       ...(dto.expiresAt && { expiresAt: dto.expiresAt }),
       requiresAck: dto.requiresAck ?? false,
+      ...(dto.allowComments && { allowComments: true }),
       isActive: true,
       createdAt: now,
       createdBy: context.userId,
@@ -185,6 +188,7 @@ export class NoticesService {
     if (dto.body !== undefined) next.body = dto.body;
     if (dto.audience !== undefined) next.audience = dto.audience;
     if (dto.requiresAck !== undefined) next.requiresAck = dto.requiresAck;
+    if (dto.allowComments !== undefined) next.allowComments = dto.allowComments;
     if (dto.gradeLevels !== undefined) setOrDrop(next, 'gradeLevels', dto.gradeLevels);
     if (dto.sectionIds !== undefined) setOrDrop(next, 'sectionIds', dto.sectionIds);
     if (dto.tagIds !== undefined) setOrDrop(next, 'tagIds', dto.tagIds);
@@ -549,6 +553,7 @@ function notFound(noticeId: string): NotFoundException {
 function auditView(n: NoticeEntity) {
   return {
     title: n.title, audience: n.audience, status: n.status, requiresAck: n.requiresAck,
+    ...(n.allowComments !== undefined && { allowComments: n.allowComments }),
     ...(n.gradeLevels && { gradeLevels: n.gradeLevels }),
     ...(n.sectionIds && { sectionIds: n.sectionIds }),
     ...(n.tagIds && { tagIds: n.tagIds }),
@@ -575,6 +580,7 @@ function toDto(n: NoticeEntity, receipt?: Pick<NoticeReadEntity, 'readAt' | 'ack
     ...(n.publishAt && { publishAt: n.publishAt }),
     ...(n.expiresAt && { expiresAt: n.expiresAt }),
     requiresAck: n.requiresAck,
+    ...(n.allowComments && { allowComments: true }),
     createdBy: n.createdBy,
     createdAt: n.createdAt,
     updatedAt: n.updatedAt,

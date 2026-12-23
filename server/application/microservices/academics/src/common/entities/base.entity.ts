@@ -107,6 +107,8 @@ export type EntityType =
   | 'FORM_RESPONSE'
   // #1779 — one student a tag or group notice reached, per audience generation
   | 'NOTICE_AUDIENCE'
+  // #2379 — one comment under a classroom stream post
+  | 'STREAM_COMMENT'
   // #1779 — a lesson planned for a classroom, marked covered when taught
   | 'LESSON'
   // Sprint A.3 — Exam Subsystem
@@ -731,6 +733,15 @@ export const EntityKeyBuilder = {
   noticeAudiencePrefix: (schoolId: string, noticeId: string): string => {
     warnIfMissing('noticeAudiencePrefix', { schoolId, noticeId });
     return `NOTICE_AUDIENCE#${schoolId}#${noticeId}#`;
+  },
+  /** #2379 — commentIds sort by creation time, so a post's prefix reads oldest first. */
+  streamComment: (schoolId: string, sectionId: string, kind: string, postId: string, commentId: string): string => {
+    warnIfMissing('streamComment', { schoolId, sectionId, kind, postId, commentId });
+    return `STREAM_COMMENT#${schoolId}#${sectionId}#${kind}#${postId}#${commentId}`;
+  },
+  streamCommentPrefix: (schoolId: string, sectionId: string, kind: string, postId: string): string => {
+    warnIfMissing('streamCommentPrefix', { schoolId, sectionId, kind, postId });
+    return `STREAM_COMMENT#${schoolId}#${sectionId}#${kind}#${postId}#`;
   },
   lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
     warnIfMissing('lesson', { schoolId, sectionId, lessonId });

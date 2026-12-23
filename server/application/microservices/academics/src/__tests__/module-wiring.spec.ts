@@ -32,6 +32,7 @@ import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { DiaryModule } from '../diary/diary.module';
 import { NoticesModule } from '../notices/notices.module';
+import { ClassroomStreamModule } from '../stream/stream.module';
 import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
@@ -253,6 +254,9 @@ const consumerModules = [
   // #1779 — the notice board; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: NoticesModule, name: 'NoticesModule' },
+  // #2379 — the classroom stream; no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: ClassroomStreamModule, name: 'ClassroomStreamModule' },
   // #1779 — parent-teacher meetings; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: PtmModule, name: 'PtmModule' },
@@ -410,6 +414,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'MessagingModule' &&
         m.name !== 'DiaryModule' &&
         m.name !== 'NoticesModule' &&
+        m.name !== 'ClassroomStreamModule' &&
         m.name !== 'PtmModule' &&
         m.name !== 'TransportModule' &&
         m.name !== 'LibraryModule' &&

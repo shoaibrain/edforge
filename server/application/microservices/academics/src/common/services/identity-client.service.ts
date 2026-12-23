@@ -790,6 +790,21 @@ export class IdentityClientService {
     }
   }
 
+  /** #2379 — a user's display name, to sign a comment with; undefined when it cannot be read. */
+  async displayNameOf(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName ?? undefined;
+    } catch (error) {
+      this.logger.warn(`displayNameOf: lookup failed for ${userId}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
   /**
    * Whether `userId` is a user of the caller's tenant (CORE-3.B02). Uses the
    * intra-tenant `GET /users/:id/display-name`, which any signed-in user may
