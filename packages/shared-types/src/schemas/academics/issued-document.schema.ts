@@ -222,3 +222,26 @@ export const classGradeSheetsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(GRADE_SHEETS_PDF_MAX).default(GRADE_SHEETS_PDF_MAX),
 });
 export type ClassGradeSheetsQueryDto = z.infer<typeof classGradeSheetsQuerySchema>;
+
+/** #2386 — the paper kinds the public check can name: issued documents plus the printed cards. */
+export const CHECKABLE_PAPER_TYPES = [...ISSUED_DOCUMENT_TYPES, 'student_id_card', 'admit_card'] as const;
+export type CheckablePaperType = (typeof CHECKABLE_PAPER_TYPES)[number];
+
+/**
+ * #2386 — what `GET /tenants/verify/{token}` answers, for anyone holding the
+ * paper, signed out. Only what the checker needs to tie the paper in their
+ * hand to its holder (owner's ruling, 23 Dec): never the full name, grades,
+ * birth date, photo, class or contacts. `revoked` = withdrawn by the school or
+ * replaced by a newer print; `expired` = past its last valid day. A paper that does not
+ * match answers one neutral 404 with no fields.
+ */
+export const paperCheckAnswerSchema = z.object({
+  status: z.enum(['valid', 'revoked', 'expired']),
+  schoolName: z.string(),
+  documentType: z.enum(CHECKABLE_PAPER_TYPES),
+  /** The serial or card number printed on the paper; absent on papers printed before #2386. */
+  paperNumber: z.string().optional(),
+  /** First name and family initial, shortened by the server ("Sita T."); absent on older papers. */
+  holderName: z.string().optional(),
+}).strict();
+export type PaperCheckAnswerDto = z.infer<typeof paperCheckAnswerSchema>;

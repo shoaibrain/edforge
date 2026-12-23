@@ -753,13 +753,13 @@ export class StudentsController {
   @RequirePermission({ resource: 'students', action: 'view' })
   async getStudentProfile(
     @Param('id') studentId: string,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentProfileDto> {
-    this.logger.log(`GET /academics/students/${studentId}/profile — schoolId=${_schoolId}`);
+    this.logger.log(`GET /academics/students/${studentId}/profile — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
-    return this.studentsService.getStudentProfile(studentId, context);
+    return this.studentsService.getStudentProfile(studentId, context, schoolId || undefined);
   }
 
   /**

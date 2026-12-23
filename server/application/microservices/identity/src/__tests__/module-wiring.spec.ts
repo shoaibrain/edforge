@@ -54,6 +54,7 @@ import { UsersModule } from '../users/users.module';
 import { LoginReissueService } from '../users/login-reissue.service';
 import { CredentialsModule } from '../credentials/credentials.module';
 import { LeaveModule } from '../leave/leave.module';
+import { LeaveService } from '../leave/leave.service';
 import { StaffAttendanceModule } from '../staff-attendance/staff-attendance.module';
 import { StaffTrainingsModule } from '../staff-trainings/staff-trainings.module';
 import { AuditedWriteService } from '../common/services/audited-write.service';
@@ -308,6 +309,11 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('StaffModule.providers contains LoginReissueService + IdempotencyService (login email change; injected by StaffController)', () => {
       expect(getModuleProviders(StaffModule)).toContain(LoginReissueService);
       expect(getModuleProviders(StaffModule)).toContain(IdempotencyService);
+    });
+
+    it('StaffAttendanceModule imports LeaveModule, which exports LeaveService (#2429; injected by StaffAttendanceService)', () => {
+      expect(getModuleImports(StaffAttendanceModule)).toContain(LeaveModule);
+      expect(getModuleExports(LeaveModule)).toContain(LeaveService);
     });
 
     it.each(consumerModules)(

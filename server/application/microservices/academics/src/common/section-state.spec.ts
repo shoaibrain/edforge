@@ -89,7 +89,7 @@ const WRITES: Array<[string, (s: Services, sectionId: string) => Promise<unknown
   ['grades.finalizeBulk', (s, id) => s.grades.bulkFinalizeGrades(id, 'term-1', SCHOOL, ctx)],
   ['grades.finalize', (s, id) => {
     s.table.rows[EntityKeyBuilder.grade(STUDENT, 'course-1', 'term-1')] = { ...grade, sectionId: id, isFinal: false, version: 1 };
-    return s.grades.finalizeGrade(STUDENT, 'course-1', 'term-1', ctx);
+    return s.grades.finalizeGrade(STUDENT, 'course-1', 'term-1', ctx, SCHOOL);
   }],
   ['grades.record naming no classroom (the grade\'s classroom)', (s, id) => {
     s.table.rows[EntityKeyBuilder.grade(STUDENT, 'course-1', 'term-1')] = { ...grade, sectionId: id, isFinal: false, assignments: [], version: 1 };
