@@ -92,6 +92,10 @@ import { AdmitCardsService } from '../issued-documents/admit-cards.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service';
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
+import { IncidentsModule } from '../incidents/incidents.module';
+import { IncidentsService } from '../incidents/incidents.service';
+import { ResidentialWardensService } from '../residential/residential-wardens.service';
+import { RESIDENCE_WARDEN_AUTHORITY } from '../common/decorators/residence-warden-access.decorator';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -286,6 +290,9 @@ const consumerModules = [
   // #1778 — student leave requests; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StudentLeaveModule, name: 'StudentLeaveModule' },
+  // #2419 — incidents; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: IncidentsModule, name: 'IncidentsModule' },
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
@@ -421,6 +428,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'RecordDocumentsModule' &&
         m.name !== 'IssuedDocumentsModule' &&
         m.name !== 'StudentLeaveModule' &&
+        m.name !== 'IncidentsModule' &&
         m.name !== 'ResidentialModule' &&
         m.name !== 'ExamSetupPreviewModule',
     );
@@ -1015,6 +1023,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(ExamsModule)).toContain(StandardAlignmentService);
       expect(Reflect.getMetadata('design:paramtypes', ClassworkService)).toContain(StandardAlignmentService);
       expect(Reflect.getMetadata('design:paramtypes', ExamCoursesService)).toContain(StandardAlignmentService);
+    });
+
+    it('IncidentsModule provides its service, the warden authority and the family delivery it injects (#2419)', () => {
+      const providers = getModuleProviders(IncidentsModule);
+      expect(providers).toEqual(expect.arrayContaining([IncidentsService, ResidentialWardensService, SystemMessagesService, DataScopeService, IdentityClientService, DynamoDBClientService, AcademicAuditService, PermissionGuard]));
+      expect(providers).toContainEqual({ provide: RESIDENCE_WARDEN_AUTHORITY, useExisting: ResidentialWardensService });
+      expect(Reflect.getMetadata('design:paramtypes', IncidentsService)).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, ResidentialWardensService, AcademicAuditService, SystemMessagesService]);
     });
 
     it('ExamsModule provides DataScopeService and its deps for teacher-scoped score entry (B1)', () => {

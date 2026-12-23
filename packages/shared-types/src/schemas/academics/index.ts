@@ -78,3 +78,4 @@ export * from './guardian-form.schema';
 export * from './section-copy-year.schema';
 export * from './library.schema';
 export * from './lesson-log.schema';
+export * from './incident.schema';
