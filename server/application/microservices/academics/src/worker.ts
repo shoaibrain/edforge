@@ -22,7 +22,7 @@ import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-re
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
-import { PushAdapter } from './messaging/push/push-adapter';
+import { PUSH_HELD, PushAdapter, PushHeldHandler } from './messaging/push/push-adapter';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
 import { SystemMessagesService } from './messaging/system/system-messages.service';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
@@ -205,6 +205,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const fanout = new MessageFanout(new MessagingQueue());
   const absenceWhatsapp = new AbsenceWhatsappHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
+  const pushHeld = new PushHeldHandler(ddb, new PushAdapter(ddb, vapidKeyStore));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
@@ -243,6 +244,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
     // #1798 — one send becomes its delivery chunks on the messaging queue.
     [MESSAGE_FANOUT]: async (item) => {
       await fanout.handle(item);
+    },
+    // #2370 — a push held over the person's quiet hours goes out when they end.
+    [PUSH_HELD]: async (item) => {
+      await pushHeld.handle(item);
     },
   };
 }
