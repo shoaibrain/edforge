@@ -12,17 +12,18 @@ const admin: RequestContext = { ...teacher, role: 'TenantAdmin' };
 
 const paperB = { examCourseId: 'p1', examId: EXAM_B, schoolId: B, courseId: 'c1', maxMarks: 100, passingMarks: 40, isActive: true };
 
-function make() {
+function make(opts: { status?: string; canCreate?: boolean; papers?: any[]; paper?: any } = {}) {
   const dyn = {
     getClient: jest.fn(async () => ({})),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => {
-      if (key.startsWith('EXAM#')) return key.includes(B) ? { examId: EXAM_B, schoolId: B, status: 'scheduled' } : null;
-      if (key.startsWith('EXAM_COURSE#') || key.includes('p1')) return paperB;
+      if (key.startsWith('EXAM#')) return key.includes(B) ? { examId: EXAM_B, schoolId: B, status: opts.status ?? 'scheduled' } : null;
+      if (key.startsWith('EXAM_COURSE#') || key.includes('p1')) return opts.paper ?? paperB;
       return null;
     }),
-    queryGSI: jest.fn(async () => ({ items: [paperB], hasMore: false })),
+    queryGSI: jest.fn(async () => ({ items: opts.papers ?? [paperB], hasMore: false })),
   } as any;
-  return new ExamCoursesService(dyn, {} as any, { check: async () => undefined } as never);
+  const identity = { checkPermission: jest.fn(async () => ({ allowed: !!opts.canCreate })) } as any;
+  return new ExamCoursesService(dyn, {} as any, { check: async () => undefined } as never, identity);
 }
 
 describe('exam papers are read at the checked school', () => {
@@ -43,6 +44,22 @@ describe('exam papers are read at the checked school', () => {
     const list = await make().listExamCourses(EXAM_B, teacher, B);
     expect(list.items.map(p => p.examCourseId)).toEqual(['p1']);
     await expect(make().getExamCourse(EXAM_B, 'p1', teacher, B)).resolves.toMatchObject({ examCourseId: 'p1' });
+  });
+
+  it('a draft exam\'s papers read as missing to someone who cannot set exams up', async () => {
+    await expect(make({ status: 'draft' }).listExamCourses(EXAM_B, teacher, B)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(make({ status: 'draft' }).getExamCourse(EXAM_B, 'p1', teacher, B)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('a draft exam\'s papers still read for someone who sets exams up', async () => {
+    expect((await make({ status: 'draft', canCreate: true }).listExamCourses(EXAM_B, teacher, B)).items).toHaveLength(1);
+    await expect(make({ status: 'draft', canCreate: true }).getExamCourse(EXAM_B, 'p1', teacher, B)).resolves.toMatchObject({ examCourseId: 'p1' });
+  });
+
+  it('a paper row from another school is left out even under this school\'s exam', async () => {
+    const stray = { ...paperB, examCourseId: 'p2', schoolId: A };
+    expect((await make({ papers: [paperB, stray] }).listExamCourses(EXAM_B, teacher, B)).items.map(p => p.examCourseId)).toEqual(['p1']);
+    await expect(make({ paper: stray }).getExamCourse(EXAM_B, 'p2', teacher, B)).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('a tenant admin without a school reads as before', async () => {

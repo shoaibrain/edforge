@@ -327,9 +327,17 @@ export class ExamCoursesService {
       throw new NotFoundException(`Exam ${examId} not found`);
     }
     const exam = await this.dynamoDBClient.getItem<Exam>(client, context.tenantId, EntityKeyBuilder.exam(schoolId, examId));
-    if (!exam) {
+    if (!exam || (exam.status === 'draft' && !(await this.canSeeDrafts(schoolId, context)))) {
       throw new NotFoundException(`Exam ${examId} not found`);
     }
+  }
+
+  /** #1927 — the same rule as the exam read: a draft is private to the staff who set exams up. */
+  private async canSeeDrafts(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    if (typeof this.identityClient?.checkPermission !== 'function') return false;
+    const decision = await this.identityClient.checkPermission(context.userId, 'exams', 'create', schoolId, context);
+    return !!decision?.allowed;
   }
 
   // ============================================================================
