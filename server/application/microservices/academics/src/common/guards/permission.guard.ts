@@ -39,6 +39,8 @@ import { RESIDENCE_WARDEN_AUTHORITY, RESIDENCE_WARDEN_ACCESS_KEY, type Residence
 import { SectionStaffAuthorityService } from '../services/section-staff-authority.service';
 import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
 import { DataScopeService } from '../services/data-scope.service';
+import { ABSENCE_QUEUE_ACCESS_KEY } from '../decorators/absence-queue-access.decorator';
+import { academicFlagOn } from '@app/common-utils';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
@@ -188,6 +190,7 @@ export class PermissionGuard implements CanActivate {
         if (await this.sectionStaffGrants(context, request, schoolId)) return true;
         if (await this.portalTimetableGrants(context, request, schoolId)) return true;
         if (await this.wardenGrants(context, request, schoolId)) return true;
+        if (await this.absenceQueueGrants(context, request, schoolId)) return true;
         throw new ForbiddenException(
           `Permission denied: ${permission.resource}:${permission.action}`,
         );
@@ -224,6 +227,7 @@ export class PermissionGuard implements CanActivate {
       if (await this.sectionStaffGrants(context, request, schoolId)) return true;
       if (await this.portalTimetableGrants(context, request, schoolId)) return true;
       if (await this.wardenGrants(context, request, schoolId)) return true;
+      if (await this.absenceQueueGrants(context, request, schoolId)) return true;
       this.logger.warn(
         `Permission denied: ${user.userId} for ${permission.resource}:${permission.action} ` +
         `at school ${schoolId} — ${result.reason}`,
@@ -310,6 +314,28 @@ export class PermissionGuard implements CanActivate {
         role: user.globalRole,
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
       }, schoolId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** #2373: a refused request on an `@AbsenceQueueAccess()` route, granted with acadAbsenceQueueRoles on to the roles it names. */
+  private async absenceQueueGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
+    if (!this.dataScope) return false;
+    const roles = this.reflector.getAllAndOverride<readonly string[] | undefined>(ABSENCE_QUEUE_ACCESS_KEY, [context.getHandler(), context.getClass()]);
+    if (!roles?.length) return false;
+    const user = request.user;
+    try {
+      if (!(await academicFlagOn('acadAbsenceQueueRoles', user.tenantId))) return false;
+      const scope = await this.dataScope.resolveScope(user.userId, schoolId, {
+        userId: user.userId,
+        tenantId: user.tenantId,
+        email: user.email,
+        emailVerified: user.emailVerified,
+        role: user.globalRole,
+        jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
+      });
+      return roles.includes(scope.role ?? '');
     } catch {
       return false;
     }

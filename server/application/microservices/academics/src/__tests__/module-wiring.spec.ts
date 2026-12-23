@@ -812,7 +812,9 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       // #1933: the absence send is charged through the SMS wallet, which it injects.
       expect(getModuleProviders(MessagingModule)).toContain(SmsWalletService);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(GuardianMessagesController);
-      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService]);
+      // #2373: the identity client reads the school week and attendance mode for the register-final check.
+      expect(Reflect.getMetadata('design:paramtypes', AbsenceTextsService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, SmsWalletService, IdentityClientService]);
+      expect(getModuleProviders(MessagingModule)).toContain(IdentityClientService);
     });
 
     it('MessagingModule provides and exports the system messages service, which needs only the table (#1798)', () => {

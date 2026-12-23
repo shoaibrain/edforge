@@ -240,3 +240,68 @@ describe('guardian messages role table', () => {
     expect(allowed(await run(GuardianMessagesController.prototype.recordConsent, { query: {}, body: { schoolId: SCHOOL, studentId: sid(1), guardianId: 'g', channel: 'sms', status: 'granted', evidence: { method: 'portal' } } }))).toEqual(leaders);
   });
 });
+
+describe('absence notes with acadAbsenceQueueRoles on (#2373)', () => {
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: 'on', acadAbsenceQueueRoles: 'on' } }); };
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const body = (ids: number[], extra: Record<string, unknown> = {}) => ({ schoolId: SCHOOL, date: DATE, studentIds: ids.map(sid), ...extra });
+  const as = (b: Built, role: string, studentIds?: string[]) => {
+    (b.svc as any).dataScope.resolveScope.mockResolvedValue({ type: studentIds ? 'section' : 'school', schoolId: SCHOOL, role, ...(studentIds && { studentIds }) });
+    return b;
+  };
+  const withRegister = (b: Built, final: number[]) => {
+    const finalFor = jest.fn().mockResolvedValue(new Set(final.map(sid)));
+    b.svc.register = { finalFor };
+    return { ...b, finalFor };
+  };
+
+  it('the office sends; the principal, vice principal and a teacher cannot, dry run included', async () => {
+    on();
+    for (const role of ['Staff', 'TenantAdmin']) {
+      const b = withRegister(as(build({ students: [student(1)], attendance: [absent(1)] }), role), [1]);
+      expect((await b.svc.send(body([1]), ctx)).sendId).toBeDefined();
+    }
+    for (const role of ['Principal', 'VicePrincipal', 'Teacher', 'Accountant']) {
+      const b = withRegister(as(build({ students: [student(1)], attendance: [absent(1)] }), role, role === 'Teacher' ? [sid(1)] : undefined), [1]);
+      expect(await code(b.svc.send(body([1]), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.send(body([1], { dryRun: true }), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(b.audit.commit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('holds back a student whose register is not final and keeps their family off the WhatsApp queue', async () => {
+    on();
+    const b = withRegister(as(build({ students: [student(1), student(2), student(3)], attendance: [absent(1), absent(2), absent(3, { status: 'present' })] }), 'Staff'), [1]);
+    const res = await b.svc.send(body([1, 2, 3], { whatsapp: true }), ctx);
+    expect(res.recipients.map((r) => [r.studentId.slice(-1), r.reason])).toEqual([['1', 'no_consent'], ['2', 'register_not_final'], ['3', 'not_absent']]);
+    expect(b.finalFor).toHaveBeenCalledWith(expect.anything(), SCHOOL, DATE, [sid(1), sid(2)], ctx);
+    const job = b.audit.commit.mock.calls[0][2].find((i: any) => i.Put?.Item?.entityType === 'OUTBOX').Put.Item;
+    expect(job.payload.studentIds).toEqual([sid(1)]);
+  });
+
+  it('with the switch off, the register is not read and every absence is eligible, as before', async () => {
+    flags('on');
+    const b = withRegister(build({ students: [student(1)], attendance: [absent(1)] }), []);
+    const res = await b.svc.send(body([1]), ctx);
+    expect(res.recipients[0].reason).toBe('no_consent');
+    expect(b.finalFor).not.toHaveBeenCalled();
+  });
+
+  it('a teacher reads a send cut to their own students; the leaders read all of it; only the office and leaders read the template', async () => {
+    on();
+    const recipients = [
+      { studentId: sid(1), channel: 'sms', status: 'suppressed', reason: 'no_consent' },
+      { studentId: sid(2), channel: 'sms', status: 'not_sent', reason: 'channel_unavailable' },
+    ];
+    const existing = { kind: 'guardian_absence', sendId: 'm', schoolId: SCHOOL, date: DATE, template: { language: 'ne-NP', templateVersion: 2 }, recipients, counts: { delivered: 0, suppressed: 1, notSent: 1 }, sentAt: 'x', sentBy: 'office-1' };
+    const teacher = await as(build({ existing }), 'Teacher', [sid(2)]).svc.get(SCHOOL, 'm', ctx);
+    expect(teacher.recipients.map((r) => r.studentId)).toEqual([sid(2)]);
+    expect(teacher.counts).toEqual({ delivered: 0, suppressed: 0, notSent: 1 });
+    for (const role of ['Principal', 'VicePrincipal', 'Staff']) {
+      expect((await as(build({ existing }), role).svc.get(SCHOOL, 'm', ctx)).recipients).toHaveLength(2);
+      expect(await code(as(build(), role).svc.template(SCHOOL, ctx))).toBe('ok');
+    }
+    expect(await code(as(build({ existing }), 'Accountant').svc.get(SCHOOL, 'm', ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+    expect(await code(as(build(), 'Teacher', [sid(2)]).svc.template(SCHOOL, ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+  });
+});

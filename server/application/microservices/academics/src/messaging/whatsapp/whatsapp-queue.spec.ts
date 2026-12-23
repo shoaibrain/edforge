@@ -182,3 +182,73 @@ describe('WhatsappQueueService.mark', () => {
     await expect(service(linkable(), 'Teacher').svc.mark(dto, ctx, NOW)).rejects.toBeInstanceOf(ForbiddenException);
   });
 });
+
+describe('WhatsappQueueService with acadAbsenceQueueRoles on (#2373)', () => {
+  const OTHER = '11111111-0000-4000-8000-000000000002';
+  const consentKey = EntityKeyBuilder.messageConsent(STUDENT, 'g-1', 'whatsapp');
+  const rows = () => {
+    const mine = queued(`family:${STUDENT}`);
+    const theirs = { ...queued(`family:${OTHER}`), entityKey: EntityKeyBuilder.waQueue(SCHOOL, '2026-12-18T09:00:00.000Z', SEND, `family:${OTHER}`), queuedAt: '2026-12-18T09:00:00.000Z' };
+    return {
+      [theirs.entityKey]: theirs,
+      [mine.entityKey]: mine,
+      [EntityKeyBuilder.systemMessage(SCHOOL, SEND)]: message,
+      [EntityKeyBuilder.student(STUDENT)]: student(guardian({ userId: undefined })),
+      [EntityKeyBuilder.student(OTHER)]: { ...student(guardian({ userId: undefined })), studentId: OTHER },
+      [consentKey]: consent(),
+      [EntityKeyBuilder.messageConsent(OTHER, 'g-1', 'whatsapp')]: consent(),
+    };
+  };
+  const scoped = (role: string, studentIds?: string[]) => {
+    const s = service(rows(), role);
+    (s.svc as any).dataScope.resolveScope.mockResolvedValue({ role, ...(studentIds && { type: 'section', studentIds }) });
+    return s;
+  };
+  beforeEach(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceQueueRoles: 'on' } }); });
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
+  it('the office reads the whole queue with links and marks', async () => {
+    for (const role of ['Staff', 'TenantAdmin']) {
+      const { svc } = scoped(role);
+      const out = await svc.list(SCHOOL, undefined, ctx);
+      expect(out.items).toHaveLength(2);
+      expect(out.items.every((i) => i.link)).toBe(true);
+      expect(out.readOnly).toBeUndefined();
+      const party = `family:${STUDENT}`;
+      expect(await svc.mark({ schoolId: SCHOOL, sendId: SEND, party, queuedAt: NOW.toISOString(), status: 'skipped' }, ctx, NOW)).toEqual({ status: 'skipped', alreadyDone: false });
+    }
+  });
+
+  it('the principal and vice principal read the whole queue without links and cannot mark', async () => {
+    for (const role of ['Principal', 'VicePrincipal']) {
+      const { svc, audit } = scoped(role);
+      const out = await svc.list(SCHOOL, undefined, ctx);
+      expect(out.readOnly).toBe(true);
+      expect(out.items).toHaveLength(2);
+      expect(out.items.some((i) => i.link)).toBe(false);
+      await expect(svc.mark({ schoolId: SCHOOL, sendId: SEND, party: `family:${STUDENT}`, queuedAt: NOW.toISOString(), status: 'skipped' }, ctx, NOW))
+        .rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+      expect(audit.commit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a teacher reads only their own students\' families, looking past the first page, and cannot mark', async () => {
+    const { svc, ddb } = scoped('Teacher', [STUDENT]);
+    const r = rows();
+    const all = [`family:${OTHER}`, `family:${STUDENT}`].map((party) => Object.values(r).find((x: any) => x.party === party));
+    ddb.query.mockImplementation(async (_c: unknown, _t: string, _p: string, _f: unknown, _v: unknown, _n: unknown, _l: number, start?: Record<string, string>) =>
+      start ? { items: [all[1]] } : { items: [all[0]], lastEvaluatedKey: Buffer.from(JSON.stringify({ tenantId: TENANT, entityKey: (all[0] as any).entityKey })).toString('base64') });
+    const out = await svc.list(SCHOOL, 1, ctx);
+    expect(out).toMatchObject({ readOnly: true, items: [{ party: `family:${STUDENT}` }] });
+    expect(out.items[0].link).toBeUndefined();
+    expect(ddb.query).toHaveBeenCalledTimes(2);
+    await expect(svc.mark({ schoolId: SCHOOL, sendId: SEND, party: `family:${STUDENT}`, queuedAt: NOW.toISOString(), status: 'skipped' }, ctx, NOW))
+      .rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+  });
+
+  it('refuses other roles', async () => {
+    for (const role of ['Accountant', 'Counselor', 'Nurse', 'Parent', 'Student']) {
+      await expect(scoped(role).svc.list(SCHOOL, undefined, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+    }
+  });
+});

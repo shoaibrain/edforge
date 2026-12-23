@@ -52,6 +52,7 @@ export const ACADEMIC_FLAGS = {
   acadSystemMessages: 'academics',
   acadMessagePrefs: 'academics',
   acadWhatsappQueue: 'academics',
+  acadAbsenceQueueRoles: 'academics',
   acadConversations: 'academics',
   acadOfficeInbox: 'academics',
   acadMessageAttachments: 'academics',
