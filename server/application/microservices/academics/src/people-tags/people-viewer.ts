@@ -35,10 +35,10 @@ export function viewerSeesPerson(viewer: PeopleViewer, personType: string, perso
  */
 @Injectable()
 export class PeopleViewerService {
-  constructor(
-    private readonly dataScope: DataScopeService,
-    private readonly isReviewLocked: (jwt: string) => Promise<boolean> = reviewLocked,
-  ) {}
+  constructor(private readonly dataScope: DataScopeService) {}
+
+  /** #2395 — not injected (Nest would try to resolve a function type); tests replace it. */
+  isReviewLocked: (jwt: string) => Promise<boolean> = reviewLocked;
 
   async viewer(schoolId: string, context: RequestContext, need: 'read' | 'manage'): Promise<PeopleViewer> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);

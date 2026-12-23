@@ -295,10 +295,11 @@ describe('PeopleViewerService', () => {
 
   it('#2395: a review account reads as a principal but never sees sensitive tags; an unreadable lock hides them too', async () => {
     const scope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', role: 'Principal' }) } as any;
+    const withLock = (locked: jest.Mock) => Object.assign(new PeopleViewerService(scope), { isReviewLocked: locked });
     const locked = jest.fn().mockResolvedValue(true);
-    expect(await new PeopleViewerService(scope, locked).viewer(SCHOOL, ctx, 'read')).toEqual({ role: 'Principal', seesSensitive: false, studentIds: undefined });
+    expect(await withLock(locked).viewer(SCHOOL, ctx, 'read')).toEqual({ role: 'Principal', seesSensitive: false, studentIds: undefined });
     expect(locked).toHaveBeenCalledWith('j');
-    expect((await new PeopleViewerService(scope, jest.fn().mockResolvedValue(false)).viewer(SCHOOL, ctx, 'read')).seesSensitive).toBe(true);
+    expect((await withLock(jest.fn().mockResolvedValue(false)).viewer(SCHOOL, ctx, 'read')).seesSensitive).toBe(true);
   });
 });
 
