@@ -96,6 +96,7 @@ export const ACADEMIC_FLAGS = {
   acadStaffSelfLeave: 'identity',
   acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
+  acadStaffNamesRead: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

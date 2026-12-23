@@ -121,6 +121,11 @@ GET /schools/:schoolId/users
 # active, unexpired Principal/VicePrincipal role at the school; otherwise 403
 # SCHOOL_USER_LOOKUP_FORBIDDEN. Returns only { userId, accountStatus } or 404.
 GET /schools/:schoolId/users/lookup
+# Enforced in StaffNamesService: TenantAdmin, or any active, unexpired role at
+# the school (families included), else 403 STAFF_NAMES_SCHOOL_SCOPE; behind
+# acadStaffNamesRead. Answers name and role only, for at most 50 named ids that
+# are current staff at that school; no listing, no contact or HR field.
+GET /schools/:schoolId/staff/names
 GET /school-years
 GET /school-years/current
 GET /school-years/current-all
