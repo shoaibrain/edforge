@@ -37,3 +37,17 @@ export function familyRecipients(students: Iterable<FamilyStudent>, opts: { incl
 export function guardianRecipients(student: FamilyStudent, schoolId?: string): string[] {
   return familyRecipients([student], { schoolId });
 }
+
+export interface SkippedRecipients { restricted: number; left: number; otherSchool: number }
+
+/** How many linked guardians the rule left out, by reason: counts only, for a send's log line. */
+export function skippedRecipients(students: Iterable<FamilyStudent>, schoolId?: string): SkippedRecipients {
+  const out: SkippedRecipients = { restricted: 0, left: 0, otherSchool: 0 };
+  for (const s of students) {
+    const linked = (s.guardians ?? []).filter((g) => !!g.userId);
+    if (!studentIsCurrent(s)) out.left += linked.length;
+    else if (!studentIsCurrent(s, schoolId)) out.otherSchool += linked.length;
+    else out.restricted += linked.filter((g) => g.contactRestricted).length;
+  }
+  return out;
+}

@@ -4,9 +4,9 @@
  * Response types for the aggregated dashboard overview endpoint.
  */
 
-import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
+import type { DailyAttendanceSummaryDto, DashboardOverviewFamilyCount } from '@aibrains/shared-types';
 
-export const DASHBOARD_INCLUDES = ['trend', 'alerts', 'marksLeft', 'setup'] as const;
+export const DASHBOARD_INCLUDES = ['trend', 'alerts', 'marksLeft', 'setup', 'families'] as const;
 export type DashboardInclude = (typeof DASHBOARD_INCLUDES)[number];
 
 export interface DashboardEnrollmentSummary {
@@ -76,6 +76,15 @@ export interface DashboardOverviewDto {
 
   /** include=marksLeft (#1612, flag acadClassroomMarksLeft, needs exams:view): marks still to enter per classroom for the year's open exams; left out when a read fails. */
   marksLeft?: DashboardMarksLeft;
+
+  /**
+   * include=families (#2404, flag acadFamilyCount, school-wide callers only): households with a child
+   * enrolled on `date` in the year. Two enrolled students are one household
+   * when they share an active family group or a Contact that is more than an
+   * emergency contact; a student linked to nobody is a household of one. Left
+   * out when a read fails.
+   */
+  familyCount?: DashboardOverviewFamilyCount['familyCount'];
 
   /** Internal: whether this response was served from cache */
   _cached: boolean;
