@@ -33,6 +33,8 @@ export type FinanceEntityType =
   | 'PAYMENT_SESSION'
   | 'LEDGER_ENTRY'
   | 'GATEWAY_CONFIG'
+  // #2358 — which counter ways of paying a school takes:
+  | 'COUNTER_METHODS'
   | 'RECEIPT'
   | 'SEQUENCE'
   | 'DISCOUNT_RULE'
@@ -107,6 +109,9 @@ export const EntityKeyBuilder = {
 
   gatewayConfig: (schoolId: string, gateway: string): string =>
     `GATEWAY_CONFIG#${schoolId}#${gateway}`,
+
+  counterMethods: (schoolId: string): string =>
+    `COUNTER_METHODS#${schoolId}`,
 
   receipt: (schoolId: string, receiptNumber: string): string =>
     `RECEIPT#${schoolId}#${receiptNumber}`,

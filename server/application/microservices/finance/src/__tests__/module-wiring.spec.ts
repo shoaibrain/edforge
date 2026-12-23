@@ -85,6 +85,7 @@ import { PdfLogoOptimizerService } from '../common/services/pdf-logo-optimizer.s
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
+import { CounterMethodsEditorGuard } from '../payment-gateways/counter-methods-editor.guard';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { IdempotentInterceptor } from '../common/interceptors/idempotent.interceptor';
 // Phase E hotfix imports — needed for the new
@@ -285,6 +286,13 @@ describe('Finance module wiring — DI graph completeness', () => {
 
     it.each(consumers)('$name.providers contains FinanceStaffGuard', ({ module }) => {
       expect(getModuleProviders(module)).toContain(FinanceStaffGuard);
+    });
+  });
+
+  // #2358 — the counter-methods save route's editor guard.
+  describe('PaymentGatewaysModule declares CounterMethodsEditorGuard and its IdentityClientService', () => {
+    it('providers contain both', () => {
+      expect(getModuleProviders(PaymentGatewaysModule)).toEqual(expect.arrayContaining([CounterMethodsEditorGuard, IdentityClientService]));
     });
   });
 
