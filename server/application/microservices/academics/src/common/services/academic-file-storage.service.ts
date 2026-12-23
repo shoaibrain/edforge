@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { GetObjectCommand, GetObjectTaggingCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { CopyObjectCommand, GetObjectCommand, GetObjectTaggingCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { TokenVendingMachine } from '@app/auth';
 
@@ -70,6 +70,16 @@ export class AcademicFileStorageService {
     const client = await this.clientFactory(jwtToken);
     const disposition = `${mode}; filename*=UTF-8''${encodeURIComponent(fileName)}`;
     return getSignedUrl(client, new GetObjectCommand({ Bucket: AcademicFileStorageService.bucketFor(store), Key: key, ResponseContentDisposition: disposition }), { expiresIn: DOWNLOAD_URL_SECONDS });
+  }
+
+  /**
+   * A server-side copy of a readable (scanned clean) object to a new key in the same bucket. The copy carries no
+   * tags (the role cannot write them), so it is unreadable until the scanner checks and tags it again.
+   */
+  async copy(jwtToken: string, fromKey: string, toKey: string, store: FileStore = 'assets'): Promise<void> {
+    const client = await this.clientFactory(jwtToken);
+    const bucket = AcademicFileStorageService.bucketFor(store);
+    await client.send(new CopyObjectCommand({ Bucket: bucket, Key: toKey, CopySource: `${bucket}/${fromKey.split('/').map(encodeURIComponent).join('/')}`, TaggingDirective: 'REPLACE' }));
   }
 
   /**

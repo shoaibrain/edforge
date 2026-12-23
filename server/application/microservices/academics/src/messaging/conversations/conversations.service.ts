@@ -46,7 +46,7 @@ const SEND_ATTEMPTS = 3;
 const MAX_WATCHERS = 6;
 const MAX_OFFICE_WATCHERS = 25;
 const OFFICE_WATCH_DAYS = 30;
-/** #2372 — an unsent draft file's row lives two days; the bucket's lifecycle rule expires its bytes. */
+/** #2372 — an unsent draft file's row lives two days; its bytes, tagged as a draft by the scanner, go after 7 days (documents bucket lifecycle). */
 const DRAFT_ATTACHMENT_DAYS = 2;
 /** One push when a conversation first has something unread, then a reminder every fifth unread message: a busy thread does not buzz a phone for every line. */
 const PUSH_AT_UNREAD = (unreadBefore: number) => unreadBefore <= 0 || unreadBefore % 5 === 0;
@@ -424,9 +424,10 @@ export class ConversationsService {
       if (existing) return this.sendInto(dto.schoolId, existing.conversationId, who, { text: dto.text, clientMessageId: dto.clientMessageId, draftAttachmentIds: dto.attachmentIds }, context, now);
     }
 
-    const drafts = dto.attachmentIds?.length ? await this.loadDrafts(dto.schoolId, dto.attachmentIds, caller, context) : [];
+    const loaded = dto.attachmentIds?.length ? await this.loadDrafts(dto.schoolId, dto.attachmentIds, caller, context) : [];
     const at = now.toISOString();
     const conversationId = randomUUID();
+    const drafts = await this.copyDrafts(loaded, dto.schoolId, conversationId, context);
     const members = [
       { party: caller, label: plan.callerLabel },
       ...others.map((party) => ({ party, label: plan.labels.get(party) })),
@@ -584,7 +585,7 @@ export class ConversationsService {
       checked = true;
       if (dto.replyToSeq !== undefined && dto.replyToSeq > conv.lastSeq) throw new BadRequestException({ code: 'CONVERSATION_REPLY_INVALID', message: 'That message does not exist' });
       if (dto.attachmentIds?.length && !attached) attached = await this.loadAttachments(schoolId, conversationId, dto.attachmentIds, caller, context);
-      if (dto.draftAttachmentIds?.length && !drafts) drafts = await this.loadDrafts(schoolId, dto.draftAttachmentIds, caller, context);
+      if (dto.draftAttachmentIds?.length && !drafts) drafts = await this.copyDrafts(await this.loadDrafts(schoolId, dto.draftAttachmentIds, caller, context), schoolId, conversationId, context);
       const seq = conv.lastSeq + 1;
       const at = now.toISOString();
       const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined, [...(attached ?? []), ...(drafts ?? [])]);
@@ -768,7 +769,19 @@ export class ConversationsService {
     }
   }
 
-  /** A draft file joins the conversation as a sent file of its own (same id and bytes), and the draft is marked sent so it is used once. */
+  /**
+   * #2372 — a draft's bytes are copied under the conversation, where the scanner checks the copy again and tags it to
+   * be kept with the conversation. The draft's own bytes are tagged as a draft and go after 7 days, sent or not.
+   */
+  private async copyDrafts(drafts: AttachmentEntity[], schoolId: string, conversationId: string, context: RequestContext): Promise<AttachmentEntity[]> {
+    return Promise.all(drafts.map(async (d) => {
+      const storageKey = AcademicFileStorageService.documentKey(context.tenantId, 'messages', schoolId, conversationId, d.attachmentId, ...(d.storageKey.endsWith('/original') ? ['original'] : []));
+      await this.storage.copy(context.jwtToken, d.storageKey, storageKey, 'documents');
+      return { ...d, storageKey };
+    }));
+  }
+
+  /** A draft file joins the conversation as a sent file of its own (same id, the copied bytes), and the draft is marked sent so it is used once. */
   private bindDrafts(drafts: AttachmentEntity[], schoolId: string, conversationId: string, at: string): TransactItem[] {
     return drafts.flatMap((d): TransactItem[] => [
       {

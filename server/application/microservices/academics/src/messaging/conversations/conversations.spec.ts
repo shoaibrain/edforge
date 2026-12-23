@@ -104,6 +104,7 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
     downloadUrl: jest.fn(async () => 'https://download.example/x'),
     head: jest.fn(async () => ({ contentType: 'application/pdf', contentLength: 1000 }) as { contentType?: string; contentLength?: number } | null),
     scanState: jest.fn(async () => 'clean' as 'clean' | 'pending' | 'rejected' | null),
+    copy: jest.fn(async () => undefined),
   };
   const svc = new ConversationsService(ddb as never, party as never, identity as never, systemMessages as never, dataScope as never, childTeachers as never, audit as never, storage as never);
   /** Acts as someone else on the next calls. */
@@ -728,6 +729,9 @@ describe('#2372 a file on the first message, and image thumbnails', () => {
     const id = r.conversation.conversationId;
     const draft = h.rows.get(`${TENANT}|${EntityKeyBuilder.conversationDraftAttachment(SCHOOL, `guardian:${G1}`, up.attachmentId)}`);
     expect(draft).toMatchObject({ attState: 'sent', conversationId: id });
+    const sentKey = `tenants/${TENANT}/documents/messages/${SCHOOL}/${id}/${up.attachmentId}`;
+    expect(h.storage.copy).toHaveBeenCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${up.attachmentId}`, sentKey, 'documents');
+    expect(h.rows.get(`${TENANT}|${EntityKeyBuilder.conversationAttachment(SCHOOL, id, up.attachmentId)}`)).toMatchObject({ storageKey: sentKey, attState: 'sent' });
     await expect(h.svc.draftAttachmentDownload(up.attachmentId, { schoolId: SCHOOL }, context())).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_FOUND' } });
 
     h.as(`staff:${sid(2)}`);
@@ -746,6 +750,8 @@ describe('#2372 a file on the first message, and image thumbnails', () => {
     const args = { schoolId: SCHOOL, kind: 'direct' as const, parties: [{ kind: 'staff' as const, id: sid(2) }], text: 'Rota attached', clientMessageId: cid(5), attachmentIds: [up.attachmentId] };
     const r = await h.svc.start(args, context(), T0);
     expect(r.message).toMatchObject({ seq: 2, attachments: [{ attachmentId: up.attachmentId }] });
+    expect(h.storage.copy).toHaveBeenCalledTimes(1);
+    expect(h.storage.copy).toHaveBeenCalledWith('j', expect.stringContaining('/drafts/'), `tenants/${TENANT}/documents/messages/${SCHOOL}/${r.conversation.conversationId}/${up.attachmentId}`, 'documents');
     expect(await h.svc.start(args, context(), T0)).toMatchObject({ message: { seq: 2 } });
     h.as(`staff:${sid(2)}`);
     expect(await h.svc.attachmentDownload(r.conversation.conversationId, up.attachmentId, { schoolId: SCHOOL }, context('u2'))).toMatchObject({ scan: 'clean' });
@@ -764,6 +770,7 @@ describe('#2372 a file on the first message, and image thumbnails', () => {
     await expect(toOffice(h.svc, [up.attachmentId], 4)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_UPLOAD_MISMATCH' } });
     await expect(toOffice(h.svc, [cid(98)], 5)).rejects.toMatchObject({ response: { code: 'ATTACHMENT_NOT_AVAILABLE' } });
     expect([...h.rows.keys()].some((x) => x.includes('|CONV#'))).toBe(false);
+    expect(h.storage.copy).not.toHaveBeenCalled();
   });
 
   it('is off with either switch, and a start without files works as before', async () => {
@@ -825,8 +832,12 @@ describe('#2372 a file on the first message, and image thumbnails', () => {
     expect(h.storage.uploadUrl).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${draft.attachmentId}/original`, 'image/jpeg', 1000, 'documents');
     const r = await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'Photo', clientMessageId: cid(61), attachmentIds: [draft.attachmentId] }, context(), T0);
     expect(r.message.attachments?.[0]).toMatchObject({ attachmentId: draft.attachmentId, thumbnail: true });
+    const sentKey = `tenants/${TENANT}/documents/messages/${SCHOOL}/${r.conversation.conversationId}/${draft.attachmentId}/original`;
+    expect(h.storage.copy).toHaveBeenLastCalledWith('j', `tenants/${TENANT}/documents/messages/${SCHOOL}/drafts/${draft.attachmentId}/original`, sentKey, 'documents');
     h.as(`staff:${sid(3)}`);
+    (h.storage.scanState as jest.Mock).mockClear();
     expect(await h.svc.attachmentThumbnail(r.conversation.conversationId, draft.attachmentId, { schoolId: SCHOOL }, context('u3'))).toMatchObject({ scan: 'clean', thumbnailUrl: 'https://download.example/x' });
+    expect(h.storage.scanState).toHaveBeenCalledWith('j', sentKey.replace(/original$/, 'derived/w96.jpg'));
   });
 
   it('the controller serves the draft and thumbnail routes behind the conversations switch', () => {
