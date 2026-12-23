@@ -856,8 +856,8 @@ export class StudentsController {
     const grades = await this.gradesService.getStudentGrades(studentId, academicYearId, context, termId, schoolId);
 
     let gpa: GpaResult | null = null;
-    if (academicYearId) {
-      gpa = await this.gpaCalculatorService.calculateGpa(studentId, academicYearId, context);
+    if (academicYearId && (await this.gradesService.canReadStudentGrades(studentId, context, schoolId))) {
+      gpa = await this.gpaCalculatorService.calculateGpa(studentId, academicYearId, context, schoolId);
     }
 
     return { studentId, academicYearId, grades, gpa };

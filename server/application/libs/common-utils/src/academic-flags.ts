@@ -89,6 +89,7 @@ export const ACADEMIC_FLAGS = {
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
   acadCounselorFollowUps: 'academics',
+  acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',

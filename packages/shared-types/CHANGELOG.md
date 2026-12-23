@@ -8,6 +8,7 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ### Added
 - Academics: `attendanceFollowUpsResponseSchema` and `attendanceFollowUpItemSchema` (types `AttendanceFollowUpsResponse`, `AttendanceFollowUpItem`) for `GET /academics/attendance/follow-ups` (#2393).
+- Academics: `dashboardOverviewFamilyCountSchema` (type `DashboardOverviewFamilyCount`), the optional `familyCount` on `GET /academics/dashboard/overview?include=families` (#2404).
 - Academics approvals inbox (#2406): optional `notForCaller` and `switchedOff` kind lists on `approvalInboxResponseSchema`. A kind in either list, or in `unavailable`, has no items and its `counts` entry is not a true 0.
 
 ## [0.127.0] — prepared 2026-12-18 (publish is an owner action)
