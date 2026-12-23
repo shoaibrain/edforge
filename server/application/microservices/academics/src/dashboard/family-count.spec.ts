@@ -2,9 +2,20 @@
  * #2404 — families with a child enrolled, on the dashboard overview's
  * include=families.
  */
-import { Logger } from '@nestjs/common';
+import { Logger, type ExecutionContext, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import * as request from 'supertest';
 import { dashboardOverviewFamilyCountSchema } from '@aibrains/shared-types';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { HttpClientService } from '@app/http-client';
+import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
+import { MarksLeftService } from './marks-left.service';
+import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
+import { DataScopeService } from '../common/services/data-scope.service';
+import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
+import { IdentityClientService } from '../common/services/identity-client.service';
+import { AttendanceService } from '../attendance/attendance.service';
 import { countHouseholds, enrolledStudentIds } from './family-count';
 
 const SCHOOL = 'school-1';
@@ -165,5 +176,94 @@ describe('GET /academics/dashboard/overview?include=families', () => {
     const out = await svc.getOverview(SCHOOL, AY, '2026-12-08', ctx(), new Set(['families']));
     expect(out).not.toHaveProperty('familyCount');
     expect(out.enrollment.totalEnrolled).toBe(3);
+  });
+});
+
+describe('GET /academics/dashboard/overview?include=families: who may ask (real guard, scope and service)', () => {
+  let app: INestApplication;
+  const SCHOOL_ROLES: Record<string, string> = {
+    'u-principal': 'Principal', 'u-vp': 'VicePrincipal', 'u-accountant': 'Accountant',
+    'u-staff': 'Staff', 'u-counselor': 'Counselor', 'u-nurse': 'Nurse', 'u-teacher': 'Teacher', 'u-parent': 'Parent',
+  };
+  const query = jest.fn(async () => ({ items: [], hasMore: false }));
+  const queryGSI = jest.fn(async (_c: unknown, _i: string, _pk: string, sk: string) =>
+    sk.startsWith('ENROLLMENT#') ? { items: [enrollment('s1'), enrollment('s2')], hasMore: false } : { items: [], hasMore: false });
+
+  beforeAll(async () => {
+    for (const l of ['log', 'debug', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {});
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadFamilyCount: 'on' } });
+    const identity = {
+      getUserRole: jest.fn(async (userId: string) => (SCHOOL_ROLES[userId] ? { role: SCHOOL_ROLES[userId] } : null)),
+      getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+      getAcademicYears: jest.fn().mockResolvedValue([]),
+      checkPermission: jest.fn().mockResolvedValue({ allowed: true }),
+    };
+    const module = await Test.createTestingModule({
+      controllers: [DashboardController],
+      providers: [
+        DashboardService,
+        DataScopeService,
+        AcademicAggregatesStaffOnlyGuard,
+        { provide: IdentityClientService, useValue: identity },
+        { provide: DynamoDBClientService, useValue: { getClient: jest.fn().mockResolvedValue({}), getTableName: () => 'table', queryGSI, query } },
+        { provide: AttendanceService, useValue: {} },
+        { provide: MarksLeftService, useValue: {} },
+        { provide: HttpClientService, useValue: {} },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate: (ctx: ExecutionContext) => {
+          const req = ctx.switchToHttp().getRequest();
+          const userId = String(req.headers['x-test-user']);
+          req.user = { tenantId: 't-roles', userId, globalRole: userId === 'u-admin' ? 'TenantAdmin' : 'TenantUser' };
+          return true;
+        },
+      })
+      .compile();
+    app = module.createNestApplication();
+    await app.init();
+  });
+  afterAll(async () => { await app.close(); delete process.env.CORE_FLAGS_JSON; jest.restoreAllMocks(); });
+  beforeEach(() => { query.mockClear(); });
+
+  const ask = (userId: string, date: string) => request(app.getHttpServer())
+    .get(`/academics/dashboard/overview?schoolId=${SCHOOL}&academicYearId=${AY}&date=${date}&include=families`)
+    .set('x-test-user', userId);
+
+  it.each([
+    ['u-staff', 'Staff'], ['u-counselor', 'Counselor'], ['u-nurse', 'Nurse'], ['u-teacher', 'Teacher'],
+  ])('%s (%s) is refused with 403 FAMILY_COUNT_NOT_ALLOWED and reads no contacts', async (userId) => {
+    const res = await ask(userId, '2026-12-10');
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: 'FAMILY_COUNT_NOT_ALLOWED' });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('a Parent is refused by the overview guard before the service', async () => {
+    const res = await ask('u-parent', '2026-12-10');
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: 'ACADEMIC_AGGREGATES_STAFF_ONLY' });
+  });
+
+  it.each([
+    ['u-accountant', '2026-12-11'], ['u-principal', '2026-12-12'], ['u-vp', '2026-12-13'], ['u-admin', '2026-12-14'],
+  ])('%s gets familyCount', async (userId, date) => {
+    const res = await ask(userId, date);
+    expect(res.status).toBe(200);
+    expect(res.body.familyCount).toBe(2);
+  });
+
+  it('flag off answers 404 FAMILY_COUNT_DISABLED before the role check, for any staff role', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: {} });
+    try {
+      for (const userId of ['u-staff', 'u-accountant']) {
+        const res = await ask(userId, '2026-12-15');
+        expect(res.status).toBe(404);
+        expect(res.body).toMatchObject({ code: 'FAMILY_COUNT_DISABLED' });
+      }
+    } finally {
+      process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadFamilyCount: 'on' } });
+    }
   });
 });

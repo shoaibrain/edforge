@@ -65,6 +65,8 @@ function getCacheKey(
 
 const TREND_WINDOW_DAYS = 30;
 const ALERTS_WINDOW_DAYS = 90;
+/** include=families (#2404): the school's leaders and accountant; office staff, counselors and nurses see no school figures (#2393). */
+const FAMILY_COUNT_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant']);
 
 // ============================================================================
 // SERVICE
@@ -125,8 +127,8 @@ export class DashboardService {
       if (!(await academicFlagOn('acadFamilyCount', context.tenantId))) {
         throw new NotFoundException({ code: 'FAMILY_COUNT_DISABLED', message: 'The family count is not turned on for this tenant', meta: { flag: 'acadFamilyCount' } });
       }
-      if ((await this.scopeCacheKey(schoolId, context)) !== 'school') {
-        throw new ForbiddenException('The family count is for school-wide staff');
+      if (!(await this.mayCountFamilies(schoolId, context))) {
+        throw new ForbiddenException({ code: 'FAMILY_COUNT_NOT_ALLOWED', message: 'The family count is for the school\'s leaders and accountant' });
       }
     }
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
@@ -215,6 +217,16 @@ export class DashboardService {
     } catch (error) {
       this.logger.warn(`dashboard marks left unavailable for ${schoolId}: ${(error as Error).message}`);
       return undefined;
+    }
+  }
+
+  private async mayCountFamilies(schoolId: string, context: RequestContext): Promise<boolean> {
+    if (context.role === 'TenantAdmin') return true;
+    try {
+      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
+      return scope.type === 'school' && FAMILY_COUNT_ROLES.has(scope.role ?? '');
+    } catch {
+      return false;
     }
   }
 
