@@ -62,6 +62,8 @@ export type EntityType =
   | 'CALENDARDATE'
   | 'CALENDAR'
   | 'CALENDARBLOCK'           // Sprint C4 — multi-day event blocks
+  | 'CALENDAREVENTDETAIL'     // #2425 — place, staff and headcount of one day event
+  | 'CALENDAREVENTSEEN'       // #2425 — the version of a day event a person last saw
   | 'REPORTING_SNAPSHOT'      // Sprint E.1.1 — CEHRD IEMIS Flash I/II + future external reports
   | 'ACADEMIC_SESSION'
   | 'ROLLOVER_RUN'            // #1944 ROLL-2 — year rollover run record
