@@ -215,6 +215,16 @@ describe('templates and consents', () => {
     expect(here.audit.commit).toHaveBeenCalled();
   });
 
+  it('a tenant admin, and a student with no primary school stored, see every consent row', async () => {
+    const here = await grantedConsent(1);
+    const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const asAdmin = await build({ students: [moved], consents: [here, there] }).svc.consents(SCHOOL, sid(1), { ...ctx, role: 'TenantAdmin' });
+    expect(asAdmin.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+    const noPrimary = await build({ students: [student(1)], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(noPrimary.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+  });
+
   it('a school the student left sees only the consent it recorded; the current school sees all of it', async () => {
     const here = await grantedConsent(1);
     const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
