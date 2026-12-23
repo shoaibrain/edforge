@@ -59,6 +59,11 @@ import { DiscountRulesModule } from '../discount-rules/discount-rules.module';
 import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { RefundsModule } from '../refunds/refunds.module';
 import { CollectionNotesModule } from '../collection-notes/collection-notes.module';
+import { BillingMessagesModule } from '../billing-messages/billing-messages.module';
+import { BillingMessagesService } from '../billing-messages/billing-messages.service';
+import { BillingMessagesClient } from '../billing-messages/billing-messages.client';
+import { BillingMessagesController } from '../billing-messages/billing-messages.controller';
+import { HttpClientModule as BillingHttpClientModule } from '@app/http-client';
 import { ApprovalsModule } from '../approvals/approvals.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
 import { FinanceAuditModule } from '../audit/audit.module';
@@ -137,6 +142,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
@@ -179,6 +185,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       // Phase E hotfix incident #2 — FinanceAuditModule declares
@@ -249,6 +256,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
@@ -537,6 +545,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
@@ -675,6 +684,7 @@ describe('Finance module wiring — DI graph completeness', () => {
       { module: CreditNotesModule, name: 'CreditNotesModule' },
       { module: RefundsModule, name: 'RefundsModule' },
       { module: CollectionNotesModule, name: 'CollectionNotesModule' },
+      { module: BillingMessagesModule, name: 'BillingMessagesModule' },
       { module: ApprovalsModule, name: 'ApprovalsModule' },
       { module: InstalmentPlansModule, name: 'InstalmentPlansModule' },
       { module: FinanceAuditModule, name: 'FinanceAuditModule' },
@@ -1143,6 +1153,20 @@ describe('Finance module wiring — DI graph completeness', () => {
     it('PaymentsSummaryService injects exactly those two', () => {
       const deps: any[] = Reflect.getMetadata('design:paramtypes', PaymentsSummaryService) ?? [];
       expect(deps).toEqual([DynamoDBClientService, IdentityClientService]);
+    });
+  });
+
+  // #2360 — invoice and receipt messages and their delivery status.
+  describe('BillingMessagesModule provides the send and status read with their constructor deps', () => {
+    it('registers the controller and provides the service, its messaging client and their deps', () => {
+      const providers = getModuleProviders(BillingMessagesModule);
+      expect(Reflect.getMetadata('controllers', BillingMessagesModule)).toContain(BillingMessagesController);
+      expect(providers).toEqual(expect.arrayContaining([BillingMessagesService, BillingMessagesClient, DynamoDBClientService, IdentityClientService]));
+      expect(Reflect.getMetadata('imports', BillingMessagesModule)).toContain(BillingHttpClientModule);
+    });
+
+    it('BillingMessagesService injects exactly those', () => {
+      expect(Reflect.getMetadata('design:paramtypes', BillingMessagesService)).toEqual([DynamoDBClientService, IdentityClientService, BillingMessagesClient]);
     });
   });
 

@@ -1,0 +1,55 @@
+import { BadRequestException, Body, Controller, Get, HttpCode, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
+import type { ZodError } from 'zod';
+import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
+import { TenantContext, TenantCredentials } from '@app/auth';
+import type { RequestContext } from '../../common/entities';
+import { BillingMessagesFlagGuard } from './billing-messages-flag.guard';
+import {
+  BillingMessagesService, billingDeliveryQuerySchema, billingMessageSchema, type BillingMessageAnswer, type SendDelivery,
+} from './billing-messages.service';
+
+/**
+ * #2360 — finance hands a checked invoice or receipt here under the sender's
+ * own token, and reads back its delivery. No permission resource: the
+ * service allows finance staff at the school only (BILLING_MESSAGE_STAFF),
+ * from their verified role there.
+ */
+@Controller('messages/billing-documents')
+@UseGuards(JwtAuthGuard, BillingMessagesFlagGuard)
+export class BillingMessagesController {
+  constructor(private readonly billing: BillingMessagesService) {}
+
+  /** POST /messages/billing-documents */
+  @Post()
+  @HttpCode(200)
+  send(@Body() body: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<BillingMessageAnswer> {
+    const parsed = billingMessageSchema.safeParse(body);
+    if (!parsed.success) throw invalid(parsed.error);
+    return this.billing.send(parsed.data, contextOf(tenant, req));
+  }
+
+  /** GET /messages/billing-documents/delivery?schoolId=&sendIds= */
+  @Get('delivery')
+  delivery(@Query() query: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ items: SendDelivery[] }> {
+    const parsed = billingDeliveryQuerySchema.safeParse(query);
+    if (!parsed.success) throw invalid(parsed.error);
+    return this.billing.delivery(parsed.data, contextOf(tenant, req));
+  }
+}
+
+function invalid(error: ZodError): BadRequestException {
+  return new BadRequestException({ code: 'BILLING_MESSAGE_INVALID', message: error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') });
+}
+
+function contextOf(tenant: TenantContext, req: Request): RequestContext {
+  return {
+    userId: tenant.userId,
+    tenantId: tenant.tenantId,
+    email: tenant.email,
+    emailVerified: tenant.emailVerified,
+    role: tenant.globalRole,
+    jwtToken: req.headers.authorization?.replace('Bearer ', '') || '',
+    username: tenant.username,
+  };
+}

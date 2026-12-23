@@ -7,7 +7,7 @@ import { runtimeFlags } from '@app/common-utils';
  * global key, so a switch can go on for the test school first. Only `on`
  * (or `enforce`) switches a feature on; missing, unknown or failed reads are off.
  */
-export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration'] as const;
+export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'finDeliveryStatus'] as const;
 
 export type FinanceFlag = (typeof FINANCE_FLAGS)[number];
 
