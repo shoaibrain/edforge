@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { Logger } from '@nestjs/common';
-import { ACADEMIC_FLAGS, TEST_TENANTS_ALL_ON_KEY, academicFlag, academicFlagOn, tenantFlagKey, type AcademicFlag } from './academic-flags';
+import { ACADEMIC_FLAGS, NEVER_ALL_ON, TEST_TENANTS_ALL_ON_KEY, academicFlag, academicFlagOn, setAllOnTagReader, tenantFlagKey, type AcademicFlag } from './academic-flags';
 import { flaggedRefusal } from './flag-enforcement';
 import { flag } from './runtime-flags';
 
@@ -179,11 +179,14 @@ describe('academic flags: the per-tenant override', () => {
  * override. There is no allowlist.
  */
 describe('academic flags: the test-tenant all-on list (#2394)', () => {
-  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const tags: Record<string, string> = { [TENANT_A]: 'internal-dev', [TENANT_B]: 'production' };
+  beforeEach(() => setAllOnTagReader(async (id) => tags[id]));
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; setAllOnTagReader(undefined); });
+  const LISTABLE = KEYS.filter((k) => !NEVER_ALL_ON.has(k));
   const both = (byTenantKey: Record<string, string>, list: string) =>
     Object.fromEntries(['academics', 'identity'].map((svc) => [svc, { ...byTenantKey, [TEST_TENANTS_ALL_ON_KEY]: list }]));
 
-  it.each(KEYS)('%s reads enforce for a listed tenant, and only for it', async (key) => {
+  it.each(LISTABLE)('%s reads enforce for a listed test tenant, and only for it', async (key) => {
     setFlags(both({}, `${TENANT_B}, ${TENANT_A}`));
     await expect(academicFlag(key, TENANT_A)).resolves.toBe('enforce');
     setFlags(both({}, TENANT_B));
@@ -209,7 +212,30 @@ describe('academic flags: the test-tenant all-on list (#2394)', () => {
   it("is read from the flag's own service parameter", async () => {
     setFlags({ identity: { [TEST_TENANTS_ALL_ON_KEY]: TENANT_A } });
     await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
-    await expect(academicFlag('acadYearRollover', TENANT_A)).resolves.toBe('enforce');
+    await expect(academicFlag('acadSchoolPaper', TENANT_A)).resolves.toBe('enforce');
+  });
+
+  it.each([...NEVER_ALL_ON])('never turns on %s, which reaches people outside the app or cannot be undone; a tenant key still can', async (key) => {
+    expect(KEYS).toContain(key);
+    setFlags(both({}, TENANT_A));
+    await expect(academicFlag(key as AcademicFlag, TENANT_A)).resolves.toBe('off');
+    setFlags(both({ [tenantFlagKey(key as AcademicFlag, TENANT_A)]: 'on' }, TENANT_A));
+    await expect(academicFlag(key as AcademicFlag, TENANT_A)).resolves.toBe('enforce');
+  });
+
+  it('ignores a listed tenant whose tag is not internal-*: a production or untagged id listed by mistake reads off', async () => {
+    setFlags(both({}, `${TENANT_A},${TENANT_B}`));
+    await expect(academicFlag('acadRollNumbers', TENANT_B)).resolves.toBe('off');
+    setAllOnTagReader(async () => undefined);
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
+  });
+
+  it('reads off when the service has no tag reader, or the tag read fails', async () => {
+    setFlags(both({}, TENANT_A));
+    setAllOnTagReader(undefined);
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
+    setAllOnTagReader(async () => { throw new Error('denied'); });
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
   });
 });
 

@@ -1,6 +1,8 @@
 import { FEATURE_FLAG_KEYS, schoolFeaturesSchema } from '@aibrains/shared-types';
 import { ACADEMIC_FLAGS, TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
-import { Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, parseArgs, switchesOff, withTenantAllOn } from './test-switches';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
+import { FINANCE_TENANT_FLAGS, Refusal, SCHOOL_SWITCHES, TENANT_SWITCHES, assertTestTenant, parseArgs, run, switchesOff, withFinanceTenantKeysOn, withTenantAllOn } from './test-switches';
 
 const T = '11111111-aaaa-4aaa-8aaa-111111111111';
 const OTHER = '22222222-bbbb-4bbb-8bbb-222222222222';
@@ -67,5 +69,66 @@ describe('test-switches: the runtime-flag parameter edit', () => {
 
   it('refuses to grow the parameter past 4 KB', () => {
     expect(() => withTenantAllOn(JSON.stringify({ filler: 'x'.repeat(4060) }), T)).toThrow(Refusal);
+  });
+});
+
+describe('test-switches: the finance parameter gets tenant keys, not the list', () => {
+  it('names exactly the finance service flags', () => {
+    const src = readFileSync(resolve(__dirname, '../../server/application/microservices/finance/src/common/flags/finance-flags.ts'), 'utf8');
+    const declared = /FINANCE_FLAGS = \[([^\]]*)\]/.exec(src)?.[1].match(/'([^']+)'/g)?.map((q) => q.slice(1, -1));
+    expect(declared).toEqual([...FINANCE_TENANT_FLAGS]);
+  });
+
+  it('sets each finance flag on for the tenant, keeps a key already set, and keeps every other key', () => {
+    const raw = JSON.stringify({ finCheques: 'off', [`finCheques@tenant:${T}`]: 'off' });
+    const next = JSON.parse(withFinanceTenantKeysOn(raw, T) as string);
+    expect(next).toMatchObject({ finCheques: 'off', [`finCheques@tenant:${T}`]: 'off', [`finApprovalsRead@tenant:${T}`]: 'on', [`finHostelProration@tenant:${T}`]: 'on' });
+    expect(next[TEST_TENANTS_ALL_ON_KEY]).toBeUndefined();
+    expect(withFinanceTenantKeysOn(JSON.stringify(next), T)).toBeUndefined();
+  });
+});
+
+describe('test-switches: the command', () => {
+  const jwtFor = (tenantId: string) => `h.${Buffer.from(JSON.stringify({ 'custom:tenantId': tenantId })).toString('base64url')}.s`;
+  function stubs(tag: string | undefined, name = 'Test School') {
+    const writes: string[] = [];
+    const ddb = { send: jest.fn(async () => ({ Item: tag === undefined ? { name: { S: name } } : { name: { S: name }, tenantTag: { S: tag } } })) };
+    const ssm = {
+      send: jest.fn(async (cmd: { constructor: { name: string }; input: { Name?: string } }) => {
+        if (cmd.constructor.name === 'PutParameterCommand') { writes.push(`ssm:${cmd.input.Name}`); return {}; }
+        return { Parameter: { Value: '{}' } };
+      }),
+    };
+    const fetchFn = jest.fn(async (url: string, init?: { method?: string }) => {
+      if (init?.method && init.method !== 'GET') writes.push(`http:${init.method}`);
+      const body = url.includes('/schools?') ? { items: [{ schoolId: 's1' }], hasMore: false } : { features: {} };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+    });
+    return { ddb, ssm, fetchFn, writes };
+  }
+  const env = (tenantId: string) => ({ EDFORGE_API_BASE: 'https://api.example.test/prod', EDFORGE_JWT: jwtFor(tenantId) });
+  const quiet = () => { jest.spyOn(console, 'log').mockImplementation(() => undefined); jest.spyOn(console, 'error').mockImplementation(() => undefined); };
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([['production'], [undefined]])('a %s tenant exits 2 with nothing written, even with --execute and its exact name', async (tag) => {
+    quiet();
+    const s = stubs(tag);
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env(OTHER), s as never)).toBe(2);
+    expect(s.writes).toEqual([]);
+    expect(s.ssm.send).not.toHaveBeenCalled();
+  });
+
+  it('a dry run on a test tenant reads but writes nothing', async () => {
+    quiet();
+    const s = stubs('internal-dev');
+    expect(await run([], env(T), s as never)).toBe(0);
+    expect(s.writes).toEqual([]);
+  });
+
+  it('--execute on a test tenant with its exact name writes the switches and each service parameter', async () => {
+    quiet();
+    const s = stubs('internal-dev');
+    expect(await run(['--execute', '--confirm-name', 'Test School'], env(T), s as never)).toBe(0);
+    expect(s.writes).toEqual(expect.arrayContaining(['http:PATCH', 'ssm:/edforge/core-flags/academics', 'ssm:/edforge/core-flags/identity', 'ssm:/edforge/core-flags/finance']));
   });
 });

@@ -12,10 +12,12 @@
  *   - every school's `features` (schoolFeaturesSchema), through
  *     PATCH /schools/:id/configuration;
  *   - the tenant's `features` (FEATURE_FLAG_KEYS), through PATCH /tenants/:id/settings;
- *   - the per-tenant runtime switches (every `acad*` flag and every finance
- *     switch): the tenant id is added to the `acadAllOn@tenants` key of each
- *     service's runtime-flag SSM parameter. Nothing else in the parameter
- *     changes, and a tenant's own `<flag>@tenant:<id>` key still wins.
+ *   - the per-tenant runtime switches: the tenant id is added to the
+ *     `acadAllOn@tenants` key of the academics and identity parameters (each
+ *     service applies it only while the tenant's tag reads internal-*, and
+ *     never to NEVER_ALL_ON). Finance cannot read tags, so its parameter gets
+ *     the tenant's own `<flag>@tenant:<id>` keys instead. Nothing else in a
+ *     parameter changes, and a tenant key already set is kept.
  * Not covered, because they are environment-wide and would reach every
  * tenant: the global core flags and the finance `*_ENABLED` environment
  * variables. The summary names none of them.
@@ -38,6 +40,9 @@ import { FEATURE_FLAG_KEYS, schoolFeaturesSchema } from '@aibrains/shared-types'
 import { TEST_TENANTS_ALL_ON_KEY } from '../../server/application/libs/common-utils/src/academic-flags';
 
 export class Refusal extends Error {}
+
+/** finance-flags.ts FINANCE_FLAGS (that file needs the service's path aliases; the spec pins the two equal). */
+export const FINANCE_TENANT_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration'] as const;
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;
 const SSM_STANDARD_LIMIT = 4096;
@@ -108,6 +113,36 @@ export function withTenantAllOn(raw: string, tenantId: string): string | undefin
   return next;
 }
 
+/**
+ * Finance cannot read tenant tags, so it ignores the all-on list: the finance
+ * parameter instead gets the tenant's own `<flag>@tenant:<id>` keys set `on`,
+ * written only after this script has proved the tag. A key already set is
+ * kept, so a switch the operator turned off stays off. Undefined when nothing
+ * changes.
+ */
+export function withFinanceTenantKeysOn(raw: string, tenantId: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Refusal('Refusing: a runtime-flag parameter is not valid JSON');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Refusal('Refusing: a runtime-flag parameter is not a JSON object');
+  const flags = { ...(parsed as Record<string, unknown>) };
+  let changed = false;
+  for (const key of FINANCE_TENANT_FLAGS) {
+    const k = `${key}@tenant:${tenantId}`;
+    if (flags[k] === undefined) { flags[k] = 'on'; changed = true; }
+  }
+  if (!changed) return undefined;
+  const next = JSON.stringify(flags);
+  if (Buffer.byteLength(next, 'utf8') > SSM_STANDARD_LIMIT) throw new Refusal('Refusing: the parameter would pass the 4 KB standard-parameter limit');
+  return next;
+}
+
+const planValue = (service: string, raw: string, tenantId: string): string | undefined =>
+  service === 'finance' ? withFinanceTenantKeysOn(raw, tenantId) : withTenantAllOn(raw, tenantId);
+
 export function decodeTenantId(jwt: string): string {
   const parts = jwt.split('.');
   if (parts.length !== 3) throw new Error('EDFORGE_JWT is not a JWT');
@@ -119,9 +154,9 @@ export function decodeTenantId(jwt: string): string {
 
 type Http = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 
-function httpClient(base: string, jwt: string): Http {
+function httpClient(base: string, jwt: string, fetchFn: typeof fetch): Http {
   return async <T>(method: string, path: string, body?: unknown): Promise<T> => {
-    const res = await fetch(`${base.replace(/\/$/, '')}${path}`, {
+    const res = await fetchFn(`${base.replace(/\/$/, '')}${path}`, {
       method,
       headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -133,7 +168,7 @@ function httpClient(base: string, jwt: string): Http {
   };
 }
 
-async function readMeta(ddb: DynamoDBClient, table: string, tenantId: string): Promise<{ name?: string; tenantTag?: string } | undefined> {
+async function readMeta(ddb: Pick<DynamoDBClient, 'send'>, table: string, tenantId: string): Promise<{ name?: string; tenantTag?: string } | undefined> {
   const res = await ddb.send(new GetItemCommand({
     TableName: table,
     Key: { tenantId: { S: tenantId }, entityKey: { S: 'METADATA' } },
@@ -158,15 +193,21 @@ async function schoolIds(http: Http): Promise<string[]> {
   return ids;
 }
 
-export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
+export interface Deps {
+  ddb?: Pick<DynamoDBClient, 'send'>;
+  ssm?: Pick<SSMClient, 'send'>;
+  fetchFn?: typeof fetch;
+}
+
+export async function main(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = {}): Promise<number> {
   const args = parseArgs(argv);
   const base = env.EDFORGE_API_BASE;
   const jwt = env.EDFORGE_JWT;
   if (!base || !jwt) throw new Error('Set EDFORGE_API_BASE and EDFORGE_JWT (a TenantAdmin id token) in the environment');
   const tenantId = decodeTenantId(jwt);
-  const ddb = new DynamoDBClient({ region: args.region });
-  const ssm = new SSMClient({ region: args.region });
-  const http = httpClient(base, jwt);
+  const ddb = deps.ddb ?? new DynamoDBClient({ region: args.region });
+  const ssm = deps.ssm ?? new SSMClient({ region: args.region });
+  const http = httpClient(base, jwt, deps.fetchFn ?? fetch);
 
   assertTestTenant(await readMeta(ddb, args.identityTable, tenantId), args);
 
@@ -180,15 +221,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
   const settings = await http<{ features?: Record<string, unknown> }>('GET', `/tenants/${tenantId}/settings`);
   const tenantOff = switchesOff(settings.features, TENANT_SWITCHES);
 
-  const paramPlan: Array<{ name: string; value: string }> = [];
+  const paramPlan: Array<{ name: string; service: string; value: string }> = [];
   for (const service of args.services) {
     const name = `${args.flagPrefix}/${service}`;
     const got = await ssm.send(new GetParameterCommand({ Name: name })).catch((err: { name?: string }) => {
       if (err?.name === 'ParameterNotFound') throw new Refusal(`Refusing: the ${service} runtime-flag parameter does not exist (this script never creates one)`);
       throw err;
     });
-    const value = withTenantAllOn(got.Parameter?.Value ?? '{}', tenantId);
-    if (value) paramPlan.push({ name, value });
+    const value = planValue(service, got.Parameter?.Value ?? '{}', tenantId);
+    if (value) paramPlan.push({ name, service, value });
   }
 
   console.log(`schools: ${schools.length}, with a switch off: ${schoolPlan.length}, switches to turn on: ${schoolPlan.reduce((n, s) => n + s.off.length, 0)}`);
@@ -206,19 +247,23 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
   for (const p of paramPlan) {
     // Read again just before the write so a flip made since the plan is kept.
     const fresh = await ssm.send(new GetParameterCommand({ Name: p.name }));
-    const value = withTenantAllOn(fresh.Parameter?.Value ?? '{}', tenantId);
+    const value = planValue(p.service, fresh.Parameter?.Value ?? '{}', tenantId);
     if (value) await ssm.send(new PutParameterCommand({ Name: p.name, Value: value, Overwrite: true }));
   }
   console.log('Applied. Runtime switches take effect within the services\' flag cache window (about a minute).');
   return 0;
 }
 
+/** The exit code: 0 done, 2 refused (nothing written), 1 any other failure. */
+export async function run(argv: string[], env: NodeJS.ProcessEnv, deps: Deps = {}): Promise<number> {
+  try {
+    return await main(argv, env, deps);
+  } catch (err: unknown) {
+    console.error(err instanceof Error ? err.message : 'failed');
+    return err instanceof Refusal ? 2 : 1;
+  }
+}
+
 if (require.main === module) {
-  main(process.argv.slice(2), process.env).then(
-    (code) => process.exit(code),
-    (err: unknown) => {
-      console.error(err instanceof Error ? err.message : 'failed');
-      process.exit(err instanceof Refusal ? 2 : 1);
-    },
-  );
+  run(process.argv.slice(2), process.env).then((code) => process.exit(code));
 }
