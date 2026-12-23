@@ -5,6 +5,10 @@ import { academicFlagOn, localIsoDate } from '@app/common-utils';
 import {
   LESSONS_PER_SECTION_MAX,
   type CreateLessonDto,
+  type LessonCoverageDto,
+  type LessonPlanDto,
+  type LessonPlanTopicDto,
+  type ReorderLessonPlanDto,
   type LessonListDto,
   type LessonResponseDto,
   type UpdateLessonDto,
@@ -30,6 +34,14 @@ export interface LessonEntity extends BaseEntity {
   isActive: boolean;
 }
 
+/** #2389 — one row per classroom, written by the first reorder. */
+export interface LessonOrderEntity extends BaseEntity {
+  entityType: 'LESSON_ORDER';
+  schoolId: string;
+  sectionId: string;
+  lessonIds: string[];
+}
+
 /** School leaders who keep any classroom's log; a Teacher keeps the classrooms in their own scope. */
 const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 
@@ -38,6 +50,10 @@ const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
  * the classroom or a school leader plans lessons and marks each covered on the
  * day it was taught; staff with the classroom in scope read the log and its
  * coverage counts. Families do not see it. Off (404) until `acadLessonLog` is on.
+ *
+ * #2389 — the lesson plan reads the same lessons as ordered topics, lets the
+ * same writers reorder them, and gives school leaders counts per classroom.
+ * Those three also need `acadLessonPlan`.
  */
 @Injectable()
 export class LessonLogService {
@@ -51,10 +67,7 @@ export class LessonLogService {
   async list(schoolId: string, sectionId: string, context: RequestContext): Promise<LessonListDto> {
     await this.assertOn(context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
-    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (scope.type === 'student' || !this.dataScope.isSectionInScope(scope, sectionId) || !(await this.sectionAt(client, schoolId, sectionId, context))) {
-      throw outOfScope();
-    }
+    await this.assertReader(client, schoolId, sectionId, context);
     const rows = await this.live(client, schoolId, sectionId, context);
     const today = await this.today(context);
     const items = rows.sort(byPlan).map(toDto);
@@ -65,6 +78,103 @@ export class LessonLogService {
         covered: rows.filter((r) => r.coveredOn).length,
         overdue: rows.filter((r) => !r.coveredOn && r.plannedOn && r.plannedOn < today).length,
       },
+    };
+  }
+
+  async plan(schoolId: string, sectionId: string, context: RequestContext): Promise<LessonPlanDto> {
+    await this.assertPlanOn(context);
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const section = await this.assertReader(client, schoolId, sectionId, context);
+    const [rows, order, today] = await Promise.all([
+      this.live(client, schoolId, sectionId, context),
+      this.orderOf(client, schoolId, sectionId, context),
+      this.schoolToday(schoolId, context),
+    ]);
+    return toPlan(section, sectionId, inPlanOrder(rows, order?.lessonIds), order?.version ?? 0, today);
+  }
+
+  /** Replaces the classroom's topic order. The lessons themselves are not written. */
+  async reorder(schoolId: string, sectionId: string, dto: ReorderLessonPlanDto, context: RequestContext): Promise<LessonPlanDto> {
+    await this.assertPlanOn(context);
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const section = await this.assertWriter(client, schoolId, sectionId, context);
+    const [rows, existing, today] = await Promise.all([
+      this.live(client, schoolId, sectionId, context),
+      this.orderOf(client, schoolId, sectionId, context),
+      this.schoolToday(schoolId, context),
+    ]);
+    const was = existing?.version ?? 0;
+    if (was !== dto.version) throw planChanged(was);
+    const wanted = new Set(dto.lessonIds);
+    if (wanted.size !== dto.lessonIds.length || wanted.size !== rows.length || rows.some((r) => !wanted.has(r.lessonId))) {
+      throw new BadRequestException({ code: 'LESSON_PLAN_INCOMPLETE', message: 'Send every lesson of this classroom once, in the new order; reload the plan and try again' });
+    }
+    const now = new Date().toISOString();
+    const row: LessonOrderEntity = {
+      tenantId: context.tenantId,
+      entityKey: EntityKeyBuilder.lessonOrder(schoolId, sectionId),
+      entityType: 'LESSON_ORDER',
+      schoolId,
+      sectionId,
+      lessonIds: dto.lessonIds,
+      createdAt: existing?.createdAt ?? now,
+      createdBy: existing?.createdBy ?? context.userId,
+      updatedAt: now,
+      updatedBy: context.userId,
+      version: was + 1,
+    };
+    try {
+      await this.audit.commit(client, context, [{
+        Put: {
+          TableName: this.dynamoDb.getTableName(),
+          Item: row,
+          ...(existing
+            ? { ConditionExpression: '#version = :was', ExpressionAttributeNames: { '#version': 'version' }, ExpressionAttributeValues: { ':was': was } }
+            : { ConditionExpression: 'attribute_not_exists(entityKey)' }),
+        },
+      }], [{ schoolId, action: 'LESSON_PLAN_REORDERED', target: { type: 'lesson_plan', id: sectionId }, before: { lessons: existing?.lessonIds.length ?? 0, version: was }, after: { lessons: row.lessonIds.length, version: row.version } }]);
+    } catch (error) {
+      throw conditionFailed(error) ? planChanged() : error;
+    }
+    return toPlan(section, sectionId, inPlanOrder(rows, row.lessonIds), row.version, today);
+  }
+
+  /** How far each classroom of the year is, for school leaders: counts and the last day taught, nothing per teacher. */
+  async coverage(schoolId: string, academicYearId: string, context: RequestContext): Promise<LessonCoverageDto> {
+    await this.assertPlanOn(context);
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type !== 'school' || !LEADER_ROLES.has(scope.role ?? context.role)) {
+      throw new ForbiddenException({ code: 'LESSON_COVERAGE_NOT_ALLOWED', message: 'Only school leaders read coverage across classrooms' });
+    }
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const [sections, lessons, today] = await Promise.all([
+      this.query<CourseSection>(client, `SECTION#${schoolId}#`, context),
+      this.query<LessonEntity>(client, `LESSON#${schoolId}#`, context),
+      this.schoolToday(schoolId, context),
+    ]);
+    const bySection = new Map<string, LessonEntity[]>();
+    for (const l of lessons) {
+      if (l.entityType !== 'LESSON' || l.isActive !== true) continue;
+      const rows = bySection.get(l.sectionId);
+      if (rows) rows.push(l);
+      else bySection.set(l.sectionId, [l]);
+    }
+    return {
+      schoolId,
+      academicYearId,
+      today,
+      sections: sections
+        .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.isActive !== false && s.academicYearId === academicYearId)
+        .sort(byClass)
+        .map((s) => ({
+          sectionId: s.sectionId,
+          ...(s.sectionNumber && { sectionNumber: s.sectionNumber }),
+          ...(s.sectionName && { sectionName: s.sectionName }),
+          ...(s.gradeLevel && { gradeLevel: s.gradeLevel }),
+          ...(s.courseId && { courseId: s.courseId }),
+          ...(s.courseName && { courseName: s.courseName }),
+          ...counts(bySection.get(s.sectionId) ?? [], today),
+        })),
     };
   }
 
@@ -173,21 +283,46 @@ export class LessonLogService {
     }
   }
 
+  private async assertPlanOn(context: RequestContext): Promise<void> {
+    await this.assertOn(context);
+    if (!(await academicFlagOn('acadLessonPlan', context.tenantId))) {
+      throw new NotFoundException({ code: 'LESSON_PLAN_DISABLED', message: 'The lesson plan is not turned on for this school' });
+    }
+  }
+
   private async live(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<LessonEntity[]> {
-    const rows: LessonEntity[] = [];
+    const rows = await this.query<LessonEntity>(client, `LESSON#${schoolId}#${sectionId}#`, context);
+    return rows.filter((e) => e.entityType === 'LESSON' && e.isActive === true);
+  }
+
+  private async query<T>(client: DynamoDBDocumentClient, prefix: string, context: RequestContext): Promise<T[]> {
+    const rows: T[] = [];
     let startKey: Record<string, unknown> | undefined;
     do {
       const r = await client.send(new QueryCommand({
         TableName: this.dynamoDb.getTableName(),
         KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
-        FilterExpression: 'isActive = :live',
-        ExpressionAttributeValues: { ':t': context.tenantId, ':p': `LESSON#${schoolId}#${sectionId}#`, ':live': true },
+        ExpressionAttributeValues: { ':t': context.tenantId, ':p': prefix },
         ExclusiveStartKey: startKey,
       }));
-      rows.push(...((r.Items ?? []) as LessonEntity[]).filter((e) => e.entityType === 'LESSON'));
+      rows.push(...((r.Items ?? []) as T[]));
       startKey = r.LastEvaluatedKey;
     } while (startKey);
     return rows;
+  }
+
+  private async orderOf(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<LessonOrderEntity | undefined> {
+    const row = await this.dynamoDb.getItem<LessonOrderEntity>(client, context.tenantId, EntityKeyBuilder.lessonOrder(schoolId, sectionId), true);
+    return row?.entityType === 'LESSON_ORDER' ? row : undefined;
+  }
+
+  /** Staff with the classroom in scope; families never. */
+  private async assertReader(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<CourseSection> {
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    if (scope.type === 'student' || !this.dataScope.isSectionInScope(scope, sectionId)) throw outOfScope();
+    const section = await this.sectionAt(client, schoolId, sectionId, context);
+    if (!section) throw outOfScope();
+    return section;
   }
 
   private async load(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, lessonId: string, context: RequestContext): Promise<LessonEntity> {
@@ -199,7 +334,7 @@ export class LessonLogService {
   }
 
   /** A Teacher of the classroom, or a school leader at this school. */
-  private async assertWriter(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<void> {
+  private async assertWriter(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<CourseSection> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? context.role;
     const teacher = role === 'Teacher' && scope.type === 'section' && this.dataScope.isSectionInScope(scope, sectionId);
@@ -207,12 +342,14 @@ export class LessonLogService {
     if (!teacher && !leader) {
       throw new ForbiddenException({ code: 'LESSON_WRITE_NOT_ALLOWED', message: 'Only a teacher of this classroom or a school leader keeps its lesson log' });
     }
-    if (!(await this.sectionAt(client, schoolId, sectionId, context))) throw outOfScope();
+    const section = await this.sectionAt(client, schoolId, sectionId, context);
+    if (!section) throw outOfScope();
+    return section;
   }
 
-  private async sectionAt(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<boolean> {
+  private async sectionAt(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<CourseSection | undefined> {
     const section = await this.dynamoDb.getItem<CourseSection>(client, context.tenantId, EntityKeyBuilder.section(schoolId, sectionId));
-    return !!section && section.isActive !== false && (section.entityType ?? 'SECTION') === 'SECTION';
+    return section && section.isActive !== false && (section.entityType ?? 'SECTION') === 'SECTION' ? section : undefined;
   }
 
   private async assertNotFuture(date: string, context: RequestContext): Promise<void> {
@@ -223,12 +360,63 @@ export class LessonLogService {
   private async today(context: RequestContext): Promise<string> {
     return localIsoDate(await this.identityClient.getTenantTimezone(context));
   }
+
+  /** Today where the school is; the workspace's time zone if the school record cannot be read. */
+  private async schoolToday(schoolId: string, context: RequestContext): Promise<string> {
+    const school = await this.identityClient.getSchool(schoolId, context).catch(() => undefined);
+    return school?.timezone ? localIsoDate(school.timezone) : this.today(context);
+  }
 }
 
 /** Planned lessons by date, unplanned ones after them, then by when they were added. */
 function byPlan(a: LessonEntity, b: LessonEntity): number {
   if (a.plannedOn !== b.plannedOn) return !a.plannedOn ? 1 : !b.plannedOn ? -1 : a.plannedOn.localeCompare(b.plannedOn);
   return a.createdAt.localeCompare(b.createdAt);
+}
+
+/** The saved order; lessons added since go after it in date order, removed ones drop out. */
+function inPlanOrder(rows: LessonEntity[], lessonIds: string[] = []): LessonEntity[] {
+  const at = new Map(lessonIds.map((id, i) => [id, i]));
+  return [...rows].sort((a, b) => (at.get(a.lessonId) ?? lessonIds.length) - (at.get(b.lessonId) ?? lessonIds.length) || byPlan(a, b));
+}
+
+function isSlipped(e: LessonEntity, today: string): boolean {
+  return !e.coveredOn && !!e.plannedOn && e.plannedOn < today;
+}
+
+function counts(rows: LessonEntity[], today: string): LessonPlanDto['summary'] {
+  const taughtOn = rows.flatMap((r) => (r.coveredOn ? [r.coveredOn] : [])).sort();
+  return {
+    planned: rows.length,
+    taught: taughtOn.length,
+    slipped: rows.filter((r) => isSlipped(r, today)).length,
+    ...(taughtOn.length && { lastTaughtOn: taughtOn[taughtOn.length - 1] }),
+  };
+}
+
+function toPlan(section: CourseSection, sectionId: string, rows: LessonEntity[], version: number, today: string): LessonPlanDto {
+  const nextId = rows.find((r) => !r.coveredOn)?.lessonId;
+  const topics = rows.map((r): LessonPlanTopicDto => {
+    const slipped = isSlipped(r, today);
+    const state = r.coveredOn ? 'taught' : r.lessonId === nextId ? 'next' : slipped ? 'slipped' : 'planned';
+    return { ...toDto(r), state, slipped };
+  });
+  return {
+    sectionId,
+    ...(section.courseId && { courseId: section.courseId }),
+    ...(section.courseName && { courseName: section.courseName }),
+    version,
+    today,
+    ...(nextId && { nextLessonId: nextId }),
+    topics,
+    summary: counts(rows, today),
+  };
+}
+
+function byClass(a: CourseSection, b: CourseSection): number {
+  return (a.gradeLevel ?? '').localeCompare(b.gradeLevel ?? '', 'en', { numeric: true })
+    || (a.courseName ?? '').localeCompare(b.courseName ?? '')
+    || (a.sectionNumber ?? '').localeCompare(b.sectionNumber ?? '', 'en', { numeric: true });
 }
 
 function toDto(e: LessonEntity): LessonResponseDto {
@@ -256,6 +444,10 @@ function outOfScope(): ForbiddenException {
 
 function changed(version?: number): ConflictException {
   return new ConflictException({ code: 'LESSON_CHANGED', message: 'This lesson was changed by someone else; reload it', ...(version !== undefined && { meta: { version } }) });
+}
+
+function planChanged(version?: number): ConflictException {
+  return new ConflictException({ code: 'LESSON_PLAN_CHANGED', message: 'The order was changed by someone else; reload the plan', ...(version !== undefined && { meta: { version } }) });
 }
 
 function conditionFailed(error: unknown): boolean {

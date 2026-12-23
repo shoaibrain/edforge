@@ -335,8 +335,8 @@ describe('section-staff grant on every decorated route (ACAD-4.B01, ACAD-REVIEW-
     .filter((r) => Reflect.getMetadata(SECTION_STAFF_WRITE_KEY, r.handler))
     .map((r) => [`${r.method} ${r.path} (${controller.name}.${r.name})`, controller, r.handler] as const));
 
-  it('covers all 23 decorated handlers', () => {
-    expect(decorated).toHaveLength(23);
+  it('covers all 24 decorated handlers', () => {
+    expect(decorated).toHaveLength(24);
   });
 
   const run = (flags: Record<string, string>, controller: (typeof controllers)[number], handler: (...args: never[]) => unknown, sectionId: string) => {

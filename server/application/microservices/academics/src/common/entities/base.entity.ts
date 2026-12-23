@@ -109,6 +109,8 @@ export type EntityType =
   | 'NOTICE_AUDIENCE'
   // #1779 — a lesson planned for a classroom, marked covered when taught
   | 'LESSON'
+  // #2389 — the explicit topic order of a classroom's lesson plan
+  | 'LESSON_ORDER'
   // Sprint A.3 — Exam Subsystem
   | 'EXAM'
   | 'EXAM_COURSE'
@@ -735,6 +737,10 @@ export const EntityKeyBuilder = {
   lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
     warnIfMissing('lesson', { schoolId, sectionId, lessonId });
     return `LESSON#${schoolId}#${sectionId}#${lessonId}`;
+  },
+  lessonOrder: (schoolId: string, sectionId: string): string => {
+    warnIfMissing('lessonOrder', { schoolId, sectionId });
+    return `LESSON_ORDER#${schoolId}#${sectionId}`;
   },
 };
 
