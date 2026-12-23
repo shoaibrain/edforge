@@ -7,9 +7,11 @@ import { FeeRemindersFlagGuard } from './fee-reminders-flag.guard';
 import { FeeReminderDeliveryService, feeReminderDeliverySchema, type FeeReminderDeliveryAnswer } from './fee-reminders.service';
 
 /**
- * #2359 — finance hands a checked fee reminder here under the sender's own
- * token. No permission resource: the service allows finance staff at the
- * school only (FEE_REMINDER_SENDERS), from their verified role there.
+ * #2359 — finance asks for a recorded fee reminder to be delivered, by id,
+ * under the sender's own token. The body is ids only (unknown fields: 400);
+ * the figures are read from finance. No permission resource: the service
+ * allows TenantAdmin, Principal and Accountant at the school only
+ * (FEE_REMINDER_SENDERS), from their verified role there.
  */
 @Controller('messages/fee-reminders')
 @UseGuards(JwtAuthGuard, FeeRemindersFlagGuard)
@@ -19,7 +21,7 @@ export class FeeRemindersController {
   /** POST /messages/fee-reminders */
   @Post()
   @HttpCode(200)
-  deliver(@Body() body: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<FeeReminderDeliveryAnswer> {
+  async deliver(@Body() body: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<FeeReminderDeliveryAnswer> {
     const parsed = feeReminderDeliverySchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({ code: 'FEE_REMINDER_INVALID', message: parsed.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') });

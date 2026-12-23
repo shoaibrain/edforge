@@ -1,8 +1,10 @@
+import { ConflictException } from '@nestjs/common';
 import { FeeRemindersService } from './fee-reminders.service';
 import { billsOf, nextAllowedOn, reminderNoteId } from './fee-reminders';
 import { FeeRemindersController, sendFeeRemindersSchema } from './fee-reminders.controller';
 import { FeeReminderMessagingClient } from './fee-reminder-messaging';
 import { noteToDto } from './promise-state';
+import { isLiveNote } from '../common/entities/collection-note.entity';
 import { toPaisa } from '../common/utils/money';
 
 const T = 'tenant-a';
@@ -33,9 +35,18 @@ function build(opts: { invoices?: Record<string, unknown[]>; accounts?: string[]
       if (notes.some((n) => n.entityKey === item.entityKey)) throw condFail();
       notes.push(item);
     }),
-    updateItem: jest.fn(async (_c: unknown, _t: string, key: string, _u: string, v: any) => {
+    updateItem: jest.fn(async (_c: unknown, _t: string, key: string, u: string, v: any) => {
+      if (key.startsWith('COLLECTION#')) {
+        const note = notes.find((n) => n.entityKey === key);
+        const want = v[':p'] ?? v[':nd'];
+        if (!note || note.reminder?.delivery !== want) throw new ConflictException('modified');
+        if (u.startsWith('SET #r = :r')) Object.assign(note, { reminder: v[':r'], channel: v[':ch'], text: v[':tx'], createdAt: v[':at'], createdBy: v[':by'], gsi1sk: v[':sk'] });
+        else if (v[':q']) Object.assign(note, { channel: v[':ch'], reminder: { ...note.reminder, delivery: 'queued', reach: v[':reach'] } });
+        else note.reminder = { ...note.reminder, delivery: 'not_delivered', reason: v[':why'] };
+        return { ...note };
+      }
       const cur = store.get(key);
-      if (cur && !(cur.lastDay <= v[':cutoff'] || cur.noteId === v[':nid'])) throw condFail();
+      if (cur && !(cur.lastDay <= v[':cutoff'] || cur.noteId === v[':nid'])) throw new ConflictException('modified');
       store.set(key, { entityKey: key, lastDay: v[':today'], sentAt: v[':at'], noteId: v[':nid'] });
     }),
     deleteItem: jest.fn(async (_c: unknown, _t: string, key: string, _cond: string, v: any) => {
@@ -52,9 +63,15 @@ function build(opts: { invoices?: Record<string, unknown[]>; accounts?: string[]
     }),
   };
   const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue('UTC') };
-  const messaging = { deliver: jest.fn(async () => opts.delivery ?? { status: 'queued', reach: { inApp: 2, push: 2, whatsapp: 0 } }) };
+  const atDelivery: any[] = [];
+  const messaging = {
+    deliver: jest.fn(async (req: { noteId: string }) => {
+      atDelivery.push(structuredClone(notes.find((n) => n.noteId === req.noteId)));
+      return opts.delivery ?? { status: 'queued', reach: { inApp: 2, push: 2, whatsapp: 0 } };
+    }),
+  };
   const service = new FeeRemindersService(ddb, identity, messaging as unknown as FeeReminderMessagingClient);
-  return { service, ddb, messaging, notes, store };
+  return { service, ddb, messaging, notes, store, atDelivery };
 }
 
 describe('sendFeeRemindersSchema', () => {
@@ -142,8 +159,8 @@ describe('FeeRemindersService.send', () => {
       .resolves.toMatchObject({ results: [{ status: 'sent' }] });
   });
 
-  it('sends, and keeps the record on the account with when, who and which bills', async () => {
-    const { service, messaging, notes } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01'), invoice(2, 500, '2083-02-15')] } });
+  it('records the reminder first, then asks messaging by id only, and keeps when, who and which bills', async () => {
+    const { service, messaging, notes, atDelivery } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01'), invoice(2, 500, '2083-02-15')] } });
     const r = await service.send(S, [STU], 'remind-0001', ctx, NOW);
     expect(r.quietDays).toBe(7);
     expect(r.results[0]).toMatchObject({
@@ -151,14 +168,25 @@ describe('FeeRemindersService.send', () => {
       bills: [{ invoiceId: 'inv-1', invoiceNumber: 'INV-0001', amountDuePaisa: 75000, dueDate: '2083-02-01' }, { invoiceId: 'inv-2', invoiceNumber: 'INV-0002', amountDuePaisa: 50000, dueDate: '2083-02-15' }],
       reach: { inApp: 2, push: 2, whatsapp: 0 },
     });
-    expect(messaging.deliver).toHaveBeenCalledWith({
-      schoolId: S, studentId: STU, dedupeKey: r.results[0].noteId, currency: 'USD', totalPaisa: 125000,
-      bills: [{ invoiceNumber: 'INV-0001', amountDuePaisa: 75000, dueDate: '2083-02-01' }, { invoiceNumber: 'INV-0002', amountDuePaisa: 50000, dueDate: '2083-02-15' }],
-    }, ctx);
+    expect(messaging.deliver).toHaveBeenCalledWith({ schoolId: S, studentId: STU, noteId: r.results[0].noteId }, ctx);
+    expect(atDelivery[0]).toMatchObject({ kind: 'notice', reminder: { delivery: 'pending', totalPaisa: 125000, currency: 'USD' } });
     expect(notes).toHaveLength(1);
-    expect(notes[0]).toMatchObject({ kind: 'notice', channel: 'in_app', createdBy: 'user-accountant', reminder: { idempotencyKey: 'remind-0001', totalPaisa: 125000 } });
-    expect(noteToDto(notes[0])).toMatchObject({ kind: 'notice', reminder: { totalPaisa: 125000, reach: { inApp: 2, push: 2, whatsapp: 0 } } });
+    expect(notes[0]).toMatchObject({ kind: 'notice', channel: 'in_app', createdBy: 'user-accountant', reminder: { idempotencyKey: 'remind-0001', totalPaisa: 125000, delivery: 'queued' } });
+    expect(noteToDto(notes[0])).toMatchObject({ kind: 'notice', reminder: { totalPaisa: 125000, delivery: 'queued', reach: { inApp: 2, push: 2, whatsapp: 0 } } });
     expect(noteToDto(notes[0])).not.toHaveProperty('reminder.idempotencyKey');
+  });
+
+  it('a repeat of a send left pending asks messaging again with the recorded note and sends nothing new', async () => {
+    const { service, messaging, notes } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01')] } });
+    messaging.deliver.mockRejectedValueOnce(new Error('lost'));
+    await expect(service.send(S, [STU], 'remind-0001', ctx, NOW)).rejects.toThrow('lost');
+    expect(notes[0].reminder.delivery).toBe('pending');
+    messaging.deliver.mockResolvedValueOnce({ status: 'duplicate', reach: { inApp: 2, push: 2, whatsapp: 0 } });
+    const again = await service.send(S, [STU], 'remind-0001', ctx, NOW);
+    expect(again.results[0]).toMatchObject({ status: 'sent', noteId: notes[0].noteId });
+    expect(messaging.deliver).toHaveBeenLastCalledWith({ schoolId: S, studentId: STU, noteId: notes[0].noteId }, ctx);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].reminder.delivery).toBe('queued');
   });
 
   it('is safe to repeat: the same key sends once and answers already_sent', async () => {
@@ -209,38 +237,79 @@ describe('FeeRemindersService.send', () => {
     expect(messaging.deliver).not.toHaveBeenCalled();
   });
 
-  it.each(['messaging_off', 'no_family', 'messaging_unavailable'] as const)('records nothing and frees the window when delivery answers %s', async (status) => {
+  it.each(['messaging_off', 'no_family', 'messaging_unavailable'] as const)('keeps the record as not delivered, off the account, and frees the window when delivery answers %s', async (status) => {
     const { service, notes, store, messaging } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01')] }, delivery: { status } });
     const r = await service.send(S, [STU], 'remind-0001', ctx, NOW);
     expect(r.results[0]).toEqual({ studentId: STU, status: 'not_delivered', reason: status });
-    expect(notes).toHaveLength(0);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].reminder).toMatchObject({ delivery: 'not_delivered', reason: status });
+    expect(isLiveNote(notes[0])).toBe(false);
     expect(store.has(`FEE_REMINDER_WINDOW#${S}#${STU}`)).toBe(false);
     messaging.deliver.mockResolvedValueOnce({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 } });
     const retry = await service.send(S, [STU], 'remind-0001', ctx, NOW);
     expect(retry.results[0]).toMatchObject({ status: 'sent', reach: { inApp: 0, push: 0, whatsapp: 1 } });
-    expect(notes[0].channel).toBe('whatsapp');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ channel: 'whatsapp', reminder: { delivery: 'queued' } });
   });
 
-  it('names at most ten bills to messaging but totals all of them', async () => {
+  it('a reminder messaging did not queue does not count against the quiet days', async () => {
+    const { service, messaging } = build({ invoices: { [STU]: [invoice(1, 750, '2083-02-01')] }, delivery: { status: 'messaging_off' } });
+    await service.send(S, [STU], 'remind-0001', ctx, NOW);
+    messaging.deliver.mockResolvedValueOnce({ status: 'queued', reach: { inApp: 1, push: 1, whatsapp: 0 } });
+    expect((await service.send(S, [STU], 'remind-0002', ctx, NOW)).results[0].status).toBe('sent');
+  });
+});
+
+describe('FeeRemindersService.forDelivery (what messaging reads)', () => {
+  async function pending(rows: unknown[]) {
+    const b = build({ invoices: { [STU]: rows } });
+    b.messaging.deliver.mockImplementationOnce(async () => { throw new Error('stop'); });
+    await b.service.send(S, [STU], 'remind-0001', ctx, NOW).catch(() => undefined);
+    return { ...b, noteId: b.notes[0].noteId as string };
+  }
+
+  it('answers the ledger figures recorded on the note, at most ten bills, with the total of all of them', async () => {
     const rows = Array.from({ length: 12 }, (_, i) => invoice(i + 1, 100, `2083-01-${String(i + 10)}`));
-    const { service, messaging } = build({ invoices: { [STU]: rows } });
-    const r = await service.send(S, [STU], 'remind-0001', ctx, NOW);
-    const sent = (messaging.deliver.mock.calls[0] as unknown as [{ bills: unknown[]; totalPaisa: number }])[0];
-    expect(sent.bills).toHaveLength(10);
-    expect(sent.totalPaisa).toBe(120000);
-    expect(r.results[0].bills).toHaveLength(12);
+    const { service, noteId } = await pending(rows);
+    const r = await service.forDelivery(S, noteId, ctx);
+    expect(r).toMatchObject({ noteId, studentId: STU, currency: 'USD', totalPaisa: 120000, billCount: 12 });
+    expect(r.bills).toHaveLength(10);
+    expect(r.bills[0]).toEqual({ invoiceNumber: 'INV-0001', amountDuePaisa: 10000, dueDate: '2083-01-10' });
+  });
+
+  it('refuses the vice principal with 403', async () => {
+    const { service, noteId } = await pending([invoice(1, 750, '2083-02-01')]);
+    await expect(service.forDelivery(S, noteId, { ...ctx, schoolRole: 'VicePrincipal' })).rejects.toMatchObject({ status: 403, response: { code: 'FEE_REMINDER_NOT_ALLOWED' } });
+  });
+
+  it('answers 404 for a reminder already delivered, not delivered, another school\'s, or a plain note', async () => {
+    const { service, notes, noteId } = await pending([invoice(1, 750, '2083-02-01')]);
+    await expect(service.forDelivery('other-school', noteId, ctx)).rejects.toMatchObject({ status: 404, response: { code: 'FEE_REMINDER_NOT_FOUND' } });
+    for (const delivery of ['queued', 'not_delivered']) {
+      notes[0].reminder.delivery = delivery;
+      await expect(service.forDelivery(S, noteId, ctx)).rejects.toMatchObject({ status: 404 });
+    }
+    notes[0].reminder = undefined;
+    await expect(service.forDelivery(S, noteId, ctx)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('the read route refuses a note id that is not one', async () => {
+    const { service } = await pending([invoice(1, 750, '2083-02-01')]);
+    const req = { headers: { authorization: 'Bearer j' }, financeSchoolRole: 'Accountant' } as any;
+    await expect(new FeeRemindersController(service).forDelivery(S, '../x', { tenantId: T, userId: 'u' }, req)).rejects.toMatchObject({ status: 404 });
   });
 });
 
 describe('FeeReminderMessagingClient', () => {
   const answer = (data: unknown) => ({ post: jest.fn().mockResolvedValue({ data }) });
-  const req = { schoolId: S, studentId: STU, dedupeKey: 'k'.repeat(36), totalPaisa: 100, bills: [{ invoiceNumber: 'INV-1', amountDuePaisa: 100 }] };
+  const req = { schoolId: S, studentId: STU, noteId: '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f' };
 
-  it('posts to academics under the caller token and reads the answer', async () => {
+  it('posts ids only to academics under the caller token and reads the answer', async () => {
     const http = answer({ status: 'queued', reach: { inApp: 1, push: 1, whatsapp: 0 } });
     const r = await new FeeReminderMessagingClient(http as never).deliver(req, ctx);
     expect(r).toEqual({ status: 'queued', reach: { inApp: 1, push: 1, whatsapp: 0 } });
     expect(http.post).toHaveBeenCalledWith(expect.stringMatching(/\/messages\/fee-reminders$/), req, {}, expect.objectContaining({ tenantId: T, jwtToken: 'j' }));
+    expect(Object.keys(http.post.mock.calls[0][1]).sort()).toEqual(['noteId', 'schoolId', 'studentId']);
   });
 
   it('maps a switched-off or failing academics to not delivered', async () => {
@@ -248,6 +317,8 @@ describe('FeeReminderMessagingClient', () => {
     expect(await new FeeReminderMessagingClient(answer({ status: 'no_family' }) as never).deliver(req, ctx)).toEqual({ status: 'no_family' });
     const notFound = { post: jest.fn().mockRejectedValue(Object.assign(new Error('nf'), { response: { status: 404 } })) };
     expect(await new FeeReminderMessagingClient(notFound as never).deliver(req, ctx)).toEqual({ status: 'messaging_off' });
+    const noReminder = { post: jest.fn().mockRejectedValue(Object.assign(new Error('nf'), { response: { status: 404, data: { code: 'FEE_REMINDER_NOT_FOUND' } } })) };
+    expect(await new FeeReminderMessagingClient(noReminder as never).deliver(req, ctx)).toEqual({ status: 'messaging_unavailable' });
     const down = { post: jest.fn().mockRejectedValue(Object.assign(new Error('down'), { response: { status: 503 } })) };
     expect(await new FeeReminderMessagingClient(down as never).deliver(req, ctx)).toEqual({ status: 'messaging_unavailable' });
   });

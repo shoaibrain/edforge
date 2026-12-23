@@ -41,7 +41,7 @@ export function collectionOf(notes: readonly CollectionNoteEntity[], totalPaid: 
   };
 }
 
-export type CollectionNoteDto = CollectionNote & { reminder?: Omit<FeeReminderRecord, 'idempotencyKey'> };
+export type CollectionNoteDto = CollectionNote & { reminder?: Pick<FeeReminderRecord, 'totalPaisa' | 'bills' | 'delivery' | 'reach'> };
 
 export function noteToDto(e: CollectionNoteEntity, state?: PromiseState): CollectionNoteDto {
   return {
@@ -55,7 +55,7 @@ export function noteToDto(e: CollectionNoteEntity, state?: PromiseState): Collec
     ...(e.promisedDate ? { promisedDate: e.promisedDate } : {}),
     ...(e.promiseId ? { promiseId: e.promiseId } : {}),
     ...(state ? { promiseState: state } : {}),
-    ...(e.reminder ? { reminder: { totalPaisa: e.reminder.totalPaisa, bills: e.reminder.bills, reach: e.reminder.reach } } : {}),
+    ...(e.reminder ? { reminder: { totalPaisa: e.reminder.totalPaisa, bills: e.reminder.bills, delivery: e.reminder.delivery, ...(e.reminder.reach ? { reach: e.reminder.reach } : {}) } } : {}),
     createdAt: e.createdAt,
     createdBy: e.createdBy,
   };

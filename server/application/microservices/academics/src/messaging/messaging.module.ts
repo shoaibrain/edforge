@@ -32,12 +32,13 @@ import { WhatsappQueueFlagGuard } from './whatsapp/whatsapp-queue-flag.guard';
 import { FeeRemindersController } from './fee-reminders/fee-reminders.controller';
 import { FeeReminderDeliveryService } from './fee-reminders/fee-reminders.service';
 import { FeeRemindersFlagGuard } from './fee-reminders/fee-reminders-flag.guard';
+import { FinanceFeeReminderReader } from './fee-reminders/finance-fee-reminder-reader';
 
 /** ACAD-S9 (#1251) — messaging. */
 @Module({
   imports: [AuthModule, HttpClientModule],
   controllers: [MessagesController, GuardianMessagesController, SystemInboxController, MessagePrefsController, ConversationsController, WhatsappQueueController, FeeRemindersController],
-  providers: [WhatsappQueueService, WhatsappQueueFlagGuard, FeeReminderDeliveryService, FeeRemindersFlagGuard, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
+  providers: [WhatsappQueueService, WhatsappQueueFlagGuard, FeeReminderDeliveryService, FeeRemindersFlagGuard, FinanceFeeReminderReader, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
   // #1798 — other modules (Today nudges, bus alerts) send through it.
   exports: [SystemMessagesService],
 })

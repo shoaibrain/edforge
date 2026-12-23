@@ -8,13 +8,11 @@ export interface FeeReminderReach {
   whatsapp: number;
 }
 
+/** Ids only: academics reads every figure it puts in the message back from finance's record. */
 export interface FeeReminderDeliveryRequest {
   schoolId: string;
   studentId: string;
-  dedupeKey: string;
-  currency?: string;
-  totalPaisa: number;
-  bills: Array<{ invoiceNumber: string; amountDuePaisa: number; dueDate?: string }>;
+  noteId: string;
 }
 
 export type FeeReminderDelivery =
@@ -22,11 +20,12 @@ export type FeeReminderDelivery =
   | { status: 'messaging_off' | 'no_family' | 'messaging_unavailable' };
 
 /**
- * #2359 — hands a fee reminder to the academics messaging service
- * (`POST /messages/fee-reminders`) under the caller's own token, so academics
- * checks the caller's role at the school again. Finance never reads the
- * academics table. Academics renders the words from the figures, so no free
- * text crosses, and its dedupe key makes a repeat call send nothing new.
+ * #2359 — asks the academics messaging service (`POST /messages/fee-reminders`)
+ * to deliver a reminder finance has already recorded, under the caller's own
+ * token, so academics checks the caller's role at the school again. Only ids
+ * cross: academics reads the bills and amounts from
+ * `GET /finance/schools/{schoolId}/fee-reminders/{noteId}`, and the note id
+ * is its dedupe key, so a repeat call sends nothing new.
  */
 @Injectable()
 export class FeeReminderMessagingClient {
@@ -51,7 +50,9 @@ export class FeeReminderMessagingClient {
       return { status: 'messaging_unavailable' };
     } catch (error: unknown) {
       const status = (error as { response?: { status?: number } } | null)?.response?.status;
-      if (status === 404) return { status: 'messaging_off' };
+      // A switched-off route answers a bare 404; a 404 with a code (no such reminder or student) is a failure.
+      const code = (error as { response?: { data?: { code?: unknown } } } | null)?.response?.data?.code;
+      if (status === 404 && !code) return { status: 'messaging_off' };
       this.logger.warn({ action: 'fee_reminder.delivery_failed', status, reason: error instanceof Error ? error.message : 'unknown' });
       return { status: 'messaging_unavailable' };
     }
