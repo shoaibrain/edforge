@@ -91,6 +91,7 @@ export const ACADEMIC_FLAGS = {
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
   acadAttendanceNudge: 'academics',
+  acadCoarseActivity: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;

@@ -76,8 +76,16 @@ export const approvalInboxResponseSchema = z.object({
   counts: z.record(approvalInboxKindSchema, z.number().int().min(0)),
   /** Oldest first. */
   items: z.array(approvalInboxItemSchema),
-  /** Kinds whose read failed: their count is unknown, not zero. */
+  /**
+   * A kind is in at most one of `unavailable`, `notForCaller` and `switchedOff`.
+   * A kind in any of them has no items, and its `counts` entry is not a true 0.
+   * Kinds whose read failed: their count is unknown.
+   */
   unavailable: z.array(approvalInboxKindSchema),
+  /** Kinds this caller's role does not decide at this school (the source refused them, or the inbox's own role rule): not shown. */
+  notForCaller: z.array(approvalInboxKindSchema).optional(),
+  /** Kinds whose source is switched off for the tenant: not checked, so not a 0. */
+  switchedOff: z.array(approvalInboxKindSchema).optional(),
 });
 export type ApprovalInboxResponseDto = z.infer<typeof approvalInboxResponseSchema>;
 

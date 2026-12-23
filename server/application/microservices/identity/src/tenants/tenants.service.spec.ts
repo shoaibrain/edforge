@@ -136,7 +136,7 @@ describe('TenantsService', () => {
       }));
       expect(out.featureSwitches).toEqual({
         acadLibrary: true, acadDining: false,
-        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false,
+        acadSchoolPaper: true, acadYearRollover: true, acadGradeBandOverlap: false, acadFirstYearAdminOnly: false, acadCoarseActivity: false,
       });
     });
 
@@ -148,7 +148,7 @@ describe('TenantsService', () => {
       arrange();
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
-      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false });
+      expect(out.featureSwitches).toEqual({ acadFirstYearAdminOnly: false, acadGradeBandOverlap: false, acadYearRollover: false, acadSchoolPaper: false, acadCoarseActivity: false });
     });
 
     it('skips the academics call when no base URL is configured', async () => {
@@ -156,7 +156,7 @@ describe('TenantsService', () => {
       mockDynamoDBClientService.getItem.mockResolvedValueOnce(settings).mockResolvedValueOnce({});
       const out = await service.getMyWorkspaceSettings('tenant-123', mockContext, true);
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadYearRollover']);
+      expect(Object.keys(out.featureSwitches ?? {}).sort()).toEqual(['acadCoarseActivity', 'acadFirstYearAdminOnly', 'acadGradeBandOverlap', 'acadSchoolPaper', 'acadYearRollover']);
     });
   });
 
