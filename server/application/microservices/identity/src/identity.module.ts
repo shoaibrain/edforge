@@ -43,7 +43,8 @@ import { IdentityEventsService } from './common/services/identity-events.service
 import { AuditedWriteService } from './common/services/audited-write.service';
 import { IdempotencyService } from './common/services/idempotency.service';
 import { AnalyticsEventsModule, FeatureUsageInterceptor } from '@app/analytics-events';
-import { OpaqueCursorInterceptor } from '@app/common-utils';
+import { OpaqueCursorInterceptor, setAllOnTagReader } from '@app/common-utils';
+import { EntityKeyBuilder } from './common/entities/base.entity';
 import { APP_INTERCEPTOR, APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
 import { PlanGuard } from './common/guards/plan.guard';
@@ -115,5 +116,11 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     IdempotencyService,
   ],
 })
-export class IdentityModule {}
+export class IdentityModule {
+  /** #2394 — the test-tenant all-on list applies only to a tenant whose tag reads internal-*. */
+  constructor(ddb: DynamoDBClientService) {
+    setAllOnTagReader(async (tenantId) =>
+      (await ddb.getItem<{ tenantTag?: string }>(ddb.getSystemClient(), tenantId, EntityKeyBuilder.tenantMetadata()))?.tenantTag);
+  }
+}
 
