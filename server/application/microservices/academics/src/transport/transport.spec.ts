@@ -71,6 +71,16 @@ describe('TransportService', () => {
     expect(ddb.getClient).not.toHaveBeenCalled();
   });
 
+  it('a bus colour is refused while acadTransportTripEvents is off, kept and cleared while it is on (#2435)', async () => {
+    flags({ acadTransport: 'on' });
+    expect(await code(build({}).service.createVehicle({ schoolId: SCHOOL, registrationNumber: 'BA 1', label: 'B', seats: 3, busColour: 'Yellow' }, ctx))).toBe('TRANSPORT_TRIP_EVENTS_DISABLED');
+    expect(await code(build({ [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow() }).service.updateVehicle(SCHOOL, VEHICLE, { busColour: 'Yellow', version: 1 }, ctx))).toBe('TRANSPORT_TRIP_EVENTS_DISABLED');
+    flags({ acadTransport: 'on', acadTransportTripEvents: 'on' });
+    expect((await build({}).service.createVehicle({ schoolId: SCHOOL, registrationNumber: 'BA 1', label: 'B', seats: 3, busColour: 'Yellow' }, ctx)).busColour).toBe('Yellow');
+    const cleared = await build({ [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow({ busColour: 'Yellow' }) }).service.updateVehicle(SCHOOL, VEHICLE, { busColour: null, version: 1 }, ctx);
+    expect(cleared).not.toHaveProperty('busColour');
+  });
+
   it('a vehicle claims its registration at the school; a taken one is a conflict; the driver must exist', async () => {
     flags({ acadTransport: 'on' });
     const { service, audit } = build({});

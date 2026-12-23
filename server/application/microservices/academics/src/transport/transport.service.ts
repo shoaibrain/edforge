@@ -11,6 +11,7 @@ import { FinanceFeeReader } from './finance-fee-reader';
 import { TransportFeesService, type TransportFeePeriod } from './transport-fees.service';
 import { dayBefore } from '../residential/residential-fees.service';
 import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
+import { tripEventsOn } from './trip-events-gate';
 import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
@@ -25,6 +26,7 @@ export interface TransportVehicle extends Row {
   label: string;
   seats: number;
   driverStaffId?: string;
+  busColour?: string;
   isActive: boolean;
 }
 
@@ -88,11 +90,12 @@ export class TransportService {
     const client = await this.open(context);
     const { schoolId } = body;
     const registrationNumber = this.registrationOf(body.registrationNumber);
+    if (body.busColour !== undefined) await tripEventsOn(context);
     if (body.driverStaffId) await this.staffExists(body.driverStaffId, context);
     const vehicleId = randomUUID();
     const row: TransportVehicle = {
       tenantId: context.tenantId, entityKey: TransportKeys.vehicle(schoolId, vehicleId), entityType: 'TRANSPORT_VEHICLE', schoolId, vehicleId,
-      registrationNumber, label: body.label, seats: body.seats, ...(body.driverStaffId && { driverStaffId: body.driverStaffId }), isActive: true, ...this.stamp(context),
+      registrationNumber, label: body.label, seats: body.seats, ...(body.driverStaffId && { driverStaffId: body.driverStaffId }), ...(body.busColour && { busColour: body.busColour }), isActive: true, ...this.stamp(context),
     };
     try {
       await this.audit.commit(client, context, [
@@ -110,7 +113,8 @@ export class TransportService {
   async updateVehicle(schoolId: string, vehicleId: string, body: UpdateVehicleDto, context: RequestContext): Promise<TransportVehicle> {
     const client = await this.open(context);
     const current = await this.loadVehicle(client, schoolId, vehicleId, context);
-    const { version, driverStaffId, ...changes } = body;
+    const { version, driverStaffId, busColour, ...changes } = body;
+    if (busColour !== undefined) await tripEventsOn(context);
     if (driverStaffId) await this.staffExists(driverStaffId, context);
     if (changes.seats !== undefined || changes.isActive === false) {
       const using = (await this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId))).filter((r) => r.isActive && r.vehicleId === vehicleId);
@@ -125,6 +129,8 @@ export class TransportService {
     const next: TransportVehicle = { ...current, ...(changes as Partial<TransportVehicle>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
     if (driverStaffId === null) delete next.driverStaffId;
     else if (driverStaffId) next.driverStaffId = driverStaffId;
+    if (busColour === null) delete next.busColour;
+    else if (busColour) next.busColour = busColour;
     await this.versionedPut(client, context, next, version, 'TRANSPORT_VEHICLE_CHANGED', { schoolId, action: 'transport.vehicle_updated', target: { type: 'transport_vehicle', id: vehicleId }, before: pick(current, Object.keys(body)), after: { ...body } });
     return next;
   }

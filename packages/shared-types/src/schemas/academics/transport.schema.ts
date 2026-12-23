@@ -18,11 +18,13 @@ export const createVehicleSchema = z.object({
   label: z.string().trim().min(1).max(60),
   seats: z.number().int().min(1).max(120),
   driverStaffId: uuid.optional(),
+  busColour: z.string().trim().min(1).max(30).optional(),
 }).strict();
 export const updateVehicleSchema = z.object({
   label: z.string().trim().min(1).max(60).optional(),
   seats: z.number().int().min(1).max(120).optional(),
   driverStaffId: uuid.nullable().optional(),
+  busColour: z.string().trim().min(1).max(30).nullable().optional(),
   isActive: z.boolean().optional(),
   version: z.number().int().min(1),
 }).strict();
@@ -88,6 +90,7 @@ export const transportVehicleResponseSchema = z.object({
   label: z.string(),
   seats: z.number().int(),
   driverStaffId: z.string().optional(),
+  busColour: z.string().optional(),
   isActive: z.boolean(),
   ...stamp,
 });
@@ -185,6 +188,70 @@ export const boardingScansSchema = z.object({
   scans: z.array(boardingScanSchema).min(1).max(BOARDING_SCAN_MAX),
 }).strict();
 
+// ---- Trip events, stand-in bus and help phone (#2435, flag `acadTransportTripEvents`) ----
+
+export const TRIP_DELAY_MAX_MINUTES = 180;
+
+/** Sent by the trip's driver; the same `mutationId` again is a replay, not a second event. */
+export const tripEventSchema = z.discriminatedUnion('kind', [
+  z.object({
+    schoolId: uuid,
+    mutationId: uuid,
+    at: z.string().datetime({ offset: true }),
+    kind: z.literal('delay'),
+    minutes: z.number().int().min(1).max(TRIP_DELAY_MAX_MINUTES),
+    reason: z.string().trim().min(1).max(120).optional(),
+  }).strict(),
+  z.object({
+    schoolId: uuid,
+    mutationId: uuid,
+    at: z.string().datetime({ offset: true }),
+    kind: z.literal('help'),
+  }).strict(),
+]);
+
+/** A replacement vehicle for one route on one school day and direction. */
+export const standInSchema = z.object({
+  schoolId: uuid,
+  date: isoDate,
+  direction: z.enum(BUS_TRIP_DIRECTIONS),
+  vehicleId: uuid,
+  driverStaffId: uuid.optional(),
+}).strict();
+export const clearStandInSchema = z.object({
+  schoolId: uuid,
+  date: isoDate,
+  direction: z.enum(BUS_TRIP_DIRECTIONS),
+}).strict();
+
+/** The number a driver calls for help; without one, the school's own phone is used. */
+export const transportSettingsSchema = z.object({
+  schoolId: uuid,
+  transportPhone: z.string().trim().min(3).max(30).regex(/^[0-9+()\-\s]+$/, 'digits, spaces, + ( ) -').nullable(),
+}).strict();
+
+export type TripEventDto = z.infer<typeof tripEventSchema>;
+export type StandInDto = z.infer<typeof standInSchema>;
+export type ClearStandInDto = z.infer<typeof clearStandInSchema>;
+export type TransportSettingsDto = z.infer<typeof transportSettingsSchema>;
+
+export const standInResponseSchema = z.object({
+  schoolId: z.string(),
+  routeId: z.string(),
+  date: z.string(),
+  direction: z.enum(BUS_TRIP_DIRECTIONS),
+  vehicleId: z.string(),
+  driverStaffId: z.string().optional(),
+  updatedAt: z.string(),
+  updatedBy: z.string(),
+});
+export const transportSettingsResponseSchema = z.object({
+  schoolId: z.string(),
+  transportPhone: z.string().optional(),
+  updatedAt: z.string(),
+  updatedBy: z.string(),
+});
+
 export type GrantBusConsentDto = z.infer<typeof grantBusConsentSchema>;
 export type StartTripDto = z.infer<typeof startTripSchema>;
 export type TripLocationsDto = z.infer<typeof tripLocationsSchema>;
@@ -223,11 +290,22 @@ export const tripViewSchema = z.object({
   }).optional(),
   /** No usable fix in the last two minutes. */
   stale: z.boolean(),
+  /** The driver's latest delay report on this trip. */
+  delay: z.object({ minutes: z.number().int(), reason: z.string().optional(), at: z.string() }).optional(),
+  /** The driver asked the school for help on this trip. */
+  help: z.object({ at: z.string() }).optional(),
+  /** The replacement vehicle this trip runs with, or null when it runs with the route's own. */
+  standIn: z.object({ vehicleId: z.string(), label: z.string(), registrationNumber: z.string() }).nullable().optional(),
+  /** Only on the driver's own trip answers: the number to call for help. */
+  helpPhone: z.string().optional(),
 });
 export type TripViewDto = z.infer<typeof tripViewSchema>;
 
 export const busLiveResponseSchema = z.object({ items: z.array(tripViewSchema) });
 export const tripLocationsResponseSchema = z.object({ kept: z.boolean() });
+/** `recorded` wrote it; `kept` means a later delay was already held; `replayed` means this mutationId was already recorded. */
+export const tripEventResponseSchema = z.object({ result: z.enum(['recorded', 'kept', 'replayed']), trip: tripViewSchema });
+
 
 /**
  * `GET /academics/transport/students/{studentId}/bus`, or null when the
@@ -244,5 +322,12 @@ export const studentBusViewSchema = z.object({
   trip: tripViewSchema.nullable(),
   /** On the running trip: when the child got on and off, from the driver's card scans. */
   ride: z.object({ boardedAt: z.string().optional(), droppedAt: z.string().optional() }).nullable(),
+  /** Who is on the running trip's bus: first names and the plate only. Null for restricted guardians and with no trip. */
+  crew: z.object({
+    driverFirstName: z.string().optional(),
+    aideFirstName: z.string().optional(),
+    plate: z.string().optional(),
+    busColour: z.string().optional(),
+  }).nullable().optional(),
 });
 export type StudentBusViewDto = z.infer<typeof studentBusViewSchema>;
