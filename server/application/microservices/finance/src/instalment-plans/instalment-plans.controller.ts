@@ -56,6 +56,20 @@ export class InstalmentPlansController {
     return this.plans.agree(schoolId, planId, dto, buildRequestContext(tenant, req, schoolId));
   }
 
+  /** #2357 — the family reads the plan waiting for their agreement; no finance-staff guard, the service checks the link. */
+  @Get('waiting')
+  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async waiting(
+    @Param('schoolId') schoolId: string,
+    @Query('studentId') studentId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<{ items: InstalmentPlanView[] }> {
+    if (!studentId) throw new BadRequestException('studentId is required');
+    return this.plans.waitingForFamily(schoolId, studentId, buildRequestContext(tenant, req, schoolId));
+  }
+
   @Get()
   @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })

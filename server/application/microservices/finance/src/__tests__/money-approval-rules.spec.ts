@@ -2,7 +2,7 @@
  * #2357 — owner rule (17 Dec), while `finMoneyApprovals` is on: only the
  * school's principal approves anything that lowers what a family owes or
  * reverses a payment. The admin and the accountant ask; nobody approves their
- * own request; a vice principal may only ask for a payment plan; a same-day
+ * own request; a vice principal has no money job; a same-day
  * payment void before the day's close stays direct for admin, accountant and
  * principal.
  */
@@ -310,9 +310,15 @@ function plans(roles: string[]) {
 }
 
 describe('payment plans', () => {
-  it.each([['Accountant'], ['VicePrincipal']])('%s cannot start a plan; they propose it', async (role) => {
-    const { service, ddb } = plans([role]);
+  it('an accountant cannot start a plan; they propose it', async () => {
+    const { service, ddb } = plans(['Accountant']);
     expect(code(await failing(service.create(S, plan, ctx('u-1'))))).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('a vice principal has no way to start or propose a plan', async () => {
+    const { service, ddb } = plans(['VicePrincipal']);
+    expect(code(await failing(service.create(S, plan, ctx('vp-1'))))).toBe(FinanceErrors.MONEY_ACTION_NOT_ALLOWED);
     expect(ddb.putItem).not.toHaveBeenCalled();
   });
 

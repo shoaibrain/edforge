@@ -7,7 +7,7 @@ import { financeFlagOn } from '../flags/finance-flags';
 /**
  * #2357 — owner rule (17 Dec): only the school's principal approves anything
  * that lowers what a family owes or reverses a payment. The admin and the
- * accountant ask; a vice principal may only ask for a payment plan. Applies
+ * accountant ask; a vice principal has no money job at all (ruling R-9). Applies
  * while `finMoneyApprovals` is on for the tenant; off keeps today's rules.
  *
  * Decided on the roles held at the school, so a TenantAdmin approves only if
@@ -15,7 +15,7 @@ import { financeFlagOn } from '../flags/finance-flags';
  */
 export type MoneyKind = 'refund' | 'credit_note' | 'invoice_void' | 'payment_void' | 'instalment_plan';
 
-export type MoneyStanding = 'principal' | 'asker' | 'plan_proposer' | 'none';
+export type MoneyStanding = 'principal' | 'asker' | 'none';
 
 export const moneyRulesOn = (context: Pick<RequestContext, 'tenantId'>): Promise<boolean> =>
   financeFlagOn('finMoneyApprovals', context.tenantId);
@@ -31,7 +31,6 @@ export async function moneyStanding(
   const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
   if (roles.includes('Principal')) return 'principal';
   if (context.role === 'TenantAdmin' || roles.includes('Accountant')) return 'asker';
-  if (roles.includes('VicePrincipal')) return 'plan_proposer';
   return 'none';
 }
 
@@ -45,7 +44,7 @@ const notAllowed = (kind: MoneyKind) =>
 /** The caller makes the change now: only a Principal. Anyone who may ask is told to ask. */
 export function assertActsDirectly(standing: MoneyStanding, kind: MoneyKind): void {
   if (standing === 'principal') return;
-  if (standing === 'asker' || (standing === 'plan_proposer' && kind === 'instalment_plan')) {
+  if (standing === 'asker') {
     throw new ForbiddenException({
       code: FinanceErrors.MONEY_APPROVAL_REQUIRED,
       message: "This change needs the principal's approval. Send it as a request.",
@@ -58,7 +57,6 @@ export function assertActsDirectly(standing: MoneyStanding, kind: MoneyKind): vo
 /** The caller may send a request of this kind. */
 export function assertMayAsk(standing: MoneyStanding, kind: MoneyKind): void {
   if (standing === 'principal' || standing === 'asker') return;
-  if (standing === 'plan_proposer' && kind === 'instalment_plan') return;
   throw notAllowed(kind);
 }
 
