@@ -70,14 +70,15 @@ describe('PaperExpiryWarningHandler', () => {
   const item = (patch: Partial<PaperExpiryPayload> = {}) => paperExpiryItems('t', paper, '2026-12-01', 'Asia/Kathmandu', new Date('2026-12-01T00:00:00Z'))
     .map((i) => ({ ...i, payload: { ...i.payload, ...patch } }))[1];
   const stored = (patch: Record<string, unknown> = {}) => ({ documentId: DOC, documentType: 'licence', schoolId: SCHOOL, expiresOn: '2027-03-01', status: 'ready', isActive: true, createdAt: '2026-12-01T00:00:00.000Z', ...patch });
-  const run = (doc: any, siblings: any[] = [], now = '2027-01-30T03:00:00Z') => {
+  const run = (doc: any, siblings: any[] = [], now = '2027-01-30T03:00:00Z', roster: () => Promise<any[]> = async () => ROSTER) => {
     const messages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 's', recipients: 2 }) };
     const ddb = {
       getSystemClient: () => ({}) as any,
       getItem: jest.fn().mockResolvedValue(doc),
       query: jest.fn().mockResolvedValue({ items: [doc, ...siblings].filter(Boolean), hasMore: false }),
     };
-    return { messages, ddb, h: new PaperExpiryWarningHandler(ddb as any, messages as any, () => new Date(now)) };
+    const staffRoles = jest.fn(roster);
+    return { messages, ddb, staffRoles, h: new PaperExpiryWarningHandler(ddb as any, messages as any, () => new Date(now), staffRoles) };
   };
 
   it('warns the staff member and the managers once, in-app, naming the kind and date only', async () => {
@@ -85,10 +86,11 @@ describe('PaperExpiryWarningHandler', () => {
     const ok = run(stored({ issuerDocumentIdentificationCode: 'LIC-12345' }));
     expect(await ok.h.handle(item())).toBe('warned');
     expect(ok.ddb.getItem.mock.calls[0][2]).toBe(recordDocumentKey('staff', STAFF, DOC));
+    expect(ok.staffRoles).toHaveBeenCalledWith('t');
     const sent = ok.messages.send.mock.calls[0][1];
     expect(sent).toMatchObject({
       schoolId: SCHOOL, source: 'record_documents.expiry_warning', dedupeKey: `${DOC}:2027-03-01:30`, category: 'reminder',
-      recipients: [`staff:${STAFF}`, `staff:${PRINCIPAL}`], channels: ['in_app'], link: `/staff/${STAFF}`,
+      recipients: [`staff:${STAFF}`, `staff:${PRINCIPAL}`, `staff:${VP}`], channels: ['in_app'], link: `/staff/${STAFF}`,
     });
     expect(`${sent.title} ${sent.body}`).toContain('2027-03-01');
     expect(`${sent.title} ${sent.body}`).toContain('licence');
@@ -101,12 +103,28 @@ describe('PaperExpiryWarningHandler', () => {
     await school.h.handle(item({ ownerType: 'school', ownerId: SCHOOL, documentType: 'agreement' }));
     expect(school.messages.send.mock.calls[0][1].recipients).toEqual([`staff:${PRINCIPAL}`]);
     expect(school.messages.send.mock.calls[0][1].link).toBeUndefined();
-    const own = run(stored());
-    await own.h.handle(item({ managerStaffIds: [STAFF, PRINCIPAL] }));
+    const own = run(stored(), [], undefined, async () => [staffRow(STAFF, 'principal'), staffRow(PRINCIPAL, 'principal')]);
+    await own.h.handle(item());
     expect(own.messages.send.mock.calls[0][1].recipients).toEqual([`staff:${STAFF}`, `staff:${PRINCIPAL}`]);
-    const nobody = run(stored({ documentType: 'agreement' }));
-    expect(await nobody.h.handle(item({ ownerType: 'school', ownerId: SCHOOL, documentType: 'agreement', managerStaffIds: [] }))).toBe('skipped');
+    const nobody = run(stored({ documentType: 'agreement' }), [], undefined, async () => [staffRow(TEACHER, 'teacher')]);
+    expect(await nobody.h.handle(item({ ownerType: 'school', ownerId: SCHOOL, documentType: 'agreement' }))).toBe('skipped');
     expect(nobody.messages.send).not.toHaveBeenCalled();
+  });
+
+  it('picks the managers on the day it is sent, so a principal who started after the paper was added is warned', async () => {
+    flags({ acadPaperExpiryWarnings: 'on' });
+    const NEW_PRINCIPAL = 'bbbbbbbb-0000-4000-8000-000000000008';
+    const today = [staffRow(PRINCIPAL, 'principal', { employmentStatus: 'terminated' }), staffRow(NEW_PRINCIPAL, 'principal')];
+    const r = run(stored({ documentType: 'agreement' }), [], undefined, async () => today);
+    expect(await r.h.handle(item({ ownerType: 'school', ownerId: SCHOOL, documentType: 'agreement', managerStaffIds: [PRINCIPAL] }))).toBe('warned');
+    expect(r.messages.send.mock.calls[0][1].recipients).toEqual([`staff:${NEW_PRINCIPAL}`]);
+  });
+
+  it('falls back to the managers kept when the paper was added if the staff rows cannot be read', async () => {
+    flags({ acadPaperExpiryWarnings: 'on' });
+    const r = run(stored({ documentType: 'agreement' }), [], undefined, async () => { throw new Error('AccessDenied'); });
+    expect(await r.h.handle(item({ ownerType: 'school', ownerId: SCHOOL, documentType: 'agreement', managerStaffIds: [PRINCIPAL] }))).toBe('warned');
+    expect(r.messages.send.mock.calls[0][1].recipients).toEqual([`staff:${PRINCIPAL}`]);
   });
 
   it('skips a paper removed, never uploaded, refused by the scan, given another date, or replaced by a newer one', async () => {

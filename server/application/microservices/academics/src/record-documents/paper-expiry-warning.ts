@@ -1,4 +1,6 @@
 import { Logger } from '@nestjs/common';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, newOutboxItem, zonedMidnightUtc, type OutboxItem } from '@app/common-utils';
 import { DOCUMENT_TYPE_CATALOG, type DocumentActorRole, type DocumentTypeId, type DocumentTypeRule } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -22,7 +24,10 @@ export interface PaperOnFile {
   documentId: string;
   documentType: string;
   expiresOn: string;
-  /** Staff who manage this kind at the school, as they stood when the paper was added. */
+  /**
+   * Staff who managed this kind at the school when the paper was added. Used
+   * only when identity's staff rows can't be read at send time.
+   */
   managerStaffIds: string[];
 }
 
@@ -60,8 +65,10 @@ function addDays(date: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+type StaffRoleRow = Pick<StaffResponse, 'staffId' | 'role' | 'employmentStatus' | 'primarySchoolId' | 'schoolAssignments'>;
+
 /** Active staff of the school whose role there may upload this kind (the catalog's `upload` list). */
-export function paperManagers(documentType: string, schoolId: string, staff: StaffResponse[]): string[] {
+export function paperManagers(documentType: string, schoolId: string, staff: StaffRoleRow[]): string[] {
   const upload = rule(documentType)?.upload ?? [];
   return staff
     .filter((s) => s.employmentStatus === 'active')
@@ -99,6 +106,37 @@ export function paperExpiryItems(
     });
 }
 
+/** The tenant's staff rows as they stand now, role fields only. */
+export type StaffRolesRead = (tenantId: string) => Promise<StaffRoleRow[]>;
+
+/**
+ * Reads identity's staff rows on the tenant's partition (main table, no index;
+ * the academics role holds dynamodb:Query on it for this). Only the role
+ * fields are projected, never names or contacts.
+ */
+function defaultStaffRolesRead(): StaffRolesRead {
+  let doc: DynamoDBDocumentClient | undefined;
+  return async (tenantId) => {
+    doc ??= DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION, maxAttempts: 2 }));
+    const rows: StaffRoleRow[] = [];
+    let start: Record<string, unknown> | undefined;
+    do {
+      const out = await doc.send(new QueryCommand({
+        TableName: process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
+        KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
+        FilterExpression: 'entityType = :e',
+        ProjectionExpression: 'staffId, #r, employmentStatus, primarySchoolId, schoolAssignments',
+        ExpressionAttributeNames: { '#r': 'role' },
+        ExpressionAttributeValues: { ':t': tenantId, ':p': 'STAFF#', ':e': 'STAFF' },
+        ExclusiveStartKey: start,
+      }));
+      rows.push(...((out.Items ?? []) as StaffRoleRow[]));
+      start = out.LastEvaluatedKey;
+    } while (start);
+    return rows;
+  };
+}
+
 interface StoredPaper {
   documentId: string;
   documentType: string;
@@ -113,8 +151,9 @@ const onFile = (d: StoredPaper) => d.isActive !== false && (d.status === 'ready'
 
 /**
  * #2388 — warns the person a paper belongs to and the staff who manage that
- * kind, 60 and 30 days before it runs out, judged from the paper as it stands
- * then: one removed, never uploaded, refused by the scan, given another end
+ * kind on the day it is sent (so a principal who started after the paper was
+ * added is warned too), 60 and 30 days before it runs out, judged from the
+ * paper as it stands then: one removed, never uploaded, refused by the scan, given another end
  * date (the new date has its own items) or replaced by a newer paper of the
  * same kind gets nothing. One in-app message per paper, date and stage (the
  * messaging dedupe key), so a retry never sends twice. The message names the
@@ -127,7 +166,18 @@ export class PaperExpiryWarningHandler {
     private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query'>,
     private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
+    private readonly staffRoles: StaffRolesRead = defaultStaffRolesRead(),
   ) {}
+
+  /** Who manages the kind at the school today; the ids kept at add time only when that read fails. */
+  private async managers(tenantId: string, p: Partial<PaperExpiryPayload> & { documentType: string; schoolId: string }): Promise<string[]> {
+    try {
+      return paperManagers(p.documentType, p.schoolId, await this.staffRoles(tenantId));
+    } catch (error) {
+      this.logger.warn({ action: 'record_documents.expiry_warning.managers_fallback', documentId: p.documentId, error: (error as Error).name });
+      return p.managerStaffIds ?? [];
+    }
+  }
 
   async handle(item: OutboxItem): Promise<'warned' | 'skipped'> {
     const p = item.payload as Partial<PaperExpiryPayload>;
@@ -150,7 +200,7 @@ export class PaperExpiryWarningHandler {
     const replaced = same.items.some((d) => d.documentId !== doc.documentId && d.documentType === doc.documentType && d.schoolId === doc.schoolId && onFile(d) && d.createdAt > doc.createdAt);
     if (replaced) return skip('replaced');
     const owner = OWNER_PARTY[p.ownerType]?.(p.ownerId);
-    const recipients = [...new Set([...(owner ? [owner] : []), ...(p.managerStaffIds ?? []).map((id) => `staff:${id}`)])];
+    const recipients = [...new Set([...(owner ? [owner] : []), ...(await this.managers(item.tenantId, p as PaperExpiryPayload)).map((id) => `staff:${id}`)])];
     if (recipients.length === 0) return skip('no_recipients');
     const label = kindLabel(p.documentType);
     const sent = await this.messages.send({ tenantId: item.tenantId }, {

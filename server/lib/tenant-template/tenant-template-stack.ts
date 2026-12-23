@@ -1149,6 +1149,15 @@ export class TenantTemplateStack extends cdk.Stack {
           resources: [opts.identityTableArn],
         })
       );
+      // #2388 — the paper expiry warning reads the tenant's staff roles from
+      // identity's main table on the day it is sent (no index, no writes).
+      opts.role.addToPolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["dynamodb:Query"],
+          resources: [opts.identityTableArn],
+        })
+      );
       // #1798 — the push sender reads the platform's VAPID key pair (one SecureString,
       // AWS managed key). The owner creates it once; this stack never writes it.
       opts.role.addToPolicy(

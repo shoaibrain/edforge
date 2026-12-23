@@ -239,6 +239,16 @@ describe('TenantTemplateStack.applyServicePrincipalGrants (C1.6)', () => {
     });
   });
 
+  it('academics may Query the identity main table, never an index (#2388 staff roles for paper warnings)', () => {
+    const { t } = harness('academics', 'lambda');
+    t.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([Match.objectLike({ Action: 'dynamodb:Query', Effect: 'Allow', Resource: IDENTITY_TABLE })]),
+      }),
+    });
+    expect(JSON.stringify(t.findResources('AWS::IAM::Policy'))).not.toContain('edforge-identity-basic/index');
+  });
+
   it('only academics may read the push key pair, and only that one parameter, read-only (#1798)', () => {
     const vapid = `arn:aws:ssm:${REGION}:${ACCOUNT}:parameter/edforge/messaging/vapid`;
     const { t } = harness('academics', 'lambda');
