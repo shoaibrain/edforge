@@ -20,6 +20,13 @@ export const STAFF_WRITE_SELF = 'staffWriteSelf';
  */
 export const StaffWriteSelf = () => SetMetadata(STAFF_WRITE_SELF, true);
 
+/**
+ * Set on the request when the guard let the caller through only as the staff
+ * member themselves, so the handler can hold the write to what the guard read
+ * (a withdraw stays conditional on the leave still being pending).
+ */
+export const STAFF_SELF_WRITE_REQ = 'staffSelfWrite';
+
 export const STAFF_RECORD_WRITE = 'staffRecordWrite';
 /** The handler creates or edits a staff record (not a leave), so leadership records stay with TenantAdmin. */
 export const StaffRecordWrite = () => SetMetadata(STAFF_RECORD_WRITE, true);
@@ -107,7 +114,10 @@ export class StaffWriteScopeGuard implements CanActivate {
     if (school && principalAt.has(school)) return true;
     if (self) {
       // A missing leave is the handler's 404; a decided one is withdrawn by the principal.
-      if (!params.leaveId || !self.leave || self.leave.status === 'pending') return true;
+      if (!params.leaveId || !self.leave || self.leave.status === 'pending') {
+        req[STAFF_SELF_WRITE_REQ] = true;
+        return true;
+      }
       throw this.refuse('LEAVE_SELF_DECIDED', 'Leave that has been decided can be cancelled only by the principal');
     }
     this.logger.warn(`staff write scope: refused userId=${ctx.userId} staffId=${params.staffId ?? '-'} school=${school ?? '-'}`);

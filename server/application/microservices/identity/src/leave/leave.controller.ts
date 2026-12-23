@@ -22,7 +22,7 @@ import { Request } from 'express';
 import { LeaveService } from './leave.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
-import { StaffWriteNoSelf, StaffWriteScopeGuard, StaffWriteSelf } from '../common/guards/staff-write-scope.guard';
+import { STAFF_SELF_WRITE_REQ, StaffWriteNoSelf, StaffWriteScopeGuard, StaffWriteSelf } from '../common/guards/staff-write-scope.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RequestContext } from '../common/entities/base.entity';
@@ -152,7 +152,8 @@ export class LeaveController {
     @Req() req: Request
   ): Promise<LeaveRequestResponseDto> {
     const context = this.buildContext(tenant, req);
-    return this.leaveService.cancelLeaveRequest(staffId, leaveId, cancelDto.cancellationReason, context);
+    const selfWithdraw = (req as unknown as Record<string, unknown>)[STAFF_SELF_WRITE_REQ] === true;
+    return this.leaveService.cancelLeaveRequest(staffId, leaveId, cancelDto.cancellationReason, context, { onlyPending: selfWithdraw });
   }
 
   private buildContext(tenant: TenantContext, req: Request): RequestContext {

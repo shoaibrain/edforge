@@ -8,7 +8,7 @@ import { Reflector } from '@nestjs/core';
 import { createAccessHarness, OTHER_SCHOOL, PERSONAS, roleTable, SCHOOL, TENANT } from '../../../../test/access-harness';
 import { StaffController, SchoolStaffController } from './staff.controller';
 import { LeaveController } from '../leave/leave.controller';
-import { StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
+import { STAFF_SELF_WRITE_REQ, StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
@@ -218,6 +218,19 @@ describe('staff ask for and withdraw their own leave (#2374, acadStaffSelfLeave 
     const me = await h.persona('Teacher');
     const unknown = { ...route(create), params: { staffId: '55555555-5555-4555-8555-555555555555' } };
     expect(await h.call(me, unknown, noop)).toMatchObject({ allowed: false, code: 'STAFF_WRITE_FORBIDDEN' });
+  });
+
+  it('marks a self withdraw on the request so the write stays conditional; a principal or the tenant admin is not marked', async () => {
+    const h = harness();
+    const me = await h.persona('Teacher');
+    h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.userId = me.userId;
+    setLeaveStatus(h, 'pending');
+    const seen: unknown[] = [];
+    const capture = async (_t: unknown, req: any) => { seen.push(req[STAFF_SELF_WRITE_REQ]); };
+    expect(await h.call(me, route(cancel), capture)).toEqual({ allowed: true });
+    expect(await h.call(await h.persona('Principal'), route(cancel), capture)).toEqual({ allowed: true });
+    expect(await h.call(h.tenantAdmin(), route(cancel), capture)).toEqual({ allowed: true });
+    expect(seen).toEqual([true, undefined, undefined]);
   });
 
   it('a principal still cancels their own approved leave, and the tenant admin any leave', async () => {

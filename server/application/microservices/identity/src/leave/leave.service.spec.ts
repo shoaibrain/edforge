@@ -15,7 +15,7 @@
  *   - LeaveCancelled event published with cancelledBy + reason
  */
 
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { LeaveService } from './leave.service';
 import type { Leave } from '../common/entities/leave.entity';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -125,6 +125,60 @@ describe('LeaveService.cancelLeaveRequest — C0.b.1', () => {
     expect(evt.cancellationReason).toBe('cleanup');
 
     expect(r.leaveId).toBe('l');
+  });
+});
+
+describe('LeaveService.cancelLeaveRequest — a staff member withdrawing their own leave (#2374)', () => {
+  const conditionFailed = () => Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+
+  it('holds the write to the leave still being pending', async () => {
+    const updateItem = jest.fn().mockResolvedValue(makeLeave({ status: 'cancelled' } as Partial<Leave>));
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave({ status: 'pending' })), updateItem });
+    await svc.cancelLeaveRequest('s', 'l', 'plans changed', ctx, { onlyPending: true });
+    const [, , , , values, condition, names] = updateItem.mock.calls[0];
+    expect(condition).toBe('#status = :pending');
+    expect(values[':pending']).toBe('pending');
+    expect(names['#status']).toBe('status');
+  });
+
+  it('refuses with LEAVE_SELF_DECIDED when the leave is approved between the guard and the update', async () => {
+    const stored = makeLeave({ status: 'pending' });
+    const getItem = jest.fn().mockImplementation(async () => ({ ...stored }));
+    // The principal approves after the service read it as pending; DynamoDB then refuses the conditional write.
+    const updateItem = jest.fn().mockImplementation(async (_c, _t, _k, _e, values: Record<string, unknown>, condition?: string) => {
+      stored.status = 'approved' as Leave['status'];
+      if (condition === '#status = :pending' && stored.status !== values[':pending']) throw conditionFailed();
+      return { ...stored, status: 'cancelled' };
+    });
+    const { svc, publishEvent } = buildService({ getItem, updateItem });
+
+    const err = await svc.cancelLeaveRequest('s', 'l', 'plans changed', ctx, { onlyPending: true }).catch((e) => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err.getResponse()).toMatchObject({ code: 'LEAVE_SELF_DECIDED' });
+    expect(stored.status).toBe('approved');
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+
+  it('refuses an already approved leave before writing', async () => {
+    const updateItem = jest.fn();
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave({ status: 'approved' })), updateItem });
+    const err = await svc.cancelLeaveRequest('s', 'l', 'plans changed', ctx, { onlyPending: true }).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ code: 'LEAVE_SELF_DECIDED' });
+    expect(updateItem).not.toHaveBeenCalled();
+  });
+
+  it('leaves the principal and tenant admin path unconditional, so they still cancel approved leave', async () => {
+    const updateItem = jest.fn().mockResolvedValue(makeLeave({ status: 'cancelled' } as Partial<Leave>));
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave({ status: 'approved' })), updateItem });
+    await svc.cancelLeaveRequest('s', 'l', 'cleanup', ctx);
+    expect(updateItem.mock.calls[0][5]).toBeUndefined();
+    expect(updateItem.mock.calls[0][4][':pending']).toBeUndefined();
+  });
+
+  it('passes other write errors through', async () => {
+    const boom = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
+    const { svc } = buildService({ getItem: jest.fn().mockResolvedValue(makeLeave()), updateItem: jest.fn().mockRejectedValue(boom) });
+    await expect(svc.cancelLeaveRequest('s', 'l', 'x', ctx, { onlyPending: true })).rejects.toBe(boom);
   });
 });
 
