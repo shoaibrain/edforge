@@ -22,7 +22,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import type { PaymentTargetKind } from './payments.service';
-import { RecordManualPaymentDtoZ, InitiatePaymentDtoZ, VoidPaymentDtoZ, CreateRefundDtoZ, SetChequeClearanceDtoZ } from '../common/dto/zod-dtos';
+import { RecordManualPaymentDtoZ, InitiatePaymentDtoZ, InitiateMultiPaymentDtoZ, VoidPaymentDtoZ, CreateRefundDtoZ, SetChequeClearanceDtoZ } from '../common/dto/zod-dtos';
 import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { ZodValidationPipe } from 'nestjs-zod';
@@ -37,7 +37,7 @@ import {
   type BulkReceiptPdfExportDto,
 } from '@aibrains/shared-types';
 import { DrawerClosesService } from './drawer-closes.service';
-import type { DrawerClose, Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
+import type { DrawerClose, Payment, PaymentsSummary, Receipt, InitiatePaymentResponse, InitiateMultiPaymentResponse, VerifyPaymentResponse } from '@aibrains/shared-types';
 
 function parseTargetKind(raw: string | undefined): PaymentTargetKind | undefined {
   if (raw === undefined || raw === '') return undefined;
@@ -117,6 +117,36 @@ export class PaymentsController {
     return this.paymentsService.initiatePayment(schoolId, dto, context);
   }
 
+  /**
+   * #2366 — one gateway payment for several bills (a parent's children at
+   * this school). Behind `finMultiBillPay`; a retry with the same
+   * Idempotency-Key replays the first answer. Every bill's student must be
+   * the caller's, checked before anything is read for payment.
+   */
+  @Post('schools/:schoolId/payments/initiate-multi')
+  @Idempotent()
+  @UseGuards(FinanceFlagGuard('finMultiBillPay'), PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  async initiateMultiPayment(
+    @Param('schoolId') schoolId: string,
+    @Body() dto: InitiateMultiPaymentDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<InitiateMultiPaymentResponse> {
+    const context = buildRequestContext(tenant, req, schoolId);
+
+    if (tenant.globalRole !== 'TenantAdmin') {
+      const owners = await Promise.all(
+        dto.applications.map((a) => this.paymentsService.getInvoiceForOwnershipCheck(schoolId, a.invoiceId, context)),
+      );
+      for (const studentId of new Set(owners.map((o) => o.studentId))) {
+        await this.identityClient.enforceStudentOwnership(studentId, schoolId, context);
+      }
+    }
+
+    return this.paymentsService.initiateMultiPayment(schoolId, dto, context);
+  }
+
   @Get('payments/verify/:sessionId')
   async verifyPayment(
     @Param('sessionId') sessionId: string,
@@ -128,11 +158,9 @@ export class PaymentsController {
 
     // Ownership check: resolve schoolId + studentId from session, then enforce
     const sessionCtx = await this.paymentsService.resolveSessionContext(sessionId, context);
-    await this.identityClient.enforceStudentOwnership(
-      sessionCtx.studentId,
-      sessionCtx.schoolId,
-      context,
-    );
+    for (const studentId of sessionCtx.studentIds ?? [sessionCtx.studentId]) {
+      await this.identityClient.enforceStudentOwnership(studentId, sessionCtx.schoolId, context);
+    }
 
     return this.paymentsService.verifyPayment(sessionId, callbackData, context);
   }
