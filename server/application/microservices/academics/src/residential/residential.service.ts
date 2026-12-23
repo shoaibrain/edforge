@@ -22,6 +22,8 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
 import type {
+  HostelFeePreviewQueryDto,
+  HostelFeePreviewResponseDto,
   CreateResidenceDto,
   EndResidencyDto,
   ListResidenciesQueryDto,
@@ -320,6 +322,25 @@ export class ResidentialService {
         && (!query.feeSync || (!!r.fee && r.feeSync === 'pending')))
       .sort((a, b) => b.startDate.localeCompare(a.startDate) || b.createdAt.localeCompare(a.createdAt))
       .map(toResidency);
+  }
+
+  /**
+   * #2391 — a boarder's hostel fee for one billing period, as the invoice would bill it.
+   * A warden asks only about a student who has stayed in a residence they keep.
+   */
+  async hostelFeePreview(schoolId: string, studentId: string, query: HostelFeePreviewQueryDto, context: RequestContext): Promise<HostelFeePreviewResponseDto> {
+    const access = await this.access(schoolId, context);
+    if (!(await academicFlagOn('acadHostelFees', context.tenantId))) {
+      throw new ConflictException({ code: 'HOSTEL_FEES_DISABLED', message: 'Hostel fees are not turned on for this tenant', meta: { flag: 'acadHostelFees' } });
+    }
+    if (access.wardenOf) {
+      const wardenOf = access.wardenOf;
+      const stays = (await this.all<ResidencyRow>(access.client, ResidentialKeys.residencyPrefix(schoolId), context)).filter((r) => r.studentId === studentId);
+      if (!stays.some((r) => wardenOf.has(r.residenceId))) {
+        throw new ForbiddenException({ code: 'NOT_YOUR_RESIDENCE', message: 'Wardens work only in the residences they keep' });
+      }
+    }
+    return this.fees.preview(schoolId, studentId, query, context);
   }
 
   async start(schoolId: string, dto: StartResidencyDto, context: RequestContext): Promise<ResidencyResponseDto> {

@@ -163,6 +163,48 @@ export const residencyResponseSchema = z.object({
 });
 export type ResidencyResponseDto = z.infer<typeof residencyResponseSchema>;
 
+// ── Hostel fee preview (#2391) ───────────────────────────────────────────────
+
+/** A boarder's hostel fee for one billing period, worked out the way the invoice bills it. */
+export const hostelFeePreviewQuerySchema = z.object({
+  /** The academic year's name or id. */
+  academicYear: z.string().trim().min(1).max(50),
+  /** The same label an invoice carries: a month such as `2027-01` or `January 2027`, or a term name. */
+  billingPeriod: z.string().trim().min(1).max(50),
+});
+export type HostelFeePreviewQueryDto = z.infer<typeof hostelFeePreviewQuerySchema>;
+
+export const hostelFeePreviewItemSchema = z.object({
+  feeStructureId: z.string(),
+  feeName: z.string(),
+  frequency: z.string(),
+  /** The billing period's days, both ends included. */
+  period: z.object({ start: dateSchema, end: dateSchema }),
+  periodDays: z.number().int(),
+  /** Days of the period a stay covers, each day counted once. */
+  coveredDays: z.number().int(),
+  /** The covered days as date ranges inside the period. */
+  stays: z.array(z.object({ from: dateSchema, to: dateSchema })),
+  feeAmount: z.number(),
+  /** What the invoice bills for this fee: `feeAmount - discount`. */
+  amount: z.number(),
+  discount: z.number(),
+  /** The invoice that already bills this fee for the period, if any. */
+  billedOn: z.object({ invoiceId: z.string(), invoiceNumber: z.string() }).nullable(),
+});
+export type HostelFeePreviewItemDto = z.infer<typeof hostelFeePreviewItemSchema>;
+
+export const hostelFeePreviewResponseSchema = z.object({
+  studentId: z.string(),
+  academicYear: z.string(),
+  billingPeriod: z.string(),
+  currency: z.string(),
+  /** Empty when no stay touches the period. */
+  items: z.array(hostelFeePreviewItemSchema),
+  total: z.number(),
+});
+export type HostelFeePreviewResponseDto = z.infer<typeof hostelFeePreviewResponseSchema>;
+
 // ── Leave of absence (out-pass, exeat, home visit: labels only) ─────────────
 
 export const RESIDENTIAL_LEAVE_STATUSES = ['requested', 'approved', 'rejected', 'cancelled', 'out', 'returned'] as const;
