@@ -12,10 +12,15 @@ import { StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
+import { tenantFlagKey } from '@app/common-utils';
 
 const STAFF_ID = '33333333-3333-4333-8333-333333333333';
 const LEAVE_ID = '44444444-4444-4444-8444-444444444444';
 const noop = async () => undefined;
+const setFlags = (identity: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ identity }); };
+
+beforeEach(() => setFlags({}));
+afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
 
 function harness(staffSchool = SCHOOL, leaveSchool = staffSchool) {
   const ref: { table?: any } = {};
@@ -109,13 +114,54 @@ describe('staff and leave writes role table (#2038)', () => {
   });
 });
 
-describe('staff ask for and withdraw their own leave (#2374)', () => {
+const NON_LEADERS = ['VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse'] as const;
+
+describe('own leave while acadStaffSelfLeave is off (#2374): as before', () => {
+  const [, , , create, , , cancel] = ROUTES;
+
+  it.each([['unset', {}], ['off', { acadStaffSelfLeave: 'off' }], ['warn', { acadStaffSelfLeave: 'warn' }], ['on for another tenant', { [tenantFlagKey('acadStaffSelfLeave', 'another-tenant')]: 'on' }]])(
+    'flag %s — a non-leader does not ask for or withdraw their own leave',
+    async (_name, flags) => {
+      setFlags(flags as Record<string, string>);
+      for (const persona of NON_LEADERS) {
+        const h = harness();
+        const me = await h.persona(persona);
+        h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.userId = me.userId;
+        h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}#LEAVE#${LEAVE_ID}`)!.status = 'pending';
+        expect(await h.call(me, route(create), noop)).toEqual({ allowed: false, status: 403, code: 'STAFF_WRITE_FORBIDDEN' });
+        expect(await h.call(me, route(cancel), noop)).toEqual({ allowed: false, status: 403, code: 'STAFF_WRITE_FORBIDDEN' });
+      }
+    },
+  );
+
+  it('the tenant admin and the school\'s principal still record and cancel it', async () => {
+    const h = harness();
+    const principal = await h.persona('Principal');
+    h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.userId = principal.userId;
+    expect(await h.call(principal, route(create), noop)).toEqual({ allowed: true });
+    expect(await h.call(principal, route(cancel), noop)).toEqual({ allowed: true });
+    expect(await h.call(h.tenantAdmin(), route(create), noop)).toEqual({ allowed: true });
+    expect(await h.call(h.tenantAdmin(), route(cancel), noop)).toEqual({ allowed: true });
+  });
+});
+
+describe('staff ask for and withdraw their own leave (#2374, acadStaffSelfLeave on)', () => {
+  beforeEach(() => setFlags({ acadStaffSelfLeave: 'on' }));
   const LIST = { controller: LeaveController, handler: LeaveController.prototype.listLeaveRequests, params: p, body: {} };
   const [, , , create, approve, reject, cancel] = ROUTES;
   const setLeaveStatus = (h: ReturnType<typeof harness>, status: string) => {
     h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}#LEAVE#${LEAVE_ID}`)!.status = status;
   };
-  const NON_LEADERS = ['VicePrincipal', 'Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse'] as const;
+
+  it('switched on for this tenant alone, with the global value off', async () => {
+    setFlags({ acadStaffSelfLeave: 'off', [tenantFlagKey('acadStaffSelfLeave', TENANT)]: 'on' });
+    const h = harness();
+    const me = await h.persona('Teacher');
+    h.table.rows.get(`${TENANT}|STAFF#${STAFF_ID}`)!.userId = me.userId;
+    setLeaveStatus(h, 'pending');
+    expect(await h.call(me, route(create), noop)).toEqual({ allowed: true });
+    expect(await h.call(me, route(cancel), noop)).toEqual({ allowed: true });
+  });
 
   it.each(NON_LEADERS)('%s lists, asks for and withdraws (while pending) their own leave', async (persona) => {
     const h = harness();

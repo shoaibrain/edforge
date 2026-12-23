@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { academicFlagOn } from '@app/common-utils';
 import { DynamoDBClientService } from '../services/dynamodb-client.service';
 import { StaffReadScopeService } from '../services/staff-read-scope.service';
 import { StaffKeyBuilder, type Staff } from '../entities/staff.entity';
@@ -14,7 +15,8 @@ export const STAFF_WRITE_SELF = 'staffWriteSelf';
 /**
  * #2374 — any staff member may take this action on their own staff record (the
  * one whose `userId` is theirs): asking for their own leave, and withdrawing it
- * while it is still pending.
+ * while it is still pending. Only while `acadStaffSelfLeave` is on for the
+ * tenant; off, the handler is open to the tenant admin and principal only.
  */
 export const StaffWriteSelf = () => SetMetadata(STAFF_WRITE_SELF, true);
 
@@ -36,7 +38,8 @@ const LEADERSHIP_ROLES = new Set(['principal', 'vice_principal']);
  * leave. Status changes, archive and logins keep `RequireGlobalRole`. A
  * Principal does not create or edit a principal or vice principal record,
  * nor give that role: those stay with TenantAdmin. A handler marked
- * `StaffWriteSelf` is also open to the staff member themselves (#2374).
+ * `StaffWriteSelf` is also open to the staff member themselves while
+ * `acadStaffSelfLeave` is on (#2374).
  */
 @Injectable()
 export class StaffWriteScopeGuard implements CanActivate {
@@ -69,7 +72,9 @@ export class StaffWriteScopeGuard implements CanActivate {
     }
 
     const params = (req.params ?? {}) as Record<string, string | undefined>;
-    const selfAllowed = this.reflector.get<boolean>(STAFF_WRITE_SELF, context.getHandler()) === true && !!params.staffId;
+    const selfAllowed = this.reflector.get<boolean>(STAFF_WRITE_SELF, context.getHandler()) === true
+      && !!params.staffId
+      && (await academicFlagOn('acadStaffSelfLeave', ctx.tenantId));
     const principalAt = await this.scope.principalSchools(ctx);
     if (principalAt.size === 0 && !selfAllowed) throw this.refuse('STAFF_WRITE_FORBIDDEN', 'Only the tenant admin or the school principal can do this');
 
