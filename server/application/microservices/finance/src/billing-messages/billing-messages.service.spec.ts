@@ -12,7 +12,8 @@ const STUDENT = '55555555-0000-4000-8000-000000000001';
 const G1 = 'guardian:44444444-0000-4000-8000-000000000001';
 const G2 = 'guardian:44444444-0000-4000-8000-000000000002';
 const NOW = new Date('2026-12-23T09:15:00.000Z');
-const context = { tenantId: TENANT, userId: 'staff-1', jwtToken: 't', email: '', role: 'Accountant' } as never;
+const context = { tenantId: TENANT, userId: 'staff-1', jwtToken: 't', email: '', role: 'Accountant', schoolRole: 'Accountant' } as never;
+const as = (schoolRole: string) => ({ tenantId: TENANT, userId: 'staff-1', jwtToken: 't', email: '', role: 'Staff', schoolRole }) as never;
 
 function build(rows: Record<string, any> = {}) {
   const store = new Map<string, any>(Object.entries(rows));
@@ -43,7 +44,7 @@ function build(rows: Record<string, any> = {}) {
     send: jest.fn(async (req: { schoolId: string; kind: string; documentId: string; messageId: string }) => (atSend.push(structuredClone(store.get(`BILLING_MSG#${req.schoolId}#${req.kind}#${req.documentId}#${req.messageId}`))), { status: 'queued', sendIds: ['a'.repeat(32), 'b'.repeat(32)], reach: { inApp: 2, push: 2, whatsapp: 0 }, recipients: [{ party: G1, name: 'Sarah Carter' }, { party: G2, name: 'Tom Carter' }] })),
     delivery: jest.fn(async () => new Map()),
   };
-  return { svc: new BillingMessagesService(ddb, identity, messaging), ddb, messaging, store, atSend };
+  return { svc: new BillingMessagesService(ddb, identity, messaging), ddb, messaging, store, atSend, identity };
 }
 
 const invoice = (over: Record<string, any> = {}) => ({
@@ -94,6 +95,26 @@ describe('channel and person states never claim more than was recorded', () => {
 });
 
 describe('BillingMessagesService.send', () => {
+  it('refuses the vice principal and anyone not admitted as a sender, reading and sending nothing', async () => {
+    for (const role of ['VicePrincipal', '']) {
+      const { svc, ddb, messaging, identity } = build({ ...payment(), ...invoice() });
+      await expect(svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', as(role), NOW))
+        .rejects.toMatchObject({ status: 403, response: { code: 'BILLING_MESSAGE_NOT_ALLOWED' } });
+      expect(ddb.getClient).not.toHaveBeenCalled();
+      expect(ddb.getItem).not.toHaveBeenCalled();
+      expect(ddb.putItem).not.toHaveBeenCalled();
+      expect(identity.getTenantTimezone).not.toHaveBeenCalled();
+      expect(messaging.send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('lets the principal, an accountant and an admin send', async () => {
+    for (const role of ['Principal', 'Accountant', 'TenantAdmin']) {
+      const { svc } = build(payment());
+      expect((await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', as(role), NOW)).results[0].status).toBe('sent');
+    }
+  });
+
   it('records the receipt with its ledger figures first, then asks messaging by id only', async () => {
     const { svc, messaging, store, atSend } = build(payment());
     const { results } = await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', context, NOW);
@@ -181,6 +202,13 @@ describe('BillingMessagesService.send', () => {
 });
 
 describe('BillingMessagesService.forDelivery (what messaging reads)', () => {
+  it('refuses the vice principal before reading anything', async () => {
+    const { svc, ddb } = build(payment());
+    const messageId = billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', 'send-2026-12-23');
+    await expect(svc.forDelivery(SCHOOL, 'receipt', 'pay-1', messageId, as('VicePrincipal'))).rejects.toMatchObject({ status: 403, response: { code: 'BILLING_MESSAGE_NOT_ALLOWED' } });
+    expect(ddb.getItem).not.toHaveBeenCalled();
+  });
+
   it('answers 404 unless the send is recorded and waiting', async () => {
     const { svc, store } = build(payment());
     const messageId = billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', 'send-2026-12-23');
@@ -221,6 +249,13 @@ describe('BillingMessagesService.status', () => {
       tenantId: TENANT, entityKey: `BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`, entityType: 'BILLING_MSG', schoolId: SCHOOL, kind: 'receipt', documentId: 'pay-1',
       studentId: STUDENT, messageId, sentAt, sentBy: 'staff-1', number: 'R-0042', amountPaisa: 120000, sendIds, recipients: [{ party: G1, name: 'Sarah Carter' }], reach: { inApp: 1, push: 1, whatsapp: 0 }, createdAt: sentAt, updatedAt: sentAt,
     },
+  });
+
+  it('the vice principal may read delivery status', async () => {
+    const { svc, messaging } = build(record('m1', '2026-12-20T08:00:00.000Z', ['s1']));
+    messaging.delivery.mockResolvedValue(new Map<string, SendDelivery>([['s1', { sendId: 's1', found: true, people: [{ party: G1, claimedAt: at, outcomes: { in_app: { status: 'sent', at } } }] }]]));
+    const { items: [doc] } = await svc.status(SCHOOL, 'receipt', ['pay-1'], as('VicePrincipal'));
+    expect(doc).toMatchObject({ state: 'delivered', deliveryKnown: true });
   });
 
   it('a document never sent is not_sent with no messages (Receipt not sent)', async () => {

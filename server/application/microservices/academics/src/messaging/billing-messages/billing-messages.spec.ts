@@ -62,11 +62,21 @@ describe('billing message input', () => {
 });
 
 describe('BillingMessagesService.send', () => {
-  it('refuses anyone but finance staff at the school', async () => {
-    for (const role of ['Teacher', 'Parent', 'Staff', '']) {
-      const { svc, messages } = build(role, student([{ userId: U1, firstName: 'S', lastName: 'L' }]));
-      await expect(svc.send(dto(), context)).rejects.toBeInstanceOf(ForbiddenException);
+  it('refuses anyone but the principal, an accountant or an admin at the school, the vice principal too, reading and sending nothing', async () => {
+    for (const role of ['VicePrincipal', 'Teacher', 'Parent', 'Staff', '']) {
+      const { svc, messages, finance, ddb } = build(role, student([{ userId: U1, firstName: 'S', lastName: 'L' }]));
+      await expect(svc.send(dto(), context)).rejects.toMatchObject({ response: { code: 'BILLING_MESSAGE_NOT_ALLOWED' } });
+      expect(ddb.getItem).not.toHaveBeenCalled();
+      expect(finance.message).not.toHaveBeenCalled();
       expect(messages.send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('lets the principal, an accountant and an admin send', async () => {
+    for (const role of ['Principal', 'Accountant', 'TenantAdmin']) {
+      const { svc, messages } = build(role, student([{ userId: U1, firstName: 'S', lastName: 'L' }]));
+      await expect(svc.send(dto(), context)).resolves.toMatchObject({ status: 'queued' });
+      expect(messages.send).toHaveBeenCalled();
     }
   });
 
@@ -84,7 +94,7 @@ describe('BillingMessagesService.send', () => {
   });
 
   it('in-app and a content-free push to each guardian with a login, never one with a contact restriction', async () => {
-    const { svc, messages } = build('VicePrincipal', student([
+    const { svc, messages } = build('Principal', student([
       { userId: U1, firstName: 'Sarah', lastName: 'Lane', isPrimary: true },
       { userId: U2, firstName: 'Tom', lastName: 'Lane', contactRestricted: true },
       { firstName: 'Nan', lastName: 'Lane' },
@@ -182,6 +192,11 @@ describe('BillingMessagesService.delivery', () => {
 
   it('refuses anyone but finance staff', async () => {
     await expect(build('Teacher').svc.delivery({ schoolId: SCHOOL, sendIds: [S1] }, context)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('lets the vice principal read delivery', async () => {
+    const { svc } = build('VicePrincipal', sys(S1, 'finance.receipt'));
+    await expect(svc.delivery({ schoolId: SCHOOL, sendIds: [S1] }, context)).resolves.toMatchObject({ items: [{ sendId: S1, found: true }] });
   });
 });
 

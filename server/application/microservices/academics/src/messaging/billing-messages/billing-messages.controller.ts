@@ -13,8 +13,8 @@ import {
  * #2360 — finance asks for a recorded invoice or receipt send to be
  * delivered, by id (unknown fields: 400; the figures are read from finance),
  * under the sender's own token, and reads back its delivery. No permission resource: the
- * service allows finance staff at the school only (BILLING_MESSAGE_STAFF),
- * from their verified role there.
+ * service decides from the caller's verified role at the school: sending is
+ * for BILLING_MESSAGE_SENDERS, reading delivery for BILLING_MESSAGE_STAFF.
  */
 @Controller('messages/billing-documents')
 @UseGuards(JwtAuthGuard, BillingMessagesFlagGuard)

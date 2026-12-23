@@ -27,8 +27,9 @@ export const billingMessageStatusQuerySchema = z.object({
 
 /**
  * #2360 — invoice and receipt messages to families: send one or many on
- * request, and read whether each reached the family. Finance staff only (no
- * money moves, so the vice principal may). Behind finDeliveryStatus.
+ * request, and read whether each reached the family. Finance staff read; only
+ * the principal, an accountant or an admin sends (BILLING_MESSAGE_SENDER_ROLES:
+ * the vice principal never acts on money). Behind finDeliveryStatus.
  */
 @Controller('finance/schools/:schoolId/billing-messages')
 @UseGuards(JwtAuthGuard, FinanceFlagGuard('finDeliveryStatus'))

@@ -13,7 +13,10 @@ import type { WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
 import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
 
 /** Finance staff. Sending a bill or a receipt moves no money, so the vice principal may. */
+/** Who may read delivery: finance staff at the school. */
 export const BILLING_MESSAGE_STAFF: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant']);
+/** Who may send: a message about money is a money job, and the vice principal never acts on money (RULES 9). */
+export const BILLING_MESSAGE_SENDERS: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'Accountant']);
 export const BILLING_MESSAGE_SOURCES = { invoice: 'finance.invoice', receipt: 'finance.receipt' } as const;
 /** Sends whose delivery finance staff may read: invoices, receipts and fee reminders. */
 const READABLE_SOURCES: ReadonlySet<string> = new Set([...Object.values(BILLING_MESSAGE_SOURCES), 'finance.fee_reminder']);
@@ -89,15 +92,15 @@ export class BillingMessagesService {
     private readonly finance: FinanceBillingMessageReader,
   ) {}
 
-  private async assertStaff(schoolId: string, context: RequestContext): Promise<void> {
+  private async assertRole(schoolId: string, roles: ReadonlySet<string>, message: string, context: RequestContext): Promise<void> {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
-    if (!BILLING_MESSAGE_STAFF.has(scope.role ?? '')) {
-      throw new ForbiddenException({ code: 'BILLING_MESSAGE_NOT_ALLOWED', message: 'Only finance staff can send or read invoice and receipt messages' });
+    if (!roles.has(scope.role ?? '')) {
+      throw new ForbiddenException({ code: 'BILLING_MESSAGE_NOT_ALLOWED', message });
     }
   }
 
   async send(dto: BillingMessageDto, context: RequestContext): Promise<BillingMessageAnswer> {
-    await this.assertStaff(dto.schoolId, context);
+    await this.assertRole(dto.schoolId, BILLING_MESSAGE_SENDERS, 'Only the principal, an accountant or an admin can send an invoice or receipt message', context);
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
     const student = await this.ddb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(dto.studentId));
     if (!student || student.primarySchoolId !== dto.schoolId) {
@@ -148,7 +151,7 @@ export class BillingMessagesService {
    * not found, so this cannot be used to look at other messages.
    */
   async delivery(query: BillingDeliveryQuery, context: RequestContext): Promise<{ items: SendDelivery[] }> {
-    await this.assertStaff(query.schoolId, context);
+    await this.assertRole(query.schoolId, BILLING_MESSAGE_STAFF, 'Only finance staff can read invoice and receipt messages', context);
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
     const keys = query.sendIds.map((sendId) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.systemMessage(query.schoolId, sendId) }));
     const sends = new Map((await this.ddb.batchGetItems<SystemMessageEntity>(client, keys)).map((m) => [m.sendId, m]));

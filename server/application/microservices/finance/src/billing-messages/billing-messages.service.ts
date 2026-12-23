@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -102,6 +102,21 @@ const CURRENCY_RE = /^[A-Z]{3}$/;
  * spine each time, never stored here, so it is only ever what was recorded.
  * There is no email channel yet, so nothing can read `bounced`.
  */
+/**
+ * Who may send an invoice or receipt message, by the school role
+ * FinanceStaffGuard admitted (request.financeSchoolRole, carried as
+ * context.schoolRole). A message about money is a money job, and the vice
+ * principal never acts on money (RULES 9); the vice principal may still read
+ * delivery status.
+ */
+export const BILLING_MESSAGE_SENDER_ROLES: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'Accountant']);
+
+function assertSender(context: RequestContext): void {
+  if (!BILLING_MESSAGE_SENDER_ROLES.has(context.schoolRole ?? '')) {
+    throw new ForbiddenException({ code: 'BILLING_MESSAGE_NOT_ALLOWED', message: 'Only the principal, an accountant or an admin can send an invoice or receipt message' });
+  }
+}
+
 @Injectable()
 export class BillingMessagesService {
   private readonly logger = new Logger(BillingMessagesService.name);
@@ -113,6 +128,7 @@ export class BillingMessagesService {
   ) {}
 
   async send(schoolId: string, items: Array<{ kind: BillingDocumentKind; id: string }>, idempotencyKey: string, context: RequestContext, now: Date = new Date()): Promise<{ results: BillingSendResult[] }> {
+    assertSender(context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const seen = new Set<string>();
     const results: BillingSendResult[] = [];
@@ -132,6 +148,7 @@ export class BillingMessagesService {
    * answered, so nothing a client sends can change a figure.
    */
   async forDelivery(schoolId: string, kind: BillingDocumentKind, documentId: string, messageId: string, context: RequestContext): Promise<BillingMessageForDelivery> {
+    assertSender(context);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const r = await this.dynamoDBClient.getItem<BillingMessageEntity>(client, context.tenantId, billingMessageKey(schoolId, kind, documentId, messageId), { consistentRead: true });
     if (!r || r.entityType !== 'BILLING_MSG' || r.schoolId !== schoolId || r.delivery !== 'pending') {
