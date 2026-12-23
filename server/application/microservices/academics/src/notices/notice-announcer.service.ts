@@ -6,6 +6,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
+import { familyRecipients } from '../messaging/family-recipients';
 import type { NoticeAudienceEntity, NoticeEntity } from './notices.service';
 
 /** One system-message send takes at most this many recipients. */
@@ -15,7 +16,8 @@ const SEND_CAP = 3000;
  * #1798 — tells families when a notice is published: an in-app message and a
  * push, to the guardians (and portal-enabled students) of the students the
  * notice reaches, by the same rule the notice board uses to show it (no filter
- * is every student; a grade, classroom, tag or group filter is any of them).
+ * is every student; a grade, classroom, tag or group filter is any of them),
+ * and only those `familyRecipients` allows.
  * A staff notice is not announced here. The message carries the notice's own
  * title and text, which the school wrote for families; it is sent once per
  * notice (the dedupe key is the notice), and a failure here never fails the
@@ -95,16 +97,9 @@ export class NoticeAnnouncerService {
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     }, 500);
 
-    const out = new Set<string>();
-    for (const s of students) {
-      if (s.status === 'inactive') continue;
-      const reached = !filtered
-        || targeted.has(s.studentId) || inSections.has(s.studentId)
-        || (!!n.gradeLevels && !!s.currentGradeLevel && n.gradeLevels.includes(s.currentGradeLevel));
-      if (!reached) continue;
-      for (const g of s.guardians ?? []) if (g.userId) out.add(`guardian:${g.userId}`);
-      if (s.portalUserId) out.add(`student:${s.studentId}`);
-    }
-    return [...out].sort();
+    const reached = students.filter((s) => !filtered
+      || targeted.has(s.studentId) || inSections.has(s.studentId)
+      || (!!n.gradeLevels && !!s.currentGradeLevel && n.gradeLevels.includes(s.currentGradeLevel)));
+    return familyRecipients(reached, { includeStudent: true, schoolId: n.schoolId });
   }
 }

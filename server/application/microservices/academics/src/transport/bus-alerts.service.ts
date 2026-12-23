@@ -40,7 +40,7 @@ export class BusAlertsService {
         this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(trip.schoolId, trip.routeId), true),
       ]);
       if (!student) return;
-      const recipients = alertGuardians(student);
+      const recipients = alertGuardians(student, trip.schoolId);
       if (recipients.length === 0) return;
       const time = await this.localTime(at, context);
       const name = student.preferredName || student.firstName;
@@ -76,7 +76,7 @@ export class BusAlertsService {
           .filter((r) => (trip.direction === 'to_school' ? r.pickupStopId : r.dropStopId) === stop.stopId);
         if (riders.length === 0) continue;
         const students = await this.dynamoDb.batchGetItems<Student>(client, riders.map((r) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(r.studentId) })));
-        const recipients = [...new Set(students.filter((s) => s.tenantId === context.tenantId).flatMap(alertGuardians))];
+        const recipients = [...new Set(students.filter((s) => s.tenantId === context.tenantId).flatMap((s) => alertGuardians(s, trip.schoolId)))];
         if (recipients.length === 0) continue;
         await this.systemMessages.send(context, {
           schoolId: trip.schoolId, source: SOURCE, category: 'transport',
