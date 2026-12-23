@@ -379,7 +379,7 @@ export class StudentsController {
    */
   @Get('duplicate-candidates')
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'students', action: 'create' })
+  @RequirePermission({ resource: 'students', action: 'edit' })
   async listDuplicateCandidates(
     @Query('schoolId') schoolId: string,
     @Query('limit') limit: string,
