@@ -13,7 +13,7 @@ import { financeFlagOn } from '../flags/finance-flags';
  * Decided on the roles held at the school, so a TenantAdmin approves only if
  * they also hold Principal there.
  */
-export type MoneyKind = 'refund' | 'credit_note' | 'invoice_void' | 'payment_void' | 'instalment_plan';
+export type MoneyKind = 'refund' | 'credit_note' | 'invoice_void' | 'payment_void' | 'instalment_plan' | 'cheque_bounce' | 'discount_rule' | 'discount_rule_change';
 
 export type MoneyStanding = 'principal' | 'asker' | 'none';
 
@@ -76,4 +76,22 @@ export function assertMayDecide(standing: MoneyStanding, kind: MoneyKind, reques
       params: { kind, conflict: 'requester' },
     });
   }
+}
+
+/**
+ * The caller makes the change now: `assertActsDirectly` on their standing.
+ * Someone who holds Principal and an asking role (Accountant, or TenantAdmin)
+ * may, but unless they are carrying out someone else's request the context is
+ * marked `noSecondPerson`, so every audit row of the change records that
+ * nobody else saw it.
+ */
+export async function actDirectly(
+  identity: Pick<IdentityClientService, 'getSchoolRoles'>,
+  schoolId: string,
+  context: RequestContext,
+  kind: MoneyKind,
+): Promise<void> {
+  const roles = await identity.getSchoolRoles(context.userId, schoolId, context);
+  assertActsDirectly(roles.includes('Principal') ? 'principal' : context.role === 'TenantAdmin' || roles.includes('Accountant') ? 'asker' : 'none', kind);
+  if (!context.moneyRequestId && (context.role === 'TenantAdmin' || roles.includes('Accountant'))) context.noSecondPerson = true;
 }

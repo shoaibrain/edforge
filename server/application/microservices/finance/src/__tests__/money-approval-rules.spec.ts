@@ -15,6 +15,7 @@ import { StudentAccountsService } from '../student-accounts/student-accounts.ser
 import { CreditNotesService } from '../credit-notes/credit-notes.service';
 import { InstalmentPlansService } from '../instalment-plans/instalment-plans.service';
 import { ApprovalsService } from '../approvals/approvals.service';
+import { DiscountRulesService } from '../discount-rules/discount-rules.service';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { EntityKeyBuilder } from '../common/entities/base.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
@@ -130,10 +131,10 @@ describe('refund requests', () => {
 const TODAY = new Date().toISOString().slice(0, 10);
 const YESTERDAY = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
 
-function payments(roles: string[], paidDay = TODAY, drawerClosed = false) {
+function payments(roles: string[], paidDay = TODAY, drawerClosed = false, gateway = 'cash') {
   const existing = {
     tenantId: T, entityKey: EntityKeyBuilder.payment(S, 'pay-1'), paymentId: 'pay-1', schoolId: S, studentId: STU,
-    amount: 5000, currency: 'NPR', gateway: 'cash', status: 'completed', applications: [], refunds: [],
+    amount: 5000, currency: 'NPR', gateway, status: 'completed', applications: [], refunds: [],
     paidAt: `${paidDay}T00:30:00.000Z`, createdAt: `${paidDay}T00:30:00.000Z`, createdBy: 'cashier-1', version: 2,
   };
   const ddb = {
@@ -201,6 +202,43 @@ describe('payment voids', () => {
     const principal = payments(['Principal']);
     await principal.service.refundDirectly(S, 'pay-1', dto, ctx('p-1'));
     expect(principal.refunded).toHaveBeenCalled();
+  });
+});
+
+describe('bounced cheques', () => {
+  const bounce = { outcome: 'bounced', reason: 'Returned by the bank' } as any;
+  const cheque = (roles: string[], day = TODAY, closed = false) => payments(roles, day, closed, 'cheque');
+
+  it('an accountant marks a cheque from the open day bounced directly, with the reason', async () => {
+    const { service, voided } = cheque(['Accountant']);
+    await service.setChequeClearance(S, 'pay-1', bounce, ctx('acct-1'));
+    expect(voided).toHaveBeenCalledWith(S, expect.anything(), expect.anything(), expect.anything(), 'Returned by the bank', expect.anything(), true);
+  });
+
+  it('a cheque from a closed day needs the principal: the accountant is told to ask', async () => {
+    for (const [day, closed] of [[YESTERDAY, false], [TODAY, true]] as const) {
+      const { service, voided } = cheque(['Accountant'], day, closed);
+      const err = await failing(service.setChequeClearance(S, 'pay-1', bounce, ctx('acct-1')));
+      expect(code(err)).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
+      expect((err as any).response.params).toMatchObject({ kind: 'cheque_bounce', ask: 'money-requests' });
+      expect(voided).not.toHaveBeenCalled();
+    }
+  });
+
+  it('the principal marks a cheque from a closed day bounced; a vice principal never does', async () => {
+    const principal = cheque(['Principal'], YESTERDAY);
+    await principal.service.setChequeClearance(S, 'pay-1', bounce, ctx('p-1'));
+    expect(principal.voided).toHaveBeenCalled();
+    const vp = cheque(['VicePrincipal']);
+    expect(code(await failing(vp.service.setChequeClearance(S, 'pay-1', bounce, ctx('vp-1'))))).toBe(FinanceErrors.MONEY_ACTION_NOT_ALLOWED);
+    expect(vp.voided).not.toHaveBeenCalled();
+  });
+
+  it('while the switch is off, today\'s rule stands', async () => {
+    rulesOff();
+    const { service, voided } = cheque(['Accountant'], YESTERDAY);
+    await service.setChequeClearance(S, 'pay-1', bounce, ctx('acct-1'));
+    expect(voided).toHaveBeenCalled();
   });
 });
 
@@ -282,6 +320,99 @@ describe('credit notes', () => {
   it('the principal issues one directly', async () => {
     const { service, ddb } = creditNotes(['Principal']);
     await service.create(S, note, ctx('p-1'));
+    expect(ddb.putItemWithAudit).toHaveBeenCalled();
+  });
+});
+
+describe('one person who is both accountant and principal', () => {
+  it('may act directly, and the audit row records that no second person saw it', async () => {
+    const { service, ddb } = creditNotes(['Accountant', 'Principal']);
+    await service.create(S, note, ctx('both-1'));
+    expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item).toMatchObject({ action: 'credit_note.created', noSecondPerson: true });
+  });
+
+  it('a principal who holds no asking role leaves no such mark', async () => {
+    const { service, ddb } = creditNotes(['Principal']);
+    await service.create(S, note, ctx('p-1'));
+    expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item.noSecondPerson).toBeUndefined();
+  });
+
+  it('a tenant admin who also holds Principal is marked the same way', async () => {
+    const { service, ddb } = creditNotes(['Principal']);
+    await service.create(S, note, ctx('admin-1', 'TenantAdmin'));
+    expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item).toMatchObject({ noSecondPerson: true });
+  });
+});
+
+// ---------------------------------------------------------------- discount rules
+
+function discountRules(roles: string[]) {
+  const rule = {
+    tenantId: T, entityKey: EntityKeyBuilder.discountRule(S, 'rule-1'), discountRuleId: 'rule-1', schoolId: S, name: 'Siblings',
+    type: 'percentage', value: 10, applicableFeeTypes: ['tuition'], condition: { type: 'sibling', minSiblings: 2 },
+    priority: 0, isActive: true, maxDiscountAmount: 500, version: 3,
+  };
+  const ddb = {
+    getClient: jest.fn().mockResolvedValue({}),
+    getTableName: () => 't',
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key === rule.entityKey ? rule : null)),
+    putItemWithAudit: jest.fn().mockResolvedValue(undefined),
+    updateItemWithAudit: jest.fn(async () => rule),
+  };
+  const id = { ...identity(roles), getStudentDirectoryBySchool: jest.fn().mockResolvedValue(new Map()) };
+  const service = new DiscountRulesService(ddb as any, {} as any, id as any);
+  Object.assign(service, { auditLogger: { log: jest.fn() } });
+  return { service, ddb };
+}
+const newRule = {
+  name: 'Staff children', academicYearId: '44444444-4444-4444-8444-444444444444', type: 'percentage', value: 50,
+  applicableFeeTypes: ['tuition'], condition: { type: 'sibling', minSiblings: 2 }, priority: 0,
+} as any;
+
+describe('discount rules', () => {
+  it('an accountant cannot create a rule; they ask. A vice principal has no path', async () => {
+    const acct = discountRules(['Accountant']);
+    const err = await failing(acct.service.create(S, newRule, ctx('acct-1')));
+    expect(code(err)).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
+    expect((err as any).response.params).toMatchObject({ kind: 'discount_rule', ask: 'money-requests' });
+    expect(acct.ddb.putItemWithAudit).not.toHaveBeenCalled();
+    expect(code(await failing(discountRules(['VicePrincipal']).service.create(S, newRule, ctx('vp-1'))))).toBe(FinanceErrors.MONEY_ACTION_NOT_ALLOWED);
+  });
+
+  it('the principal creates one directly', async () => {
+    const { service, ddb } = discountRules(['Principal']);
+    await service.create(S, newRule, ctx('p-1'));
+    expect(ddb.putItemWithAudit).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a higher value', { value: 20 }],
+    ['a new type', { type: 'fixed' }],
+    ['a higher cap', { maxDiscountAmount: 900 }],
+    ['no cap', { maxDiscountAmount: null }],
+    ['another fee type', { applicableFeeTypes: ['tuition', 'transport'] }],
+    ['a new condition', { condition: { type: 'sibling', minSiblings: 3 } }],
+  ])('an accountant cannot raise a rule (%s); they ask', async (_label, change) => {
+    const { service, ddb } = discountRules(['Accountant']);
+    expect(code(await failing(service.update(S, 'rule-1', change as any, ctx('acct-1'))))).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
+    expect(ddb.updateItemWithAudit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a lower value', { value: 5 }],
+    ['a lower cap', { maxDiscountAmount: 100 }],
+    ['switching it off', { isActive: false }],
+    ['a new name', { name: 'Sibling discount' }],
+  ])('an accountant lowers a rule directly (%s)', async (_label, change) => {
+    const { service, ddb } = discountRules(['Accountant']);
+    await service.update(S, 'rule-1', change as any, ctx('acct-1'));
+    expect(ddb.updateItemWithAudit).toHaveBeenCalled();
+  });
+
+  it('while the switch is off, today\'s rule stands', async () => {
+    rulesOff();
+    const { service, ddb } = discountRules(['Accountant']);
+    await service.create(S, newRule, ctx('acct-1'));
     expect(ddb.putItemWithAudit).toHaveBeenCalled();
   });
 });

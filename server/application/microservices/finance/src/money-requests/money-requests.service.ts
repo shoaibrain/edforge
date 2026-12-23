@@ -14,6 +14,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { PaymentEntity } from '../common/entities/payment.entity';
+import type { DiscountRuleEntity } from '../common/entities/discount-rule.entity';
 import {
   MoneyRequestEntity,
   createMoneyRequestEntity,
@@ -32,6 +33,8 @@ import { CreditNotesService } from '../credit-notes/credit-notes.service';
 import { InvoicesService } from '../invoices/invoices.service';
 import { PaymentsService } from '../payments/payments.service';
 import { InstalmentPlansService } from '../instalment-plans/instalment-plans.service';
+import { DiscountRulesService } from '../discount-rules/discount-rules.service';
+import { discountChangeRaises } from '../discount-rules/discount-change';
 
 /** An approval interrupted after it claimed the request (the function stopped) may be retried after this. */
 const STALE_APPROVING_MS = 10 * 60 * 1000;
@@ -57,6 +60,7 @@ export class MoneyRequestsService {
     private readonly invoices: InvoicesService,
     private readonly payments: PaymentsService,
     private readonly plans: InstalmentPlansService,
+    private readonly discountRules: DiscountRulesService,
   ) {}
 
   async create(schoolId: string, dto: CreateMoneyRequestDto, context: RequestContext): Promise<MoneyRequest> {
@@ -146,7 +150,7 @@ export class MoneyRequestsService {
     const claimed = await this.transition(client, context, request, 'approving', {}, undefined, false);
     let resultId: string;
     try {
-      resultId = await this.carryOut(schoolId, claimed, context);
+      resultId = await this.carryOut(client, schoolId, claimed, context);
     } catch (err) {
       await this.transition(client, context, claimed, 'pending', {}, undefined, false).catch((revert: unknown) => {
         this.logger.error(`money request ${requestId}: could not return to pending after a failed approval: ${revert instanceof Error ? revert.message : String(revert)}`);
@@ -203,19 +207,71 @@ export class MoneyRequestsService {
 
   // ---------------------------------------------------------------------------
 
-  private async carryOut(schoolId: string, request: MoneyRequestEntity, context: RequestContext): Promise<string> {
+  /**
+   * Makes the change as the principal. Safe to run again for the same request:
+   * a credit note, plan or new discount rule takes the request's id, so a
+   * second run finds it instead of making another; a void, bounce or rule
+   * change already made is taken as done.
+   */
+  private async carryOut(client: any, schoolId: string, request: MoneyRequestEntity, context: RequestContext): Promise<string> {
+    const as: RequestContext = { ...context, moneyRequestId: request.requestId };
+    const id = request.requestId;
     switch (request.kind) {
-      case 'credit_note':
-        return (await this.creditNotes.create(schoolId, request.details!.creditNote as any, context)).id;
-      case 'invoice_void':
-        await this.invoices.update(schoolId, request.targetId!, { status: 'cancelled', reason: request.reason } as any, context);
+      case 'credit_note': {
+        const key = `CREDIT_NOTE#${schoolId}#${id}`;
+        return this.once(client, context, key, id, () => this.creditNotes.create(schoolId, request.details!.creditNote as any, as, { creditNoteId: id }));
+      }
+      case 'instalment_plan': {
+        const key = `INSTALMENT#${schoolId}#${id}`;
+        return this.once(client, context, key, id, () => this.plans.create(schoolId, request.details!.plan as any, as, { planId: id }));
+      }
+      case 'discount_rule': {
+        const key = EntityKeyBuilder.discountRule(schoolId, id);
+        return this.once(client, context, key, id, () => this.discountRules.create(schoolId, request.details!.discountRule as any, as, { discountRuleId: id }));
+      }
+      case 'invoice_void': {
+        const invoice = await this.dynamoDBClient.getItem<InvoiceEntity>(client, context.tenantId, EntityKeyBuilder.invoice(schoolId, request.targetId!), { consistentRead: true });
+        if (invoice?.status !== 'cancelled') {
+          await this.invoices.update(schoolId, request.targetId!, { status: 'cancelled', reason: request.reason } as any, as);
+        }
         return request.targetId!;
-      case 'payment_void':
-        await this.payments.voidPayment(schoolId, request.targetId!, request.reason, context);
+      }
+      case 'payment_void': {
+        const payment = await this.paymentNow(client, schoolId, request.targetId!, context);
+        if (payment?.status !== 'cancelled') await this.payments.voidPayment(schoolId, request.targetId!, request.reason, as);
         return request.targetId!;
-      case 'instalment_plan':
-        return (await this.plans.create(schoolId, request.details!.plan as any, context)).id;
+      }
+      case 'cheque_bounce': {
+        const payment = await this.paymentNow(client, schoolId, request.targetId!, context);
+        if (payment?.clearance !== 'bounced') {
+          await this.payments.setChequeClearance(schoolId, request.targetId!, { outcome: 'bounced', reason: request.reason } as any, as);
+        }
+        return request.targetId!;
+      }
+      case 'discount_rule_change': {
+        const rule = await this.dynamoDBClient.getItem<DiscountRuleEntity>(client, context.tenantId, EntityKeyBuilder.discountRule(schoolId, request.targetId!), { consistentRead: true });
+        const change = request.details!.discountRuleChange as Record<string, unknown>;
+        const applied = rule && Object.entries(change).every(([k, v]) => JSON.stringify((rule as any)[k] ?? null) === JSON.stringify(v ?? null));
+        if (!applied) await this.discountRules.update(schoolId, request.targetId!, change as any, as);
+        return request.targetId!;
+      }
     }
+  }
+
+  /** Creates the record under `key` unless an earlier run of this approval already did. */
+  private async once(client: any, context: RequestContext, key: string, id: string, make: () => Promise<{ id: string }>): Promise<string> {
+    const found = () => this.dynamoDBClient.getItem(client, context.tenantId, key, { consistentRead: true });
+    if (await found()) return id;
+    try {
+      return (await make()).id;
+    } catch (err) {
+      if (await found()) return id;
+      throw err;
+    }
+  }
+
+  private paymentNow(client: any, schoolId: string, paymentId: string, context: RequestContext): Promise<PaymentEntity | null> {
+    return this.dynamoDBClient.getItem<PaymentEntity>(client, context.tenantId, EntityKeyBuilder.payment(schoolId, paymentId), { consistentRead: true });
   }
 
   private async factsAtAsk(client: any, schoolId: string, dto: CreateMoneyRequestDto, context: RequestContext): Promise<Facts> {
@@ -246,6 +302,42 @@ export class MoneyRequestsService {
             : `A ${invoice.status} invoice is not voided through a request.`, { status: invoice.status, amountPaid: invoice.amountPaid ?? 0 });
         }
         return { amount: invoice.amountDue, currency: invoice.currency, studentIds: [invoice.studentId], targetId: invoiceId };
+      }
+      case 'cheque_bounce': {
+        const paymentId = dto.paymentId!;
+        const payment = await this.dynamoDBClient.getItem<PaymentEntity>(client, context.tenantId, EntityKeyBuilder.payment(schoolId, paymentId));
+        if (!payment) throw new NotFoundException({ code: FinanceErrors.PAYMENT_NOT_FOUND, message: `Payment ${paymentId} not found` });
+        if (payment.gateway !== 'cheque') throw this.targetInvalid(dto.kind, 'Only a cheque payment can bounce.', { gateway: payment.gateway ?? null });
+        if (payment.status !== 'completed' || payment.clearance === 'cleared' || payment.clearance === 'bounced') {
+          throw this.targetInvalid(dto.kind, 'This cheque is already settled.', { status: payment.status, clearance: payment.clearance ?? null });
+        }
+        if (!(await this.payments.isPastDayClose(client, schoolId, payment, context))) {
+          throw new BadRequestException({
+            code: FinanceErrors.PAYMENT_VOID_NEEDS_NO_APPROVAL,
+            message: "This cheque is from today and the day isn't closed. Mark it bounced directly, with the reason.",
+          });
+        }
+        return { amount: payment.amount, currency: payment.currency, studentIds: await this.paymentStudents(client, schoolId, payment, context), targetId: paymentId };
+      }
+      case 'discount_rule': {
+        const rule = dto.discountRule!;
+        const currency = await resolveTenantCurrency(this.identityClient, undefined, context);
+        return { amount: rule.type === 'fixed' ? rule.value : 0, currency, studentIds: [], details: { discountRule: rule } };
+      }
+      case 'discount_rule_change': {
+        const ruleId = dto.discountRuleId!;
+        const rule = await this.dynamoDBClient.getItem<DiscountRuleEntity>(client, context.tenantId, EntityKeyBuilder.discountRule(schoolId, ruleId));
+        if (!rule) throw new NotFoundException({ code: FinanceErrors.DISCOUNT_RULE_NOT_FOUND, message: `Discount rule ${ruleId} not found` });
+        const change = dto.discountRuleChange!;
+        if (!discountChangeRaises(rule, change)) {
+          throw new BadRequestException({
+            code: FinanceErrors.DISCOUNT_RULE_CHANGE_NEEDS_NO_APPROVAL,
+            message: 'This change gives no more off. Make it directly.',
+          });
+        }
+        const currency = await resolveTenantCurrency(this.identityClient, undefined, context);
+        const type = change.type ?? rule.type;
+        return { amount: type === 'fixed' ? (change.value ?? rule.value) : 0, currency, studentIds: [], targetId: ruleId, details: { discountRuleChange: change } };
       }
       case 'payment_void': {
         const paymentId = dto.paymentId!;

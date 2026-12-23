@@ -9,7 +9,7 @@ import { validatePlan, type InstalmentInput } from './instalment-plan';
 import { addMoney } from '../common/utils/money';
 import { plansOf } from './plan-view';
 import type { AgreeInstalmentPlanDto, CreateInstalmentPlanDto, InstalmentPlanView } from '@aibrains/shared-types';
-import { assertActsDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
+import { actDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { FinanceAuditService } from '../common/services/finance-audit.service';
 
@@ -56,9 +56,9 @@ export class InstalmentPlansService {
     return localIsoDate(tz);
   }
 
-  async create(schoolId: string, dto: CreateInstalmentPlanDto, context: RequestContext): Promise<InstalmentPlanView> {
+  async create(schoolId: string, dto: CreateInstalmentPlanDto, context: RequestContext, options: { planId?: string } = {}): Promise<InstalmentPlanView> {
     const needsAgreement = await moneyRulesOn(context);
-    if (needsAgreement) assertActsDirectly(await moneyStanding(this.identityClient, schoolId, context), 'instalment_plan');
+    if (needsAgreement) await actDirectly(this.identityClient, schoolId, context, 'instalment_plan');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const account = await this.account(client, context.tenantId, schoolId, dto.studentId);
     const today = await this.today(context);
@@ -80,6 +80,7 @@ export class InstalmentPlansService {
         ...(needsAgreement ? { needsAgreement: true } : {}),
       },
       context.userId,
+      options.planId,
     );
     await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
     await this.audit.emit(

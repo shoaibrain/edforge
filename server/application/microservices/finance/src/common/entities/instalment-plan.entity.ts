@@ -42,8 +42,8 @@ export function createInstalmentPlanEntity(
   schoolId: string,
   data: Pick<InstalmentPlanEntity, 'kind' | 'studentId' | 'instalments' | 'totalPaidAtPlan' | 'balanceAtPlan' | 'planId' | 'note' | 'needsAgreement' | 'agreedVia'>,
   userId: string,
+  rowId: string = uuid(),
 ): InstalmentPlanEntity {
-  const rowId = uuid();
   const now = new Date().toISOString();
   const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
   return {
