@@ -93,6 +93,7 @@ export interface StaffResponse {
   title?: string;
   /** Set when the staff member has a profile photo (R4B-6). */
   photoVersion?: string;
+  photoUrl?: string;
   schoolAssignments?: Array<{
     schoolId: string;
     isPrimary: boolean;

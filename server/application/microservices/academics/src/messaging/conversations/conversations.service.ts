@@ -1,21 +1,26 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey } from '@app/common-utils';
+import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
 import { MESSAGE_ATTACHMENT_MAX_BYTES } from '@aibrains/shared-types';
 import type {
   ConversationAttachmentDownloadDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
+  ConversationRecipientDto, ConversationRecipientsDto, ConversationRecipientsQueryDto,
   MarkConversationReadDto, SendConversationMessageDto, StartConversationDto, StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../../common/services/identity-client.service';
-import { EntityKeyBuilder } from '../../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder } from '../../common/entities/base.entity';
 import type { RequestContext } from '../../common/entities';
 import { AcademicAuditService } from '../../common/services/academic-audit.service';
 import { AcademicFileStorageService, UPLOAD_URL_SECONDS } from '../../common/services/academic-file-storage.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
 import type { Student } from '../../common/entities/student.entity';
+import type { CourseSection } from '../../common/entities/course.entity';
+import type { SectionEnrollment } from '../../common/entities/section-enrollment.entity';
+import type { StaffResponse } from '../../common/services/identity-client.service';
+import { staffOnDate } from '../../sections/section-staff';
 import { ChildTeachersService } from './child-teachers.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
@@ -56,6 +61,10 @@ const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staf
 const officeParty = (schoolId: string) => `office:${schoolId}`;
 const OFFICE_LABEL = 'School office';
 const GONE_STATUSES = new Set(['terminated', 'resigned', 'inactive']);
+const RECIPIENTS_DEFAULT_LIMIT = 50;
+/** Pages of 100 read from the school's staff directory: a school's whole staff, with room to spare. */
+const MAX_STAFF_PAGES = 20;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const partyKey = (p: ConversationPartyDto): string => `${p.kind}:${p.id}`;
 const partyOf = (key: string): ConversationPartyDto => {
@@ -268,10 +277,119 @@ export class ConversationsService {
 
   private async staffLabel(staffId: string, schoolId: string, context: RequestContext): Promise<string | undefined> {
     const staff = await this.identity.getStaffIfExists(staffId, context);
-    if (!staff) return undefined;
-    const atSchool = staff.primarySchoolId === schoolId || (staff.schoolAssignments ?? []).some((a) => a.schoolId === schoolId);
-    if (!atSchool || GONE_STATUSES.has((staff.employmentStatus ?? '').toLowerCase())) return undefined;
-    return `${staff.firstName} ${staff.lastSurname}`.trim();
+    return staff ? staffCard(staff, schoolId)?.name : undefined;
+  }
+
+  /**
+   * #2200 — the people the caller may start a conversation with, by the rules
+   * `plan` and `planOffice` enforce, read from live school records. Staff:
+   * the school's other current staff, and the guardians and students of the
+   * children they teach today. A guardian: the teachers of each linked child
+   * today and, with the office inbox on, the school office about that child.
+   * A student: their own teachers today. Names, roles and photos only.
+   */
+  async recipients(query: ConversationRecipientsQueryDto, context: RequestContext): Promise<ConversationRecipientsDto> {
+    if (!(await academicFlagOn('acadConversationRecipients', context.tenantId))) {
+      throw new NotFoundException({ code: 'CONVERSATION_RECIPIENTS_DISABLED', message: 'Not found' });
+    }
+    const after = query.cursor ? parseRecipientCursor(query.cursor) : undefined;
+    const who = await this.caller(query.schoolId, context);
+    const found = who.kind === 'staff' ? await this.staffRecipients(who, query.schoolId, context) : await this.familyRecipients(who, query.schoolId, context);
+    const q = query.q?.toLowerCase();
+    let rows = [...found.items.values()]
+      .filter((r) => !q || nameMatches(r.name, q))
+      .map((r) => ({ r, key: recipientSortKey(r) }))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    if (after !== undefined) rows = rows.filter((x) => x.key > after);
+    const limit = query.limit ?? RECIPIENTS_DEFAULT_LIMIT;
+    const page = rows.slice(0, limit);
+    return {
+      items: page.map((x) => x.r),
+      ...(rows.length > limit ? { cursor: Buffer.from(JSON.stringify({ k: page[page.length - 1].key })).toString('base64url') } : {}),
+      ...(found.partial ? { partial: true as const } : {}),
+    };
+  }
+
+  private async staffRecipients(who: Caller, schoolId: string, context: RequestContext): Promise<{ items: Map<string, ConversationRecipientDto>; partial: boolean }> {
+    const me = who.party.slice('staff:'.length);
+    const items = new Map<string, ConversationRecipientDto>();
+    let partial = false;
+    try {
+      let cursor: string | undefined;
+      for (let pages = 0; pages < MAX_STAFF_PAGES; pages++) {
+        const page = await this.identity.getSchoolStaff(schoolId, context, { limit: 100, ...(cursor ? { cursor } : {}) });
+        for (const staff of page.items ?? []) {
+          const card = staff.staffId !== me && UUID_RE.test(staff.staffId) ? staffCard(staff, schoolId) : undefined;
+          if (card?.name) add(items, { party: { kind: 'staff', id: staff.staffId }, kind: 'staff', ...card });
+        }
+        cursor = page.hasMore ? page.lastEvaluatedKey : undefined;
+        if (!cursor) break;
+      }
+      if (cursor) partial = true;
+    } catch (error) {
+      partial = true;
+      this.logger.warn({ action: 'conversations.recipients.staff_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+    }
+
+    const client = this.ddb.getSystemClient();
+    const today = localIsoDate(await this.identity.getTenantTimezone(context));
+    const scope = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
+    const gsi1 = <T>(prefix: string) => queryEveryPage<T>(async (startKey, pageSize) => {
+      const r = await this.ddb.queryGSI<T>(client, 'GSI1', scope, prefix, 'begins_with', 'isActive = :live', { ':live': true }, undefined, pageSize, true, startKey);
+      return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
+    }, 100);
+    const sections = (await gsi1<CourseSection>('SECTION#'))
+      .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.schoolId === schoolId && staffOnDate(s, today).some((x) => x.staffId === me));
+    const studentIds = new Set<string>();
+    for (const section of sections) {
+      for (const e of await gsi1<SectionEnrollment>(`SEC_ENROLL#${section.sectionId}#`)) {
+        const began = (e.beginDate ?? e.enrolledAt)?.slice(0, 10);
+        if (e.schoolId === schoolId && e.sectionId === section.sectionId && e.studentId && (!began || began <= today)) studentIds.add(e.studentId);
+      }
+    }
+    const students = studentIds.size
+      ? await this.ddb.batchGetItems<Student>(client, [...studentIds].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })))
+      : [];
+    for (const student of students) {
+      if (student.tenantId !== context.tenantId || student.status === 'inactive' || !UUID_RE.test(student.studentId)) continue;
+      const about = { studentId: student.studentId, name: `${student.firstName} ${student.lastName}`.trim() };
+      add(items, { party: { kind: 'student', id: student.studentId }, kind: 'student', name: about.name, about });
+      for (const g of student.guardians ?? []) {
+        const name = `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim();
+        if (g.userId && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
+      }
+    }
+    return { items, partial };
+  }
+
+  private async familyRecipients(who: Caller, schoolId: string, context: RequestContext): Promise<{ items: Map<string, ConversationRecipientDto>; partial: boolean }> {
+    const items = new Map<string, ConversationRecipientDto>();
+    let partial = false;
+    const me = partyOf(who.party).id;
+    const office = who.kind === 'guardian' && (await academicFlagOn('acadOfficeInbox', context.tenantId));
+    const cards = new Map<string, Promise<ReturnType<typeof staffCard>>>();
+    const cardOf = (staffId: string) => {
+      if (!cards.has(staffId)) cards.set(staffId, this.identity.getStaffIfExists(staffId, context).then((s) => (s ? staffCard(s, schoolId) : undefined)));
+      return cards.get(staffId)!;
+    };
+    for (const studentId of who.studentIds) {
+      const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
+      if (!student || student.status === 'inactive' || !UUID_RE.test(studentId)) continue;
+      if (who.kind === 'guardian' && !student.guardians?.some((g) => g.userId === me)) continue;
+      if (who.kind === 'student' && me !== studentId) continue;
+      const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
+      if (office) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
+      for (const teacherId of await this.childTeachers.teachingStaffIds(studentId, schoolId, context)) {
+        try {
+          const card = UUID_RE.test(teacherId) ? await cardOf(teacherId) : undefined;
+          if (card?.name) add(items, { party: { kind: 'staff', id: teacherId }, kind: 'staff', ...card, about });
+        } catch (error) {
+          partial = true;
+          this.logger.warn({ action: 'conversations.recipients.teacher_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+        }
+      }
+    }
+    return { items, partial };
   }
 
   async list(query: { schoolId: string; cursor?: string }, context: RequestContext, now: Date = new Date()): Promise<ConversationListDto> {
@@ -687,6 +805,35 @@ export class ConversationsService {
   private marker(tenantId: string, schoolId: string, party: string, clientMessageId: string, conversationId: string, seq: number, at: string): ClientMarker {
     return { tenantId, entityKey: EntityKeyBuilder.conversationClient(schoolId, party, clientMessageId), entityType: 'CONV_CLIENT', conversationId, seq, ttl: Math.floor(Date.parse(at) / 1000) + 7 * 86_400 };
   }
+}
+
+/** The staff member's name, role and photo when they are current staff at the school (the rule `staffLabel` applies). */
+function staffCard(staff: StaffResponse & { status?: string }, schoolId: string): { name: string; role?: string; photoUrl?: string } | undefined {
+  const atSchool = staff.primarySchoolId === schoolId || (staff.schoolAssignments ?? []).some((a) => a.schoolId === schoolId);
+  if (!atSchool || GONE_STATUSES.has((staff.employmentStatus ?? staff.status ?? '').toLowerCase())) return undefined;
+  return { name: `${staff.firstName} ${staff.lastSurname}`.trim(), ...(staff.role ? { role: staff.role } : {}), ...(staff.photoUrl ? { photoUrl: staff.photoUrl } : {}) };
+}
+
+function add(items: Map<string, ConversationRecipientDto>, r: ConversationRecipientDto): void {
+  const key = `${partyKey(r.party)}#${r.about?.studentId ?? ''}`;
+  if (!items.has(key)) items.set(key, r);
+}
+
+function nameMatches(name: string, q: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.startsWith(q) || lower.split(/\s+/).some((w) => w.startsWith(q));
+}
+
+function recipientSortKey(r: ConversationRecipientDto): string {
+  return [r.name.toLowerCase(), (r.about?.name ?? '').toLowerCase(), partyKey(r.party), r.about?.studentId ?? ''].join('\u0000');
+}
+
+function parseRecipientCursor(cursor: string): string {
+  try {
+    const v = JSON.parse(Buffer.from(cursor, 'base64url').toString()) as { k?: unknown };
+    if (typeof v.k === 'string') return v.k;
+  } catch { /* fall through */ }
+  throw new BadRequestException({ code: 'CONVERSATION_CURSOR_INVALID', message: 'cursor is not valid' });
 }
 
 function parseCursor(cursor: string): { at: string; id: string } {
