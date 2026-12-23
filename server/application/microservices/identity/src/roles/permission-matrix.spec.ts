@@ -252,6 +252,15 @@ describe('RolesService — permission matrix', () => {
       expect(await permits('Counselor', 'billing', 'view')).toBe(false);
     });
 
+    it('VicePrincipal never acts on money: billing view only (#2441, rule 9)', async () => {
+      expect(await permits('VicePrincipal', 'billing', 'view')).toBe(true);
+      await expectAllDenied(['VicePrincipal'], 'billing', 'create');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'edit');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'manage');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'approve');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'delete');
+    });
+
     // -------------------------------------------------------------------------
     // KNOWN DISCREPANCY (finding, not a desired state):
     // The Security Policies UI screenshot shows Principal → Grades → Delete ✗
