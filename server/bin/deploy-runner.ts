@@ -66,6 +66,14 @@ if (!Number.isInteger(controlIssue) || controlIssue <= 0) {
   throw new Error('deploy-runner: controlIssue / CDK_PARAM_DEPLOY_RUNNER_CONTROL_ISSUE must be an issue number');
 }
 
+// #2394 — comma list of internal test tenant ids the reset project may write. Unset: no reset project.
+const testResetTenantIds = String(
+  app.node.tryGetContext('testResetTenants') ?? process.env.CDK_PARAM_TEST_RESET_TENANTS ?? '',
+)
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 new DeployRunnerStack(app, 'edforge-deploy-runner', {
   profile,
   githubOwner,
@@ -73,6 +81,7 @@ new DeployRunnerStack(app, 'edforge-deploy-runner', {
   connectionArn,
   projectEnabled: projectFlag === 'true',
   operatorUserNames,
+  testResetTenantIds,
   webhook: {
     enabled: webhookFlag === 'true',
     allowedLogin: String(
