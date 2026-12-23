@@ -30,11 +30,15 @@ const student = (g: unknown) => ({ studentId: STUDENT, primarySchoolId: SCHOOL, 
 const consent = (over: Record<string, unknown> = {}) => ({ status: 'granted', phoneDigest: digest('9779800000000'), ...over });
 const queued = (party: string) => ({ entityKey: EntityKeyBuilder.waQueue(SCHOOL, NOW.toISOString(), SEND, party), sendId: SEND, party, schoolId: SCHOOL, queuedAt: NOW.toISOString() });
 
-function service(rows: Record<string, any>, role = 'Staff') {
+/** The caller's own staff record as identity returns it; `admin_staff` at the school is the office. */
+const staffRecord = (role: string, over: Record<string, unknown> = {}) => ({ staffId: 'st-1', role, employmentStatus: 'active', primarySchoolId: SCHOOL, schoolAssignments: [{ schoolId: SCHOOL, isPrimary: true, role }], ...over });
+
+function service(rows: Record<string, any>, role = 'Staff', staff: Record<string, unknown> | null = staffRecord('admin_staff')) {
   const { ddb, sent } = store(rows);
   const dataScope: any = { resolveScope: jest.fn().mockResolvedValue({ role }) };
   const audit: any = { commit: jest.fn().mockResolvedValue(undefined) };
-  return { svc: new WhatsappQueueService(ddb, dataScope, audit), sent, audit, ddb };
+  const identity: any = { getOwnStaffId: jest.fn().mockResolvedValue({ staffId: staff ? 'st-1' : undefined, failed: false }), getStaffIfExists: jest.fn().mockResolvedValue(staff) };
+  return { svc: new WhatsappQueueService(ddb, dataScope, audit, identity), sent, audit, ddb, identity };
 }
 
 describe('whatsappDigits', () => {
@@ -199,8 +203,8 @@ describe('WhatsappQueueService with acadAbsenceQueueRoles on (#2373)', () => {
       [EntityKeyBuilder.messageConsent(OTHER, 'g-1', 'whatsapp')]: consent(),
     };
   };
-  const scoped = (role: string, studentIds?: string[]) => {
-    const s = service(rows(), role);
+  const scoped = (role: string, studentIds?: string[], staff?: Record<string, unknown> | null) => {
+    const s = service(rows(), role, staff);
     (s.svc as any).dataScope.resolveScope.mockResolvedValue({ role, ...(studentIds && { type: 'section', studentIds }) });
     return s;
   };
@@ -250,5 +254,36 @@ describe('WhatsappQueueService with acadAbsenceQueueRoles on (#2373)', () => {
     for (const role of ['Accountant', 'Counselor', 'Nurse', 'Parent', 'Student']) {
       await expect(scoped(role).svc.list(SCHOOL, undefined, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
     }
+  });
+
+  it('a Staff member who is not office staff neither reads nor marks; admin staff do, read with their own token', async () => {
+    const mark = { schoolId: SCHOOL, sendId: SEND, party: `family:${STUDENT}`, queuedAt: NOW.toISOString(), status: 'skipped' as const };
+    for (const staffRole of ['contractor', 'it_staff', 'librarian', 'support_staff']) {
+      const { svc, audit } = scoped('Staff', undefined, staffRecord(staffRole));
+      await expect(svc.list(SCHOOL, undefined, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+      await expect(svc.mark(mark, ctx, NOW)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+      expect(audit.commit).not.toHaveBeenCalled();
+    }
+    const office = scoped('Staff');
+    expect((await office.svc.list(SCHOOL, undefined, ctx)).items).toHaveLength(2);
+    expect(office.identity.getOwnStaffId).toHaveBeenCalledWith('staff-user', ctx);
+    expect(office.identity.getStaffIfExists).toHaveBeenCalledWith('st-1', ctx);
+  });
+
+  it('office staff only at the school they work at, while employed; no staff record or a failed read is refused', async () => {
+    const refused = [
+      null,
+      staffRecord('admin_staff', { primarySchoolId: 'other-school', schoolAssignments: [{ schoolId: 'other-school', isPrimary: true, role: 'admin_staff' }] }),
+      staffRecord('admin_staff', { schoolAssignments: [{ schoolId: SCHOOL, isPrimary: true, role: 'support_staff' }] }),
+      staffRecord('admin_staff', { employmentStatus: 'Terminated' }),
+    ];
+    for (const staff of refused) {
+      await expect(scoped('Staff', undefined, staff).svc.list(SCHOOL, undefined, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+    }
+    const failing = scoped('Staff');
+    failing.identity.getStaffIfExists.mockRejectedValue(new Error('identity down'));
+    await expect(failing.svc.list(SCHOOL, undefined, ctx)).rejects.toMatchObject({ response: { code: 'WHATSAPP_QUEUE_NOT_ALLOWED' } });
+    const elsewherePrimary = staffRecord('teacher', { primarySchoolId: 'other-school', schoolAssignments: [{ schoolId: SCHOOL, isPrimary: false, role: 'admin_staff' }] });
+    expect((await scoped('Staff', undefined, elsewherePrimary).svc.list(SCHOOL, undefined, ctx)).items).toHaveLength(2);
   });
 });

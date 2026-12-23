@@ -28,7 +28,12 @@ function ctx(): ExecutionContext {
 }
 
 describe('PermissionGuard — absence queue roles (#2373)', () => {
-  const identity = { checkPermission: jest.fn().mockResolvedValue({ allowed: false, reason: 'no role grant' }) };
+  const staffAs = (role: string) => ({ staffId: 'st-1', role, employmentStatus: 'active', primarySchoolId: SCHOOL, schoolAssignments: [{ schoolId: SCHOOL, isPrimary: true, role }] });
+  const identity = {
+    checkPermission: jest.fn().mockResolvedValue({ allowed: false, reason: 'no role grant' }),
+    getOwnStaffId: jest.fn(),
+    getStaffIfExists: jest.fn(),
+  };
   const dataScope = { resolveScope: jest.fn() };
   const reflector = new Reflector();
   let roles: string[] | undefined;
@@ -36,6 +41,8 @@ describe('PermissionGuard — absence queue roles (#2373)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    identity.getOwnStaffId.mockResolvedValue({ staffId: 'st-1', failed: false });
+    identity.getStaffIfExists.mockResolvedValue(staffAs('admin_staff'));
     roles = ['Staff', 'Teacher'];
     jest.spyOn(reflector, 'getAllAndOverride').mockImplementation((key: unknown) => {
       if (key === PERMISSION_KEY) return { resource: 'students', action: 'view' };
@@ -67,6 +74,20 @@ describe('PermissionGuard — absence queue roles (#2373)', () => {
     }
     roles = ['Staff'];
     dataScope.resolveScope.mockResolvedValue({ type: 'section', schoolId: SCHOOL, role: 'Teacher' });
+    await expect(guard.canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('with the switch on, lets a Staff member through only when office staff at the school', async () => {
+    flags('on');
+    dataScope.resolveScope.mockResolvedValue({ type: 'school', schoolId: SCHOOL, role: 'Staff' });
+    for (const staffRole of ['contractor', 'it_staff', 'librarian', 'support_staff']) {
+      identity.getStaffIfExists.mockResolvedValue(staffAs(staffRole));
+      await expect(guard.canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
+    }
+    identity.getStaffIfExists.mockResolvedValue(staffAs('admin_staff'));
+    await expect(guard.canActivate(ctx())).resolves.toBe(true);
+    expect(identity.getOwnStaffId).toHaveBeenLastCalledWith('u1', expect.objectContaining({ tenantId: 't1', jwtToken: 'tok' }));
+    identity.getOwnStaffId.mockResolvedValue({ failed: true });
     await expect(guard.canActivate(ctx())).rejects.toBeInstanceOf(ForbiddenException);
   });
 

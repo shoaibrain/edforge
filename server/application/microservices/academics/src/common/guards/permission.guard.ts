@@ -40,7 +40,7 @@ import { SectionStaffAuthorityService } from '../services/section-staff-authorit
 import { PORTAL_TIMETABLE_READ_KEY } from '../decorators/portal-timetable-read.decorator';
 import { DataScopeService } from '../services/data-scope.service';
 import { ABSENCE_QUEUE_ACCESS_KEY } from '../decorators/absence-queue-access.decorator';
-import { academicFlagOn } from '@app/common-utils';
+import { absenceQueueRolesOn, officeStaffAt } from '../../messaging/absence-access';
 
 /** Permission decision cache entry */
 interface PermissionCacheEntry {
@@ -321,23 +321,25 @@ export class PermissionGuard implements CanActivate {
     }
   }
 
-  /** #2373: a refused request on an `@AbsenceQueueAccess()` route, granted with acadAbsenceQueueRoles on to the roles it names. */
+  /** #2373: a refused request on an `@AbsenceQueueAccess()` route, granted with acadAbsenceQueueRoles on to the roles it names; Staff only when office staff. */
   private async absenceQueueGrants(context: ExecutionContext, request: GuardRequest, schoolId: string): Promise<boolean> {
     if (!this.dataScope) return false;
     const roles = this.reflector.getAllAndOverride<readonly string[] | undefined>(ABSENCE_QUEUE_ACCESS_KEY, [context.getHandler(), context.getClass()]);
     if (!roles?.length) return false;
     const user = request.user;
     try {
-      if (!(await academicFlagOn('acadAbsenceQueueRoles', user.tenantId))) return false;
-      const scope = await this.dataScope.resolveScope(user.userId, schoolId, {
+      if (!(await absenceQueueRolesOn(user))) return false;
+      const scopeContext = {
         userId: user.userId,
         tenantId: user.tenantId,
         email: user.email,
         emailVerified: user.emailVerified,
         role: user.globalRole,
         jwtToken: request.headers?.authorization?.replace('Bearer ', '') || '',
-      });
-      return roles.includes(scope.role ?? '');
+      };
+      const scope = await this.dataScope.resolveScope(user.userId, schoolId, scopeContext);
+      if (!roles.includes(scope.role ?? '')) return false;
+      return scope.role !== 'Staff' || await officeStaffAt(this.identityClient, schoolId, scopeContext);
     } catch {
       return false;
     }

@@ -29,7 +29,7 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import { SchoolCalendarService } from '../common/services/school-calendar.service';
 import { AttendancePolicyResolverService } from '../attendance/attendance-policy-resolver.service';
 import { AbsenceRegister } from './absence-register';
-import { absenceAccess, absenceQueueRolesOn, type AbsenceAccess } from './absence-access';
+import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from './absence-access';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -116,8 +116,8 @@ export class AbsenceTextsService {
 
   /** #2373: with acadAbsenceQueueRoles on, the caller's absence-note access at the school (403 when none); undefined when off. */
   private async access(schoolId: string, context: RequestContext, need: 'send' | 'read'): Promise<AbsenceAccess | undefined> {
-    if (!(await absenceQueueRolesOn(context.tenantId))) return undefined;
-    const access = absenceAccess(await this.dataScope.resolveScope(context.userId, schoolId, context));
+    if (!(await absenceQueueRolesOn(context))) return undefined;
+    const access = await absenceAccess(await this.dataScope.resolveScope(context.userId, schoolId, context), () => officeStaffAt(this.identityClient, schoolId, context));
     if (!access || (need === 'send' && !access.send)) {
       throw new ForbiddenException({ code: 'ABSENCE_NOTE_NOT_ALLOWED', message: need === 'send' ? 'Only the school office sends absence notes' : 'You cannot read the school\'s absence notes' });
     }

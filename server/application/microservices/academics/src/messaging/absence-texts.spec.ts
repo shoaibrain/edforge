@@ -21,7 +21,7 @@ const sid = (n: number) => `33333333-0000-4000-8000-${String(n).padStart(12, '0'
 const TEMPLATE = { schoolId: SCHOOL, language: 'ne-NP', body: '{studentFirstName} was absent on {date}.', version: 2, approvedBy: 'head-1', approvedAt: '2026-11-01T00:00:00.000Z' };
 
 type Built = ReturnType<typeof build>;
-function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; template?: any; existing?: any; inScope?: (id: string) => boolean; single?: any } = {}) {
+function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; template?: any; existing?: any; inScope?: (id: string) => boolean; single?: any; staffRole?: string } = {}) {
   const byPrefix = (key: string) => {
     if (key.startsWith('STUDENT#')) return opts.students ?? [];
     if (key.startsWith('SCH_ATTEND#')) return opts.attendance ?? [];
@@ -46,7 +46,12 @@ function build(opts: { students?: any[]; attendance?: any[]; consents?: any[]; t
     checkStudentInScope: jest.fn(async (_s: unknown, id: string) => (opts.inScope ? opts.inScope(id) : true)),
   };
   const audit: any = { commit: jest.fn().mockResolvedValue('committed') };
-  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb)), ddb, audit };
+  const role = opts.staffRole ?? 'admin_staff';
+  const identity: any = {
+    getOwnStaffId: jest.fn().mockResolvedValue({ staffId: 'st-1', failed: false }),
+    getStaffIfExists: jest.fn().mockResolvedValue({ staffId: 'st-1', role, employmentStatus: 'active', primarySchoolId: SCHOOL, schoolAssignments: [{ schoolId: SCHOOL, isPrimary: true, role }] }),
+  };
+  return { svc: new AbsenceTextsService(ddb, dataScope, audit, new SmsWalletService(ddb), identity), ddb, audit, identity };
 }
 
 const guardian = (extra: Record<string, unknown> = {}) => ({ guardianId: 'g-1', relationship: 'mother', firstName: 'A', lastName: 'B', phone: '+977 980-1234567', isPrimary: true, hasPortalAccess: false, canPickup: true, ...extra });
@@ -279,6 +284,24 @@ describe('absence notes with acadAbsenceQueueRoles on (#2373)', () => {
       expect(await code(b.svc.send(body([1], { dryRun: true }), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
       expect(b.audit.commit).not.toHaveBeenCalled();
     }
+  });
+
+  it('a Staff member who is not office staff neither sends nor reads; admin staff send', async () => {
+    on();
+    const existing = { kind: 'guardian_absence', sendId: 'm', schoolId: SCHOOL, date: DATE, template: { language: 'ne-NP', templateVersion: 2 }, recipients: [], counts: { delivered: 0, suppressed: 0, notSent: 0 }, sentAt: 'x', sentBy: 'office-1' };
+    for (const staffRole of ['contractor', 'it_staff', 'librarian', 'support_staff']) {
+      const b = withRegister(as(build({ students: [student(1)], attendance: [absent(1)], existing, staffRole }), 'Staff'), [1]);
+      expect(await code(b.svc.send(body([1]), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.send(body([1], { dryRun: true }), ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.get(SCHOOL, 'm', ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(await code(b.svc.template(SCHOOL, ctx))).toBe('ABSENCE_NOTE_NOT_ALLOWED');
+      expect(b.audit.commit).not.toHaveBeenCalled();
+      expect(b.finalFor).not.toHaveBeenCalled();
+    }
+    const office = withRegister(as(build({ students: [student(1)], attendance: [absent(1)], staffRole: 'admin_staff' }), 'Staff'), [1]);
+    expect((await office.svc.send(body([1]), ctx)).sendId).toBeDefined();
+    expect(office.identity.getOwnStaffId).toHaveBeenCalledWith('head-1', ctx);
+    expect(office.identity.getStaffIfExists).toHaveBeenCalledWith('st-1', ctx);
   });
 
   it('holds back a student whose register is not final and keeps their family off the WhatsApp queue', async () => {

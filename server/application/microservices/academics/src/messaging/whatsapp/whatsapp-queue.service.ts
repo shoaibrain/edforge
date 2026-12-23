@@ -1,10 +1,11 @@
-import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
 import { decodeKey } from '@app/common-utils';
 import { createHash } from 'crypto';
 import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { MarkWhatsappDto, WhatsappQueueDto, WhatsappQueueItemDto } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { DataScopeService } from '../../common/services/data-scope.service';
+import { IdentityClientService } from '../../common/services/identity-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { Guardian, Student } from '../../common/entities/student.entity';
 import type { RequestContext } from '../../common/entities';
@@ -14,7 +15,7 @@ import type { MessageConsentEntity } from '../absence-texts.service';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
 import type { MessagePrefsEntity } from '../prefs/message-prefs.service';
 import type { SystemMessageEntity } from '../system/system-messages.service';
-import { absenceAccess, absenceQueueRolesOn, type AbsenceAccess } from '../absence-access';
+import { absenceAccess, absenceQueueRolesOn, officeStaffAt, type AbsenceAccess } from '../absence-access';
 
 /**
  * #1798 slice 5 — the WhatsApp "next family" tap queue. EdForge never sends a
@@ -115,6 +116,7 @@ export class WhatsappQueueService {
     private readonly ddb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly audit: AcademicAuditService,
+    @Optional() private readonly identityClient?: IdentityClientService,
   ) {}
 
   private async assertTapper(schoolId: string, context: RequestContext): Promise<void> {
@@ -127,11 +129,11 @@ export class WhatsappQueueService {
    * absence-access.ts); off, the tappers do both, as before.
    */
   private async queueAccess(schoolId: string, context: RequestContext, need: 'read' | 'mark'): Promise<NonNullable<AbsenceAccess>> {
-    if (!(await absenceQueueRolesOn(context.tenantId))) {
+    if (!(await absenceQueueRolesOn(context))) {
       await this.assertTapper(schoolId, context);
       return { send: true };
     }
-    const access = absenceAccess(await this.dataScope.resolveScope(context.userId, schoolId, context));
+    const access = await absenceAccess(await this.dataScope.resolveScope(context.userId, schoolId, context), () => officeStaffAt(this.identityClient, schoolId, context));
     if (!access || (need === 'mark' && !access.send)) {
       throw new ForbiddenException({ code: 'WHATSAPP_QUEUE_NOT_ALLOWED', message: need === 'mark' ? 'Only the school office can work the WhatsApp queue' : 'You cannot read the school\'s WhatsApp queue' });
     }
