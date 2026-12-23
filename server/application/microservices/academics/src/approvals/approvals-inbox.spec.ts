@@ -5,6 +5,7 @@ import { Logger } from '@nestjs/common';
 import { ApprovalsInboxService } from './approvals-inbox.service';
 import { ApprovalsController } from './approvals.controller';
 import { IdentityLeaveReader } from './identity-leave-reader';
+import { FinanceApprovalsReader } from './finance-approvals-reader';
 
 const T = 'tenant-1';
 const S = 'school-1';
@@ -20,7 +21,7 @@ const exam = (id: string, over: Record<string, unknown> = {}) => ({
   examId: id, schoolId: S, examName: `Exam ${id}`, academicYearId: 'ay-1', endDate: '2026-12-10', status: 'closed', isActive: true, updatedAt: `2026-12-1${id}T00:00:00Z`, ...over,
 });
 
-function make(opts: { leave?: unknown[] | null | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[]; forms?: unknown[] | Error; finance?: unknown[] | null | Error } = {}) {
+function make(opts: { leave?: unknown[] | string | Error; exams?: unknown[] | Error; canTransition?: boolean; role?: string; studentLeave?: unknown[] | Error; students?: unknown[]; forms?: unknown[] | Error; finance?: unknown[] | string | Error } = {}) {
   const queryGSI = jest.fn(async (_c: unknown, _i: string, pk: string) => {
     if (opts.exams instanceof Error) throw opts.exams;
     return { items: pk === `tenant#${T}#school#${S}` ? opts.exams ?? [] : [], hasMore: false };
@@ -87,8 +88,8 @@ describe('ApprovalsInboxService', () => {
     expect(out.total).toBe(3);
     expect(out.unavailable).toEqual([]);
     expect(out.items[0]).toMatchObject({
-      approve: { method: 'POST', path: '/staff/staff-1/leave/1/approve' },
-      reject: { method: 'POST', path: '/staff/staff-1/leave/1/reject' },
+      approve: { method: 'PATCH', path: '/staff/staff-1/leave/1/approve' },
+      reject: { method: 'PATCH', path: '/staff/staff-1/leave/1/reject' },
       staffLeave: { staffId: 'staff-1', staffName: 'Teacher 1', leaveType: 'sick', startDate: '2026-12-20', endDate: '2026-12-21', totalDays: 2 },
     });
     expect(out.items[1]).toMatchObject({ approve: { method: 'PATCH', path: `/academics/exams/2/status?schoolId=${S}`, body: { targetStatus: 'published' } } });
@@ -111,17 +112,37 @@ describe('ApprovalsInboxService', () => {
     expect(passed).toMatchObject({ tenantId: T, jwtToken: 'jwt' });
   });
 
-  it('identity refusing the caller leaves leave out without marking it unavailable', async () => {
-    const { svc } = make({ leave: null, exams: [exam('2')] });
+  it('identity refusing the caller marks staff leave not for this caller, not unavailable and not a read 0', async () => {
+    const { svc } = make({ leave: 'not_for_caller', exams: [exam('2')] });
     const out = await svc.inbox(S, ctx());
-    expect(out.counts.staff_leave).toBe(0);
+    expect(out.items.some((i) => i.kind === 'staff_leave')).toBe(false);
+    expect(out.notForCaller).toEqual(['staff_leave']);
     expect(out.unavailable).toEqual([]);
+    expect(out.switchedOff).not.toContain('staff_leave');
+  });
+
+  it('every kind that was read is in none of the three lists, so its count is true', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on', acadStudentLeave: 'on', acadGuardianForms: 'on' } });
+    const { svc } = make();
+    const out = await svc.inbox(S, ctx());
+    expect(out.counts).toEqual({ staff_leave: 0, results_publish: 0, student_leave: 0, guardian_form: 0, finance: 0 });
+    expect([out.unavailable, out.notForCaller, out.switchedOff]).toEqual([[], [], []]);
+  });
+
+  it('a kind is in one list only, and the lists name every kind not read', async () => {
+    const { svc } = make({ leave: new Error('identity down'), canTransition: false, finance: 'switched_off', role: 'Accountant' });
+    const out = await svc.inbox(S, ctx());
+    expect(out.unavailable).toEqual(['staff_leave']);
+    expect(out.notForCaller).toEqual(['results_publish']);
+    expect(out.switchedOff).toEqual(['student_leave', 'guardian_form', 'finance']);
+    expect(out.total).toBe(0);
   });
 
   it('without exams:transition at the school there are no results items and no exam read', async () => {
     const { svc, identity, queryGSI } = make({ exams: [exam('2')], canTransition: false });
     const out = await svc.inbox(S, ctx());
     expect(out.counts.results_publish).toBe(0);
+    expect(out.notForCaller).toEqual(['results_publish']);
     expect(identity.checkPermission).toHaveBeenCalledWith('u-1', 'exams', 'transition', S, expect.objectContaining({ tenantId: T }));
     expect(queryGSI).not.toHaveBeenCalled();
   });
@@ -156,14 +177,44 @@ describe('IdentityLeaveReader', () => {
     expect(http.get).toHaveBeenCalledWith(expect.stringMatching(/\/schools\/school-1\/leave$/), { params: { status: 'pending', from: '2026-10-01', to: '2026-12-31' } }, expect.objectContaining({ tenantId: T, jwtToken: 'jwt', userRole: 'Principal' }));
   });
 
-  it.each([403, 404])('identity %s means the caller may not see it: null', async (status) => {
-    const http = { get: jest.fn().mockRejectedValue({ response: { status } }) };
-    await expect(new IdentityLeaveReader(http as never).pending(S, 'a', 'b', ctx())).resolves.toBeNull();
+  it('identity 403 means the caller\'s role does not read school leave: not_for_caller', async () => {
+    const http = { get: jest.fn().mockRejectedValue({ response: { status: 403 } }) };
+    await expect(new IdentityLeaveReader(http as never).pending(S, 'a', 'b', ctx())).resolves.toBe('not_for_caller');
   });
 
-  it('any other failure throws, so the inbox marks leave unavailable', async () => {
-    const http = { get: jest.fn().mockRejectedValue({ response: { status: 503 } }) };
+  it.each([404, 500, 503, undefined])('identity %s throws, so the inbox marks leave unavailable', async (status) => {
+    const http = { get: jest.fn().mockRejectedValue(status ? { response: { status } } : new Error('socket hang up')) };
     await expect(new IdentityLeaveReader(http as never).pending(S, 'a', 'b', ctx())).rejects.toBeDefined();
+  });
+});
+
+describe('FinanceApprovalsReader', () => {
+  const read = (http: unknown) => new FinanceApprovalsReader(http as never).waiting(S, ctx());
+
+  it('reads the school approvals with the caller\'s token', async () => {
+    const http = { get: jest.fn().mockResolvedValue({ data: { items: [{ kind: 'refund', id: 'r-1' }] } }) };
+    await expect(read(http)).resolves.toEqual([{ kind: 'refund', id: 'r-1' }]);
+    expect(http.get).toHaveBeenCalledWith(expect.stringMatching(/\/finance\/schools\/school-1\/approvals$/), {}, expect.objectContaining({ tenantId: T, jwtToken: 'jwt' }));
+  });
+
+  it('finance 403 (not finance staff here) is not_for_caller', async () => {
+    const http = { get: jest.fn().mockRejectedValue({ response: { status: 403, data: { code: 'FINANCE_STAFF_REQUIRED' } } }) };
+    await expect(read(http)).resolves.toBe('not_for_caller');
+  });
+
+  it('finance 404 FEATURE_DISABLED (finApprovalsRead off) is switched_off', async () => {
+    const http = { get: jest.fn().mockRejectedValue({ response: { status: 404, data: { code: 'FEATURE_DISABLED', message: 'Cannot find resource' } } }) };
+    await expect(read(http)).resolves.toBe('switched_off');
+  });
+
+  it.each([
+    ['a 404 with another code', { response: { status: 404, data: { code: 'SCHOOL_NOT_FOUND' } } }],
+    ['a 404 with no body', { response: { status: 404 } }],
+    ['a 503', { response: { status: 503 } }],
+    ['no response', new Error('timeout')],
+  ])('%s throws, so the inbox marks finance unavailable', async (_l, err) => {
+    const http = { get: jest.fn().mockRejectedValue(err) };
+    await expect(read(http)).rejects.toBeDefined();
   });
 });
 
@@ -189,12 +240,13 @@ describe('ApprovalsController', () => {
     });
     const flagsOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on', acadStudentLeave: 'on' } }); };
 
-    it('student leave off: nothing read, count 0, not unavailable', async () => {
+    it('student leave off: nothing read, marked switched off, not unavailable', async () => {
       process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadApprovalsInbox: 'on' } });
       const { svc, studentLeaves } = make({ studentLeave: [SL('1')] });
       const out = await svc.inbox(S, ctx());
       expect(studentLeaves.queue).not.toHaveBeenCalled();
       expect(out.counts.student_leave).toBe(0);
+      expect(out.switchedOff).toContain('student_leave');
       expect(out.unavailable).toEqual([]);
     });
 
@@ -221,6 +273,7 @@ describe('ApprovalsController', () => {
       const out = await svc.inbox(S, ctx({ role }));
       expect(studentLeaves.queue).not.toHaveBeenCalled();
       expect(out.counts.student_leave).toBe(0);
+      expect(out.notForCaller).toContain('student_leave');
     });
 
     it('a teacher gets the queue scoped by the leave service (their own students)', async () => {
@@ -253,6 +306,7 @@ describe('ApprovalsController', () => {
       const out = await svc.inbox(S, ctx());
       expect(forms.list).not.toHaveBeenCalled();
       expect(out.counts.guardian_form).toBe(0);
+      expect(out.switchedOff).toContain('guardian_form');
     });
 
     it('lists published forms past their due date with the close PATCH and the answers route', async () => {
@@ -275,6 +329,7 @@ describe('ApprovalsController', () => {
       const out = await svc.inbox(S, ctx({ role }));
       expect(forms.list).not.toHaveBeenCalled();
       expect(out.counts.guardian_form).toBe(0);
+      expect(out.notForCaller).toContain('guardian_form');
     });
 
     it('office Staff may close forms, so they see them', async () => {
@@ -320,11 +375,28 @@ describe('ApprovalsController', () => {
       expect(out.items.filter((i) => i.kind === 'finance').map((i) => [i.id, i.reject])).toEqual([['3', undefined]]);
     });
 
-    it('finance refusing the caller or the switch being off leaves it empty, not unavailable', async () => {
-      const { svc } = make({ finance: null });
+    it('finance refusing the caller (a teacher and money) marks finance not for this caller', async () => {
+      const { svc } = make({ finance: 'not_for_caller', role: 'Teacher' });
+      const out = await svc.inbox(S, ctx());
+      expect(out.items.some((i) => i.kind === 'finance')).toBe(false);
+      expect(out.notForCaller).toContain('finance');
+      expect(out.unavailable).toEqual([]);
+      expect(out.switchedOff).not.toContain('finance');
+    });
+
+    it('finance read switched off marks finance switched off, not a read 0', async () => {
+      const { svc } = make({ finance: 'switched_off' });
+      const out = await svc.inbox(S, ctx());
+      expect(out.switchedOff).toContain('finance');
+      expect(out.notForCaller).not.toContain('finance');
+      expect(out.unavailable).toEqual([]);
+    });
+
+    it('finance answering an empty list is a true 0: in no list', async () => {
+      const { svc } = make({ finance: [] });
       const out = await svc.inbox(S, ctx());
       expect(out.counts.finance).toBe(0);
-      expect(out.unavailable).toEqual([]);
+      expect([...out.unavailable, ...(out.notForCaller ?? []), ...(out.switchedOff ?? [])]).not.toContain('finance');
     });
 
     it('a failed finance read marks finance unavailable', async () => {

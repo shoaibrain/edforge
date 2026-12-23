@@ -93,6 +93,7 @@ function makeService(opts: {
   const dataScopeService: Mocks = {
     resolveScope: jest.fn().mockResolvedValue({ type: 'school', schoolId: 'school-1' }),
     isStudentInScope: jest.fn().mockReturnValue(true),
+    checkStudentInScope: jest.fn().mockResolvedValue(true),
   };
   const enrollmentService: Mocks = {
     getStudentEnrollmentHistory: jest.fn().mockResolvedValue([currentEnrollmentDto]),

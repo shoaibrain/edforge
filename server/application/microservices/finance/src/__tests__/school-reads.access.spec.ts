@@ -42,7 +42,7 @@ const routes = GUARDED.flatMap(([controller, names]) =>
     .map((r) => ({ ...r, controller, label: `${controller.name}.${r.name} (${r.method} ${r.path})` })),
 );
 
-const VP_ACTIONS = new Set(['view', 'create', 'edit']);
+const VP_ACTIONS = new Set(['view']);
 const staffGuard = new Map([[FinanceStaffGuard as any, (_r: any, identity: any) => new FinanceStaffGuard(identity)]]);
 
 describe('FIN-1.3 school-wide finance reads are finance-staff only', () => {

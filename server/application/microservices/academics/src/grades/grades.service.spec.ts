@@ -657,7 +657,7 @@ describe('GradesService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockGrade());
       mockDynamoDBClient.updateItem.mockResolvedValue(makeMockGrade({ isFinal: true }));
 
-      const result = await service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext);
+      const result = await service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext, 'school-001');
 
       expect(result.isFinal).toBe(true);
       expect(mockDynamoDBClient.updateItem).toHaveBeenCalledWith(
@@ -673,7 +673,7 @@ describe('GradesService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue(null);
 
       await expect(
-        service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext),
+        service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext, 'school-001'),
       ).rejects.toThrow(NotFoundException);
     });
 
@@ -681,7 +681,7 @@ describe('GradesService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockGrade({ isFinal: true }));
 
       await expect(
-        service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext),
+        service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext, 'school-001'),
       ).rejects.toThrow(ConflictException);
     });
 
@@ -689,7 +689,7 @@ describe('GradesService', () => {
       mockDynamoDBClient.getItem.mockResolvedValue(makeMockGrade());
       mockDynamoDBClient.updateItem.mockResolvedValue(makeMockGrade({ isFinal: true }));
 
-      await service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext);
+      await service.finalizeGrade('student-001', 'course-001', 'term-Q1', mockContext, 'school-001');
 
       expect(mockEventsService.publishGradeFinalized).toHaveBeenCalledWith(
         'tenant-001',

@@ -89,6 +89,7 @@ import { AdmitCardsController, IdCardsController, InvigilationRosterController, 
 import { InvigilationRosterService } from '../issued-documents/invigilation-roster.service';
 import { SeatPlanService } from '../issued-documents/seat-plan.service';
 import { AdmitCardsService } from '../issued-documents/admit-cards.service';
+import { CardCheckService } from '../issued-documents/card-check.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service';
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
@@ -959,8 +960,15 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the admit cards service and the timetable it reads (#1782)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', AdmitCardsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdCardsService, IssuedDocumentsService, ExamProgressService]);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdCardsService, IssuedDocumentsService, ExamProgressService, CardCheckService]);
       for (const dep of [...deps, ...(Reflect.getMetadata('design:paramtypes', ExamProgressService) as unknown[])]) expect(providers).toContain(dep);
+    });
+
+    it('IssuedDocumentsModule provides every dependency of the card check codes (#2386)', () => {
+      const providers = getModuleProviders(IssuedDocumentsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', CardCheckService);
+      expect(deps).toEqual([DynamoDBClientService, DocVerifyIndexService]);
+      for (const dep of [CardCheckService, ...deps]) expect(providers).toContain(dep);
     });
 
     it('IssuedDocumentsModule provides every dependency of the seat plan service (#1782)', () => {
@@ -980,7 +988,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
     it('IssuedDocumentsModule provides every dependency of the ID cards service (#1858 B6)', () => {
       const providers = getModuleProviders(IssuedDocumentsModule);
       const deps: unknown[] = Reflect.getMetadata('design:paramtypes', IdCardsService);
-      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, IssuedDocumentsService]);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, DocumentObjectStorage, AcademicAuditService, IdentityClientService, IssuedDocumentsService, CardCheckService]);
       for (const dep of deps) {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);
