@@ -16,6 +16,7 @@ import { principalSignatureOf } from '../core/school-paper';
 import { pickFontFamily, type ImageSource } from '../core/fonts';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS } from '../core/theme';
+import { VerifyQr } from '../components/VerifyQr';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
 
 const MM = 72 / 25.4;
@@ -38,6 +39,9 @@ export interface IdCardData {
   guardianPhone?: string;
   /** JPEG or PNG bytes, or a URL; a placeholder box when absent. */
   photoSrc?: ImageSource;
+  /** #2386 — the public check address; the back prints its QR code and the card number. */
+  verifyUrl?: string;
+  cardNumber?: string;
 }
 
 export interface IdCardDocumentData {
@@ -68,6 +72,7 @@ const styles = StyleSheet.create({
   backTitle: { fontSize: 7, fontWeight: 'bold', marginBottom: 4, color: DEFAULT_COLORS.text },
   backText: { fontSize: 6.5, color: DEFAULT_COLORS.text, marginBottom: 2 },
   spacer: { flex: 1 },
+  check: { alignItems: 'center' },
   signature: { alignItems: 'center', marginTop: 6 },
   signatureImage: { height: 18, objectFit: 'contain' },
   signatureLine: { borderTopWidth: 0.5, borderColor: DEFAULT_COLORS.borderStrong, width: 70, marginBottom: 1 },
@@ -135,6 +140,12 @@ function Back({ card, data, template, branding, lang, fill }: { card: IdCardData
         {address.map((line) => <Text key={line} style={[styles.backText, font(line)]}>{toPrintable(line)}</Text>)}
         {branding.phone && <Text style={[styles.backText, font(branding.phone)]}>{toPrintable(branding.phone)}</Text>}
         <View style={styles.spacer} />
+        {card.verifyUrl && (
+          <View style={styles.check}>
+            <VerifyQr url={card.verifyUrl} size={40} lang={lang} />
+            {card.cardNumber && <Text style={[styles.backText, font(label('cardNumber', lang))]}>{`${label('cardNumber', lang)} ${card.cardNumber}`}</Text>}
+          </View>
+        )}
         <View style={styles.signature}>
           {signature && <Image style={styles.signatureImage} src={signature} />}
           <View style={styles.signatureLine} />
