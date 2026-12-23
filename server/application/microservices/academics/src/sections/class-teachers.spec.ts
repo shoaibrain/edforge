@@ -64,6 +64,10 @@ function make(rows: any[], currentYear: string | null = 'y2') {
 }
 
 describe('SectionsService.listClassTeachers', () => {
+  const flags = (academics: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics }); };
+  beforeEach(() => flags({ acadClassTeacherRead: 'on' }));
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+
   const rows = [
     room('now', { academicYearId: 'y2', primaryTeacherId: 't1' }),
     room('now-b', { academicYearId: 'y2', sectionNumber: 'B', primaryTeacherId: 't2' }),
@@ -71,6 +75,18 @@ describe('SectionsService.listClassTeachers', () => {
     room('deleted', { academicYearId: 'y2', sectionNumber: 'D', isActive: false, primaryTeacherId: 't1' }),
     room('last-year', { academicYearId: 'y1', sectionNumber: 'E', primaryTeacherId: 't1' }),
   ];
+
+  it('is a 404 that reads nothing until the flag is on for the tenant', async () => {
+    const { service, queryGSI, identity } = make(rows);
+    for (const off of [{}, { acadClassTeacherRead: 'warn' }, { acadClassTeacherRead: 'on', 'acadClassTeacherRead@tenant:t': 'off' }]) {
+      flags(off as Record<string, string>);
+      await expect(service.listClassTeachers('s', ctx)).rejects.toMatchObject({ status: 404, response: { code: 'CLASS_TEACHER_READ_DISABLED' } });
+    }
+    expect(queryGSI).not.toHaveBeenCalled();
+    expect(identity.getCurrentAcademicYear).not.toHaveBeenCalled();
+    flags({ 'acadClassTeacherRead@tenant:t': 'on' });
+    await expect(service.listClassTeachers('s', ctx)).resolves.toMatchObject({ academicYearId: 'y2' });
+  });
 
   it('reads the current year and leaves out closed and deleted classrooms', async () => {
     const { service, queryGSI } = make(rows);

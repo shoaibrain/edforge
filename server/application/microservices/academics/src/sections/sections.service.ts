@@ -14,7 +14,7 @@
  */
 
 import {
-  decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
+  academicFlagOn, decodeKey, encodeKey, gsiItemKey, gsiKeyNames, localIsoDate, matchesSearch, queryEveryPage, queryMatches, searchTerm,
 } from '@app/common-utils';
 import {
   Injectable,
@@ -431,13 +431,17 @@ export class SectionsService {
   /**
    * #2376: who is class teacher of which classes in a school year (the current
    * one unless named). School-wide on purpose: staff read it about colleagues,
-   * so a Teacher's section scope does not narrow it.
+   * so a Teacher's section scope does not narrow it. Off (404) until
+   * `acadClassTeacherRead` is on.
    */
   async listClassTeachers(
     schoolId: string,
     context: RequestContext,
     filters: { academicYearId?: string; staffId?: string } = {},
   ): Promise<{ academicYearId: string | null; items: ClassTeacherItem[] }> {
+    if (!(await academicFlagOn('acadClassTeacherRead', context.tenantId))) {
+      throw new NotFoundException({ code: 'CLASS_TEACHER_READ_DISABLED', message: 'The class teacher list is not turned on for this school', meta: { flag: 'acadClassTeacherRead' } });
+    }
     const academicYearId = filters.academicYearId
       ?? (await this.identityClient.getCurrentAcademicYear(schoolId, context))?.yearId;
     if (!academicYearId) return { academicYearId: null, items: [] };
