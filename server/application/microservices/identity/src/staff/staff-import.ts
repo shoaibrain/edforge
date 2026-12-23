@@ -22,6 +22,8 @@ const ROLE_ALIASES: Record<string, string> = {
   accountant: 'admin_staff',
   support: 'support_staff',
   it: 'it_staff',
+  bus_aide: 'transport_crew',
+  transport_crew: 'transport_crew',
 };
 
 const GENDER_ALIASES: Record<string, string> = { m: 'male', f: 'female' };

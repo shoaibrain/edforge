@@ -151,6 +151,7 @@ function mapRoleToEdFi(role: string): string {
     'admin_staff': 'uri://ed-fi.org/StaffClassificationDescriptor#School Administrative Support Staff',
     'support_staff': 'uri://ed-fi.org/StaffClassificationDescriptor#Support Services Staff',
     'it_staff': 'uri://ed-fi.org/StaffClassificationDescriptor#Support Services Staff',
+    'transport_crew': 'uri://ed-fi.org/StaffClassificationDescriptor#Support Services Staff',
     'substitute': 'uri://ed-fi.org/StaffClassificationDescriptor#Substitute Teacher',
     'contractor': 'uri://ed-fi.org/StaffClassificationDescriptor#Other',
   };
@@ -272,6 +273,7 @@ function mapRoleToProgramAssignment(role: string): string {
     'admin_staff': 'uri://ed-fi.org/ProgramAssignmentDescriptor#Other',
     'support_staff': 'uri://ed-fi.org/ProgramAssignmentDescriptor#Other',
     'it_staff': 'uri://ed-fi.org/ProgramAssignmentDescriptor#Other',
+    'transport_crew': 'uri://ed-fi.org/ProgramAssignmentDescriptor#Other',
     'substitute': 'uri://ed-fi.org/ProgramAssignmentDescriptor#Regular Education',
     'contractor': 'uri://ed-fi.org/ProgramAssignmentDescriptor#Other',
   };
