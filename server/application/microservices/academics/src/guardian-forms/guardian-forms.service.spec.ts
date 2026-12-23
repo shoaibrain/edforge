@@ -227,4 +227,60 @@ describe('GuardianFormsService (#1778)', () => {
     const out = await setup(guardianScope, { form: form(), responses: [response(CHILD)] }).service.getResponse(SCHOOL, FORM, CHILD, ctx('Parent'));
     expect(out.answers).toEqual({ consent: true });
   });
+
+  describe('a teacher writes forms for their own classrooms (#2423)', () => {
+    const teacherOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadGuardianForms: 'on', acadTeacherNotices: 'on' } }); };
+    const own = { ...draft, sectionIds: [SECTION] };
+    const mine = (over: Partial<GuardianFormEntity> = {}) => form({ sectionIds: [SECTION], createdBy: 'teacher-1', ...over });
+
+    it('stays refused while acadTeacherNotices is off', async () => {
+      await expect(setup(teacherScope).service.create(SCHOOL, own, ctx('Teacher', 'teacher-1'))).rejects.toMatchObject({ response: { code: 'FORM_MANAGERS_ONLY' } });
+    });
+
+    it('writes a form for their own classroom', async () => {
+      teacherOn();
+      const { service, audit } = setup(teacherScope);
+      const out = await service.create(SCHOOL, own, ctx('Teacher', 'teacher-1'));
+      expect(out).toMatchObject({ sectionIds: [SECTION] });
+      expect(audit.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['the whole school', draft],
+      ['a grade', { ...draft, sectionIds: [SECTION], gradeLevels: ['5'] }],
+      ['a classroom they do not teach', { ...draft, sectionIds: [OTHER] }],
+    ])('refuses %s', async (_label, body) => {
+      teacherOn();
+      const { service, audit } = setup(teacherScope);
+      await expect(service.create(SCHOOL, body as never, ctx('Teacher', 'teacher-1'))).rejects.toMatchObject({ response: { code: 'FORM_TEACHER_OWN_CLASSES_ONLY' } });
+      expect(audit.commit).not.toHaveBeenCalled();
+    });
+
+    it('edits only their own form and cannot widen it', async () => {
+      teacherOn();
+      expect((await setup(teacherScope, { form: mine() }).service.update(SCHOOL, FORM, { action: 'close', version: 1 }, ctx('Teacher', 'teacher-1'))).status).toBe('closed');
+      await expect(setup(teacherScope, { form: form() }).service.update(SCHOOL, FORM, { action: 'close', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'FORM_TEACHER_OWN_ONLY' } });
+      await expect(setup(teacherScope, { form: form({ status: 'draft' }) }).service.update(SCHOOL, FORM, { title: 'x', version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toBeInstanceOf(NotFoundException);
+      await expect(setup(teacherScope, { form: mine({ status: 'draft' }) }).service.update(SCHOOL, FORM, { sectionIds: null, version: 1 }, ctx('Teacher', 'teacher-1')))
+        .rejects.toMatchObject({ response: { code: 'FORM_TEACHER_OWN_CLASSES_ONLY' } });
+    });
+
+    it('sees their own drafts, not another author\'s', async () => {
+      teacherOn();
+      expect((await setup(teacherScope, { form: mine({ status: 'draft' }) }).service.get(SCHOOL, FORM, ctx('Teacher', 'teacher-1'))).status).toBe('draft');
+      await expect(setup(teacherScope, { form: form({ status: 'draft' }) }).service.get(SCHOOL, FORM, ctx('Teacher', 'teacher-1'))).rejects.toBeInstanceOf(NotFoundException);
+      const listed = await setup(teacherScope, { form: mine({ status: 'draft' }) }).service.list({ schoolId: SCHOOL }, ctx('Teacher', 'teacher-1'));
+      expect(listed.items).toHaveLength(1);
+      expect((await setup(teacherScope, { form: form({ status: 'draft' }) }).service.list({ schoolId: SCHOOL }, ctx('Teacher', 'teacher-1'))).items).toHaveLength(0);
+    });
+
+    it('still reads answers of their own students only', async () => {
+      teacherOn();
+      const out = await setup(teacherScope, { form: mine(), responses: [response(CHILD), response(OTHER)] })
+        .service.listResponses(SCHOOL, FORM, { schoolId: SCHOOL, state: 'answered', limit: 50 }, ctx('Teacher', 'teacher-1'));
+      expect(out.items.map((r) => r.studentId)).toEqual([CHILD]);
+    });
+  });
 });
