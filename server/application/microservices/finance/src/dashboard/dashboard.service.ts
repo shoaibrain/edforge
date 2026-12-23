@@ -30,6 +30,8 @@ import { calendarMonthOf, type CalendarSystem } from '../invoices/invoice-totals
 import { dailyCollections, type DailyCollection } from './daily-collections';
 import { lastYearSameDate, type LastYearSameDate } from './last-year-same-date';
 import { addDraftRun, sortDraftRuns, type DraftRun, type DraftRunTally } from './draft-runs';
+import { addToSection, sectionRows, type SectionBreakdown, type SectionTally } from './by-section';
+import { financeFlagOn } from '../common/flags/finance-flags';
 
 /** W1C-2.3 (#1552 Phase 1) — today's collected cash in the school's timezone. */
 export interface CashTodaySummary {
@@ -238,6 +240,16 @@ export interface DashboardSummary {
   cashToday: CashTodaySummary;
   paymentsByGateway: Record<string, number>;
   byGradeLevel: GradeLevelBreakdown[];
+  /**
+   * #2365 — `byGradeLevel` split by the student's class section, from the same
+   * invoices, in paisa: each grade's rows add up exactly to its `byGradeLevel`
+   * row, and all rows to `totalInvoiced`, `collectedOnBills` and `outstanding`
+   * (drafts excluded). `section: null` holds what has no section. Present only
+   * with flag `finOwedBySection` on and the sections readable.
+   */
+  bySection?: SectionBreakdown[];
+  /** #2365 — the academic year whose class sections `bySection` uses. */
+  bySectionYear?: { academicYearId: string; academicYear: string };
   byFeeType: FeeTypeBreakdown[];
   /** Σ net amount of the payments counted in `paymentsByGateway` (completed and partially refunded, net of refunds), by the same gateway keys; sums to `totalCollected`. */
   paymentsByGatewayAmount: Record<string, number>;
@@ -327,7 +339,8 @@ export class DashboardService {
     // opted back in.
     const includeDrafts = filters.excludeDrafts === false;
     filters = await this.resolvePeriod(schoolId, context, filters);
-    const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}`;
+    const bySectionOn = await financeFlagOn('finOwedBySection', context.tenantId).catch(() => false);
+    const cacheKey = `${context.tenantId}:${schoolId}:${filters.from || ''}:${filters.to || ''}:${filters.academicYear || ''}:${includeDrafts}:${bySectionOn}`;
     const cached = this.cache.get(cacheKey);
 
     if (cached && cached.expiresAt > Date.now()) {
@@ -350,6 +363,7 @@ export class DashboardService {
     // Day boundaries for aging, the account counts and the months are the school's day.
     const tz = timeZone || 'UTC';
     const todayLocal = localIsoDate(tz);
+    const sectionLookup = bySectionOn ? await this.classSections(schoolId, context, filters, todayLocal) : null;
     const allInvoices = invoiceRead.items;
     const allPayments = paymentRead.items;
     const activeAgreementRows = agreementRead.items;
@@ -399,9 +413,9 @@ export class DashboardService {
       written_off: 0,
     };
 
-    let totalInvoiced = 0;
-    let invoiceCollected = 0;
-    let outstanding = 0;
+    let invoicedPaisa = 0;
+    let invoiceCollectedPaisa = 0;
+    let outstandingPaisa = 0;
     let overdue = 0;
     let pastDuePartialCount = 0;
     let pastDuePartialAmount = 0;
@@ -425,7 +439,9 @@ export class DashboardService {
     }
 
     // Grade-level and fee-type breakdowns
+    // Amounts in paisa until the output is built.
     const gradeMap = new Map<string, GradeLevelBreakdown>();
+    const sectionMap = new Map<string, SectionTally>();
     const feeTypeMap = new Map<string, FeeTypeBreakdown>();
 
     // Aging buckets: current, 1-30, 31-60, 61-90, 90+
@@ -465,8 +481,8 @@ export class DashboardService {
         // headline invoiced/outstanding figures only (never overdue, never
         // the breakdowns/aging/monthly, which stay issued-and-later).
         if (includeDrafts) {
-          totalInvoiced += inv.grandTotal;
-          outstanding += inv.amountDue;
+          invoicedPaisa += toPaisa(inv.grandTotal ?? 0);
+          outstandingPaisa += toPaisa(inv.amountDue ?? 0);
         }
       }
 
@@ -488,28 +504,34 @@ export class DashboardService {
 
       // Only count issued/active invoices for financial totals
       if (isActive) {
-        totalInvoiced += netCharge;
-        invoiceCollected += inv.amountPaid;
+        // #2365: one set of paisa amounts feeds the headline, the grade rows
+        // and the section rows, so the three agree to the cent.
+        const billedPaisa = toPaisa(netCharge);
+        const paidPaisa = toPaisa(inv.amountPaid ?? 0);
+        const owedPaisa = inv.status !== 'paid' ? toPaisa(inv.amountDue ?? 0) : 0;
+        invoicedPaisa += billedPaisa;
+        invoiceCollectedPaisa += paidPaisa;
+        outstandingPaisa += owedPaisa;
 
         if (isOverdueOn(inv, todayLocal)) {
           overdue += inv.amountDue;
         }
-        if (inv.status !== 'paid') {
-          outstanding += inv.amountDue;
-        }
-      }
 
-      // S3-T3: Grade-level breakdown
-      if (isActive) {
-        const grade = (inv as any).gradeLevel || 'Unknown';
+        // S3-T3: Grade-level breakdown
+        const grade = inv.gradeLevel || 'Unknown';
         const existing = gradeMap.get(grade) || {
           gradeLevel: grade, invoiceCount: 0, totalInvoiced: 0, totalCollected: 0, outstanding: 0,
         };
         existing.invoiceCount++;
-        existing.totalInvoiced += netCharge;
-        existing.totalCollected += inv.amountPaid;
-        if (inv.status !== 'paid') existing.outstanding += inv.amountDue;
+        existing.totalInvoiced += billedPaisa;
+        existing.totalCollected += paidPaisa;
+        existing.outstanding += owedPaisa;
         gradeMap.set(grade, existing);
+
+        if (sectionLookup) {
+          const section = inv.academicYear === sectionLookup.year.name ? sectionLookup.sections.get(inv.studentId) ?? null : null;
+          addToSection(sectionMap, grade, section, { invoicedPaisa: billedPaisa, collectedPaisa: paidPaisa, outstandingPaisa: owedPaisa });
+        }
       }
 
       // S3-T4: Fee-type breakdown (from line items)
@@ -558,6 +580,9 @@ export class DashboardService {
     }
 
     // #1794: collected on bills ÷ billed; null (not 0) when nothing is billed.
+    const totalInvoiced = fromPaisa(invoicedPaisa);
+    const invoiceCollected = fromPaisa(invoiceCollectedPaisa);
+    const outstanding = fromPaisa(outstandingPaisa);
     const collectionRate = collectionRateOf(invoiceCollected, totalInvoiced);
 
     // Compute payment aggregates by gateway (count and amount per gateway)
@@ -754,11 +779,15 @@ export class DashboardService {
       byGradeLevel: [...gradeMap.values()]
         .map(g => ({
           ...g,
-          totalInvoiced: roundMoney(g.totalInvoiced),
-          totalCollected: roundMoney(g.totalCollected),
-          outstanding: roundMoney(g.outstanding),
+          totalInvoiced: fromPaisa(g.totalInvoiced),
+          totalCollected: fromPaisa(g.totalCollected),
+          outstanding: fromPaisa(g.outstanding),
         }))
         .sort((a, b) => a.gradeLevel.localeCompare(b.gradeLevel)),
+      ...(sectionLookup ? {
+        bySection: sectionRows(sectionMap),
+        bySectionYear: { academicYearId: sectionLookup.year.yearId, academicYear: sectionLookup.year.name },
+      } : {}),
       byFeeType: [...feeTypeMap.values()]
         .map(f => ({
           ...f,
@@ -856,6 +885,29 @@ export class DashboardService {
       }
     }
     return out;
+  }
+
+  /**
+   * #2365 — the class sections `bySection` uses: those of the year asked
+   * (`academicYearId`, else the `academicYear` label), else the year holding
+   * today. Null, and `bySection` left out, when no year resolves or the
+   * sections cannot be read whole.
+   */
+  private async classSections(
+    schoolId: string,
+    context: RequestContext,
+    filters: DashboardFilters,
+    today: string,
+  ): Promise<{ year: AcademicYearRow; sections: Map<string, string> } | null> {
+    const years = await this.academicYears(schoolId, context);
+    const year = filters.academicYearId
+      ? years?.find((y) => y.yearId === filters.academicYearId)
+      : filters.academicYear
+        ? years?.find((y) => y.name === filters.academicYear)
+        : years?.find((y) => !!y.startDate && !!y.endDate && y.startDate.slice(0, 10) <= today && today <= y.endDate.slice(0, 10));
+    if (!year || !this.identityClient) return null;
+    const sections = await this.identityClient.getStudentClassSections(schoolId, year.yearId, context).catch(() => null);
+    return sections ? { year, sections } : null;
   }
 
   /** The school's academic years, or null when they cannot be read: the comparison is left out, never the summary. */
