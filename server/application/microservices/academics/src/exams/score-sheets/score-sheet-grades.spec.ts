@@ -87,7 +87,7 @@ async function runEverySheetToLocked(): Promise<void> {
   for (const sheet of sheets) {
     const ref = { examCourseId: sheet.examCourseId, sectionId: sheet.sectionId, part: sheet.part };
     await svc.sheets.transition(EXAM, S, 'submit', { ...ref, expectedVersion: 0, acknowledgeMissing: true }, ctx('vp'));
-    await svc.sheets.transition(EXAM, S, 'check', { ...ref, expectedVersion: 1 }, ctx('vp'));
+    await svc.sheets.transition(EXAM, S, 'check', { ...ref, expectedVersion: 1 }, ctx('vp2'));
     await svc.sheets.transition(EXAM, S, 'lock', { ...ref, expectedVersion: 2 }, ctx('principal'));
   }
   expect((await svc.sheets.list(EXAM, S, ctx('admin'))).items.every((i) => i.state === 'locked')).toBe(true);

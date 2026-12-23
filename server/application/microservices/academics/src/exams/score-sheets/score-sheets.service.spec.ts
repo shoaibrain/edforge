@@ -188,6 +188,50 @@ describe('#2380 roles on the service', () => {
   });
 });
 
+describe('#2380 four eyes: whoever submitted a sheet does not check or return it', () => {
+  it('a vice principal who submitted is refused check and return (403 SCORE_SHEET_SELF_CHECK); another vice principal checks', async () => {
+    await fillA();
+    await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('vp'));
+    for (const action of ['check', 'return'] as const) {
+      const err = await errorOf(svc.sheets.transition(EXAM, S, action, ref({ expectedVersion: 1, note: 'n' }), ctx('vp')));
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toMatchObject({ errorCode: 'SCORE_SHEET_SELF_CHECK', code: 'SCORE_SHEET_SELF_CHECK', meta: { action, submittedBy: users.vp } });
+    }
+    expect(table.get(ScoreSheetKeys.sheet(EXAM, MATH, SEC_A, 'whole'))).toMatchObject({ state: 'submitted', version: 1 });
+    await expect(svc.sheets.transition(EXAM, S, 'check', ref({ expectedVersion: 1 }), ctx('vp2'))).resolves.toMatchObject({ state: 'checked', checkedBy: users.vp2, submittedBy: users.vp });
+  });
+
+  it('a different vice principal may return it', async () => {
+    await fillA();
+    await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('vp'));
+    await expect(svc.sheets.transition(EXAM, S, 'return', ref({ expectedVersion: 1, note: 'Roll 2' }), ctx('vp2'))).resolves.toMatchObject({ state: 'entering', returnedBy: users.vp2 });
+  });
+
+  it('holds the principal and the admin to it too', async () => {
+    await fillA();
+    await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('principal'));
+    expect((await errorOf(svc.sheets.transition(EXAM, S, 'check', ref({ expectedVersion: 1 }), ctx('principal')))).getResponse()).toMatchObject({ code: 'SCORE_SHEET_SELF_CHECK' });
+    await expect(svc.sheets.transition(EXAM, S, 'check', ref({ expectedVersion: 1 }), ctx('admin'))).resolves.toMatchObject({ state: 'checked' });
+  });
+
+  it('a sheet re-submitted after a return compares against the latest submitter', async () => {
+    await fillA();
+    await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('vp'));
+    await svc.sheets.transition(EXAM, S, 'return', ref({ expectedVersion: 1, note: 'Roll 2' }), ctx('vp2'));
+    await svc.sheets.transition(EXAM, S, 'submit', ref({ expectedVersion: 2 }), ctx('vp2'));
+    expect((await errorOf(svc.sheets.transition(EXAM, S, 'check', ref({ expectedVersion: 3 }), ctx('vp2')))).getResponse()).toMatchObject({ code: 'SCORE_SHEET_SELF_CHECK', meta: { submittedBy: users.vp2 } });
+    await expect(svc.sheets.transition(EXAM, S, 'check', ref({ expectedVersion: 3 }), ctx('vp'))).resolves.toMatchObject({ state: 'checked', checkedBy: users.vp, submittedBy: users.vp2 });
+  });
+
+  it('the sheet list does not offer check or return to the submitter', async () => {
+    await fillA();
+    await svc.sheets.transition(EXAM, S, 'submit', ref(), ctx('vp'));
+    const allowedFor = async (actor: Actor) => (await svc.sheets.list(EXAM, S, ctx(actor), MATH)).items.find((i) => i.sectionId === SEC_A)!.allowed;
+    expect(await allowedFor('vp')).toEqual([]);
+    expect((await allowedFor('vp2')).sort()).toEqual(['check', 'return']);
+  });
+});
+
 describe('#2380 sheet version conflicts', () => {
   it('a stale expectedVersion is 409 with the current version and who moved it', async () => {
     await fillA();

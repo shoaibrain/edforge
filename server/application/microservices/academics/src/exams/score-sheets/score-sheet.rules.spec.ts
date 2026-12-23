@@ -2,7 +2,7 @@
  * #2380 — the score sheet rules: the state graph, the role table, and which
  * parts of a paper a mark change touches.
  */
-import { SCORE_SHEET_ROLES, SCORE_SHEET_TRANSITIONS, changedParts, enteredFor, partsOf, roleMay, scoreVersionConflict, type SheetPermission } from './score-sheet.rules';
+import { SCORE_SHEET_ROLES, SCORE_SHEET_TRANSITIONS, changedParts, enteredFor, isSelfCheck, partsOf, roleMay, scoreVersionConflict, type SheetPermission } from './score-sheet.rules';
 
 const whole = { components: undefined };
 const split = { components: [{ code: 'theory', fullMarks: 75, passMarks: 27 }, { code: 'practical', fullMarks: 25, passMarks: 9 }] };
@@ -138,5 +138,19 @@ describe('#2380 scoreVersionConflict', () => {
 
   it('a mark gone since it was read has no current version', () => {
     expect(scoreVersionConflict(undefined, 2).getResponse()).toMatchObject({ meta: { expectedVersion: 2, currentVersion: null } });
+  });
+});
+
+describe('#2380 four eyes: the submitter does not check or return', () => {
+  it.each([
+    ['check', 'u1', 'u1', true],
+    ['return', 'u1', 'u1', true],
+    ['check', 'u1', 'u2', false],
+    ['return', 'u1', 'u2', false],
+    ['lock', 'u1', 'u1', false],
+    ['submit', 'u1', 'u1', false],
+    ['check', undefined, 'u1', false],
+  ] as const)('%s with submittedBy=%s by %s: self check %s', (action, submittedBy, userId, self) => {
+    expect(isSelfCheck(action, submittedBy, userId)).toBe(self);
   });
 });

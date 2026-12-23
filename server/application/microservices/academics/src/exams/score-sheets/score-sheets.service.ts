@@ -60,6 +60,7 @@ import {
   SCORE_SHEET_TRANSITIONS,
   changedParts,
   enteredFor,
+  isSelfCheck,
   isUnassigned,
   markOf,
   partLabel,
@@ -244,7 +245,7 @@ export class ScoreSheetsService {
         const teaches = this.teaches(scope, ec.courseId, section.sectionId);
         if (scope.type !== 'school' && !teaches) continue;
         for (const part of partsOf(ec)) {
-          items.push(this.sheetDto(exam, ec, section, part, sheets.get(sheetId(ec.examCourseId, section.sectionId, part)), scores, changes, scope, teaches));
+          items.push(this.sheetDto(exam, ec, section, part, sheets.get(sheetId(ec.examCourseId, section.sectionId, part)), scores, changes, scope, teaches, context.userId));
         }
       }
     }
@@ -281,6 +282,14 @@ export class ScoreSheetsService {
         code: 'SCORE_SHEET_INVALID_TRANSITION',
         message: `A ${from} sheet cannot be sent to ${action}`,
         meta: { state: from, action, allowed: Object.keys(SCORE_SHEET_TRANSITIONS[from]) },
+      });
+    }
+    if (isSelfCheck(action, existing?.submittedBy, context.userId)) {
+      throw new ForbiddenException({
+        errorCode: 'SCORE_SHEET_SELF_CHECK',
+        code: 'SCORE_SHEET_SELF_CHECK',
+        message: 'Someone other than the person who submitted this sheet checks or returns it',
+        meta: { action, submittedBy: existing?.submittedBy ?? null },
       });
     }
     if (action === 'return' && !dto.note) {
@@ -358,7 +367,7 @@ export class ScoreSheetsService {
       throw this.sheetConflict(await this.ddb.getItem<ScoreSheetEntity>(client, context.tenantId, key, true), dto.expectedVersion);
     }
     this.logger.log(`score sheet ${action}: examId=${examId} examCourseId=${ec.examCourseId} part=${dto.part} ${from}->${to}`);
-    return this.sheetDto(exam, ec, section, dto.part, next, scores, changes, scope, teaches);
+    return this.sheetDto(exam, ec, section, dto.part, next, scores, changes, scope, teaches, context.userId);
   }
 
   // ==========================================================================
@@ -471,7 +480,7 @@ export class ScoreSheetsService {
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     if (!roleMay('decide_change', scope.role ?? context.role, false)) throw this.notAllowed('decide_change');
     if (request.requestedBy === context.userId) {
-      throw new ForbiddenException({ code: 'SCORE_CHANGE_SELF_DECISION', message: 'Someone other than the person who asked decides a change request' });
+      throw new ForbiddenException({ errorCode: 'SCORE_CHANGE_SELF_DECISION', code: 'SCORE_CHANGE_SELF_DECISION', message: 'Someone other than the person who asked decides a change request' });
     }
     if (request.status !== 'pending') {
       throw new ConflictException({ code: 'SCORE_CHANGE_REQUEST_DECIDED', message: `This change request is already ${request.status}`, meta: { status: request.status, decidedBy: request.decidedBy ?? null, decidedAt: request.decidedAt ?? null } });
@@ -787,6 +796,7 @@ export class ScoreSheetsService {
     changes: ScoreChangeRequestEntity[],
     scope: DataScope,
     teaches: boolean,
+    userId: string,
   ): ScoreSheetResponseDto {
     const state = row?.state ?? 'entering';
     const role = scope.role;
@@ -794,7 +804,7 @@ export class ScoreSheetsService {
     const writable = acceptsScoreWrites(exam.status);
     if (state === 'entering' && writable && roleMay('edit', role, teaches)) allowed.push('edit');
     for (const [action] of Object.entries(SCORE_SHEET_TRANSITIONS[state]) as Array<[ScoreSheetAction, ScoreSheetState]>) {
-      if (roleMay(action, role, teaches)) allowed.push(action);
+      if (roleMay(action, role, teaches) && !isSelfCheck(action, row?.submittedBy, userId)) allowed.push(action);
     }
     if (state === 'checked' && writable && roleMay('request_change', role, teaches)) allowed.push('request_change');
     return {

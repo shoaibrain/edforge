@@ -50,6 +50,18 @@ export function roleMay(permission: SheetPermission, role: string | undefined, t
   return role !== 'Teacher' || teachesSheet;
 }
 
+/**
+ * Four eyes: whoever submitted a sheet does not check it, and does not
+ * return it either (returning is part of checking). Compared against the
+ * latest submitter, so a sheet re-submitted after a return is held to
+ * whoever submitted it this time.
+ */
+export const SCORE_SHEET_CHECKING_ACTIONS: readonly ScoreSheetAction[] = ['check', 'return'];
+
+export function isSelfCheck(action: ScoreSheetAction, submittedBy: string | undefined, userId: string): boolean {
+  return SCORE_SHEET_CHECKING_ACTIONS.includes(action) && !!submittedBy && submittedBy === userId;
+}
+
 /** The parts of a paper: each component code, or `whole` for a paper without components. */
 export function partsOf(examCourse: Pick<ExamCourse, 'components'>): string[] {
   const components = examCourse.components ?? [];
