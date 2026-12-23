@@ -90,8 +90,8 @@ export class TransportService {
     const client = await this.open(context);
     const { schoolId } = body;
     const registrationNumber = this.registrationOf(body.registrationNumber);
-    if (body.driverStaffId) await this.staffExists(body.driverStaffId, context);
-    await this.aideOk(body.aideStaffId, context);
+    if (body.driverStaffId) await this.staffExists(schoolId, body.driverStaffId, context);
+    await this.aideOk(schoolId, body.aideStaffId, context);
     const vehicleId = randomUUID();
     const row: TransportVehicle = {
       tenantId: context.tenantId, entityKey: TransportKeys.vehicle(schoolId, vehicleId), entityType: 'TRANSPORT_VEHICLE', schoolId, vehicleId,
@@ -115,8 +115,8 @@ export class TransportService {
     const client = await this.open(context);
     const current = await this.loadVehicle(client, schoolId, vehicleId, context);
     const { version, driverStaffId, aideStaffId, ...changes } = body;
-    if (driverStaffId) await this.staffExists(driverStaffId, context);
-    await this.aideOk(aideStaffId, context);
+    if (driverStaffId) await this.staffExists(schoolId, driverStaffId, context);
+    await this.aideOk(schoolId, aideStaffId, context);
     if (changes.seats !== undefined || changes.isActive === false) {
       const using = (await this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId))).filter((r) => r.isActive && r.vehicleId === vehicleId);
       if (changes.isActive === false && using.length) {
@@ -154,7 +154,7 @@ export class TransportService {
     const { schoolId } = body;
     this.stopsOk(body.stops as RouteStop[]);
     await this.links(client, schoolId, body, context);
-    await this.aideOk(body.aideStaffId, context);
+    await this.aideOk(schoolId, body.aideStaffId, context);
     const routeId = randomUUID();
     const row: TransportRoute = {
       tenantId: context.tenantId, entityKey: TransportKeys.route(schoolId, routeId), entityType: 'TRANSPORT_ROUTE', schoolId, routeId,
@@ -188,7 +188,7 @@ export class TransportService {
       throw new ConflictException({ code: 'TRANSPORT_ROUTE_HAS_RIDERS', message: `This route has ${current.riderCount} riders; move or end them first`, meta: { riders: current.riderCount } });
     }
     await this.links(client, schoolId, { vehicleId: vehicleId ?? undefined, driverStaffId: driverStaffId ?? undefined, feeStructureId: feeStructureId ?? undefined }, context, current.riderCount);
-    await this.aideOk(aideStaffId, context);
+    await this.aideOk(schoolId, aideStaffId, context);
     const next: TransportRoute = { ...current, ...(changes as Partial<TransportRoute>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
     for (const [field, value] of [['vehicleId', vehicleId], ['driverStaffId', driverStaffId], ['aideStaffId', aideStaffId], ['feeStructureId', feeStructureId]] as const) {
       if (value === null) delete next[field];
@@ -459,7 +459,7 @@ export class TransportService {
       if (!vehicle.isActive) throw new ConflictException({ code: 'TRANSPORT_VEHICLE_RETIRED', message: 'This vehicle is retired', meta: { vehicleId: body.vehicleId } });
       if (vehicle.seats < riders) throw new ConflictException({ code: 'TRANSPORT_SEATS_BELOW_RIDERS', message: `The route has ${riders} riders and this vehicle ${vehicle.seats} seats`, meta: { riders, seats: vehicle.seats } });
     }
-    if (body.driverStaffId) await this.staffExists(body.driverStaffId, context);
+    if (body.driverStaffId) await this.staffExists(schoolId, body.driverStaffId, context);
     if (body.feeStructureId) {
       const fee = await this.financeFees.feeStructure(schoolId, body.feeStructureId, context);
       if (!fee) throw new NotFoundException({ code: 'TRANSPORT_FEE_NOT_FOUND', message: 'Finance has no such fee structure at this school', meta: { feeStructureId: body.feeStructureId } });
@@ -513,17 +513,24 @@ export class TransportService {
   }
 
   /** Naming an aide needs `acadBusAides`; clearing one (null) never does, so turning the flag off cannot strand an assignment. */
-  private async aideOk(aideStaffId: string | null | undefined, context: RequestContext): Promise<void> {
+  private async aideOk(schoolId: string, aideStaffId: string | null | undefined, context: RequestContext): Promise<void> {
     if (!aideStaffId) return;
     if (!(await academicFlagOn('acadBusAides', context.tenantId))) {
       throw new ConflictException({ code: 'TRANSPORT_AIDES_DISABLED', message: 'Bus aides are not turned on for this school', meta: { flag: 'acadBusAides' } });
     }
-    await this.staffExists(aideStaffId, context);
+    await this.staffExists(schoolId, aideStaffId, context);
   }
 
-  private async staffExists(staffId: string, context: RequestContext): Promise<void> {
-    if (!(await this.identityClient.getStaffIfExists(staffId, context))) {
+  /** A driver or aide must work at this school; identity failing is a 503, never a silent yes. */
+  private async staffExists(schoolId: string, staffId: string, context: RequestContext): Promise<void> {
+    const staff = await this.identityClient.getStaffIfExists(staffId, context).catch(() => {
+      throw new ServiceUnavailableException({ code: 'STAFF_LOOKUP_UNAVAILABLE', message: 'Staff records could not be read; try again' });
+    });
+    if (!staff) {
       throw new NotFoundException({ code: 'TRANSPORT_STAFF_NOT_FOUND', message: 'No staff member has this id', meta: { staffId } });
+    }
+    if (staff.primarySchoolId !== schoolId && !staff.schoolAssignments?.some((a) => a.schoolId === schoolId)) {
+      throw new BadRequestException({ code: 'TRANSPORT_STAFF_NOT_AT_SCHOOL', message: 'Drivers and aides must be staff at this school', meta: { staffId } });
     }
   }
 

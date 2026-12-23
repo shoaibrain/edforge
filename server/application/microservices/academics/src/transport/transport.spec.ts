@@ -13,6 +13,7 @@ const VEHICLE = 'cccccccc-0000-4000-8000-000000000001';
 const STUDENT = 'dddddddd-0000-4000-8000-000000000001';
 const STAFF = 'eeeeeeee-0000-4000-8000-000000000001';
 const FEE = 'ffffffff-0000-4000-8000-000000000001';
+const OTHER_SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000002';
 const ctx = { tenantId: 't', userId: 'office-1', jwtToken: 'j', role: 'User', email: '' } as any;
 const code = (p: Promise<unknown>) => p.then(() => 'ok', (e) => e.response?.code ?? e.message);
 const flags = (f: Record<string, string>) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: f }); };
@@ -43,7 +44,7 @@ describe('rules and bodies', () => {
 });
 
 describe('TransportService', () => {
-  function build(rows: Record<string, any>, opts: { commitError?: Error; inScope?: boolean; scope?: any; queryItems?: unknown[]; staff?: boolean; fee?: any; timeZone?: string | null; sendOk?: boolean; checkError?: Error } = {}) {
+  function build(rows: Record<string, any>, opts: { commitError?: Error; inScope?: boolean; scope?: any; queryItems?: unknown[]; staff?: boolean | 'elsewhere' | 'assigned' | 'down'; fee?: any; timeZone?: string | null; sendOk?: boolean; checkError?: Error } = {}) {
     const ddb: any = {
       getClient: jest.fn().mockResolvedValue({}),
       getTableName: jest.fn().mockReturnValue('edforge-academics-basic'),
@@ -55,13 +56,33 @@ describe('TransportService', () => {
     const audit: any = { commit: jest.fn(async () => { if (opts.commitError) throw opts.commitError; return 'committed'; }) };
     const identity: any = {
       getTenantTimezone: jest.fn().mockResolvedValue(opts.timeZone === undefined ? 'Asia/Kathmandu' : opts.timeZone),
-      getStaffIfExists: jest.fn().mockResolvedValue(opts.staff === false ? null : { staffId: STAFF }),
+      getStaffIfExists: jest.fn(async () => {
+        if (opts.staff === 'down') throw new Error('identity down');
+        if (opts.staff === false) return null;
+        if (opts.staff === 'elsewhere') return { staffId: STAFF, primarySchoolId: OTHER_SCHOOL };
+        if (opts.staff === 'assigned') return { staffId: STAFF, primarySchoolId: OTHER_SCHOOL, schoolAssignments: [{ schoolId: SCHOOL }] };
+        return { staffId: STAFF, primarySchoolId: SCHOOL };
+      }),
     };
     const fees: any = { feeStructure: jest.fn().mockResolvedValue(opts.fee ?? null) };
     const feeSync: any = { check: jest.fn(async () => { if (opts.checkError) throw opts.checkError; }), send: jest.fn().mockResolvedValue(opts.sendOk ?? true) };
     return { service: new TransportService(ddb, scope, audit, identity, fees, feeSync), ddb, scope, audit, fees, feeSync };
   }
   const at = (iso: string) => { jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }); };
+
+  it('a driver or aide must work at the school: another school is 400, an assignment there counts, identity down is 503', async () => {
+    flags({ acadTransport: 'on', acadBusAides: 'on' });
+    const rows = { [TransportKeys.vehicle(SCHOOL, VEHICLE)]: vehicleRow(), [TransportKeys.route(SCHOOL, ROUTE)]: routeRow() };
+    const driverBody = { schoolId: SCHOOL, registrationNumber: 'BA 9', label: 'Bus 9', seats: 30, driverStaffId: STAFF };
+    expect(await code(build({}, { staff: 'elsewhere' }).service.createVehicle(driverBody, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build({}, { staff: 'assigned' }).service.createVehicle(driverBody, ctx))).toBe('ok');
+    expect(await code(build({}, { staff: 'down' }).service.createVehicle(driverBody, ctx))).toBe('STAFF_LOOKUP_UNAVAILABLE');
+    expect(await code(build(rows, { staff: 'elsewhere' }).service.updateRoute(SCHOOL, ROUTE, { driverStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build(rows, { staff: 'elsewhere' }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build(rows, { staff: 'elsewhere' }).service.updateVehicle(SCHOOL, VEHICLE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('TRANSPORT_STAFF_NOT_AT_SCHOOL');
+    expect(await code(build(rows, { staff: 'assigned' }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('ok');
+    expect(await code(build(rows, { staff: 'down' }).service.updateRoute(SCHOOL, ROUTE, { aideStaffId: STAFF, version: 1 }, ctx))).toBe('STAFF_LOOKUP_UNAVAILABLE');
+  });
 
   it('everything is refused while acadTransport is off', async () => {
     flags({});
