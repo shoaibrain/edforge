@@ -6,13 +6,23 @@ import { DocVerifyKeys, docVerifyRowKey, verifyDocToken, type DocVerifyRow } fro
 
 const PLATFORM_TABLE = () => process.env.PLATFORM_TABLE_NAME || 'edforge-platform-basic';
 
-/** What the public verify page shows: no person, serial or tenant. */
+/**
+ * #2386 — what the public check shows, and nothing more (owner's ruling, 23
+ * Dec): whether the paper stands, the school, the kind, the printed number
+ * and the shortened name the row was written with. Built field by field, so
+ * nothing else on the row can reach the answer.
+ */
 export interface DocVerifyAnswer {
-  status: DocVerifyRow['status'];
+  status: DocVerifyRow['status'] | 'expired';
   schoolName: string;
   documentType: string;
-  issuedOn: string;
-  duplicateNumber?: number;
+  paperNumber?: string;
+  holderName?: string;
+}
+
+/** The date in the last time zone to reach it (UTC-12), so a paper never reads as run out while its last day lasts anywhere. */
+export function lastZoneToday(now: Date): string {
+  return new Date(now.getTime() - 12 * 3_600_000).toISOString().slice(0, 10);
 }
 
 /**
@@ -41,12 +51,13 @@ export class DocVerifyService {
       this.logger.log(`doc verify: no matching paper (${row ? 'content differs' : 'unknown id'})`);
       throw this.notFound();
     }
+    const expired = row.status === 'valid' && !!row.validUntil && row.validUntil < lastZoneToday(new Date());
     return {
-      status: row.status,
+      status: expired ? 'expired' : row.status,
       schoolName: row.schoolName,
       documentType: row.documentType,
-      issuedOn: row.issuedOn,
-      ...(row.duplicateNumber !== undefined && { duplicateNumber: row.duplicateNumber }),
+      ...(row.paperNumber && { paperNumber: row.paperNumber }),
+      ...(row.holderName && { holderName: row.holderName }),
     };
   }
 

@@ -36,6 +36,7 @@ const SCHOOL_ROLES: SchoolRole[] = [
   'Staff',
   'Counselor',
   'Nurse',
+  'TransportCrew',
   'Student',
   'Parent',
 ];
@@ -250,6 +251,54 @@ describe('RolesService — permission matrix', () => {
       expect(await permits('Counselor', 'scheduling', 'view')).toBe(true);
       expect(await permits('Counselor', 'grades', 'edit')).toBe(false);
       expect(await permits('Counselor', 'billing', 'view')).toBe(false);
+    });
+
+    it('VicePrincipal never acts on money: billing view only (#2441, rule 9)', async () => {
+      expect(await permits('VicePrincipal', 'billing', 'view')).toBe(true);
+      await expectAllDenied(['VicePrincipal'], 'billing', 'create');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'edit');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'manage');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'approve');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'delete');
+    });
+
+    it('someone who is both VicePrincipal and Accountant has exactly the Accountant money rights: the VP role adds none (#2441, rule 9)', async () => {
+      const both = async (action: string) => {
+        mockDynamoDBClient.getItem.mockResolvedValue({ ...roleRow('VicePrincipal'), roles: ['VicePrincipal', 'Accountant'] });
+        const res = await service.checkPermission(
+          { resource: 'billing', action: action as CheckPermissionDto['action'], schoolId: 'school-1' },
+          userContext,
+        );
+        return res.allowed === true;
+      };
+      const actions = ['view', 'create', 'edit', 'manage', 'approve', 'delete'];
+      for (const action of actions) {
+        expect([action, await both(action)]).toEqual([action, await permits('Accountant', 'billing', action)]);
+      }
+      expect(await both('create')).toBe(true);
+      expect(await permits('VicePrincipal', 'billing', 'create')).toBe(false);
+    });
+
+    it('course-copy:create is Principal and VicePrincipal only, and does not let the VicePrincipal create courses (#2382)', async () => {
+      expect(await permits('Principal', 'course-copy', 'create')).toBe(true);
+      expect(await permits('VicePrincipal', 'course-copy', 'create')).toBe(true);
+      await expectAllDenied(['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'TransportCrew', 'Student', 'Parent'], 'course-copy', 'create');
+      await expectAllDenied(['VicePrincipal'], 'courses', 'create');
+      await expectAllDenied(['VicePrincipal'], 'courses', 'edit');
+      await expectAllDenied(['VicePrincipal'], 'courses', 'delete');
+    });
+
+    it('TransportCrew holds only calendar:view and transport-crew view/enter: no school-wide transport, students, fees or contacts (#2403)', async () => {
+      expect(await permits('TransportCrew', 'calendar', 'view')).toBe(true);
+      expect(await permits('TransportCrew', 'transport-crew', 'view')).toBe(true);
+      expect(await permits('TransportCrew', 'transport-crew', 'enter')).toBe(true);
+      for (const def of PERMISSION_REGISTRY) {
+        for (const action of def.actions) {
+          const own = (def.resource === 'calendar' && action === 'view') || def.resource === 'transport-crew';
+          if (!own) expect([def.resource, action, await permits('TransportCrew', def.resource, action)]).toEqual([def.resource, action, false]);
+        }
+      }
+      await expectAllDenied(['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'Student', 'Parent', 'VicePrincipal', 'Principal'], 'transport-crew', 'enter');
     });
 
     // -------------------------------------------------------------------------
