@@ -121,8 +121,13 @@ export class DashboardService {
     if (includes.has('setup') && (await this.scopeCacheKey(schoolId, context)) !== 'school') {
       throw new ForbiddenException('The setup steps are for school-wide staff');
     }
-    if (includes.has('families') && (await this.scopeCacheKey(schoolId, context)) !== 'school') {
-      throw new ForbiddenException('The family count is for school-wide staff');
+    if (includes.has('families')) {
+      if (!(await academicFlagOn('acadFamilyCount', context.tenantId))) {
+        throw new NotFoundException({ code: 'FAMILY_COUNT_DISABLED', message: 'The family count is not turned on for this tenant', meta: { flag: 'acadFamilyCount' } });
+      }
+      if ((await this.scopeCacheKey(schoolId, context)) !== 'school') {
+        throw new ForbiddenException('The family count is for school-wide staff');
+      }
     }
     const academicYearId = requestedYearId || (await this.currentYearId(schoolId, context)) || '';
     this.logger.debug(`getOverview: entry, schoolId=${schoolId}, academicYearId=${academicYearId}, date=${date}`);

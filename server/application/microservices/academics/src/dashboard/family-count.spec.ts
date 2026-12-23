@@ -69,8 +69,11 @@ describe('countHouseholds', () => {
 });
 
 describe('GET /academics/dashboard/overview?include=families', () => {
-  beforeEach(() => { for (const l of ['log', 'debug', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {}); });
-  afterEach(() => jest.restoreAllMocks());
+  beforeEach(() => {
+    for (const l of ['log', 'debug', 'warn', 'error'] as const) jest.spyOn(Logger.prototype, l).mockImplementation(() => {});
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadFamilyCount: 'on' } });
+  });
+  afterEach(() => { jest.restoreAllMocks(); delete process.env.CORE_FLAGS_JSON; });
 
   let n = 0;
   const ctx = (over: Record<string, unknown> = {}) => ({ tenantId: 't', userId: `fam-user-${++n}`, jwtToken: 'j', role: 'TenantUser', ...over }) as never;
@@ -98,8 +101,35 @@ describe('GET /academics/dashboard/overview?include=families', () => {
     };
     const identity = { checkPermission: jest.fn(), getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu') };
     const svc = new DashboardService(ddb as never, dataScope as never, identity as never, {} as never);
-    return { svc, ddb };
+    return { svc, ddb, dataScope };
   }
+
+  it('flag off (the default): 404 FAMILY_COUNT_DISABLED before any read or scope check', async () => {
+    delete process.env.CORE_FLAGS_JSON;
+    const { svc, ddb, dataScope } = make();
+    await expect(svc.getOverview(SCHOOL, AY, '2026-12-01', ctx(), new Set(['families'])))
+      .rejects.toMatchObject({ status: 404, response: { code: 'FAMILY_COUNT_DISABLED', meta: { flag: 'acadFamilyCount' } } });
+    expect(ddb.query).not.toHaveBeenCalled();
+    expect(ddb.queryGSI).not.toHaveBeenCalled();
+    expect(dataScope.resolveScope).not.toHaveBeenCalled();
+  });
+
+  it('flag off: the overview without the include is unchanged', async () => {
+    delete process.env.CORE_FLAGS_JSON;
+    const { svc } = make();
+    const out = await svc.getOverview(SCHOOL, AY, '2026-12-02', ctx());
+    expect(out).not.toHaveProperty('familyCount');
+    expect(out.enrollment.totalEnrolled).toBe(3);
+  });
+
+  it('a per-tenant override switches it on for that tenant only', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { 'acadFamilyCount@tenant:t': 'on' } });
+    const mine = make();
+    await expect(mine.svc.getOverview(SCHOOL, AY, '2026-12-03', ctx(), new Set(['families']))).resolves.toMatchObject({ familyCount: 2 });
+    const other = make();
+    await expect(other.svc.getOverview(SCHOOL, AY, '2026-12-03', ctx({ tenantId: 't-other' }), new Set(['families'])))
+      .rejects.toMatchObject({ status: 404, response: { code: 'FAMILY_COUNT_DISABLED' } });
+  });
 
   it('adds familyCount for a school-wide caller, reading the year\'s enrollments once and nothing per student', async () => {
     const { svc, ddb } = make();

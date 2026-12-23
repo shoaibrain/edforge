@@ -78,7 +78,7 @@ export interface DashboardOverviewDto {
   marksLeft?: DashboardMarksLeft;
 
   /**
-   * include=families (#2404, school-wide callers only): households with a child
+   * include=families (#2404, flag acadFamilyCount, school-wide callers only): households with a child
    * enrolled on `date` in the year. Two enrolled students are one household
    * when they share an active family group or a Contact that is more than an
    * emergency contact; a student linked to nobody is a household of one. Left
