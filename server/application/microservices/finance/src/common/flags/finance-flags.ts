@@ -1,4 +1,4 @@
-import { runtimeFlags } from '@app/common-utils';
+import { allOnApplies, runtimeFlags } from '@app/common-utils';
 
 /**
  * Finance feature switches read at request time from the finance service's
@@ -8,6 +8,9 @@ import { runtimeFlags } from '@app/common-utils';
  * (or `enforce`) switches a feature on; missing, unknown or failed reads are off.
  * `acadSchoolSearch` keeps the school search's one name across identity,
  * academics and finance (#2401).
+ * A tenant listed in the parameter's `acadAllOn@tenants` key (a test tenant,
+ * #2394) reads every switch on unless its own tenant key says otherwise, but
+ * only where a tag reader confirms the tenant is `internal-*` (see allOnApplies).
  */
 export const FINANCE_FLAGS = ['finApprovalsRead', 'finCheques', 'finHostelProration', 'acadSchoolSearch'] as const;
 
@@ -21,6 +24,7 @@ export function financeTenantFlagKey(key: FinanceFlag, tenantId: string): string
 export async function financeFlagOn(key: FinanceFlag, tenantId: string): Promise<boolean> {
   const flags = await runtimeFlags().forService('finance');
   const tenantValue = tenantId ? flags[financeTenantFlagKey(key, tenantId)] : undefined;
+  if (!(typeof tenantValue === 'string' && tenantValue) && (await allOnApplies(flags, tenantId, key))) return true;
   const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags[key];
   return raw === 'on' || raw === 'enforce';
 }
