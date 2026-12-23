@@ -45,6 +45,26 @@ export const updateResidenceSchema = createResidenceSchema
   .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to change' });
 export type UpdateResidenceDto = z.infer<typeof updateResidenceSchema>;
 
+export const RESIDENCE_ROOM_SIDES = ['left', 'right'] as const;
+export const RESIDENCE_ROOM_RULES = ['sex', 'gradeLevel'] as const;
+
+/**
+ * #2440 — where a room sits, who it suits and why it is out of use; behind
+ * `acadResidenceRoomRules`. A room that suits someone else is a warning when
+ * a bed is given, never a refusal. Grade levels are the school's own codes.
+ */
+const residenceRoomRuleFields = {
+  floor: z.string().trim().min(1).max(40).optional(),
+  /** Its place along the corridor: which side, and the order from the stairs or entrance. */
+  position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int().min(0).max(999) }).optional(),
+  suits: z.object({
+    sex: genderSchema.optional(),
+    gradeLevels: z.array(z.string().trim().min(1).max(40)).min(1).max(20).optional(),
+  }).refine((v) => v.sex !== undefined || v.gradeLevels !== undefined, { message: 'Say who the room suits' }).optional(),
+  /** Saving it marks the room under maintenance; `until` is when it should be back, for display. */
+  outOfUse: z.object({ reason: z.string().trim().min(1).max(200), until: dateSchema.optional() }).optional(),
+};
+
 export const saveResidenceRoomSchema = z.object({
   name,
   /** Bed (place) labels in the room, unique within it. */
@@ -54,6 +74,7 @@ export const saveResidenceRoomSchema = z.object({
     .max(RESIDENCE_ROOM_MAX_BEDS)
     .refine((b) => new Set(b.map((x) => x.toUpperCase())).size === b.length, { message: 'Bed labels must be unique in the room' }),
   status: z.enum(RESIDENCE_ROOM_STATUSES).default('available'),
+  ...residenceRoomRuleFields,
 });
 export type SaveResidenceRoomDto = z.infer<typeof saveResidenceRoomSchema>;
 
@@ -116,6 +137,10 @@ export const residenceRoomResponseSchema = z.object({
   residenceId: z.string(),
   name: z.string(),
   status: z.enum(RESIDENCE_ROOM_STATUSES),
+  floor: z.string().optional(),
+  position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int() }).optional(),
+  suits: z.object({ sex: genderSchema.optional(), gradeLevels: z.array(z.string()).optional() }).optional(),
+  outOfUse: z.object({ reason: z.string(), until: z.string().optional() }).optional(),
   beds: z.array(z.object({
     bed: z.string(),
     residencyId: z.string().optional(),
@@ -158,6 +183,11 @@ export const residencyResponseSchema = z.object({
     /** The stay ended by a move to a residence with the same fee: the next stay carries it. */
     handedOn: z.boolean().optional(),
   }).optional(),
+  /** #2440 — on a start or move: the bed was given although the room suits someone else. */
+  warnings: z.array(z.object({
+    code: z.literal('ROOM_RULE_MISMATCH'),
+    meta: z.object({ rule: z.enum(RESIDENCE_ROOM_RULES) }),
+  })).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
