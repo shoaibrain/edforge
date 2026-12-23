@@ -153,6 +153,11 @@ GET /academics/approvals/inbox
 # Today nudges (#1601): same guard and flag; the service refuses anyone whose
 # data scope at the school is not school-wide (403 NUDGE_LEADER_ONLY).
 POST /academics/approvals/nudges
+# School search (#2401), flag acadSchoolSearch: the service refuses a student or
+# parent scope (403 SEARCH_STAFF_ONLY) and anyone holding neither students:view
+# nor scheduling:view at the school (403 SEARCH_NOT_PERMITTED); each group then
+# reads through its own list service with that permission's scope.
+GET /academics/schools/:schoolId/search
 
 # ── In-handler enforced: resource-lookup-then-authz (verified in service code) ─
 # The URL doesn't carry a schoolId — the FinanceJob row is the source of
