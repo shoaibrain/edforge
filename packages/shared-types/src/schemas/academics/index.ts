@@ -28,6 +28,7 @@ export * from './dashboard-overview.schema';
 export * from './timetable.schema';
 export * from './setup-attention.schema';
 export * from './course-offering.schema';
+export * from './course-offering-copy.schema';
 export * from './grading-policy.schema';
 export * from './classwork.schema';
 export * from './learning-standard.schema';

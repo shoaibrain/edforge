@@ -82,6 +82,7 @@ export const ACADEMIC_FLAGS = {
   acadLibrary: 'academics',
   acadExamSetupPreview: 'academics',
   acadRolloverSections: 'academics',
+  acadRolloverOfferings: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
   acadStudentListPhone: 'academics',
