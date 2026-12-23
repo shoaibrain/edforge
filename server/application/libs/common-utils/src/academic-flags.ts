@@ -90,6 +90,7 @@ export const ACADEMIC_FLAGS = {
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  acadStaffAttendanceLeaveCheck: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
