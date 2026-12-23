@@ -33,7 +33,8 @@ import { IdentityAnalyticsEventsService } from '../common/services/identity-anal
 import { AnalyticsEventsService } from '@app/analytics-events';
 import { AuditLoggerService, maskEmail } from '@app/logger';
 import { accountStatusOf, recordPresence, setPresenceHidden, type CognitoAccountState } from './account-status';
-import { presenceBand, visibleUsers, type PresenceItem, type SchoolMember } from './presence';
+import { activityBand, presenceBand, visibleUsers, type PresenceItem, type SchoolMember } from './presence';
+import type { WorkspaceSettings } from '../common/entities/workspace-settings.entity';
 import { emailInUse } from '../common/errors/email-in-use';
 import { assertDeliverableEmail, assertNoPlaceholderLogin } from '../common/errors/email-not-deliverable';
 import { InvitationHistory, invitationRow } from './invitations';
@@ -58,7 +59,7 @@ import { Tenant } from '../common/entities/tenant.entity';
 import { School } from '../common/entities/school.entity';
 import { RoleSyncService } from '../roles/role-sync.service';
 import {
-  clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
+  academicFlagOn, clampLimit, decodeKey, decodeOffset, encodeKey, flag, normaliseEmail, recordCoreMetric, versionConflictOr, versionGuardIfOn, withGuard,
   QUERY_PAGE_SIZE, queryMatches, TABLE_KEY_NAMES, tableItemKey, normalizeSearch, searchTerm,
 } from '@app/common-utils';
 import { StaffRole } from '../common/entities/staff.entity';
@@ -1189,18 +1190,25 @@ export class UsersService {
    * `GET /users/summary?view=presence`: when each person the caller may see was last seen.
    * TenantAdmin sees every user. Everyone else sees only what visibleUsers allows
    * (a leader: the whole school; other staff: colleagues; parents and students: no one).
+   * While acadCoarseActivity is on, every item also carries `activityBand`, and
+   * a caller who asks for their own id gets their own row with its exact time.
    */
   async presence(context: RequestContext, isAdmin: boolean, userIds?: readonly string[]): Promise<{ items: PresenceItem[] }> {
     const requested = userIds ? new Set(userIds) : undefined;
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const coarseActivity = await academicFlagOn('acadCoarseActivity', context.tenantId);
+    const timeZone = coarseActivity ? await this.tenantTimeZone(client, context.tenantId) : undefined;
+    const selfAsked = coarseActivity && !!requested?.has(context.userId);
     const mineBySchool = new Map<string, string[]>();
+    let portalOnly = false;
     if (!isAdmin) {
       const mine = (await this.schoolRolesOf(client, context.tenantId, [context.userId])).get(context.userId) ?? [];
       for (const m of mine) mineBySchool.set(m.schoolId, m.roles);
-      if (![...mineBySchool.values()].some((roles) => roles.some((r) => r !== 'Parent' && r !== 'Student'))) return { items: [] };
+      portalOnly = ![...mineBySchool.values()].some((roles) => roles.some((r) => r !== 'Parent' && r !== 'Student'));
+      if (portalOnly && !selfAsked) return { items: [] };
     }
     const members: SchoolMember[] = [];
-    if (!isAdmin) {
+    if (!isAdmin && !portalOnly) {
       for (const schoolId of mineBySchool.keys()) {
         let startKey: Record<string, unknown> | undefined;
         do {
@@ -1226,17 +1234,29 @@ export class UsersService {
     const now = Date.now();
     return {
       items: users
-        .filter((u) => (visible ? visible.has(u.userId) : u.userId !== context.userId && (!requested || requested.has(u.userId))))
+        .filter((u) => (selfAsked && u.userId === context.userId)
+          || (visible ? visible.has(u.userId) : u.userId !== context.userId && (!requested || requested.has(u.userId))))
         .map((u) => {
-          const coarse = visible?.get(u.userId) === 'coarse';
+          const coarse = u.userId !== context.userId && visible?.get(u.userId) === 'coarse';
           return {
             userId: u.userId,
             ...(!coarse && u.lastSeenAt && { lastSeenAt: u.lastSeenAt }),
             band: presenceBand(u.lastSeenAt, now),
             ...(coarse && { coarse: true }),
+            ...(coarseActivity && { activityBand: activityBand(u.lastSeenAt, now, timeZone) }),
           };
         }),
     };
+  }
+
+  /** The tenant's timezone from the workspace regional settings; undefined (UTC) when it cannot be read. */
+  private async tenantTimeZone(client: DynamoDBDocumentClient, tenantId: string): Promise<string | undefined> {
+    try {
+      const settings = await this.dynamoDBClient.getItem<WorkspaceSettings>(client, tenantId, EntityKeyBuilder.workspaceSettings());
+      return settings?.regional?.defaultTimezone;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

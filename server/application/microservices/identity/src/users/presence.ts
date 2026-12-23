@@ -1,6 +1,10 @@
 import type { SchoolRole } from '@aibrains/shared-types';
+import { localIsoDate } from '@app/common-utils';
 
 export type PresenceBand = 'today' | 'week' | 'older' | 'never';
+
+/** The People design's activity word (W-13): On now, Earlier today, Yesterday, Not recently. */
+export type ActivityBand = 'now' | 'today' | 'yesterday' | 'earlier';
 
 export interface PresenceItem {
   userId: string;
@@ -8,6 +12,8 @@ export interface PresenceItem {
   band: PresenceBand;
   /** Only the band is given, never a time: any non-leader view of another user. */
   coarse?: boolean;
+  /** While acadCoarseActivity is on: the activity word, by the school's calendar day. */
+  activityBand?: ActivityBand;
 }
 
 const DAY_MS = 86_400_000;
@@ -22,6 +28,22 @@ export function presenceBand(lastSeenAt: string | undefined, nowMs: number): Pre
   const age = nowMs - seen;
   if (age < DAY_MS) return 'today';
   return age < 7 * DAY_MS ? 'week' : 'older';
+}
+
+/** Matches the shell's ONLINE_WINDOW_MS; longer than the 90 s heartbeat throttle (PRESENCE_MIN_INTERVAL_MS). */
+export const ON_NOW_WINDOW_MS = 3 * 60_000;
+
+/**
+ * "today" and "yesterday" are calendar days in the tenant's timezone (UTC
+ * when unset); a person never seen reads "earlier".
+ */
+export function activityBand(lastSeenAt: string | undefined, nowMs: number, timeZone?: string): ActivityBand {
+  const seen = lastSeenAt ? Date.parse(lastSeenAt) : Number.NaN;
+  if (!Number.isFinite(seen)) return 'earlier';
+  if (nowMs - seen < ON_NOW_WINDOW_MS) return 'now';
+  const day = localIsoDate(timeZone, new Date(seen));
+  if (day === localIsoDate(timeZone, new Date(nowMs))) return 'today';
+  return day === localIsoDate(timeZone, new Date(nowMs - DAY_MS)) ? 'yesterday' : 'earlier';
 }
 
 export interface SchoolMember {
