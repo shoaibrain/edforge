@@ -18,6 +18,7 @@ import {
 
 const FROM = 'aaaaaaaa-1111-4000-8000-000000000001';
 const TO = 'aaaaaaaa-1111-4000-8000-000000000002';
+const TO_OTHER = 'aaaaaaaa-1111-4000-8000-000000000003';
 const context = { userId: 'u1', tenantId: 't1', jwtToken: 'jwt' } as any;
 
 const course = (courseId: string, extra: Record<string, unknown> = {}) => ({
@@ -38,7 +39,7 @@ function setup(offerings: any[], courses: any[]) {
   };
   const identity = {
     getAcademicSession: jest.fn<any>().mockImplementation(async (_s: string, id: string) =>
-      (id === FROM || id === TO ? { academicSessionId: id, sessionName: 'Session', academicYearId: id === TO ? 'y2' : 'y1' } : null)),
+      ([FROM, TO, TO_OTHER].includes(id) ? { academicSessionId: id, sessionName: 'Session', academicYearId: id === TO ? 'y2' : 'y1' } : null)),
   };
   return { service: new CourseOfferingCopyService(db as any, identity as any), db, rows };
 }
@@ -110,6 +111,21 @@ describe('copy course offerings to another session (#2382)', () => {
     const id = (h: typeof first) => (h.db.putItem.mock.calls[0][1] as any).courseOfferingId;
     expect(id(first)).toEqual(expect.any(String));
     expect(id(second)).toBe(id(first));
+  });
+
+  it('creates a second offering, under its own id, when copied into another session', async () => {
+    const h = setup([offering('math', FROM)], [course('math')]);
+    h.db.putItem.mockImplementation(async (_c: unknown, item: any) => {
+      if (h.rows.some((r) => r.entityKey === item.entityKey)) {
+        throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
+      }
+      h.rows.push(item);
+    });
+    const first = await h.service.copy(dto(), context);
+    const second = await h.service.copy(dto({ toSessionId: TO_OTHER }), context);
+    expect(second.skipped).toEqual([]);
+    expect(second.created).toEqual([expect.objectContaining({ courseId: 'math' })]);
+    expect(second.created[0].courseOfferingId).not.toBe(first.created[0].courseOfferingId);
   });
 
   it('skips courses that are gone, inactive, archived or tied to another year', async () => {
