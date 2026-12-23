@@ -89,6 +89,8 @@ function archivedStateOf(result: { allowed: boolean; reason?: string }): boolean
   return false;
 }
 
+
+const BODYLESS_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 @Injectable()
 export class PermissionGuard implements CanActivate {
   private readonly logger = new Logger(PermissionGuard.name);
@@ -423,13 +425,14 @@ export class PermissionGuard implements CanActivate {
    * disagreement between sources to prevent cross-school IDOR writes (B1).
    */
   private extractConsistentSchoolId(
-    request: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
+    request: { method?: string; params?: Record<string, unknown>; query?: Record<string, unknown>; body?: Record<string, unknown> },
     schoolIdParam: string,
   ): string | undefined {
+    // A read's handler takes the school from the route or the query, so the body never names it.
     const rawValues = [
       request.params?.[schoolIdParam],
       request.query?.[schoolIdParam],
-      request.body?.[schoolIdParam],
+      ...(BODYLESS_METHODS.has(String(request.method ?? '').toUpperCase()) ? [] : [request.body?.[schoolIdParam]]),
     ];
     const distinct = new Set<string>();
     for (const raw of rawValues) {
