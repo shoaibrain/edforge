@@ -36,8 +36,8 @@ const routes = TARGETS.flatMap(([controller, names]) =>
     .map((r) => ({ ...r, controller, label: `${controller.name}.${r.name} (${r.method} ${r.path})` })),
 );
 
-/** VicePrincipal's default billing grant is view, create, edit (identity role-assignment.entity). */
-const VP_ACTIONS = new Set(['view', 'create', 'edit']);
+/** VicePrincipal's default billing grant is view only (identity role-assignment.entity, #2441). */
+const VP_ACTIONS = new Set(['view']);
 
 const staffHarness = () => accessHarness(new Map([[FinanceStaffGuard, (_r, identity) => new FinanceStaffGuard(identity)]]));
 
