@@ -6,7 +6,7 @@ jest.mock('@app/common-utils', () => ({
   academicFlag: (...args: unknown[]) => mockFlag(...args),
 }));
 
-import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
+import { createAccessHarness, roleTable, SCHOOL, type Persona } from '../../../../test/access-harness';
 import { CourseOfferingController } from './course-offering.controller';
 import { CourseOfferingCopyService } from './course-offering-copy.service';
 import { copyCourseOfferingsSchema } from './course-offering-copy.dto';
@@ -169,16 +169,38 @@ describe('copy course offerings to another session (#2382)', () => {
     }
   });
 
-  it('needs courses:create, so TenantAdmin and Principal only', async () => {
-    const route = {
-      controller: CourseOfferingController,
-      handler: CourseOfferingController.prototype.copyCourseOfferings,
-      body: { schoolId: SCHOOL },
+  const route = {
+    controller: CourseOfferingController,
+    handler: CourseOfferingController.prototype.copyCourseOfferings,
+    body: { schoolId: SCHOOL },
+  };
+
+  function harnessWith(overrides: Partial<Record<Persona, 'allow' | 'deny'>>) {
+    const h = createAccessHarness({ service: 'academics' });
+    const persona = h.persona.bind(h);
+    h.persona = async (p) => {
+      const user = await persona(p);
+      const effect = overrides[p];
+      if (effect) {
+        const row = [...h.table.rows.values()].find((r) => r.userId === user.userId && r.schoolId === SCHOOL)!;
+        row.permissionOverrides = [{ resource: 'course-copy', action: 'create', effect }];
+      }
+      return user;
     };
-    expect(await roleTable(createAccessHarness({ service: 'academics' }), route, async () => undefined)).toEqual({
-      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 403, Teacher: 403,
+    return h;
+  }
+
+  it('needs course-copy:create: TenantAdmin, and Principal and VicePrincipal when they hold it', async () => {
+    const h = harnessWith({ Principal: 'allow', VicePrincipal: 'allow' });
+    expect(await roleTable(h, route, async () => undefined)).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 'allow', Teacher: 403,
       Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 403, Student: 403,
       NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
     });
+  });
+
+  it('refuses a Principal denied course-copy:create, whatever courses grants they hold', async () => {
+    const h = harnessWith({ Principal: 'deny' });
+    expect(await roleTable(h, route, async () => undefined, ['Principal'])).toEqual({ Principal: 403 });
   });
 });

@@ -58,7 +58,7 @@ export class CourseOfferingController {
   @Post('copy')
   @HttpCode(HttpStatus.OK)
   @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'courses', action: 'create' })
+  @RequirePermission({ resource: 'course-copy', action: 'create' })
   async copyCourseOfferings(
     @Body(new ZodValidationPipe(copyCourseOfferingsSchema)) dto: CopyCourseOfferingsDto,
     @TenantCredentials() tenant: TenantContext,
