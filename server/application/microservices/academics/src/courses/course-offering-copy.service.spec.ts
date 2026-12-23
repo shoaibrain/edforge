@@ -1,0 +1,143 @@
+import { describe, expect, it, jest, beforeEach } from '@jest/globals';
+
+const mockFlag = jest.fn<any>();
+jest.mock('@app/common-utils', () => ({
+  ...(jest.requireActual('@app/common-utils') as object),
+  academicFlag: (...args: unknown[]) => mockFlag(...args),
+}));
+
+import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-harness';
+import { CourseOfferingController } from './course-offering.controller';
+import { CourseOfferingCopyService } from './course-offering-copy.service';
+import { copyCourseOfferingsSchema } from './course-offering-copy.dto';
+
+const FROM = 'aaaaaaaa-1111-4000-8000-000000000001';
+const TO = 'aaaaaaaa-1111-4000-8000-000000000002';
+const context = { userId: 'u1', tenantId: 't1', jwtToken: 'jwt' } as any;
+
+const course = (courseId: string, extra: Record<string, unknown> = {}) => ({
+  courseId, courseCode: `${courseId}-CODE`, courseName: `${courseId} name`, gradeLevels: ['6'], isActive: true, ...extra,
+});
+const offering = (courseId: string, academicSessionId: string, extra: Record<string, unknown> = {}) => ({
+  courseOfferingId: `${courseId}-${academicSessionId.slice(-1)}`, courseId, academicSessionId, entityType: 'COURSE_OFFERING', ...extra,
+});
+
+function setup(offerings: any[], courses: any[]) {
+  const rows = [...offerings];
+  const db = {
+    getClient: jest.fn<any>().mockResolvedValue({}),
+    queryGSI: jest.fn<any>().mockImplementation(async () => ({ items: [...rows], hasMore: false })),
+    getItem: jest.fn<any>().mockImplementation(async (_c: unknown, _t: string, key: string) =>
+      courses.find((c) => key.endsWith(`#${c.courseId}`)) ?? null),
+    putItem: jest.fn<any>().mockImplementation(async (_c: unknown, item: any) => { rows.push(item); }),
+  };
+  const identity = {
+    getAcademicSession: jest.fn<any>().mockImplementation(async (_s: string, id: string) =>
+      (id === FROM || id === TO ? { academicSessionId: id, sessionName: 'Session', academicYearId: id === TO ? 'y2' : 'y1' } : null)),
+  };
+  return { service: new CourseOfferingCopyService(db as any, identity as any), db, rows };
+}
+
+const dto = (extra: Record<string, unknown> = {}) =>
+  ({ schoolId: SCHOOL, fromSessionId: FROM, toSessionId: TO, gradeLevel: '6', dryRun: false, ...extra }) as any;
+
+describe('copy course offerings to another session (#2382)', () => {
+  beforeEach(() => {
+    mockFlag.mockReset();
+    mockFlag.mockResolvedValue('enforce');
+  });
+
+  it('dry run lists what would be created and writes nothing', async () => {
+    const h = setup([offering('math', FROM)], [course('math')]);
+    const res = await h.service.copy(dto({ dryRun: true }), context);
+    expect(res.created).toEqual([expect.objectContaining({ courseId: 'math', courseCode: 'math-CODE' })]);
+    expect(res.created[0].courseOfferingId).toBeUndefined();
+    expect(h.db.putItem).not.toHaveBeenCalled();
+  });
+
+  it('creates an offering in the target session, with no course, section or teacher write', async () => {
+    const h = setup(
+      [offering('math', FROM, { localCourseTitle: 'Maths' }), offering('art', FROM)],
+      [course('math'), course('art', { gradeLevels: ['7'] })],
+    );
+    const res = await h.service.copy(dto(), context);
+    expect(res.created.map((c) => c.courseId)).toEqual(['math']);
+    expect(res.skipped).toEqual([]);
+    expect(h.db.putItem).toHaveBeenCalledTimes(1);
+    const [, item, condition] = h.db.putItem.mock.calls[0] as any[];
+    expect(item).toMatchObject({
+      entityType: 'COURSE_OFFERING', courseId: 'math', academicSessionId: TO, localCourseTitle: 'Maths',
+      courseOfferingId: res.created[0].courseOfferingId,
+    });
+    expect(Object.keys(item).filter((k) => /teacher|staff/i.test(k))).toEqual([]);
+    expect(condition).toBe('attribute_not_exists(entityKey)');
+  });
+
+  it('a second run creates nothing', async () => {
+    const h = setup([offering('math', FROM)], [course('math')]);
+    await h.service.copy(dto(), context);
+    const again = await h.service.copy(dto(), context);
+    expect(again.created).toEqual([]);
+    expect(again.skipped).toEqual([expect.objectContaining({ courseCode: 'math-CODE', reason: 'ALREADY_OFFERED' })]);
+    expect(h.db.putItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('a concurrent copy that wrote first is reported as skipped', async () => {
+    const h = setup([offering('math', FROM)], [course('math')]);
+    h.db.putItem.mockRejectedValueOnce(Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' }));
+    const res = await h.service.copy(dto(), context);
+    expect(res.created).toEqual([]);
+    expect(res.skipped[0].reason).toBe('ALREADY_OFFERED');
+  });
+
+  it('skips courses that are gone, inactive, archived or tied to another year', async () => {
+    const h = setup(
+      ['gone', 'off', 'old', 'year'].map((id) => offering(id, FROM)),
+      [course('off', { isActive: false }), course('old', { archived: true }), course('year', { academicYearId: 'y1' })],
+    );
+    const res = await h.service.copy(dto(), context);
+    expect(res.skipped.map((s) => s.reason)).toEqual(['COURSE_NOT_FOUND', 'COURSE_INACTIVE', 'COURSE_ARCHIVED', 'COURSE_OTHER_YEAR']);
+    expect(h.db.putItem).not.toHaveBeenCalled();
+  });
+
+  it('a source session with nothing gives an empty result', async () => {
+    const h = setup([], []);
+    await expect(h.service.copy(dto(), context)).resolves.toMatchObject({ created: [], skipped: [] });
+    expect(h.db.putItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown session and writes nothing', async () => {
+    const h = setup([offering('math', FROM)], [course('math')]);
+    await expect(h.service.copy(dto({ toSessionId: 'nope' }), context)).rejects.toMatchObject({
+      response: { code: 'ACADEMIC_SESSION_NOT_FOUND' },
+    });
+    expect(h.db.putItem).not.toHaveBeenCalled();
+  });
+
+  it('is not found while the flag is off', async () => {
+    mockFlag.mockResolvedValue('off');
+    const h = setup([offering('math', FROM)], [course('math')]);
+    await expect(h.service.copy(dto(), context)).rejects.toMatchObject({ response: { code: 'ROLLOVER_OFFERINGS_OFF' } });
+    expect(h.db.queryGSI).not.toHaveBeenCalled();
+  });
+
+  it('defaults to a dry run and refuses unknown fields or one session twice', () => {
+    const base = { schoolId: SCHOOL, fromSessionId: FROM, toSessionId: TO, gradeLevel: '6' };
+    expect(copyCourseOfferingsSchema.parse(base).dryRun).toBe(true);
+    expect(copyCourseOfferingsSchema.safeParse({ ...base, teacherId: 'x' }).success).toBe(false);
+    expect(copyCourseOfferingsSchema.safeParse({ ...base, toSessionId: FROM }).success).toBe(false);
+  });
+
+  it('needs courses:create, so TenantAdmin and Principal only', async () => {
+    const route = {
+      controller: CourseOfferingController,
+      handler: CourseOfferingController.prototype.copyCourseOfferings,
+      body: { schoolId: SCHOOL },
+    };
+    expect(await roleTable(createAccessHarness({ service: 'academics' }), route, async () => undefined)).toEqual({
+      TenantAdmin: 'allow', Principal: 'allow', VicePrincipal: 403, Teacher: 403,
+      Accountant: 403, Staff: 403, Counselor: 403, Nurse: 403, Parent: 403, Student: 403,
+      NoRole: 403, InactiveRole: 403, ExpiredRole: 403, OtherSchoolRole: 403,
+    });
+  });
+});

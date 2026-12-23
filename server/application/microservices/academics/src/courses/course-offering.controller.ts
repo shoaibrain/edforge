@@ -19,8 +19,15 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
+import { ZodValidationPipe } from 'nestjs-zod';
 import { Request } from 'express';
 import { CourseOfferingService } from './course-offering.service';
+import { CourseOfferingCopyService } from './course-offering-copy.service';
+import {
+  copyCourseOfferingsSchema,
+  type CopyCourseOfferingsDto,
+  type CopyCourseOfferingsResponseDto,
+} from './course-offering-copy.dto';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -39,7 +46,27 @@ import { RequestContext } from '../common/entities';
 export class CourseOfferingController {
   private readonly logger = new Logger(CourseOfferingController.name);
 
-  constructor(private readonly courseOfferingService: CourseOfferingService) {}
+  constructor(
+    private readonly courseOfferingService: CourseOfferingService,
+    private readonly offeringCopy: CourseOfferingCopyService,
+  ) {}
+
+  /**
+   * Offer a grade's courses of one session again in another; dry run unless `dryRun: false`.
+   * POST /academics/course-offerings/copy
+   */
+  @Post('copy')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard)
+  @RequirePermission({ resource: 'courses', action: 'create' })
+  async copyCourseOfferings(
+    @Body(new ZodValidationPipe(copyCourseOfferingsSchema)) dto: CopyCourseOfferingsDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request,
+  ): Promise<CopyCourseOfferingsResponseDto> {
+    this.logger.log(`POST /academics/course-offerings/copy — schoolId=${dto.schoolId} gradeLevel=${dto.gradeLevel} dryRun=${dto.dryRun}`);
+    return this.offeringCopy.copy(dto, this.buildContext(tenant, req));
+  }
 
   /**
    * Create a course offering
