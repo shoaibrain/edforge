@@ -402,7 +402,8 @@ export class StaffService {
 
   async listStaff(
     context: RequestContext,
-    filter?: StaffFilterDto
+    filter?: StaffFilterDto,
+    keep?: (record: StaffResponseDto) => boolean,
   ): Promise<PaginatedResult<StaffResponseDto>> {
     // CORE-7.B06 (UX-11) — a school filter is the school's directory, not the primary school alone.
     if (filter?.schoolId) return this.listStaffBySchool(filter.schoolId, context, filter);
@@ -444,7 +445,7 @@ export class StaffService {
         startKey,
       );
 
-    return this.searchStaffPage(read, tableItemKey, filter?.search, limit, exclusiveStartKey);
+    return this.searchStaffPage(read, tableItemKey, filter?.search, limit, exclusiveStartKey, keep);
   }
 
   /**
@@ -459,6 +460,7 @@ export class StaffService {
     search: string | undefined,
     limit: number,
     startKey: DynamoKey | undefined,
+    keep?: (record: StaffResponseDto) => boolean,
   ): Promise<PaginatedResult<StaffResponseDto>> {
     const term = searchTerm(search);
     const page = await queryMatches<Staff>({
@@ -467,7 +469,7 @@ export class StaffService {
         return { items: result.items, lastEvaluatedKey: decodeKey(result.lastEvaluatedKey) };
       },
       keyOf,
-      match: (s) => !term || staffMatchesSearch(s, term),
+      match: (s) => (!term || staffMatchesSearch(s, term)) && (!keep || keep(this.toStaffResponse(s))),
       limit,
       startKey,
       pageSize: term ? QUERY_PAGE_SIZE : Math.max(clampLimit(limit), UNSEARCHED_READ_PAGE_SIZE),
@@ -630,7 +632,8 @@ export class StaffService {
   async searchStaff(
     searchTerm: string,
     context: RequestContext,
-    limit: number = 20
+    limit: number = 20,
+    keep?: (record: StaffResponseDto) => boolean,
   ): Promise<PaginatedResult<StaffResponseDto>> {
     // For DynamoDB, we do a query with filter
     // In production, consider using OpenSearch/Elasticsearch
@@ -643,7 +646,8 @@ export class StaffService {
     const filtered: Staff[] = [];
     await forEachQueryPage<Staff>(this.dynamoDBClient, client, context.tenantId, 'STAFF#', 'entityType = :entityType', { ':entityType': 'STAFF' }, (items) => {
       filtered.push(...items.filter((s) =>
-        [s.firstName, s.lastSurname, s.email, s.staffUniqueId].some((v) => (v ?? '').toLowerCase().includes(searchLower))));
+        [s.firstName, s.lastSurname, s.email, s.staffUniqueId].some((v) => (v ?? '').toLowerCase().includes(searchLower))
+        && (!keep || keep(this.toStaffResponse(s)))));
       return filtered.length <= limit;
     });
 

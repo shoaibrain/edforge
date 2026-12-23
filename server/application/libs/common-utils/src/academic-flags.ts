@@ -38,6 +38,7 @@ export const ACADEMIC_FLAGS = {
   acadStudentDocuments: 'academics',
   acadIssuedDocuments: 'academics',
   acadDocVerify: 'academics',
+  acadPaperCheckCodes: 'academics',
   acadResultPapers: 'academics',
   acadIdCards: 'academics',
   acadAdmitCards: 'academics',
@@ -84,6 +85,7 @@ export const ACADEMIC_FLAGS = {
   acadRolloverSections: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
+  acadStudentListPhone: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
@@ -91,6 +93,9 @@ export const ACADEMIC_FLAGS = {
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  acadStaffSelfLeave: 'identity',
+  acadStaffAttendanceLeaveCheck: 'identity',
+  acadCoarseActivity: 'identity',
 } as const;
 
 export type AcademicFlag = keyof typeof ACADEMIC_FLAGS;
