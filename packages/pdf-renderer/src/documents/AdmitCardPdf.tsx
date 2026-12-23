@@ -15,6 +15,7 @@ import { principalSignatureOf } from '../core/school-paper';
 import { pickFontFamily, type ImageSource } from '../core/fonts';
 import { toPrintable } from '../core/text';
 import { DEFAULT_COLORS } from '../core/theme';
+import { VerifyQr } from '../components/VerifyQr';
 import type { DocumentComponentProps, PdfTemplateConfig } from '../descriptors/types';
 
 /** Up to this many papers, two cards share an A4 page. */
@@ -36,6 +37,9 @@ export interface AdmitCardData {
   rollNumber?: string;
   /** JPEG or PNG bytes, or a URL; a placeholder box when absent. */
   photoSrc?: ImageSource;
+  /** #2386 — the public check address; the footer prints its QR code and the card number. */
+  verifyUrl?: string;
+  cardNumber?: string;
 }
 
 export interface AdmitCardDocumentData {
@@ -79,6 +83,7 @@ const styles = StyleSheet.create({
   footer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 10, paddingBottom: 8, marginTop: 'auto' },
   instructions: { flex: 1, paddingRight: 12 },
   instruction: { fontSize: 7, color: DEFAULT_COLORS.text, marginTop: 1 },
+  check: { alignItems: 'center', marginRight: 8 },
   signature: { alignItems: 'center', width: 110 },
   signatureImage: { height: 22, objectFit: 'contain' },
   signatureLine: { borderTopWidth: 0.5, borderColor: DEFAULT_COLORS.borderStrong, width: 100, marginBottom: 1 },
@@ -155,6 +160,12 @@ function Card({ card, data, template, branding, lang, half }: { card: AdmitCardD
         <View style={styles.instructions}>
           {instructions.map((line, i) => <Text key={i} style={[styles.instruction, font(line)]}>{`${i + 1}. ${toPrintable(line)}`}</Text>)}
         </View>
+        {card.verifyUrl && (
+          <View style={styles.check}>
+            <VerifyQr url={card.verifyUrl} size={48} lang={lang} />
+            {card.cardNumber && <Text style={[styles.instruction, font(label('cardNumber', lang))]}>{`${label('cardNumber', lang)} ${card.cardNumber}`}</Text>}
+          </View>
+        )}
         <View style={styles.signature}>
           {signature && <Image style={styles.signatureImage} src={signature} />}
           <View style={styles.signatureLine} />

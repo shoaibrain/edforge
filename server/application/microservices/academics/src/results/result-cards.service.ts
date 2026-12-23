@@ -88,6 +88,7 @@ export class ResultCardsService {
     cardId: string,
     enrollmentId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<ResultCardResponseDto> {
     this.logger.debug(`getResultCard: cardId=${cardId} enrollmentId=${enrollmentId}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
@@ -98,7 +99,9 @@ export class ResultCardsService {
       EntityKeyBuilder.resultCard(enrollmentId, cardId),
     );
 
-    if (!entity || !entity.isActive) {
+    // The card is keyed by enrollment alone, so it must belong to the school the caller was checked at.
+    const atSchool = schoolId ? entity?.schoolId === schoolId : context.role === 'TenantAdmin';
+    if (!entity || !entity.isActive || !atSchool) {
       throw new NotFoundException({
         errorCode: 'RESULT_CARD_NOT_FOUND',
         message: `ResultCard ${cardId} for enrollment ${enrollmentId} not found`,
