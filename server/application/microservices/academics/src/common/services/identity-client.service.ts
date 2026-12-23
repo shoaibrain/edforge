@@ -235,6 +235,22 @@ export function parseLeaveCoverRows(items: unknown): LeaveCoverRow[] {
 }
 
 /** Identity's `GET /schools/:schoolId/branding` (the fields printed documents use). */
+/** #2392 — identity's staff attendance range answer, narrowed to one date and read tolerantly. */
+export function parseStaffAttendanceDay(raw: unknown, date: string): { enabled: boolean; entries: Array<{ staffId: string; status: string }> | null } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const days = Array.isArray(r.days) ? r.days : [];
+  const day = days.find((d) => !!d && typeof d === 'object' && (d as Record<string, unknown>).date === date) as Record<string, unknown> | undefined;
+  const entries = day && Array.isArray(day.entries)
+    ? day.entries.flatMap((e) => {
+      const o = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>;
+      const staffId = str(o.staffId);
+      const status = str(o.status);
+      return staffId && status ? [{ staffId, status }] : [];
+    })
+    : null;
+  return { enabled: r.enabled === true, entries };
+}
+
 export interface SchoolBrandingFetchResponse {
   branding: (NonNullable<SchoolBrandingSource['branding']> & { brandingVersionId?: string }) | null;
   urls?: SchoolBrandingSource['urls'];
@@ -1465,6 +1481,28 @@ export class IdentityClientService {
       return { rows: parseLeaveCoverRows(response.data?.items), truncated: !!response.data?.truncated };
     } catch (error) {
       this.handleError(error, 'listApprovedLeave', schoolId);
+    }
+  }
+
+  /**
+   * #2392 — the date's staff attendance (hajiri) from identity's
+   * `GET /schools/:id/staff-attendance?from=&to=`, a leaders' read.
+   * `entries` is null when the day is not marked yet.
+   */
+  async getStaffAttendanceDay(
+    schoolId: string,
+    date: string,
+    context: RequestContext,
+  ): Promise<{ enabled: boolean; entries: Array<{ staffId: string; status: string }> | null }> {
+    try {
+      const response = await this.httpClient.get<{ enabled?: unknown; days?: unknown }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/staff-attendance?from=${encodeURIComponent(date)}&to=${encodeURIComponent(date)}`,
+        {},
+        context,
+      );
+      return parseStaffAttendanceDay(response.data, date);
+    } catch (error) {
+      this.handleError(error, 'getStaffAttendanceDay', schoolId);
     }
   }
 

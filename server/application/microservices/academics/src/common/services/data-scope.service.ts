@@ -23,12 +23,13 @@
 
 import { BadRequestException, Injectable, Logger, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag, localIsoDate } from '@app/common-utils';
+import { decodeKey, flaggedRefusal, queryEveryPage, recordCoreMetric, academicFlag, academicFlagOn, localIsoDate } from '@app/common-utils';
 import { IdentityClientService } from './identity-client.service';
 import { DynamoDBClientService } from './dynamodb-client.service';
 import { RequestContext, GSIKeyBuilder, EntityKeyBuilder } from '../entities';
 import type { CourseSection } from '../entities/course.entity';
 import { teachesOnDate } from '../../sections/section-staff';
+import { readCoverLinks } from '../../sections/cover-offer.entity';
 import type { SectionEnrollment } from '../entities/section-enrollment.entity';
 import type { Student } from '../entities/student.entity';
 import type { GuardianLink } from '../entities/guardian-link.entity';
@@ -290,13 +291,15 @@ export class DataScopeService {
       // `teachesOnDate` (staff[] plus dated staffHistory), the same rule the
       // section-staff write grant and the "sections I teach" reads use.
       const today = localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
+      // #2392: a substitute holds the classrooms they cover today (dated cover links), only that day.
+      const covering = await this.coveredToday(client, context, schoolId, staffId, today);
       const sections = (await this.everyGSI1Page<CourseSection>(
         client,
         GSIKeyBuilder.schoolScope(context.tenantId, schoolId),
         'SECTION#',
         'isActive = :isActive',
         { ':isActive': true },
-      )).filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && teachesOnDate(s, staffId, today));
+      )).filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && (teachesOnDate(s, staffId, today) || covering.has(s.sectionId)));
 
       const sectionIds = sections.map(s => s.sectionId);
 
@@ -345,6 +348,21 @@ export class DataScopeService {
       throw this.scopeUnavailable('Teacher', staffId, error);
     }
   }
+  /**
+   * #2392 — the classrooms the teacher covers today through an accepted cover
+   * offer, while `acadCoverOffers` is on. A failed read leaves them out: the
+   * teacher keeps their own classrooms.
+   */
+  private async coveredToday(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, staffId: string, today: string): Promise<Set<string>> {
+    if (!(await academicFlagOn('acadCoverOffers', context.tenantId))) return new Set();
+    try {
+      return new Set((await readCoverLinks(this.dynamoDBClient, client, context.tenantId, schoolId, today, staffId)).map((l) => l.sectionId));
+    } catch (error) {
+      this.logger.warn(`Teacher ${staffId} cover links unavailable: ${(error as Error)?.message}`);
+      return new Set();
+    }
+  }
+
   /**
    * A parent's children at the school (CORE-5.B05, GP-04): the parent's own
    * `GUARDIAN_LINK#{userId}#` rows, each checked against the student row: the
