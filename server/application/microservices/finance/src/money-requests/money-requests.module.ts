@@ -11,10 +11,11 @@ import { CreditNotesModule } from '../credit-notes/credit-notes.module';
 import { InvoicesModule } from '../invoices/invoices.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { InstalmentPlansModule } from '../instalment-plans/instalment-plans.module';
+import { DiscountRulesModule } from '../discount-rules/discount-rules.module';
 
 @Module({
   // Approving makes the change through each kind's own service.
-  imports: [AuthModule, HttpClientModule, CreditNotesModule, InvoicesModule, PaymentsModule, InstalmentPlansModule],
+  imports: [AuthModule, HttpClientModule, CreditNotesModule, InvoicesModule, PaymentsModule, InstalmentPlansModule, DiscountRulesModule],
   controllers: [MoneyRequestsController],
   providers: [MoneyRequestsService, DynamoDBClientService, IdentityClientService, PermissionGuard, FinanceStaffGuard],
   exports: [MoneyRequestsService],

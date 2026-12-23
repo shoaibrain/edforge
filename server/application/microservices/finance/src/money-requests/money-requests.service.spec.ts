@@ -53,15 +53,25 @@ function build(roles: Record<string, string[]>, rows: Record<string, any> = {}) 
     getTenantTimezone: jest.fn().mockResolvedValue('UTC'),
     getTenantCurrency: jest.fn().mockResolvedValue('USD'),
   };
-  const creditNotes = { create: jest.fn().mockResolvedValue({ id: 'cn-1' }) };
+  const made = (prefix: string, idOf: (o: any) => string) => jest.fn(async (_s: string, _dto: unknown, _c: unknown, o: any = {}) => {
+    const id = idOf(o) ?? 'made-1';
+    store.set(`${prefix}#${S}#${id}`, { entityKey: `${prefix}#${S}#${id}` });
+    return { id };
+  });
+  const creditNotes = { create: made('CREDIT_NOTE', (o) => o.creditNoteId) };
   const invoices = { update: jest.fn().mockResolvedValue({}) };
-  const payments = { voidPayment: jest.fn().mockResolvedValue({}), isPastDayClose: jest.fn().mockResolvedValue(true) };
-  const plans = { create: jest.fn().mockResolvedValue({ id: 'plan-1' }) };
-  const service = new MoneyRequestsService(ddb as any, identity as any, creditNotes as any, invoices as any, payments as any, plans as any);
-  return { service, ddb, store, creditNotes, invoices, payments, plans };
+  const payments = {
+    voidPayment: jest.fn().mockResolvedValue({}),
+    setChequeClearance: jest.fn(async (_s: string, id: string) => { store.set(`PAYMENT#${S}#${id}`, { ...store.get(`PAYMENT#${S}#${id}`), clearance: 'bounced' }); return {}; }),
+    isPastDayClose: jest.fn().mockResolvedValue(true),
+  };
+  const plans = { create: made('INSTALMENT', (o) => o.planId) };
+  const discountRules = { create: made('DISCOUNT_RULE', (o) => o.discountRuleId), update: jest.fn().mockResolvedValue({}) };
+  const service = new MoneyRequestsService(ddb as any, identity as any, creditNotes as any, invoices as any, payments as any, plans as any, discountRules as any);
+  return { service, ddb, store, creditNotes, invoices, payments, plans, discountRules };
 }
 
-const roles = { 'acct-1': ['Accountant'], 'vp-1': ['VicePrincipal'], 'p-1': ['Principal'], 'p-2': ['Principal'], 't-1': ['Teacher'] };
+const roles = { 'both-1': ['Accountant', 'Principal'], 'acct-1': ['Accountant'], 'vp-1': ['VicePrincipal'], 'p-1': ['Principal'], 'p-2': ['Principal'], 't-1': ['Teacher'] };
 
 beforeEach(() => {
   jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
@@ -74,6 +84,9 @@ describe('createMoneyRequestSchema', () => {
     expect(createMoneyRequestSchema.safeParse({ kind: 'invoice_void', reason: 'x' }).success).toBe(false);
     expect(createMoneyRequestSchema.safeParse({ kind: 'invoice_void', reason: 'x', invoiceId: INV, paymentId: PAY }).success).toBe(false);
     expect(createMoneyRequestSchema.safeParse({ kind: 'payment_void', reason: '', paymentId: PAY }).success).toBe(false);
+    expect(createMoneyRequestSchema.safeParse({ kind: 'cheque_bounce', reason: 'Returned', paymentId: PAY }).success).toBe(true);
+    expect(createMoneyRequestSchema.safeParse({ kind: 'discount_rule_change', reason: 'x', discountRuleId: PAY }).success).toBe(false);
+    expect(createMoneyRequestSchema.safeParse({ kind: 'discount_rule_change', reason: 'x', discountRuleId: PAY, discountRuleChange: { value: 5 } }).success).toBe(true);
   });
 });
 
@@ -121,6 +134,39 @@ describe('asking', () => {
     expect(code(await failing(draft.service.create(S, { kind: 'invoice_void', reason: 'x', invoiceId: INV } as any, ctx('acct-1'))))).toBe(FinanceErrors.MONEY_REQUEST_TARGET_INVALID);
   });
 
+  it('a bounced cheque from a closed day is asked for; one from the open day needs no request', async () => {
+    const payment = { entityKey: `PAYMENT#${S}#${PAY}`, paymentId: PAY, studentId: STU, status: 'completed', gateway: 'cheque', amount: 500, currency: 'USD' };
+    const { service, payments } = build(roles, { [payment.entityKey]: payment });
+    payments.isPastDayClose.mockResolvedValue(false);
+    const body = { kind: 'cheque_bounce', reason: 'Returned by the bank', paymentId: PAY } as any;
+    expect(code(await failing(service.create(S, body, ctx('acct-1'))))).toBe(FinanceErrors.PAYMENT_VOID_NEEDS_NO_APPROVAL);
+    payments.isPastDayClose.mockResolvedValue(true);
+    await expect(service.create(S, body, ctx('acct-1'))).resolves.toMatchObject({ kind: 'cheque_bounce', amount: 500, targetId: PAY });
+    expect(payments.setChequeClearance).not.toHaveBeenCalled();
+  });
+
+  it('refuses a bounce for a payment that is not a cheque, or a cheque already settled', async () => {
+    const cash = { entityKey: `PAYMENT#${S}#${PAY}`, paymentId: PAY, studentId: STU, status: 'completed', gateway: 'cash', amount: 500, currency: 'USD' };
+    const body = { kind: 'cheque_bounce', reason: 'x', paymentId: PAY } as any;
+    expect(code(await failing(build(roles, { [cash.entityKey]: cash }).service.create(S, body, ctx('acct-1'))))).toBe(FinanceErrors.MONEY_REQUEST_TARGET_INVALID);
+    const cleared = { ...cash, gateway: 'cheque', clearance: 'cleared' };
+    expect(code(await failing(build(roles, { [cash.entityKey]: cleared }).service.create(S, body, ctx('acct-1'))))).toBe(FinanceErrors.MONEY_REQUEST_TARGET_INVALID);
+  });
+
+  it('a discount rule change is asked for only when it gives more off', async () => {
+    const rule = { entityKey: `DISCOUNT_RULE#${S}#rule-1`, discountRuleId: 'rule-1', type: 'percentage', value: 10, applicableFeeTypes: ['tuition'], condition: { type: 'sibling', minSiblings: 2 }, isActive: true };
+    const { service, discountRules } = build(roles, { [rule.entityKey]: rule });
+    const RID = '55555555-5555-4555-8555-555555555555';
+    const b2 = build(roles, { [`DISCOUNT_RULE#${S}#${RID}`]: { ...rule, entityKey: `DISCOUNT_RULE#${S}#${RID}`, discountRuleId: RID } });
+    expect(code(await failing(b2.service.create(S, { kind: 'discount_rule_change', reason: 'x', discountRuleId: RID, discountRuleChange: { value: 5 } } as any, ctx('acct-1'))))).toBe(FinanceErrors.DISCOUNT_RULE_CHANGE_NEEDS_NO_APPROVAL);
+    const r = await b2.service.create(S, { kind: 'discount_rule_change', reason: 'More aid', discountRuleId: RID, discountRuleChange: { value: 20 } } as any, ctx('acct-1'));
+    expect(r).toMatchObject({ targetId: RID, details: { discountRuleChange: { value: 20 } } });
+    await b2.service.approve(S, r.id, undefined, ctx('p-1'));
+    expect(b2.discountRules.update).toHaveBeenCalledWith(S, RID, { value: 20 }, expect.objectContaining({ userId: 'p-1' }));
+    expect(discountRules.update).not.toHaveBeenCalled();
+    void service;
+  });
+
   it("a payment from today, before the day's close, needs no request", async () => {
     const payment = { entityKey: `PAYMENT#${S}#${PAY}`, paymentId: PAY, studentId: STU, status: 'completed', amount: 500, currency: 'USD' };
     const { service, payments } = build(roles, { [payment.entityKey]: payment });
@@ -141,8 +187,8 @@ describe('deciding', () => {
   it('the principal approves: the credit note is made as the principal and the request names it', async () => {
     const { service, creditNotes, id } = await asked();
     const r = await service.approve(S, id, 'ok', ctx('p-1'));
-    expect(r).toMatchObject({ status: 'approved', decidedBy: 'p-1', resultId: 'cn-1', approvalNotes: 'ok' });
-    expect(creditNotes.create).toHaveBeenCalledWith(S, creditNoteBody.creditNote, expect.objectContaining({ userId: 'p-1' }));
+    expect(r).toMatchObject({ status: 'approved', decidedBy: 'p-1', resultId: id, approvalNotes: 'ok' });
+    expect(creditNotes.create).toHaveBeenCalledWith(S, creditNoteBody.creditNote, expect.objectContaining({ userId: 'p-1', moneyRequestId: id }), { creditNoteId: id });
     expect(code(await failing(service.approve(S, id, undefined, ctx('p-2'))))).toBe(FinanceErrors.MONEY_REQUEST_NOT_PENDING);
   });
 
@@ -180,6 +226,57 @@ describe('deciding', () => {
     await service.approve(S, p.id, undefined, ctx('p-1'));
     expect(invoices.update).toHaveBeenCalledWith(S, INV, { status: 'cancelled', reason: 'Billed twice' }, expect.objectContaining({ userId: 'p-1' }));
     expect(payments.voidPayment).toHaveBeenCalledWith(S, PAY, 'Wrong family', expect.objectContaining({ userId: 'p-1' }));
+  });
+
+  it('an approval that stopped after making the credit note, retried, makes no second one', async () => {
+    const { service, creditNotes, ddb, store, id } = await asked();
+    ddb.updateItemWithAudit.mockRejectedValueOnce(new Error('function stopped'));
+    await expect(service.approve(S, id, undefined, ctx('p-1'))).rejects.toThrow('function stopped');
+    const key = moneyRequestKey(S, id);
+    expect(store.get(key)).toMatchObject({ status: 'approving' });
+    store.set(key, { ...store.get(key), updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() });
+    await expect(service.approve(S, id, undefined, ctx('p-2'))).resolves.toMatchObject({ status: 'approved', resultId: id });
+    expect(creditNotes.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('the same holds for a plan and a new discount rule', async () => {
+    const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const plan = { studentId: STU, instalments: [{ dueDate: inDays(5), amount: 3000 }, { dueDate: inDays(35), amount: 3000 }] };
+    const rule = { name: 'Staff children', academicYearId: '44444444-4444-4444-8444-444444444444', type: 'fixed', value: 200, applicableFeeTypes: ['tuition'], condition: { type: 'sibling', minSiblings: 2 }, priority: 0 };
+    for (const [body, made] of [
+      [{ kind: 'instalment_plan', reason: 'Hardship', plan }, 'plans'],
+      [{ kind: 'discount_rule', reason: 'Staff benefit', discountRule: rule }, 'discountRules'],
+    ] as const) {
+      const b = build(roles);
+      const r = await b.service.create(S, body as any, ctx('acct-1'));
+      b.ddb.updateItemWithAudit.mockRejectedValueOnce(new Error('function stopped'));
+      await expect(b.service.approve(S, r.id, undefined, ctx('p-1'))).rejects.toThrow('function stopped');
+      const key = moneyRequestKey(S, r.id);
+      b.store.set(key, { ...b.store.get(key), updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() });
+      await expect(b.service.approve(S, r.id, undefined, ctx('p-1'))).resolves.toMatchObject({ status: 'approved', resultId: r.id });
+      expect((b as any)[made].create).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('a retried approval of a void or bounce already made does not make it again', async () => {
+    const payment = { entityKey: `PAYMENT#${S}#${PAY}`, paymentId: PAY, studentId: STU, status: 'completed', gateway: 'cheque', amount: 500, currency: 'USD' };
+    const { service, payments, ddb, store } = build(roles, { [payment.entityKey]: payment });
+    const r = await service.create(S, { kind: 'cheque_bounce', reason: 'Returned by the bank', paymentId: PAY } as any, ctx('acct-1'));
+    ddb.updateItemWithAudit.mockRejectedValueOnce(new Error('function stopped'));
+    await expect(service.approve(S, r.id, undefined, ctx('p-1'))).rejects.toThrow('function stopped');
+    const key = moneyRequestKey(S, r.id);
+    store.set(key, { ...store.get(key), updatedAt: new Date(Date.now() - 11 * 60_000).toISOString() });
+    await expect(service.approve(S, r.id, undefined, ctx('p-1'))).resolves.toMatchObject({ status: 'approved', resultId: PAY });
+    expect(payments.setChequeClearance).toHaveBeenCalledTimes(1);
+    expect(payments.setChequeClearance).toHaveBeenCalledWith(S, PAY, { outcome: 'bounced', reason: 'Returned by the bank' }, expect.objectContaining({ userId: 'p-1' }));
+  });
+
+  it('a principal who is also an accountant, approving, is the second person', async () => {
+    const { service, creditNotes, id } = await asked();
+    await service.approve(S, id, undefined, ctx('both-1'));
+    const as = creditNotes.create.mock.calls[0][2] as any;
+    expect(as.moneyRequestId).toBe(id);
+    expect(as.noSecondPerson).toBeUndefined();
   });
 
   it('the principal declines with a reason', async () => {

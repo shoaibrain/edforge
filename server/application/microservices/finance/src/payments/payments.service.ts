@@ -81,7 +81,7 @@ import { resolveTenantCurrency } from '../common/utils/tenant-currency';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { financeFlagOn } from '../common/flags/finance-flags';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
-import { assertActsDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
+import { actDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
 import { drawerCloseKey } from './drawer-closes.service';
 import { invoiceAmountCredited, invoiceAmountDue } from '../common/utils/invoice-amounts';
 import { planCounterDiscount, type CounterDiscountPlan } from '../invoices/counter-discount';
@@ -2982,7 +2982,7 @@ export class PaymentsService {
     if (await moneyRulesOn(context)) {
       const standing = await moneyStanding(this.identityClient, schoolId, context);
       if (standing !== 'asker' || (await this.isPastDayClose(client, schoolId, existing, context))) {
-        assertActsDirectly(standing, 'payment_void');
+        await actDirectly(this.identityClient, schoolId, context, 'payment_void');
       }
     }
 
@@ -3026,7 +3026,7 @@ export class PaymentsService {
     context: RequestContext,
   ): Promise<Payment> {
     if (await moneyRulesOn(context)) {
-      assertActsDirectly(await moneyStanding(this.identityClient, schoolId, context), 'refund');
+      await actDirectly(this.identityClient, schoolId, context, 'refund');
     }
     return this.refund(schoolId, paymentId, dto, context);
   }
@@ -3065,6 +3065,12 @@ export class PaymentsService {
     }
 
     if (dto.outcome === 'bounced') {
+      if (await moneyRulesOn(context)) {
+        const standing = await moneyStanding(this.identityClient, schoolId, context);
+        if (standing !== 'asker' || (await this.isPastDayClose(client, schoolId, existing, context))) {
+          await actDirectly(this.identityClient, schoolId, context, 'cheque_bounce');
+        }
+      }
       const { invoiceLegs, openingLegs } = reversalLegsOf(existing);
       return this.voidAtomically(schoolId, existing, invoiceLegs, openingLegs, dto.reason!, context, true);
     }

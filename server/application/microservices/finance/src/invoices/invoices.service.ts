@@ -102,7 +102,7 @@ import type {
   InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
-import { assertActsDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
+import { actDirectly, moneyRulesOn } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { addDays } from '../common/utils/school-days';
@@ -4693,7 +4693,7 @@ export class InvoicesService {
         });
       }
       if (dto.status === 'cancelled' && existing.status !== 'draft' && (await moneyRulesOn(context))) {
-        assertActsDirectly(await moneyStanding(this.identityClient, schoolId, context), 'invoice_void');
+        await actDirectly(this.identityClient, schoolId, context, 'invoice_void');
       }
       if (dto.status === 'written_off') {
         await assertConcessionApprover(this.identityClient, schoolId, context, 'write_off');

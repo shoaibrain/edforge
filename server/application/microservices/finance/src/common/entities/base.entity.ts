@@ -386,6 +386,10 @@ export interface RequestContext {
   /** The request's correlation id (X-Correlation-Id, else generated), as on every log line. */
   correlationId?: string;
   schoolId?: string;
+  /** #2357 — set while a principal carries out an approved money request; its id. */
+  moneyRequestId?: string;
+  /** #2357 — set when the caller made a money change directly while holding both an asking role and Principal: no second person saw it. */
+  noSecondPerson?: boolean;
   jwtToken: string;
   username?: string;
   /**
