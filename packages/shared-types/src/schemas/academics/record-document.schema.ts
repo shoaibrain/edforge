@@ -77,8 +77,12 @@ export type AddRecordDocumentResponseDto = z.infer<typeof addRecordDocumentRespo
 export const recordDocumentListSchema = z.object({ items: z.array(recordDocumentResponseSchema) });
 export type RecordDocumentListDto = z.infer<typeof recordDocumentListSchema>;
 
-export const EXPIRING_DEFAULT_DAYS = 30;
+/** Covers the first warning, 60 days before a paper runs out (#2388). */
+export const EXPIRING_DEFAULT_DAYS = 60;
 export const EXPIRING_MAX_DAYS = 120;
+
+export const EXPIRY_WARN_STAGES = ['expired', '30', '60', 'later'] as const;
+export type ExpiryWarnStage = (typeof EXPIRY_WARN_STAGES)[number];
 
 export const expiringDocumentsQuerySchema = z.object({
   schoolId: z.string().uuid(),
@@ -95,6 +99,10 @@ export const expiringDocumentSchema = z.object({
   expiresOn: z.string(),
   /** Already past its expiry date (in the school's time zone). */
   expired: z.boolean(),
+  /** The staff member's name, or the school's; absent when the lookup failed. */
+  ownerName: z.string().optional(),
+  /** Which warning the paper is in: past its date, within 30 days, within 60, or further off. */
+  warnStage: z.enum(EXPIRY_WARN_STAGES),
 });
 export type ExpiringDocumentDto = z.infer<typeof expiringDocumentSchema>;
 
