@@ -337,6 +337,27 @@ describe('one person who is both accountant and principal', () => {
     expect(ddb.putItemWithAudit.mock.calls[0][2].Put.Item.noSecondPerson).toBeUndefined();
   });
 
+  it('a payment plan made directly carries the mark on its audit event', async () => {
+    const plans = (roles: string[]) => {
+      const ddb = {
+        getClient: jest.fn().mockResolvedValue({}),
+        getItem: jest.fn().mockResolvedValue({ balance: 6000, totalPaid: 0 }),
+        putItem: jest.fn().mockResolvedValue(undefined),
+      };
+      const audit = { emit: jest.fn().mockResolvedValue(undefined) };
+      const service = new InstalmentPlansService(ddb as any, identity(roles) as any, audit as any);
+      return { service, audit };
+    };
+    const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const plan = { studentId: STU, instalments: [{ dueDate: inDays(5), amount: 3000 }, { dueDate: inDays(35), amount: 3000 }] } as any;
+    const both = plans(['Accountant', 'Principal']);
+    await both.service.create(S, plan, ctx('both-1'));
+    expect(both.audit.emit.mock.calls[0][1].metadata).toMatchObject({ noSecondPerson: true });
+    const alone = plans(['Principal']);
+    await alone.service.create(S, plan, ctx('p-1'));
+    expect(alone.audit.emit.mock.calls[0][1].metadata.noSecondPerson).toBeUndefined();
+  });
+
   it('a tenant admin who also holds Principal is marked the same way', async () => {
     const { service, ddb } = creditNotes(['Principal']);
     await service.create(S, note, ctx('admin-1', 'TenantAdmin'));
@@ -476,5 +497,21 @@ describe('approvals list', () => {
     const principal = await new ApprovalsService(ddb as any, identity(['Principal']) as any).waiting(S, ctx('p-1'));
     expect(principal.items[0]).toMatchObject({ kind: 'refund', canApprove: true, canDecline: true, canWithdraw: false });
     expect(principal.kinds).toEqual(expect.arrayContaining(['refund', 'credit_note', 'invoice_void', 'payment_void', 'instalment_plan']));
+  });
+
+  it('lists and counts bounced-cheque and discount rule requests', async () => {
+    const request = (requestId: string, kind: string) => ({
+      entityType: 'MONEY_REQUEST', requestId, schoolId: S, kind, status: 'pending', reason: 'x', studentIds: [],
+      amount: 0, currency: 'NPR', requestedBy: 'asker-1', requestedAt: `2026-12-01T00:00:0${requestId.length}Z`,
+    });
+    const requests = [request('m1', 'cheque_bounce'), request('m22', 'discount_rule'), request('m333', 'discount_rule_change'), request('m4444', 'credit_note')];
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      queryGSI: jest.fn(async (_c: unknown, _i: string, _pk: string, sk?: string) => ({ items: String(sk ?? '').startsWith('MONEY_REQUEST') ? requests : [], hasMore: false })),
+    };
+    const out = await new ApprovalsService(ddb as any, identity(['Principal']) as any).waiting(S, ctx('p-1'));
+    expect(out.kinds).toEqual(expect.arrayContaining(['cheque_bounce', 'discount_rule', 'discount_rule_change']));
+    expect(out.counts).toMatchObject({ cheque_bounce: 1, discount_rule: 1, discount_rule_change: 1, credit_note: 1 });
+    expect(out.items.map((i) => i.kind)).toEqual(['cheque_bounce', 'discount_rule', 'discount_rule_change', 'credit_note']);
   });
 });

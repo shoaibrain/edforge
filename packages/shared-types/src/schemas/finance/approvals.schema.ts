@@ -7,12 +7,14 @@ import { z } from 'zod';
  *
  * Kinds: `refund` (status `pending_approval`), `agreement` (a draft waiting
  * to be activated) and, while `finMoneyApprovals` is on, the money requests
- * (#2357): `credit_note`, `invoice_void`, `payment_void`, `instalment_plan`.
+ * (#2357): `credit_note`, `invoice_void`, `payment_void`, `instalment_plan`,
+ * `cheque_bounce`, `discount_rule`, `discount_rule_change`.
  * With `finMoneyApprovals` on, only a Principal at the school approves or
  * declines, never their own request.
  */
 export const FINANCE_APPROVAL_KINDS = [
   'refund', 'agreement', 'credit_note', 'invoice_void', 'payment_void', 'instalment_plan',
+  'cheque_bounce', 'discount_rule', 'discount_rule_change',
 ] as const;
 export const financeApprovalKindSchema = z.enum(FINANCE_APPROVAL_KINDS);
 export type FinanceApprovalKind = z.infer<typeof financeApprovalKindSchema>;
