@@ -46,6 +46,7 @@ export const ACADEMIC_FLAGS = {
   acadInvigilationRoster: 'academics',
   acadGuardianDocuments: 'academics',
   acadStudentMerge: 'academics',
+  acadDuplicateDismiss: 'academics',
   acadTestRecords: 'academics',
   acadImportReturningMatch: 'academics',
   acadStaffMessages: 'academics',
