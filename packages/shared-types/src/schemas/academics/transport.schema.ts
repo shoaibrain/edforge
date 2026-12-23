@@ -293,15 +293,27 @@ export const tripViewSchema = z.object({
   /** No usable fix in the last two minutes. */
   stale: z.boolean(),
   /** #2436, with acadTransportStopTimes on: when the bus reached and left each stop it has passed on this trip. */
-  stops: z.array(z.object({ stopId: z.string(), reachedAt: z.string().optional(), leftAt: z.string().optional() })).optional(),
   /**
-   * #2436: minutes the bus is behind its usual pace at the last stop it
-   * reached: the minutes since the trip started, less that stop's learned
-   * median (0 when on time or early). On a morning trip, once the bus reaches
-   * school, this is how late it arrived. Absent until the route has three
-   * learned trips. Measured from the trip's start, so a late start is not counted.
+   * Every stop of the route, in the order this trip passes them (as drawn on
+   * a to_school trip, reversed on from_school). expectedAt is the trip's start
+   * plus the stop's learned median, or null until three trips are learned.
    */
-  lateMinutes: z.number().int().nonnegative().optional(),
+  stops: z.array(z.object({
+    stopId: z.string(), reachedAt: z.string().optional(), leftAt: z.string().optional(), expectedAt: z.string().nullable(),
+  })).optional(),
+  /** #2436: the first stop after the furthest one passed; null once every stop is passed. */
+  nextStopId: z.string().nullable().optional(),
+  /**
+   * #2436: minutes the bus is off its usual pace at the last stop it
+   * reached: the minutes since the trip started, less that stop's learned
+   * median. Positive when late, negative when early. On a morning trip, once
+   * the bus reaches school, this is how late it arrived. Absent until the
+   * route has three learned trips. Measured from the trip's start, so a late
+   * start is not counted.
+   */
+  lateMinutes: z.number().int().optional(),
+  /** #2436: metres in a straight line from the latest fix to the next stop, worked out on read and never stored. Absent without both points. */
+  distanceToNextM: z.number().int().nonnegative().optional(),
 });
 export type TripViewDto = z.infer<typeof tripViewSchema>;
 

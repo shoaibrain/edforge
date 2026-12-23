@@ -150,7 +150,29 @@ export function lateMinutes(trip: TripStopTimes, learned: readonly LearnedStopTi
   if (!latest) return undefined;
   const usual = learned.find((s) => s.stopId === latest[0] && s.trips >= STOP_TIMES_MIN_TRIPS);
   if (!usual) return undefined;
-  return Math.max(0, Math.round((Date.parse(latest[1]) - Date.parse(trip.startedAt)) / 60000 - usual.medianMinutesFromStart));
+  return Math.round((Date.parse(latest[1]) - Date.parse(trip.startedAt)) / 60000 - usual.medianMinutesFromStart) || 0;
+}
+
+/** The route's stops in the order a trip in `direction` passes them: as drawn to school, reversed from school. */
+export function stopsInTripOrder<T>(stops: readonly T[], direction: 'to_school' | 'from_school'): T[] {
+  return direction === 'from_school' ? [...stops].reverse() : [...stops];
+}
+
+/** When the bus is due at the stop: the trip's start plus the stop's learned median, once three trips are learned. */
+export function expectedAt(startedAt: string, learned: readonly LearnedStopTime[], stopId: string): string | null {
+  const usual = learned.find((s) => s.stopId === stopId && s.trips >= STOP_TIMES_MIN_TRIPS);
+  return usual ? new Date(Date.parse(startedAt) + Math.round(usual.medianMinutesFromStart * 60000)).toISOString() : null;
+}
+
+const EARTH_RADIUS_M = 6_371_000;
+
+/** Great-circle metres between two points, rounded to the metre. */
+export function haversineMetres(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLon = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h))));
 }
 
 /** A ride row is removed this many days after its trip started. */

@@ -12,13 +12,14 @@ import type { Student } from '../common/entities/student.entity';
 import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRider, TransportRoute, TransportVehicle } from './transport.service';
 import {
-  BusKeys, STOP_TIMES_TRIPS, closeByFor, finalStop, fixStale, lateMinutes, learnStopTimes, newestUsableFix, rideExpiry, scanTimeUsable, tripDone, tripExpiry,
+  BusKeys, STOP_TIMES_TRIPS, closeByFor, expectedAt, finalStop, fixStale, haversineMetres, lateMinutes, learnStopTimes, newestUsableFix, rideExpiry, scanTimeUsable,
+  stopsInTripOrder, tripDone, tripExpiry,
   type LearnedStopTime, type TripStopTimes,
 } from './bus-tracking-rules';
 import { BusAlertsService } from './bus-alerts.service';
 import {
   BUS_LOCATION_CONSENT_VERSION, type BoardingScansDto, type GrantBusConsentDto, type LocationFix, type StartTripDto, type StopTimesQueryDto, type TripLocationsDto,
-  type TripStopEventsDto,
+  type RouteStop, type TripStopEventsDto,
 } from '@aibrains/shared-types';
 
 export interface BusConsent {
@@ -100,8 +101,10 @@ export interface TripView {
   position?: { latitude: number; longitude: number; accuracyM?: number; headingDeg?: number; speedKmh?: number; recordedAt: string };
   stale: boolean;
   /** #2436, with acadTransportStopTimes on. */
-  stops?: Array<{ stopId: string; reachedAt?: string; leftAt?: string }>;
+  stops?: Array<{ stopId: string; reachedAt?: string; leftAt?: string; expectedAt: string | null }>;
+  nextStopId?: string | null;
   lateMinutes?: number;
+  distanceToNextM?: number;
 }
 
 export interface Ride {
@@ -527,12 +530,14 @@ export class BusTrackingService {
   private async views(client: DynamoDBDocumentClient, trips: LiveTrip[], context: RequestContext, now: Date): Promise<TripView[]> {
     if (!trips.length || !(await this.stopTimesOn(context))) return trips.map((t) => view(t, now));
     return Promise.all(trips.map(async (t) => {
-      const [row, learned] = await Promise.all([
+      const [row, learned, route] = await Promise.all([
         this.dynamoDb.getItem<TripStopsRow>(client, context.tenantId, BusKeys.stopTimes(t.schoolId, t.routeId, t.direction, t.startedAt, t.tripId), true),
         this.learned(client, context, t.schoolId, t.routeId, t.direction, t.tripId),
+        this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(t.schoolId, t.routeId), true),
       ]);
       const late = row ? lateMinutes(row, learned) : undefined;
-      return { ...view(t, now), stops: row ? stopList(row) : [], ...(late !== undefined && { lateMinutes: late }) };
+      const base = view(t, now);
+      return { ...base, ...tripStops(t, row, learned, route?.stops ?? [], base.position), ...(late !== undefined && { lateMinutes: late }) };
     }));
   }
 
@@ -708,11 +713,29 @@ function closeTtl(closeBy: string): number {
   return Math.ceil(Date.parse(closeBy) / 1000);
 }
 
-function stopList(row: TripStopTimes): NonNullable<TripView['stops']> {
-  const ids = [...new Set([...Object.keys(row.reached ?? {}), ...Object.keys(row.left ?? {})])];
-  return ids
-    .map((stopId) => ({ stopId, ...(row.reached?.[stopId] && { reachedAt: row.reached[stopId] }), ...(row.left?.[stopId] && { leftAt: row.left[stopId] }) }))
-    .sort((a, b) => (a.reachedAt ?? a.leftAt ?? '').localeCompare(b.reachedAt ?? b.leftAt ?? ''));
+/**
+ * #2436 — every stop of the route in the order this trip passes it, with the
+ * times it was reached and left and when it is due; the next stop is the first
+ * after the furthest one passed. The distance to it is worked out from the
+ * latest fix and never stored.
+ */
+function tripStops(
+  t: LiveTrip, row: TripStopTimes | undefined | null, learned: readonly LearnedStopTime[], routeStops: readonly RouteStop[], position: TripView['position'],
+): Pick<TripView, 'stops' | 'nextStopId' | 'distanceToNextM'> {
+  const ordered = stopsInTripOrder(routeStops, t.direction);
+  const stops = ordered.map((s) => ({
+    stopId: s.stopId,
+    ...(row?.reached?.[s.stopId] && { reachedAt: row.reached[s.stopId] }),
+    ...(row?.left?.[s.stopId] && { leftAt: row.left[s.stopId] }),
+    expectedAt: expectedAt(t.startedAt, learned, s.stopId),
+  }));
+  let passed = -1;
+  stops.forEach((s, i) => { if (s.reachedAt || s.leftAt) passed = i; });
+  const next = ordered[passed + 1];
+  const distance = next && position && next.latitude !== undefined && next.longitude !== undefined
+    ? haversineMetres(position, { latitude: next.latitude, longitude: next.longitude })
+    : undefined;
+  return { stops, nextStopId: next?.stopId ?? null, ...(distance !== undefined && { distanceToNextM: distance }) };
 }
 
 /** One request's stop writes on a trip: the stop row is made once, the learned times read once. */

@@ -89,7 +89,8 @@ describe('stop time rules', () => {
     expect(finalStop(learnStopTimes(history.slice(0, 2)))).toBeUndefined();
     const trip = { tripId: TRIP, startedAt: minutesAgo(30), reached: { chowk: minutesAgo(30 - 10), bridge: minutesAgo(30 - 27) } };
     expect(lateMinutes(trip, learnStopTimes(history))).toBe(7);
-    expect(lateMinutes({ ...trip, reached: { chowk: minutesAgo(30 - 8) } }, learnStopTimes(history))).toBe(0);
+    expect(lateMinutes({ ...trip, reached: { chowk: minutesAgo(30 - 8) } }, learnStopTimes(history))).toBe(-2);
+    expect(lateMinutes({ ...trip, reached: { chowk: minutesAgo(30 - 10) } }, learnStopTimes(history))).toBe(0);
     expect(lateMinutes(trip, learnStopTimes(history.slice(0, 2)))).toBeUndefined();
     expect(lateMinutes({ tripId: TRIP, startedAt: NOW }, learnStopTimes(history))).toBeUndefined();
   });
@@ -209,12 +210,39 @@ describe('trip views and learned times', () => {
     on();
     const { service, send } = build(rows(), { history: [...history, { ...tripRow }] });
     const bus = await service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
-    expect(bus!.trip!.stops).toEqual([{ stopId: 'chowk', reachedAt: minutesAgo(20), leftAt: minutesAgo(19) }, { stopId: 'bridge', reachedAt: minutesAgo(3) }]);
+    expect(bus!.trip!.stops).toEqual([
+      { stopId: 'chowk', reachedAt: minutesAgo(20), leftAt: minutesAgo(19), expectedAt: minutesAgo(20) },
+      { stopId: 'bridge', reachedAt: minutesAgo(3), expectedAt: minutesAgo(10) },
+      { stopId: 'gate', expectedAt: minutesAgo(-10) },
+    ]);
+    expect(bus!.trip!.nextStopId).toBe('gate');
     expect(bus!.trip!.lateMinutes).toBe(7);
+    expect(bus!.trip).not.toHaveProperty('distanceToNextM');
     const query = send.mock.calls.map((c: any[]) => c[0]).find((c: any) => c.type === 'QueryCommand').params;
     expect(query).toMatchObject({ ExpressionAttributeValues: { ':prefix': BusKeys.stopTimesPrefix(SCHOOL, ROUTE, 'to_school') }, ScanIndexForward: false, Limit: 21 });
     const teacher = await build(rows(), { history, scope: { type: 'section', schoolId: SCHOOL, role: 'Teacher' } }).service.forStudent(SCHOOL, STUDENT, ctx);
     expect(teacher!.trip).toBeNull();
+  });
+
+  it('the next stop, its distance from the latest fix and the stop order follow the trip', async () => {
+    on();
+    const placed = [{ stopId: 'chowk', name: 'Main chowk', latitude: 27.7, longitude: 85.3 }, { stopId: 'bridge', name: 'Bridge' }, { stopId: 'gate', name: 'School gate', latitude: 27.71, longitude: 85.3 }];
+    const fix = { recordedAt: minutesAgo(1), latitude: 27.7, longitude: 85.3 };
+    const morning = build(rows({ [TransportKeys.route(SCHOOL, ROUTE)]: { ...route(), stops: placed }, [BusKeys.live(SCHOOL, ROUTE)]: live(fix) }), { history });
+    const trip = (await morning.service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' }))!.trip!;
+    expect(trip.nextStopId).toBe('gate');
+    expect(trip.distanceToNextM).toBe(1112);
+
+    const afternoonRow = { tripId: TRIP, startedAt: minutesAgo(30), reached: { gate: minutesAgo(25) } };
+    const afternoon = build(rows({
+      [BusKeys.live(SCHOOL, ROUTE)]: live({ direction: 'from_school' }),
+      [BusKeys.stopTimes(SCHOOL, ROUTE, 'from_school', minutesAgo(30), TRIP)]: afternoonRow,
+    }));
+    const pm = (await afternoon.service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' }))!.trip!;
+    expect(pm.stops!.map((s) => s.stopId)).toEqual(['gate', 'bridge', 'chowk']);
+    expect(pm.stops!.every((s) => s.expectedAt === null)).toBe(true);
+    expect(pm.nextStopId).toBe('bridge');
+    expect(pm).not.toHaveProperty('lateMinutes');
   });
 
   it('the route\'s learned times leave out the running trip and are 404 for an unknown route', async () => {
@@ -299,6 +327,8 @@ describe('trip views and learned times', () => {
     const bus = await service.forStudent(SCHOOL, STUDENT, { ...ctx, userId: 'parent' });
     expect(bus!.trip).not.toHaveProperty('stops');
     expect(bus!.trip).not.toHaveProperty('lateMinutes');
+    expect(bus!.trip).not.toHaveProperty('nextStopId');
+    expect(bus!.trip).not.toHaveProperty('distanceToNextM');
     expect(send).not.toHaveBeenCalled();
     expect(await code(service.recordStops(ROUTE, TRIP, { schoolId: SCHOOL, events: [{ stopId: 'chowk', kind: 'reached', at: minutesAgo(20), mutationId: M1 }] }, ctx))).toBe('TRANSPORT_STOP_TIMES_DISABLED');
     expect(await code(service.stopTimes(ROUTE, { schoolId: SCHOOL, direction: 'to_school' }, ctx))).toBe('TRANSPORT_STOP_TIMES_DISABLED');
