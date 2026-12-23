@@ -4,6 +4,8 @@ import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggr
 import { classTeachers } from './class-teachers';
 import { SectionsController } from './sections.controller';
 import { SectionsService } from './sections.service';
+// By path: the published package does not carry this schema yet.
+import { classTeachersResponseSchema } from '../../../../../../packages/shared-types/src/schemas/academics/class-teachers.schema';
 
 const DATE = '2026-12-04';
 const ofRecord = (staffId: string) => [{ staffId, classroomPosition: 'TeacherOfRecord' as const }];
@@ -94,6 +96,12 @@ describe('SectionsService.listClassTeachers', () => {
     expect(out.academicYearId).toBe('y2');
     expect(out.items.map((i) => [i.staffId, i.sections.map((s) => s.sectionId)])).toEqual([['t1', ['now']], ['t2', ['now-b']]]);
     expect(queryGSI.mock.calls[0][5]).toContain('isActive = :live');
+  });
+
+  it('answers in the shared contract, with and without a current year', async () => {
+    for (const out of [await make(rows).service.listClassTeachers('s', ctx), await make(rows, null).service.listClassTeachers('s', ctx)]) {
+      expect(classTeachersResponseSchema.parse(out)).toStrictEqual(out);
+    }
   });
 
   it('narrows to one person, and to a named year', async () => {
