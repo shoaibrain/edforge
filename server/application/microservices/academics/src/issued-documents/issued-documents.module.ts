@@ -22,6 +22,7 @@ import { ExamRoutineService } from './exam-routine.service';
 import { AdmitCardsService } from './admit-cards.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from './staff-id-cards.service';
+import { CardCheckService } from './card-check.service';
 
 /** #1858 B3 + B5 — certificates the school issues for a student; B6 — student ID cards; #1777 staff ID cards; #1782 exam admit cards, seat plans and invigilation rosters; #2387 exam routines. */
 @Module({
@@ -36,6 +37,7 @@ import { StaffIdCardsService } from './staff-id-cards.service';
     GradeSheetMergeService,
     StaffIdCardsService,
     AdmitCardsService,
+    CardCheckService,
     SeatPlanService,
     ExamRoutineService,
     InvigilationRosterService,
