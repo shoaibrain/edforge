@@ -412,6 +412,25 @@ export const conversationMessagesQuerySchema = z.object({
 });
 export type ConversationMessagesQueryDto = z.infer<typeof conversationMessagesQuerySchema>;
 
+/** #2424 — mute or unmute one conversation for the caller. Setting the value it already has is a no-op. */
+export const muteConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+  muted: z.boolean(),
+});
+export type MuteConversationDto = z.infer<typeof muteConversationSchema>;
+
+/** #2424 — leave a staff-only group conversation. */
+export const leaveConversationSchema = z.object({
+  schoolId: z.string().uuid(),
+});
+export type LeaveConversationDto = z.infer<typeof leaveConversationSchema>;
+
+export const leaveConversationResultSchema = z.object({
+  left: z.literal(true),
+  conversationId: z.string().uuid(),
+});
+export type LeaveConversationResultDto = z.infer<typeof leaveConversationResultSchema>;
+
 export const conversationMemberSchema = z.object({
   party: conversationPartySchema,
   /** A display name captured when the party joined. */
@@ -437,6 +456,8 @@ export const conversationSummarySchema = z.object({
   /** Messages the caller has not read. */
   unread: z.number().int(),
   createdAt: isoDateSchema,
+  /** #2424 — the caller muted this conversation: no push, still counted unread. Absent when not muted. */
+  muted: z.boolean().optional(),
 });
 export type ConversationSummaryDto = z.infer<typeof conversationSummarySchema>;
 
@@ -455,6 +476,8 @@ export const conversationMessageSchema = z.object({
   /** For a reply sent as the school office: the staff member who wrote it. Shown to staff only, never to families. */
   sentBy: conversationPartySchema.optional(),
   attachments: z.array(messageAttachmentSchema).optional(),
+  /** #2424 — a system line rather than something a person wrote: `left` is "<name> left", sent as the one who left. */
+  event: z.enum(['left']).optional(),
   sentAt: isoDateSchema,
 });
 export type ConversationMessageDto = z.infer<typeof conversationMessageSchema>;

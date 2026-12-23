@@ -600,6 +600,176 @@ describe('the school office inbox for families', () => {
   });
 });
 
+describe('muting and leaving (#2424)', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flags = (on: string[]) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: Object.fromEntries(on.map((f) => [`${f}@tenant:${TENANT}`, 'on'])) }); };
+  beforeEach(() => flags(['acadConversationMute']));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const S2 = `staff:${sid(2)}`;
+  const S3 = `staff:${sid(3)}`;
+  const group = async (h: ReturnType<typeof build>) => (await h.svc.start({
+    schoolId: SCHOOL, kind: 'group', title: 'Grade 4 team', parties: [{ kind: 'staff', id: sid(2) }, { kind: 'staff', id: sid(3) }], text: 'Hi all', clientMessageId: cid(1),
+  }, context(), T0)).conversation.conversationId;
+  const send = (h: ReturnType<typeof build>, id: string, n: number) => h.svc.send(id, { schoolId: SCHOOL, text: `m${n}`, clientMessageId: cid(100 + n) }, context(), T0);
+  const code = async (p: Promise<unknown>) => { try { await p; return undefined; } catch (e) { return (e as { getResponse?: () => { code?: string } }).getResponse?.().code; } };
+
+  it('both actions answer 409 with the switch named while acadConversationMute is off, and a stored mute is ignored', async () => {
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    h.as(S2);
+    await h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context('u-2'));
+    flags([]);
+    await expect(h.svc.mute(id, { schoolId: SCHOOL, muted: false }, context('u-2'))).rejects.toBeInstanceOf(ConflictException);
+    expect(await code(h.svc.leave(id, { schoolId: SCHOOL }, context('u-2'), T0))).toBe('CONVERSATION_MUTE_DISABLED');
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items[0].muted).toBeUndefined();
+    h.as(ME);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context());
+    h.systemMessages.send.mockClear();
+    h.as(S2);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    h.as(ME);
+    await send(h, id, 2);
+    expect(h.systemMessages.send.mock.calls[0][1].recipients).toEqual([S2]);
+  });
+
+  it('a muted conversation is not pushed to the one who muted it, still counts unread and stays in their list; unmuting brings the push back', async () => {
+    const h = build();
+    const id = await group(h);
+    h.as(S2);
+    const r = await h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context('u-2'));
+    expect(r).toMatchObject({ conversationId: id, muted: true, unread: 1 });
+    expect(await h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context('u-2'))).toMatchObject({ muted: true });
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context('u-2'));
+    h.as(S3);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 1 }, context('u-3'));
+    h.as(ME);
+    h.systemMessages.send.mockClear();
+    await send(h, id, 2);
+    expect(h.systemMessages.send.mock.calls[0][1].recipients).toEqual([S3]);
+    h.as(S2);
+    const list = await h.svc.list({ schoolId: SCHOOL }, context('u-2'), T0);
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({ conversationId: id, unread: 1, muted: true });
+    const off = await h.svc.mute(id, { schoolId: SCHOOL, muted: false }, context('u-2'));
+    expect(off.muted).toBeUndefined();
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items[0].muted).toBeUndefined();
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 2 }, context('u-2'));
+    h.as(S3);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 2 }, context('u-3'));
+    h.as(ME);
+    h.systemMessages.send.mockClear();
+    await send(h, id, 3);
+    expect(h.systemMessages.send.mock.calls[0][1].recipients).toEqual([S2, S3]);
+  });
+
+  it('a mute is one person\'s own: another member\'s list shows no mute', async () => {
+    const h = build();
+    const id = await group(h);
+    h.as(S2);
+    await h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context('u-2'));
+    h.as(S3);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('u-3'), T0)).items[0].muted).toBeUndefined();
+  });
+
+  it('someone not in the conversation cannot mute or leave it', async () => {
+    const h = build();
+    const id = await group(h);
+    h.as(`staff:${sid(4)}`);
+    await expect(h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context('u-4'))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.leave(id, { schoolId: SCHOOL }, context('u-4'), T0)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('a conversation in the shared school office inbox cannot be muted by one office staff member', async () => {
+    flags(['acadConversationMute', 'acadOfficeInbox']);
+    const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+    const id = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'Is Sam excused?', clientMessageId: cid(1) }, context(), T0)).conversation.conversationId;
+    h.as(S2);
+    h.scope.role = 'Staff';
+    expect(await code(h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context('u-2')))).toBe('CONVERSATION_MUTE_OFFICE');
+    h.as(`guardian:${G1}`, [STUDENT]);
+    h.scope.role = undefined;
+    expect(await h.svc.mute(id, { schoolId: SCHOOL, muted: true }, context())).toMatchObject({ muted: true });
+    expect(await code(h.svc.leave(id, { schoolId: SCHOOL }, context(), T0))).toBe('CONVERSATION_CANNOT_LEAVE');
+  });
+
+  it('leaving a staff group: the others see "<name> left", the member list drops them, and it leaves their list and their reach', async () => {
+    const h = build();
+    const id = await group(h);
+    h.as(S2);
+    expect(await h.svc.leave(id, { schoolId: SCHOOL }, context('u-2'), T0)).toEqual({ left: true, conversationId: id });
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('u-2'), T0)).items).toEqual([]);
+    await expect(h.svc.messages(id, { schoolId: SCHOOL }, context('u-2'))).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.send(id, { schoolId: SCHOOL, text: 'still here?', clientMessageId: cid(9) }, context('u-2'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(h.svc.leave(id, { schoolId: SCHOOL }, context('u-2'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    const link = h.rows.get(`${TENANT}|${EntityKeyBuilder.conversationLink(S2, SCHOOL, id)}`);
+    expect(link).toMatchObject({ leftAt: T0.toISOString(), lastReadSeq: 2 });
+
+    h.as(S3);
+    const item = (await h.svc.list({ schoolId: SCHOOL }, context('u-3'), T0)).items[0];
+    expect(item).toMatchObject({ lastSeq: 2, unread: 2, lastMessagePreview: 'Name02 Teacher left' });
+    expect(item.members.map((m) => m.party.id)).toEqual([sid(1), sid(3)]);
+    const page = await h.svc.messages(id, { schoolId: SCHOOL }, context('u-3'));
+    expect(page.items[0]).toMatchObject({ seq: 2, sender: { kind: 'staff', id: sid(2) }, text: 'Name02 Teacher left', event: 'left' });
+    expect(page.reads.map((r) => r.party.id)).toEqual([sid(1), sid(3)]);
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 2 }, context('u-3'));
+
+    h.as(ME);
+    h.systemMessages.send.mockClear();
+    await h.svc.markRead(id, { schoolId: SCHOOL, seq: 2 }, context());
+    await send(h, id, 3);
+    expect(h.systemMessages.send.mock.calls[0][1].recipients).toEqual([S3]);
+  });
+
+  it('leaving pushes nobody', async () => {
+    const h = build();
+    const id = await group(h);
+    h.systemMessages.send.mockClear();
+    h.as(S2);
+    await h.svc.leave(id, { schoolId: SCHOOL }, context('u-2'), T0);
+    expect(h.systemMessages.send).not.toHaveBeenCalled();
+  });
+
+  it('two people leaving at once both land: the second re-reads the members after losing the race', async () => {
+    const h = build();
+    const id = await group(h);
+    const real = h.ddb.getItem.getMockImplementation()!;
+    let reads = 0;
+    // The second leaver's first read of the conversation is stale: it still sees lastSeq 1 and all three members.
+    let snapshot: Record<string, unknown> | undefined;
+    h.ddb.getItem.mockImplementation(async (c: unknown, t: string, e: string) => {
+      const row = await real(c, t, e);
+      if (row && (row as { entityType?: string }).entityType === 'CONV') {
+        reads++;
+        if (reads === 1) snapshot = JSON.parse(JSON.stringify(row));
+        if (reads === 2) return snapshot as never;
+      }
+      return row;
+    });
+    h.as(S2);
+    await h.svc.leave(id, { schoolId: SCHOOL }, context('u-2'), T0);
+    h.as(S3);
+    await h.svc.leave(id, { schoolId: SCHOOL }, context('u-3'), T0);
+    const conv = h.rows.get(`${TENANT}|${EntityKeyBuilder.conversation(SCHOOL, id)}`) as unknown as { lastSeq: number; members: Array<{ party: string }> };
+    expect(conv.lastSeq).toBe(3);
+    expect(conv.members.map((m) => m.party)).toEqual([ME]);
+  });
+
+  it('a direct conversation and a conversation with a family cannot be left', async () => {
+    const h = build();
+    const id = (await startDirect(h.svc)).conversation.conversationId;
+    expect(await code(h.svc.leave(id, { schoolId: SCHOOL }, context(), T0))).toBe('CONVERSATION_CANNOT_LEAVE');
+    const T = sid(2);
+    const t = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    const fam = (await t.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'guardian', id: G1 }], studentId: STUDENT, text: 'Hello', clientMessageId: cid(1) }, context(), T0)).conversation.conversationId;
+    expect(await code(t.svc.leave(fam, { schoolId: SCHOOL }, context(), T0))).toBe('CONVERSATION_CANNOT_LEAVE');
+    t.as(`guardian:${G1}`, [STUDENT]);
+    expect(await code(t.svc.leave(fam, { schoolId: SCHOOL }, context(), T0))).toBe('CONVERSATION_CANNOT_LEAVE');
+  });
+});
+
 describe('attachments on messages', () => {
   const saved = process.env.CORE_FLAGS_JSON;
   const flag = (on: boolean) => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadMessageAttachments@tenant:${TENANT}`]: on ? 'on' : 'off' } }); };

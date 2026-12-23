@@ -7,6 +7,7 @@ import type {
   ConversationAttachmentDownloadDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
   MarkConversationReadDto, SendConversationMessageDto, StartConversationDto, StartConversationResultDto,
+  LeaveConversationDto, LeaveConversationResultDto, MuteConversationDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../../common/services/identity-client.service';
@@ -98,6 +99,8 @@ interface MessageEntity {
   /** For a message sent as the school office: the staff member who wrote it. */
   sentBy?: string;
   attachments?: MessageAttachmentDto[];
+  /** #2424 — a system line: `left` is "<name> left", sent as the one who left. */
+  event?: 'left';
   sentAt: string;
   ttl: number;
 }
@@ -125,6 +128,10 @@ interface LinkEntity {
   conversationId: string;
   lastReadSeq: number;
   readOnly?: boolean;
+  /** #2424 — no push for this member while set; unread still counts. */
+  muted?: boolean;
+  /** #2424 — the member left a staff group: kept for the record, no longer theirs. */
+  leftAt?: string;
   ttl: number;
 }
 
@@ -254,7 +261,8 @@ export class ConversationsService {
   /** The caller's own link, or for office staff the school office's shared one. */
   private async ownLink(who: Caller, schoolId: string, conversationId: string, tenantId: string): Promise<LinkEntity | null> {
     const client = this.ddb.getSystemClient();
-    const own = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(who.party, schoolId, conversationId));
+    const found = await this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(who.party, schoolId, conversationId));
+    const own = found && !found.leftAt ? found : null;
     if (own || !who.office) return own;
     return this.ddb.getItem<LinkEntity>(client, tenantId, EntityKeyBuilder.conversationLink(officeParty(schoolId), schoolId, conversationId));
   }
@@ -291,12 +299,13 @@ export class ConversationsService {
       let start: Record<string, unknown> | undefined;
       do {
         const page = await this.ddb.query<LinkEntity>(client, tenantId, prefix, undefined, undefined, undefined, 100, start);
-        links.push(...page.items);
+        links.push(...page.items.filter((l) => !l.leftAt));
         start = page.hasMore ? decodeKey(page.lastEvaluatedKey) : undefined;
       } while (start && links.length - before < MAX_CONVERSATION_LINKS);
     }
     const convs = await this.ddb.batchGetItems<ConversationEntity>(client, links.map((l) => ({ tenantId, entityKey: EntityKeyBuilder.conversation(query.schoolId, l.conversationId) })));
     const read = new Map(links.map((l) => [l.conversationId, l.lastReadSeq]));
+    const muted = (await academicFlagOn('acadConversationMute', context.tenantId)) ? new Set(links.filter((l) => l.muted && l.party === party).map((l) => l.conversationId)) : new Set<string>();
     const cutoff = now.getTime() - CONVERSATION_IDLE_HIDE_DAYS * 86_400_000;
     let rows = convs
       .filter((c) => Date.parse(c.lastMessageAt) >= cutoff)
@@ -309,7 +318,7 @@ export class ConversationsService {
     const pageRows = rows.slice(0, CONVERSATION_PAGE);
     const last = pageRows[pageRows.length - 1];
     return {
-      items: pageRows.map((c) => summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party)),
+      items: pageRows.map((c) => ({ ...summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party), ...(muted.has(c.conversationId) ? { muted: true } : {}) })),
       ...(rows.length > CONVERSATION_PAGE && last ? { cursor: Buffer.from(JSON.stringify({ at: last.lastMessageAt, id: last.conversationId })).toString('base64url') } : {}),
     };
   }
@@ -622,6 +631,89 @@ export class ConversationsService {
     return { read: true };
   }
 
+  /** #2424 — mute or unmute one conversation for the caller. The body names the state wanted, so a repeat or a retry changes nothing. */
+  async mute(conversationId: string, dto: MuteConversationDto, context: RequestContext): Promise<ConversationSummaryDto> {
+    await this.assertMuteOn(context);
+    const who = await this.caller(dto.schoolId, context);
+    const { tenantId } = context;
+    const client = this.ddb.getSystemClient();
+    const own = await this.ownLink(who, dto.schoolId, conversationId, tenantId);
+    const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(dto.schoolId, conversationId)) : null;
+    if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    this.assertStillTheirs(who, conv);
+    // The shared office link belongs to every office staff member; one of them muting it would silence the rest.
+    if (own.party !== who.party) throw new ConflictException({ code: 'CONVERSATION_MUTE_OFFICE', message: 'A conversation in the school office inbox cannot be muted for one person' });
+    try {
+      await this.ddb.updateItem(client, tenantId, own.entityKey, 'SET muted = :muted', { ':muted': dto.muted }, 'attribute_exists(entityKey)');
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name !== 'ConditionalCheckFailedException') throw err;
+      throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    }
+    return { ...summary(conv, Math.max(0, conv.lastSeq - own.lastReadSeq), who.party), ...(dto.muted ? { muted: true } : {}) };
+  }
+
+  /**
+   * #2424 — the caller leaves a staff-only group. The others see "<name> left"
+   * as the next message; taking that number under the same lastSeq guard as a
+   * send keeps two leaves (or a leave and a send) from losing each other's
+   * change to the member list. The caller's link is kept, marked left.
+   */
+  async leave(conversationId: string, dto: LeaveConversationDto, context: RequestContext, now: Date = new Date()): Promise<LeaveConversationResultDto> {
+    await this.assertMuteOn(context);
+    const who = await this.caller(dto.schoolId, context);
+    const { tenantId } = context;
+    const client = this.ddb.getSystemClient();
+    for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
+      const own = await this.ownLink(who, dto.schoolId, conversationId, tenantId);
+      const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(dto.schoolId, conversationId), true) : null;
+      if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+      this.assertStillTheirs(who, conv);
+      const me = conv.members.find((m) => m.party === who.party);
+      if (who.kind !== 'staff' || own.party !== who.party || !me || !isColleagueGroup(conv)) {
+        throw new ConflictException({ code: 'CONVERSATION_CANNOT_LEAVE', message: 'Only a group of school staff can be left' });
+      }
+      const seq = conv.lastSeq + 1;
+      const at = now.toISOString();
+      const text = `${me.label ?? 'A colleague'} left`;
+      const row: MessageEntity = { ...this.messageRow(tenantId, dto.schoolId, conversationId, seq, who.party, text, at), event: 'left' };
+      try {
+        await this.ddb.transactWrite(client, [
+          {
+            Update: {
+              TableName: this.ddb.getTableName(),
+              Key: { tenantId, entityKey: conv.entityKey },
+              UpdateExpression: 'SET members = :members, lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl',
+              ConditionExpression: 'lastSeq = :cur',
+              ExpressionAttributeNames: { '#ttl': 'ttl' },
+              ExpressionAttributeValues: { ':members': conv.members.filter((m) => m.party !== who.party), ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(text), ':ttl': expiresAt(at) },
+            },
+          },
+          { Put: { TableName: this.ddb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+          {
+            Update: {
+              TableName: this.ddb.getTableName(),
+              Key: { tenantId, entityKey: own.entityKey },
+              UpdateExpression: 'SET leftAt = :at, lastReadSeq = :next',
+              ConditionExpression: 'attribute_exists(entityKey)',
+              ExpressionAttributeValues: { ':at': at, ':next': seq },
+            },
+          },
+        ]);
+      } catch (err) {
+        if (canceled(err)) continue;
+        throw err;
+      }
+      return { left: true, conversationId };
+    }
+    throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
+  }
+
+  private async assertMuteOn(context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadConversationMute', context.tenantId))) {
+      throw new ConflictException({ code: 'CONVERSATION_MUTE_DISABLED', message: 'Muting and leaving conversations is not turned on for this tenant', meta: { flag: 'acadConversationMute' } });
+    }
+  }
+
   private async resultOf(tenantId: string, schoolId: string, conversationId: string, seq: number, caller: string): Promise<StartConversationResultDto> {
     const client = this.ddb.getSystemClient();
     const conv = await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(schoolId, conversationId), true);
@@ -661,7 +753,8 @@ export class ConversationsService {
       const links = await this.ddb.batchGetItems<LinkEntity>(client, [...candidates, ...(watchers.length ? [office] : [])].map((m) => ({ tenantId, entityKey: EntityKeyBuilder.conversationLink(m, schoolId, conversationId) })));
       const unread = new Map(links.map((l) => [l.party, seq - 1 - l.lastReadSeq]));
       const officeUnread = unread.get(office) ?? 0;
-      const recipients = candidates.filter((m) => PUSH_AT_UNREAD(watchers.includes(m) && !members.includes(m) ? officeUnread : (unread.get(m) ?? 0)));
+      const muted = links.some((l) => l.muted) && (await academicFlagOn('acadConversationMute', context.tenantId)) ? new Set(links.filter((l) => l.muted && l.party !== office).map((l) => l.party)) : new Set<string>();
+      const recipients = candidates.filter((m) => !muted.has(m) && PUSH_AT_UNREAD(watchers.includes(m) && !members.includes(m) ? officeUnread : (unread.get(m) ?? 0)));
       if (recipients.length === 0) return;
       await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId, source: 'messages.new', dedupeKey: `${conversationId}:${seq}`, category: 'general', recipients,
@@ -706,10 +799,15 @@ function summary(c: ConversationEntity, unread: number, viewer: string): Convers
   };
 }
 
+/** A group of school staff only: no child, no family, no school office. */
+function isColleagueGroup(c: ConversationEntity): boolean {
+  return c.kind === 'group' && !c.studentId && !c.supervised && c.members.every((m) => m.party.startsWith('staff:') && !m.readOnly);
+}
+
 function attachmentDto(a: AttachmentEntity): MessageAttachmentDto {
   return { attachmentId: a.attachmentId, fileName: a.fileName, fileType: a.fileType, fileSize: a.fileSize };
 }
 
 function toMessage(m: MessageEntity, staffView = false): ConversationMessageDto {
-  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), sentAt: m.sentAt };
+  return { seq: m.seq, sender: partyOf(m.sender), text: m.text, ...(m.replyToSeq ? { replyToSeq: m.replyToSeq } : {}), ...(staffView && m.sentBy ? { sentBy: partyOf(m.sentBy) } : {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}), ...(m.event ? { event: m.event } : {}), sentAt: m.sentAt };
 }
