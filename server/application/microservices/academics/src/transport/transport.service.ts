@@ -11,7 +11,7 @@ import { FinanceFeeReader } from './finance-fee-reader';
 import { TransportFeesService, type TransportFeePeriod } from './transport-fees.service';
 import { dayBefore } from '../residential/residential-fees.service';
 import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
-import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
+import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, TransportRidersQueryDto, TransportRiderWays, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -37,6 +37,9 @@ export interface TransportRoute extends Row {
   driverStaffId?: string;
   feeStructureId?: string;
   riderCount: number;
+  /** #2437: riders each way, kept once acadTransportRiderDays has written them; a route without them has every rider both ways. */
+  riderCountAm?: number;
+  riderCountPm?: number;
   isActive: boolean;
 }
 
@@ -47,11 +50,18 @@ export interface TransportAssignment extends Row {
   pickupStopId: string;
   dropStopId: string;
   startsOn: string;
+  /** #2437: absent means both ways. */
+  ways?: TransportRiderWays;
+  /** #2437: ISO weekdays; absent means every school day. */
+  days?: number[];
   /** The open fee period this assignment is billed under, when its route's fee is on (acadTransportFees). */
   fee?: { periodId: string; feeStructureId: string; from: string };
 }
 
-export interface TransportRider { studentId: string; routeId: string; pickupStopId: string; dropStopId: string; startsOn: string }
+/** A route as read: the per-way counts as `riderCounts` while acadTransportRiderDays is on. */
+export type TransportRouteView = Omit<TransportRoute, 'riderCountAm' | 'riderCountPm'> & { riderCounts?: { am: number; pm: number } };
+
+export interface TransportRider { studentId: string; routeId: string; pickupStopId: string; dropStopId: string; startsOn: string; ways?: TransportRiderWays; days?: number[] }
 
 const PAGE = 500;
 
@@ -117,7 +127,7 @@ export class TransportService {
       if (changes.isActive === false && using.length) {
         throw new ConflictException({ code: 'TRANSPORT_VEHICLE_IN_USE', message: 'A route still uses this vehicle', meta: { routeIds: using.map((r) => r.routeId) } });
       }
-      const fullest = Math.max(0, ...using.map((r) => r.riderCount));
+      const fullest = Math.max(0, ...using.map(seatsTaken));
       if (changes.seats !== undefined && changes.seats < fullest) {
         throw new ConflictException({ code: 'TRANSPORT_SEATS_BELOW_RIDERS', message: `A route on this vehicle has ${fullest} riders`, meta: { riders: fullest } });
       }
@@ -131,15 +141,16 @@ export class TransportService {
 
   // ── routes ──────────────────────────────────────────────────────────────
 
-  async routes(schoolId: string, context: RequestContext): Promise<{ items: TransportRoute[] }> {
+  async routes(schoolId: string, context: RequestContext): Promise<{ items: TransportRouteView[] }> {
     const client = await this.open(context);
-    const items = await this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId));
-    return { items: items.sort((a, b) => a.name.localeCompare(b.name)) };
+    const [items, days] = await Promise.all([this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId)), this.riderDaysOn(context)]);
+    return { items: items.sort((a, b) => a.name.localeCompare(b.name)).map((r) => withCounts(r, days)) };
   }
 
-  async route(schoolId: string, routeId: string, context: RequestContext): Promise<TransportRoute> {
+  async route(schoolId: string, routeId: string, context: RequestContext): Promise<TransportRouteView> {
     const client = await this.open(context);
-    return this.loadRoute(client, schoolId, routeId, context);
+    const [route, days] = await Promise.all([this.loadRoute(client, schoolId, routeId, context), this.riderDaysOn(context)]);
+    return withCounts(route, days);
   }
 
   async createRoute(body: CreateRouteDto, context: RequestContext): Promise<TransportRoute> {
@@ -178,7 +189,7 @@ export class TransportService {
     if (changes.isActive === false && current.riderCount > 0) {
       throw new ConflictException({ code: 'TRANSPORT_ROUTE_HAS_RIDERS', message: `This route has ${current.riderCount} riders; move or end them first`, meta: { riders: current.riderCount } });
     }
-    await this.links(client, schoolId, { vehicleId: vehicleId ?? undefined, driverStaffId: driverStaffId ?? undefined, feeStructureId: feeStructureId ?? undefined }, context, current.riderCount);
+    await this.links(client, schoolId, { vehicleId: vehicleId ?? undefined, driverStaffId: driverStaffId ?? undefined, feeStructureId: feeStructureId ?? undefined }, context, seatsTaken(current));
     const next: TransportRoute = { ...current, ...(changes as Partial<TransportRoute>), updatedAt: new Date().toISOString(), updatedBy: context.userId, version: version + 1 };
     for (const [field, value] of [['vehicleId', vehicleId], ['driverStaffId', driverStaffId], ['feeStructureId', feeStructureId]] as const) {
       if (value === null) delete next[field];
@@ -191,17 +202,22 @@ export class TransportService {
   }
 
   /** The route's riders, ordered by pickup stop then student; a teacher sees only their own students. */
-  async riders(schoolId: string, routeId: string, context: RequestContext): Promise<{ route: TransportRoute; items: TransportRider[] }> {
+  async riders(schoolId: string, routeId: string, context: RequestContext, query: Omit<TransportRidersQueryDto, 'schoolId'> = {}): Promise<{ route: TransportRouteView; items: TransportRider[] }> {
     const client = await this.open(context);
+    const days = await this.riderDaysOn(context);
+    if ((query.direction || query.date) && !days) throw riderDaysDisabled();
     const [route, riders, visible] = await Promise.all([
       this.loadRoute(client, schoolId, routeId, context),
       this.roster(client, schoolId, routeId, context),
       this.visibleStudents(schoolId, context),
     ]);
     const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
+    const weekday = query.date ? isoWeekday(query.date) : undefined;
     return {
-      route,
-      items: riders.filter((r) => visible(r.studentId))
+      route: withCounts(route, days),
+      items: riders.filter((r) => visible(r.studentId)
+        && (!query.direction || ridesWay(r.ways, query.direction))
+        && (weekday === undefined || !r.days || r.days.includes(weekday)))
         .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId)),
     };
   }
@@ -226,6 +242,8 @@ export class TransportService {
     const dropStopId = body.dropStopId ?? pickupStopId;
     await this.studentInScope(schoolId, studentId, context);
     const client = await this.open(context);
+    const daysOn = await this.riderDaysOn(context);
+    if ((body.ways || body.days) && !daysOn) throw riderDaysDisabled();
     const [route, current, today] = await Promise.all([
       this.loadRoute(client, schoolId, routeId, context),
       this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true),
@@ -239,14 +257,18 @@ export class TransportService {
     const startsOn = body.startsOn ?? today;
     const seats = route.vehicleId ? (await this.loadVehicle(client, schoolId, route.vehicleId, context)).seats : undefined;
     const joining = current?.routeId !== routeId;
+    // With the switch off a full replace keeps the rider's stored ways and days.
+    const ways: TransportRiderWays | undefined = daysOn ? body.ways ?? 'both' : current?.ways;
+    const days = daysOn ? (body.days ? [...body.days].sort((a, b) => a - b) : undefined) : current?.days;
+    const plan = { ways, days };
     const billing = await this.billing(client, schoolId, studentId, route, current, joining, startsOn, context);
     const row: TransportAssignment = {
       tenantId: context.tenantId, entityKey: TransportKeys.assignment(schoolId, studentId), entityType: 'TRANSPORT_ASSIGN', schoolId, studentId,
-      routeId, pickupStopId, dropStopId, startsOn, ...(billing.fee && { fee: billing.fee }),
+      routeId, pickupStopId, dropStopId, startsOn, ...(ways && { ways }), ...(days && { days }), ...(billing.fee && { fee: billing.fee }),
       ...(current ? { createdAt: current.createdAt, createdBy: current.createdBy, updatedAt: new Date().toISOString(), updatedBy: context.userId, version: current.version + 1 } : this.stamp(context)),
     };
     const rider: TransportRider & { tenantId: string; entityKey: string; entityType: string; schoolId: string } = {
-      tenantId: context.tenantId, entityKey: TransportKeys.rider(schoolId, routeId, studentId), entityType: 'TRANSPORT_RIDER', schoolId, studentId, routeId, pickupStopId, dropStopId, startsOn,
+      tenantId: context.tenantId, entityKey: TransportKeys.rider(schoolId, routeId, studentId), entityType: 'TRANSPORT_RIDER', schoolId, studentId, routeId, pickupStopId, dropStopId, startsOn, ...(ways && { ways }), ...(days && { days }),
     };
     const items: TransactItem[] = [
       { Put: current
@@ -254,14 +276,18 @@ export class TransportService {
         : { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       { Put: { TableName: this.table(), Item: rider } },
     ];
+    const byWay = daysOn || route.riderCountAm !== undefined;
+    let routeAt = -1;
     if (joining) {
-      items.push({ Update: {
+      routeAt = items.push(byWay ? this.countItem(context, route, 'join', ways, seats) : { Update: {
         TableName: this.table(), Key: this.key(context, route.entityKey),
         UpdateExpression: 'ADD riderCount :one',
         ConditionExpression: seats === undefined ? 'isActive = :yes' : 'isActive = :yes AND riderCount < :seats',
         ExpressionAttributeValues: { ':one': 1, ':yes': true, ...(seats !== undefined && { ':seats': seats }) },
-      } });
+      } }) - 1;
       if (current) items.push(...(await this.leaveItems(client, context, schoolId, current)));
+    } else if (byWay && (current?.ways ?? 'both') !== (ways ?? 'both')) {
+      routeAt = items.push(this.countItem(context, route, 'ways', ways, seats, current?.ways)) - 1;
     }
     const studentAt = items.push(this.studentRouteItem(context, studentId, routeId)) - 1;
     items.push(...billing.items);
@@ -270,11 +296,11 @@ export class TransportService {
         schoolId, action: current ? (joining ? 'transport.rider_moved' : 'transport.rider_stops_changed') : 'transport.rider_assigned',
         target: { type: 'transport_assignment', id: studentId },
         ...(current && { before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }),
-        after: { routeId, pickupStopId, dropStopId, startsOn, ...(billing.fee && { feeStructureId: billing.fee.feeStructureId }) },
+        after: { routeId, pickupStopId, dropStopId, startsOn, ...(plan.ways && { ways: plan.ways }), ...(plan.days && { days: plan.days }), ...(billing.fee && { feeStructureId: billing.fee.feeStructureId }) },
       }]);
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
-      if (joining && failedAt(error, 2)) throw new ConflictException({ code: 'TRANSPORT_ROUTE_FULL', message: seats === undefined ? 'This route is retired' : `This route's vehicle has ${seats} seats and they are taken`, meta: { routeId, seats } });
+      if (routeAt >= 0 && failedAt(error, routeAt)) throw new ConflictException({ code: 'TRANSPORT_ROUTE_FULL', message: seats === undefined ? 'This route is retired' : `This route's vehicle has ${seats} seats and they are taken`, meta: { routeId, seats } });
       if (failedAt(error, studentAt)) throw this.studentGone(studentId);
       if (anyConditionFailed(error)) throw this.assignmentChanged(studentId);
       throw error;
@@ -432,15 +458,55 @@ export class TransportService {
    */
   private async leaveItems(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, from: TransportAssignment): Promise<TransactItem[]> {
     const old = await this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(schoolId, from.routeId), true);
+    const byWay = old?.riderCountAm !== undefined;
     return [
       { Delete: { TableName: this.table(), Key: this.key(context, TransportKeys.rider(schoolId, from.routeId, from.studentId)) } },
-      ...((old?.riderCount ?? 0) > 0 ? [{ Update: {
+      ...((old?.riderCount ?? 0) > 0 && byWay ? [this.countItem(context, old!, 'leave', undefined, undefined, from.ways)] : []),
+      ...((old?.riderCount ?? 0) > 0 && !byWay ? [{ Update: {
         TableName: this.table(), Key: this.key(context, old!.entityKey),
         UpdateExpression: 'ADD riderCount :minus',
         ConditionExpression: 'riderCount > :zero',
         ExpressionAttributeValues: { ':minus': -1, ':zero': 0 },
       } }] : []),
     ];
+  }
+
+  /**
+   * #2437: one write of a route's counts when a rider joins, leaves or changes
+   * ways on it. A route without per-way counts has every rider both ways, so
+   * they start from the total it was read with, under that condition. Seats are
+   * checked on each way the rider gains; a lowered count never goes below 0.
+   */
+  private countItem(context: RequestContext, route: TransportRoute, change: 'join' | 'leave' | 'ways', ways: TransportRiderWays | undefined, seats?: number, was?: TransportRiderWays): TransactItem {
+    const gain = change === 'leave' ? undefined : ways ?? 'both';
+    const lose = change === 'join' ? undefined : was ?? 'both';
+    const delta = (way: 'am' | 'pm') => (gain && ridesWay(gain, way) ? 1 : 0) - (lose && ridesWay(lose, way) ? 1 : 0);
+    const legacy = route.riderCountAm === undefined;
+    const now = { am: route.riderCountAm ?? route.riderCount, pm: route.riderCountPm ?? route.riderCount };
+    const next = { am: Math.max(0, now.am + delta('am')), pm: Math.max(0, now.pm + delta('pm')) };
+    const total = change === 'join' ? 1 : change === 'leave' ? -1 : 0;
+    const conditions: string[] = [];
+    const values: Record<string, unknown> = { ':am': legacy ? next.am : next.am - now.am, ':pm': legacy ? next.pm : next.pm - now.pm };
+    if (change !== 'leave') { conditions.push('isActive = :yes'); values[':yes'] = true; }
+    if (change === 'leave') { conditions.push('riderCount > :zero'); values[':zero'] = 0; }
+    if (legacy) { conditions.push('attribute_not_exists(riderCountAm) AND riderCount = :read'); values[':read'] = route.riderCount; }
+    if (seats !== undefined) {
+      const fuller = (['am', 'pm'] as const).filter((way) => delta(way) > 0).map((way) => (legacy ? 'riderCount' : way === 'am' ? 'riderCountAm' : 'riderCountPm'));
+      for (const attr of new Set(fuller)) conditions.push(`${attr} < :seats`);
+      if (fuller.length) values[':seats'] = seats;
+    }
+    if (total) values[':total'] = total;
+    const add = [total ? 'riderCount :total' : '', legacy ? '' : 'riderCountAm :am, riderCountPm :pm'].filter(Boolean).join(', ');
+    return { Update: {
+      TableName: this.table(), Key: this.key(context, route.entityKey),
+      UpdateExpression: [legacy ? 'SET riderCountAm = :am, riderCountPm = :pm' : '', add && `ADD ${add}`].filter(Boolean).join(' '),
+      ConditionExpression: conditions.join(' AND '),
+      ExpressionAttributeValues: values,
+    } };
+  }
+
+  private riderDaysOn(context: RequestContext): Promise<boolean> {
+    return academicFlagOn('acadTransportRiderDays', context.tenantId);
   }
 
   private async links(client: DynamoDBDocumentClient, schoolId: string, body: { vehicleId?: string; driverStaffId?: string; feeStructureId?: string }, context: RequestContext, riders = 0): Promise<void> {
@@ -570,4 +636,29 @@ function lastBilledDay(from: string, today: string): string {
 function withFeeSync<T extends TransportAssignment>(row: T, periods: TransportFeePeriod[]): T & { feeSync?: 'pending' | 'done' } {
   const mine = row.fee && periods.find((p) => p.periodId === row.fee!.periodId);
   return mine ? { ...row, feeSync: mine.sync } : row;
+}
+
+function riderDaysDisabled(): ConflictException {
+  return new ConflictException({ code: 'TRANSPORT_RIDER_DAYS_DISABLED', message: 'A rider\'s ways and days are not turned on for this school', meta: { flag: 'acadTransportRiderDays' } });
+}
+
+/** Whether a rider with these ways rides that way; no ways stored means both. */
+export function ridesWay(ways: TransportRiderWays | undefined, way: 'am' | 'pm'): boolean {
+  return !ways || ways === 'both' || ways === way;
+}
+
+/** 1 Monday to 7 Sunday, of an ISO date. */
+export function isoWeekday(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+}
+
+/** The seats the route's riders take: its fuller way, or every rider on a route without per-way counts. */
+function seatsTaken(route: TransportRoute): number {
+  return route.riderCountAm === undefined ? route.riderCount : Math.max(route.riderCountAm, route.riderCountPm ?? route.riderCount);
+}
+
+/** The route as read, with `riderCounts` while the switch is on and the internal per-way fields left out. */
+function withCounts(route: TransportRoute, on: boolean): TransportRouteView {
+  const { riderCountAm, riderCountPm, ...rest } = route;
+  return on ? { ...rest, riderCounts: { am: riderCountAm ?? route.riderCount, pm: riderCountPm ?? route.riderCount } } : rest;
 }

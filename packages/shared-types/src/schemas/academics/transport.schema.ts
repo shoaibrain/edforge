@@ -56,6 +56,10 @@ export const updateRouteSchema = z.object({
   version: z.number().int().min(1),
 }).strict();
 
+export const TRANSPORT_RIDER_WAYS = ['am', 'pm', 'both'] as const;
+export type TransportRiderWays = (typeof TRANSPORT_RIDER_WAYS)[number];
+export const TRANSPORT_RIDER_DIRECTIONS = ['am', 'pm'] as const;
+
 export const assignTransportSchema = z.object({
   schoolId: uuid,
   routeId: uuid,
@@ -64,7 +68,20 @@ export const assignTransportSchema = z.object({
   dropStopId: z.string().min(1).max(40).optional(),
   /** Defaults to the school's today. */
   startsOn: isoDate.optional(),
+  /** #2437 (acadTransportRiderDays): morning, afternoon or both; defaults to both. */
+  ways: z.enum(TRANSPORT_RIDER_WAYS).optional(),
+  /** #2437: ISO weekdays, 1 Monday to 7 Sunday; absent means every school day. */
+  days: z.array(z.number().int().min(1).max(7)).min(1).max(7)
+    .refine((d) => new Set(d).size === d.length, { message: 'Each day once' }).optional(),
 }).strict();
+
+/** #2437: the riders of one way of the route, on one date's weekday. Both need acadTransportRiderDays. */
+export const transportRidersQuerySchema = z.object({
+  schoolId: uuid,
+  direction: z.enum(TRANSPORT_RIDER_DIRECTIONS).optional(),
+  date: isoDate.optional(),
+});
+export type TransportRidersQueryDto = z.infer<typeof transportRidersQuerySchema>;
 
 export type CreateVehicleDto = z.infer<typeof createVehicleSchema>;
 export type UpdateVehicleDto = z.infer<typeof updateVehicleSchema>;
@@ -102,6 +119,8 @@ export const transportRouteResponseSchema = z.object({
   driverStaffId: z.string().optional(),
   feeStructureId: z.string().optional(),
   riderCount: z.number().int(),
+  /** #2437: riders each way; present only while acadTransportRiderDays is on. */
+  riderCounts: z.object({ am: z.number().int(), pm: z.number().int() }).optional(),
   isActive: z.boolean(),
   ...stamp,
 });
@@ -114,6 +133,8 @@ export const transportAssignmentResponseSchema = z.object({
   pickupStopId: z.string(),
   dropStopId: z.string(),
   startsOn: z.string(),
+  ways: z.enum(TRANSPORT_RIDER_WAYS).optional(),
+  days: z.array(z.number().int()).optional(),
   ...stamp,
 });
 export type TransportAssignmentResponseDto = z.infer<typeof transportAssignmentResponseSchema>;
@@ -124,6 +145,8 @@ export const transportRiderSchema = z.object({
   pickupStopId: z.string(),
   dropStopId: z.string(),
   startsOn: z.string(),
+  ways: z.enum(TRANSPORT_RIDER_WAYS).optional(),
+  days: z.array(z.number().int()).optional(),
 });
 export type TransportRiderDto = z.infer<typeof transportRiderSchema>;
 
