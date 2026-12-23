@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { PERMISSION_KEY } from '@app/auth/decorators/require-permission.decorator';
-import { reorderLessonPlanSchema } from '@aibrains/shared-types';
+import { lessonCoverageQuerySchema, LESSONS_PER_SECTION_MAX, reorderLessonPlanSchema } from '@aibrains/shared-types';
 import { LessonCoverageController, LessonLogController } from './lesson-log.controller';
 import { LessonLogService, type LessonEntity, type LessonOrderEntity } from './lesson-log.service';
 import { SECTION_STAFF_WRITE_KEY } from '../common/decorators/section-staff-write.decorator';
@@ -64,7 +64,7 @@ function setup(scope: DataScope, opts: { lessons?: LessonEntity[]; sections?: Ar
   };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
   const service = new LessonLogService(dynamoDb as never, dataScope as never, identityClient as never, audit as never);
-  return { service, audit };
+  return { service, audit, send };
 }
 
 const flags = (over: Record<string, string> = {}) => {
@@ -191,6 +191,55 @@ describe('LessonLogService — the lesson plan (#2389)', () => {
         { ...base, sectionId: OTHER_SECTION, sectionNumber: '002', planned: 0, taught: 0, slipped: 0 },
       ],
     });
+  });
+
+  const many = (count: number, over: Partial<LessonEntity> = {}) =>
+    Array.from({ length: count }, (_, i) => lesson(`l-${String(i).padStart(4, '0')}`, over));
+
+  it('reads a plan at the cap and refuses one past it, leaving the lesson log list as it was', async () => {
+    const full = setup(teacher, { lessons: many(LESSONS_PER_SECTION_MAX) }).service;
+    expect((await full.plan(SCHOOL, SECTION, ctx('Teacher'))).topics).toHaveLength(LESSONS_PER_SECTION_MAX);
+
+    const over = setup(teacher, { lessons: many(LESSONS_PER_SECTION_MAX + 1) }).service;
+    const refused = { response: { code: 'LESSON_PLAN_TOO_LARGE', meta: { max: LESSONS_PER_SECTION_MAX } } };
+    await expect(over.plan(SCHOOL, SECTION, ctx('Teacher'))).rejects.toMatchObject(refused);
+    await expect(over.reorder(SCHOOL, SECTION, { version: 0, lessonIds: [A] }, ctx('Teacher'))).rejects.toMatchObject(refused);
+    expect((await over.list(SCHOOL, SECTION, ctx('Teacher'))).items).toHaveLength(LESSONS_PER_SECTION_MAX + 1);
+  });
+
+  it('stops reading pages once the cap is passed', async () => {
+    const { service, send } = setup(teacher);
+    send.mockResolvedValue({ Items: many(300), LastEvaluatedKey: { entityKey: 'more' } });
+    await expect(service.plan(SCHOOL, SECTION, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'LESSON_PLAN_TOO_LARGE' } });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('pages coverage by classroom, in class order, reading lessons only for the page', async () => {
+    const sections = [
+      section('s-10', { gradeLevel: '10' }),
+      section('s-b', { sectionNumber: '002' }),
+      section('s-a', { sectionNumber: '002' }),
+      section(SECTION),
+    ];
+    const { service, send } = setup(school('Principal'), { lessons: many(LESSONS_PER_SECTION_MAX + 1), sections });
+    const first = await service.coverage(SCHOOL, YEAR, ctx('Principal'), { limit: 2 });
+    expect(first.sections.map((s) => s.sectionId)).toEqual([SECTION, 's-a']);
+    expect(first.sections[0]).toMatchObject({ planned: LESSONS_PER_SECTION_MAX, truncated: true });
+    expect(first.sections[1]).not.toHaveProperty('truncated');
+    expect(send).toHaveBeenCalledTimes(3);
+
+    const second = await service.coverage(SCHOOL, YEAR, ctx('Principal'), { limit: 2, cursor: first.nextCursor });
+    expect(second.sections.map((s) => s.sectionId)).toEqual(['s-b', 's-10']);
+    expect(second.nextCursor).toBeUndefined();
+    await expect(service.coverage(SCHOOL, YEAR, ctx('Principal'), { cursor: 'nonsense' }))
+      .rejects.toMatchObject({ response: { code: 'LESSON_COVERAGE_CURSOR_INVALID' } });
+  });
+
+  it('takes a page size of 50 by default and 200 at most', () => {
+    const query = { schoolId: SCHOOL, academicYearId: YEAR };
+    expect(lessonCoverageQuerySchema.parse(query).limit).toBe(50);
+    expect(lessonCoverageQuerySchema.parse({ ...query, limit: '200' }).limit).toBe(200);
+    for (const limit of ['0', '201', 'x']) expect(lessonCoverageQuerySchema.safeParse({ ...query, limit }).success).toBe(false);
   });
 });
 

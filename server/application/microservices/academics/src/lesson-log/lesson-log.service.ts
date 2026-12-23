@@ -3,6 +3,8 @@ import { randomUUID } from 'crypto';
 import { QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, localIsoDate } from '@app/common-utils';
 import {
+  LESSON_COVERAGE_PAGE_DEFAULT,
+  LESSON_COVERAGE_SECTIONS_MAX,
   LESSONS_PER_SECTION_MAX,
   type CreateLessonDto,
   type LessonCoverageDto,
@@ -45,6 +47,9 @@ export interface LessonOrderEntity extends BaseEntity {
 /** School leaders who keep any classroom's log; a Teacher keeps the classrooms in their own scope. */
 const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
 
+/** Classrooms whose lessons the coverage read fetches at the same time. */
+const COVERAGE_READS_AT_ONCE = 10;
+
 /**
  * #1779 — a classroom's lesson plan and syllabus-coverage log. A Teacher of
  * the classroom or a school leader plans lessons and marks each covered on the
@@ -86,7 +91,7 @@ export class LessonLogService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const section = await this.assertReader(client, schoolId, sectionId, context);
     const [rows, order, today] = await Promise.all([
-      this.live(client, schoolId, sectionId, context),
+      this.topics(client, schoolId, sectionId, context),
       this.orderOf(client, schoolId, sectionId, context),
       this.schoolToday(schoolId, context),
     ]);
@@ -99,7 +104,7 @@ export class LessonLogService {
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const section = await this.assertWriter(client, schoolId, sectionId, context);
     const [rows, existing, today] = await Promise.all([
-      this.live(client, schoolId, sectionId, context),
+      this.topics(client, schoolId, sectionId, context),
       this.orderOf(client, schoolId, sectionId, context),
       this.schoolToday(schoolId, context),
     ]);
@@ -139,42 +144,64 @@ export class LessonLogService {
     return toPlan(section, sectionId, inPlanOrder(rows, row.lessonIds), row.version, today);
   }
 
-  /** How far each classroom of the year is, for school leaders: counts and the last day taught, nothing per teacher. */
-  async coverage(schoolId: string, academicYearId: string, context: RequestContext): Promise<LessonCoverageDto> {
+  /**
+   * How far each classroom of the year is, for school leaders: counts and the
+   * last day taught, nothing per teacher. One page of classrooms at a time, in
+   * class order; lessons are read only for the classrooms on the page.
+   */
+  async coverage(
+    schoolId: string,
+    academicYearId: string,
+    context: RequestContext,
+    page: { cursor?: string; limit?: number } = {},
+  ): Promise<LessonCoverageDto> {
     await this.assertPlanOn(context);
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     if (scope.type !== 'school' || !LEADER_ROLES.has(scope.role ?? context.role)) {
       throw new ForbiddenException({ code: 'LESSON_COVERAGE_NOT_ALLOWED', message: 'Only school leaders read coverage across classrooms' });
     }
+    const after = page.cursor === undefined ? undefined : fromCursor(page.cursor);
+    const limit = page.limit ?? LESSON_COVERAGE_PAGE_DEFAULT;
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
-    const [sections, lessons, today] = await Promise.all([
-      this.query<CourseSection>(client, `SECTION#${schoolId}#`, context),
-      this.query<LessonEntity>(client, `LESSON#${schoolId}#`, context),
+    const [sections, today] = await Promise.all([
+      this.query<CourseSection>(
+        client,
+        `SECTION#${schoolId}#`,
+        context,
+        (s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.isActive !== false && s.academicYearId === academicYearId,
+        LESSON_COVERAGE_SECTIONS_MAX,
+      ),
       this.schoolToday(schoolId, context),
     ]);
-    const bySection = new Map<string, LessonEntity[]>();
-    for (const l of lessons) {
-      if (l.entityType !== 'LESSON' || l.isActive !== true) continue;
-      const rows = bySection.get(l.sectionId);
-      if (rows) rows.push(l);
-      else bySection.set(l.sectionId, [l]);
+    if (sections.more) {
+      throw new ConflictException({ code: 'LESSON_COVERAGE_TOO_LARGE', message: `Coverage reads at most ${LESSON_COVERAGE_SECTIONS_MAX} classrooms of a year`, meta: { max: LESSON_COVERAGE_SECTIONS_MAX } });
     }
-    return {
-      schoolId,
-      academicYearId,
-      today,
-      sections: sections
-        .filter((s) => (s.entityType ?? 'SECTION') === 'SECTION' && s.isActive !== false && s.academicYearId === academicYearId)
-        .sort(byClass)
-        .map((s) => ({
+    const ordered = sections.rows.sort((a, b) => byClass(classKey(a), classKey(b)));
+    const rest = after ? ordered.filter((s) => byClass(classKey(s), after) > 0) : ordered;
+    const shown = rest.slice(0, limit);
+
+    const items: LessonCoverageDto['sections'] = [];
+    for (let i = 0; i < shown.length; i += COVERAGE_READS_AT_ONCE) {
+      items.push(...(await Promise.all(shown.slice(i, i + COVERAGE_READS_AT_ONCE).map(async (s) => {
+        const lessons = await this.liveUpTo(client, schoolId, s.sectionId, context);
+        return {
           sectionId: s.sectionId,
           ...(s.sectionNumber && { sectionNumber: s.sectionNumber }),
           ...(s.sectionName && { sectionName: s.sectionName }),
           ...(s.gradeLevel && { gradeLevel: s.gradeLevel }),
           ...(s.courseId && { courseId: s.courseId }),
           ...(s.courseName && { courseName: s.courseName }),
-          ...counts(bySection.get(s.sectionId) ?? [], today),
-        })),
+          ...counts(lessons.rows, today),
+          ...(lessons.more && { truncated: true }),
+        };
+      }))));
+    }
+    return {
+      schoolId,
+      academicYearId,
+      today,
+      sections: items,
+      ...(rest.length > shown.length && { nextCursor: toCursor(classKey(shown[shown.length - 1])) }),
     };
   }
 
@@ -291,11 +318,30 @@ export class LessonLogService {
   }
 
   private async live(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<LessonEntity[]> {
-    const rows = await this.query<LessonEntity>(client, `LESSON#${schoolId}#${sectionId}#`, context);
-    return rows.filter((e) => e.entityType === 'LESSON' && e.isActive === true);
+    return (await this.query<LessonEntity>(client, `LESSON#${schoolId}#${sectionId}#`, context, isLive)).rows;
   }
 
-  private async query<T>(client: DynamoDBDocumentClient, prefix: string, context: RequestContext): Promise<T[]> {
+  private liveUpTo(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<{ rows: LessonEntity[]; more: boolean }> {
+    return this.query<LessonEntity>(client, `LESSON#${schoolId}#${sectionId}#`, context, isLive, LESSONS_PER_SECTION_MAX);
+  }
+
+  /** The plan's lessons; a classroom over the cap is refused rather than shown in part. */
+  private async topics(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<LessonEntity[]> {
+    const { rows, more } = await this.liveUpTo(client, schoolId, sectionId, context);
+    if (more) {
+      throw new ConflictException({ code: 'LESSON_PLAN_TOO_LARGE', message: `A lesson plan holds at most ${LESSONS_PER_SECTION_MAX} lessons; remove some from the lesson log`, meta: { max: LESSONS_PER_SECTION_MAX } });
+    }
+    return rows;
+  }
+
+  /** Rows under the prefix that `keep` accepts; stops at `max` of them and says whether more exist. */
+  private async query<T>(
+    client: DynamoDBDocumentClient,
+    prefix: string,
+    context: RequestContext,
+    keep: (row: T) => boolean,
+    max = Number.POSITIVE_INFINITY,
+  ): Promise<{ rows: T[]; more: boolean }> {
     const rows: T[] = [];
     let startKey: Record<string, unknown> | undefined;
     do {
@@ -305,10 +351,11 @@ export class LessonLogService {
         ExpressionAttributeValues: { ':t': context.tenantId, ':p': prefix },
         ExclusiveStartKey: startKey,
       }));
-      rows.push(...((r.Items ?? []) as T[]));
+      rows.push(...((r.Items ?? []) as T[]).filter(keep));
+      if (rows.length > max) return { rows: rows.slice(0, max), more: true };
       startKey = r.LastEvaluatedKey;
     } while (startKey);
-    return rows;
+    return { rows, more: false };
   }
 
   private async orderOf(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, context: RequestContext): Promise<LessonOrderEntity | undefined> {
@@ -413,10 +460,37 @@ function toPlan(section: CourseSection, sectionId: string, rows: LessonEntity[],
   };
 }
 
-function byClass(a: CourseSection, b: CourseSection): number {
-  return (a.gradeLevel ?? '').localeCompare(b.gradeLevel ?? '', 'en', { numeric: true })
-    || (a.courseName ?? '').localeCompare(b.courseName ?? '')
-    || (a.sectionNumber ?? '').localeCompare(b.sectionNumber ?? '', 'en', { numeric: true });
+/** Where a classroom sorts: grade, course, section number, then id so that no two tie. */
+type ClassKey = [gradeLevel: string, courseName: string, sectionNumber: string, sectionId: string];
+
+function classKey(s: CourseSection): ClassKey {
+  return [s.gradeLevel ?? '', s.courseName ?? '', s.sectionNumber ?? '', s.sectionId];
+}
+
+function byClass(a: ClassKey, b: ClassKey): number {
+  return a[0].localeCompare(b[0], 'en', { numeric: true })
+    || a[1].localeCompare(b[1], 'en')
+    || a[2].localeCompare(b[2], 'en', { numeric: true })
+    || a[3].localeCompare(b[3], 'en');
+}
+
+/** The cursor is the last classroom's sort key, so a classroom closed between pages does not break it. */
+function toCursor(key: ClassKey): string {
+  return Buffer.from(JSON.stringify(key)).toString('base64url');
+}
+
+function fromCursor(cursor: string): ClassKey {
+  try {
+    const key: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (Array.isArray(key) && key.length === 4 && key.every((part) => typeof part === 'string')) return key as ClassKey;
+  } catch {
+    // Refused below.
+  }
+  throw new BadRequestException({ code: 'LESSON_COVERAGE_CURSOR_INVALID', message: 'Start the coverage list again from the first page' });
+}
+
+function isLive(e: LessonEntity): boolean {
+  return e.entityType === 'LESSON' && e.isActive === true;
 }
 
 function toDto(e: LessonEntity): LessonResponseDto {

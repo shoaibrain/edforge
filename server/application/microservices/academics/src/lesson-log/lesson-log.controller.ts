@@ -140,7 +140,7 @@ export class LessonLogController {
 export class LessonCoverageController {
   constructor(private readonly lessons: LessonLogService) {}
 
-  /** GET /academics/lesson-coverage?schoolId=&academicYearId= */
+  /** GET /academics/lesson-coverage?schoolId=&academicYearId=&cursor=&limit= */
   @Get()
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'classwork', action: 'view' })
@@ -149,6 +149,6 @@ export class LessonCoverageController {
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request,
   ): Promise<LessonCoverageDto> {
-    return this.lessons.coverage(q.schoolId, q.academicYearId, contextOf(tenant, req));
+    return this.lessons.coverage(q.schoolId, q.academicYearId, contextOf(tenant, req), { cursor: q.cursor, limit: q.limit });
   }
 }

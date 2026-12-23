@@ -8,6 +8,11 @@ import { dateSchema } from '../common';
 export const LESSON_TITLE_MAX = 200;
 export const LESSON_NOTES_MAX = 2000;
 export const LESSONS_PER_SECTION_MAX = 500;
+/** Classrooms on one page of the coverage read. */
+export const LESSON_COVERAGE_PAGE_DEFAULT = 50;
+export const LESSON_COVERAGE_PAGE_MAX = 200;
+/** Active classrooms of one year the coverage read will order and page through. */
+export const LESSON_COVERAGE_SECTIONS_MAX = 2000;
 
 export const lessonSchoolQuerySchema = z.object({ schoolId: z.string().uuid() });
 export type LessonSchoolQueryDto = z.infer<typeof lessonSchoolQuerySchema>;
@@ -106,6 +111,9 @@ export type LessonPlanDto = z.infer<typeof lessonPlanSchema>;
 export const lessonCoverageQuerySchema = z.object({
   schoolId: z.string().uuid(),
   academicYearId: z.string().uuid(),
+  /** The previous page's `nextCursor`. */
+  cursor: z.string().min(1).max(2000).optional(),
+  limit: z.coerce.number().int().min(1).max(LESSON_COVERAGE_PAGE_MAX).default(LESSON_COVERAGE_PAGE_DEFAULT),
 });
 export type LessonCoverageQueryDto = z.infer<typeof lessonCoverageQuerySchema>;
 
@@ -121,6 +129,10 @@ export const lessonCoverageSchema = z.object({
     gradeLevel: z.string().optional(),
     courseId: z.string().optional(),
     courseName: z.string().optional(),
+    /** The classroom holds more lessons than the cap; its counts cover the first ones read. */
+    truncated: z.boolean().optional(),
   })),
+  /** Present while more classrooms follow. */
+  nextCursor: z.string().optional(),
 });
 export type LessonCoverageDto = z.infer<typeof lessonCoverageSchema>;
