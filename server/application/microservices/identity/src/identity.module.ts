@@ -46,6 +46,7 @@ import { AnalyticsEventsModule, FeatureUsageInterceptor } from '@app/analytics-e
 import { OpaqueCursorInterceptor } from '@app/common-utils';
 import { APP_INTERCEPTOR, APP_GUARD } from '@nestjs/core';
 import { SessionRevokedGuard } from './common/guards/session-revoked.guard';
+import { ReadOnlyAccessGuard } from './common/guards/read-only-access.guard';
 import { PlanGuard } from './common/guards/plan.guard';
 import { SchoolArchivedInterceptor } from './common/guards/school-archived';
 
@@ -105,6 +106,8 @@ import { SchoolArchivedInterceptor } from './common/guards/school-archived';
     // SR.2 — 401 a request whose tracked session was revoked. Deny-only-when-
     // explicitly-revoked + fail-open, so it never locks out live traffic.
     { provide: APP_GUARD, useClass: SessionRevokedGuard },
+    // #2395 — 403 READ_ONLY_ACCESS on any write by a read-only (review) account; audits its reads.
+    { provide: APP_GUARD, useClass: ReadOnlyAccessGuard },
     // #1958 — 403 PLAN_READ_ONLY / PLAN_SUSPENDED by the tenant's plan row.
     { provide: APP_GUARD, useClass: PlanGuard },
   ],
