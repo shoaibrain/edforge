@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { SchoolSearchController, staffRow } from './school-search.controller';
 
 const SCHOOL = '11111111-1111-4111-8111-111111111111';
@@ -50,5 +50,35 @@ describe('SchoolSearchController (#2401)', () => {
   it('sits behind StaffReadGuard, the staff directory guard', () => {
     const guards = Reflect.getMetadata('__guards__', SchoolSearchController.prototype.search) ?? [];
     expect(guards.map((g: { name: string }) => g.name)).toContain('StaffReadGuard');
+  });
+});
+
+describe('SchoolSearchController switch (#2401)', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  afterEach(() => { if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved; });
+  const http = { switchToHttp: () => ({ getRequest: () => ({ user: { tenantId: 't-1' } }) }) } as never;
+  const switchGuard = () => {
+    const guards = Reflect.getMetadata('__guards__', SchoolSearchController.prototype.search) ?? [];
+    return guards[0] as new () => { canActivate(c: never): Promise<boolean> };
+  };
+
+  it('runs the acadSchoolSearch switch before StaffReadGuard', () => {
+    const guards = Reflect.getMetadata('__guards__', SchoolSearchController.prototype.search) ?? [];
+    expect(guards.map((g: { name: string }) => g.name).slice(1)).toEqual(['StaffReadGuard']);
+  });
+
+  it('answers 404 FEATURE_DISABLED while acadSchoolSearch is off (the default)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({});
+    const Guard = switchGuard();
+    const err = await new Guard().canActivate(http).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect((err as NotFoundException).getResponse()).toMatchObject({ code: 'FEATURE_DISABLED', meta: { flag: 'acadSchoolSearch' } });
+  });
+
+  it('lets the search through once acadSchoolSearch is on for the tenant in the identity parameter', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { 'acadSchoolSearch@tenant:t-1': 'on' } });
+    await expect(new (switchGuard())().canActivate(http)).resolves.toBe(true);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { acadSchoolSearch: 'on' } });
+    await expect(new (switchGuard())().canActivate(http).catch((e: unknown) => e)).resolves.toBeInstanceOf(NotFoundException);
   });
 });

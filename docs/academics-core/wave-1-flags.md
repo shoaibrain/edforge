@@ -5,6 +5,7 @@ Taken from the cross-cutting review's flag-safety table and corrected for the fi
 ## How to read the values
 
 - Every flag below reads SSM `/edforge/core-flags/academics`. The one exception is `acadGradeBandOverlap`, which reads `/edforge/core-flags/identity`.
+- `acadSchoolSearch` is the one flag read by three services, each from its own parameter: `/edforge/core-flags/identity`, `/edforge/core-flags/academics` and `/edforge/core-flags/finance`. Set it (and any tenant key) in all three.
 - The default is `off` for every flag.
 - **Since the fix for ACAD-REVIEW-89, `on` and `enforce` mean the same thing for every `acad*` flag.** Both give the full behaviour.
   - All reads go through `academicFlag` / `academicFlagOn` in `libs/common-utils/src/academic-flags.ts`.
@@ -93,6 +94,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadTransportFees | academics | — | A route's transport fee bills each rider through finance (#1935). Off = routes still link a fee, nothing is billed; closing a period still happens, so turning it off cannot leave a student billed. Needs `acadTransport` on and the route's fee to be an active opt-in transport fee | Money: yes. Writes finance fee assignments from the first day on the route to the day before a move to another fee, or through the day the student is taken off |
 | acadQrScan | academics | — | QR scan station marks (`POST /academics/section-attendance/scans`, #1934). Needs `acadDayState` on | Yes. Scanned marks stay and read like any other |
 | acadDevices | academics | — | Attendance devices: register RFID readers, biometric terminals and QR stations with a per-device key, and map card UIDs or enrolment numbers to students and staff (`/academics/devices`, #1934 follow-up). `POST /academics/devices/events` turns a device's reads into present marks through the QR scan path, so it needs `acadDayState` on; every resolved read, staff and exits included, is also kept on a per-person day log (first in, last out; 400-day expiry) read at `GET /academics/devices/punches`. No biometric data is stored | Yes |
+| acadSchoolSearch | identity, academics, finance | — | The school search (#2401): `GET /schools/{schoolId}/search` (identity, staff), `GET /academics/schools/{schoolId}/search` (students, contacts, classes), `GET /finance/schools/{schoolId}/search` (invoices, receipts). Each service reads the key from its own parameter. Off = 404 `FEATURE_DISABLED` with the flag name, before any permission check; a service left off only drops its own groups. Shown in `GET /academics/flags/my` from the academics parameter | Yes. Read-only |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AcademicsSearchService, contactRow, sectionRow, studentRow } from './search.service';
 import { AcademicsSearchController } from './search.controller';
 import { GuardianDirectoryService } from '../students/guardian-directory';
@@ -153,5 +153,35 @@ describe('a typed phone number finds the contact, without the number (#2401, #24
   it('does not match on a phone for a role that sees contacts masked (the directory rule today)', async () => {
     const res = await withRealDirectory({ type: 'section', role: 'Teacher', studentIds: ['s-1'] }).search(SCHOOL, { q: '9801234567', limit: 5 }, ctx('Teacher'));
     expect(res.groups.contacts?.items).toEqual([]);
+  });
+});
+
+describe('AcademicsSearchController switch (#2401)', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  afterEach(() => { if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved; });
+  const http = { switchToHttp: () => ({ getRequest: () => ({ user: { tenantId: 't-1' } }) }) } as never;
+  const switchGuard = () => {
+    const guards = Reflect.getMetadata('__guards__', AcademicsSearchController.prototype.search) ?? [];
+    return guards[0] as new () => { canActivate(c: never): Promise<boolean> };
+  };
+
+  it('runs the acadSchoolSearch switch before the permission checks', () => {
+    const guards = Reflect.getMetadata('__guards__', AcademicsSearchController.prototype.search) ?? [];
+    expect(guards).toHaveLength(1);
+  });
+
+  it('answers 404 FEATURE_DISABLED while acadSchoolSearch is off (the default)', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({});
+    const Guard = switchGuard();
+    const err = await new Guard().canActivate(http).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect((err as NotFoundException).getResponse()).toMatchObject({ code: 'FEATURE_DISABLED', meta: { flag: 'acadSchoolSearch' } });
+  });
+
+  it('lets the search through once acadSchoolSearch is on for the tenant in the academics parameter', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { 'acadSchoolSearch@tenant:t-1': 'on' } });
+    await expect(new (switchGuard())().canActivate(http)).resolves.toBe(true);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: { acadSchoolSearch: 'on' } });
+    await expect(new (switchGuard())().canActivate(http).catch((e: unknown) => e)).resolves.toBeInstanceOf(NotFoundException);
   });
 });

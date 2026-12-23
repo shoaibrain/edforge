@@ -2,6 +2,7 @@ import { BadRequestException, Controller, Get, Logger, Param, Query, Req, UseGua
 import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
+import { SchoolSearchSwitchGuard } from '@app/common-utils';
 import { globalSearchQuerySchema, type GlobalSearchResponseDto } from '@aibrains/shared-types';
 import type { RequestContext } from '../common/entities';
 import { AcademicsSearchService } from './search.service';
@@ -16,6 +17,7 @@ export class AcademicsSearchController {
 
   /** GET /academics/schools/:schoolId/search?q=&limit= */
   @Get()
+  @UseGuards(SchoolSearchSwitchGuard('academics'))
   async search(
     @Param('schoolId') schoolId: string,
     @Query() raw: Record<string, unknown>,

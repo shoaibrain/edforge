@@ -6,6 +6,7 @@ import {
 } from '@aibrains/shared-types';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
+import { SchoolSearchSwitchGuard } from '@app/common-utils';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffReadScopeService } from '../common/services/staff-read-scope.service';
 import { RequestContext } from '../common/entities/base.entity';
@@ -38,7 +39,7 @@ export class SchoolSearchController {
 
   /** GET /schools/:schoolId/search?q=&limit= */
   @Get()
-  @UseGuards(StaffReadGuard)
+  @UseGuards(SchoolSearchSwitchGuard('identity'), StaffReadGuard)
   async search(
     @Param('schoolId') schoolId: string,
     @Query() raw: Record<string, unknown>,

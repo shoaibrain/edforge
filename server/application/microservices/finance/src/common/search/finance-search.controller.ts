@@ -11,6 +11,7 @@ import { FinanceStaffGuard } from '../guards/finance-staff.guard';
 import { buildRequestContext } from '../entities/base.entity';
 import { InvoicesService } from '../../invoices/invoices.service';
 import { PaymentsService } from '../../payments/payments.service';
+import { FinanceFlagGuard } from '../flags/finance-flag.guard';
 import { numberSearch } from './finance-search';
 
 const EMPTY: GlobalSearchGroupDto = { items: [], hasMore: false };
@@ -45,7 +46,7 @@ export function receiptRow(p: Payment, schoolId: string): GlobalSearchRowDto {
  * the students group's.
  */
 @Controller('finance/schools/:schoolId/search')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, FinanceFlagGuard('acadSchoolSearch'))
 export class FinanceSearchController {
   private readonly logger = new Logger(FinanceSearchController.name);
 
