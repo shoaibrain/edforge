@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { Request } from 'express';
+import { Body, Controller, Get, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Request, Response } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
@@ -29,10 +29,12 @@ function contextOf(tenant: TenantContext, req: Request): RequestContext {
 /**
  * #2419 — incidents. Staff routes need an `incidents:*` permission (a warden
  * of a residence at the school also passes the reading, reporting and note
- * routes); the family routes need `incidents:view` at any school, and the
- * service binds them to the caller's own child. The service decides what each
- * caller sees. The family routes are declared first so `family` is never read
- * as an incident id.
+ * routes). A family holds no `incidents` permission: the two family routes are
+ * signed-in only, and the service admits only a caller with a live guardian
+ * link to the named child and no contact restriction, at the child's own
+ * school (404 otherwise; listed in scripts/audit/authz-allowlist.txt). The
+ * service decides what each caller sees. The family routes are declared first
+ * so `family` is never read as an incident id.
  */
 @Controller('academics/incidents')
 @UseGuards(JwtAuthGuard)
@@ -41,16 +43,12 @@ export class IncidentsController {
 
   /** GET /academics/incidents/family?studentId= */
   @Get('family')
-  @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'incidents', action: 'view', allowAnySchool: true })
   async familyList(@Query() q: FamilyIncidentQueryDto, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<FamilyIncidentListResponse> {
     return this.incidents.familyList(q.studentId, contextOf(tenant, req));
   }
 
   /** POST /academics/incidents/:incidentId/acknowledge */
   @Post(':incidentId/acknowledge')
-  @UseGuards(PermissionGuard)
-  @RequirePermission({ resource: 'incidents', action: 'view', allowAnySchool: true })
   @StrictBody(acknowledgeIncidentSchema, 'incidents.acknowledge')
   async acknowledge(@Param('incidentId', ParseUUIDPipe) incidentId: string, @Body() dto: AcknowledgeIncidentDto, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<FamilyIncident> {
     return this.incidents.acknowledge(incidentId, dto.studentId, contextOf(tenant, req));
@@ -113,12 +111,14 @@ export class IncidentsController {
     return this.incidents.close(incidentId, dto, contextOf(tenant, req));
   }
 
-  /** POST /academics/incidents/:incidentId/tell-family — one child per call. */
+  /** POST /academics/incidents/:incidentId/tell-family — one child per call; 201 when sent, 200 when that family was already told (nothing sent again). */
   @Post(':incidentId/tell-family')
   @UseGuards(PermissionGuard)
   @RequirePermission({ resource: 'incidents', action: 'manage' })
   @StrictBody(tellFamilySchema, 'incidents.tell_family')
-  async tellFamily(@Param('incidentId', ParseUUIDPipe) incidentId: string, @Body() dto: TellFamilyDto, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<Incident> {
-    return this.incidents.tellFamily(incidentId, dto, contextOf(tenant, req));
+  async tellFamily(@Param('incidentId', ParseUUIDPipe) incidentId: string, @Body() dto: TellFamilyDto, @TenantCredentials() tenant: TenantContext, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<Incident> {
+    const { incident, alreadyTold } = await this.incidents.tellFamily(incidentId, dto, contextOf(tenant, req));
+    res.status(alreadyTold ? HttpStatus.OK : HttpStatus.CREATED);
+    return incident;
   }
 }

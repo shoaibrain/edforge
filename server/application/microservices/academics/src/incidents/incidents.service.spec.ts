@@ -1,4 +1,6 @@
 import { Logger } from '@nestjs/common';
+import { PERMISSION_KEY } from '@app/auth';
+import { IncidentsController } from './incidents.controller';
 import { IncidentsService } from './incidents.service';
 import { IncidentKeys, type IncidentRow } from './incident-rules';
 import type { DataScope } from '../common/services/data-scope.service';
@@ -19,7 +21,10 @@ const MESSAGE_B = 'Today Blake was in a scuffle at break';
 const NOTE = 'Spoke with both children after lunch';
 const ACTION = 'Both children met the counselor';
 const REASON = 'The time was wrong in the first note';
-const FREE_TEXT = [SUMMARY, LOCATION, MESSAGE_A, MESSAGE_B, NOTE, ACTION, REASON, 'Asha', 'Blake', 'Caro', 'Rivera', 'Okafor'];
+const WHAT_DONE = 'Ice pack and a quiet sit in the office';
+const HOW_NOW = 'Back in class and smiling by lunch';
+const FREE_TEXT = [SUMMARY, LOCATION, MESSAGE_A, MESSAGE_B, NOTE, ACTION, REASON, WHAT_DONE, HOW_NOW, 'Asha', 'Blake', 'Caro', 'Rivera', 'Okafor', 'Morgan', 'Dana'];
+const CONTACT = ['guardian-a@example.com', '+15550100', 'guardian-b@example.com', '+15550111'];
 
 const ctx = (role: string, userId = `${role.toLowerCase()}-1`): RequestContext =>
   ({ tenantId: TENANT, userId, role: role === 'TenantAdmin' ? 'TenantAdmin' : 'User', jwtToken: 't', email: 'x@example.com' } as RequestContext);
@@ -61,8 +66,12 @@ function seededIncident(over: Partial<IncidentRow> = {}): IncidentRow {
 function setup(opts: { studentsOver?: Record<string, Record<string, unknown>>; linkFor?: string[] } = {}) {
   const store = new Map<string, Record<string, unknown>>();
   const put = (row: Record<string, unknown>) => store.set(row.entityKey as string, row);
-  put(student(ASHA, 'Asha', 'Rivera', [{ guardianId: 'g-a', userId: 'parent-1' }, { guardianId: 'g-r', userId: 'parent-restricted', contactRestricted: true }], opts.studentsOver?.[ASHA]));
-  put(student(BLAKE, 'Blake', 'Okafor', [{ guardianId: 'g-b', userId: 'parent-2' }], opts.studentsOver?.[BLAKE]));
+  put(student(ASHA, 'Asha', 'Rivera', [
+    { guardianId: 'g-a', userId: 'parent-1', firstName: 'Morgan', lastName: 'Rivera', relationship: 'mother', email: CONTACT[0], phone: CONTACT[1] },
+    { guardianId: 'g-r', userId: 'parent-restricted', firstName: 'Jo', lastName: 'Rivera', relationship: 'father', contactRestricted: true },
+    { guardianId: 'g-n', firstName: 'Kim', lastName: 'Rivera', relationship: 'grandmother' },
+  ], opts.studentsOver?.[ASHA]));
+  put(student(BLAKE, 'Blake', 'Okafor', [{ guardianId: 'g-b', userId: 'parent-2', firstName: 'Dana', lastName: 'Okafor', email: CONTACT[2], phone: CONTACT[3] }], opts.studentsOver?.[BLAKE]));
   put(student(CARO, 'Caro', 'Rivera', [{ guardianId: 'g-c', userId: 'parent-ended' }], opts.studentsOver?.[CARO]));
   for (const [userId, studentId] of [['parent-1', ASHA], ['parent-2', BLAKE], ['parent-restricted', ASHA]]) {
     if (!opts.linkFor || opts.linkFor.includes(userId)) put({ tenantId: TENANT, entityKey: `GUARDIAN_LINK#${userId}#${studentId}`, studentId });
@@ -123,12 +132,13 @@ function applyUpdate(store: Map<string, Record<string, unknown>>, u: StoredUpdat
   if (u.UpdateExpression.includes('list_append(notes')) row.notes = [...row.notes, ...(v[':note'] as unknown[])];
   if (u.UpdateExpression.includes('#status = :closed')) Object.assign(row, { status: 'closed', actionTaken: v[':action'], closedBy: v[':closer'], closedAt: v[':now'] });
   if (u.UpdateExpression.includes('familyNotices.#sid = :notice') && sid) row.familyNotices = { ...row.familyNotices, [sid]: v[':notice'] };
-  if (u.UpdateExpression.includes('familyNotices.#sid.acknowledgedAt') && sid) row.familyNotices[sid].acknowledgedAt = v[':at'];
+  if (u.UpdateExpression.includes('familyNotices.#sid.acknowledgedAt') && sid) Object.assign(row.familyNotices[sid], { acknowledgedAt: v[':at'], acknowledgedBy: v[':who'] });
   if (u.UpdateExpression.startsWith('SET acknowledgedAt')) Object.assign(row, { acknowledgedAt: v[':at'], acknowledgedBy: v[':by'] });
   if (u.UpdateExpression.includes('#version + :one')) row.version += 1;
 }
 
-const report = { schoolId: SCHOOL, kind: 'discipline' as const, occurredAt: '2026-12-22T10:00:00Z', location: LOCATION, summary: SUMMARY, studentIds: [ASHA, BLAKE] };
+const on = (...ids: string[]) => ids.map((studentId) => ({ studentId }));
+const report = { schoolId: SCHOOL, kind: 'discipline' as const, occurredAt: '2026-12-22T10:00:00Z', location: LOCATION, summary: SUMMARY, students: on(ASHA, BLAKE) };
 
 describe('IncidentsService (#2419)', () => {
   beforeEach(() => {
@@ -162,7 +172,7 @@ describe('IncidentsService (#2419)', () => {
       const one = await service.get(SCHOOL, OTHERS, ctx(role));
       expect(one).toMatchObject({ summary: SUMMARY, canClose: true, canTellFamily: true, canEdit: false });
       const told = await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx(role));
-      expect(told.familyToldCount).toBe(1);
+      expect(told).toMatchObject({ alreadyTold: false, incident: { familyToldCount: 1 } });
       const shut = await service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, ctx(role));
       expect(shut).toMatchObject({ status: 'closed', actionTaken: ACTION, closedBy: { name: 'Lee Writer' } });
       expect(audit.commit.mock.calls.map((c) => c[3][0].action)).toEqual(['INCIDENT_FAMILY_TOLD', 'INCIDENT_CLOSED']);
@@ -204,8 +214,8 @@ describe('IncidentsService (#2419)', () => {
       const noted = await service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, ctx('Accountant', 'warden-1'));
       expect(noted.notes).toEqual([expect.objectContaining({ text: NOTE, reason: null, afterClose: false })]);
       await expect(service.get(SCHOOL, OTHERS, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_NOT_FOUND' } });
-      await expect(service.create({ ...report, studentIds: [ASHA] }, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
-      await expect(service.create({ ...report, studentIds: [BLAKE] }, ctx('Accountant', 'warden-1'))).resolves.toMatchObject({ studentCount: 1 });
+      await expect(service.create({ ...report, students: on(ASHA) }, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
+      await expect(service.create({ ...report, students: on(BLAKE) }, ctx('Accountant', 'warden-1'))).resolves.toMatchObject({ studentCount: 1 });
       await expect(service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, ctx('Accountant', 'warden-1'))).rejects.toMatchObject({ response: { code: 'INCIDENT_CLOSE_NOT_ALLOWED' } });
     });
   });
@@ -270,6 +280,12 @@ describe('IncidentsService (#2419)', () => {
       const { service, audit } = await toldBoth();
       const read = await service.acknowledge(SEEDED, ASHA, ctx('Parent', 'parent-1'));
       expect(read.acknowledgedAt).toEqual(expect.any(String));
+      const staffView = await service.get(SCHOOL, SEEDED, ctx('Principal'));
+      expect(staffView.familyNotices).toEqual([
+        expect.objectContaining({ studentId: ASHA, acknowledgedAt: read.acknowledgedAt, acknowledgedBy: { name: 'Morgan Rivera', relation: 'mother' } }),
+        expect.objectContaining({ studentId: BLAKE, acknowledgedAt: null, acknowledgedBy: null }),
+      ]);
+      expect(JSON.stringify(staffView)).not.toContain(CONTACT[0]);
       const [, , items, events] = audit.commit.mock.calls[2];
       expect(events[0]).toMatchObject({ action: 'INCIDENT_FAMILY_ACKNOWLEDGED', after: { kind: 'discipline', studentId: ASHA } });
       expect(items[0].Update.ConditionExpression).toContain('attribute_not_exists(acknowledgedAt)');
@@ -291,7 +307,31 @@ describe('IncidentsService (#2419)', () => {
       expect(msg).toMatchObject({ recipients: ['guardian:parent-1'], title: 'A note from school about Asha', channels: ['in_app', 'push'] });
       expect(JSON.stringify(msg)).not.toContain(MESSAGE_A);
       expect(JSON.stringify(msg)).not.toContain('Blake');
-      await expect(service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Counselor'))).rejects.toMatchObject({ response: { code: 'INCIDENT_FAMILY_ALREADY_TOLD' } });
+      await expect(service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: CARO, message: MESSAGE_A }, ctx('Counselor'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_ON_INCIDENT' } });
+    });
+
+    it('answers a second tell-family for a family already told with the first notice, and sends nothing again', async () => {
+      const { service, systemMessages, audit, store } = setup();
+      const first = await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Counselor'));
+      const again = await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: 'A different second message' }, ctx('Principal'));
+      expect(again.alreadyTold).toBe(true);
+      expect(again.incident.familyNotices).toEqual(first.incident.familyNotices);
+      expect(again.incident.familyToldCount).toBe(1);
+      expect(systemMessages.send).toHaveBeenCalledTimes(1);
+      expect(audit.commit).toHaveBeenCalledTimes(1);
+      expect((store.get(IncidentKeys.notice(SCHOOL, ASHA, SEEDED)) as { message: string }).message).toBe(MESSAGE_A);
+    });
+
+    it('answers a racing second tell-family with the first notice instead of a conflict', async () => {
+      const { service, systemMessages, audit } = setup();
+      await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Counselor'));
+      const stale = seededIncident();
+      const { dynamoDb } = service as unknown as { dynamoDb: { getItem: jest.Mock } };
+      dynamoDb.getItem.mockImplementationOnce(async () => structuredClone(stale));
+      audit.commit.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' }));
+      const again = await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Principal'));
+      expect(again.alreadyTold).toBe(true);
+      expect(systemMessages.send).toHaveBeenCalledTimes(1);
       await expect(service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: CARO, message: MESSAGE_A }, ctx('Counselor'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_ON_INCIDENT' } });
     });
   });
@@ -317,7 +357,7 @@ describe('IncidentsService (#2419)', () => {
       await expect(service.get(SCHOOL, SEEDED, ctx('VicePrincipal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_NOT_FOUND' } });
       await expect(service.get(SCHOOL, SEEDED, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'INCIDENT_NOT_FOUND' } });
       await expect(service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_READ_ONLY' } });
-      await expect(service.create({ ...report, studentIds: [ASHA] }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_AT_SCHOOL' } });
+      await expect(service.create({ ...report, students: on(ASHA) }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_AT_SCHOOL' } });
     });
   });
 
@@ -338,7 +378,108 @@ describe('IncidentsService (#2419)', () => {
     it('refuses an incident in the future and a student of another school', async () => {
       const { service } = setup({ studentsOver: { [CARO]: { primarySchoolId: 'another-school' } } });
       await expect(service.create({ ...report, occurredAt: '2999-01-01T00:00:00Z' }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_IN_FUTURE' } });
-      await expect(service.create({ ...report, studentIds: [CARO] }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_AT_SCHOOL' } });
+      await expect(service.create({ ...report, students: on(CARO) }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_AT_SCHOOL' } });
+    });
+  });
+
+  describe('the three lines of text', () => {
+    it('takes what was done and how they are now on report, and lets the reporter set them later while open', async () => {
+      const { service, put } = setup();
+      const made = await service.create({ ...report, whatWasDone: WHAT_DONE }, ctx('Nurse'));
+      expect(made).toMatchObject({ summary: SUMMARY, whatWasDone: WHAT_DONE, howTheyAreNow: null });
+      const later = await service.update(made.incidentId, { schoolId: SCHOOL, howTheyAreNow: HOW_NOW }, ctx('Nurse'));
+      expect(later).toMatchObject({ whatWasDone: WHAT_DONE, howTheyAreNow: HOW_NOW });
+      await expect(service.update(made.incidentId, { schoolId: SCHOOL, howTheyAreNow: HOW_NOW }, ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_EDIT_NOT_ALLOWED' } });
+      put(seededIncident({ status: 'closed', closedAt: '2026-12-21T00:00:00.000Z' }) as unknown as Record<string, unknown>);
+      await expect(service.update(SEEDED, { schoolId: SCHOOL, howTheyAreNow: HOW_NOW }, ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'INCIDENT_CLOSED' } });
+    });
+
+    it('draws the list without opening each incident, and lists only what the caller may read', async () => {
+      const { service } = setup();
+      await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Principal'));
+      const list = await service.list({ schoolId: SCHOOL }, ctx('Principal'));
+      expect(list.items[0]).toMatchObject({
+        incidentId: SEEDED, summary: SUMMARY, location: LOCATION, whatWasDone: null, howTheyAreNow: null,
+        familyNotices: [{ studentId: ASHA, toldAt: expect.any(String), toldBy: { name: 'Lee Writer' }, acknowledgedAt: null, acknowledgedBy: null }],
+      });
+      expect(list.items[0]).not.toHaveProperty('familyRecipients');
+      expect(list.items[0]).not.toHaveProperty('notes');
+      const nurse = await service.list({ schoolId: SCHOOL }, ctx('Nurse'));
+      expect(nurse.items.map((i) => i.incidentId)).toEqual([OTHERS]);
+    });
+  });
+
+  describe('who a tell-family would reach', () => {
+    it('lists per student the guardians with a live link and no restriction, by name and relation only', async () => {
+      const { service } = setup();
+      const one = await service.get(SCHOOL, SEEDED, ctx('Principal'));
+      expect(one.canTellFamily).toBe(true);
+      expect(one.familyRecipients).toEqual([
+        { studentId: ASHA, recipients: [{ name: 'Morgan Rivera', relation: 'mother' }] },
+        { studentId: BLAKE, recipients: [{ name: 'Dana Okafor', relation: null }] },
+      ]);
+      const body = JSON.stringify(one);
+      for (const c of CONTACT) expect(body).not.toContain(c);
+      expect(body).not.toContain('Jo Rivera');
+      expect(body).not.toContain('Kim Rivera');
+    });
+
+    it('answers an empty list for a student nobody can be told about, and the send reaches nobody', async () => {
+      const { service, systemMessages } = setup({ linkFor: ['parent-2'] });
+      const one = await service.get(SCHOOL, SEEDED, ctx('Counselor'));
+      expect(one.familyRecipients).toEqual([
+        { studentId: ASHA, recipients: [] },
+        { studentId: BLAKE, recipients: [{ name: 'Dana Okafor', relation: null }] },
+      ]);
+      await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Counselor'));
+      expect(systemMessages.send).not.toHaveBeenCalled();
+    });
+
+    it.each(['Teacher', 'Accountant'])('is [] when the caller (%s) cannot tell the family', async (role) => {
+      const { service } = setup();
+      const one = await service.get(SCHOOL, SEEDED, ctx(role, role === 'Accountant' ? 'warden-1' : undefined));
+      expect(one).toMatchObject({ canTellFamily: false, familyRecipients: [] });
+    });
+  });
+
+  describe('a retried report', () => {
+    it('answers the first incident for the same key, caller and school, and writes once', async () => {
+      const { service, audit } = setup();
+      const first = await service.create({ ...report, idempotencyKey: 'tap-twice-01' }, ctx('Teacher'));
+      const again = await service.create({ ...report, summary: 'A second tap', idempotencyKey: 'tap-twice-01' }, ctx('Teacher'));
+      expect(again.incidentId).toBe(first.incidentId);
+      expect(again.summary).toBe(SUMMARY);
+      expect(audit.commit).toHaveBeenCalledTimes(1);
+      const other = await service.create({ ...report, idempotencyKey: 'tap-twice-01' }, ctx('Staff'));
+      expect(other.incidentId).not.toBe(first.incidentId);
+      const fresh = await service.create({ ...report, idempotencyKey: 'tap-twice-02' }, ctx('Teacher'));
+      expect(fresh.incidentId).not.toBe(first.incidentId);
+      const none = [await service.create(report, ctx('Teacher')), await service.create(report, ctx('Teacher'))];
+      expect(none[0].incidentId).not.toBe(none[1].incidentId);
+      expect(audit.commit).toHaveBeenCalledTimes(5);
+    });
+
+    it('answers the winner when two retries race on one key', async () => {
+      const { service, audit, put } = setup();
+      audit.commit.mockImplementationOnce(async (_c: unknown, _x: unknown, items: Array<{ Put?: { Item: Record<string, unknown> } }>) => {
+        put(structuredClone(items[0].Put!.Item));
+        throw Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' });
+      });
+      const made = await service.create({ ...report, idempotencyKey: 'race-key-01' }, ctx('Teacher'));
+      expect(made).toMatchObject({ summary: SUMMARY, status: 'open' });
+      audit.commit.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException' }));
+      await expect(service.create(report, ctx('Teacher'))).rejects.toMatchObject({ name: 'TransactionCanceledException' });
+    });
+  });
+
+  describe('routes', () => {
+    const permission = (handler: keyof IncidentsController) => Reflect.getMetadata(PERMISSION_KEY, IncidentsController.prototype[handler]);
+    it('gives the family routes no incidents permission (a family holds none) and every staff route one', () => {
+      expect(permission('familyList')).toBeUndefined();
+      expect(permission('acknowledge')).toBeUndefined();
+      for (const h of ['create', 'list', 'get', 'update', 'addNote', 'close', 'tellFamily'] as const) {
+        expect(permission(h)).toMatchObject({ resource: 'incidents' });
+      }
     });
   });
 
@@ -350,8 +491,9 @@ describe('IncidentsService (#2419)', () => {
       for (const m of ['log', 'warn', 'error', 'info', 'debug'] as const) jest.spyOn(console, m).mockImplementation(capture);
       const { service, audit, systemMessages } = setup();
       systemMessages.send.mockRejectedValueOnce(Object.assign(new Error(`could not send ${MESSAGE_A}`), { name: 'SystemMessageError' }));
-      const made = await service.create(report, ctx('Teacher'));
-      await service.update(made.incidentId, { schoolId: SCHOOL, location: 'Hall', summary: `${SUMMARY} again` }, ctx('Teacher'));
+      const made = await service.create({ ...report, whatWasDone: WHAT_DONE, idempotencyKey: 'retry-key-0001' }, ctx('Teacher'));
+      await service.create({ ...report, whatWasDone: WHAT_DONE, idempotencyKey: 'retry-key-0001' }, ctx('Teacher'));
+      await service.update(made.incidentId, { schoolId: SCHOOL, location: 'Hall', summary: `${SUMMARY} again`, whatWasDone: `${WHAT_DONE} again`, howTheyAreNow: HOW_NOW }, ctx('Teacher'));
       await service.addNote(SEEDED, { schoolId: SCHOOL, text: NOTE }, ctx('Accountant', 'warden-1'));
       await service.tellFamily(SEEDED, { schoolId: SCHOOL, studentId: ASHA, message: MESSAGE_A }, ctx('Principal'));
       await service.close(SEEDED, { schoolId: SCHOOL, actionTaken: ACTION }, ctx('Principal'));
@@ -360,9 +502,10 @@ describe('IncidentsService (#2419)', () => {
       for (const attempt of [
         () => service.addNote(OTHERS, { schoolId: SCHOOL, text: NOTE }, ctx('Teacher')),
         () => service.update(SEEDED, { schoolId: SCHOOL, summary: SUMMARY }, ctx('Teacher')),
+        () => service.update(OTHERS, { schoolId: SCHOOL, whatWasDone: WHAT_DONE, howTheyAreNow: HOW_NOW }, ctx('Teacher')),
       ]) await attempt().catch((e: { response?: unknown; message?: string }) => errors.push(JSON.stringify(e.response ?? e.message)));
       expect(lines.length).toBeGreaterThan(0);
-      expect(errors).toHaveLength(2);
+      expect(errors).toHaveLength(3);
       const events = JSON.stringify(audit.commit.mock.calls.map((c) => c[3]));
       for (const out of [...lines, ...errors, events]) {
         for (const t of FREE_TEXT) expect(out).not.toContain(t);

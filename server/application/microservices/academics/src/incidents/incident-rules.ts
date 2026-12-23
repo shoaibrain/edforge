@@ -15,7 +15,8 @@
  *   family was sent, as sent (a snapshot), and when they read it.
  * No new index.
  */
-import type { IncidentKind, IncidentStatus } from './incident.dto';
+import { createHash } from 'crypto';
+import type { IncidentGuardian, IncidentKind, IncidentStatus } from './incident.dto';
 
 export const IncidentKeys = {
   incident: (schoolId: string, incidentId: string) => `INCIDENT#${schoolId}#${incidentId}`,
@@ -42,7 +43,7 @@ export interface IncidentNoteRow {
   afterClose: boolean;
 }
 
-export interface IncidentFamilyNoticeSummary { toldAt: string; toldBy: IncidentActor; acknowledgedAt?: string }
+export interface IncidentFamilyNoticeSummary { toldAt: string; toldBy: IncidentActor; acknowledgedAt?: string; acknowledgedBy?: IncidentGuardian }
 
 export interface IncidentRow {
   tenantId: string;
@@ -57,6 +58,8 @@ export interface IncidentRow {
   occurredAt: string;
   location?: string;
   summary: string;
+  whatWasDone?: string;
+  howTheyAreNow?: string;
   studentIds: string[];
   reportedBy: IncidentActor;
   reportedAt: string;
@@ -149,6 +152,17 @@ export function studentName(s: StudentFacts | undefined): string {
 
 export function firstName(s: StudentFacts | undefined): string {
   return s?.preferredName || s?.firstName || 'your child';
+}
+
+/**
+ * The incident id a create with `idempotencyKey` gets: the same caller, school
+ * and key always name the same row, so a retry finds the first incident by
+ * key instead of a scan. Shaped as a name-based (v5-style) UUID.
+ */
+export function idempotentIncidentId(tenantId: string, schoolId: string, userId: string, key: string): string {
+  const h = createHash('sha256').update(['incident', tenantId, schoolId, userId, key].join('\u0000')).digest('hex');
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
 export const position = (row: Pick<IncidentRow, 'occurredAt' | 'incidentId'>) => IncidentKeys.sort(row.occurredAt, row.incidentId);

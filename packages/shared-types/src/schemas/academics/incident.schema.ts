@@ -23,8 +23,8 @@ export type IncidentStatus = z.infer<typeof incidentStatusSchema>;
 export const INCIDENT_MAX_STUDENTS = 20;
 export const INCIDENT_MAX_NOTES = 100;
 
-const incidentStudentIdsSchema = z.array(uuid).min(1).max(INCIDENT_MAX_STUDENTS)
-  .refine((ids) => new Set(ids).size === ids.length, { message: 'studentIds must not repeat' });
+const incidentStudentsSchema = z.array(z.object({ studentId: uuid }).strict()).min(1).max(INCIDENT_MAX_STUDENTS)
+  .refine((s) => new Set(s.map((x) => x.studentId)).size === s.length, { message: 'students must not repeat' });
 
 export const createIncidentSchema = z.object({
   schoolId: uuid,
@@ -32,18 +32,26 @@ export const createIncidentSchema = z.object({
   occurredAt: isoDateTime,
   location: text(200).optional(),
   summary: text(4000),
-  studentIds: incidentStudentIdsSchema,
+  whatWasDone: text(2000).optional(),
+  howTheyAreNow: text(2000).optional(),
+  students: incidentStudentsSchema,
+  /** A retry with the same key, by the same caller at the same school, answers the first incident. */
+  idempotencyKey: z.string().min(8).max(100).optional(),
 }).strict();
 export type CreateIncidentDto = z.infer<typeof createIncidentSchema>;
 
-/** The reporter, until the incident is closed. */
+export const INCIDENT_EDITABLE_FIELDS = ['occurredAt', 'location', 'summary', 'whatWasDone', 'howTheyAreNow', 'students'] as const;
+
+/** The reporter, while the incident is open. */
 export const updateIncidentSchema = z.object({
   schoolId: uuid,
   occurredAt: isoDateTime.optional(),
   location: text(200).optional(),
   summary: text(4000).optional(),
-  studentIds: incidentStudentIdsSchema.optional(),
-}).strict().refine((v) => v.occurredAt !== undefined || v.location !== undefined || v.summary !== undefined || v.studentIds !== undefined, {
+  whatWasDone: text(2000).optional(),
+  howTheyAreNow: text(2000).optional(),
+  students: incidentStudentsSchema.optional(),
+}).strict().refine((v) => INCIDENT_EDITABLE_FIELDS.some((f) => v[f] !== undefined), {
   message: 'Change at least one field',
 });
 export type UpdateIncidentDto = z.infer<typeof updateIncidentSchema>;
@@ -76,24 +84,41 @@ export const familyIncidentQuerySchema = z.object({ studentId: uuid }).strict();
 export const acknowledgeIncidentSchema = z.object({ studentId: uuid }).strict();
 export type AcknowledgeIncidentDto = z.infer<typeof acknowledgeIncidentSchema>;
 
+/** A guardian as the school names them: never a phone number or an address. */
+export const incidentGuardianSchema = z.object({ name: z.string(), relation: z.string().nullable() });
+export type IncidentGuardian = z.infer<typeof incidentGuardianSchema>;
+
+export const incidentFamilyNoticeSchema = z.object({
+  studentId: uuid,
+  toldAt: z.string(),
+  toldBy: z.object({ name: z.string() }),
+  acknowledgedAt: z.string().nullable(),
+  /** The guardian who said "I've read it". */
+  acknowledgedBy: incidentGuardianSchema.nullable(),
+});
+export type IncidentFamilyNotice = z.infer<typeof incidentFamilyNoticeSchema>;
+
 export const incidentListItemSchema = z.object({
   incidentId: uuid,
   schoolId: uuid,
   kind: incidentKindSchema,
   status: incidentStatusSchema,
   occurredAt: z.string(),
+  location: z.string().nullable(),
+  summary: z.string(),
+  whatWasDone: z.string().nullable(),
+  howTheyAreNow: z.string().nullable(),
   studentCount: z.number().int(),
   students: z.array(z.object({ studentId: uuid, name: z.string() })),
   reportedBy: z.object({ staffId: z.string().nullable(), name: z.string() }),
   reportedAt: z.string(),
   closedAt: z.string().nullable(),
   familyToldCount: z.number().int(),
+  familyNotices: z.array(incidentFamilyNoticeSchema),
 });
 export type IncidentListItem = z.infer<typeof incidentListItemSchema>;
 
 export const incidentSchema = incidentListItemSchema.extend({
-  location: z.string().nullable(),
-  summary: z.string(),
   actionTaken: z.string().nullable(),
   closedBy: z.object({ name: z.string() }).nullable(),
   notes: z.array(z.object({
@@ -104,15 +129,11 @@ export const incidentSchema = incidentListItemSchema.extend({
     at: z.string(),
     afterClose: z.boolean(),
   })),
-  familyNotices: z.array(z.object({
-    studentId: uuid,
-    toldAt: z.string(),
-    toldBy: z.object({ name: z.string() }),
-    acknowledgedAt: z.string().nullable(),
-  })),
   canEdit: z.boolean(),
   canClose: z.boolean(),
   canTellFamily: z.boolean(),
+  /** Who a tell-family would reach, per student; `[]` unless `canTellFamily`. An empty `recipients` means nobody can be told. */
+  familyRecipients: z.array(z.object({ studentId: uuid, recipients: z.array(incidentGuardianSchema) })),
 });
 export type Incident = z.infer<typeof incidentSchema>;
 

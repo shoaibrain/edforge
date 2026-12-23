@@ -13,13 +13,13 @@ import { SystemMessagesService } from '../messaging/system/system-messages.servi
 import { ResidentialWardensService } from '../residential/residential-wardens.service';
 import { ResidentialKeys, type ResidencyRow } from '../residential/residential.service';
 import {
-  INCIDENT_MAX_NOTES,
-  type CloseIncidentInput, type CreateIncidentInput, type FamilyIncident, type FamilyIncidentListResponse, type Incident,
+  INCIDENT_EDITABLE_FIELDS, INCIDENT_MAX_NOTES,
+  type CloseIncidentInput, type CreateIncidentInput, type FamilyIncident, type FamilyIncidentListResponse, type Incident, type IncidentGuardian,
   type IncidentListItem, type IncidentListQuery, type IncidentListResponse, type IncidentNoteInput, type TellFamilyInput, type UpdateIncidentInput,
 } from './incident.dto';
 import {
   INCIDENT_LEADER_ROLES, INCIDENT_REPORTER_ROLES, IncidentKeys,
-  canClose, canEdit, canRead, canTellFamily, decodeCursor, encodeCursor, firstName, hasLeft, incidentEntityType, incidentStudentEntityType,
+  canClose, canEdit, canRead, canTellFamily, decodeCursor, encodeCursor, firstName, hasLeft, idempotentIncidentId, incidentEntityType, incidentStudentEntityType,
   position, readOnly, studentName,
   type IncidentActor, type IncidentCaller, type IncidentNoteRow, type IncidentNoticeRow, type IncidentRow, type IncidentStudentRow, type StudentFacts,
 } from './incident-rules';
@@ -27,6 +27,8 @@ import {
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 type StudentRow = StudentFacts & { guardians?: Guardian[] };
 type Staff = { caller: IncidentCaller; scope: DataScope; client: DynamoDBDocumentClient };
+type Recipient = IncidentGuardian & { userId: string };
+export interface TellFamilyResult { incident: Incident; alreadyTold: boolean }
 
 const PAGE = 50;
 const GSI_PAGE = 200;
@@ -61,15 +63,20 @@ export class IncidentsService {
   async create(dto: CreateIncidentInput, context: RequestContext): Promise<Incident> {
     const staff = await this.staff(dto.schoolId, context);
     const { caller, client } = staff;
-    if (!caller.leader && !caller.reporter && !dto.studentIds.every((id) => caller.residents.has(id))) {
+    const studentIds = dto.students.map((s) => s.studentId);
+    const incidentId = dto.idempotencyKey ? idempotentIncidentId(context.tenantId, dto.schoolId, context.userId, dto.idempotencyKey) : randomUUID();
+    if (dto.idempotencyKey) {
+      const first = await this.alreadyReported(client, context, dto.schoolId, incidentId, caller);
+      if (first) return first;
+    }
+    if (!caller.leader && !caller.reporter && !studentIds.every((id) => caller.residents.has(id))) {
       throw new ForbiddenException({ code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE', message: 'A warden reports only for students of their own residences' });
     }
-    const students = await this.students(client, context, dto.studentIds);
-    this.assertAtSchool(dto.studentIds, students, dto.schoolId);
+    const students = await this.students(client, context, studentIds);
+    this.assertAtSchool(studentIds, students, dto.schoolId);
     const occurredAt = this.when(dto.occurredAt);
     const by = await this.actor(context, staff.scope);
     const now = new Date().toISOString();
-    const incidentId = randomUUID();
     const row: IncidentRow = {
       tenantId: context.tenantId,
       entityKey: IncidentKeys.incident(dto.schoolId, incidentId),
@@ -83,7 +90,9 @@ export class IncidentsService {
       occurredAt,
       ...(dto.location && { location: dto.location }),
       summary: dto.summary,
-      studentIds: dto.studentIds,
+      ...(dto.whatWasDone && { whatWasDone: dto.whatWasDone }),
+      ...(dto.howTheyAreNow && { howTheyAreNow: dto.howTheyAreNow }),
+      studentIds,
       reportedBy: by,
       reportedAt: now,
       notes: [],
@@ -92,22 +101,42 @@ export class IncidentsService {
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };
     const table = this.dynamoDb.getTableName();
-    await this.audit.commit(client, context, [
-      { Put: { TableName: table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
-      ...dto.studentIds.map((studentId) => ({ Put: { TableName: table, Item: this.studentRow(row, studentId, now) } })),
-    ], [{
-      schoolId: dto.schoolId, action: 'INCIDENT_REPORTED', target: { type: 'incident', id: incidentId },
-      after: { kind: dto.kind, studentIds: dto.studentIds, studentCount: dto.studentIds.length },
-    }]);
-    this.logger.log({ action: 'incident.reported', incidentId, kind: dto.kind, students: dto.studentIds.length });
-    return this.toIncident(row, caller, students);
+    try {
+      await this.audit.commit(client, context, [
+        { Put: { TableName: table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+        ...studentIds.map((studentId) => ({ Put: { TableName: table, Item: this.studentRow(row, studentId, now) } })),
+      ], [{
+        schoolId: dto.schoolId, action: 'INCIDENT_REPORTED', target: { type: 'incident', id: incidentId },
+        after: { kind: dto.kind, studentIds, studentCount: studentIds.length },
+      }]);
+    } catch (error) {
+      // Two retries with one key racing: the loser answers the winner's incident.
+      const first = dto.idempotencyKey && (error as { name?: string }).name === 'TransactionCanceledException'
+        ? await this.alreadyReported(client, context, dto.schoolId, incidentId, caller)
+        : null;
+      if (first) return first;
+      throw error;
+    }
+    this.logger.log({ action: 'incident.reported', incidentId, kind: dto.kind, students: studentIds.length });
+    return this.toIncident(client, context, row, caller, students);
+  }
+
+  /** The incident a create with this idempotency key already made, or null. */
+  private async alreadyReported(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, incidentId: string, caller: IncidentCaller): Promise<Incident | null> {
+    const row = await this.dynamoDb.getItem<IncidentRow>(client, context.tenantId, IncidentKeys.incident(schoolId, incidentId), true);
+    if (!row || row.isActive === false || row.schoolId !== schoolId) return null;
+    if (row.reportedBy.userId !== caller.userId) throw notFound(incidentId);
+    const students = await this.students(client, context, row.studentIds);
+    if (!canRead(row, caller, students)) throw notFound(incidentId);
+    this.logger.log({ action: 'incident.report_repeated', incidentId, kind: row.kind });
+    return this.toIncident(client, context, row, caller, students);
   }
 
   async list(q: IncidentListQuery, context: RequestContext): Promise<IncidentListResponse> {
     const { caller, client } = await this.staff(q.schoolId, context);
     const after = q.cursor ? decodeCursor(q.cursor) : undefined;
     if (after === null) throw new BadRequestException({ code: 'INCIDENT_CURSOR_INVALID', message: 'The cursor is not one this list gave out' });
-    const students = new Map<string, StudentFacts>();
+    const students = new Map<string, StudentRow>();
     const visible = async (rows: IncidentRow[]) => {
       await this.loadStudents(client, context, rows.flatMap((r) => r.studentIds), students);
       return rows.filter((r) => r.isActive !== false && r.schoolId === q.schoolId && (!q.status || r.status === q.status) && canRead(r, caller, students));
@@ -158,7 +187,7 @@ export class IncidentsService {
   async get(schoolId: string, incidentId: string, context: RequestContext): Promise<Incident> {
     const { caller, client } = await this.staff(schoolId, context);
     const { row, students } = await this.readable(client, context, schoolId, incidentId, caller);
-    return this.toIncident(row, caller, students);
+    return this.toIncident(client, context, row, caller, students);
   }
 
   async update(incidentId: string, dto: UpdateIncidentInput, context: RequestContext): Promise<Incident> {
@@ -170,7 +199,7 @@ export class IncidentsService {
     if (row.reportedBy.userId !== caller.userId) {
       throw new ForbiddenException({ code: 'INCIDENT_EDIT_NOT_ALLOWED', message: 'Only the person who reported an incident can edit it, until it is closed' });
     }
-    const studentIds = dto.studentIds ?? row.studentIds;
+    const studentIds = dto.students ? dto.students.map((s) => s.studentId) : row.studentIds;
     const added = studentIds.filter((id) => !row.studentIds.includes(id));
     const removed = row.studentIds.filter((id) => !studentIds.includes(id));
     if (removed.some((id) => row.familyNotices[id])) {
@@ -191,11 +220,13 @@ export class IncidentsService {
       gsi1sk: IncidentKeys.sort(occurredAt, incidentId),
       ...(dto.location !== undefined && { location: dto.location }),
       ...(dto.summary !== undefined && { summary: dto.summary }),
+      ...(dto.whatWasDone !== undefined && { whatWasDone: dto.whatWasDone }),
+      ...(dto.howTheyAreNow !== undefined && { howTheyAreNow: dto.howTheyAreNow }),
       studentIds,
       updatedAt: now, updatedBy: context.userId, version: row.version + 1,
     };
     const table = this.dynamoDb.getTableName();
-    const changed = (['occurredAt', 'location', 'summary', 'studentIds'] as const).filter((f) => dto[f] !== undefined);
+    const changed = INCIDENT_EDITABLE_FIELDS.filter((f) => dto[f] !== undefined);
     await this.write(incidentId, () => this.audit.commit(client, context, [
       { Put: { TableName: table, Item: next, ConditionExpression: '#version = :v AND #status = :open', ExpressionAttributeNames: { '#version': 'version', '#status': 'status' }, ExpressionAttributeValues: { ':v': row.version, ':open': 'open' } } },
       ...removed.map((id): TransactItem => ({ Delete: { TableName: table, Key: { tenantId: context.tenantId, entityKey: IncidentKeys.student(dto.schoolId, id, incidentId) } } })),
@@ -205,7 +236,7 @@ export class IncidentsService {
       after: { kind: row.kind, fields: changed, studentsAdded: added, studentsRemoved: removed },
     }]));
     this.logger.log({ action: 'incident.edited', incidentId, kind: row.kind, fields: changed.length, students: studentIds.length });
-    return this.toIncident(next, caller, students);
+    return this.toIncident(client, context, next, caller, students);
   }
 
   async addNote(incidentId: string, dto: IncidentNoteInput, context: RequestContext): Promise<Incident> {
@@ -236,7 +267,7 @@ export class IncidentsService {
       after: { kind: row.kind, noteId: note.noteId, afterClose },
     }]));
     this.logger.log({ action: afterClose ? 'incident.corrected' : 'incident.note_added', incidentId, kind: row.kind, notes: row.notes.length + 1 });
-    return this.toIncident({ ...row, notes: [...row.notes, note], updatedAt: now, updatedBy: context.userId, version: row.version + 1 }, caller, students);
+    return this.toIncident(client, context, { ...row, notes: [...row.notes, note], updatedAt: now, updatedBy: context.userId, version: row.version + 1 }, caller, students);
   }
 
   async close(incidentId: string, dto: CloseIncidentInput, context: RequestContext): Promise<Incident> {
@@ -262,11 +293,15 @@ export class IncidentsService {
       before: { status: 'open' }, after: { kind: row.kind, status: 'closed' },
     }]));
     this.logger.log({ action: 'incident.closed', incidentId, kind: row.kind });
-    return this.toIncident({ ...row, status: 'closed', actionTaken: dto.actionTaken, closedBy: by, closedAt: now, updatedAt: now, updatedBy: context.userId, version: row.version + 1 }, caller, students);
+    return this.toIncident(client, context, { ...row, status: 'closed', actionTaken: dto.actionTaken, closedBy: by, closedAt: now, updatedAt: now, updatedBy: context.userId, version: row.version + 1 }, caller, students);
   }
 
-  /** A deliberate step for one child: the message is kept as sent, and only that child's family sees it. */
-  async tellFamily(incidentId: string, dto: TellFamilyInput, context: RequestContext): Promise<Incident> {
+  /**
+   * A deliberate step for one child: the message is kept as sent, and only
+   * that child's family sees it. Asking again for a family already told
+   * answers the incident as it stands, with the first notice, and sends nothing.
+   */
+  async tellFamily(incidentId: string, dto: TellFamilyInput, context: RequestContext): Promise<TellFamilyResult> {
     const staff = await this.staff(dto.schoolId, context);
     const { caller, client } = staff;
     const { row, students } = await this.readable(client, context, dto.schoolId, incidentId, caller);
@@ -275,9 +310,7 @@ export class IncidentsService {
     if (!row.studentIds.includes(dto.studentId)) {
       throw new NotFoundException({ code: 'INCIDENT_STUDENT_NOT_ON_INCIDENT', message: 'This student is not on the incident', meta: { incidentId, studentId: dto.studentId } });
     }
-    if (row.familyNotices[dto.studentId]) {
-      throw new ConflictException({ code: 'INCIDENT_FAMILY_ALREADY_TOLD', message: 'This family has already been told about this incident', meta: { incidentId, studentId: dto.studentId } });
-    }
+    if (row.familyNotices[dto.studentId]) return this.alreadyTold(client, context, row, caller, students, dto.studentId);
     const by = await this.actor(context, staff.scope);
     const now = new Date().toISOString();
     const notice: IncidentNoticeRow = {
@@ -288,7 +321,7 @@ export class IncidentsService {
       message: dto.message, toldAt: now, toldBy: by,
     };
     const table = this.dynamoDb.getTableName();
-    await this.write(incidentId, () => this.audit.commit(client, context, [
+    const commit = () => this.audit.commit(client, context, [
       { Put: { TableName: table, Item: notice, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       {
         Update: {
@@ -303,10 +336,25 @@ export class IncidentsService {
     ], [{
       schoolId: dto.schoolId, action: 'INCIDENT_FAMILY_TOLD', target: { type: 'incident', id: incidentId },
       after: { kind: row.kind, studentId: dto.studentId },
-    }]));
+    }]);
+    try {
+      await this.write(incidentId, commit);
+    } catch (error) {
+      if (!(error instanceof ConflictException)) throw error;
+      // A second send racing the first: when the family is told now, answer that and send nothing.
+      const again = await this.readable(client, context, dto.schoolId, incidentId, caller);
+      if (!again.row.familyNotices?.[dto.studentId]) throw error;
+      return this.alreadyTold(client, context, again.row, caller, again.students, dto.studentId);
+    }
     const recipients = await this.deliver(client, context, row, dto.studentId);
     this.logger.log({ action: 'incident.family_told', incidentId, kind: row.kind, recipients });
-    return this.toIncident({ ...row, familyNotices: { ...row.familyNotices, [dto.studentId]: { toldAt: now, toldBy: by } }, updatedAt: now, updatedBy: context.userId, version: row.version + 1 }, caller, students);
+    const incident = await this.toIncident(client, context, { ...row, familyNotices: { ...row.familyNotices, [dto.studentId]: { toldAt: now, toldBy: by } }, updatedAt: now, updatedBy: context.userId, version: row.version + 1 }, caller, students);
+    return { incident, alreadyTold: false };
+  }
+
+  private async alreadyTold(client: DynamoDBDocumentClient, context: RequestContext, row: IncidentRow, caller: IncidentCaller, students: Map<string, StudentRow>, studentId: string): Promise<TellFamilyResult> {
+    this.logger.log({ action: 'incident.family_already_told', incidentId: row.incidentId, kind: row.kind, studentId });
+    return { incident: await this.toIncident(client, context, row, caller, students), alreadyTold: true };
   }
 
   /** What the school told this family about their own child, newest first. */
@@ -325,7 +373,7 @@ export class IncidentsService {
 
   /** "I've read it". Saying it twice keeps the first time. */
   async acknowledge(incidentId: string, studentId: string, context: RequestContext): Promise<FamilyIncident> {
-    const { client, schoolId } = await this.family(studentId, context);
+    const { client, schoolId, guardian } = await this.family(studentId, context);
     const notice = await this.dynamoDb.getItem<IncidentNoticeRow>(client, context.tenantId, IncidentKeys.notice(schoolId, studentId, incidentId), true);
     if (!notice || notice.studentId !== studentId) throw notFound(incidentId);
     if (notice.acknowledgedAt) return toFamilyIncident(notice);
@@ -346,10 +394,10 @@ export class IncidentsService {
           Update: {
             TableName: table,
             Key: { tenantId: context.tenantId, entityKey: IncidentKeys.incident(schoolId, incidentId) },
-            UpdateExpression: 'SET familyNotices.#sid.acknowledgedAt = :at',
+            UpdateExpression: 'SET familyNotices.#sid.acknowledgedAt = :at, familyNotices.#sid.acknowledgedBy = :who',
             ConditionExpression: 'attribute_exists(familyNotices.#sid)',
             ExpressionAttributeNames: { '#sid': studentId },
-            ExpressionAttributeValues: { ':at': now },
+            ExpressionAttributeValues: { ':at': now, ':who': guardianOf(guardian) },
           },
         },
       ], [{
@@ -406,7 +454,7 @@ export class IncidentsService {
    * child's own school, and the caller must hold a live guardian link without
    * a contact restriction. Anything else is 404.
    */
-  private async family(studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; schoolId: string }> {
+  private async family(studentId: string, context: RequestContext): Promise<{ client: DynamoDBDocumentClient; schoolId: string; guardian: Guardian }> {
     await this.assertOn(context);
     const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
     const student = await this.dynamoDb.getItem<StudentRow>(client, context.tenantId, EntityKeyBuilder.student(studentId));
@@ -422,7 +470,7 @@ export class IncidentsService {
     if (!guardian || guardian.contactRestricted) throw studentNotFound(studentId);
     const link = await this.dynamoDb.getItem<{ studentId: string }>(client, context.tenantId, EntityKeyBuilder.guardianLink(context.userId, studentId));
     if (!link) throw studentNotFound(studentId);
-    return { client, schoolId };
+    return { client, schoolId, guardian };
   }
 
   private async readable(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, incidentId: string, caller: IncidentCaller) {
@@ -468,13 +516,13 @@ export class IncidentsService {
     return { userId: context.userId, staffId, name: context.role === 'TenantAdmin' ? 'School administrator' : 'School staff' };
   }
 
-  private async students(client: DynamoDBDocumentClient, context: RequestContext, ids: string[]): Promise<Map<string, StudentFacts>> {
-    const found = new Map<string, StudentFacts>();
+  private async students(client: DynamoDBDocumentClient, context: RequestContext, ids: string[]): Promise<Map<string, StudentRow>> {
+    const found = new Map<string, StudentRow>();
     await this.loadStudents(client, context, ids, found);
     return found;
   }
 
-  private async loadStudents(client: DynamoDBDocumentClient, context: RequestContext, ids: string[], into: Map<string, StudentFacts>): Promise<void> {
+  private async loadStudents(client: DynamoDBDocumentClient, context: RequestContext, ids: string[], into: Map<string, StudentRow>): Promise<void> {
     const wanted = [...new Set(ids)].filter((id) => !into.has(id));
     if (!wanted.length) return;
     const rows = await this.dynamoDb.batchGetItems<StudentRow & { tenantId: string }>(client, wanted.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
@@ -535,8 +583,9 @@ export class IncidentsService {
   private async deliver(client: DynamoDBDocumentClient, context: RequestContext, row: IncidentRow, studentId: string): Promise<number> {
     try {
       const student = await this.dynamoDb.getItem<StudentRow>(client, context.tenantId, EntityKeyBuilder.student(studentId));
-      const recipients = [...new Set((student?.guardians ?? []).filter((g) => g.userId && !g.contactRestricted).map((g) => `guardian:${g.userId}`))];
-      if (!student || recipients.length === 0) return 0;
+      if (!student) return 0;
+      const recipients = [...new Set(((await this.recipients(client, context, [student])).get(studentId) ?? []).map((r) => `guardian:${r.userId}`))];
+      if (recipients.length === 0) return 0;
       const sent = await this.systemMessages.send({ tenantId: context.tenantId }, {
         schoolId: row.schoolId, source: SOURCE, dedupeKey: `${row.incidentId}:${studentId}`, category: 'notice',
         recipients,
@@ -552,6 +601,27 @@ export class IncidentsService {
     }
   }
 
+  /**
+   * The guardians a tell-family reaches, per student: a portal account with a
+   * live guardian link and no contact restriction. Names and relation only.
+   */
+  private async recipients(client: DynamoDBDocumentClient, context: RequestContext, students: StudentRow[]): Promise<Map<string, Recipient[]>> {
+    const candidates = students.flatMap((s) => (s.guardians ?? [])
+      .filter((g): g is Guardian & { userId: string } => !!g.userId && !g.contactRestricted)
+      .map((g) => ({ studentId: s.studentId, g })));
+    const links = await this.dynamoDb.batchGetItems<{ tenantId: string; entityKey: string; studentId?: string }>(client,
+      [...new Set(candidates.map((c) => EntityKeyBuilder.guardianLink(c.g.userId, c.studentId)))].map((entityKey) => ({ tenantId: context.tenantId, entityKey })));
+    const live = new Set(links.filter((l) => l.tenantId === context.tenantId).map((l) => l.entityKey));
+    const out = new Map<string, Recipient[]>(students.map((s) => [s.studentId, []]));
+    for (const { studentId, g } of candidates) {
+      const list = out.get(studentId) as Recipient[];
+      if (live.has(EntityKeyBuilder.guardianLink(g.userId, studentId)) && !list.some((r) => r.userId === g.userId)) {
+        list.push({ userId: g.userId, ...guardianOf(g) });
+      }
+    }
+    return out;
+  }
+
   private toListItem(row: IncidentRow, students: Map<string, StudentFacts>): IncidentListItem {
     return {
       incidentId: row.incidentId,
@@ -559,31 +629,50 @@ export class IncidentsService {
       kind: row.kind,
       status: row.status,
       occurredAt: row.occurredAt,
+      location: row.location ?? null,
+      summary: row.summary,
+      whatWasDone: row.whatWasDone ?? null,
+      howTheyAreNow: row.howTheyAreNow ?? null,
       studentCount: row.studentIds.length,
       students: row.studentIds.map((id) => ({ studentId: id, name: studentName(students.get(id)) })),
       reportedBy: { staffId: row.reportedBy.staffId, name: row.reportedBy.name },
       reportedAt: row.reportedAt,
       closedAt: row.closedAt ?? null,
       familyToldCount: Object.keys(row.familyNotices ?? {}).length,
+      familyNotices: Object.entries(row.familyNotices ?? {})
+        .map(([studentId, n]) => ({
+          studentId, toldAt: n.toldAt, toldBy: { name: n.toldBy.name }, acknowledgedAt: n.acknowledgedAt ?? null,
+          acknowledgedBy: n.acknowledgedBy ? { name: n.acknowledgedBy.name, relation: n.acknowledgedBy.relation ?? null } : null,
+        }))
+        .sort((a, b) => a.toldAt.localeCompare(b.toldAt)),
     };
   }
 
-  private toIncident(row: IncidentRow, caller: IncidentCaller, students: Map<string, StudentFacts>): Incident {
+  private async toIncident(client: DynamoDBDocumentClient, context: RequestContext, row: IncidentRow, caller: IncidentCaller, students: Map<string, StudentRow>): Promise<Incident> {
+    const tell = canTellFamily(row, caller, students);
+    let familyRecipients: Incident['familyRecipients'] = [];
+    if (tell) {
+      const reach = await this.recipients(client, context, row.studentIds.map((id) => students.get(id) ?? { studentId: id }));
+      familyRecipients = row.studentIds.map((studentId) => ({
+        studentId,
+        recipients: (reach.get(studentId) ?? []).map(({ name, relation }) => ({ name, relation })),
+      }));
+    }
     return {
       ...this.toListItem(row, students),
-      location: row.location ?? null,
-      summary: row.summary,
       actionTaken: row.actionTaken ?? null,
       closedBy: row.closedBy ? { name: row.closedBy.name } : null,
       notes: row.notes.map((n) => ({ noteId: n.noteId, text: n.text, reason: n.reason ?? null, by: { name: n.by.name }, at: n.at, afterClose: n.afterClose })),
-      familyNotices: Object.entries(row.familyNotices ?? {})
-        .map(([studentId, n]) => ({ studentId, toldAt: n.toldAt, toldBy: { name: n.toldBy.name }, acknowledgedAt: n.acknowledgedAt ?? null }))
-        .sort((a, b) => a.toldAt.localeCompare(b.toldAt)),
       canEdit: canEdit(row, caller, students),
       canClose: canClose(row, caller, students),
-      canTellFamily: canTellFamily(row, caller, students),
+      canTellFamily: tell,
+      familyRecipients,
     };
   }
+}
+
+function guardianOf(g: Pick<Guardian, 'firstName' | 'lastName' | 'relationship'>): IncidentGuardian {
+  return { name: [g.firstName, g.lastName].filter(Boolean).join(' ') || 'Guardian', relation: g.relationship ?? null };
 }
 
 function toFamilyIncident(n: IncidentNoticeRow): FamilyIncident {

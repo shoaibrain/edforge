@@ -17,8 +17,8 @@ export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
 export const INCIDENT_MAX_STUDENTS = 20;
 export const INCIDENT_MAX_NOTES = 100;
 
-const studentIds = z.array(uuid).min(1).max(INCIDENT_MAX_STUDENTS)
-  .refine((ids) => new Set(ids).size === ids.length, { message: 'studentIds must not repeat' });
+const students = z.array(z.object({ studentId: uuid }).strict()).min(1).max(INCIDENT_MAX_STUDENTS)
+  .refine((s) => new Set(s.map((x) => x.studentId)).size === s.length, { message: 'students must not repeat' });
 
 export const createIncidentSchema = z.object({
   schoolId: uuid,
@@ -26,16 +26,24 @@ export const createIncidentSchema = z.object({
   occurredAt: isoDateTime,
   location: text(200).optional(),
   summary: text(4000),
-  studentIds,
+  whatWasDone: text(2000).optional(),
+  howTheyAreNow: text(2000).optional(),
+  students,
+  /** A retry with the same key, by the same caller at the same school, answers the first incident. */
+  idempotencyKey: z.string().min(8).max(100).optional(),
 }).strict();
+
+export const INCIDENT_EDITABLE_FIELDS = ['occurredAt', 'location', 'summary', 'whatWasDone', 'howTheyAreNow', 'students'] as const;
 
 export const updateIncidentSchema = z.object({
   schoolId: uuid,
   occurredAt: isoDateTime.optional(),
   location: text(200).optional(),
   summary: text(4000).optional(),
-  studentIds: studentIds.optional(),
-}).strict().refine((v) => v.occurredAt !== undefined || v.location !== undefined || v.summary !== undefined || v.studentIds !== undefined, {
+  whatWasDone: text(2000).optional(),
+  howTheyAreNow: text(2000).optional(),
+  students: students.optional(),
+}).strict().refine((v) => INCIDENT_EDITABLE_FIELDS.some((f) => v[f] !== undefined), {
   message: 'Change at least one field',
 });
 
@@ -85,30 +93,46 @@ export class IncidentSchoolQueryDto extends createZodDto(incidentSchoolQuerySche
 export class FamilyIncidentQueryDto extends createZodDto(familyIncidentQuerySchema) {}
 export class AcknowledgeIncidentDto extends createZodDto(acknowledgeIncidentSchema) {}
 
+/** A guardian as the school names them: never a phone number or an address. */
+export interface IncidentGuardian { name: string; relation: string | null }
+
+export interface IncidentFamilyNotice {
+  studentId: string;
+  toldAt: string;
+  toldBy: { name: string };
+  acknowledgedAt: string | null;
+  /** The guardian who said "I've read it". */
+  acknowledgedBy: IncidentGuardian | null;
+}
+
 export interface IncidentListItem {
   incidentId: string;
   schoolId: string;
   kind: IncidentKind;
   status: IncidentStatus;
   occurredAt: string;
+  location: string | null;
+  summary: string;
+  whatWasDone: string | null;
+  howTheyAreNow: string | null;
   studentCount: number;
   students: { studentId: string; name: string }[];
   reportedBy: { staffId: string | null; name: string };
   reportedAt: string;
   closedAt: string | null;
   familyToldCount: number;
+  familyNotices: IncidentFamilyNotice[];
 }
 
 export interface Incident extends IncidentListItem {
-  location: string | null;
-  summary: string;
   actionTaken: string | null;
   closedBy: { name: string } | null;
   notes: { noteId: string; text: string; reason: string | null; by: { name: string }; at: string; afterClose: boolean }[];
-  familyNotices: { studentId: string; toldAt: string; toldBy: { name: string }; acknowledgedAt: string | null }[];
   canEdit: boolean;
   canClose: boolean;
   canTellFamily: boolean;
+  /** Who a tell-family would reach, per student; `[]` unless `canTellFamily`. An empty `recipients` means nobody can be told. */
+  familyRecipients: { studentId: string; recipients: IncidentGuardian[] }[];
 }
 
 /** What a family sees: the message as sent, never later edits, and no other child. */
