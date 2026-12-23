@@ -3,11 +3,13 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantContext, TenantCredentials } from '@app/auth';
 import {
+  assignConversationSchema, closeConversationSchema, type ConversationSummaryDto,
   createConversationAttachmentSchema, markConversationReadSchema, sendConversationMessageSchema, startConversationSchema,
   type ConversationAttachmentDownloadDto, type ConversationAttachmentUploadDto, type ConversationListDto, type ConversationMessageDto, type ConversationMessagesDto, type StartConversationResultDto,
 } from '@aibrains/shared-types';
 import { StrictBody } from '../../common/dto/strict-body';
 import {
+  AssignConversationDtoZ, CloseConversationDtoZ,
   ConversationAttachmentQueryDtoZ, ConversationListQueryDtoZ, ConversationMessagesQueryDtoZ, CreateConversationAttachmentDtoZ, MarkConversationReadDtoZ, SendConversationMessageDtoZ, StartConversationDtoZ,
 } from '../../common/dto/zod-dtos';
 import type { RequestContext } from '../../common/entities';
@@ -85,6 +87,22 @@ export class ConversationsController {
   @StrictBody(markConversationReadSchema, 'messages.conversations.read')
   read(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: MarkConversationReadDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ read: true }> {
     return this.conversations.markRead(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/assign — office staff, an office conversation (#2371, acadOfficeAssign) */
+  @Post(':conversationId/assign')
+  @HttpCode(200)
+  @StrictBody(assignConversationSchema, 'messages.conversations.assign')
+  assign(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: AssignConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationSummaryDto> {
+    return this.conversations.assign(id, dto, contextOf(tenant, req));
+  }
+
+  /** POST /messages/conversations/:conversationId/close — office staff, an office conversation (#2371, acadOfficeAssign) */
+  @Post(':conversationId/close')
+  @HttpCode(200)
+  @StrictBody(closeConversationSchema, 'messages.conversations.close')
+  close(@Param('conversationId', ParseUUIDPipe) id: string, @Body() dto: CloseConversationDtoZ, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<ConversationSummaryDto> {
+    return this.conversations.close(id, dto, contextOf(tenant, req));
   }
 }
 

@@ -7,6 +7,7 @@ import type {
   ConversationAttachmentDownloadDto, ConversationAttachmentUploadDto, CreateConversationAttachmentDto, MessageAttachmentDto,
   ConversationListDto, ConversationMessageDto, ConversationMessagesDto, ConversationPartyDto, ConversationSummaryDto,
   MarkConversationReadDto, SendConversationMessageDto, StartConversationDto, StartConversationResultDto,
+  AssignConversationDto, CloseConversationDto, ConversationOfficeDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../../common/services/identity-client.service';
@@ -55,6 +56,8 @@ const leadParty = (schoolId: string) => `lead:${schoolId}`;
 const OFFICE_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 const officeParty = (schoolId: string) => `office:${schoolId}`;
 const OFFICE_LABEL = 'School office';
+/** Staff record roles that map to an office role at the school (identity's staff-role to school-role table). */
+const OFFICE_STAFF_ROLES = new Set(['principal', 'vice_principal', 'admin_staff', 'support_staff', 'it_staff', 'librarian', 'contractor', ...OFFICE_ROLES]);
 const GONE_STATUSES = new Set(['terminated', 'resigned', 'inactive']);
 
 const partyKey = (p: ConversationPartyDto): string => `${p.kind}:${p.id}`;
@@ -84,6 +87,14 @@ interface ConversationEntity {
   lastMessageAt: string;
   lastMessagePreview: string;
   ttl: number;
+  /** #2371 — the office's handling of a family conversation. Absent on rows never assigned or closed: open, version 0. */
+  officeState?: 'open' | 'closed';
+  officeVersion?: number;
+  assignee?: { party: string; label?: string };
+  assignedBy?: string;
+  assignedAt?: string;
+  closedAt?: string;
+  closedBy?: string;
 }
 
 interface MessageEntity {
@@ -298,6 +309,7 @@ export class ConversationsService {
     const convs = await this.ddb.batchGetItems<ConversationEntity>(client, links.map((l) => ({ tenantId, entityKey: EntityKeyBuilder.conversation(query.schoolId, l.conversationId) })));
     const read = new Map(links.map((l) => [l.conversationId, l.lastReadSeq]));
     const cutoff = now.getTime() - CONVERSATION_IDLE_HIDE_DAYS * 86_400_000;
+    const officeView = await this.officeView(who, tenantId);
     let rows = convs
       .filter((c) => Date.parse(c.lastMessageAt) >= cutoff)
       .filter((c) => who.kind === 'staff' || (!!c.studentId && who.studentIds.includes(c.studentId)))
@@ -309,7 +321,7 @@ export class ConversationsService {
     const pageRows = rows.slice(0, CONVERSATION_PAGE);
     const last = pageRows[pageRows.length - 1];
     return {
-      items: pageRows.map((c) => summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party)),
+      items: pageRows.map((c) => summary(c, Math.max(0, c.lastSeq - (read.get(c.conversationId) ?? 0)), party, officeView)),
       ...(rows.length > CONVERSATION_PAGE && last ? { cursor: Buffer.from(JSON.stringify({ at: last.lastMessageAt, id: last.conversationId })).toString('base64url') } : {}),
     };
   }
@@ -492,6 +504,10 @@ export class ConversationsService {
       if (dto.attachmentIds?.length && !attached) attached = await this.loadAttachments(schoolId, conversationId, dto.attachmentIds, caller, context);
       const seq = conv.lastSeq + 1;
       const at = now.toISOString();
+      // A family writing to the office reopens a closed conversation; the version guard keeps a close that lands meanwhile from hiding the message.
+      const familyToOffice = !viaOffice && who.kind !== 'staff' && isOfficeConversation(conv);
+      const officeVersion = conv.officeVersion ?? 0;
+      const reopen = familyToOffice && conv.officeState === 'closed';
       const row = this.messageRow(tenantId, schoolId, conversationId, seq, viaOffice ? own.party : caller, dto.text, at, dto.replyToSeq, viaOffice ? caller : undefined, attached);
       try {
         await this.ddb.transactWrite(client, [
@@ -499,10 +515,13 @@ export class ConversationsService {
             Update: {
               TableName: this.ddb.getTableName(),
               Key: { tenantId, entityKey: conv.entityKey },
-              UpdateExpression: 'SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl',
-              ConditionExpression: 'lastSeq = :cur',
+              UpdateExpression: `SET lastSeq = :next, lastMessageAt = :at, lastMessagePreview = :p, #ttl = :ttl${reopen ? ', officeState = :open, officeVersion = :ovNext' : ''}`,
+              ConditionExpression: familyToOffice ? `lastSeq = :cur AND ${versionCondition(officeVersion)}` : 'lastSeq = :cur',
               ExpressionAttributeNames: { '#ttl': 'ttl' },
-              ExpressionAttributeValues: { ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ttl': expiresAt(at) },
+              ExpressionAttributeValues: {
+                ':next': seq, ':cur': conv.lastSeq, ':at': at, ':p': preview(dto.text), ':ttl': expiresAt(at),
+                ...(familyToOffice ? { ':ov': officeVersion } : {}), ...(reopen ? { ':open': 'open', ':ovNext': officeVersion + 1 } : {}),
+              },
             },
           },
           { Put: { TableName: this.ddb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
@@ -543,7 +562,8 @@ export class ConversationsService {
       }
       const sender = conv.members.find((m) => m.party === own.party);
       await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller);
-      return { conversation: summary({ ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text) }, 0, caller), message: toMessage(row, who.kind === 'staff') };
+      const sent: ConversationEntity = { ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text), ...(reopen ? { officeState: 'open' as const, officeVersion: officeVersion + 1 } : {}) };
+      return { conversation: summary(sent, 0, caller, viaOffice && (await this.officeView(who, tenantId))), message: toMessage(row, who.kind === 'staff') };
     }
     throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
   }
@@ -556,7 +576,102 @@ export class ConversationsService {
     const conv = own ? await this.ddb.getItem<ConversationEntity>(client, tenantId, EntityKeyBuilder.conversation(query.schoolId, conversationId)) : null;
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
-    return this.pageOf(conv, query, context, who.kind === 'staff');
+    const page = await this.pageOf(conv, query, context, who.kind === 'staff');
+    return own.party === officeParty(query.schoolId) && isOfficeConversation(conv) && (await this.officeView(who, tenantId)) ? { ...page, office: officeDto(conv) } : page;
+  }
+
+  /** Office staff see who has a family conversation and whether it is closed, with acadOfficeAssign on. Families never do. */
+  private async officeView(who: Caller, tenantId: string): Promise<boolean> {
+    return who.office && (await academicFlagOn('acadOfficeAssign', tenantId));
+  }
+
+  /**
+   * #2371 — an office staff member gives a family conversation to a colleague
+   * in the office, or takes it (no staffId). `version` must be the one they
+   * last read, so two people taking it at once cannot both win. Audited in
+   * the same write.
+   */
+  async assign(conversationId: string, dto: AssignConversationDto, context: RequestContext, now: Date = new Date()): Promise<ConversationSummaryDto> {
+    const { who, conv, link } = await this.officeConversation(conversationId, dto.schoolId, context);
+    const selfId = who.party.slice('staff:'.length);
+    const staffId = dto.staffId ?? selfId;
+    const label = staffId === selfId ? await this.staffLabel(staffId, dto.schoolId, context) : await this.officeStaffLabel(staffId, dto.schoolId, context);
+    if (staffId !== selfId && label === undefined) throw new BadRequestException({ code: 'OFFICE_ASSIGNEE_INVALID', message: 'That person is not office staff at this school' });
+    const at = now.toISOString();
+    const assignee = { party: `staff:${staffId}`, ...(label ? { label } : {}) };
+    const next: ConversationEntity = { ...conv, assignee, assignedBy: who.party, assignedAt: at, officeVersion: (conv.officeVersion ?? 0) + 1 };
+    await this.writeOffice(conv, dto.version, 'SET assignee = :assignee, assignedBy = :by, assignedAt = :at, officeVersion = :ovNext',
+      { ':assignee': assignee, ':by': who.party, ':at': at }, {
+        schoolId: dto.schoolId, action: 'CONVERSATION_ASSIGNED', target: { type: 'conversation', id: conversationId },
+        before: { assigneeStaffId: conv.assignee ? partyOf(conv.assignee.party).id : null, version: conv.officeVersion ?? 0 },
+        after: { assigneeStaffId: staffId, version: next.officeVersion },
+      }, context);
+    return summary(next, Math.max(0, next.lastSeq - link.lastReadSeq), who.party, true);
+  }
+
+  /** #2371 — the office is done with a family conversation. The family's next message reopens it. */
+  async close(conversationId: string, dto: CloseConversationDto, context: RequestContext, now: Date = new Date()): Promise<ConversationSummaryDto> {
+    const { who, conv, link } = await this.officeConversation(conversationId, dto.schoolId, context);
+    if (conv.officeState === 'closed') throw new ConflictException({ code: 'CONVERSATION_ALREADY_CLOSED', message: 'This conversation is already closed', meta: { office: officeDto(conv) } });
+    const at = now.toISOString();
+    const next: ConversationEntity = { ...conv, officeState: 'closed', closedAt: at, closedBy: who.party, officeVersion: (conv.officeVersion ?? 0) + 1 };
+    await this.writeOffice(conv, dto.version, 'SET officeState = :closed, closedAt = :at, closedBy = :by, officeVersion = :ovNext',
+      { ':closed': 'closed', ':by': who.party, ':at': at }, {
+        schoolId: dto.schoolId, action: 'CONVERSATION_CLOSED', target: { type: 'conversation', id: conversationId },
+        before: { state: conv.officeState ?? 'open', version: conv.officeVersion ?? 0 },
+        after: { state: 'closed', version: next.officeVersion },
+      }, context);
+    return summary(next, Math.max(0, next.lastSeq - link.lastReadSeq), who.party, true);
+  }
+
+  /** The family conversation as the office holds it, for an office staff member; 404 for anyone and anything else. */
+  private async officeConversation(conversationId: string, schoolId: string, context: RequestContext): Promise<{ who: Caller; conv: ConversationEntity; link: LinkEntity }> {
+    if (!(await academicFlagOn('acadOfficeAssign', context.tenantId))) {
+      throw new ConflictException({ code: 'OFFICE_ASSIGN_DISABLED', message: 'Assigning office conversations is not turned on for this tenant', meta: { flag: 'acadOfficeAssign' } });
+    }
+    const who = await this.caller(schoolId, context);
+    const client = this.ddb.getSystemClient();
+    const link = who.office ? await this.ddb.getItem<LinkEntity>(client, context.tenantId, EntityKeyBuilder.conversationLink(officeParty(schoolId), schoolId, conversationId)) : null;
+    const conv = link ? await this.ddb.getItem<ConversationEntity>(client, context.tenantId, EntityKeyBuilder.conversation(schoolId, conversationId), true) : null;
+    if (!link || !conv || !isOfficeConversation(conv)) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
+    return { who, conv, link };
+  }
+
+  private async writeOffice(
+    conv: ConversationEntity, version: number, expression: string, values: Record<string, unknown>,
+    event: Parameters<AcademicAuditService['commit']>[3][number], context: RequestContext,
+  ): Promise<void> {
+    const current = conv.officeVersion ?? 0;
+    const conflict = async () => {
+      const latest = await this.ddb.getItem<ConversationEntity>(this.ddb.getSystemClient(), context.tenantId, conv.entityKey, true);
+      return new ConflictException({ code: 'CONVERSATION_VERSION_CONFLICT', message: 'Someone else changed this conversation first', meta: { office: officeDto(latest ?? conv) } });
+    };
+    if (version !== current) throw await conflict();
+    try {
+      await this.audit.commit(this.ddb.getSystemClient(), context, [{
+        Update: {
+          TableName: this.ddb.getTableName(),
+          Key: { tenantId: context.tenantId, entityKey: conv.entityKey },
+          UpdateExpression: expression,
+          ConditionExpression: versionCondition(current),
+          ExpressionAttributeValues: { ...values, ':ov': current, ':ovNext': current + 1 },
+        },
+      }], [event]);
+    } catch (err) {
+      if (canceled(err)) throw await conflict();
+      throw err;
+    }
+  }
+
+  /** A staff member at the school, still employed, whose role there is an office role. */
+  private async officeStaffLabel(staffId: string, schoolId: string, context: RequestContext): Promise<string | undefined> {
+    const staff = await this.identity.getStaffIfExists(staffId, context);
+    if (!staff) return undefined;
+    const assignment = (staff.schoolAssignments ?? []).find((a) => a.schoolId === schoolId);
+    if (!assignment && staff.primarySchoolId !== schoolId) return undefined;
+    if (GONE_STATUSES.has((staff.employmentStatus ?? '').toLowerCase())) return undefined;
+    if (!OFFICE_STAFF_ROLES.has(assignment?.role ?? staff.role ?? '')) return undefined;
+    return `${staff.firstName} ${staff.lastSurname}`.trim();
   }
 
   /** The school's family and student conversations, for its leaders. Never a person's own inbox. */
@@ -697,12 +812,35 @@ function parseCursor(cursor: string): { at: string; id: string } {
   throw new BadRequestException({ code: 'CONVERSATION_CURSOR_INVALID', message: 'cursor is not valid' });
 }
 
-function summary(c: ConversationEntity, unread: number, viewer: string): ConversationSummaryDto {
+function isOfficeConversation(c: ConversationEntity): boolean {
+  return c.members.some((m) => m.party === officeParty(c.schoolId));
+}
+
+/** Rows never assigned or closed carry no version: that is version 0. */
+function versionCondition(version: number): string {
+  return version === 0 ? '(attribute_not_exists(officeVersion) OR officeVersion = :ov)' : 'officeVersion = :ov';
+}
+
+function officeDto(c: ConversationEntity): ConversationOfficeDto {
+  const closed = c.officeState === 'closed';
+  return {
+    state: closed ? 'closed' : 'open',
+    ...(c.assignee ? { assignee: { party: partyOf(c.assignee.party), ...(c.assignee.label ? { label: c.assignee.label } : {}) } } : {}),
+    ...(c.assignee && c.assignedBy ? { assignedBy: partyOf(c.assignedBy) } : {}),
+    ...(c.assignee && c.assignedAt ? { assignedAt: c.assignedAt } : {}),
+    ...(closed && c.closedAt ? { closedAt: c.closedAt } : {}),
+    ...(closed && c.closedBy ? { closedBy: partyOf(c.closedBy) } : {}),
+    version: c.officeVersion ?? 0,
+  };
+}
+
+function summary(c: ConversationEntity, unread: number, viewer: string, officeView = false): ConversationSummaryDto {
   const readOnly = c.members.some((m) => m.party === viewer && m.readOnly);
   return {
     conversationId: c.conversationId, schoolId: c.schoolId, kind: c.kind, ...(c.title ? { title: c.title } : {}), ...(c.studentId ? { studentId: c.studentId } : {}), ...(readOnly ? { readOnly } : {}),
     members: c.members.map((m) => ({ party: partyOf(m.party), ...(m.label ? { label: m.label } : {}), ...(m.readOnly ? { readOnly: true } : {}) })),
     lastSeq: c.lastSeq, lastMessageAt: c.lastMessageAt, lastMessagePreview: c.lastMessagePreview, unread, createdAt: c.createdAt,
+    ...(officeView && isOfficeConversation(c) ? { office: officeDto(c) } : {}),
   };
 }
 

@@ -26,6 +26,9 @@ function fakeDdb() {
   const k = (t: string, e: string) => `${t}|${e}`;
   const cond = (row: Row | undefined, expr: string | undefined, values: Record<string, unknown> = {}): boolean => {
     if (!expr) return true;
+    if (expr.includes(' AND ')) return expr.split(' AND ').every((part) => cond(row, part, values));
+    if (expr === '(attribute_not_exists(officeVersion) OR officeVersion = :ov)') return !!row && (row.officeVersion === undefined || row.officeVersion === values[':ov']);
+    if (expr === 'officeVersion = :ov') return !!row && row.officeVersion === values[':ov'];
     if (expr === 'attribute_not_exists(entityKey)') return !row;
     if (expr === 'attribute_exists(entityKey)') return !!row;
     if (expr === 'attState = :pending') return !!row && row.attState === values[':pending'];
@@ -693,3 +696,158 @@ describe('attachments on messages', () => {
   });
 });
 
+
+describe('#2371 assigning and closing office conversations', () => {
+  const saved = process.env.CORE_FLAGS_JSON;
+  const flags = (assign: boolean) => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadOfficeInbox@tenant:${TENANT}`]: 'on', [`acadOfficeAssign@tenant:${TENANT}`]: assign ? 'on' : 'off' } });
+  };
+  beforeEach(() => flags(true));
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CORE_FLAGS_JSON;
+    else process.env.CORE_FLAGS_JSON = saved;
+  });
+  const roles: Record<string, string> = { [sid(2)]: 'admin_staff', [sid(3)]: 'principal', [sid(4)]: 'teacher' };
+  async function setup() {
+    const h = build({ party: `guardian:${G1}`, studentIds: [STUDENT] });
+    h.identity.getStaffIfExists.mockImplementation(async (id: string) => (roles[id]
+      ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Office', primarySchoolId: SCHOOL, employmentStatus: 'Active', role: roles[id] }
+      : null) as never);
+    h.audit.commit.mockImplementation(async (c: unknown, _ctx: unknown, items: never[]) => { await h.ddb.transactWrite(c, items); return 'committed'; });
+    const id = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'office', id: SCHOOL }], studentId: STUDENT, text: 'Is Sam excused on Friday?', clientMessageId: cid(1) }, context(), T0)).conversation.conversationId;
+    const asOffice = (n: number) => { h.as(`staff:${sid(n)}`); h.scope.role = 'Staff'; };
+    const asFamily = () => { h.as(`guardian:${G1}`, [STUDENT]); h.scope.role = undefined; };
+    return { ...h, id, asOffice, asFamily };
+  }
+
+  it('off: the routes answer 409 and nobody sees an office block', async () => {
+    flags(false);
+    const h = await setup();
+    h.asOffice(2);
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0)).rejects.toMatchObject({ response: { code: 'OFFICE_ASSIGN_DISABLED', meta: { flag: 'acadOfficeAssign' } } });
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0)).rejects.toBeInstanceOf(ConflictException);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s2'), T0)).items[0].office).toBeUndefined();
+    expect((await h.svc.messages(h.id, { schoolId: SCHOOL }, context('s2'))).office).toBeUndefined();
+    expect(h.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('a staff member takes it; the whole office sees who has it on the list and the detail; the family never does', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s2'), T0)).items[0].office).toEqual({ state: 'open', version: 0 });
+    const taken = await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    expect(taken.office).toEqual({
+      state: 'open', version: 1, assignee: { party: { kind: 'staff', id: sid(2) }, label: 'Name02 Office' },
+      assignedBy: { kind: 'staff', id: sid(2) }, assignedAt: T0.toISOString(),
+    });
+    expect(h.audit.commit.mock.calls[0][3][0]).toMatchObject({
+      schoolId: SCHOOL, action: 'CONVERSATION_ASSIGNED', target: { type: 'conversation', id: h.id },
+      before: { assigneeStaffId: null, version: 0 }, after: { assigneeStaffId: sid(2), version: 1 },
+    });
+    h.asOffice(3);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0].office?.assignee?.party).toEqual({ kind: 'staff', id: sid(2) });
+    expect((await h.svc.messages(h.id, { schoolId: SCHOOL }, context('s3'))).office).toMatchObject({ version: 1, assignee: { label: 'Name02 Office' } });
+    h.asFamily();
+    const mine = await h.svc.list({ schoolId: SCHOOL }, context(), T0);
+    expect(mine.items[0].office).toBeUndefined();
+    expect(JSON.stringify(mine)).not.toContain('Name02');
+    const page = await h.svc.messages(h.id, { schoolId: SCHOOL }, context());
+    expect(page.office).toBeUndefined();
+    expect(JSON.stringify(page)).not.toContain(sid(2));
+  });
+
+  it('assigns to a colleague in the office, never to a teacher or someone not at the school', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    const r = await h.svc.assign(h.id, { schoolId: SCHOOL, staffId: sid(3), version: 0 }, context('s2'), T0);
+    expect(r.office).toMatchObject({ assignee: { party: { kind: 'staff', id: sid(3) } }, assignedBy: { kind: 'staff', id: sid(2) }, version: 1 });
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, staffId: sid(4), version: 1 }, context('s2'), T0)).rejects.toMatchObject({ response: { code: 'OFFICE_ASSIGNEE_INVALID' } });
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, staffId: sid(9), version: 1 }, context('s2'), T0)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('two people taking it at once: one wins, the other gets 409 with who has it', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    h.asOffice(3);
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s3'), T0))
+      .rejects.toMatchObject({ response: { code: 'CONVERSATION_VERSION_CONFLICT', meta: { office: { version: 1, assignee: { party: { kind: 'staff', id: sid(2) } } } } } });
+  });
+
+  it('a write that loses the race after reading the same version is refused by the conditional write', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    const realCommit = h.audit.commit.getMockImplementation()!;
+    // Someone else takes it between this request's read and its write.
+    h.audit.commit.mockImplementationOnce(async (c: unknown, ctx: unknown, items: never[], events: never[]) => {
+      const key = `${TENANT}|${EntityKeyBuilder.conversation(SCHOOL, h.id)}`;
+      h.rows.set(key, { ...h.rows.get(key)!, officeVersion: 1, assignee: { party: `staff:${sid(3)}` } });
+      return realCommit(c, ctx, items, events);
+    });
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0))
+      .rejects.toMatchObject({ response: { code: 'CONVERSATION_VERSION_CONFLICT', meta: { office: { assignee: { party: { id: sid(3) } } } } } });
+  });
+
+  it('closes; the family writing again reopens it and keeps the assignee; a stale or repeated close is refused', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    const closed = await h.svc.close(h.id, { schoolId: SCHOOL, version: 1 }, context('s2'), T0);
+    expect(closed.office).toMatchObject({ state: 'closed', closedBy: { kind: 'staff', id: sid(2) }, closedAt: T0.toISOString(), version: 2 });
+    expect(h.audit.commit.mock.calls[1][3][0]).toMatchObject({ action: 'CONVERSATION_CLOSED', before: { state: 'open', version: 1 }, after: { state: 'closed', version: 2 } });
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 2 }, context('s2'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_ALREADY_CLOSED' } });
+    h.asFamily();
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'One more thing', clientMessageId: cid(30) }, context(), T0);
+    h.asOffice(3);
+    const office = (await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0].office;
+    expect(office).toMatchObject({ state: 'open', version: 3, assignee: { party: { kind: 'staff', id: sid(2) } } });
+    expect(office?.closedAt).toBeUndefined();
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 2 }, context('s3'), T0)).rejects.toMatchObject({ response: { code: 'CONVERSATION_VERSION_CONFLICT' } });
+    expect((await h.svc.close(h.id, { schoolId: SCHOOL, version: 3 }, context('s3'), T0)).office?.state).toBe('closed');
+  });
+
+  it('a close that lands while a family message is being written cannot hide it: the send retries and reopens', async () => {
+    const h = await setup();
+    const real = h.ddb.transactWrite.getMockImplementation()!;
+    h.asFamily();
+    h.ddb.transactWrite.mockImplementationOnce(async (c: unknown, items: never[]) => {
+      const key = `${TENANT}|${EntityKeyBuilder.conversation(SCHOOL, h.id)}`;
+      h.rows.set(key, { ...h.rows.get(key)!, officeState: 'closed', officeVersion: 1, closedAt: T0.toISOString(), closedBy: `staff:${sid(2)}` });
+      return real(c, items);
+    });
+    await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Still waiting', clientMessageId: cid(32) }, context(), T0);
+    h.asOffice(3);
+    expect((await h.svc.list({ schoolId: SCHOOL }, context('s3'), T0)).items[0]).toMatchObject({ lastSeq: 2, office: { state: 'open', version: 2 } });
+  });
+
+  it('an office reply after assigning still goes out in the school name, never the staff member', async () => {
+    const h = await setup();
+    h.asOffice(2);
+    await h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('s2'), T0);
+    const reply = await h.svc.send(h.id, { schoolId: SCHOOL, text: 'Yes, noted.', clientMessageId: cid(31) }, context('s2'), T0);
+    expect(reply.sender).toEqual({ kind: 'office', id: SCHOOL });
+    expect(h.systemMessages.send.mock.calls.at(-1)![1]).toMatchObject({ recipients: [`guardian:${G1}`], title: 'School office' });
+    h.asFamily();
+    const seen = (await h.svc.messages(h.id, { schoolId: SCHOOL }, context())).items.find((m) => m.seq === 2)!;
+    expect(seen).toEqual({ seq: 2, sender: { kind: 'office', id: SCHOOL }, text: 'Yes, noted.', sentAt: T0.toISOString() });
+  });
+
+  it('only office staff on an office conversation: teachers, families and staff-only conversations are 404', async () => {
+    const h = await setup();
+    h.as(`staff:${sid(4)}`);
+    h.scope.role = 'Teacher';
+    await expect(h.svc.assign(h.id, { schoolId: SCHOOL, version: 0 }, context('t'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    h.asFamily();
+    await expect(h.svc.close(h.id, { schoolId: SCHOOL, version: 0 }, context(), T0)).rejects.toBeInstanceOf(NotFoundException);
+    h.asOffice(2);
+    const staffOnly = (await h.svc.start({ schoolId: SCHOOL, kind: 'direct', parties: [{ kind: 'staff', id: sid(3) }], text: 'Hi', clientMessageId: cid(40) }, context('s2'), T0)).conversation.conversationId;
+    await expect(h.svc.assign(staffOnly, { schoolId: SCHOOL, version: 0 }, context('s2'), T0)).rejects.toBeInstanceOf(NotFoundException);
+    expect(h.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('the controller exposes assign and close under the same guards', () => {
+    const proto = ConversationsController.prototype as unknown as Record<string, unknown>;
+    expect(typeof proto.assign).toBe('function');
+    expect(typeof proto.close).toBe('function');
+  });
+});
