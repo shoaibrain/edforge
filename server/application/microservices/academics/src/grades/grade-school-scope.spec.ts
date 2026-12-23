@@ -88,6 +88,16 @@ describe('getGrade fails closed when no school is known', () => {
     await expect(service.getGrade('s-1', 'c-1', 'term-1', principal)).rejects.toThrow(NotFoundException);
   });
 
+  it('is a 404 for a non-admin when the grade belongs to another school', async () => {
+    table.getItem.mockResolvedValue(grade('school-b'));
+    await expect(service.getGrade('s-1', 'c-1', 'term-1', principal, 'school-a')).rejects.toThrow(NotFoundException);
+  });
+
+  it('reads a grade at the named school', async () => {
+    table.getItem.mockResolvedValue(grade('school-a'));
+    await expect(service.getGrade('s-1', 'c-1', 'term-1', principal, 'school-a')).resolves.toMatchObject({ studentId: 's-1' });
+  });
+
   it('TenantAdmin still reads it', async () => {
     table.getItem.mockResolvedValue(grade(undefined));
     await expect(service.getGrade('s-1', 'c-1', 'term-1', admin)).resolves.toMatchObject({ studentId: 's-1' });

@@ -608,7 +608,8 @@ export class GradesService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || grade.schoolId;
-    if (!resolvedSchoolId && context.role !== 'TenantAdmin') {
+    const otherSchool = !!(schoolId && grade.schoolId && grade.schoolId !== schoolId);
+    if ((!resolvedSchoolId || otherSchool) && context.role !== 'TenantAdmin') {
       throw new NotFoundException(
         `Grade for student ${studentId}, course ${courseId}, term ${termId} not found`,
       );
