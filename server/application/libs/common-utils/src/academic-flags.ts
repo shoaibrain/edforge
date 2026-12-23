@@ -150,6 +150,7 @@ export const NEVER_ALL_ON: ReadonlySet<string> = new Set([
   'acadYearRollover',
   'acadRolloverSections',
   'acadStudentMerge',
+  'acadStaffMessages',
 ]);
 
 const TEST_TAG = /^internal-[a-z0-9-]+$/;
