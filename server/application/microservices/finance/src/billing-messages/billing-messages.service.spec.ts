@@ -1,7 +1,9 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 import { billingMessageStatusQuerySchema, sendBillingMessagesSchema } from './billing-messages.controller';
 import { BillingMessagesService, type BillingMessageEntity } from './billing-messages.service';
+import { BillingMessagesClient } from './billing-messages.client';
+import { BillingMessagesController } from './billing-messages.controller';
 import { billingMessageId, channelState, peopleStatus, type SendDelivery } from './billing-message-state';
 
 const TENANT = 'tenant-1';
@@ -22,13 +24,26 @@ function build(rows: Record<string, any> = {}) {
       store.set(item.entityKey, item);
     }),
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({ items: [...store.values()].filter((r) => r.entityKey?.startsWith(prefix)), hasMore: false })),
+    updateItem: jest.fn(async (_c: unknown, _t: string, key: string, u: string, v: any, _cond: string, names: Record<string, string> = {}) => {
+      const row = store.get(key);
+      const want = v[':p'] ?? v[':nd'];
+      if (!row || row.delivery !== want) throw new ConflictException('modified');
+      const [setPart, removePart] = u.replace(/^SET /, '').split(' REMOVE ');
+      for (const pair of setPart.split(', ')) {
+        const [lhs, rhs] = pair.split(' = ');
+        row[names[lhs] ?? lhs] = v[rhs];
+      }
+      for (const k of removePart ? removePart.split(', ') : []) delete row[names[k] ?? k];
+      return { ...row };
+    }),
   };
   const identity: any = { getTenantTimezone: jest.fn(async () => 'Asia/Kathmandu') };
+  const atSend: any[] = [];
   const messaging: any = {
-    send: jest.fn(async () => ({ status: 'queued', sendIds: ['a'.repeat(32), 'b'.repeat(32)], reach: { inApp: 2, push: 2, whatsapp: 0 }, recipients: [{ party: G1, name: 'Sarah Carter' }, { party: G2, name: 'Tom Carter' }] })),
+    send: jest.fn(async (req: { schoolId: string; kind: string; documentId: string; messageId: string }) => (atSend.push(structuredClone(store.get(`BILLING_MSG#${req.schoolId}#${req.kind}#${req.documentId}#${req.messageId}`))), { status: 'queued', sendIds: ['a'.repeat(32), 'b'.repeat(32)], reach: { inApp: 2, push: 2, whatsapp: 0 }, recipients: [{ party: G1, name: 'Sarah Carter' }, { party: G2, name: 'Tom Carter' }] })),
     delivery: jest.fn(async () => new Map()),
   };
-  return { svc: new BillingMessagesService(ddb, identity, messaging), ddb, messaging, store };
+  return { svc: new BillingMessagesService(ddb, identity, messaging), ddb, messaging, store, atSend };
 }
 
 const invoice = (over: Record<string, any> = {}) => ({
@@ -79,14 +94,26 @@ describe('channel and person states never claim more than was recorded', () => {
 });
 
 describe('BillingMessagesService.send', () => {
-  it('sends a receipt with figures only and records which sends carry it', async () => {
-    const { svc, messaging, store } = build(payment());
+  it('records the receipt with its ledger figures first, then asks messaging by id only', async () => {
+    const { svc, messaging, store, atSend } = build(payment());
     const { results } = await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', context, NOW);
     const messageId = billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', 'send-2026-12-23');
     expect(results).toEqual([{ kind: 'receipt', id: 'pay-1', status: 'sent', messageId, sentAt: NOW.toISOString(), sentBy: 'staff-1', reach: { inApp: 2, push: 2, whatsapp: 0 } }]);
-    expect(messaging.send.mock.calls[0][0]).toEqual({ schoolId: SCHOOL, studentId: STUDENT, kind: 'receipt', dedupeKey: messageId, number: 'R-0042', amountPaisa: 120000, currency: 'NPR', paidOn: '2026-12-23' });
+    expect(messaging.send.mock.calls[0][0]).toEqual({ schoolId: SCHOOL, studentId: STUDENT, kind: 'receipt', documentId: 'pay-1', messageId });
+    expect(atSend[0]).toMatchObject({ delivery: 'pending', number: 'R-0042', amountPaisa: 120000, currency: 'NPR', paidOn: '2026-12-23' });
     const record = store.get(`BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`) as BillingMessageEntity;
-    expect(record).toMatchObject({ sendIds: ['a'.repeat(32), 'b'.repeat(32)], recipients: [{ party: G1, name: 'Sarah Carter' }, { party: G2, name: 'Tom Carter' }] });
+    expect(record).toMatchObject({ delivery: 'queued', sendIds: ['a'.repeat(32), 'b'.repeat(32)], recipients: [{ party: G1, name: 'Sarah Carter' }, { party: G2, name: 'Tom Carter' }] });
+  });
+
+  it('a repeat of a send left pending asks messaging again and sends nothing new', async () => {
+    const { svc, messaging, store } = build(payment());
+    messaging.send.mockRejectedValueOnce(new Error('lost'));
+    await expect(svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', context, NOW)).rejects.toThrow('lost');
+    const messageId = billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', 'send-2026-12-23');
+    expect(store.get(`BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`).delivery).toBe('pending');
+    const again = await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', context, NOW);
+    expect(again.results[0]).toMatchObject({ status: 'sent', messageId });
+    expect(store.get(`BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`).delivery).toBe('queued');
   });
 
   it('the same key never sends twice; a new key sends again', async () => {
@@ -102,7 +129,18 @@ describe('BillingMessagesService.send', () => {
   it('an invoice sends its amount due in exact paisa and due date', async () => {
     const { svc, messaging } = build(invoice());
     expect((await svc.send(SCHOOL, [{ kind: 'invoice', id: 'inv-1' }], 'send-2026-12-23', context, NOW)).results[0].status).toBe('sent');
-    expect(messaging.send.mock.calls[0][0]).toMatchObject({ kind: 'invoice', number: 'INV-0042', amountPaisa: 750050, dueDate: '2026-12-31' });
+    const messageId = billingMessageId(TENANT, SCHOOL, 'invoice', 'inv-1', 'send-2026-12-23');
+    expect(await svc.forDelivery(SCHOOL, 'invoice', 'inv-1', messageId, context).catch((e) => e.status)).toBe(404);
+    expect(messaging.send.mock.calls[0][0]).toEqual({ schoolId: SCHOOL, studentId: STUDENT, kind: 'invoice', documentId: 'inv-1', messageId });
+  });
+
+  it('messaging reads the invoice\'s amount due in exact paisa and due date from the pending record', async () => {
+    const { svc, messaging } = build(invoice());
+    const messageId = billingMessageId(TENANT, SCHOOL, 'invoice', 'inv-1', 'send-2026-12-23');
+    let read: unknown;
+    messaging.send.mockImplementationOnce(async () => { read = await svc.forDelivery(SCHOOL, 'invoice', 'inv-1', messageId, context); return { status: 'messaging_off' }; });
+    await svc.send(SCHOOL, [{ kind: 'invoice', id: 'inv-1' }], 'send-2026-12-23', context, NOW);
+    expect(read).toEqual({ messageId, kind: 'invoice', documentId: 'inv-1', studentId: STUDENT, number: 'INV-0042', amountPaisa: 750050, currency: 'NPR', dueDate: '2026-12-31' });
   });
 
   it.each([
@@ -126,13 +164,53 @@ describe('BillingMessagesService.send', () => {
     expect((await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }, { kind: 'invoice', id: 'nope' }], 'send-2026-12-23', context, NOW)).results.map((r) => r.status)).toEqual(['not_found', 'not_found']);
   });
 
-  it('records nothing when messaging did not take it', async () => {
-    const { svc, messaging, ddb } = build(payment());
+  it('keeps the record as not delivered, off the status read, when messaging did not take it; the same key can try again', async () => {
+    const { svc, messaging, store } = build(payment());
     for (const status of ['messaging_off', 'no_family', 'messaging_unavailable']) {
       messaging.send.mockResolvedValueOnce({ status });
       expect((await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], `key-${status}`, context, NOW)).results[0]).toEqual({ kind: 'receipt', id: 'pay-1', status: 'not_delivered', reason: status });
+      expect(store.get(`BILLING_MSG#${SCHOOL}#receipt#pay-1#${billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', `key-${status}`)}`)).toMatchObject({ delivery: 'not_delivered', reason: status });
     }
-    expect(ddb.putItem).not.toHaveBeenCalled();
+    expect((await svc.status(SCHOOL, 'receipt', ['pay-1'], context)).items[0]).toMatchObject({ state: 'not_sent', messages: [] });
+    const retry = await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'key-messaging_off', context, NOW);
+    expect(retry.results[0]).toMatchObject({ status: 'sent' });
+    const row = store.get(`BILLING_MSG#${SCHOOL}#receipt#pay-1#${billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', 'key-messaging_off')}`);
+    expect(row).toMatchObject({ delivery: 'queued', amountPaisa: 120000 });
+    expect(row).not.toHaveProperty('reason');
+  });
+});
+
+describe('BillingMessagesService.forDelivery (what messaging reads)', () => {
+  it('answers 404 unless the send is recorded and waiting', async () => {
+    const { svc, store } = build(payment());
+    const messageId = billingMessageId(TENANT, SCHOOL, 'receipt', 'pay-1', 'send-2026-12-23');
+    await expect(svc.forDelivery(SCHOOL, 'receipt', 'pay-1', messageId, context)).rejects.toMatchObject({ status: 404, response: { code: 'BILLING_MESSAGE_NOT_FOUND' } });
+    await svc.send(SCHOOL, [{ kind: 'receipt', id: 'pay-1' }], 'send-2026-12-23', context, NOW);
+    await expect(svc.forDelivery(SCHOOL, 'receipt', 'pay-1', messageId, context)).rejects.toMatchObject({ status: 404 });
+    store.get(`BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`).delivery = 'pending';
+    await expect(svc.forDelivery(SCHOOL, 'receipt', 'pay-1', messageId, context)).resolves.toMatchObject({ number: 'R-0042', amountPaisa: 120000 });
+  });
+
+  it('the read route refuses ids that are not ones', async () => {
+    const { svc } = build(payment());
+    const c = new BillingMessagesController(svc);
+    const req = { headers: { authorization: 'Bearer t' }, financeSchoolRole: 'Accountant' } as any;
+    await expect(c.forDelivery(SCHOOL, 'statement', 'pay-1', 'c'.repeat(32), { tenantId: TENANT, userId: 'u' }, req)).rejects.toMatchObject({ status: 404 });
+    await expect(c.forDelivery(SCHOOL, 'receipt', '../x', 'c'.repeat(32), { tenantId: TENANT, userId: 'u' }, req)).rejects.toMatchObject({ status: 404 });
+    await expect(c.forDelivery(SCHOOL, 'receipt', 'pay-1', 'nope', { tenantId: TENANT, userId: 'u' }, req)).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('BillingMessagesClient', () => {
+  const req = { schoolId: SCHOOL, studentId: STUDENT, kind: 'receipt' as const, documentId: 'pay-1', messageId: 'c'.repeat(32) };
+  it('posts ids only and maps a bare 404 to messaging_off, a coded 404 to messaging_unavailable', async () => {
+    const http = { post: jest.fn().mockResolvedValue({ data: { status: 'no_family' } }) };
+    expect(await new BillingMessagesClient(http as never).send(req, context)).toEqual({ status: 'no_family' });
+    expect(Object.keys(http.post.mock.calls[0][1]).sort()).toEqual(['documentId', 'kind', 'messageId', 'schoolId', 'studentId']);
+    const bare = { post: jest.fn().mockRejectedValue(Object.assign(new Error('nf'), { response: { status: 404 } })) };
+    expect(await new BillingMessagesClient(bare as never).send(req, context)).toEqual({ status: 'messaging_off' });
+    const coded = { post: jest.fn().mockRejectedValue(Object.assign(new Error('nf'), { response: { status: 404, data: { code: 'BILLING_MESSAGE_NOT_FOUND' } } })) };
+    expect(await new BillingMessagesClient(coded as never).send(req, context)).toEqual({ status: 'messaging_unavailable' });
   });
 });
 
@@ -141,7 +219,7 @@ describe('BillingMessagesService.status', () => {
   const record = (messageId: string, sentAt: string, sendIds: string[]): Record<string, BillingMessageEntity> => ({
     [`BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`]: {
       tenantId: TENANT, entityKey: `BILLING_MSG#${SCHOOL}#receipt#pay-1#${messageId}`, entityType: 'BILLING_MSG', schoolId: SCHOOL, kind: 'receipt', documentId: 'pay-1',
-      studentId: STUDENT, messageId, sentAt, sentBy: 'staff-1', sendIds, recipients: [{ party: G1, name: 'Sarah Carter' }], reach: { inApp: 1, push: 1, whatsapp: 0 }, createdAt: sentAt, updatedAt: sentAt,
+      studentId: STUDENT, messageId, sentAt, sentBy: 'staff-1', number: 'R-0042', amountPaisa: 120000, sendIds, recipients: [{ party: G1, name: 'Sarah Carter' }], reach: { inApp: 1, push: 1, whatsapp: 0 }, createdAt: sentAt, updatedAt: sentAt,
     },
   });
 

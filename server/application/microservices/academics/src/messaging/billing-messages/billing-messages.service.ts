@@ -10,6 +10,7 @@ import type { RequestContext } from '../../common/entities';
 import { isPartyKey, type ChannelOutcome, type DeliveryChannel, type DeliveryMarkerEntity } from '../delivery/message-delivery';
 import { SystemMessageError, SystemMessagesService, type SystemMessageEntity, type SystemSendResult } from '../system/system-messages.service';
 import type { WhatsappDoneEntity } from '../whatsapp/whatsapp-queue.service';
+import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
 
 /** Finance staff. Sending a bill or a receipt moves no money, so the vice principal may. */
 export const BILLING_MESSAGE_STAFF: ReadonlySet<string> = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Accountant']);
@@ -21,18 +22,13 @@ export const BILLING_PUSH_BODY = 'You have a new message about fees.';
 export const BILLING_DELIVERY_MAX_SENDS = 100;
 const FAMILY_LINK = '/fees';
 
-const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const paisa = z.number().int().positive().max(100_000_000_000);
+/** Ids only. The number, amount and date in the message are read from finance's record. */
 export const billingMessageSchema = z.object({
   schoolId: z.string().uuid(),
   studentId: z.string().uuid(),
   kind: z.enum(['invoice', 'receipt']),
-  dedupeKey: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
-  number: z.string().min(1).max(40).regex(/^[A-Za-z0-9._/#-]+$/),
-  amountPaisa: paisa,
-  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
-  dueDate: isoDay.optional(),
-  paidOn: isoDay.optional(),
+  documentId: z.string().min(1).max(64).regex(/^[A-Za-z0-9-]+$/),
+  messageId: z.string().regex(/^[0-9a-f]{32}$/),
 }).strict();
 export type BillingMessageDto = z.infer<typeof billingMessageSchema>;
 
@@ -61,8 +57,8 @@ export interface SendDelivery {
 
 const money = (p: number, currency?: string) => (currency ? formatCurrency(p / 100, currency) : (p / 100).toFixed(2));
 
-/** The in-app words, written here from figures: finance sends no free text. */
-export function billingMessageText(studentName: string, dto: Pick<BillingMessageDto, 'kind' | 'number' | 'amountPaisa' | 'currency' | 'dueDate' | 'paidOn'>): { title: string; body: string } {
+/** The in-app words, from finance's recorded figures. This is the only wording a family sees. */
+export function billingMessageText(studentName: string, dto: Pick<FinanceBillingMessage, 'kind' | 'number' | 'amountPaisa' | 'currency' | 'dueDate' | 'paidOn'>): { title: string; body: string } {
   if (dto.kind === 'invoice') {
     return {
       title: `Invoice ${dto.number}`,
@@ -77,7 +73,9 @@ export function billingMessageText(studentName: string, dto: Pick<BillingMessage
 
 /**
  * #2360 — sends a family the message for one invoice or receipt that finance
- * has checked, and reads back what the delivery spine recorded for such
+ * has checked and recorded: the request names ids only, and the number,
+ * amount and date are read from finance's record under the caller's token.
+ * Reads back what the delivery spine recorded for such
  * sends. Each guardian with a login gets the in-app message and a separate
  * content-free web push; a family with no login goes on the WhatsApp tap
  * queue. No email and no SMS: nothing here can report a bounce.
@@ -88,6 +86,7 @@ export class BillingMessagesService {
     private readonly ddb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
     private readonly messages: SystemMessagesService,
+    private readonly finance: FinanceBillingMessageReader,
   ) {}
 
   private async assertStaff(schoolId: string, context: RequestContext): Promise<void> {
@@ -104,6 +103,10 @@ export class BillingMessagesService {
     if (!student || student.primarySchoolId !== dto.schoolId) {
       throw new NotFoundException({ code: 'STUDENT_NOT_FOUND', message: 'No such student at this school' });
     }
+    const doc = await this.finance.message(dto.schoolId, dto.kind, dto.documentId, dto.messageId, context);
+    if (!doc || doc.messageId !== dto.messageId || doc.kind !== dto.kind || doc.documentId !== dto.documentId || doc.studentId !== dto.studentId) {
+      throw new NotFoundException({ code: 'BILLING_MESSAGE_NOT_FOUND', message: 'No invoice or receipt message waiting to be sent for this student' });
+    }
     const guardians = student.guardians ?? [];
     if (guardians.length === 0) return { status: 'no_family' };
 
@@ -114,22 +117,22 @@ export class BillingMessagesService {
       recipients.push({ party, name: `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim() });
     }
     const studentName = `${student.firstName ?? ''} ${student.lastName ?? ''}`.trim();
-    const { title, body } = billingMessageText(studentName, dto);
+    const { title, body } = billingMessageText(studentName, doc);
     const base = { schoolId: dto.schoolId, source: BILLING_MESSAGE_SOURCES[dto.kind], category: 'billing' as const, link: FAMILY_LINK };
     const ctx = { tenantId: context.tenantId };
 
     try {
       if (recipients.length > 0) {
         const parties = recipients.map((r) => r.party);
-        const inbox = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.dedupeKey}:inbox`, recipients: parties, title, body, channels: ['in_app'] });
+        const inbox = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:inbox`, recipients: parties, title, body, channels: ['in_app'] });
         if (inbox.status === 'disabled') return { status: 'disabled' };
-        const push = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.dedupeKey}:push`, recipients: parties, title: BILLING_PUSH_TITLE, body: BILLING_PUSH_BODY, channels: ['push'] });
+        const push = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:push`, recipients: parties, title: BILLING_PUSH_TITLE, body: BILLING_PUSH_BODY, channels: ['push'] });
         return { status: answer(inbox, push), sendIds: [inbox.sendId, push.sendId], reach: { inApp: parties.length, push: parties.length, whatsapp: 0 }, recipients };
       }
       const primary = guardians.find((g) => g.isPrimary && !g.contactRestricted) ?? guardians.find((g) => !g.contactRestricted);
       if (!primary) return { status: 'no_family' };
       const family = { party: `family:${dto.studentId}`, name: `${primary.firstName ?? ''} ${primary.lastName ?? ''}`.trim() };
-      const tap = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.dedupeKey}:whatsapp`, recipients: [family.party], title, body, channels: ['whatsapp'] });
+      const tap = await this.messages.send(ctx, { ...base, dedupeKey: `${dto.messageId}:whatsapp`, recipients: [family.party], title, body, channels: ['whatsapp'] });
       if (tap.status === 'disabled') return { status: 'disabled' };
       return { status: answer(tap), sendIds: [tap.sendId], reach: { inApp: 0, push: 0, whatsapp: 1 }, recipients: [family] };
     } catch (err) {

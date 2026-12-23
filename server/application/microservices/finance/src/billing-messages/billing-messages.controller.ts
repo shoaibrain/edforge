@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { z, type ZodError } from 'zod';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
@@ -8,7 +8,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { BillingDocumentKind } from './billing-message-state';
-import { BillingMessagesService, type BillingDocumentStatus, type BillingSendResult } from './billing-messages.service';
+import { BillingMessagesService, type BillingDocumentStatus, type BillingMessageForDelivery, type BillingSendResult } from './billing-messages.service';
 
 export const BILLING_MESSAGE_MAX_ITEMS = 50;
 const kind = z.enum(['invoice', 'receipt']);
@@ -52,6 +52,29 @@ export class BillingMessagesController {
     const parsed = billingMessageStatusQuerySchema.safeParse(query);
     if (!parsed.success) throw invalid(parsed.error);
     return this.billingMessages.status(schoolId, parsed.data.kind as BillingDocumentKind, parsed.data.ids, buildRequestContext(tenant, req, schoolId));
+  }
+
+  /**
+   * GET /finance/schools/:schoolId/billing-messages/:kind/:id/:messageId —
+   * academics messaging reads the number, amount and date of a recorded send
+   * here, under the sender's token, so every figure in the family's message
+   * comes from the ledger. 404 BILLING_MESSAGE_NOT_FOUND unless it is waiting to go.
+   */
+  @Get(':kind/:id/:messageId')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async forDelivery(
+    @Param('schoolId') schoolId: string,
+    @Param('kind') kindParam: string,
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<BillingMessageForDelivery> {
+    if (!kind.safeParse(kindParam).success || !docId.safeParse(id).success || !/^[0-9a-f]{32}$/.test(messageId)) {
+      throw new NotFoundException({ code: 'BILLING_MESSAGE_NOT_FOUND', message: 'No invoice or receipt message waiting to be sent' });
+    }
+    return this.billingMessages.forDelivery(schoolId, kindParam as BillingDocumentKind, id, messageId, buildRequestContext(tenant, req, schoolId));
   }
 }
 

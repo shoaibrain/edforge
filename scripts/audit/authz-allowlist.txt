@@ -214,8 +214,10 @@ POST /messages/system/read
 # ── Invoice and receipt messages (#2360): finance sends and reads them here ────
 # BillingMessagesService resolves the caller's role at the school (body or
 # query) through DataScopeService and allows finance staff only (TenantAdmin,
-# Principal, VicePrincipal, Accountant; 403 otherwise). The send carries
-# figures, never text, and the student must belong to that school (404). The
+# Principal, VicePrincipal, Accountant; 403 otherwise). The send carries ids
+# only (unknown fields 400); the number, amount and date are read from
+# finance's recorded send under the caller's token (404 when finance has none
+# waiting), and the student must belong to that school (404). The
 # delivery read answers only finance sends of that school. Flag
 # acadBillingMessages hides both (404).
 POST /messages/billing-documents

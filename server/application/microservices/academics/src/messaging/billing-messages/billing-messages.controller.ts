@@ -10,8 +10,9 @@ import {
 } from './billing-messages.service';
 
 /**
- * #2360 — finance hands a checked invoice or receipt here under the sender's
- * own token, and reads back its delivery. No permission resource: the
+ * #2360 — finance asks for a recorded invoice or receipt send to be
+ * delivered, by id (unknown fields: 400; the figures are read from finance),
+ * under the sender's own token, and reads back its delivery. No permission resource: the
  * service allows finance staff at the school only (BILLING_MESSAGE_STAFF),
  * from their verified role there.
  */
@@ -23,7 +24,7 @@ export class BillingMessagesController {
   /** POST /messages/billing-documents */
   @Post()
   @HttpCode(200)
-  send(@Body() body: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<BillingMessageAnswer> {
+  async send(@Body() body: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<BillingMessageAnswer> {
     const parsed = billingMessageSchema.safeParse(body);
     if (!parsed.success) throw invalid(parsed.error);
     return this.billing.send(parsed.data, contextOf(tenant, req));
@@ -31,7 +32,7 @@ export class BillingMessagesController {
 
   /** GET /messages/billing-documents/delivery?schoolId=&sendIds= */
   @Get('delivery')
-  delivery(@Query() query: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ items: SendDelivery[] }> {
+  async delivery(@Query() query: unknown, @TenantCredentials() tenant: TenantContext, @Req() req: Request): Promise<{ items: SendDelivery[] }> {
     const parsed = billingDeliveryQuerySchema.safeParse(query);
     if (!parsed.success) throw invalid(parsed.error);
     return this.billing.delivery(parsed.data, contextOf(tenant, req));

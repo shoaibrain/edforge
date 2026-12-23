@@ -3,6 +3,8 @@ import { BillingMessagesFlagGuard } from './billing-messages-flag.guard';
 import {
   BILLING_PUSH_BODY, BillingMessagesService, billingDeliveryQuerySchema, billingMessageSchema, billingMessageText, type BillingMessageDto,
 } from './billing-messages.service';
+import { BillingMessagesController } from './billing-messages.controller';
+import { FinanceBillingMessageReader, type FinanceBillingMessage } from './finance-billing-message-reader';
 
 const TENANT = 'tenant-1';
 const SCHOOL = '33333333-0000-4000-8000-000000000001';
@@ -13,11 +15,13 @@ const S1 = 'a'.repeat(32);
 const S2 = 'b'.repeat(32);
 const context = { tenantId: TENANT, userId: 'staff-user', jwtToken: 'token', email: '', role: 'Staff' } as never;
 
-const dto = (over: Partial<BillingMessageDto> = {}): BillingMessageDto => ({
-  schoolId: SCHOOL, studentId: STUDENT, kind: 'receipt', dedupeKey: 'abcdef0123456789', number: 'R-0042', amountPaisa: 1250000, currency: 'USD', paidOn: '2026-12-23', ...over,
+const MID = 'c'.repeat(32);
+const dto = (over: Partial<BillingMessageDto> = {}): BillingMessageDto => ({ schoolId: SCHOOL, studentId: STUDENT, kind: 'receipt', documentId: 'pay-1', messageId: MID, ...over });
+const doc = (over: Partial<FinanceBillingMessage> = {}): FinanceBillingMessage => ({
+  messageId: MID, kind: 'receipt', documentId: 'pay-1', studentId: STUDENT, number: 'R-0042', amountPaisa: 1250000, currency: 'USD', paidOn: '2026-12-23', ...over,
 });
 
-function build(role = 'Accountant', rows: Record<string, any> = {}) {
+function build(role = 'Accountant', rows: Record<string, any> = {}, recorded: FinanceBillingMessage | null = doc()) {
   const ddb: any = {
     getClient: jest.fn(async () => ({})),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => rows[key] ?? null),
@@ -27,17 +31,19 @@ function build(role = 'Accountant', rows: Record<string, any> = {}) {
   const dataScope: any = { resolveScope: jest.fn(async () => ({ role })) };
   let n = 0;
   const messages: any = { send: jest.fn(async () => ({ status: 'queued', sendId: String(++n).repeat(32).slice(0, 32), recipients: 1 })) };
-  return { svc: new BillingMessagesService(ddb, dataScope, messages), ddb, messages };
+  const finance = { message: jest.fn(async () => recorded) };
+  return { svc: new BillingMessagesService(ddb, dataScope, messages, finance as unknown as FinanceBillingMessageReader), ddb, messages, finance };
 }
 
 const student = (guardians: unknown[]) => ({ [`STUDENT#${STUDENT}`]: { studentId: STUDENT, primarySchoolId: SCHOOL, firstName: 'Ava', lastName: 'Lane', guardians } });
 
 describe('billing message input', () => {
-  it('takes figures only, never free text', () => {
+  it('takes ids only: no figures, no text', () => {
     expect(billingMessageSchema.safeParse(dto()).success).toBe(true);
     expect(billingMessageSchema.safeParse({ ...dto(), body: 'hello' }).success).toBe(false);
-    expect(billingMessageSchema.safeParse(dto({ number: 'R 1<script>' })).success).toBe(false);
-    expect(billingMessageSchema.safeParse(dto({ amountPaisa: 10.5 })).success).toBe(false);
+    expect(billingMessageSchema.safeParse({ ...dto(), amountPaisa: 1 }).success).toBe(false);
+    expect(billingMessageSchema.safeParse({ ...dto(), number: 'R-9999' }).success).toBe(false);
+    expect(billingMessageSchema.safeParse(dto({ messageId: 'not-hex' })).success).toBe(false);
   });
 
   it('reads 1 to 100 distinct send ids', () => {
@@ -47,11 +53,11 @@ describe('billing message input', () => {
   });
 
   it('writes the words for an invoice and a receipt', () => {
-    expect(billingMessageText('Ava Lane', dto({ kind: 'invoice', number: 'INV-0042', dueDate: '2026-12-31', paidOn: undefined }))).toEqual({
+    expect(billingMessageText('Ava Lane', doc({ kind: 'invoice', number: 'INV-0042', dueDate: '2026-12-31', paidOn: undefined }))).toEqual({
       title: 'Invoice INV-0042', body: 'Invoice INV-0042 for Ava Lane.\nAmount due: $ 12,500.00, due 2026-12-31.',
     });
-    expect(billingMessageText('Ava Lane', dto()).title).toBe('Receipt R-0042');
-    expect(billingMessageText('Ava Lane', dto()).body).toContain('on 2026-12-23');
+    expect(billingMessageText('Ava Lane', doc()).title).toBe('Receipt R-0042');
+    expect(billingMessageText('Ava Lane', doc()).body).toContain('on 2026-12-23');
   });
 });
 
@@ -60,6 +66,14 @@ describe('BillingMessagesService.send', () => {
     for (const role of ['Teacher', 'Parent', 'Staff', '']) {
       const { svc, messages } = build(role, student([{ userId: U1, firstName: 'S', lastName: 'L' }]));
       await expect(svc.send(dto(), context)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(messages.send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses a send finance has not recorded, or one for another document or student, and sends nothing', async () => {
+    for (const recorded of [null, doc({ studentId: U1 }), doc({ documentId: 'pay-2' }), doc({ kind: 'invoice' })]) {
+      const { svc, messages } = build('Accountant', student([{ userId: U1, firstName: 'S', lastName: 'L' }]), recorded);
+      await expect(svc.send(dto(), context)).rejects.toMatchObject({ status: 404, response: { code: 'BILLING_MESSAGE_NOT_FOUND' } });
       expect(messages.send).not.toHaveBeenCalled();
     }
   });
@@ -85,8 +99,8 @@ describe('BillingMessagesService.send', () => {
   });
 
   it('a family with no login goes on the WhatsApp tap queue', async () => {
-    const { svc, messages } = build('Accountant', student([{ firstName: 'Sarah', lastName: 'Lane', isPrimary: true }]));
-    const res = await svc.send(dto({ kind: 'invoice', dueDate: '2026-12-31' }), context);
+    const { svc, messages } = build('Accountant', student([{ firstName: 'Sarah', lastName: 'Lane', isPrimary: true }]), doc({ kind: 'invoice', documentId: 'inv-1', number: 'INV-0042', dueDate: '2026-12-31', paidOn: undefined }));
+    const res = await svc.send(dto({ kind: 'invoice', documentId: 'inv-1' }), context);
     expect(res).toMatchObject({ status: 'queued', reach: { inApp: 0, push: 0, whatsapp: 1 }, recipients: [{ party: `family:${STUDENT}`, name: 'Sarah Lane' }] });
     expect(messages.send.mock.calls[0][1]).toMatchObject({ source: 'finance.invoice', channels: ['whatsapp'], recipients: [`family:${STUDENT}`] });
   });
@@ -104,6 +118,38 @@ describe('BillingMessagesService.send', () => {
     const { svc, messages } = build('Accountant', student([{ userId: U1, firstName: 'S', lastName: 'L' }]));
     messages.send.mockResolvedValue({ status: 'duplicate', sendId: S1, recipients: 1 });
     expect(await svc.send(dto(), context)).toMatchObject({ status: 'duplicate' });
+  });
+});
+
+describe('POST /messages/billing-documents', () => {
+  const tenant = { tenantId: TENANT, userId: 'staff-user', email: '', emailVerified: true, globalRole: 'Accountant', username: 'u' } as never;
+  const req = { headers: { authorization: 'Bearer token' } } as never;
+
+  it('refuses a made-up amount in the request with 400 and sends nothing', async () => {
+    const { svc, messages, finance } = build('Accountant', student([{ userId: U1, firstName: 'S', lastName: 'L' }]));
+    await expect(new BillingMessagesController(svc).send({ ...dto(), amountPaisa: 1, number: 'R-0042' }, tenant, req))
+      .rejects.toMatchObject({ status: 400, response: { code: 'BILLING_MESSAGE_INVALID' } });
+    expect(finance.message).not.toHaveBeenCalled();
+    expect(messages.send).not.toHaveBeenCalled();
+  });
+
+  it('puts finance\'s recorded figures in the message, read under the caller\'s token', async () => {
+    const { svc, messages, finance } = build('Accountant', student([{ userId: U1, firstName: 'S', lastName: 'L' }]), doc({ amountPaisa: 4200, number: 'R-0777' }));
+    await new BillingMessagesController(svc).send(dto(), tenant, req);
+    expect(finance.message).toHaveBeenCalledWith(SCHOOL, 'receipt', 'pay-1', MID, expect.objectContaining({ tenantId: TENANT, jwtToken: 'token' }));
+    expect(messages.send.mock.calls[0][1]).toMatchObject({ title: 'Receipt R-0777', body: 'Receipt R-0777 for Ava Lane.\nPaid: $ 42.00 on 2026-12-23.', dedupeKey: `${MID}:inbox` });
+  });
+});
+
+describe('FinanceBillingMessageReader', () => {
+  it('reads the recorded send from finance under the caller token; null on 404; refuses an answer it cannot read', async () => {
+    const http = { get: jest.fn().mockResolvedValue({ data: doc() }) };
+    await expect(new FinanceBillingMessageReader(http as never).message(SCHOOL, 'receipt', 'pay-1', MID, context)).resolves.toEqual(doc());
+    expect(http.get).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`/finance/schools/${SCHOOL}/billing-messages/receipt/pay-1/${MID}$`)), {}, context);
+    const nf = { get: jest.fn().mockRejectedValue(Object.assign(new Error('nf'), { response: { status: 404 } })) };
+    await expect(new FinanceBillingMessageReader(nf as never).message(SCHOOL, 'receipt', 'pay-1', MID, context)).resolves.toBeNull();
+    const bad = { get: jest.fn().mockResolvedValue({ data: { ...doc(), amountPaisa: -1 } }) };
+    await expect(new FinanceBillingMessageReader(bad as never).message(SCHOOL, 'receipt', 'pay-1', MID, context)).rejects.toThrow();
   });
 });
 

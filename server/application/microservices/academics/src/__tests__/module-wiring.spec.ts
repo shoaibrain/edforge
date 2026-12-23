@@ -38,6 +38,7 @@ import { SystemMessagesService } from '../messaging/system/system-messages.servi
 import { SystemInboxService } from '../messaging/system/system-inbox.service';
 import { BillingMessagesController } from '../messaging/billing-messages/billing-messages.controller';
 import { BillingMessagesService } from '../messaging/billing-messages/billing-messages.service';
+import { FinanceBillingMessageReader } from '../messaging/billing-messages/finance-billing-message-reader';
 import { BillingMessagesFlagGuard } from '../messaging/billing-messages/billing-messages-flag.guard';
 import { ConversationsController } from '../messaging/conversations/conversations.controller';
 import { ChildTeachersService } from '../messaging/conversations/child-teachers.service';
@@ -827,8 +828,8 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
 
     it('MessagingModule registers the invoice and receipt message routes with the readers they need (#2360)', () => {
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(BillingMessagesController);
-      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([BillingMessagesService, BillingMessagesFlagGuard, DynamoDBClientService, DataScopeService, SystemMessagesService]));
-      expect(Reflect.getMetadata('design:paramtypes', BillingMessagesService)).toEqual([DynamoDBClientService, DataScopeService, SystemMessagesService]);
+      expect(getModuleProviders(MessagingModule)).toEqual(expect.arrayContaining([BillingMessagesService, BillingMessagesFlagGuard, FinanceBillingMessageReader, DynamoDBClientService, DataScopeService, SystemMessagesService]));
+      expect(Reflect.getMetadata('design:paramtypes', BillingMessagesService)).toEqual([DynamoDBClientService, DataScopeService, SystemMessagesService, FinanceBillingMessageReader]);
     });
 
     it('MessagingModule registers the preference and push routes with the store they need (#1798)', () => {

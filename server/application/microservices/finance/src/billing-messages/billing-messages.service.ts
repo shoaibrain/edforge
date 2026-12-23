@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { localIsoDate } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -37,11 +37,33 @@ export interface BillingMessageEntity {
   messageId: string;
   sentAt: string;
   sentBy: string;
-  sendIds: string[];
-  recipients: BillingMessageRecipient[];
-  reach: BillingReach;
+  /** The figures the family's message carries, from the ledger. Messaging reads them from here. */
+  number: string;
+  amountPaisa: number;
+  currency?: string;
+  dueDate?: string;
+  paidOn?: string;
+  /** Written `pending` before messaging is asked; a record without it predates this field and was queued. */
+  delivery?: 'pending' | 'queued' | 'not_delivered';
+  reason?: 'messaging_off' | 'no_family' | 'messaging_unavailable';
+  sendIds?: string[];
+  recipients?: BillingMessageRecipient[];
+  reach?: BillingReach;
   createdAt: string;
   updatedAt: string;
+}
+
+/** What messaging may put in the family's message: the recorded figures, never the caller's. */
+export interface BillingMessageForDelivery {
+  messageId: string;
+  kind: BillingDocumentKind;
+  documentId: string;
+  studentId: string;
+  number: string;
+  amountPaisa: number;
+  currency?: string;
+  dueDate?: string;
+  paidOn?: string;
 }
 
 export interface BillingMessageStatus {
@@ -65,15 +87,20 @@ export interface BillingDocumentStatus {
 type Client = Awaited<ReturnType<DynamoDBClientService['getClient']>>;
 interface Figures { studentId: string; number: string; amountPaisa: number; currency?: string; dueDate?: string; paidAt?: string }
 
-const isConditionFailure = (err: unknown) => (err as { name?: string } | null)?.name === 'ConditionalCheckFailedException';
+/** updateItem turns a failed condition into a ConflictException; putItem passes the SDK error through. */
+const isConditionFailure = (err: unknown) => err instanceof ConflictException || (err as { name?: string } | null)?.name === 'ConditionalCheckFailedException';
+const queued = (r: BillingMessageEntity) => r.delivery === undefined || r.delivery === 'queued';
 const CURRENCY_RE = /^[A-Z]{3}$/;
 
 /**
  * #2360 — the message that carries an invoice or a receipt to the family,
- * sent on request (Send receipt, Send invoice), and what became of it. The
- * finance record names the academics sends; their state is read from the
- * delivery spine each time, never stored here, so it is only ever what was
- * recorded. There is no email channel yet, so nothing can read `bounced`.
+ * sent on request (Send receipt, Send invoice), and what became of it.
+ * Finance records the send with its ledger figures first, then asks
+ * academics messaging to deliver it by id; messaging reads the figures back
+ * from that record (`forDelivery`), so no figure comes from a request. The
+ * record names the academics sends; their state is read from the delivery
+ * spine each time, never stored here, so it is only ever what was recorded.
+ * There is no email channel yet, so nothing can read `bounced`.
  */
 @Injectable()
 export class BillingMessagesService {
@@ -99,43 +126,96 @@ export class BillingMessagesService {
     return { results };
   }
 
+  /**
+   * The figures messaging puts in the message, read from the recorded send
+   * (taken from the ledger). Only a send still waiting for delivery is
+   * answered, so nothing a client sends can change a figure.
+   */
+  async forDelivery(schoolId: string, kind: BillingDocumentKind, documentId: string, messageId: string, context: RequestContext): Promise<BillingMessageForDelivery> {
+    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const r = await this.dynamoDBClient.getItem<BillingMessageEntity>(client, context.tenantId, billingMessageKey(schoolId, kind, documentId, messageId), { consistentRead: true });
+    if (!r || r.entityType !== 'BILLING_MSG' || r.schoolId !== schoolId || r.delivery !== 'pending') {
+      throw new NotFoundException({ code: 'BILLING_MESSAGE_NOT_FOUND', message: 'No invoice or receipt message waiting to be sent' });
+    }
+    return {
+      messageId: r.messageId, kind: r.kind, documentId: r.documentId, studentId: r.studentId, number: r.number, amountPaisa: r.amountPaisa,
+      ...(r.currency ? { currency: r.currency } : {}), ...(r.dueDate ? { dueDate: r.dueDate } : {}), ...(r.paidOn ? { paidOn: r.paidOn } : {}),
+    };
+  }
+
   private async sendOne(client: Client, schoolId: string, kind: BillingDocumentKind, id: string, idempotencyKey: string, timeZone: string | null, context: RequestContext, now: Date): Promise<BillingSendResult> {
     const { tenantId } = context;
     const messageId = billingMessageId(tenantId, schoolId, kind, id, idempotencyKey);
     const key = billingMessageKey(schoolId, kind, id, messageId);
-    const existing = await this.dynamoDBClient.getItem<BillingMessageEntity>(client, tenantId, key);
-    if (existing) return recorded(existing, 'already_sent');
+    const existing = await this.dynamoDBClient.getItem<BillingMessageEntity>(client, tenantId, key, { consistentRead: true });
+    if (existing && queued(existing)) return recorded(existing, 'already_sent');
+    if (existing?.delivery === 'pending') return this.deliver(client, existing, context);
 
     const figures = await this.figures(client, tenantId, schoolId, kind, id);
     if ('status' in figures) return { kind, id, ...figures };
 
-    const delivery = await this.messaging.send({
-      schoolId, studentId: figures.studentId, kind, dedupeKey: messageId, number: figures.number, amountPaisa: figures.amountPaisa,
-      ...(figures.currency ? { currency: figures.currency } : {}),
-      ...(figures.dueDate ? { dueDate: figures.dueDate } : {}),
-      ...(figures.paidAt ? { paidOn: localIsoDate(timeZone, new Date(figures.paidAt)) } : {}),
-    }, context);
-    if (delivery.status !== 'queued' && delivery.status !== 'duplicate') return { kind, id, status: 'not_delivered', reason: delivery.status };
-
+    // The record comes first: messaging reads the figures from it, never from a request.
     const sentAt = now.toISOString();
     const record: BillingMessageEntity = {
       tenantId, entityKey: key, entityType: 'BILLING_MSG', schoolId, kind, documentId: id, studentId: figures.studentId, messageId,
-      sentAt, sentBy: context.userId, sendIds: delivery.sendIds, recipients: delivery.recipients, reach: delivery.reach,
-      createdAt: sentAt, updatedAt: sentAt,
+      sentAt, sentBy: context.userId, number: figures.number, amountPaisa: figures.amountPaisa,
+      ...(figures.currency ? { currency: figures.currency } : {}),
+      ...(figures.dueDate ? { dueDate: figures.dueDate } : {}),
+      ...(figures.paidAt ? { paidOn: localIsoDate(timeZone, new Date(figures.paidAt)) } : {}),
+      delivery: 'pending', createdAt: sentAt, updatedAt: sentAt,
     };
     try {
-      await this.dynamoDBClient.putItem(client, record, 'attribute_not_exists(entityKey)');
+      // A send messaging did not take may be tried again with the same key, from the ledger as it is now.
+      if (existing) await this.retake(client, record);
+      else await this.dynamoDBClient.putItem(client, record, 'attribute_not_exists(entityKey)');
     } catch (err) {
       if (!isConditionFailure(err)) throw err;
       const first = await this.dynamoDBClient.getItem<BillingMessageEntity>(client, tenantId, key, { consistentRead: true });
-      if (first) return recorded(first, 'already_sent');
-      throw err;
+      if (!first) throw err;
+      if (first.delivery === 'pending') return this.deliver(client, first, context);
+      return queued(first) ? recorded(first, 'already_sent') : { kind, id, status: 'not_delivered', ...(first.reason ? { reason: first.reason } : {}) };
     }
-    this.logger.log({ action: 'billing_message.sent', kind, reach: delivery.reach, duplicate: delivery.status === 'duplicate' });
-    return recorded(record, 'sent');
+    return this.deliver(client, record, context);
   }
 
-  /** The figures academics words the message from, or why this document cannot be sent. */
+  /** Puts a send messaging did not take back to pending with today's figures. */
+  private async retake(client: Client, r: BillingMessageEntity): Promise<void> {
+    const fields = { studentId: r.studentId, sentAt: r.sentAt, sentBy: r.sentBy, number: r.number, amountPaisa: r.amountPaisa, currency: r.currency, dueDate: r.dueDate, paidOn: r.paidOn, delivery: r.delivery, updatedAt: r.updatedAt };
+    const set = Object.entries(fields).filter(([, v]) => v !== undefined);
+    const removed = ['reason', ...Object.entries(fields).filter(([, v]) => v === undefined).map(([k]) => k)];
+    const names = Object.fromEntries([...set.map(([k]) => k), ...removed].map((k) => [`#${k}`, k]));
+    await this.dynamoDBClient.updateItem(client, r.tenantId, r.entityKey,
+      `SET ${set.map(([k]) => `#${k} = :${k}`).join(', ')} REMOVE ${removed.map((k) => `#${k}`).join(', ')}`,
+      { ...Object.fromEntries(set.map(([k, v]) => [`:${k}`, v])), ':nd': 'not_delivered' }, '#delivery = :nd', names);
+  }
+
+  /** Asks messaging to deliver a pending send by id, then records what it said. */
+  private async deliver(client: Client, r: BillingMessageEntity, context: RequestContext): Promise<BillingSendResult> {
+    const { tenantId } = context;
+    const delivery = await this.messaging.send({ schoolId: r.schoolId, studentId: r.studentId, kind: r.kind, documentId: r.documentId, messageId: r.messageId }, context);
+    const at = new Date().toISOString();
+    if (delivery.status !== 'queued' && delivery.status !== 'duplicate') {
+      await this.dynamoDBClient.updateItem(client, tenantId, r.entityKey, 'SET #d = :nd, #why = :why, updatedAt = :at', { ':nd': 'not_delivered', ':why': delivery.status, ':at': at, ':p': 'pending' }, '#d = :p', { '#d': 'delivery', '#why': 'reason' })
+        .catch((err) => { if (!isConditionFailure(err)) throw err; });
+      return { kind: r.kind, id: r.documentId, status: 'not_delivered', reason: delivery.status };
+    }
+    let sent: BillingMessageEntity;
+    try {
+      sent = await this.dynamoDBClient.updateItem<BillingMessageEntity>(client, tenantId, r.entityKey,
+        'SET #d = :q, #ids = :ids, #who = :who, #reach = :reach, updatedAt = :at',
+        { ':q': 'queued', ':ids': delivery.sendIds, ':who': delivery.recipients, ':reach': delivery.reach, ':at': at, ':p': 'pending' }, '#d = :p',
+        { '#d': 'delivery', '#ids': 'sendIds', '#who': 'recipients', '#reach': 'reach' });
+    } catch (err) {
+      if (!isConditionFailure(err)) throw err;
+      const now = await this.dynamoDBClient.getItem<BillingMessageEntity>(client, tenantId, r.entityKey, { consistentRead: true });
+      if (!now) throw err;
+      sent = now;
+    }
+    this.logger.log({ action: 'billing_message.sent', kind: r.kind, reach: delivery.reach, duplicate: delivery.status === 'duplicate' });
+    return recorded(sent, 'sent');
+  }
+
+  /** The figures from the ledger the message carries, or why this document cannot be sent. */
   private async figures(client: Client, tenantId: string, schoolId: string, kind: BillingDocumentKind, id: string): Promise<Figures | { status: 'not_found' } | { status: 'not_sendable'; reason: NotSendableReason }> {
     if (kind === 'invoice') {
       const inv = await this.dynamoDBClient.getItem<InvoiceEntity>(client, tenantId, EntityKeyBuilder.invoice(schoolId, id));
@@ -160,7 +240,7 @@ export class BillingMessagesService {
     const unique = [...new Set(ids)];
     const records = new Map<string, BillingMessageEntity[]>();
     for (const id of unique) records.set(id, await this.records(client, context.tenantId, schoolId, kind, id));
-    const sendIds = [...new Set([...records.values()].flat().flatMap((r) => r.sendIds))];
+    const sendIds = [...new Set([...records.values()].flat().flatMap((r) => r.sendIds ?? []))];
     const delivery = sendIds.length > 0 ? await this.messaging.delivery(schoolId, sendIds, context) : new Map<string, SendDelivery>();
 
     const items = unique.map((id): BillingDocumentStatus => {
@@ -175,7 +255,7 @@ export class BillingMessagesService {
 
   private async records(client: Client, tenantId: string, schoolId: string, kind: BillingDocumentKind, id: string): Promise<BillingMessageEntity[]> {
     const page = await this.dynamoDBClient.query<BillingMessageEntity>(client, tenantId, billingMessageKey(schoolId, kind, id), undefined, undefined, undefined, 50);
-    return page.items.filter((r) => r.entityType === 'BILLING_MSG');
+    return page.items.filter((r) => r.entityType === 'BILLING_MSG' && queued(r));
   }
 }
 
@@ -183,11 +263,11 @@ function messageStatus(r: BillingMessageEntity, delivery: Map<string, SendDelive
   if (!delivery) {
     return {
       messageId: r.messageId, sentAt: r.sentAt, sentBy: r.sentBy, state: 'sent', at: r.sentAt,
-      people: r.recipients.map((p) => ({ name: p.name, state: 'sent', at: r.sentAt, channels: {} })),
+      people: (r.recipients ?? []).map((p) => ({ name: p.name, state: 'sent', at: r.sentAt, channels: {} })),
     };
   }
-  const sends = r.sendIds.map((s) => delivery.get(s)).filter((s): s is SendDelivery => !!s && s.found);
-  const people = peopleStatus(r.recipients, sends, r.sentAt);
+  const sends = (r.sendIds ?? []).map((s) => delivery.get(s)).filter((s): s is SendDelivery => !!s && s.found);
+  const people = peopleStatus(r.recipients ?? [], sends, r.sentAt);
   const top = best(people);
   return { messageId: r.messageId, sentAt: r.sentAt, sentBy: r.sentBy, state: top?.state ?? 'queued', at: top?.at ?? r.sentAt, people };
 }

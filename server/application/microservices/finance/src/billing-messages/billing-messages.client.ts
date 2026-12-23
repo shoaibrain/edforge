@@ -5,16 +5,13 @@ import type { BillingDocumentKind, BillingMessageRecipient, SendDelivery } from 
 
 export interface BillingReach { inApp: number; push: number; whatsapp: number }
 
+/** Ids only: academics reads every figure it puts in the message back from finance's record. */
 export interface BillingMessageRequest {
   schoolId: string;
   studentId: string;
   kind: BillingDocumentKind;
-  dedupeKey: string;
-  number: string;
-  amountPaisa: number;
-  currency?: string;
-  dueDate?: string;
-  paidOn?: string;
+  documentId: string;
+  messageId: string;
 }
 
 export type BillingMessageDelivery =
@@ -28,7 +25,9 @@ export const DELIVERY_READ_BATCH = 100;
  * #2360 — the academics messaging routes for invoice and receipt messages
  * (`/messages/billing-documents`), called under the caller's own token so
  * academics checks the caller's role at the school again. Finance never
- * reads the academics table. Academics writes the words from the figures.
+ * reads the academics table. Only ids cross on a send: academics reads the
+ * figures from `GET /finance/schools/{schoolId}/billing-messages/{kind}/{id}/{messageId}`
+ * and writes the words from them.
  */
 @Injectable()
 export class BillingMessagesClient {
@@ -59,7 +58,9 @@ export class BillingMessagesClient {
       return { status: 'messaging_unavailable' };
     } catch (error: unknown) {
       const status = (error as { response?: { status?: number } } | null)?.response?.status;
-      if (status === 404) return { status: 'messaging_off' };
+      // A switched-off route answers a bare 404; a 404 with a code (no such send or student) is a failure.
+      const code = (error as { response?: { data?: { code?: unknown } } } | null)?.response?.data?.code;
+      if (status === 404 && !code) return { status: 'messaging_off' };
       this.logger.warn({ action: 'billing_message.send_failed', status, reason: error instanceof Error ? error.message : 'unknown' });
       return { status: 'messaging_unavailable' };
     }
