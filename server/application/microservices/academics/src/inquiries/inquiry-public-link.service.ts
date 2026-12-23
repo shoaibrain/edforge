@@ -223,7 +223,7 @@ export class InquiryPublicLinkService {
       source: 'website', stage: 'inquiry', nextFollowUpOn: today, lastActivityOn: today, activityCount: 1,
       createdAt: at, createdBy: PUBLIC_FORM_ACTOR, updatedAt: at, updatedBy: PUBLIC_FORM_ACTOR, version: 1,
     };
-    const reminder = (await academicFlagOn('acadInquiryReminders', tenantId))
+    const reminder = (await academicFlagOn('acadInquiryReminders', context.tenantId))
       ? [new AcademicsOutbox(this.dynamoDb).transactPut(inquiryFollowUpItem(tenantId, { schoolId, inquiryId, followUpOn: today, dueAt: followUpDueAt(today, timeZone) }, now))]
       : [];
     await this.audit.commit(system, context, [
