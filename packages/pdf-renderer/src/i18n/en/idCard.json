@@ -11,5 +11,6 @@
   "staffCard": "Staff Identity Card",
   "staffNumber": "Staff ID",
   "designation": "Designation",
-  "department": "Department"
+  "department": "Department",
+  "cardNumber": "Card no."
 }
