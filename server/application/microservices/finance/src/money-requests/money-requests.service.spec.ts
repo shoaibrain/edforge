@@ -15,7 +15,7 @@ const S = 'school-1';
 const STU = '11111111-1111-4111-8111-111111111111';
 const INV = '22222222-2222-4222-8222-222222222222';
 const PAY = '33333333-3333-4333-8333-333333333333';
-const KEY = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+const KEY = '11111111-1111-4111-8111-111111111111';
 const ctx = (userId: string) => ({ tenantId: T, userId, jwtToken: 'jwt', email: 'e', role: 'SchoolStaff' }) as any;
 const code = (e: any) => e?.response?.code;
 const failing = (p: Promise<unknown>) => p.then(() => undefined, (e) => e);

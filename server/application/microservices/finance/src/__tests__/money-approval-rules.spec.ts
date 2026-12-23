@@ -193,7 +193,7 @@ describe('payment voids', () => {
 
   it('the direct refund route is for the principal only; the accountant is told to ask', async () => {
     const { service, refunded } = payments(['Accountant']);
-    const dto = { amount: 100, reason: 'x', idempotencyKey: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' } as any;
+    const dto = { amount: 100, reason: 'x', idempotencyKey: '11111111-1111-4111-8111-111111111111' } as any;
     const err = await failing(service.refundDirectly(S, 'pay-1', dto, ctx('acct-1')));
     expect(code(err)).toBe(FinanceErrors.MONEY_APPROVAL_REQUIRED);
     expect((err as any).response.params).toMatchObject({ kind: 'refund', ask: 'refunds' });
