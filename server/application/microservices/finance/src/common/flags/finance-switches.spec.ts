@@ -1,5 +1,7 @@
 /** The three env-switched finance features: the env decides the default for everyone; a tenant key can only turn one off. */
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { ServiceUnavailableException } from '@nestjs/common';
+import { runtimeFlags } from '@app/common-utils';
 import { FINANCE_SWITCHES, financeSwitchOn, type FinanceSwitch } from './finance-flags';
 
 const ENV: Record<FinanceSwitch, string> = {
@@ -50,5 +52,30 @@ describe('financeSwitchOn', () => {
     process.env[ENV[key]] = 'false';
     withFlags({ [key]: 'on', [`${key}@tenant:t-1`]: 'on' });
     expect(await financeSwitchOn(key, 't-1')).toBe(false);
+  });
+
+  it.each(Object.keys(ENV) as FinanceSwitch[])('%s: with no good read of the switches yet, refuses with try again instead of guessing on', async (key) => {
+    process.env[ENV[key]] = 'true';
+    delete process.env.CORE_FLAGS_JSON;
+    const spy = jest.spyOn(runtimeFlags(), 'forServiceKnown').mockResolvedValue(undefined);
+    try {
+      const err = await financeSwitchOn(key, 't-1').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect((err as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'FINANCE_SWITCHES_UNREAD' });
+      expect(spy).toHaveBeenCalledWith('finance');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('with the environment off, answers off without reading the switches at all', async () => {
+    process.env.BILLING_AGREEMENTS_ENABLED = 'false';
+    const spy = jest.spyOn(runtimeFlags(), 'forServiceKnown').mockResolvedValue(undefined);
+    try {
+      expect(await financeSwitchOn('finAgreements', 't-1')).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

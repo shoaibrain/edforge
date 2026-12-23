@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { runtimeFlags } from '@app/common-utils';
 
 /**
@@ -42,7 +43,9 @@ export type FinanceSwitch = keyof typeof FINANCE_SWITCHES;
 /** Pass the tenant from the verified token, never a header. */
 export async function financeSwitchOn(key: FinanceSwitch, tenantId: string): Promise<boolean> {
   if (!FINANCE_SWITCHES[key]()) return false;
-  const flags = await runtimeFlags().forService('finance');
+  // Money never guesses: with no good read yet, a school switched off would read as on and change prices. Refuse instead.
+  const flags = await runtimeFlags().forServiceKnown('finance');
+  if (!flags) throw new ServiceUnavailableException({ code: 'FINANCE_SWITCHES_UNREAD', message: 'Finance settings could not be read. Try again in a moment.' });
   const tenantValue = tenantId ? flags[`${key}@tenant:${tenantId}`] : undefined;
   const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags[key];
   return !(raw === 'off' || raw === 'false');
