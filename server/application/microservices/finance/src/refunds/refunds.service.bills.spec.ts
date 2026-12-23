@@ -6,7 +6,7 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 const SCHOOL = 'school-1';
 const TENANT = 't-1';
 const ctx = (userId = 'acct-1', role = 'Accountant') => ({ tenantId: TENANT, userId, jwtToken: 'jwt', email: 'e', role }) as any;
-const KEY = '7b0c2f1e-3a4d-4c5b-8d6e-9f0a1b2c3d4e';
+const KEY = '22222222-2222-4222-8222-222222222222';
 
 const payment = {
   paymentId: 'pay-1',
