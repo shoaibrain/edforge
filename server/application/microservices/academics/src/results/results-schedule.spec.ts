@@ -10,7 +10,14 @@ import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { OutboxItem } from '@app/common-utils';
 import { ResultCardsService } from './result-cards.service';
 import { ResultsScheduleService } from './results-schedule.service';
-import { CLAIM_STALE_MS, PUBLISH_SCHEDULED_RESULTS, ScheduledResultsPublisher, resultsScheduleKey } from './results-schedule';
+import {
+  CLAIM_STALE_MS,
+  IdentityTableScheduleAuthority,
+  PUBLISH_SCHEDULED_RESULTS,
+  RESULTS_SCHEDULE_SETTER_NOT_ALLOWED,
+  ScheduledResultsPublisher,
+  resultsScheduleKey,
+} from './results-schedule';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 
 const TENANT = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -118,12 +125,23 @@ function setup() {
   const events = { publishResultPublished: jest.fn(async () => undefined), publishResultCardUpdated: jest.fn(async () => undefined) };
   const handoff = { handleResultPublished: jest.fn(async () => undefined) };
   const cards = new ResultCardsService(table as never, events as never, handoff as never);
-  const schedules = new ResultsScheduleService(table as never, new AcademicAuditService(table as never));
+  // Identity's rows as the worker reads them: the setter is the school's Principal, and a VicePrincipal leads with them.
+  const identityRows: Record<string, Row | undefined> = {
+    'USER#principal-1': { status: 'active', staffId: 'staff-p1' },
+    [`USER#principal-1#ROLE#${SCHOOL}`]: { role: 'Principal', isActive: true },
+    'USER#vp-1': { status: 'active', staffId: 'staff-vp1' },
+    [`USER#vp-1#ROLE#${SCHOOL}`]: { role: 'VicePrincipal', isActive: true },
+  };
+  const readIdentity = jest.fn(async (_tenantId: string, entityKey: string) => identityRows[entityKey]);
+  const identity = { listSchoolUserIds: jest.fn(async (_s: string, role: string) => (role === 'Principal' ? ['principal-1'] : ['vp-1'])) };
+  // The in-app path leaders are told on; no real message leaves the test.
+  const messages = { send: jest.fn(async () => ({ status: 'queued' as const, sendId: 'send-1', recipients: 1 })) };
+  const schedules = new ResultsScheduleService(table as never, new AcademicAuditService(table as never), identity as never);
   let clock = T0;
   const ids = ['claim-1', 'claim-2', 'claim-3', 'claim-4'];
-  const publisher = new ScheduledResultsPublisher(table as never, cards, () => clock, () => ids.shift()!);
+  const publisher = new ScheduledResultsPublisher(table as never, cards, new IdentityTableScheduleAuthority(readIdentity), messages, () => clock, () => ids.shift()!);
   return {
-    table, events, handoff, cards, schedules, publisher,
+    table, events, handoff, cards, schedules, publisher, identityRows, readIdentity, identity, messages,
     at: (iso: string) => { clock = new Date(iso); },
     due: () => table.outbox().filter((o) => o.status === 'pending' && o.nextAttemptAt <= clock.toISOString()),
   };
@@ -401,5 +419,119 @@ describe('the scheduled publish (#2381)', () => {
   it('skips a malformed item', async () => {
     const { publisher } = setup();
     await expect(publisher.handle({ tenantId: TENANT, entityKey: 'OUTBOX#x', payload: {} } as never)).resolves.toBe('skipped');
+  });
+});
+
+describe('the setter is checked again when the time comes (#2381)', () => {
+  it('records the school leaders when the time is set, never in the response', async () => {
+    const { table, schedules, identity } = setup();
+    const res = await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    expect(identity.listSchoolUserIds).toHaveBeenCalledWith(SCHOOL, 'Principal', ctx);
+    expect(identity.listSchoolUserIds).toHaveBeenCalledWith(SCHOOL, 'VicePrincipal', ctx);
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.leaderUserIds).toEqual(['principal-1', 'vp-1']);
+    expect(res).not.toHaveProperty('leaderUserIds');
+  });
+
+  it('a leader list that cannot be read does not stop the set', async () => {
+    const { table, schedules, identity } = setup();
+    identity.listSchoolUserIds.mockRejectedValueOnce(new Error('identity down'));
+    await expect(schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0)).resolves.toMatchObject({ status: 'scheduled' });
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.leaderUserIds).toBeUndefined();
+  });
+
+  it('setter unchanged: publishes, and no leader is told anything', async () => {
+    const { table, schedules, publisher, events, messages, readIdentity, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    at('2027-03-01T09:00:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('published');
+    expect(readIdentity).toHaveBeenCalledWith(TENANT, `USER#principal-1#ROLE#${SCHOOL}`);
+    expect(events.publishResultPublished).toHaveBeenCalledTimes(2);
+    expect(messages.send).not.toHaveBeenCalled();
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.status).toBe('published');
+  });
+
+  it('a TenantAdmin setter with no school role still publishes', async () => {
+    const { schedules, publisher, events, identityRows, due, at } = setup();
+    identityRows['USER#principal-1'] = { status: 'active', globalRole: 'TenantAdmin' };
+    delete identityRows[`USER#principal-1#ROLE#${SCHOOL}`];
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    at('2027-03-01T09:00:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('published');
+    expect(events.publishResultPublished).toHaveBeenCalledTimes(2);
+  });
+
+  const demotions: Array<[string, (rows: Record<string, Row | undefined>) => void]> = [
+    ['moved to Teacher', (rows) => { rows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'Teacher', isActive: true }; }],
+    ['moved to VicePrincipal (no result-cards:manage)', (rows) => { rows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'VicePrincipal', isActive: true }; }],
+    ['role deactivated', (rows) => { rows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'Principal', isActive: false }; }],
+    ['role expired', (rows) => { rows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'Principal', isActive: true, expiresAt: '2027-03-01T08:00:00.000Z' }; }],
+    ['role removed', (rows) => { delete rows[`USER#principal-1#ROLE#${SCHOOL}`]; }],
+    ['user deactivated', (rows) => { rows['USER#principal-1'] = { status: 'disabled', staffId: 'staff-p1' }; }],
+    ['result-cards:manage denied', (rows) => { rows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'Principal', isActive: true, permissionOverrides: [{ resource: 'result-cards', action: '*', effect: 'deny' }] }; }],
+  ];
+  it.each(demotions)('setter %s: nothing is published, the schedule is failed and the leaders are told', async (_label, demote) => {
+    const { table, schedules, publisher, events, handoff, messages, identityRows, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    demote(identityRows);
+    at('2027-03-01T09:01:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('failed');
+
+    expect(table.cards().filter((c) => c.status === 'published').map((c) => c.cardId)).toEqual(['c']);
+    expect(events.publishResultPublished).not.toHaveBeenCalled();
+    expect(handoff.handleResultPublished).not.toHaveBeenCalled();
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ status: 'failed', errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED, firedAt: '2027-03-01T09:01:00.000Z' });
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.claimId).toBeUndefined();
+    await expect(schedules.get(SCHOOL, EXAM, ctx)).resolves.toMatchObject({ status: 'failed', errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED });
+
+    // The leaders who still lead the school, in-app; never the setter.
+    expect(messages.send).toHaveBeenCalledTimes(1);
+    expect(messages.send).toHaveBeenCalledWith({ tenantId: TENANT }, expect.objectContaining({
+      schoolId: SCHOOL, source: 'results.schedule_failed', category: 'general', channels: ['in_app'],
+      recipients: ['staff:staff-vp1'], dedupeKey: `${EXAM}:${AT}:setter_not_allowed`,
+    }));
+    // A second run skips: no publish, no second message.
+    await expect(publisher.handle(due()[0] ?? table.outbox()[0])).resolves.toBe('skipped');
+    expect(messages.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('the setter cannot be looked up: nothing is published, the schedule is failed and the leaders are told', async () => {
+    const { table, schedules, publisher, events, messages, readIdentity, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    readIdentity.mockImplementation(async (_t: string, key: string) => {
+      if (key.startsWith('USER#principal-1')) throw new Error('AccessDenied');
+      return key === 'USER#vp-1' ? { status: 'active', staffId: 'staff-vp1' } : { role: 'VicePrincipal', isActive: true };
+    });
+    at('2027-03-01T09:00:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('failed');
+    expect(events.publishResultPublished).not.toHaveBeenCalled();
+    expect(table.cards().filter((c) => c.status === 'published').map((c) => c.cardId)).toEqual(['c']);
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ status: 'failed', errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED });
+    expect(messages.send).toHaveBeenCalledWith({ tenantId: TENANT }, expect.objectContaining({ recipients: ['staff:staff-vp1'] }));
+  });
+
+  it('a failed message send frees the claim and throws, so the retry checks again and sends again (one message by its dedupe key)', async () => {
+    const { table, schedules, publisher, events, messages, identityRows, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    identityRows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'Teacher', isActive: true };
+    at('2027-03-01T09:00:00.000Z');
+    const [item] = due();
+    messages.send.mockRejectedValueOnce(new Error('queue down'));
+    await expect(publisher.handle(item)).rejects.toThrow('queue down');
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ status: 'publishing', claimedAt: '' });
+    await expect(publisher.handle(item)).resolves.toBe('failed');
+    expect(messages.send).toHaveBeenCalledTimes(2);
+    expect(events.publishResultPublished).not.toHaveBeenCalled();
+  });
+
+  it('no leader left to tell: still fails without publishing', async () => {
+    const { table, schedules, publisher, events, messages, identityRows, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    identityRows[`USER#principal-1#ROLE#${SCHOOL}`] = { role: 'Teacher', isActive: true };
+    identityRows[`USER#vp-1#ROLE#${SCHOOL}`] = { role: 'Teacher', isActive: true };
+    at('2027-03-01T09:00:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('failed');
+    expect(messages.send).not.toHaveBeenCalled();
+    expect(events.publishResultPublished).not.toHaveBeenCalled();
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.errorCode).toBe(RESULTS_SCHEDULE_SETTER_NOT_ALLOWED);
   });
 });

@@ -27,7 +27,8 @@ import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/abse
 import { SystemMessagesService } from './messaging/system/system-messages.service';
 import { NOTICE_GO_LIVE, NoticeGoLiveHandler } from './notices/notice-go-live';
 import { NoticeAnnouncerService } from './notices/notice-announcer.service';
-import { PUBLISH_SCHEDULED_RESULTS, ScheduledResultsPublisher } from './results/results-schedule';
+import { IdentityTableScheduleAuthority, PUBLISH_SCHEDULED_RESULTS, ScheduledResultsPublisher } from './results/results-schedule';
+import { identityReader } from './common/services/job-runner';
 import { ResultCardsService } from './results/result-cards.service';
 import { WhatsappQueueAdapter } from './messaging/whatsapp/whatsapp-queue.service';
 import { vapidKeyStore } from './messaging/push/vapid-keys';
@@ -208,7 +209,12 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const absenceWhatsapp = new AbsenceWhatsappHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
-  const scheduledResults = new ScheduledResultsPublisher(ddb, app.get(ResultCardsService, { strict: false }));
+  const scheduledResults = new ScheduledResultsPublisher(
+    ddb,
+    app.get(ResultCardsService, { strict: false }),
+    new IdentityTableScheduleAuthority(identityReader(process.env)),
+    app.get(SystemMessagesService, { strict: false }),
+  );
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);

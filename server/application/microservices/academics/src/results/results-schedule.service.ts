@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { academicFlagOn } from '@app/common-utils';
 import type { Exam } from '../common/entities/exam.entity';
@@ -6,7 +6,9 @@ import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.e
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { AcademicsOutbox } from '../common/services/academics-outbox';
+import { IdentityClientService } from '../common/services/identity-client.service';
 import {
+  RESULTS_SCHEDULE_LEADER_ROLES,
   isConditionFailed,
   resultsScheduleKey,
   scheduledResultsItem,
@@ -31,9 +33,12 @@ const OPEN: ReadonlyArray<ResultsScheduleEntity['status']> = ['scheduled', 'canc
  */
 @Injectable()
 export class ResultsScheduleService {
+  private readonly logger = new Logger(ResultsScheduleService.name);
+
   constructor(
     private readonly ddb: DynamoDBClientService,
     private readonly audit: AcademicAuditService,
+    @Optional() private readonly identity?: IdentityClientService,
   ) {}
 
   async get(schoolId: string, examId: string, context: RequestContext): Promise<ResultsScheduleResponse> {
@@ -68,6 +73,7 @@ export class ResultsScheduleService {
       return toScheduleResponse(before, schoolId, examId);
     }
 
+    const leaderUserIds = await this.leaders(schoolId, context, before?.leaderUserIds);
     const at = now.toISOString();
     const row: ResultsScheduleEntity = {
       tenantId: context.tenantId,
@@ -78,6 +84,7 @@ export class ResultsScheduleService {
       status: 'scheduled',
       publishAt,
       ...(notes !== undefined && { notes }),
+      ...(leaderUserIds.length > 0 && { leaderUserIds }),
       createdAt: before?.createdAt ?? at,
       createdBy: before?.createdBy ?? context.userId,
       updatedAt: at,
@@ -146,6 +153,22 @@ export class ResultsScheduleService {
     }
     if (row.status === 'scheduled' && Date.parse(row.publishAt) <= now.getTime()) {
       throw new ConflictException({ errorCode: 'RESULTS_SCHEDULE_DUE', message: 'The scheduled time has passed; the results are being published', meta: { publishAt: row.publishAt } });
+    }
+  }
+
+  /**
+   * The school's leaders as the time is set, on the setter's own token: told
+   * if the publish cannot go out (the worker has no token to list them then).
+   * Best effort: a failed read keeps the list from before, and never stops the set.
+   */
+  private async leaders(schoolId: string, context: RequestContext, previous: string[] = []): Promise<string[]> {
+    if (!this.identity) return previous;
+    try {
+      const lists = await Promise.all(RESULTS_SCHEDULE_LEADER_ROLES.map((role) => this.identity!.listSchoolUserIds(schoolId, role, context)));
+      return [...new Set(lists.flat())].slice(0, 50);
+    } catch (error) {
+      this.logger.warn({ action: 'results.schedule.leaders_unavailable', schoolId, error: error instanceof Error ? error.message : String(error) });
+      return previous;
     }
   }
 

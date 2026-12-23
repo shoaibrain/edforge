@@ -2,10 +2,11 @@ import { Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { newOutboxItem, type OutboxItem } from '@app/common-utils';
+import { newOutboxItem, type JobRowReader, type OutboxItem } from '@app/common-utils';
 import type { BulkPublishResultCardsDto, BulkPublishResultCardsResponseDto } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
+import type { SystemMessagesService } from '../messaging/system/system-messages.service';
 
 /**
  * #2381 — an exam's results go out at a time set ahead. One row per exam
@@ -39,6 +40,8 @@ export interface ResultsScheduleEntity {
   firedAt?: string;
   result?: Omit<BulkPublishResultCardsResponseDto, 'examId'>;
   errorCode?: string;
+  /** The school's leaders when the time was set (Principal, VicePrincipal), told if it cannot go out. Never in a response. */
+  leaderUserIds?: string[];
 }
 
 /** What the routes answer; `status: 'none'` when the exam has never had a schedule. */
@@ -96,6 +99,80 @@ export interface ExamCardsPublisher {
   publishExamCards(dto: BulkPublishResultCardsDto, context: RequestContext, client?: DynamoDBDocumentClient): Promise<BulkPublishResultCardsResponseDto>;
 }
 
+/** The schedule fired but the person who set it may no longer publish results, so nothing went out. */
+export const RESULTS_SCHEDULE_SETTER_NOT_ALLOWED = 'RESULTS_SCHEDULE_SETTER_NOT_ALLOWED';
+export const RESULTS_SCHEDULE_ALERT_SOURCE = 'results.schedule_failed';
+/** School roles that may publish results on a schedule, besides TenantAdmin (`result-cards:manage`). */
+export const RESULTS_SCHEDULE_SETTER_ROLES: readonly string[] = ['Principal'];
+/** The school's leaders, told when a scheduled publish cannot go out. */
+export const RESULTS_SCHEDULE_LEADER_ROLES: readonly string[] = ['Principal', 'VicePrincipal'];
+
+const activeUser = (user: Record<string, unknown> | null | undefined) => !!user && (user.status === 'active' || user.status === undefined);
+
+/** `resource:action` patterns as identity matches them: `*` for either part. */
+function grants(pattern: string, resource: string, action: string): boolean {
+  const [r, a] = pattern.split(':');
+  return (r === '*' || r === resource) && (a === '*' || a === action);
+}
+
+/**
+ * Whether the user may still act as one of `roles` at the school now, read
+ * from identity's own rows (the same rows identity's permission check reads):
+ * an active TenantAdmin, or an active user with an active, unexpired role at
+ * the school among `roles` and no deny override on `result-cards:manage`.
+ * A failed read throws; the caller treats that as not allowed.
+ */
+export async function schoolRoleHeld(
+  read: JobRowReader,
+  tenantId: string,
+  userId: string,
+  schoolId: string,
+  roles: readonly string[],
+  now: Date = new Date(),
+): Promise<boolean> {
+  const user = await read(tenantId, `USER#${userId}`);
+  if (!activeUser(user)) return false;
+  if (user!.globalRole === 'TenantAdmin') return true;
+  const row = await read(tenantId, `USER#${userId}#ROLE#${schoolId}`);
+  if (!row || row.isActive !== true) return false;
+  if (typeof row.expiresAt === 'string' && new Date(row.expiresAt) <= now) return false;
+  const overrides = Array.isArray(row.permissionOverrides) ? (row.permissionOverrides as Array<{ resource?: string; action?: string; effect?: string }>) : [];
+  if (overrides.some((o) => o.effect === 'deny' && grants(`${o.resource}:${o.action}`, 'result-cards', 'manage'))) return false;
+  const held = Array.isArray(row.roles) && row.roles.includes(row.role) ? (row.roles as string[]) : [row.role as string];
+  return held.some((r) => roles.includes(r));
+}
+
+/** Who the scheduled run checks and tells, from identity's rows. */
+export interface ResultsScheduleAuthority {
+  /** The setter still holds `result-cards:manage` at the school: Principal or TenantAdmin, still active. Throws when it cannot be told. */
+  setterAllowed(tenantId: string, userId: string, schoolId: string, now: Date): Promise<boolean>;
+  /** The staff party keys (`staff:{staffId}`) of those among `userIds` who still lead the school. */
+  leaderParties(tenantId: string, schoolId: string, userIds: readonly string[], now: Date): Promise<string[]>;
+}
+
+/** The authority on identity-table reads (the worker's role has GetItem there). */
+export class IdentityTableScheduleAuthority implements ResultsScheduleAuthority {
+  constructor(private readonly read: JobRowReader) {}
+
+  setterAllowed(tenantId: string, userId: string, schoolId: string, now: Date): Promise<boolean> {
+    return schoolRoleHeld(this.read, tenantId, userId, schoolId, RESULTS_SCHEDULE_SETTER_ROLES, now);
+  }
+
+  async leaderParties(tenantId: string, schoolId: string, userIds: readonly string[], now: Date): Promise<string[]> {
+    const parties: string[] = [];
+    for (const userId of [...new Set(userIds)]) {
+      try {
+        if (!(await schoolRoleHeld(this.read, tenantId, userId, schoolId, RESULTS_SCHEDULE_LEADER_ROLES, now))) continue;
+        const staffId = (await this.read(tenantId, `USER#${userId}`))?.staffId;
+        if (typeof staffId === 'string' && staffId) parties.push(`staff:${staffId}`);
+      } catch {
+        // One leader's rows unreadable: tell the others.
+      }
+    }
+    return [...new Set(parties)];
+  }
+}
+
 /** A claim older than this belongs to a run that died (a Lambda run lasts at most 15 minutes). */
 export const CLAIM_STALE_MS = 15 * 60 * 1000;
 
@@ -120,6 +197,8 @@ export class ScheduledResultsPublisher {
   constructor(
     private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getTableName' | 'getItem'>,
     private readonly cards: ExamCardsPublisher,
+    private readonly authority: ResultsScheduleAuthority,
+    private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
     private readonly newId: () => string = randomUUID,
   ) {}
@@ -154,6 +233,27 @@ export class ScheduledResultsPublisher {
       return 'skipped';
     }
 
+    // The person who set the time must still be allowed to publish now; when
+    // that cannot be told, nothing goes out.
+    let allowed = false;
+    try {
+      allowed = await this.authority.setterAllowed(item.tenantId, row.updatedBy, p.schoolId, at);
+    } catch (error) {
+      this.logger.warn({ action: 'results.scheduled_publish.setter_lookup_failed', examId: p.examId, error: error instanceof Error ? error.message : String(error) });
+    }
+    if (!allowed) {
+      try {
+        await this.tellLeaders(item.tenantId, row, at);
+      } catch (error) {
+        // Free the claim so the retry checks again and tells them (the dedupe key sends it once).
+        await this.update(client, item.tenantId, key, 'SET claimedAt = :none', 'claimId = :claim', { ':none': '', ':claim': claimId }).catch(() => undefined);
+        throw error;
+      }
+      await this.finish(client, item.tenantId, key, claimId, 'failed', at, { errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED });
+      this.logger.warn({ action: 'results.scheduled_publish.failed', examId: p.examId, errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED });
+      return 'failed';
+    }
+
     // The person who set the time is who publishes, as if they pressed publish then.
     const context = { tenantId: item.tenantId, userId: row.updatedBy, email: '', role: 'system', jwtToken: '' } as RequestContext;
     let result: BulkPublishResultCardsResponseDto;
@@ -174,6 +274,27 @@ export class ScheduledResultsPublisher {
     await this.finish(client, item.tenantId, key, claimId, 'published', at, { result: counts });
     this.logger.log({ action: 'results.scheduled_publish.published', examId: p.examId, published: counts.published, alreadyPublished: counts.alreadyPublished, failed: counts.failed.length });
     return 'published';
+  }
+
+  /** The school's leaders, in-app: the results did not go out at the time set. */
+  private async tellLeaders(tenantId: string, row: ResultsScheduleEntity, at: Date): Promise<void> {
+    const candidates = (row.leaderUserIds ?? []).filter((u) => u !== row.updatedBy);
+    const recipients = candidates.length > 0 ? await this.authority.leaderParties(tenantId, row.schoolId, candidates, at) : [];
+    if (recipients.length === 0) {
+      this.logger.warn({ action: 'results.scheduled_publish.no_leaders', examId: row.examId });
+      return;
+    }
+    const sent = await this.messages.send({ tenantId }, {
+      schoolId: row.schoolId,
+      source: RESULTS_SCHEDULE_ALERT_SOURCE,
+      dedupeKey: `${row.examId}:${row.publishAt}:setter_not_allowed`,
+      category: 'general',
+      recipients,
+      title: 'Scheduled results were not published',
+      body: 'The exam results set to publish now were not published, because the person who set the time can no longer publish results. A leader can publish them by hand.',
+      channels: ['in_app'],
+    });
+    this.logger.log({ action: 'results.scheduled_publish.leaders_told', examId: row.examId, recipients: recipients.length, status: sent.status });
   }
 
   private live(row: ResultsScheduleEntity | null, publishAt: string): row is ResultsScheduleEntity {
