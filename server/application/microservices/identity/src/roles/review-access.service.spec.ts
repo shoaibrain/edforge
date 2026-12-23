@@ -46,6 +46,24 @@ describe('ReviewAccessService (#2395)', () => {
     expect(perms).toEqual(expect.arrayContaining(['billing:view', 'grades:view', 'payroll:view', 'expenses:view', 'students:view', 'exams:view']));
   });
 
+  it('never counts as a principal in a school list: its row sits outside the ROLE# keys every member and leader list reads', async () => {
+    const { table, svc } = setup();
+    await svc.grant('rev', { schoolId: 's1', expiresAt: inDays(1), reason: 'r' }, admin);
+    const row = table.row(T, 'USER#rev#ROLE#s1');
+    expect(row.gsi3sk).toBe('REVIEW#USER#rev');
+    expect(String(row.gsi3sk).startsWith('ROLE#')).toBe(false);
+  });
+
+  it('never reads health records or incidents, even beside a role that grants them', async () => {
+    const { table, svc } = setup();
+    await svc.grant('rev', { schoolId: 's1', expiresAt: inDays(1), reason: 'r' }, admin);
+    const row = table.row(T, 'USER#rev#ROLE#s1');
+    const perms = resolveRowPermissions({ ...row, roles: [...row.roles, 'Nurse'] });
+    expect(perms.filter((p) => p.startsWith('health-records:') || p.startsWith('incidents:'))).toEqual([]);
+    expect(resolveRowPermissions({ role: 'Nurse', roles: ['Nurse'] })).toEqual(expect.arrayContaining(['health-records:view']));
+    expect(perms).toEqual(expect.arrayContaining(['billing:view', 'students:view']));
+  });
+
   it('refuses an end time in the past or more than seven days away', async () => {
     const { svc } = setup();
     await expect(svc.grant('rev', { schoolId: 's1', expiresAt: inDays(-1), reason: 'r' }, admin)).rejects.toBeInstanceOf(BadRequestException);

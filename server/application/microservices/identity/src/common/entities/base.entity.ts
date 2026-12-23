@@ -311,6 +311,10 @@ export const GSIKeyBuilder = {
   schoolUserRole: (role: string, userId: string): string =>
     `ROLE#${role}#USER#${userId}`,
 
+  /** A review account's row: outside `ROLE#`, so no school member or leader list (GSI3 `ROLE#` queries) includes it. */
+  schoolReviewer: (userId: string): string =>
+    `REVIEW#USER#${userId}`,
+
   /**
    * GSI1PK (EdOrg: LEA/ESC by SEA): TENANT#{tenantId}#SEA#{seaId}
    */

@@ -20,6 +20,26 @@ function gate(s: AccessLockStore, lines: string[] = [], now = () => 1_000) {
 }
 
 describe('readOnlyAllows', () => {
+  it.each([
+    '/messages/conversations',
+    '/academics/messages/conversations/c1/messages',
+    '/messages/conversations/supervised',
+    '/academics/approvals/inbox',
+    '/finance/schools/s1/approvals',
+    '/schools/s1/approvals',
+    '/academics/schools/s1/health-records/st1',
+    '/academics/schools/s1/sick-bay',
+    '/academics/schools/s1/incidents',
+    '/academics/schools/s1/counselor-notes',
+    '/academics/schools/s1/watch-list',
+  ])('hides a read a review account never makes: GET %s', (p) => {
+    expect(readOnlyAllows('GET', p)).toBe(false);
+  });
+
+  it.each(['/messages/inbox', '/finance/schools/s1/invoices', '/academics/schools/s1/students', '/staff/s1/leave'])('keeps every other principal read open: GET %s', (p) => {
+    expect(readOnlyAllows('GET', p)).toBe(true);
+  });
+
   it.each(['GET', 'HEAD', 'OPTIONS', 'get'])('lets %s through', (m) => {
     expect(readOnlyAllows(m, '/finance/schools/s1/invoices')).toBe(true);
   });
@@ -53,6 +73,23 @@ describe('readOnlyAllows', () => {
 });
 
 describe('ReadOnlyAccessGate', () => {
+  it('refuses a locked account a hidden read with READ_ONLY_HIDDEN and audits it as refused', async () => {
+    const lines: string[] = [];
+    const g = gate(store(true), lines);
+    const err = await g.check(bearer('u1'), 'GET', '/messages/conversations', '/messages/conversations').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect((err as ForbiddenException).getResponse()).toMatchObject({ code: 'READ_ONLY_HIDDEN' });
+    expect(JSON.parse(lines[0].replace(/^AUDIT /, '')).audit).toMatchObject({ action: 'REVIEW_READ_REFUSED', route: '/messages/conversations' });
+  });
+
+  it('an unlocked principal still opens those reads', async () => {
+    await expect(gate(store(false)).check(bearer('u1'), 'GET', '/academics/approvals/inbox')).resolves.toBeUndefined();
+  });
+
+  it('fails closed for a hidden read when the lock cannot be read', async () => {
+    await expect(gate(store(new Error('down'))).check(bearer('u1'), 'GET', '/messages/conversations')).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
   it('passes an unlocked account, reads and writes alike, and writes no audit line', async () => {
     const lines: string[] = [];
     const g = gate(store(false), lines);

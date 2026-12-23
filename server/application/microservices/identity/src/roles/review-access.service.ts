@@ -5,10 +5,16 @@ import { DynamoDBClientService } from '../common/services/dynamodb-client.servic
 import { queryEveryPage } from '../common/services/query-pages';
 import { PeopleAuditService, roleAuditSnapshot, roleAuditTarget } from '../common/services/people-audit.service';
 import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext, type SchoolRole } from '../common/entities/base.entity';
-import type { RoleAssignment } from '../common/entities/role-assignment.entity';
+import type { PermissionOverride, RoleAssignment } from '../common/entities/role-assignment.entity';
 
 /** The roles a review reads under: everything a principal and an accountant read. */
 export const REVIEW_ROLES: readonly SchoolRole[] = ['Principal', 'Accountant'];
+
+/** Care records a review never reads, whatever its roles allow: denied on the row, so every permission check refuses them. */
+export const REVIEW_DENIED: readonly PermissionOverride[] = [
+  ...(['view', 'create', 'edit', 'delete', 'manage'] as const).map((action) => ({ resource: 'health-records', action, effect: 'deny' as const })),
+  ...(['view', 'create', 'edit', 'manage'] as const).map((action) => ({ resource: 'incidents', action, effect: 'deny' as const })),
+];
 
 export interface AccessLock {
   tenantId: string;
@@ -96,12 +102,13 @@ export class ReviewAccessService {
       roles: [...REVIEW_ROLES],
       grants: REVIEW_ROLES.map((role) => ({ role, source: 'admin' as const, grantedBy: context.userId, grantedAt: at })),
       readOnly: true,
+      permissionOverrides: [...REVIEW_DENIED],
       assignedAt: at,
       assignedBy: context.userId,
       expiresAt: ends.toISOString(),
       isActive: true,
       gsi3pk: GSIKeyBuilder.schoolUsers(context.tenantId, dto.schoolId),
-      gsi3sk: GSIKeyBuilder.schoolUserRole(REVIEW_ROLES[0], userId),
+      gsi3sk: GSIKeyBuilder.schoolReviewer(userId),
       createdAt: before?.createdAt ?? at,
       createdBy: before?.createdBy ?? context.userId,
       updatedAt: at,

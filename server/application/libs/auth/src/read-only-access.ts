@@ -39,16 +39,32 @@ export const READ_ONLY_WRITE_ALLOWLIST: readonly RegExp[] = [
 export const READ_ONLY_REFUSED = 'READ_ONLY_ACCESS';
 export const READ_ONLY_CHECK_UNAVAILABLE = 'READ_ONLY_CHECK_UNAVAILABLE';
 
+/**
+ * Reads a review account never makes, though its Principal role would pass
+ * them: private conversations, work handed to a leader (approvals), and care
+ * records (health, incidents, counselor notes). Prefixes for the care records
+ * are reserved here so their routes stay closed to it when they land.
+ * Matched with any service prefix optional.
+ */
+export const READ_ONLY_HIDDEN_READS: readonly RegExp[] = [
+  /^(\/academics)?\/messages\/conversations(\/.*)?$/,
+  /^\/academics\/approvals(\/.*)?$/,
+  /^(\/finance)?\/schools\/[^/]+\/approvals(\/.*)?$/,
+  /(^|\/)(health-records|health-room|sick-bay|incidents|counselor-notes|watch-list)(\/|$)/,
+];
+
+export const READ_ONLY_HIDDEN = 'READ_ONLY_HIDDEN';
+
 /** Pure: may a read-only account make this request? */
 export function readOnlyAllows(method: string, path: string): boolean {
-  if (SAFE_METHODS.has(method.toUpperCase())) return true;
   const p = path.split('?')[0].replace(/\/+$/, '') || '/';
+  if (SAFE_METHODS.has(method.toUpperCase())) return !READ_ONLY_HIDDEN_READS.some((re) => re.test(p));
   return READ_ONLY_WRITE_ALLOWLIST.some((re) => re.test(p));
 }
 
 /** One structured audit line per request a read-only account makes. Carries the route template, never ids or query values. */
 export function readOnlyAuditLine(e: {
-  action: 'REVIEW_READ' | 'REVIEW_WRITE_REFUSED';
+  action: 'REVIEW_READ' | 'REVIEW_READ_REFUSED' | 'REVIEW_WRITE_REFUSED';
   actor: string;
   tenantId: string;
   method: string;
@@ -107,7 +123,7 @@ export class ReadOnlyAccessGate {
         this.cache.set(key, { locked, exp: now + ttl });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (SAFE_METHODS.has(method.toUpperCase())) {
+        if (readOnlyAllows(method, path) && SAFE_METHODS.has(method.toUpperCase())) {
           this.logger.warn(`read-only check failed (read allowed, not cached): ${msg}`);
           return;
         }
@@ -122,7 +138,7 @@ export class ReadOnlyAccessGate {
 
     const allowed = readOnlyAllows(method, path);
     (this.opts.writeLine ?? ((l: string) => this.logger.log(l)))(readOnlyAuditLine({
-      action: allowed ? 'REVIEW_READ' : 'REVIEW_WRITE_REFUSED',
+      action: allowed ? 'REVIEW_READ' : SAFE_METHODS.has(method.toUpperCase()) ? 'REVIEW_READ_REFUSED' : 'REVIEW_WRITE_REFUSED',
       actor: claims.userId,
       tenantId: claims.tenantId,
       method: method.toUpperCase(),
@@ -131,6 +147,9 @@ export class ReadOnlyAccessGate {
       at: new Date(now).toISOString(),
     }));
     if (!allowed) {
+      if (SAFE_METHODS.has(method.toUpperCase())) {
+        throw new ForbiddenException({ code: READ_ONLY_HIDDEN, message: 'A review account cannot open this.' });
+      }
       throw new ForbiddenException({ code: READ_ONLY_REFUSED, message: 'This account can only view. Nothing was changed.' });
     }
   }
