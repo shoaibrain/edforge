@@ -5,6 +5,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import type { NoticeAudienceEntity, NoticeEntity } from './notices.service';
+import { guardianMayReceive, studentIsCurrent } from '../messaging/family-recipients';
 
 /** One family member a notice reaches: a guardian or a portal student, with the students that bring them in. */
 export interface NoticeFamilyMember {
@@ -21,8 +22,10 @@ const fullName = (first?: string, last?: string) => [first, last].filter(Boolean
 /**
  * The families a notice reaches, by the rule the notice board uses to show it:
  * no filter is every student; a grade, classroom, tag or group filter is any of
- * them. The publish announcement and the readers report both read it here, so
- * "who was told" and "who has not read" are the same people.
+ * them, and only the people the family-message rule allows
+ * (`messaging/family-recipients.ts`). The publish announcement and the readers
+ * report both read it here, so "who was told" and "who has not read" are the
+ * same people.
  */
 export class NoticeAudienceResolver {
   constructor(
@@ -75,13 +78,13 @@ export class NoticeAudienceResolver {
       out.set(party, m);
     };
     for (const s of students) {
-      if (s.status === 'inactive') continue;
+      if (!studentIsCurrent(s, n.schoolId)) continue;
       const reached = !filtered
         || targeted.has(s.studentId) || inSections.has(s.studentId)
         || (!!n.gradeLevels && !!s.currentGradeLevel && n.gradeLevels.includes(s.currentGradeLevel));
       if (!reached) continue;
       const child = { studentId: s.studentId, name: fullName(s.firstName, s.lastName) };
-      for (const g of s.guardians ?? []) if (g.userId) add(`guardian:${g.userId}`, 'guardian', g.userId, fullName(g.firstName, g.lastName), child);
+      for (const g of s.guardians ?? []) if (guardianMayReceive(g)) add(`guardian:${g.userId}`, 'guardian', g.userId, fullName(g.firstName, g.lastName), child);
       if (s.portalUserId) add(`student:${s.studentId}`, 'student', s.portalUserId, child.name, child);
     }
     return [...out.values()].sort((a, b) => (a.party < b.party ? -1 : a.party > b.party ? 1 : 0));

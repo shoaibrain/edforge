@@ -46,6 +46,7 @@
  */
 
 import type { LocationFix } from '@aibrains/shared-types';
+import { guardianRecipients, type FamilyStudent } from '../messaging/family-recipients';
 
 export const BusKeys = {
   consent: (schoolId: string, staffId: string) => `TRANSPORT_LOC_CONSENT#${schoolId}#${staffId}`,
@@ -137,7 +138,7 @@ export function stopsNear<S extends { stopId: string; latitude?: number; longitu
     && distanceMeters(fix, { latitude: s.latitude, longitude: s.longitude }) <= NEAR_STOP_METERS);
 }
 
-/** Party keys of the guardians who get a child's bus alerts: linked to a portal user, with no contact restriction. */
-export function alertGuardians(student: { guardians?: Array<{ userId?: string; contactRestricted?: boolean }> }): string[] {
-  return [...new Set((student.guardians ?? []).filter((g) => g.userId && !g.contactRestricted).map((g) => `guardian:${g.userId}`))];
+/** Party keys of the guardians who get a child's bus alerts, by the family-message rule. */
+export function alertGuardians(student: FamilyStudent, schoolId?: string): string[] {
+  return guardianRecipients(student, schoolId);
 }

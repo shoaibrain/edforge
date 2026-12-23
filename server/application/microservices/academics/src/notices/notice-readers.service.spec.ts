@@ -101,6 +101,19 @@ describe('NoticeReadersService (#2369)', () => {
     expect(out).not.toHaveProperty('remindedToday');
   });
 
+  it('leaves restricted guardians and families of students who left out of the audience and the reminder', async () => {
+    const { svc, ddb, systemMessages } = setup(principal);
+    ddb.queryGSI.mockResolvedValue({ items: [
+      { ...students[1], guardians: [{ userId: uid(1), firstName: 'Maya', lastName: 'Ortiz' }, { userId: uid(2), firstName: 'Tom', lastName: 'Ruiz', contactRestricted: true }] },
+      { studentId: sid(4), firstName: 'Ben', lastName: 'Lee', status: 'withdrawn', portalUserId: uid(5), guardians: [{ userId: uid(4), firstName: 'Kim', lastName: 'Lee' }] },
+    ] });
+    const out = await svc.readers(SCHOOL, NOTICE, ctx('Principal'));
+    expect(out.notRead.map((p) => p.party).sort()).toEqual([`guardian:${uid(1)}`, `student:${sid(2)}`]);
+    expect(out.audienceCount).toBe(2);
+    await svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW);
+    expect(systemMessages.send.mock.calls.flatMap((c) => c[1].recipients).sort()).toEqual([`guardian:${uid(1)}`, `student:${sid(2)}`]);
+  });
+
   it('counts the same families the publish announcement tells', async () => {
     const { svc, announcer, systemMessages } = setup(principal);
     const out = await svc.readers(SCHOOL, NOTICE, ctx('Principal'));
