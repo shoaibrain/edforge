@@ -158,6 +158,18 @@ describe('AbsenceTextsService.send', () => {
     expect(await outboxCount({ whatsapp: true }, 'off')).toBe(0);
   });
 
+  it.each(['on', 'off'])('charges nothing for a WhatsApp send to a family with SMS consent, wallet %s: there is no SMS provider', async (wallet) => {
+    const consent = await grantedConsent(1);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadAbsenceTexts: 'on', acadWhatsappQueue: 'on', acadSmsWallet: wallet, smsPricePaisaPerSegment: '120' } });
+    const b = build({ students: [student(1)], attendance: [absent(1)], consents: [consent] });
+    const res = await b.svc.send(body([1], { whatsapp: true }), ctx);
+    expect(res.recipients[0]).toMatchObject({ channel: 'sms', status: 'not_sent', reason: 'channel_unavailable' });
+    const [, , items, events] = b.audit.commit.mock.calls[0];
+    expect(items.map((i: any) => i.Put?.Item?.entityType ?? Object.keys(i)[0])).toEqual(['MESSAGE_SEND', 'OUTBOX']);
+    expect(events[0].after.smsCharge).toBeUndefined();
+    expect(b.ddb.getItem.mock.calls.some(([, , key]: [unknown, unknown, string]) => key.startsWith('SMS_WALLET'))).toBe(false);
+  });
+
   it('a retry with the same requestId returns the first send', async () => {
     flags('on');
     const sendId = sendIdFor('t', SCHOOL, 'guardian_absence', REQ);
