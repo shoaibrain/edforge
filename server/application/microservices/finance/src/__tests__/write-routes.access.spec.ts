@@ -14,8 +14,8 @@ import { RefundsController } from '../refunds/refunds.controller';
 
 const CONTROLLERS = [DiscountRulesController, FeeStructuresController, CreditNotesController, RefundsController];
 
-/** VicePrincipal's default billing grant is view, create, edit (identity role-assignment.entity). */
-const VP_ACTIONS = new Set(['view', 'create', 'edit']);
+/** VicePrincipal's default billing grant is view only (identity role-assignment.entity, #2441). */
+const VP_ACTIONS = new Set(['view']);
 
 const writeRoutes = CONTROLLERS.flatMap((controller) =>
   routesOf(controller)

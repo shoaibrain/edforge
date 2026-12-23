@@ -39,6 +39,7 @@ export const abacSchoolRoleSchema = z.enum([
   'Staff',
   'Counselor',
   'Nurse',
+  'TransportCrew',
   'Student',
   'Parent',
 ]);
