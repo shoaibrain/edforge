@@ -56,10 +56,10 @@ export interface IncidentRow {
   kind: IncidentKind;
   status: IncidentStatus;
   occurredAt: string;
-  location?: string;
+  location?: string | null;
   summary: string;
-  whatWasDone?: string;
-  howTheyAreNow?: string;
+  whatWasDone?: string | null;
+  howTheyAreNow?: string | null;
   studentIds: string[];
   reportedBy: IncidentActor;
   reportedAt: string;

@@ -46,10 +46,11 @@ export const INCIDENT_EDITABLE_FIELDS = ['occurredAt', 'location', 'summary', 'w
 export const updateIncidentSchema = z.object({
   schoolId: uuid,
   occurredAt: isoDateTime.optional(),
-  location: text(200).optional(),
+  /** `null` clears the line; so for `whatWasDone` and `howTheyAreNow`. */
+  location: text(200).nullable().optional(),
   summary: text(4000).optional(),
-  whatWasDone: text(2000).optional(),
-  howTheyAreNow: text(2000).optional(),
+  whatWasDone: text(2000).nullable().optional(),
+  howTheyAreNow: text(2000).nullable().optional(),
   students: incidentStudentsSchema.optional(),
 }).strict().refine((v) => INCIDENT_EDITABLE_FIELDS.some((f) => v[f] !== undefined), {
   message: 'Change at least one field',

@@ -1,8 +1,10 @@
 import { Logger } from '@nestjs/common';
+import { ZodValidationPipe } from 'nestjs-zod';
 import { PERMISSION_KEY } from '@app/auth';
 import { IncidentsController } from './incidents.controller';
 import { IncidentsService } from './incidents.service';
 import { IncidentKeys, type IncidentRow } from './incident-rules';
+import { UpdateIncidentDto } from './incident.dto';
 import type { DataScope } from '../common/services/data-scope.service';
 import type { RequestContext } from '../common/entities';
 
@@ -406,6 +408,37 @@ describe('IncidentsService (#2419)', () => {
       expect(list.items[0]).not.toHaveProperty('notes');
       const nurse = await service.list({ schoolId: SCHOOL }, ctx('Nurse'));
       expect(nurse.items.map((i) => i.incidentId)).toEqual([OTHERS]);
+    });
+  });
+
+  describe('clearing a line of text', () => {
+    const body = (patch: Record<string, unknown>) =>
+      new ZodValidationPipe().transform({ schoolId: SCHOOL, ...patch }, { type: 'body', metatype: UpdateIncidentDto }) as UpdateIncidentDto;
+    const filled = () => seededIncident({ whatWasDone: WHAT_DONE, howTheyAreNow: HOW_NOW }) as unknown as Record<string, unknown>;
+
+    it.each(['location', 'whatWasDone', 'howTheyAreNow'] as const)('lets the reporter clear %s, and audits the field name only', async (field) => {
+      const { service, store, audit, put } = setup();
+      put(filled());
+      const cleared = await service.update(SEEDED, body({ [field]: null }), ctx('Teacher'));
+      expect(cleared[field]).toBeNull();
+      expect(cleared.summary).toBe(SUMMARY);
+      expect(store.get(IncidentKeys.incident(SCHOOL, SEEDED))?.[field]).toBeNull();
+      const event = audit.commit.mock.calls[0][3][0];
+      expect(event).toMatchObject({ action: 'INCIDENT_EDITED', after: { fields: [field] } });
+      for (const t of FREE_TEXT) expect(JSON.stringify(event)).not.toContain(t);
+    });
+
+    it('answers 400 to a null summary', () => {
+      expect(() => body({ summary: null })).toThrow(expect.objectContaining({ status: 400 }));
+    });
+
+    it('still refuses anyone but the reporter, and a closed incident', async () => {
+      const { service, put, audit } = setup();
+      put(filled());
+      await expect(service.update(SEEDED, body({ location: null }), ctx('Principal'))).rejects.toMatchObject({ response: { code: 'INCIDENT_EDIT_NOT_ALLOWED' } });
+      put(seededIncident({ status: 'closed', closedAt: '2026-12-21T00:00:00.000Z' }) as unknown as Record<string, unknown>);
+      await expect(service.update(SEEDED, body({ location: null }), ctx('Teacher'))).rejects.toMatchObject({ response: { code: 'INCIDENT_CLOSED' } });
+      expect(audit.commit).not.toHaveBeenCalled();
     });
   });
 
