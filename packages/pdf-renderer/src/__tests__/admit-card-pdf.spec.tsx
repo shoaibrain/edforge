@@ -37,4 +37,10 @@ describe('AdmitCardPdf', () => {
     expect(pages(await render({ cards: [card(1, { name: 'सीता राई' })] }, { labelLanguages: ['ne'] }))).toBe(1);
     expect(pages(await render({ instructions: ['Wear the school uniform.'] }, { dateFormat: 'gregorian' }))).toBe(1);
   }, 30_000);
+
+  it('cards with a check code keep two to a page at the half-page paper limit (#2386)', async () => {
+    const verifyUrl = 'https://check.example.test/verify/AbCdEf0123456789';
+    const withCode = [card(1, { verifyUrl, cardNumber: 'A1B2C3D4' }), card(2, { verifyUrl, cardNumber: 'E5F6A7B8' })];
+    expect(pages(await render({ papers: papers(ADMIT_CARD_PAPERS_PER_HALF_PAGE), cards: withCode }))).toBe(1);
+  }, 30_000);
 });

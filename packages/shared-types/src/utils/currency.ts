@@ -16,7 +16,7 @@ export interface CurrencyFormatOpts {
   decimals?: number;
   /** Compact mode: "NPR 4.9L", "$150K" */
   compact?: boolean;
-  /** Short mode: "NPR 1.5 lakh", "USD 150,000" */
+  /** Short mode: "NPR 1.5 lakh", "$150,000" */
   short?: boolean;
 }
 
@@ -29,6 +29,12 @@ interface CurrencyMeta {
   symbol: string;
   symbolNative?: string;
   grouping: GroupingStyle;
+  /**
+   * English convention for sign-style symbols: no space between symbol and
+   * amount, minus before the symbol ("$143,280.00", "-$500.00"). Code-style
+   * symbols (NPR, INR, unknown codes) keep "NPR 1,50,000.00" / "NPR -500.00".
+   */
+  tight?: boolean;
 }
 
 // ============================================================================
@@ -38,11 +44,11 @@ interface CurrencyMeta {
 const CURRENCY_META: Record<string, CurrencyMeta> = {
   NPR: { code: 'NPR', symbol: 'NPR', symbolNative: 'रू', grouping: 'south_asian' },
   INR: { code: 'INR', symbol: 'INR', symbolNative: '₹', grouping: 'south_asian' },
-  USD: { code: 'USD', symbol: '$', grouping: 'western' },
-  EUR: { code: 'EUR', symbol: '€', grouping: 'western' },
-  GBP: { code: 'GBP', symbol: '£', grouping: 'western' },
-  CAD: { code: 'CAD', symbol: 'CA$', grouping: 'western' },
-  AUD: { code: 'AUD', symbol: 'A$', grouping: 'western' },
+  USD: { code: 'USD', symbol: '$', grouping: 'western', tight: true },
+  EUR: { code: 'EUR', symbol: '€', grouping: 'western', tight: true },
+  GBP: { code: 'GBP', symbol: '£', grouping: 'western', tight: true },
+  CAD: { code: 'CAD', symbol: 'CA$', grouping: 'western', tight: true },
+  AUD: { code: 'AUD', symbol: 'A$', grouping: 'western', tight: true },
 };
 
 // ============================================================================
@@ -103,10 +109,10 @@ function shortSouthAsian(amount: number, symbol: string): string {
 }
 
 /** Short format for Western: uses standard grouping, no decimals */
-function shortWestern(amount: number, symbol: string): string {
+function shortWestern(amount: number, symbol: string, tight: boolean): string {
   const abs = Math.abs(amount);
   const sign = amount < 0 ? '-' : '';
-  return `${sign}${symbol} ${groupWestern(Math.round(abs).toString())}`;
+  return `${sign}${symbol}${tight ? '' : ' '}${groupWestern(Math.round(abs).toString())}`;
 }
 
 // ============================================================================
@@ -128,7 +134,9 @@ function shortWestern(amount: number, symbol: string): string {
  *   formatCurrency(0, 'NPR')           → "NPR 0.00"
  *   formatCurrency(150000, 'NPR')      → "NPR 1,50,000.00"
  *   formatCurrency(-500, 'NPR')        → "NPR -500.00"
- *   formatCurrency(1234567, 'USD')      → "$ 1,234,567.00"
+ *   formatCurrency(1234567, 'USD')     → "$1,234,567.00"
+ *   formatCurrency(-500, 'USD')        → "-$500.00"
+ *   formatCurrency(143280, 'GBP')      → "£143,280.00"
  *   formatCurrency(1234567, 'INR')      → "INR 12,34,567.00"
  */
 export function formatCurrency(
@@ -156,11 +164,11 @@ export function formatCurrency(
       : compactWestern(safeAmount, displaySymbol);
   }
 
-  // Short mode: "NPR 1.5 lakh", "USD 150,000"
+  // Short mode: "NPR 1.5 lakh", "$150,000"
   if (short) {
     return grouping === 'south_asian'
       ? shortSouthAsian(safeAmount, displaySymbol)
-      : shortWestern(safeAmount, displaySymbol);
+      : shortWestern(safeAmount, displaySymbol, meta?.tight === true && displaySymbol === meta.symbol);
   }
 
   const isNegative = safeAmount < 0;
@@ -181,9 +189,7 @@ export function formatCurrency(
     );
   }
 
-  if (isNegative) formatted = `-${formatted}`;
-
-  if (!showSymbol) return formatted;
+  if (!showSymbol) return isNegative ? `-${formatted}` : formatted;
 
   // Pick display symbol
   let symbol: string;
@@ -193,7 +199,10 @@ export function formatCurrency(
     symbol = meta?.symbol ?? currency;
   }
 
-  return `${symbol} ${formatted}`;
+  if (meta?.tight && symbol === meta.symbol) {
+    return `${isNegative ? '-' : ''}${symbol}${formatted}`;
+  }
+  return `${symbol} ${isNegative ? '-' : ''}${formatted}`;
 }
 
 /**

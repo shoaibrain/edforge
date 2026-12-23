@@ -918,6 +918,18 @@ export class SectionAttendanceService {
     this.logger.debug(`getStudentSectionAttendance: entry, studentId=${studentId}, sectionId=${sectionId || 'all'}, startDate=${startDate || 'none'}, endDate=${endDate || 'none'}`);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
+    // Row-level security, always: without a schoolId the student's own school is the scope.
+    let school = schoolId || undefined;
+    if (!school) {
+      const student = await this.dynamoDBClient.getItem<{ primarySchoolId?: string }>(client, context.tenantId, EntityKeyBuilder.student(studentId));
+      school = student?.primarySchoolId || undefined;
+      if (!school) return [];
+    }
+    const scope = await this.dataScopeService.resolveScope(context.userId, school, context);
+    if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
+      return [];
+    }
+
     // Use GSI2 for student-centric query
     const gsi2pk = GSIKeyBuilder.attendanceStudent(context.tenantId, studentId);
     let items: SectionAttendance[];
@@ -945,13 +957,9 @@ export class SectionAttendanceService {
     if (sectionId) {
       items = items.filter(item => item.sectionId === sectionId);
     }
-
-    // Data scope filter
-    if (schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
-      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
-        return [];
-      }
+    // The scope was checked at one school, so only that school's records go back.
+    if (context.role !== 'TenantAdmin') {
+      items = items.filter(item => item.schoolId === school);
     }
 
     this.logger.debug(`getStudentSectionAttendance: returning ${items.length} records`);

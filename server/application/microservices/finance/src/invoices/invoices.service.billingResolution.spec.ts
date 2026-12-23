@@ -1369,6 +1369,94 @@ describe('Wave 2C — #553 structured DUPLICATE_ONE_TIME, #554 unpriceableCount,
   });
 });
 
+describe('the invoice reads behind billing count only the billing school (review of #2509)', () => {
+  const OTHER = 'other-school-uuid';
+
+  it('billable-fees: the school\'s own invoice shows as billed, another school\'s does not', async () => {
+    const own = harness({ invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-own', schoolId: SCHOOL_ID, billingPeriod: 'First Term', fees: ['fs-tuition'] })] } });
+    const ownFees = await own.service.getBillableFees(SCHOOL_ID, S2, { academicYear: '2083', billingPeriod: 'First Term' }, ctx);
+    expect(ownFees.fees.find(f => f.feeStructureId === 'fs-tuition')?.billed).toMatchObject({ invoiceId: 'inv-own' });
+
+    const other = harness({ invoices: { [S2]: [invoice(S2, { invoiceId: 'inv-other', schoolId: OTHER, billingPeriod: 'First Term', fees: ['fs-tuition'] })] } });
+    const otherFees = await other.service.getBillableFees(SCHOOL_ID, S2, { academicYear: '2083', billingPeriod: 'First Term' }, ctx);
+    expect(otherFees.fees.find(f => f.feeStructureId === 'fs-tuition')).not.toHaveProperty('billed');
+  });
+
+  it('single generate: a one-time fee billed at this school blocks, at another school it does not', async () => {
+    const body = dto({ feeStructureIds: ['fs-admission'] });
+    const own = harness({ invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-own', schoolId: SCHOOL_ID, billingPeriod: 'Admission', fees: ['fs-admission'] })] } });
+    expect((await own.service.previewInvoice(SCHOOL_ID, body, ctx)).blockers).toEqual([
+      expect.objectContaining({ code: 'DUPLICATE_ONE_TIME', invoiceId: 'inv-own' }),
+    ]);
+
+    const other = harness({ invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-other', schoolId: OTHER, billingPeriod: 'Admission', fees: ['fs-admission'] })] } });
+    expect((await other.service.previewInvoice(SCHOOL_ID, body, ctx)).blockers).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'DUPLICATE_ONE_TIME' })]),
+    );
+  });
+
+  it('single generate period duplicate: with invoices at both schools, the billing school\'s own one comes back', async () => {
+    const h = harness({ invoices: { [S1]: [
+      invoice(S1, { invoiceId: 'inv-other', schoolId: OTHER, billingPeriod: 'First Term', fees: ['fs-tuition'] }),
+      invoice(S1, { invoiceId: 'inv-own', schoolId: SCHOOL_ID, billingPeriod: 'First Term', fees: ['fs-tuition'] }),
+    ] } });
+    await expect(h.service.findDuplicateInvoice(SCHOOL_ID, S1, ['fs-tuition'], 'First Term', ctx)).resolves.toMatchObject({ invoiceId: 'inv-own' });
+
+    const onlyOther = harness({ invoices: { [S1]: [invoice(S1, { invoiceId: 'inv-other', schoolId: OTHER, billingPeriod: 'First Term', fees: ['fs-tuition'] })] } });
+    await expect(onlyOther.service.findDuplicateInvoice(SCHOOL_ID, S1, ['fs-tuition'], 'First Term', ctx)).resolves.toBeNull();
+  });
+
+  it('single generate: nobody is billed twice for a period, including against an older invoice with no school saved', async () => {
+    const body = dto();
+    const row = (invoiceId: string, schoolId?: string) => invoice(S1, { invoiceId, ...(schoolId ? { schoolId } : {}), billingPeriod: 'First Term', fees: ['fs-tuition'] });
+    for (const [label, existing] of [['own school', row('inv-own', SCHOOL_ID)], ['no school saved', row('inv-legacy')]] as const) {
+      const h = harness({ invoices: { [S1]: [existing] } });
+      expect(existing.schoolId).toBe(label === 'own school' ? SCHOOL_ID : undefined);
+      expect((await h.service.previewInvoice(SCHOOL_ID, body, ctx)).blockers).toEqual([
+        expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: existing.invoiceId }),
+      ]);
+      await expect(h.service.generate(SCHOOL_ID, body, ctx)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'DUPLICATE_PERIOD', invoiceId: existing.invoiceId }),
+      });
+    }
+
+    const other = harness({ invoices: { [S1]: [row('inv-other', OTHER)] } });
+    expect((await other.service.previewInvoice(SCHOOL_ID, body, ctx)).blockers).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'DUPLICATE_PERIOD' })]),
+    );
+  });
+
+  it('bulk worker agreement chain: a fee priced by an earlier agreement at this school is refused, at another school it is not', async () => {
+    const body = { ...dto({ feeStructureIds: ['fs-tuition'] }), preAllocatedInvoiceNumber: 'INV-1', cachedSchoolName: 'S', cachedCurrency: 'NPR' };
+    const row = (invoiceId: string, schoolId: string) => invoice(S1, {
+      invoiceId, schoolId, billingPeriod: 'First Term', agreementChainId: 'agr-old', fees: [],
+      lineItems: [{ feeStructureId: 'synthetic', agreementId: 'agr-old', suppressedFeeStructureIds: ['fs-tuition'] }],
+    });
+    const own = harness({ invoices: { [S1]: [row('inv-own', SCHOOL_ID)] } });
+    await expect(own.service.generateForBulkWorker(SCHOOL_ID, body, ctx)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'FEE_PRICED_BY_AGREEMENT', invoiceId: 'inv-own' }),
+    });
+
+    const other = harness({ invoices: { [S1]: [row('inv-other', OTHER)] } });
+    await expect(other.service.generateForBulkWorker(SCHOOL_ID, body, ctx)).resolves.toBeDefined();
+  });
+
+  it('agreement chain: a fee priced by an earlier agreement at this school blocks, at another school it does not', async () => {
+    const body = dto({ feeStructureIds: ['fs-tuition'] });
+    const row = (invoiceId: string, schoolId: string) => invoice(S1, {
+      invoiceId, schoolId, billingPeriod: 'First Term', agreementChainId: 'agr-old', fees: [],
+      lineItems: [{ feeStructureId: 'synthetic', agreementId: 'agr-old', suppressedFeeStructureIds: ['fs-tuition'] }],
+    });
+    const own = harness({ invoices: { [S1]: [row('inv-own', SCHOOL_ID)] } });
+    const ownPreview = await own.service.previewInvoice(SCHOOL_ID, body, ctx);
+    expect(ownPreview.blockers).toEqual(expect.arrayContaining([expect.objectContaining({ invoiceId: 'inv-own' })]));
+
+    const other = harness({ invoices: { [S1]: [row('inv-other', OTHER)] } });
+    const otherPreview = await other.service.previewInvoice(SCHOOL_ID, body, ctx);
+    expect(otherPreview.blockers).not.toEqual(expect.arrayContaining([expect.objectContaining({ invoiceId: 'inv-other' })]));
+  });
+});
+
 // Finance switches refuse when the flag store has never been read; these specs run on an empty, known store.
 const savedFinanceFlags = process.env.CORE_FLAGS_JSON;
 beforeAll(() => { process.env.CORE_FLAGS_JSON = JSON.stringify({ finance: {} }); });

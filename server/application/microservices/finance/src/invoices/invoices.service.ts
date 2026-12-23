@@ -2355,7 +2355,7 @@ export class InvoicesService {
     const checkOneTimeAndAnnual = !opts.duplicatesChecked;
     const checkDuplicates = !dto.enrollmentId && !opts.duplicatesChecked;
     let scanned: Promise<InvoiceEntity[]> | undefined;
-    const studentInvoices = (): Promise<InvoiceEntity[]> => (scanned ??= this.scanStudentInvoices(dto.studentId, context));
+    const studentInvoices = (): Promise<InvoiceEntity[]> => (scanned ??= this.scanStudentInvoices(schoolId, dto.studentId, context));
 
     // 1c. Prevent duplicate one-time fee invoices (#553 structured blocker; #1553 runs on enrollment invoices too)
     if (checkOneTimeAndAnnual) {
@@ -3235,7 +3235,7 @@ export class InvoicesService {
       ? await this.readStudentEnrollmentType(schoolId, studentId, fees, query.academicYear, context)
       : null;
 
-    const invoices = await this.scanStudentInvoices(studentId, context);
+    const invoices = await this.scanStudentInvoices(schoolId, studentId, context);
     const families = await this.feeStructuresService.getFeeFamilies(schoolId, fees, context);
     // A termly fee reads ordinals as the school's terms, any other fee as quarters.
     const [rangeOf, termRangeOf] = query.billingPeriod
@@ -6698,6 +6698,7 @@ export class InvoicesService {
 
     const applicableFees = feeStructures.filter(fs => applicableFeeIds.includes(fs.feeStructureId));
     const duplicate = await this.findBulkDuplicate(
+      schoolId,
       studentId,
       applicableFees,
       {
@@ -7001,7 +7002,7 @@ export class InvoicesService {
     }
     const rangeOf = dto.billingPeriod ? await this.periodRangeResolver(schoolId, dto.academicYear, feeStructures, context) : undefined;
     const agreementInvoices = this.agreementResolver && dto.academicYear
-      ? otherChainAgreementInvoices(await this.scanStudentInvoices(dto.studentId, context), agreementPlan)
+      ? otherChainAgreementInvoices(await this.scanStudentInvoices(schoolId, dto.studentId, context), agreementPlan)
       : [];
     if (agreementInvoices.length > 0) {
       const pricedFee = findAgreementPricedFee(
@@ -7430,7 +7431,7 @@ export class InvoicesService {
    * any filtering) and silently double-generate.
    */
   async findDuplicateInvoice(
-    _schoolId: string,
+    schoolId: string,
     studentId: string,
     feeStructureIds: string[],
     billingPeriod: string | undefined,
@@ -7441,7 +7442,7 @@ export class InvoicesService {
   ): Promise<{ invoiceId: string; invoiceNumber: string; feeStructureIds: string[] } | null> {
     if (!billingPeriod) return null; // No billing period → no duplicate check
 
-    const invoices = await this.scanStudentInvoices(studentId, context);
+    const invoices = await this.scanStudentInvoices(schoolId, studentId, context);
     const duplicate = findPeriodDuplicate(invoices, feeStructureIds, billingPeriod, adHocLines, families, rangeOf);
     return duplicate
       ? {
@@ -7458,9 +7459,11 @@ export class InvoicesService {
     return localIsoDate(await Promise.resolve(this.identityClient?.getTenantTimezone?.(context)).catch(() => null) ?? null);
   }
 
-  private async scanStudentInvoices(studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {
+  /** The student index spans schools, so only the billing school's invoices count. */
+  private async scanStudentInvoices(schoolId: string, studentId: string, context: RequestContext): Promise<InvoiceEntity[]> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
-    return this.queryStudentInvoicesExhaustive(client, studentId, undefined, undefined, undefined, false, context);
+    const invoices = await this.queryStudentInvoicesExhaustive(client, studentId, undefined, undefined, undefined, false, context);
+    return invoices.filter(inv => !inv.schoolId || inv.schoolId === schoolId);
   }
 
   /**
@@ -7472,6 +7475,7 @@ export class InvoicesService {
    * under any id of its family (`families`). One scan answers all three.
    */
   async findBulkDuplicate(
+    schoolId: string,
     studentId: string,
     applicableFees: FeeStructureEntity[],
     dto: {
@@ -7492,7 +7496,7 @@ export class InvoicesService {
     const yearly = dto.academicYear && oneTimeIds.length + annualIds.length > 0;
     if (!dto.billingPeriod && !yearly) return null;
 
-    const invoices = await this.scanStudentInvoices(studentId, context);
+    const invoices = await this.scanStudentInvoices(schoolId, studentId, context);
     const period = findPeriodDuplicate(
       invoices,
       applicableFees.map(fs => fs.feeStructureId),
