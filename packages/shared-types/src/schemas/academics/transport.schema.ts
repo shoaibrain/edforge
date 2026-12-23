@@ -56,9 +56,13 @@ export const updateRouteSchema = z.object({
   version: z.number().int().min(1),
 }).strict();
 
-export const TRANSPORT_RIDER_WAYS = ['am', 'pm', 'both'] as const;
-export type TransportRiderWays = (typeof TRANSPORT_RIDER_WAYS)[number];
-export const TRANSPORT_RIDER_DIRECTIONS = ['am', 'pm'] as const;
+export const BUS_TRIP_DIRECTIONS = ['to_school', 'from_school'] as const;
+export type BusTripDirection = (typeof BUS_TRIP_DIRECTIONS)[number];
+
+const riderDirectionsSchema = z.array(z.enum(BUS_TRIP_DIRECTIONS)).min(1).max(2)
+  .refine((d) => new Set(d).size === d.length, { message: 'Each direction once' });
+const riderDaysSchema = z.array(z.number().int().min(0).max(6)).min(1).max(7)
+  .refine((d) => new Set(d).size === d.length, { message: 'Each day once' });
 
 export const assignTransportSchema = z.object({
   schoolId: uuid,
@@ -68,17 +72,16 @@ export const assignTransportSchema = z.object({
   dropStopId: z.string().min(1).max(40).optional(),
   /** Defaults to the school's today. */
   startsOn: isoDate.optional(),
-  /** #2437 (acadTransportRiderDays): morning, afternoon or both; defaults to both. */
-  ways: z.enum(TRANSPORT_RIDER_WAYS).optional(),
-  /** #2437: ISO weekdays, 1 Monday to 7 Sunday; absent means every school day. */
-  days: z.array(z.number().int().min(1).max(7)).min(1).max(7)
-    .refine((d) => new Set(d).size === d.length, { message: 'Each day once' }).optional(),
+  /** #2437 (acadTransportRiderDays): the trip directions the student rides; absent means both. */
+  directions: riderDirectionsSchema.optional(),
+  /** #2437: weekdays the student rides, 0 Sunday to 6 Saturday (as day routines count them); absent means every day. */
+  days: riderDaysSchema.optional(),
 }).strict();
 
-/** #2437: the riders of one way of the route, on one date's weekday. Both need acadTransportRiderDays. */
+/** #2437: the riders of one direction of the route, on one date's weekday. Both need acadTransportRiderDays. */
 export const transportRidersQuerySchema = z.object({
   schoolId: uuid,
-  direction: z.enum(TRANSPORT_RIDER_DIRECTIONS).optional(),
+  direction: z.enum(BUS_TRIP_DIRECTIONS).optional(),
   date: isoDate.optional(),
 });
 export type TransportRidersQueryDto = z.infer<typeof transportRidersQuerySchema>;
@@ -119,8 +122,13 @@ export const transportRouteResponseSchema = z.object({
   driverStaffId: z.string().optional(),
   feeStructureId: z.string().optional(),
   riderCount: z.number().int(),
-  /** #2437: riders each way; present only while acadTransportRiderDays is on. */
-  riderCounts: z.object({ am: z.number().int(), pm: z.number().int() }).optional(),
+  /** #2437 (only while acadTransportRiderDays is on): everyone assigned who rides each direction, on any day. */
+  ridersByDirection: z.object({ to_school: z.number().int(), from_school: z.number().int() }).optional(),
+  /**
+   * #2437: riders of each direction on each weekday (index 0 Sunday to 6 Saturday), counting everyone
+   * assigned; free seats on a date are the vehicle's seats less that weekday's count.
+   */
+  ridersByDay: z.object({ to_school: z.array(z.number().int()).length(7), from_school: z.array(z.number().int()).length(7) }).optional(),
   isActive: z.boolean(),
   ...stamp,
 });
@@ -133,7 +141,9 @@ export const transportAssignmentResponseSchema = z.object({
   pickupStopId: z.string(),
   dropStopId: z.string(),
   startsOn: z.string(),
-  ways: z.enum(TRANSPORT_RIDER_WAYS).optional(),
+  /** #2437: absent means both directions. */
+  directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).optional(),
+  /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
   days: z.array(z.number().int()).optional(),
   ...stamp,
 });
@@ -145,7 +155,9 @@ export const transportRiderSchema = z.object({
   pickupStopId: z.string(),
   dropStopId: z.string(),
   startsOn: z.string(),
-  ways: z.enum(TRANSPORT_RIDER_WAYS).optional(),
+  /** #2437: absent means both directions. */
+  directions: z.array(z.enum(BUS_TRIP_DIRECTIONS)).optional(),
+  /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
   days: z.array(z.number().int()).optional(),
 });
 export type TransportRiderDto = z.infer<typeof transportRiderSchema>;
@@ -158,8 +170,6 @@ export const transportRidersResponseSchema = z.object({ route: transportRouteRes
 
 /** The consent text a driver accepts; a new text gets a new version. */
 export const BUS_LOCATION_CONSENT_VERSION = 'bus-location-v1';
-export const BUS_TRIP_DIRECTIONS = ['to_school', 'from_school'] as const;
-export type BusTripDirection = (typeof BUS_TRIP_DIRECTIONS)[number];
 
 export const busSchoolQuerySchema = z.object({ schoolId: uuid });
 

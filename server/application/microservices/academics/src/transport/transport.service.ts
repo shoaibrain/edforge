@@ -11,7 +11,8 @@ import { FinanceFeeReader } from './finance-fee-reader';
 import { TransportFeesService, type TransportFeePeriod } from './transport-fees.service';
 import { dayBefore } from '../residential/residential-fees.service';
 import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
-import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, TransportRidersQueryDto, TransportRiderWays, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
+import { BUS_TRIP_DIRECTIONS } from '@aibrains/shared-types';
+import type { AssignTransportDto, BusTripDirection, CreateRouteDto, CreateVehicleDto, RouteStop, TransportRidersQueryDto, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -37,9 +38,12 @@ export interface TransportRoute extends Row {
   driverStaffId?: string;
   feeStructureId?: string;
   riderCount: number;
-  /** #2437: riders each way, kept once acadTransportRiderDays has written them; a route without them has every rider both ways. */
-  riderCountAm?: number;
-  riderCountPm?: number;
+  /**
+   * #2437: everyone assigned, by direction and by direction and weekday (0 Sunday), kept once
+   * acadTransportRiderDays has written them. A route without them has every rider on both directions every day.
+   */
+  ridersByDirection?: Record<BusTripDirection, number>;
+  ridersByDay?: Record<BusTripDirection, number[]>;
   isActive: boolean;
 }
 
@@ -50,18 +54,18 @@ export interface TransportAssignment extends Row {
   pickupStopId: string;
   dropStopId: string;
   startsOn: string;
-  /** #2437: absent means both ways. */
-  ways?: TransportRiderWays;
-  /** #2437: ISO weekdays; absent means every school day. */
+  /** #2437: absent means both directions. */
+  directions?: BusTripDirection[];
+  /** #2437: 0 Sunday to 6 Saturday; absent means every day. */
   days?: number[];
   /** The open fee period this assignment is billed under, when its route's fee is on (acadTransportFees). */
   fee?: { periodId: string; feeStructureId: string; from: string };
 }
 
-/** A route as read: the per-way counts as `riderCounts` while acadTransportRiderDays is on. */
-export type TransportRouteView = Omit<TransportRoute, 'riderCountAm' | 'riderCountPm'> & { riderCounts?: { am: number; pm: number } };
+/** #2437: which directions and weekdays a rider rides. */
+interface RiderPlan { directions?: BusTripDirection[]; days?: number[] }
 
-export interface TransportRider { studentId: string; routeId: string; pickupStopId: string; dropStopId: string; startsOn: string; ways?: TransportRiderWays; days?: number[] }
+export interface TransportRider extends RiderPlan { studentId: string; routeId: string; pickupStopId: string; dropStopId: string; startsOn: string }
 
 const PAGE = 500;
 
@@ -141,13 +145,13 @@ export class TransportService {
 
   // ── routes ──────────────────────────────────────────────────────────────
 
-  async routes(schoolId: string, context: RequestContext): Promise<{ items: TransportRouteView[] }> {
+  async routes(schoolId: string, context: RequestContext): Promise<{ items: TransportRoute[] }> {
     const client = await this.open(context);
     const [items, days] = await Promise.all([this.every<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId)), this.riderDaysOn(context)]);
     return { items: items.sort((a, b) => a.name.localeCompare(b.name)).map((r) => withCounts(r, days)) };
   }
 
-  async route(schoolId: string, routeId: string, context: RequestContext): Promise<TransportRouteView> {
+  async route(schoolId: string, routeId: string, context: RequestContext): Promise<TransportRoute> {
     const client = await this.open(context);
     const [route, days] = await Promise.all([this.loadRoute(client, schoolId, routeId, context), this.riderDaysOn(context)]);
     return withCounts(route, days);
@@ -202,7 +206,7 @@ export class TransportService {
   }
 
   /** The route's riders, ordered by pickup stop then student; a teacher sees only their own students. */
-  async riders(schoolId: string, routeId: string, context: RequestContext, query: Omit<TransportRidersQueryDto, 'schoolId'> = {}): Promise<{ route: TransportRouteView; items: TransportRider[] }> {
+  async riders(schoolId: string, routeId: string, context: RequestContext, query: Omit<TransportRidersQueryDto, 'schoolId'> = {}): Promise<{ route: TransportRoute; items: TransportRider[] }> {
     const client = await this.open(context);
     const days = await this.riderDaysOn(context);
     if ((query.direction || query.date) && !days) throw riderDaysDisabled();
@@ -212,11 +216,11 @@ export class TransportService {
       this.visibleStudents(schoolId, context),
     ]);
     const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
-    const weekday = query.date ? isoWeekday(query.date) : undefined;
+    const weekday = query.date ? new Date(`${query.date}T00:00:00Z`).getUTCDay() : undefined;
     return {
       route: withCounts(route, days),
       items: riders.filter((r) => visible(r.studentId)
-        && (!query.direction || ridesWay(r.ways, query.direction))
+        && (!query.direction || !r.directions || r.directions.includes(query.direction))
         && (weekday === undefined || !r.days || r.days.includes(weekday)))
         .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId)),
     };
@@ -243,7 +247,7 @@ export class TransportService {
     await this.studentInScope(schoolId, studentId, context);
     const client = await this.open(context);
     const daysOn = await this.riderDaysOn(context);
-    if ((body.ways || body.days) && !daysOn) throw riderDaysDisabled();
+    if ((body.directions || body.days) && !daysOn) throw riderDaysDisabled();
     const [route, current, today] = await Promise.all([
       this.loadRoute(client, schoolId, routeId, context),
       this.dynamoDb.getItem<TransportAssignment>(client, context.tenantId, TransportKeys.assignment(schoolId, studentId), true),
@@ -257,18 +261,18 @@ export class TransportService {
     const startsOn = body.startsOn ?? today;
     const seats = route.vehicleId ? (await this.loadVehicle(client, schoolId, route.vehicleId, context)).seats : undefined;
     const joining = current?.routeId !== routeId;
-    // With the switch off a full replace keeps the rider's stored ways and days.
-    const ways: TransportRiderWays | undefined = daysOn ? body.ways ?? 'both' : current?.ways;
-    const days = daysOn ? (body.days ? [...body.days].sort((a, b) => a - b) : undefined) : current?.days;
-    const plan = { ways, days };
+    // With the switch off a full replace keeps the rider's stored directions and days.
+    const directions = daysOn ? (body.directions?.length === 1 ? [...body.directions] : undefined) : current?.directions;
+    const days = daysOn ? (body.days && body.days.length < 7 ? [...body.days].sort((a, b) => a - b) : undefined) : current?.days;
+    const plan: RiderPlan = { ...(directions && { directions }), ...(days && { days }) };
     const billing = await this.billing(client, schoolId, studentId, route, current, joining, startsOn, context);
     const row: TransportAssignment = {
       tenantId: context.tenantId, entityKey: TransportKeys.assignment(schoolId, studentId), entityType: 'TRANSPORT_ASSIGN', schoolId, studentId,
-      routeId, pickupStopId, dropStopId, startsOn, ...(ways && { ways }), ...(days && { days }), ...(billing.fee && { fee: billing.fee }),
+      routeId, pickupStopId, dropStopId, startsOn, ...plan, ...(billing.fee && { fee: billing.fee }),
       ...(current ? { createdAt: current.createdAt, createdBy: current.createdBy, updatedAt: new Date().toISOString(), updatedBy: context.userId, version: current.version + 1 } : this.stamp(context)),
     };
     const rider: TransportRider & { tenantId: string; entityKey: string; entityType: string; schoolId: string } = {
-      tenantId: context.tenantId, entityKey: TransportKeys.rider(schoolId, routeId, studentId), entityType: 'TRANSPORT_RIDER', schoolId, studentId, routeId, pickupStopId, dropStopId, startsOn, ...(ways && { ways }), ...(days && { days }),
+      tenantId: context.tenantId, entityKey: TransportKeys.rider(schoolId, routeId, studentId), entityType: 'TRANSPORT_RIDER', schoolId, studentId, routeId, pickupStopId, dropStopId, startsOn, ...plan,
     };
     const items: TransactItem[] = [
       { Put: current
@@ -276,18 +280,18 @@ export class TransportService {
         : { TableName: this.table(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       { Put: { TableName: this.table(), Item: rider } },
     ];
-    const byWay = daysOn || route.riderCountAm !== undefined;
+    const byWay = daysOn || route.ridersByDirection !== undefined;
     let routeAt = -1;
     if (joining) {
-      routeAt = items.push(byWay ? this.countItem(context, route, 'join', ways, seats) : { Update: {
+      routeAt = items.push(byWay ? this.countItem(context, route, plan, undefined, seats) : { Update: {
         TableName: this.table(), Key: this.key(context, route.entityKey),
         UpdateExpression: 'ADD riderCount :one',
         ConditionExpression: seats === undefined ? 'isActive = :yes' : 'isActive = :yes AND riderCount < :seats',
         ExpressionAttributeValues: { ':one': 1, ':yes': true, ...(seats !== undefined && { ':seats': seats }) },
       } }) - 1;
       if (current) items.push(...(await this.leaveItems(client, context, schoolId, current)));
-    } else if (byWay && (current?.ways ?? 'both') !== (ways ?? 'both')) {
-      routeAt = items.push(this.countItem(context, route, 'ways', ways, seats, current?.ways)) - 1;
+    } else if (byWay && current && !samePlan(current, plan)) {
+      routeAt = items.push(this.countItem(context, route, plan, current, seats)) - 1;
     }
     const studentAt = items.push(this.studentRouteItem(context, studentId, routeId)) - 1;
     items.push(...billing.items);
@@ -296,7 +300,7 @@ export class TransportService {
         schoolId, action: current ? (joining ? 'transport.rider_moved' : 'transport.rider_stops_changed') : 'transport.rider_assigned',
         target: { type: 'transport_assignment', id: studentId },
         ...(current && { before: { routeId: current.routeId, pickupStopId: current.pickupStopId, dropStopId: current.dropStopId } }),
-        after: { routeId, pickupStopId, dropStopId, startsOn, ...(plan.ways && { ways: plan.ways }), ...(plan.days && { days: plan.days }), ...(billing.fee && { feeStructureId: billing.fee.feeStructureId }) },
+        after: { routeId, pickupStopId, dropStopId, startsOn, ...plan, ...(billing.fee && { feeStructureId: billing.fee.feeStructureId }) },
       }]);
     } catch (error) {
       if (failedAt(error, 0)) throw new ConflictException({ code: 'TRANSPORT_ASSIGNMENT_CHANGED', message: 'This student\'s transport changed meanwhile; read it again and retry', meta: { studentId } });
@@ -458,10 +462,10 @@ export class TransportService {
    */
   private async leaveItems(client: DynamoDBDocumentClient, context: RequestContext, schoolId: string, from: TransportAssignment): Promise<TransactItem[]> {
     const old = await this.dynamoDb.getItem<TransportRoute>(client, context.tenantId, TransportKeys.route(schoolId, from.routeId), true);
-    const byWay = old?.riderCountAm !== undefined;
+    const byWay = old?.ridersByDirection !== undefined;
     return [
       { Delete: { TableName: this.table(), Key: this.key(context, TransportKeys.rider(schoolId, from.routeId, from.studentId)) } },
-      ...((old?.riderCount ?? 0) > 0 && byWay ? [this.countItem(context, old!, 'leave', undefined, undefined, from.ways)] : []),
+      ...((old?.riderCount ?? 0) > 0 && byWay ? [this.countItem(context, old!, undefined, from)] : []),
       ...((old?.riderCount ?? 0) > 0 && !byWay ? [{ Update: {
         TableName: this.table(), Key: this.key(context, old!.entityKey),
         UpdateExpression: 'ADD riderCount :minus',
@@ -472,34 +476,46 @@ export class TransportService {
   }
 
   /**
-   * #2437: one write of a route's counts when a rider joins, leaves or changes
-   * ways on it. A route without per-way counts has every rider both ways, so
-   * they start from the total it was read with, under that condition. Seats are
-   * checked on each way the rider gains; a lowered count never goes below 0.
+   * #2437: one write of a route's counts when a rider joins it (`was` absent), leaves it (`plan`
+   * absent) or changes directions or days on it. A route without the counts has every rider on both
+   * directions every day, so they start from the total it was read with, under that condition. A seat
+   * is checked on each direction and weekday the rider gains: riders on different days share a seat.
    */
-  private countItem(context: RequestContext, route: TransportRoute, change: 'join' | 'leave' | 'ways', ways: TransportRiderWays | undefined, seats?: number, was?: TransportRiderWays): TransactItem {
-    const gain = change === 'leave' ? undefined : ways ?? 'both';
-    const lose = change === 'join' ? undefined : was ?? 'both';
-    const delta = (way: 'am' | 'pm') => (gain && ridesWay(gain, way) ? 1 : 0) - (lose && ridesWay(lose, way) ? 1 : 0);
-    const legacy = route.riderCountAm === undefined;
-    const now = { am: route.riderCountAm ?? route.riderCount, pm: route.riderCountPm ?? route.riderCount };
-    const next = { am: Math.max(0, now.am + delta('am')), pm: Math.max(0, now.pm + delta('pm')) };
-    const total = change === 'join' ? 1 : change === 'leave' ? -1 : 0;
+  private countItem(context: RequestContext, route: TransportRoute, plan: RiderPlan | undefined, was: RiderPlan | undefined, seats?: number): TransactItem {
+    const delta = (dir: BusTripDirection, day?: number) => (plan && rides(plan, dir, day) ? 1 : 0) - (was && rides(was, dir, day) ? 1 : 0);
+    const legacy = route.ridersByDirection === undefined;
+    const total = !was ? 1 : !plan ? -1 : 0;
+    const values: Record<string, unknown> = {};
     const conditions: string[] = [];
-    const values: Record<string, unknown> = { ':am': legacy ? next.am : next.am - now.am, ':pm': legacy ? next.pm : next.pm - now.pm };
-    if (change !== 'leave') { conditions.push('isActive = :yes'); values[':yes'] = true; }
-    if (change === 'leave') { conditions.push('riderCount > :zero'); values[':zero'] = 0; }
-    if (legacy) { conditions.push('attribute_not_exists(riderCountAm) AND riderCount = :read'); values[':read'] = route.riderCount; }
-    if (seats !== undefined) {
-      const fuller = (['am', 'pm'] as const).filter((way) => delta(way) > 0).map((way) => (legacy ? 'riderCount' : way === 'am' ? 'riderCountAm' : 'riderCountPm'));
-      for (const attr of new Set(fuller)) conditions.push(`${attr} < :seats`);
-      if (fuller.length) values[':seats'] = seats;
+    const sets: string[] = [];
+    if (plan) { conditions.push('isActive = :yes'); values[':yes'] = true; }
+    else { conditions.push('riderCount > :zero'); values[':zero'] = 0; }
+    const gains = BUS_TRIP_DIRECTIONS.flatMap((dir) => WEEKDAYS.filter((day) => delta(dir, day) > 0).map((day) => [dir, day] as const));
+    if (legacy) {
+      const after = (dir: BusTripDirection, day?: number) => Math.max(0, route.riderCount + delta(dir, day));
+      values[':byDir'] = Object.fromEntries(BUS_TRIP_DIRECTIONS.map((dir) => [dir, after(dir)]));
+      values[':byDay'] = Object.fromEntries(BUS_TRIP_DIRECTIONS.map((dir) => [dir, WEEKDAYS.map((day) => after(dir, day))]));
+      sets.push('ridersByDirection = :byDir', 'ridersByDay = :byDay');
+      conditions.push('attribute_not_exists(ridersByDirection) AND riderCount = :read');
+      values[':read'] = route.riderCount;
+      if (seats !== undefined && gains.length) conditions.push('riderCount < :seats');
+    } else {
+      const step = (path: string, d: number) => {
+        const v = d > 0 ? ':up' : ':down';
+        values[v] = d > 0 ? 1 : -1;
+        sets.push(`${path} = ${path} + ${v}`);
+      };
+      for (const dir of BUS_TRIP_DIRECTIONS) {
+        if (delta(dir)) step(`ridersByDirection.${dir}`, delta(dir));
+        for (const day of WEEKDAYS) if (delta(dir, day)) step(`ridersByDay.${dir}[${day}]`, delta(dir, day));
+      }
+      if (seats !== undefined) for (const [dir, day] of gains) conditions.push(`ridersByDay.${dir}[${day}] < :seats`);
     }
+    if (seats !== undefined && gains.length) values[':seats'] = seats;
     if (total) values[':total'] = total;
-    const add = [total ? 'riderCount :total' : '', legacy ? '' : 'riderCountAm :am, riderCountPm :pm'].filter(Boolean).join(', ');
     return { Update: {
       TableName: this.table(), Key: this.key(context, route.entityKey),
-      UpdateExpression: [legacy ? 'SET riderCountAm = :am, riderCountPm = :pm' : '', add && `ADD ${add}`].filter(Boolean).join(' '),
+      UpdateExpression: [sets.length ? `SET ${sets.join(', ')}` : '', total ? 'ADD riderCount :total' : ''].filter(Boolean).join(' '),
       ConditionExpression: conditions.join(' AND '),
       ExpressionAttributeValues: values,
     } };
@@ -639,26 +655,32 @@ function withFeeSync<T extends TransportAssignment>(row: T, periods: TransportFe
 }
 
 function riderDaysDisabled(): ConflictException {
-  return new ConflictException({ code: 'TRANSPORT_RIDER_DAYS_DISABLED', message: 'A rider\'s ways and days are not turned on for this school', meta: { flag: 'acadTransportRiderDays' } });
+  return new ConflictException({ code: 'TRANSPORT_RIDER_DAYS_DISABLED', message: 'A rider\'s directions and days are not turned on for this school', meta: { flag: 'acadTransportRiderDays' } });
 }
 
-/** Whether a rider with these ways rides that way; no ways stored means both. */
-export function ridesWay(ways: TransportRiderWays | undefined, way: 'am' | 'pm'): boolean {
-  return !ways || ways === 'both' || ways === way;
+const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6] as const;
+
+/** Whether the plan rides that direction, on that weekday when one is given; nothing stored means always. */
+function rides(plan: RiderPlan, dir: BusTripDirection, day?: number): boolean {
+  return (!plan.directions || plan.directions.includes(dir)) && (day === undefined || !plan.days || plan.days.includes(day));
 }
 
-/** 1 Monday to 7 Sunday, of an ISO date. */
-export function isoWeekday(date: string): number {
-  return new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+function samePlan(a: RiderPlan, b: RiderPlan): boolean {
+  return BUS_TRIP_DIRECTIONS.every((dir) => WEEKDAYS.every((day) => rides(a, dir, day) === rides(b, dir, day)));
 }
 
-/** The seats the route's riders take: its fuller way, or every rider on a route without per-way counts. */
+/** The seats the route's riders take: its fullest direction and weekday, or every rider on a route without the counts. */
 function seatsTaken(route: TransportRoute): number {
-  return route.riderCountAm === undefined ? route.riderCount : Math.max(route.riderCountAm, route.riderCountPm ?? route.riderCount);
+  return route.ridersByDay ? Math.max(0, ...BUS_TRIP_DIRECTIONS.flatMap((dir) => route.ridersByDay![dir])) : route.riderCount;
 }
 
-/** The route as read, with `riderCounts` while the switch is on and the internal per-way fields left out. */
-function withCounts(route: TransportRoute, on: boolean): TransportRouteView {
-  const { riderCountAm, riderCountPm, ...rest } = route;
-  return on ? { ...rest, riderCounts: { am: riderCountAm ?? route.riderCount, pm: riderCountPm ?? route.riderCount } } : rest;
+/** The route as read: the counts while the switch is on (every rider, every day, on a route without them), none while it is off. */
+function withCounts(route: TransportRoute, on: boolean): TransportRoute {
+  const { ridersByDirection, ridersByDay, ...rest } = route;
+  if (!on) return rest;
+  return {
+    ...rest,
+    ridersByDirection: ridersByDirection ?? { to_school: route.riderCount, from_school: route.riderCount },
+    ridersByDay: ridersByDay ?? { to_school: WEEKDAYS.map(() => route.riderCount), from_school: WEEKDAYS.map(() => route.riderCount) },
+  };
 }
