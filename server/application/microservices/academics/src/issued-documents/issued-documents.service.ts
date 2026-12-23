@@ -217,6 +217,7 @@ export class IssuedDocumentsService {
     // One id for every attempt: a retry re-renders over the same object key, so a clash leaves no extra file.
     const issuedDocumentId = randomUUID();
     const verifiable = await this.verify.docVerifyOn(context.tenantId);
+    const withCheck = verifiable && (await academicFlagOn('acadPaperCheckCodes', context.tenantId));
     let indexed = false;
     // A TC number typed in by hand can hold the next serial: skip past it rather than retrying the same one.
     let skip = 0;
@@ -231,7 +232,7 @@ export class IssuedDocumentsService {
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn, ...(body.documentType === 'grade_sheet' && body.resultCardId && { resultCardId: body.resultCardId }) }, issuedDocumentId, mark);
       if (mark) {
         // Indexed before the commit, so a paper that exists always verifies; an issue that fails removes it again.
-        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash, ...checkFields(student, serialNumber) });
+        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash, ...(withCheck && checkFields(student, serialNumber)) });
         indexed = true;
       }
       const isTc = body.documentType === 'transfer_certificate';
@@ -280,11 +281,12 @@ export class IssuedDocumentsService {
     const content: IssuedPaperContent = { ...original.content, duplicateNumber };
     const duplicateId = randomUUID();
     const mark = (await this.verify.docVerifyOn(context.tenantId)) ? await this.verify.mark(duplicateId, content) : undefined;
+    const withCheck = !!mark && (await academicFlagOn('acadPaperCheckCodes', context.tenantId));
     const doc = await this.store(schoolId, studentId, original.documentType, content, look, context, {
       serialNumber: original.serialNumber, issuedOn: original.issuedOn, duplicateOf: original.issuedDocumentId, duplicateNumber, reissueReason: body.reason,
     }, duplicateId, mark);
     if (mark) {
-      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash, ...checkFields(student, original.serialNumber) });
+      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash, ...(withCheck && checkFields(student, original.serialNumber)) });
     }
     const table = this.dynamoDb.getTableName();
     try {
