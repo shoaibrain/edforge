@@ -252,6 +252,32 @@ describe('RolesService — permission matrix', () => {
       expect(await permits('Counselor', 'billing', 'view')).toBe(false);
     });
 
+    it('VicePrincipal never acts on money: billing view only (#2441, rule 9)', async () => {
+      expect(await permits('VicePrincipal', 'billing', 'view')).toBe(true);
+      await expectAllDenied(['VicePrincipal'], 'billing', 'create');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'edit');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'manage');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'approve');
+      await expectAllDenied(['VicePrincipal'], 'billing', 'delete');
+    });
+
+    it('someone who is both VicePrincipal and Accountant has exactly the Accountant money rights: the VP role adds none (#2441, rule 9)', async () => {
+      const both = async (action: string) => {
+        mockDynamoDBClient.getItem.mockResolvedValue({ ...roleRow('VicePrincipal'), roles: ['VicePrincipal', 'Accountant'] });
+        const res = await service.checkPermission(
+          { resource: 'billing', action: action as CheckPermissionDto['action'], schoolId: 'school-1' },
+          userContext,
+        );
+        return res.allowed === true;
+      };
+      const actions = ['view', 'create', 'edit', 'manage', 'approve', 'delete'];
+      for (const action of actions) {
+        expect([action, await both(action)]).toEqual([action, await permits('Accountant', 'billing', action)]);
+      }
+      expect(await both('create')).toBe(true);
+      expect(await permits('VicePrincipal', 'billing', 'create')).toBe(false);
+    });
+
     // -------------------------------------------------------------------------
     // KNOWN DISCREPANCY (finding, not a desired state):
     // The Security Policies UI screenshot shows Principal → Grades → Delete ✗
