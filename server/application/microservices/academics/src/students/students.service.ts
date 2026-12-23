@@ -81,7 +81,7 @@ import { StudentIdService } from './student-id.service';
 import { IemisImportJobsService } from './iemis-import-jobs.service';
 import { DataScopeService, type DataScope } from '../common/services/data-scope.service';
 import { rosterMatchesSearch } from './student-search';
-import { seesFullContact } from './guardian-directory';
+import { primaryGuardianPhone, seesFullContact } from './guardian-directory';
 import { compareStudents, listFingerprint } from './student-list-order';
 import { buildStudentPresence, presenceUserIds, type StudentPresenceDto } from './student-presence';
 import { byConfidence, matchStudent, type MatchConfidence, type MatchReasonCode, type StudentMatch } from './student-matching';
@@ -134,6 +134,8 @@ function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListI
   });
   return { ...item, guardians };
 }
+
+type GuardianPhoneView = 'full' | 'masked' | undefined;
 
 /** Statuses of a student who has left the school. */
 const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
@@ -884,6 +886,11 @@ export class StudentsService {
       }
     }
     const pageLimit = clampLimit(limit);
+    const fullContact = seesFullContact(scope.role, context.role);
+    const phoneView: GuardianPhoneView = scope.type !== 'student' && (await academicFlagOn('acadStudentListPhone', context.tenantId))
+      ? (fullContact ? 'full' : 'masked')
+      : undefined;
+    const toItem = (s: Student) => this.toStudentListItem(s, scope.role, phoneView);
 
     let pageResult: PaginatedResult<StudentListItemDto>;
 
@@ -904,7 +911,7 @@ export class StudentsService {
       const next = offset + items.length;
       const hasMore = next < linked.length;
       pageResult = {
-        items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
+        items: items.map(s => withoutRestrictedPhoneFlags(toItem(s), s, context.userId)),
         lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
         hasMore,
         ...((filters?.sort || options.withTotal) && { total: linked.length }),
@@ -934,7 +941,7 @@ export class StudentsService {
       }
 
       const searchTerm = toSearchTerm(filters?.search);
-      const phones = seesFullContact(scope.role, context.role);
+      const phones = fullContact;
 
       if (filters?.sort || options.withTotal) {
         pageResult = await this.listWholeRoster(client, context, schoolId, gsi1pk, filterExpression, expressionValues, {
@@ -942,7 +949,7 @@ export class StudentsService {
           limit: pageLimit,
           filters: filters ?? {},
           match: (s) => (!scopeIds || scopeIds.has(s.studentId)) && (!searchTerm || rosterMatchesSearch(s, searchTerm, { phones })),
-          role: scope.role,
+          toItem,
         });
       } else {
         const exclusiveStartKey = decodeKey(lastEvaluatedKey, { expected: { tenantId: context.tenantId, gsi1pk }, keys: gsiKeyNames('GSI1') });
@@ -964,7 +971,7 @@ export class StudentsService {
             exclusiveStartKey
           );
           pageResult = {
-            items: result.items.map(s => this.toStudentListItem(s, scope.role)),
+            items: result.items.map(toItem),
             lastEvaluatedKey: result.lastEvaluatedKey,
             hasMore: result.hasMore,
           };
@@ -1001,7 +1008,7 @@ export class StudentsService {
           );
 
           pageResult = {
-            items: page.items.map(s => this.toStudentListItem(s, scope.role)),
+            items: page.items.map(toItem),
             lastEvaluatedKey: encodeKey(page.lastEvaluatedKey),
             hasMore: page.hasMore,
             partial: page.partial,
@@ -1411,7 +1418,7 @@ export class StudentsService {
       limit: number;
       filters: { gradeLevel?: string; status?: string; search?: string; sort?: StudentListSort; sectionId?: string; absentToday?: boolean; backToday?: boolean };
       match: (s: Student) => boolean;
-      role: string | undefined;
+      toItem: (s: Student) => StudentListItemDto;
     },
   ): Promise<PaginatedResult<StudentListItemDto>> {
     const { gradeLevel, status, search, sort } = opts.filters;
@@ -1439,7 +1446,7 @@ export class StudentsService {
     const next = offset + items.length;
     const hasMore = next < matched.length;
     return {
-      items: items.map(s => this.toStudentListItem(s, opts.role)),
+      items: items.map(opts.toItem),
       lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
       hasMore,
       total: matched.length,
@@ -3469,8 +3476,9 @@ export class StudentsService {
   /**
    * Convert to the slim list-item DTO (no guardian PII) for the LIST endpoint.
    */
-  private toStudentListItem(student: Student, scopeRole: string | undefined): StudentListItemDto {
-    return studentListItemForRole(student, scopeRole);
+  private toStudentListItem(student: Student, scopeRole: string | undefined, phoneView?: GuardianPhoneView): StudentListItemDto {
+    const item = studentListItemForRole(student, scopeRole);
+    return phoneView ? { ...item, ...primaryGuardianPhone(student, phoneView === 'full') } : item;
   }
 }
 
