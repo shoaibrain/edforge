@@ -18,7 +18,8 @@ import type { Course, CourseSection } from '../common/entities/course.entity';
 import type { Exam } from '../common/entities/exam.entity';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import type { ExamTimetableDto } from '../exams/exam-timetable';
-import { IssuedDocumentsService } from './issued-documents.service';
+import { IssuedDocumentsService, schoolToday } from './issued-documents.service';
+import { CardCheckService } from './card-check.service';
 import { IdCardsService, PRINTERS, studentName } from './id-cards.service';
 
 export interface AdmitCardsPdf {
@@ -36,6 +37,12 @@ export function papersForGrade(timetable: ExamTimetableDto, grade: string): Admi
   ].filter((p) => p.subject);
 }
 
+/** The card stands until the last paper's day; with any paper still undated it has no end yet. */
+export function lastSittingDay(papers: readonly AdmitCardPaper[]): string | undefined {
+  if (!papers.length || papers.some((p) => !p.date)) return undefined;
+  return papers.map((p) => p.date as string).sort().at(-1);
+}
+
 @Injectable()
 export class AdmitCardsService {
   private readonly logger = new Logger(AdmitCardsService.name);
@@ -47,6 +54,7 @@ export class AdmitCardsService {
     private readonly idCards: IdCardsService,
     private readonly documents: IssuedDocumentsService,
     private readonly exams: ExamProgressService,
+    private readonly checks: CardCheckService,
   ) {}
 
   async render(examId: string, query: AdmitCardsQueryDto, context: RequestContext): Promise<AdmitCardsPdf> {
@@ -104,14 +112,20 @@ export class AdmitCardsService {
       this.documents.look(schoolId, context, 'ADMIT_CARD'),
     ]);
     const className = section.sectionName?.trim() || [section.courseName, section.sectionNumber].filter(Boolean).join(' ');
+    const validUntil = lastSittingDay(papers);
+    const checks = await this.checks.issue(client, members.map((m) => ({ studentId: m.studentId, firstName: students.get(m.studentId)?.firstName, lastName: students.get(m.studentId)?.lastName })), {
+      kind: 'admit_card', schoolId, schoolName: look.branding.schoolName ?? '', issuedOn: schoolToday(look.timezone), scope: examId, ...(validUntil && { validUntil }),
+    }, context);
     const cards: AdmitCardData[] = members.map((m) => {
       const s = students.get(m.studentId);
+      const check = checks.get(m.studentId);
       return {
         name: (s && studentName(s)) || m.studentName?.trim() || m.studentNumber || m.studentId,
         studentNumber: s?.studentNumber ?? m.studentNumber,
         className,
         rollNumber: m.rollNumber,
         photoSrc: photos.get(m.studentId),
+        ...(check && { verifyUrl: check.verifyUrl, cardNumber: check.cardNumber }),
       };
     });
     const buffer = await renderAdmitCardPdf({
@@ -120,7 +134,7 @@ export class AdmitCardsService {
       branding: look.branding,
       settings: look.settings,
     });
-    this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'ADMIT_CARDS', schoolId, examId, sectionId, cards: cards.length, papers: papers.length, photos: photos.size, sizeBytes: buffer.length }));
+    this.logger.log(JSON.stringify({ event: 'pdf_generated', docType: 'ADMIT_CARDS', schoolId, examId, sectionId, cards: cards.length, papers: papers.length, photos: photos.size, checkCodes: checks.size, sizeBytes: buffer.length }));
     const slug = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
     return { buffer, fileName: `${slug(className) || 'classroom'}_${slug(exam.examName) || 'exam'}_admit-cards.pdf` };
   }
