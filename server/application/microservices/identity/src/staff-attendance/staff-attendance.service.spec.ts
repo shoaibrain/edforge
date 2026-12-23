@@ -15,6 +15,8 @@ type Build = {
   tenant?: Record<string, unknown> | null;
   staffIds?: string[];
   update?: jest.Mock;
+  stored?: unknown;
+  leave?: Array<Record<string, unknown>>;
 };
 
 /** 2026-11-27 in Kathmandu (UTC+5:45) begins at 2026-11-26T18:15:00Z. */
@@ -27,6 +29,7 @@ function build(opts: Build = {}) {
   const settings = opts.regional === null ? null : { regional: opts.regional ?? { defaultTimezone: 'Asia/Kathmandu' } };
   const tenant = opts.tenant === undefined ? { archetype: 'PABSON', country: 'NPL' } : opts.tenant;
   const rows: Record<string, unknown> = { 'SETTINGS#WORKSPACE': settings, METADATA: tenant };
+  if (opts.stored !== undefined) rows[StaffAttendanceKeys.day('sch', '2026-11-27')] = opts.stored;
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
     getItem: jest.fn().mockImplementation((_c, _t, key: string) => Promise.resolve(key in rows ? rows[key] : config)),
@@ -39,7 +42,14 @@ function build(opts: Build = {}) {
   const staffService = {
     schoolStaff: jest.fn().mockResolvedValue((opts.staffIds ?? [S1, S2]).map((staffId) => ({ staff: { staffId } }))),
   };
-  return { svc: new StaffAttendanceService(ddb as any, scope as any, staffService as any), ddb, scope, staffService };
+  // listSchoolLeave filters by status and date overlap itself; the fake does the same so the spec can hand it any rows.
+  const leaveService = {
+    listSchoolLeave: jest.fn().mockImplementation((_s, range: { from: string; to: string; status?: string }) => Promise.resolve({
+      items: (opts.leave ?? []).filter((l) => (!range.status || l.status === range.status) && (l.startDate as string) <= range.to && (l.endDate as string) >= range.from),
+      truncated: false,
+    })),
+  };
+  return { svc: new StaffAttendanceService(ddb as any, scope as any, staffService as any, leaveService as any), ddb, scope, staffService, leaveService };
 }
 
 describe('StaffAttendanceService', () => {
@@ -161,6 +171,83 @@ describe('StaffAttendanceService', () => {
       const boom = Object.assign(new Error('throttled'), { name: 'ProvisionedThroughputExceededException' });
       const { svc } = build({ update: jest.fn().mockRejectedValue(boom) });
       await expect(svc.markDay('sch', '2026-11-27', { entries }, admin, justAfter)).rejects.toBe(boom);
+    });
+  });
+  describe('markDay with acadStaffAttendanceLeaveCheck (#2429)', () => {
+    const setFlag = (value?: string) => {
+      if (value) process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { acadStaffAttendanceLeaveCheck: value } });
+      else delete process.env.CORE_FLAGS_JSON;
+    };
+    afterEach(() => setFlag());
+    const fullDay = { staffId: S1, status: 'approved', durationType: 'full_day', startDate: '2026-11-26', endDate: '2026-11-28' };
+    const day = '2026-11-27';
+
+    it('off: marks someone on approved leave present without reading leave', async () => {
+      setFlag();
+      const { svc, ddb, leaveService } = build({ leave: [fullDay] });
+      await expect(svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'present' }] }, admin, justAfter)).resolves.toBeDefined();
+      expect(leaveService.listSchoolLeave).not.toHaveBeenCalled();
+      expect(ddb.updateItem).toHaveBeenCalled();
+    });
+
+    it.each(['present', 'late', 'half_day'] as const)('on: refuses %s for someone on approved full-day leave, naming them', async (status) => {
+      setFlag('on');
+      const { svc, ddb, leaveService } = build({ leave: [fullDay] });
+      const err = await svc.markDay('sch', day, { entries: [{ staffId: S1, status }, { staffId: S2, status: 'present' }] }, admin, justAfter).catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'STAFF_ON_APPROVED_LEAVE', staffIds: [S1] }));
+      expect(leaveService.listSchoolLeave).toHaveBeenCalledWith('sch', { from: day, to: day, status: 'approved' }, admin);
+      expect(ddb.updateItem).not.toHaveBeenCalled();
+    });
+
+    it('on: a leave row without durationType counts as full day', async () => {
+      setFlag('on');
+      const legacy: Record<string, unknown> = { ...fullDay };
+      delete legacy.durationType;
+      const err = await build({ leave: [legacy] }).svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'present' }] }, admin, justAfter).catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+    });
+
+    it.each(['on_leave', 'absent'] as const)('on: allows %s for someone on approved leave, without reading leave', async (status) => {
+      setFlag('on');
+      const { svc, ddb, leaveService } = build({ leave: [fullDay] });
+      await expect(svc.markDay('sch', day, { entries: [{ staffId: S1, status }] }, admin, justAfter)).resolves.toBeDefined();
+      expect(leaveService.listSchoolLeave).not.toHaveBeenCalled();
+      expect(ddb.updateItem).toHaveBeenCalled();
+    });
+
+    it.each(['half_day_am', 'half_day_pm', 'hours'])('on: does not refuse present for approved %s leave', async (durationType) => {
+      setFlag('on');
+      const { svc } = build({ leave: [{ ...fullDay, durationType }] });
+      await expect(svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'present' }] }, admin, justAfter)).resolves.toBeDefined();
+    });
+
+    it.each(['pending', 'rejected', 'cancelled'])('on: does not refuse present for %s leave', async (status) => {
+      setFlag('on');
+      const { svc } = build({ leave: [{ ...fullDay, status }] });
+      await expect(svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'present' }] }, admin, justAfter)).resolves.toBeDefined();
+    });
+
+    it('on: an entry unchanged from the stored day is not refused, so the day can be re-saved', async () => {
+      setFlag('on');
+      const stored = { schoolId: 'sch', date: day, entries: [{ staffId: S1, status: 'present' }, { staffId: S2, status: 'absent' }], version: 2 };
+      const { svc, ddb, leaveService } = build({ leave: [fullDay], stored });
+      await expect(svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'present' }, { staffId: S2, status: 'present' }] }, admin, justAfter)).resolves.toBeDefined();
+      expect(ddb.updateItem).toHaveBeenCalled();
+      expect(leaveService.listSchoolLeave).toHaveBeenCalled();
+    });
+
+    it('on: a stored entry whose status changes to another at-work status is refused', async () => {
+      setFlag('on');
+      const stored = { schoolId: 'sch', date: day, entries: [{ staffId: S1, status: 'present' }], version: 2 };
+      const err = await build({ leave: [fullDay], stored }).svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'late' }] }, admin, justAfter).catch((e) => e);
+      expect(err.getResponse()).toEqual(expect.objectContaining({ code: 'STAFF_ON_APPROVED_LEAVE', staffIds: [S1] }));
+    });
+
+    it('on: leave on another date does not affect this day', async () => {
+      setFlag('on');
+      const { svc } = build({ leave: [{ ...fullDay, startDate: '2026-11-20', endDate: '2026-11-26' }] });
+      await expect(svc.markDay('sch', day, { entries: [{ staffId: S1, status: 'present' }] }, admin, justAfter)).resolves.toBeDefined();
     });
   });
 });
