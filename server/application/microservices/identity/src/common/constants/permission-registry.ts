@@ -219,6 +219,20 @@ export const PERMISSION_REGISTRY: PermissionDefinition[] = [
     category: 'academic',
   },
   {
+    // #2382 — copy a grade's courses and offerings from last session into the current one.
+    resource: 'course-copy',
+    actions: ['create'],
+    description: "Copy last year's courses and offerings into the current year",
+    category: 'academic',
+  },
+  {
+    // #2403 — the crew of one bus (aide): read their own trips, enter boarding scans.
+    resource: 'transport-crew',
+    actions: ['view', 'enter'],
+    description: 'Their own bus only: trips and boarding scans',
+    category: 'academic',
+  },
+  {
     resource: 'transport',
     actions: ['view', 'manage', 'edit'],
     description: 'School transport: vehicles and routes (manage), student pickup and drop assignments (edit)',

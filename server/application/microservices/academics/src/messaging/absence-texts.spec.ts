@@ -204,6 +204,17 @@ describe('templates and consents', () => {
     expect(await code(build({ template: null }).svc.template(SCHOOL, ctx))).toBe('ABSENCE_TEMPLATE_NOT_FOUND');
   });
 
+  it('a school the student left sees only the consent it recorded; the current school sees all of it', async () => {
+    const here = await grantedConsent(1);
+    const there = { ...here, entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#whatsapp`, channel: 'whatsapp', schoolId: 'school-new' };
+    const moved = { ...student(1), primarySchoolId: 'school-new' };
+    const atOld = await build({ students: [moved], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(atOld.items.map((c: any) => c.channel)).toEqual(['sms']);
+    const stayed = { ...student(1), primarySchoolId: SCHOOL };
+    const atCurrent = await build({ students: [stayed], consents: [here, there] }).svc.consents(SCHOOL, sid(1), ctx);
+    expect(atCurrent.items.map((c: any) => c.channel)).toEqual(['sms', 'whatsapp']);
+  });
+
   it('a consent is bound to the guardian\'s number by a digest, never the number; a later number no longer counts', async () => {
     const row = await grantedConsent(1);
     expect(row).toMatchObject({ entityKey: `MESSAGE_CONSENT#${sid(1)}#g-1#sms`, status: 'granted', evidence: { method: 'signed_form' } });
