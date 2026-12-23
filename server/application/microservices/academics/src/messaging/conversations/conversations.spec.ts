@@ -389,6 +389,23 @@ describe('families and students', () => {
     expect(h.systemMessages.send.mock.calls[1][1].recipients).toEqual([`student:${STUDENT}`]);
   });
 
+  it('a teacher is refused a guardian under a custody or no-contact restriction, even when the id is sent directly', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    const key = `${TENANT}|${EntityKeyBuilder.student(STUDENT)}`;
+    const row = h.rows.get(key) as unknown as { guardians: Array<Record<string, unknown>> };
+    row.guardians = row.guardians.map((g) => (g.userId === G2 ? { ...g, contactRestricted: true } : g));
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G2 }, STUDENT, 1)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_NOT_ALLOWED' } });
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 2)).resolves.toBeDefined();
+    const r = await startFamily(h.svc, { kind: 'student', id: STUDENT }, STUDENT, 3);
+    expect(r.conversation.members.filter((m) => m.readOnly).map((m) => m.party.id)).toEqual([G1]);
+  });
+
+  it('a teacher cannot start a conversation about a child who has left the school', async () => {
+    const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
+    (h.rows.get(`${TENANT}|${EntityKeyBuilder.student(STUDENT)}`) as unknown as { status: string }).status = 'withdrawn';
+    await expect(startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_UNKNOWN' } });
+  });
+
   it('a teacher of the child messages the child or one of their guardians, and no one else', async () => {
     const h = build({ party: `staff:${T}`, teachers: new Set([T]) });
     expect((await startFamily(h.svc, { kind: 'guardian', id: G1 }, STUDENT, 1)).conversation.members[1].label).toBe('Gita Rai');

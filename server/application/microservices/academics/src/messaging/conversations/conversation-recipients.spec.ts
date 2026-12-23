@@ -105,6 +105,16 @@ describe('GET /messages/conversations/recipients', () => {
     expect(r.partial).toBeUndefined();
   });
 
+  it('staff: a guardian under a custody or no-contact restriction is never listed, and a child who has left brings no one', async () => {
+    flags({ acadConversationRecipients: 'on' });
+    const h = build();
+    const rows = (await h.ddb.batchGetItems({}, [{ entityKey: EntityKeyBuilder.student(KID) }])) as Array<{ guardians: Array<Record<string, unknown>>; status: string }>;
+    rows[0].guardians = rows[0].guardians.map((g) => (g.userId === G2 ? { ...g, contactRestricted: true } : g));
+    expect(names(await h.svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Leo Ortiz / Leo Ortiz', 'Maya Ortiz / Leo Ortiz', 'Ruth Lee', 'Wes Lee']);
+    rows[0].status = 'withdrawn';
+    expect(names(await h.svc.recipients({ schoolId: SCHOOL }, context))).toEqual(['Ruth Lee', 'Wes Lee']);
+  });
+
   it('staff: a failed staff directory read still lists the families, marked partial', async () => {
     flags({ acadConversationRecipients: 'on' });
     const { svc } = build({ staffError: new Error('down') });

@@ -24,6 +24,7 @@ import { staffOnDate } from '../../sections/section-staff';
 import { ChildTeachersService } from './child-teachers.service';
 import { SystemInboxService } from '../system/system-inbox.service';
 import { SystemMessagesService } from '../system/system-messages.service';
+import { guardianMayReceive, guardianRecipients, studentIsCurrent } from '../family-recipients';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -363,12 +364,12 @@ export class ConversationsService {
       ? await this.ddb.batchGetItems<Student>(client, [...studentIds].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })))
       : [];
     for (const student of students) {
-      if (student.tenantId !== context.tenantId || student.status === 'inactive' || !UUID_RE.test(student.studentId)) continue;
+      if (student.tenantId !== context.tenantId || !studentIsCurrent(student, schoolId) || !UUID_RE.test(student.studentId)) continue;
       const about = { studentId: student.studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       add(items, { party: { kind: 'student', id: student.studentId }, kind: 'student', name: about.name, about });
       for (const g of student.guardians ?? []) {
         const name = `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim();
-        if (g.userId && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
+        if (guardianMayReceive(g) && UUID_RE.test(g.userId) && name) add(items, { party: { kind: 'guardian', id: g.userId }, kind: 'guardian', name, about });
       }
     }
     return { items, partial };
@@ -548,7 +549,7 @@ export class ConversationsService {
     if (!teachers.has(teacherId)) throw new ForbiddenException({ code: 'CONVERSATION_NOT_CHILDS_TEACHER', message: 'That teacher does not teach this child' });
 
     const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
-    if (!student || student.status === 'inactive') throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
+    if (!student || !studentIsCurrent(student, dto.schoolId)) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That child is not at this school' });
     const guardianLabel = (userId: string) => {
       const g = student.guardians?.find((x) => x.userId === userId);
       return g ? `${g.firstName} ${g.lastName}`.trim() : undefined;
@@ -560,12 +561,14 @@ export class ConversationsService {
     const familyParty = staffCaller ? other : partyOf(who.party);
     if (familyParty.kind === 'student' && familyParty.id !== studentId) throw notAllowed();
     if (familyParty.kind === 'guardian' && guardianLabel(familyParty.id) === undefined) throw notAllowed();
+    // A guardian under a custody or no-contact restriction is never listed, and naming one anyway is refused.
+    if (staffCaller && familyParty.kind === 'guardian' && !student.guardians?.some((g) => g.userId === familyParty.id && guardianMayReceive(g))) throw notAllowed();
     const familyLabel = familyParty.kind === 'student' ? studentLabel : guardianLabel(familyParty.id);
     if (staffCaller) labels.set(partyKey(other), familyLabel); else labels.set(partyKey(other), teacherLabel);
 
     const watchers = familyParty.kind === 'student'
-      ? [...new Set((student.guardians ?? []).map((g) => g.userId).filter((u): u is string => !!u))]
-          .slice(0, MAX_WATCHERS).map((u) => ({ party: `guardian:${u}`, label: guardianLabel(u) }))
+      ? guardianRecipients(student, dto.schoolId)
+          .slice(0, MAX_WATCHERS).map((party) => ({ party, label: guardianLabel(party.slice('guardian:'.length)) }))
       : [];
     return { labels, callerLabel: staffCaller ? teacherLabel : familyLabel, watchers, studentId };
   }
