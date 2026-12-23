@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { financeSwitchOn } from '../common/flags/finance-flags';
 import type { FinanceApprovalItem, FinanceApprovalKind, FinanceApprovalsResponse } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
@@ -11,7 +12,6 @@ import { CONCESSION_APPROVER_ROLES } from '../common/utils/concession-approver';
 /** The most rows of one kind a single read returns; past it `truncated` is set. */
 export const APPROVALS_PER_KIND = 200;
 
-const agreementsOn = () => process.env.BILLING_AGREEMENTS_ENABLED !== 'false';
 
 /**
  * #2200 decision 4 — what waits for a finance approval at one school, in one
@@ -30,7 +30,7 @@ export class ApprovalsService {
   async waiting(schoolId: string, context: RequestContext): Promise<FinanceApprovalsResponse> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const pk = GSIKeyBuilder.schoolScope(context.tenantId, schoolId);
-    const kinds: FinanceApprovalKind[] = agreementsOn() ? ['refund', 'agreement'] : ['refund'];
+    const kinds: FinanceApprovalKind[] = (await financeSwitchOn('finAgreements', context.tenantId)) ? ['refund', 'agreement'] : ['refund'];
     const base = `/finance/schools/${encodeURIComponent(schoolId)}`;
 
     const [refunds, agreements] = await Promise.all([

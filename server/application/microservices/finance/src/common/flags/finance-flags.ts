@@ -22,3 +22,28 @@ export async function financeFlagOn(key: FinanceFlag, tenantId: string): Promise
   const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags[key];
   return raw === 'on' || raw === 'enforce';
 }
+
+/**
+ * The three finance features that
+ * are switched on by an environment variable today. The variable stays the
+ * emergency off for every tenant and decides the default exactly as before;
+ * under it, a tenant key `<key>@tenant:<id>` (or the global key) set to `off`
+ * or `false` turns the feature off for that tenant alone. Nothing else turns
+ * one on, so no tenant changes until a key is written.
+ */
+export const FINANCE_SWITCHES = {
+  finAgreements: () => process.env.BILLING_AGREEMENTS_ENABLED !== 'false',
+  finChargeAdjustments: () => process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED === 'true',
+  finCounterDiscounts: () => process.env.FINANCE_COUNTER_DISCOUNTS_ENABLED === 'true',
+} as const;
+
+export type FinanceSwitch = keyof typeof FINANCE_SWITCHES;
+
+/** Pass the tenant from the verified token, never a header. */
+export async function financeSwitchOn(key: FinanceSwitch, tenantId: string): Promise<boolean> {
+  if (!FINANCE_SWITCHES[key]()) return false;
+  const flags = await runtimeFlags().forService('finance');
+  const tenantValue = tenantId ? flags[`${key}@tenant:${tenantId}`] : undefined;
+  const raw = typeof tenantValue === 'string' && tenantValue ? tenantValue : flags[key];
+  return !(raw === 'off' || raw === 'false');
+}
