@@ -71,6 +71,12 @@ describe('event keys', () => {
     expect(changeStamp(sports, { location: 'Main ground' })).not.toEqual(s);
     expect(changeStamp(sports, { responsibleStaffIds: ['b', 'a'] })).toEqual(changeStamp(sports, { responsibleStaffIds: ['a', 'b'] }));
   });
+
+  it('change stamp moves with a headcount-only change', () => {
+    const base = { location: 'Main ground', responsibleStaffIds: ['a'], expectedHeadcount: 240 };
+    expect(changeStamp(sports, { ...base, expectedHeadcount: 260 })).not.toEqual(changeStamp(sports, base));
+    expect(changeStamp(sports, { ...base, expectedHeadcount: undefined })).not.toEqual(changeStamp(sports, base));
+  });
 });
 
 describe('switch off', () => {
@@ -106,6 +112,20 @@ describe('switch on', () => {
     await expect(service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('stranger'))).rejects.toThrow(ForbiddenException);
   });
 
+  it('refuses a caller whose only role row is inactive or has expired', async () => {
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const { service } = setup({
+      rows: [
+        { entityKey: EntityKeyBuilder.roleAssignment('teacher-u', SCHOOL), entityType: 'ROLE_ASSIGNMENT', role: 'Teacher', roles: ['Teacher'], isActive: false },
+        { entityKey: EntityKeyBuilder.roleAssignment('vp-u', SCHOOL), entityType: 'ROLE_ASSIGNMENT', role: 'VicePrincipal', roles: ['VicePrincipal'], isActive: true, expiresAt: past },
+      ],
+    });
+    for (const user of ['teacher-u', 'vp-u']) {
+      await expect(service.listDay(SCHOOL, DATE, ctx(user))).rejects.toMatchObject({ response: { code: 'CALENDAR_EVENT_DETAIL_STAFF_ONLY' } });
+      await expect(service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx(user))).rejects.toThrow(ForbiddenException);
+    }
+  });
+
   it('rejects a bad date', async () => {
     const { service } = setup();
     await expect(service.listDay(SCHOOL, '23-12-2026', ctx('vp-u'))).rejects.toThrow(BadRequestException);
@@ -139,11 +159,28 @@ describe('switch on', () => {
     expect(again).toMatchObject({ unseenCount: 1, unseenStaffIds: ['stf-1'] });
   });
 
+  it('a headcount-only change moves the change stamp and makes the event unseen', async () => {
+    const { service } = setup();
+    const first = await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall', responsibleStaffIds: ['stf-1'], expectedHeadcount: 240 }, ctx('vp-u'));
+    await service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('teacher-u'));
+    expect((await service.listDay(SCHOOL, DATE, ctx('teacher-u'))).items[0]).toMatchObject({ seenByMe: true, unseenCount: 0 });
+    const again = await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { location: 'Hall', responsibleStaffIds: ['stf-1'], expectedHeadcount: 260 }, ctx('vp-u'));
+    expect(again.changeStamp).not.toEqual(first.changeStamp);
+    expect((await service.listDay(SCHOOL, DATE, ctx('teacher-u'))).items[0]).toMatchObject({ seenByMe: false, unseenCount: 1, unseenStaffIds: ['stf-1'] });
+  });
+
   it('refuses an unknown event key and staff from another school', async () => {
     const { service, ddb } = setup({ staff: [staffRow('stf-1', 'teacher-u'), staffRow('stf-9', 'x', 'school-2')] });
     await expect(service.putDetail(SCHOOL, DATE, 'holiday.0000000000.0', {}, ctx('vp-u'))).rejects.toMatchObject({ response: { code: 'CALENDAR_EVENT_NOT_FOUND' } });
     await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-9'] }, ctx('vp-u')))
       .rejects.toMatchObject({ response: { code: 'STAFF_NOT_FOUND', meta: { staffIds: ['stf-9'] } } });
+    expect(ddb.putItem).not.toHaveBeenCalled();
+  });
+
+  it('refuses an archived staff member as responsible', async () => {
+    const { service, ddb } = setup({ staff: [staffRow('stf-1', 'teacher-u'), { ...staffRow('stf-4', 'gone-u'), archivedAt: '2026-11-01T00:00:00.000Z' }] });
+    await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-4'] }, ctx('vp-u')))
+      .rejects.toMatchObject({ status: 400, response: { code: 'STAFF_NOT_FOUND', meta: { staffIds: ['stf-4'] } } });
     expect(ddb.putItem).not.toHaveBeenCalled();
   });
 });
