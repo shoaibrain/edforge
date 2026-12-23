@@ -92,6 +92,7 @@ export const ACADEMIC_FLAGS = {
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
   acadStaffSelfLeave: 'identity',
+  acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
 } as const;
 
