@@ -59,10 +59,14 @@ type Route = 'generate' | 'preview' | 'bulkGenerate' | 'bulkPdfExport';
 const ROUTES: Route[] = ['generate', 'preview', 'bulkGenerate', 'bulkPdfExport'];
 
 describe('InvoicesController — invoice creation and bulk export are finance-staff only', () => {
-  const allowed: SchoolRole[][] = [['Principal'], ['VicePrincipal'], ['Accountant'], ['Parent', 'Accountant']];
-  const refused: SchoolRole[][] = [['Parent'], ['Student'], ['Teacher', 'Parent'], ['Staff'], ['Teacher']];
+  const staff: SchoolRole[][] = [['Principal'], ['Accountant'], ['Parent', 'Accountant']];
+  const others: SchoolRole[][] = [['Parent'], ['Student'], ['Teacher', 'Parent'], ['Staff'], ['Teacher']];
+  // #2441 — the vice principal never acts on money: refused the invoice writes, still reaches the export (a read).
+  const vpReaches = (name: Route) => name === 'bulkPdfExport';
 
   describe.each(ROUTES)('%s', (name) => {
+    const allowed = vpReaches(name) ? [...staff, ['VicePrincipal'] as SchoolRole[]] : staff;
+    const refused = vpReaches(name) ? others : [...others, ['VicePrincipal'] as SchoolRole[]];
     it.each(allowed.map((roles) => [roles.join('+'), roles] as const))('%s reaches the handler', async (_label, roles) => {
       const { h, routes } = setup();
       const user = await h.user('u-1', [...roles]);
