@@ -2,8 +2,10 @@
  * #1601 — "Needs you": what waits for the caller's decision at one school.
  * Read-only: each item names the existing route that decides it, and that
  * route keeps its own checks. A source answers only for a caller it would
- * answer on its own route; a source the caller may not read is left out, and
- * a source whose read fails is listed in `unavailable` (count unknown, not 0).
+ * answer on its own route. A source the caller's role does not decide is
+ * listed in `notForCaller`, a source switched off for the tenant in
+ * `switchedOff`, and a source whose read fails in `unavailable` (count
+ * unknown). A kind in none of the three was read, so its count is true.
  *
  * Sources: pending staff leave (identity, over API-B with the caller's token);
  * closed exams whose results wait to be published (needs `exams:transition`);
@@ -29,7 +31,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { StudentLeaveService } from '../student-leave/student-leave.service';
 import { GuardianFormsService } from '../guardian-forms/guardian-forms.service';
 import { IdentityLeaveReader } from './identity-leave-reader';
-import { FinanceApprovalsReader, type FinanceApprovalAction } from './finance-approvals-reader';
+import { FinanceApprovalsReader, type FinanceApprovalAction, type WithheldSource } from './finance-approvals-reader';
 
 /** Pending leave that ended this long ago is stale; identity caps a range at 400 days. */
 const LEAVE_LOOKBACK_DAYS = 60;
@@ -41,7 +43,13 @@ const FORM_MANAGERS = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Sta
 /** A form left open longer than this after its due date is not surfaced again. */
 const FORM_LOOKBACK_DAYS = 30;
 
-type SourceResult = { kind: ApprovalInboxKind; items: ApprovalInboxItemDto[] | null };
+type SourceRead = ApprovalInboxItemDto[] | WithheldSource;
+type SourceState = 'read' | WithheldSource | 'unavailable';
+type SourceResult = { kind: ApprovalInboxKind; state: SourceState; items: ApprovalInboxItemDto[] };
+
+function kindsIn(results: SourceResult[], state: SourceState): ApprovalInboxKind[] {
+  return results.filter((r) => r.state === state).map((r) => r.kind);
+}
 
 @Injectable()
 export class ApprovalsInboxService {
@@ -68,7 +76,7 @@ export class ApprovalsInboxService {
       this.run('guardian_form', () => this.formsToClose(schoolId, context)),
       this.run('finance', () => this.financeWaiting(schoolId, context)),
     ]);
-    const items = results.flatMap((r) => r.items ?? []).sort((a, b) => (a.since ?? '').localeCompare(b.since ?? '') || a.id.localeCompare(b.id));
+    const items = results.flatMap((r) => r.items).sort((a, b) => (a.since ?? '').localeCompare(b.since ?? '') || a.id.localeCompare(b.id));
     const counts = Object.fromEntries(APPROVAL_INBOX_KINDS.map((k) => [k, 0])) as Record<ApprovalInboxKind, number>;
     for (const i of items) counts[i.kind] += 1;
     return {
@@ -76,23 +84,26 @@ export class ApprovalsInboxService {
       total: items.length,
       counts,
       items,
-      unavailable: results.filter((r) => r.items === null).map((r) => r.kind),
+      unavailable: kindsIn(results, 'unavailable'),
+      notForCaller: kindsIn(results, 'not_for_caller'),
+      switchedOff: kindsIn(results, 'switched_off'),
     };
   }
 
-  private async run(kind: ApprovalInboxKind, read: () => Promise<ApprovalInboxItemDto[]>): Promise<SourceResult> {
+  private async run(kind: ApprovalInboxKind, read: () => Promise<SourceRead>): Promise<SourceResult> {
     try {
-      return { kind, items: await read() };
+      const out = await read();
+      return Array.isArray(out) ? { kind, state: 'read', items: out } : { kind, state: out, items: [] };
     } catch (error) {
       this.logger.warn(`approvals inbox: ${kind} unavailable: ${(error as Error).message}`);
-      return { kind, items: null };
+      return { kind, state: 'unavailable', items: [] };
     }
   }
 
-  private async staffLeave(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+  private async staffLeave(schoolId: string, context: RequestContext): Promise<SourceRead> {
     const today = localIsoDate(await Promise.resolve(this.identity.getTenantTimezone?.(context)).catch(() => null) ?? null);
     const rows = await this.leave.pending(schoolId, addDaysUTC(today, -LEAVE_LOOKBACK_DAYS), addDaysUTC(today, LEAVE_LOOKAHEAD_DAYS), context);
-    if (!rows) return [];
+    if (!Array.isArray(rows)) return rows;
     return rows
       .filter((l) => l.status === 'pending' && l.schoolId === schoolId)
       .map((l) => {
@@ -102,19 +113,19 @@ export class ApprovalsInboxService {
           id: l.leaveId,
           title: `${l.staffName}: ${l.leaveType} leave`,
           since: l.createdAt,
-          approve: { method: 'POST' as const, path: `${base}/approve` },
-          reject: { method: 'POST' as const, path: `${base}/reject` },
+          approve: { method: 'PATCH' as const, path: `${base}/approve` },
+          reject: { method: 'PATCH' as const, path: `${base}/reject` },
           staffLeave: { staffId: l.staffId, staffName: l.staffName, leaveType: l.leaveType, startDate: l.startDate, endDate: l.endDate, totalDays: l.totalDays },
         };
       });
   }
 
-  private async resultsToPublish(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+  private async resultsToPublish(schoolId: string, context: RequestContext): Promise<SourceRead> {
     if (context.role !== 'TenantAdmin') {
       const decision = await this.identity.checkPermission(context.userId, 'exams', 'transition', schoolId, {
         tenantId: context.tenantId, userId: context.userId, jwtToken: context.jwtToken, userRole: context.role,
       });
-      if (!decision?.allowed) return [];
+      if (!decision?.allowed) return 'not_for_caller';
     }
     const client = await this.ddb.getClient(context.tenantId, context.jwtToken);
     const exams = await this.every<Exam>(client, `tenant#${context.tenantId}#school#${schoolId}`, 'exam#');
@@ -130,11 +141,11 @@ export class ApprovalsInboxService {
       }));
   }
 
-  private async studentLeave(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
-    if (!(await academicFlagOn('acadStudentLeave', context.tenantId))) return [];
+  private async studentLeave(schoolId: string, context: RequestContext): Promise<SourceRead> {
+    if (!(await academicFlagOn('acadStudentLeave', context.tenantId))) return 'switched_off';
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? context.role;
-    if (!role || !STUDENT_LEAVE_DECIDERS.has(role)) return [];
+    if (!role || !STUDENT_LEAVE_DECIDERS.has(role)) return 'not_for_caller';
     const { items } = await this.studentLeaves.queue({ schoolId, status: 'pending' }, context);
     const pending = items.filter((l) => l.status === 'pending' && l.schoolId === schoolId);
     if (pending.length === 0) return [];
@@ -165,11 +176,11 @@ export class ApprovalsInboxService {
     });
   }
 
-  private async formsToClose(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
-    if (!(await academicFlagOn('acadGuardianForms', context.tenantId))) return [];
+  private async formsToClose(schoolId: string, context: RequestContext): Promise<SourceRead> {
+    if (!(await academicFlagOn('acadGuardianForms', context.tenantId))) return 'switched_off';
     const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
     const role = scope.role ?? context.role;
-    if (!role || !FORM_MANAGERS.has(role)) return [];
+    if (!role || !FORM_MANAGERS.has(role)) return 'not_for_caller';
     const today = localIsoDate(await Promise.resolve(this.identity.getTenantTimezone?.(context)).catch(() => null) ?? null);
     const { items } = await this.forms.list({ schoolId, from: addDaysUTC(today, -FORM_LOOKBACK_DAYS) }, context);
     return items
@@ -188,9 +199,9 @@ export class ApprovalsInboxService {
       });
   }
 
-  private async financeWaiting(schoolId: string, context: RequestContext): Promise<ApprovalInboxItemDto[]> {
+  private async financeWaiting(schoolId: string, context: RequestContext): Promise<SourceRead> {
     const rows = await this.finance.waiting(schoolId, context);
-    if (!rows) return [];
+    if (!Array.isArray(rows)) return rows;
     const prefix = `/finance/schools/${encodeURIComponent(schoolId)}/`;
     const action = (a: FinanceApprovalAction | undefined) =>
       a && (a.method === 'POST' || a.method === 'PATCH') && typeof a.path === 'string' && a.path.startsWith(prefix) ? { method: a.method, path: a.path } : undefined;
