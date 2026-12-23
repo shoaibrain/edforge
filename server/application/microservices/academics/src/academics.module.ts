@@ -10,7 +10,8 @@
  */
 
 import { Module } from '@nestjs/common';
-import { OpaqueCursorInterceptor } from '@app/common-utils';
+import { OpaqueCursorInterceptor, setAllOnTagReader } from '@app/common-utils';
+import { TenantMetadataReaderService } from './common/services/tenant-metadata-reader.service';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { RevokedSessionGuard } from './common/guards/revoked-session.guard';
 import { PlanGuard } from './common/guards/plan.guard';
@@ -126,5 +127,11 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
   ],
   exports: [DynamoDBClientService, IdentityClientService, AcademicsEventsService],
 })
-export class AcademicsModule {}
+export class AcademicsModule {
+  /** #2394 — the test-tenant all-on list applies only to a tenant whose tag reads internal-*. */
+  constructor() {
+    const metadata = new TenantMetadataReaderService();
+    setAllOnTagReader(async (tenantId) => (await metadata.getTenantMetadata(tenantId)).tenantTag);
+  }
+}
 

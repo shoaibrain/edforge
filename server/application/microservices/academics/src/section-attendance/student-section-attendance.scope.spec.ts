@@ -58,9 +58,24 @@ describe('getStudentSectionAttendance scope', () => {
     expect(ddb.queryGSI2).not.toHaveBeenCalled();
   });
 
-  it('in scope: returns the student\'s records', async () => {
+  it('in scope: returns the student\'s records at their own school only', async () => {
     const { svc } = build({ inScope: true });
     const out = await svc.getStudentSectionAttendance('student-1', ctx);
+    expect(out.map((r) => r.sectionId)).toEqual(['s-9']);
+  });
+
+  it('in scope at a named school: only that school\'s records, with or without dates', async () => {
+    for (const dates of [[undefined, undefined], ['2026-12-01', '2026-12-31']]) {
+      const { svc } = build({ inScope: true });
+      const out = await svc.getStudentSectionAttendance('student-1', ctx, undefined, dates[0], dates[1], 'school-1');
+      expect(out.map((r) => r.sectionId)).toEqual(['s-1']);
+    }
+  });
+
+  it('TenantAdmin still reads every school\'s records', async () => {
+    const { svc } = build({ inScope: true });
+    const admin = { tenantId: 't', userId: 'u', jwtToken: 'j', role: 'TenantAdmin' } as never;
+    const out = await svc.getStudentSectionAttendance('student-1', admin);
     expect(out.map((r) => r.sectionId)).toEqual(['s-1', 's-9']);
   });
 });

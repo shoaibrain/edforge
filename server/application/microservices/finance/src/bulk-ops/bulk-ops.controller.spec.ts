@@ -91,7 +91,7 @@ describe('BulkOpsController.getJob — Sprint D.3', () => {
 
   beforeEach(() => {
     jobsService = { get: jest.fn(), getGenerateResult: jest.fn().mockResolvedValue(undefined) };
-    identityClient = { checkPermission: jest.fn() };
+    identityClient = { checkPermission: jest.fn(), getFinanceStaffRole: jest.fn().mockResolvedValue('Accountant') };
     controller = new BulkOpsController(jobsService, identityClient);
     // Silence the fail-closed log noise from the transport-failure case.
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
@@ -123,6 +123,15 @@ describe('BulkOpsController.getJob — Sprint D.3', () => {
       SCHOOL,
       expect.objectContaining({ tenantId: TENANT, userId: OPERATOR }),
     );
+  });
+
+  it('404s a caller with billing:view but no finance staff role at the job school (a parent or student)', async () => {
+    jobsService.get.mockResolvedValue(makeJob());
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    identityClient.getFinanceStaffRole.mockResolvedValue(null);
+
+    await expect(controller.getJob(JOB_ID, makeNonAdminOperator(), makeReq())).rejects.toBeInstanceOf(NotFoundException);
+    expect(identityClient.getFinanceStaffRole).toHaveBeenCalledWith(SCHOOL, expect.objectContaining({ userId: OPERATOR }));
   });
 
   it('adds a succeeded bulk-generate job\'s created invoice ids and skipped students', async () => {
