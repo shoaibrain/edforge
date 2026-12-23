@@ -86,6 +86,8 @@ export const ACADEMIC_FLAGS = {
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  // Lane 4 (exams and classroom data)
+  acadResultsSchedule: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',

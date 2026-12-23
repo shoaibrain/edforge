@@ -33,6 +33,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { trackPendingWork, decodeKey, queryEveryPage } from '@app/common-utils';
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { Exam } from '../common/entities/exam.entity';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicsEventsService } from '../common/services/academics-events.service';
@@ -299,9 +300,11 @@ export class ResultCardsService {
     enrollmentId: string,
     dto: ResultCardPublishDto,
     context: RequestContext,
+    // #2381 — the scheduled publish runs on the worker's own client (no operator token).
+    systemClient?: DynamoDBDocumentClient,
   ): Promise<ResultCardResponseDto> {
     this.logger.debug(`publishResultCard: cardId=${cardId}`);
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     const entity = await this.dynamoDBClient.getItem<ResultCard>(
       client,
@@ -381,8 +384,9 @@ export class ResultCardsService {
   async publishExamCards(
     dto: BulkPublishResultCardsDto,
     context: RequestContext,
+    systemClient?: DynamoDBDocumentClient,
   ): Promise<BulkPublishResultCardsResponseDto> {
-    const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
+    const client = systemClient ?? await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const exam = await this.dynamoDBClient.getItem<Exam>(
       client, context.tenantId, EntityKeyBuilder.exam(dto.schoolId, dto.examId),
     );
@@ -407,7 +411,7 @@ export class ResultCardsService {
     for (let i = 0; i < draft.length; i += 5) {
       await Promise.all(draft.slice(i, i + 5).map(async (card) => {
         try {
-          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context);
+          await this.publishResultCard(card.cardId, card.enrollmentId, { notes: dto.notes }, context, ...((systemClient ? [systemClient] : []) as [DynamoDBDocumentClient?]));
           out.published++;
         } catch (err) {
           const code = (err as { response?: { errorCode?: string } }).response?.errorCode ?? 'RESULT_PUBLISH_FAILED';

@@ -93,6 +93,7 @@ The "warn" and "on" columns describe what each mode does.
 | acadTransportFees | academics | — | A route's transport fee bills each rider through finance (#1935). Off = routes still link a fee, nothing is billed; closing a period still happens, so turning it off cannot leave a student billed. Needs `acadTransport` on and the route's fee to be an active opt-in transport fee | Money: yes. Writes finance fee assignments from the first day on the route to the day before a move to another fee, or through the day the student is taken off |
 | acadQrScan | academics | — | QR scan station marks (`POST /academics/section-attendance/scans`, #1934). Needs `acadDayState` on | Yes. Scanned marks stay and read like any other |
 | acadDevices | academics | — | Attendance devices: register RFID readers, biometric terminals and QR stations with a per-device key, and map card UIDs or enrolment numbers to students and staff (`/academics/devices`, #1934 follow-up). `POST /academics/devices/events` turns a device's reads into present marks through the QR scan path, so it needs `acadDayState` on; every resolved read, staff and exits included, is also kept on a per-person day log (first in, last out; 400-day expiry) read at `GET /academics/devices/punches`. No biometric data is stored | Yes |
+| acadResultsSchedule | academics | — | Set, change and cancel the time an exam's results publish on their own (`/academics/exams/{examId}/results-schedule`, #2381). At that time the worker runs the same bulk publish as `POST /academics/result-cards?action=publish`. Off = 409 RESULTS_SCHEDULE_DISABLED on set or change; reading and cancelling still work | Mostly. See note F |
 
 ## Holds that depend on analytics-stack, which is not deployed this wave
 
@@ -133,3 +134,9 @@ The "warn" and "on" columns describe what each mode does.
 - The call is `POST /academics/courses/standards/migrate?schoolId=<school>`. `schoolId` is a **query** parameter; the body takes only `confirm` and `detail`. The 10.B03 repairs, by contrast, take `schoolId` in the body. Both forms are in [wave-1-qa.md](wave-1-qa.md).
 - A dry run answers with counts only: `coursesWithCopiedStandards`, `migrated`, `matched`, `notFound` and `ambiguous` (ACAD-REVIEW-93).
 - Course ids and codes appear only when the body sets `detail: true`. Do not set `detail: true` for evidence.
+
+### F. `acadResultsSchedule` off after on (#2381)
+
+- A time already set still fires at off, as scheduled classwork does (note D). Cancel it first if it should not.
+- Cancelling and reading the schedule work at off; setting or changing a time does not.
+- Published result cards stay published: publishing is one-way.
