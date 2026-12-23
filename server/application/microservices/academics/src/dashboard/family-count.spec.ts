@@ -3,6 +3,7 @@
  * include=families.
  */
 import { Logger } from '@nestjs/common';
+import { dashboardOverviewFamilyCountSchema } from '@aibrains/shared-types';
 import { DashboardService } from './dashboard.service';
 import { countHouseholds, enrolledStudentIds } from './family-count';
 
@@ -135,6 +136,7 @@ describe('GET /academics/dashboard/overview?include=families', () => {
     const { svc, ddb } = make();
     const out = await svc.getOverview(SCHOOL, AY, DATE, ctx(), new Set(['families']));
     expect(out.familyCount).toBe(2);
+    expect(dashboardOverviewFamilyCountSchema.safeParse(out).error?.issues).toBeUndefined();
     expect(out.enrollment.totalEnrolled).toBe(3);
     expect(ddb.queryGSI.mock.calls.filter((c) => String(c[3]).startsWith('ENROLLMENT#'))).toHaveLength(1);
     expect(ddb.query.mock.calls.map((c) => c[2]).sort()).toEqual(['FAMILY_MEMBER#', 'STUDENT_CONTACT#']);

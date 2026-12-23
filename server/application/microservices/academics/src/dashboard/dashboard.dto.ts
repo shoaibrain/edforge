@@ -4,7 +4,7 @@
  * Response types for the aggregated dashboard overview endpoint.
  */
 
-import type { DailyAttendanceSummaryDto } from '@aibrains/shared-types';
+import type { DailyAttendanceSummaryDto, DashboardOverviewFamilyCount } from '@aibrains/shared-types';
 
 export const DASHBOARD_INCLUDES = ['trend', 'alerts', 'marksLeft', 'setup', 'families'] as const;
 export type DashboardInclude = (typeof DASHBOARD_INCLUDES)[number];
@@ -84,7 +84,7 @@ export interface DashboardOverviewDto {
    * emergency contact; a student linked to nobody is a household of one. Left
    * out when a read fails.
    */
-  familyCount?: number;
+  familyCount?: DashboardOverviewFamilyCount['familyCount'];
 
   /** Internal: whether this response was served from cache */
   _cached: boolean;
