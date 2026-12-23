@@ -185,6 +185,59 @@ export const boardingScansSchema = z.object({
   scans: z.array(boardingScanSchema).min(1).max(BOARDING_SCAN_MAX),
 }).strict();
 
+/**
+ * #2436 — the driver's phone says when the bus reached or left a stop
+ * (acadTransportStopTimes). Only the stop and the time are kept, never a
+ * position. The earliest `reached` and the latest `left` of a stop win, so a
+ * resent queue changes nothing.
+ */
+export const tripStopEventSchema = z.object({
+  stopId: routeStopSchema.shape.stopId,
+  kind: z.enum(['reached', 'left']),
+  at: z.string().datetime({ offset: true }),
+  /** One per event, sent again with every retry of the queued event. */
+  mutationId: uuid,
+}).strict();
+
+export const TRIP_STOP_EVENT_MAX = 60;
+
+export const tripStopEventsSchema = z.object({
+  schoolId: uuid,
+  events: z.array(tripStopEventSchema).min(1).max(TRIP_STOP_EVENT_MAX),
+}).strict();
+export type TripStopEventsDto = z.infer<typeof tripStopEventsSchema>;
+
+export const tripStopEventResultSchema = z.object({
+  mutationId: z.string(),
+  stopId: z.string(),
+  /** `kept`: an earlier reach (or a later leave) of the stop was already held. */
+  result: z.enum(['recorded', 'kept', 'refused']),
+  code: z.string().optional(),
+});
+export const tripStopEventsResponseSchema = z.object({ results: z.array(tripStopEventResultSchema) });
+export type TripStopEventsResponseDto = z.infer<typeof tripStopEventsResponseSchema>;
+
+export const stopTimesQuerySchema = z.object({
+  schoolId: uuid,
+  direction: z.enum(BUS_TRIP_DIRECTIONS),
+}).strict();
+export type StopTimesQueryDto = z.infer<typeof stopTimesQuerySchema>;
+
+/**
+ * `GET /academics/transport/routes/{routeId}/stop-times`: per stop, the median
+ * minutes from the trip's start to the bus reaching it (or leaving it, when
+ * only that was sent), over the route's last 20 trips in that direction, not
+ * counting the one running. `trips` is how many of those trips reached the stop.
+ */
+export const stopTimesResponseSchema = z.object({
+  items: z.array(z.object({
+    stopId: z.string(),
+    medianMinutesFromStart: z.number(),
+    trips: z.number().int(),
+  })),
+});
+export type StopTimesResponseDto = z.infer<typeof stopTimesResponseSchema>;
+
 export type GrantBusConsentDto = z.infer<typeof grantBusConsentSchema>;
 export type StartTripDto = z.infer<typeof startTripSchema>;
 export type TripLocationsDto = z.infer<typeof tripLocationsSchema>;
@@ -223,6 +276,16 @@ export const tripViewSchema = z.object({
   }).optional(),
   /** No usable fix in the last two minutes. */
   stale: z.boolean(),
+  /** #2436, with acadTransportStopTimes on: when the bus reached and left each stop it has passed on this trip. */
+  stops: z.array(z.object({ stopId: z.string(), reachedAt: z.string().optional(), leftAt: z.string().optional() })).optional(),
+  /**
+   * #2436: minutes the bus is behind its usual pace at the last stop it
+   * reached: the minutes since the trip started, less that stop's learned
+   * median (0 when on time or early). On a morning trip, once the bus reaches
+   * school, this is how late it arrived. Absent until the route has three
+   * learned trips. Measured from the trip's start, so a late start is not counted.
+   */
+  lateMinutes: z.number().int().nonnegative().optional(),
 });
 export type TripViewDto = z.infer<typeof tripViewSchema>;
 

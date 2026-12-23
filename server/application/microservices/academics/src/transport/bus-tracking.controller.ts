@@ -5,7 +5,7 @@ import { RequirePermission, TenantContext, TenantCredentials } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import type { RequestContext } from '../common/entities';
 import { BusTrackingService } from './bus-tracking.service';
-import { BoardingScansDto, BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, TripLocationsDto } from './bus-tracking.dto';
+import { BoardingScansDto, BusSchoolQueryDto, GrantBusConsentDto, StartTripDto, StopTimesQueryDto, TripLocationsDto, TripStopEventsDto } from './bus-tracking.dto';
 
 /**
  * #1935 (C4.8) — live bus location from the driver's phone, behind
@@ -54,6 +54,20 @@ export class BusTrackingController {
   @RequirePermission({ resource: 'transport', action: 'view' })
   recordBoarding(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: BoardingScansDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
     return this.bus.recordBoarding(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  /** #2436 — the trip's driver says when the bus reached or left its stops (acadTransportStopTimes). */
+  @Post('routes/:routeId/trips/:tripId/stops')
+  @HttpCode(200)
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  recordStops(@Param('routeId', ParseUUIDPipe) routeId: string, @Param('tripId', ParseUUIDPipe) tripId: string, @Body() dto: TripStopEventsDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.recordStops(routeId, tripId, dto, contextOf(t, req));
+  }
+
+  @Get('routes/:routeId/stop-times')
+  @RequirePermission({ resource: 'transport', action: 'view' })
+  stopTimes(@Param('routeId', ParseUUIDPipe) routeId: string, @Query() q: StopTimesQueryDto, @TenantCredentials() t: TenantContext, @Req() req: Request) {
+    return this.bus.stopTimes(routeId, q, contextOf(t, req));
   }
 
   @Delete('routes/:routeId/trips/:tripId')
