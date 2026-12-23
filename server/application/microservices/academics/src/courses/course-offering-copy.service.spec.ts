@@ -95,6 +95,23 @@ describe('copy course offerings to another session (#2382)', () => {
     expect(res.skipped[0].reason).toBe('ALREADY_OFFERED');
   });
 
+  it('rethrows any other write error instead of reporting it as already offered', async () => {
+    const h = setup([offering('math', FROM)], [course('math')]);
+    const throttled = Object.assign(new Error('slow down'), { name: 'ProvisionedThroughputExceededException' });
+    h.db.putItem.mockRejectedValueOnce(throttled);
+    await expect(h.service.copy(dto(), context)).rejects.toBe(throttled);
+  });
+
+  it('derives the same offering id for the same target session and course', async () => {
+    const first = setup([offering('math', FROM)], [course('math')]);
+    const second = setup([offering('math', FROM, { courseOfferingId: 'another-source' })], [course('math')]);
+    await first.service.copy(dto(), context);
+    await second.service.copy(dto(), { ...context, userId: 'u2' });
+    const id = (h: typeof first) => (h.db.putItem.mock.calls[0][1] as any).courseOfferingId;
+    expect(id(first)).toEqual(expect.any(String));
+    expect(id(second)).toBe(id(first));
+  });
+
   it('skips courses that are gone, inactive, archived or tied to another year', async () => {
     const h = setup(
       ['gone', 'off', 'old', 'year'].map((id) => offering(id, FROM)),
