@@ -262,6 +262,23 @@ describe('RolesService — permission matrix', () => {
       await expectAllDenied(['VicePrincipal'], 'billing', 'delete');
     });
 
+    it('someone who is both VicePrincipal and Accountant has exactly the Accountant money rights: the VP role adds none (#2441, rule 9)', async () => {
+      const both = async (action: string) => {
+        mockDynamoDBClient.getItem.mockResolvedValue({ ...roleRow('VicePrincipal'), roles: ['VicePrincipal', 'Accountant'] });
+        const res = await service.checkPermission(
+          { resource: 'billing', action: action as CheckPermissionDto['action'], schoolId: 'school-1' },
+          userContext,
+        );
+        return res.allowed === true;
+      };
+      const actions = ['view', 'create', 'edit', 'manage', 'approve', 'delete'];
+      for (const action of actions) {
+        expect([action, await both(action)]).toEqual([action, await permits('Accountant', 'billing', action)]);
+      }
+      expect(await both('create')).toBe(true);
+      expect(await permits('VicePrincipal', 'billing', 'create')).toBe(false);
+    });
+
     it('course-copy:create is Principal and VicePrincipal only, and does not let the VicePrincipal create courses (#2382)', async () => {
       expect(await permits('Principal', 'course-copy', 'create')).toBe(true);
       expect(await permits('VicePrincipal', 'course-copy', 'create')).toBe(true);
