@@ -3,6 +3,7 @@
  * run's drafts come from the grade index (GSI14), each student's other
  * invoices from the student index (GSI2), and the rule is billed-twice.ts.
  */
+import { draftDuplicatesResponseSchema, type DraftDuplicatesResponse as SharedDraftDuplicatesResponse } from '@aibrains/shared-types';
 import { InvoicesService } from './invoices.service';
 import type { InvoiceEntity } from '../common/entities/invoice.entity';
 import type { FeeStructureEntity } from '../common/entities/fee-structure.entity';
@@ -71,6 +72,8 @@ describe('InvoicesService.draftDuplicates — #2361', () => {
       studentId: 'a', familyId: 'fam-1', feeStructureId: 'fs-tuition', feeName: 'Tuition', keepInvoiceId: 'issued-a',
       draftInvoices: [{ invoiceId: 'run-a', amount: 1500 }], clashingInvoices: [{ invoiceId: 'issued-a', status: 'issued' }],
     });
+    const shared: SharedDraftDuplicatesResponse = out;
+    expect(draftDuplicatesResponseSchema.parse(shared)).toEqual(out);
   });
 
   it('narrows to the academic year when asked, and says when families could not be read', async () => {
@@ -78,6 +81,7 @@ describe('InvoicesService.draftDuplicates — #2361', () => {
     const out = await service.draftDuplicates(SCHOOL, { gradeLevel: '4', billingPeriod: 'Mangsir 2083', academicYear: '2083' }, ctx);
     expect(dynamoDBClient.queryGSI.mock.calls[0][6]).toMatchObject({ ':academicYear': '2083' });
     expect(out).toMatchObject({ familiesKnown: false, pairCount: 0, items: [], extraAmount: 0 });
+    expect(draftDuplicatesResponseSchema.parse(out)).toEqual(out);
   });
 
   it('an empty run reads nothing more', async () => {
