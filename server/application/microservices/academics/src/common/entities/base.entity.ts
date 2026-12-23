@@ -78,6 +78,8 @@ export type EntityType =
   | 'STUDENT_LEAVE'
   | 'STUDENT_COLLECTOR'
   | 'STUDENT_NEVER_HAND_TO'
+  | 'STUDENT_COLLECTOR_PHOTO_UPLOAD'
+  | 'STUDENT_COLLECTOR_FRIENDS'
   // #1778 — one day of a student's pending or approved leave, claimed so two requests cannot overlap
   | 'STUDENT_LEAVE_DAY'
   | 'TRANSFER_CERTIFICATE_NUMBER'

@@ -1,26 +1,49 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, decodeKey, localIsoDate, queryEveryPage } from '@app/common-utils';
-import type {
-  CollectorDto,
-  CollectorKind,
-  CollectorRequestsResponseDto,
-  CollectorStatus,
-  CreateCollectorDto,
-  CreateCollectorResponseDto,
-  CreateNeverHandToDto,
-  NeverHandToDto,
-  StudentCollectorsResponseDto,
+import {
+  academicFlagOn,
+  decodeKey,
+  DocumentObjectStorage,
+  documentKey,
+  localIsoDate,
+  queryEveryPage,
+  sniffContentType,
+  statusFromScan,
+  THUMBNAIL_MAX_BYTES,
+  thumbnailKey,
+  UPLOAD_URL_SECONDS,
+} from '@app/common-utils';
+import {
+  COLLECTOR_DAYS_AHEAD,
+  type CollectorDto,
+  type CollectorKind,
+  type CollectorPhotoUploadResponseDto,
+  type CollectorRequestsResponseDto,
+  type CreateCollectorDto,
+  type CreateCollectorPhotoUploadDto,
+  type CreateCollectorResponseDto,
+  type CreateNeverHandToDto,
+  type FriendCandidatesResponseDto,
+  type GateCollectorsResponseDto,
+  type NeverHandToDto,
+  type NeverHandToHandoverDto,
+  type StudentCollectorsResponseDto,
 } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
-import { EntityKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
+import { EntityKeyBuilder, GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { ResidentialWardensService } from '../residential/residential-wardens.service';
 import { ResidentialKeys, type ResidencyRow } from '../residential/residential.service';
+import { TransportKeys } from '../transport/transport-rules';
+import type { TransportRider, TransportRoute } from '../transport/transport.service';
+
+/** Stored status: `needsOfficeCheck` is never stored, it is worked out against the never-hand-to list on every read. */
+type StoredStatus = 'active' | 'awaitingAcceptance';
 
 export interface CollectorRow extends BaseEntity {
   entityType: 'STUDENT_COLLECTOR';
@@ -30,12 +53,14 @@ export interface CollectorRow extends BaseEntity {
   name: string;
   relationship: string;
   kind: CollectorKind;
-  validOn?: string;
-  status: CollectorStatus;
+  validOn?: string[];
+  status: StoredStatus;
   otherFamilyStudentId?: string;
   acceptedAt?: string;
   acceptedBy?: string;
-  addedBy: { userId: string; name: string; role: string };
+  photoVersion?: string;
+  photoKey?: string;
+  addedBy: { userId: string; name: string; relation: string };
   isActive: boolean;
   removedAt?: string;
   removedBy?: string;
@@ -48,6 +73,7 @@ export interface NeverHandToRow extends BaseEntity {
   schoolId: string;
   studentId: string;
   name: string;
+  contactId?: string;
   note?: string;
   isActive: boolean;
   removedAt?: string;
@@ -60,10 +86,34 @@ interface CollectorAskRow {
   collectorId: string;
 }
 
-/** What the bus crew may see for a rider on a trip day: names and relationships, no contact details. */
+interface PhotoUploadRow extends BaseEntity {
+  entityType: 'STUDENT_COLLECTOR_PHOTO_UPLOAD';
+  photoUploadId: string;
+  schoolId: string;
+  studentId: string;
+  storageKey: string;
+  fileType: 'image/jpeg' | 'image/png';
+  fileSize: number;
+  uploadedBy: string;
+  usedBy?: string;
+  ttl: number;
+}
+
+interface FriendTokensRow extends BaseEntity {
+  entityType: 'STUDENT_COLLECTOR_FRIENDS';
+  schoolId: string;
+  studentId: string;
+  tokens: Record<string, string>;
+  expiresAt: string;
+  ttl: number;
+}
+
+interface IdempotencyRow { collectorId: string }
+
+/** What the people who hand a child over see: who counts that day, and the faces they must not hand the child to. */
 export interface RiderCollectors {
   items: CollectorDto[];
-  neverHandTo: NeverHandToDto[];
+  neverHandTo: NeverHandToHandoverDto[];
 }
 
 export const CollectorKeys = {
@@ -74,26 +124,43 @@ export const CollectorKeys = {
   /** A pointer under the other family's child, so that family can find the entries waiting for it. */
   ask: (schoolId: string, otherStudentId: string, collectorId: string) => `COLLECTOR_ASK#${schoolId}#${otherStudentId}#${collectorId}`,
   askPrefix: (schoolId: string, otherStudentId: string) => `COLLECTOR_ASK#${schoolId}#${otherStudentId}#`,
+  photoUpload: (schoolId: string, studentId: string, photoUploadId: string) => `COLLECTOR_PHOTO#${schoolId}#${studentId}#${photoUploadId}`,
+  friends: (schoolId: string, studentId: string, batchId: string) => `COLLECTOR_FRIENDS#${schoolId}#${studentId}#${batchId}`,
+  /** The adder and their key, hashed, so a key never sits in a row key as typed. */
+  idempotency: (schoolId: string, studentId: string, userId: string, key: string) =>
+    `COLLECTOR_IDEM#${schoolId}#${studentId}#${createHash('sha256').update(`${userId}\n${key}`).digest('hex')}`,
 };
 
 /** Whole-school administration: the same leaders the residential gate admits. */
 const ADMIN_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
-/** A guardian may add a today-only collector for a day this far ahead at most. */
-const TODAY_ONLY_DAYS_AHEAD = 30;
-/** Today-only rows stay readable for the audit trail this long after their day, then DynamoDB removes them. */
+/** Dated rows stay readable for the audit trail this long after their last date, then DynamoDB removes them. */
 const TTL_DAYS_AFTER = 2;
+const DAY_SECONDS = 24 * 60 * 60;
+/** Most classmates a friend-candidates answer lists. */
+const MAX_CANDIDATES = 300;
 
 type CallerKind = 'guardian' | 'admin' | 'warden';
 interface Caller { kind: CallerKind; role: string }
 
+/** A photo read: the scanner's 96px copy, or a redirect to a short signed read of the original. */
+export type CollectorPhotoAnswer =
+  | { kind: 'bytes'; bytes: Buffer; contentType: 'image/jpeg'; version: string }
+  | { kind: 'redirect'; url: string; version: string };
+
 /**
  * #2431 — who may collect a student, and who must never be handed the student.
- * A guardian reads their own child and adds today-only collectors; the school
+ * A guardian reads their own child and adds dated collectors; the school
  * administration reads the whole school and keeps the standing list and the
  * never-hand-to list; a warden reads the boarders of their residences. The bus
- * crew reads riders through `listCollectorsForRiders`. No read carries a phone
- * number or an email. A student who is not the caller's is 404. Off (404)
- * until `acadCollectors` is on.
+ * crew reads riders through `listCollectorsForRiders`, the gate through
+ * `gate`. No read carries a phone number or an email.
+ *
+ * Never-hand-to reaches the administration in full and the people who hand a
+ * child over as a name and photo; a guardian never sees it. A collector who
+ * matches an entry (by contact id, or by name once normalised) is left out of
+ * every hand-over read and shows to the guardian and the administration as
+ * `needsOfficeCheck`, with no reason. A student who is not the caller's is
+ * 404. Off (404) until `acadCollectors` is on.
  */
 @Injectable()
 export class CollectorsService {
@@ -103,19 +170,31 @@ export class CollectorsService {
     private readonly identityClient: IdentityClientService,
     private readonly wardens: ResidentialWardensService,
     private readonly audit: AcademicAuditService,
+    private readonly storage: DocumentObjectStorage,
   ) {}
 
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<StudentCollectorsResponseDto> {
     await this.assertOn(context);
-    await this.callerFor(schoolId, studentId, context);
+    const caller = await this.callerFor(schoolId, studentId, context);
     const client = await this.client(context);
     const student = await this.student(client, schoolId, studentId, context);
     const today = await this.today(context);
-    const rows = await this.collectorRows(client, schoolId, studentId, context);
+    const [rows, never] = await Promise.all([
+      this.collectorRows(client, schoolId, studentId, context),
+      this.neverHandToRows(client, schoolId, studentId, context),
+    ]);
+    const all = [...guardianCollectors(student), ...rows.filter((r) => counts(r, today)).map((r) => toDto(r))].map((c) => checked(c, never));
+    if (caller.kind === 'warden') {
+      return {
+        studentId,
+        items: all.filter((c) => c.status !== 'needsOfficeCheck').map(stripContact),
+        neverHandTo: never.map((n) => ({ entryId: n.entryId, name: n.name })),
+      };
+    }
     return {
       studentId,
-      items: [...guardianCollectors(student), ...rows.filter((r) => counts(r, today)).map(toDto)],
-      neverHandTo: (await this.neverHandToRows(client, schoolId, studentId, context)).map(toNeverDto),
+      items: all.map(stripContact),
+      ...(caller.kind === 'admin' ? { neverHandTo: never.map(toNeverDto) } : {}),
     };
   }
 
@@ -124,31 +203,46 @@ export class CollectorsService {
     const caller = await this.callerFor(schoolId, studentId, context);
     if (caller.kind === 'warden') throw notAllowed('Only a guardian or the school administration can add a collector');
     if (dto.kind === 'standing' && caller.kind !== 'admin') {
-      throw notAllowed('A guardian adds collectors for one day; the school office keeps the standing list');
+      throw notAllowed('A guardian adds collectors for named days; the school office keeps the standing list');
+    }
+    if (dto.otherFamilyStudentId && caller.kind !== 'admin') {
+      throw notAllowed('Pick the other family from the classmates list');
     }
     const client = await this.client(context);
+    const idemKey = CollectorKeys.idempotency(schoolId, studentId, context.userId, dto.idempotencyKey);
+    const first = await this.firstAnswer(client, schoolId, studentId, idemKey, context);
+    if (first) return first;
+
     const student = await this.student(client, schoolId, studentId, context);
     const today = await this.today(context);
 
-    let validOn: string | undefined;
-    if (dto.kind === 'todayOnly') {
-      validOn = dto.validOn ?? today;
-      if (validOn < today || validOn > addDays(today, TODAY_ONLY_DAYS_AHEAD)) {
-        throw new BadRequestException({ code: 'COLLECTOR_DAY_OUT_OF_RANGE', message: `A one-day collector is for today or a day up to ${TODAY_ONLY_DAYS_AHEAD} days ahead`, meta: { today } });
+    let validOn: string[] | undefined;
+    if (dto.kind === 'dated') {
+      validOn = [...new Set(dto.validOn ?? [today])].sort();
+      const last = addDays(today, COLLECTOR_DAYS_AHEAD);
+      if (validOn.some((d) => d < today || d > last)) {
+        throw new BadRequestException({ code: 'COLLECTOR_DAY_OUT_OF_RANGE', message: `Each date is today or a day up to ${COLLECTOR_DAYS_AHEAD} days ahead`, meta: { today } });
       }
     }
-    if (dto.otherFamilyStudentId) {
-      if (dto.otherFamilyStudentId === studentId) throw new BadRequestException({ code: 'COLLECTOR_SAME_FAMILY', message: 'Name the other family by their own child' });
-      await this.student(client, schoolId, dto.otherFamilyStudentId, context);
+
+    let otherFamilyStudentId = dto.otherFamilyStudentId;
+    if (dto.friendCandidateToken) otherFamilyStudentId = await this.candidateFromToken(client, schoolId, studentId, dto.friendCandidateToken, context);
+    if (otherFamilyStudentId) {
+      if (otherFamilyStudentId === studentId) throw new BadRequestException({ code: 'COLLECTOR_SAME_FAMILY', message: 'Name the other family by their own child' });
+      await this.student(client, schoolId, otherFamilyStudentId, context);
     }
 
-    const existing = await this.collectorRows(client, schoolId, studentId, context);
-    const earlierChoices = validOn
-      ? existing.filter((r) => r.kind === 'todayOnly' && r.validOn === validOn && r.addedBy.userId !== context.userId)
-      : [];
+    const collectorId = randomUUID();
+    const photo = dto.photoUploadId ? await this.readyPhoto(client, schoolId, studentId, dto.photoUploadId, context) : undefined;
+
+    const [existing, never] = await Promise.all([
+      this.collectorRows(client, schoolId, studentId, context),
+      this.neverHandToRows(client, schoolId, studentId, context),
+    ]);
+    const alreadyChosen = validOn ? existing.filter((r) => sharesDate(r, validOn!, today) && r.addedBy.userId !== context.userId) : [];
 
     const now = new Date().toISOString();
-    const collectorId = randomUUID();
+    const ttl = validOn ? epochSeconds(addDays(validOn[validOn.length - 1], TTL_DAYS_AFTER)) : undefined;
     const row: CollectorRow = {
       tenantId: context.tenantId,
       entityKey: CollectorKeys.collector(schoolId, studentId, collectorId),
@@ -159,10 +253,11 @@ export class CollectorsService {
       name: dto.name,
       relationship: dto.relationship,
       kind: dto.kind,
-      ...(validOn ? { validOn, ttl: epochSeconds(addDays(validOn, TTL_DAYS_AFTER)) } : {}),
-      status: dto.otherFamilyStudentId ? 'awaitingAcceptance' : 'active',
-      ...(dto.otherFamilyStudentId ? { otherFamilyStudentId: dto.otherFamilyStudentId } : {}),
-      addedBy: { userId: context.userId, name: await this.callerName(caller, student, context), role: caller.kind === 'guardian' ? 'Guardian' : caller.role },
+      ...(validOn ? { validOn, ttl } : {}),
+      status: otherFamilyStudentId ? 'awaitingAcceptance' : 'active',
+      ...(otherFamilyStudentId ? { otherFamilyStudentId } : {}),
+      ...(photo ? { photoVersion: photo.photoUploadId, photoKey: photo.storageKey } : {}),
+      addedBy: { userId: context.userId, ...(await this.adder(caller, student, context)) },
       isActive: true,
       createdAt: now,
       createdBy: context.userId,
@@ -171,34 +266,121 @@ export class CollectorsService {
       version: 1,
     };
     const table = this.dynamoDb.getTableName();
-    const items: Parameters<AcademicAuditService['commit']>[2] = [{ Put: { TableName: table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }];
-    if (dto.otherFamilyStudentId) {
+    const items: Parameters<AcademicAuditService['commit']>[2] = [
+      { Put: { TableName: table, Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      {
+        Put: {
+          TableName: table,
+          Item: { tenantId: context.tenantId, entityKey: idemKey, entityType: 'STUDENT_COLLECTOR_IDEMPOTENCY', collectorId, ttl: epochSeconds(today) + 2 * DAY_SECONDS },
+          ConditionExpression: 'attribute_not_exists(entityKey)',
+        },
+      },
+    ];
+    if (photo) {
+      items.push({
+        Update: {
+          TableName: table,
+          Key: { tenantId: context.tenantId, entityKey: photo.entityKey },
+          UpdateExpression: 'SET usedBy = :id',
+          ConditionExpression: 'attribute_not_exists(usedBy)',
+          ExpressionAttributeValues: { ':id': collectorId },
+        },
+      });
+    }
+    if (otherFamilyStudentId) {
       items.push({
         Put: {
           TableName: table,
           Item: {
             tenantId: context.tenantId,
-            entityKey: CollectorKeys.ask(schoolId, dto.otherFamilyStudentId, collectorId),
+            entityKey: CollectorKeys.ask(schoolId, otherFamilyStudentId, collectorId),
             entityType: 'STUDENT_COLLECTOR_ASK',
             schoolId, studentId, collectorId,
-            ...(row.ttl ? { ttl: row.ttl } : {}),
+            ...(ttl ? { ttl } : {}),
             createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
           },
           ConditionExpression: 'attribute_not_exists(entityKey)',
         },
       });
     }
-    await this.audit.commit(client, context, items, [{
-      schoolId,
-      action: 'STUDENT_COLLECTOR_ADDED',
-      target: { type: 'student_collector', id: collectorId },
-      after: { studentId, kind: row.kind, validOn: row.validOn, status: row.status, otherFamilyStudentId: row.otherFamilyStudentId, earlierChoiceIds: earlierChoices.map((c) => c.collectorId) },
-      ...(row.ttl ? { ttl: row.ttl } : {}),
-    }]);
-    return { collector: toDto(row), earlierChoices: earlierChoices.map(toDto) };
+    const dtoOut = checked(toDto(row), never);
+    try {
+      await this.audit.commit(client, context, items, [{
+        schoolId,
+        action: 'STUDENT_COLLECTOR_ADDED',
+        target: { type: 'student_collector', id: collectorId },
+        after: {
+          studentId, kind: row.kind, validOn: row.validOn, status: row.status, otherFamilyStudentId,
+          withheld: dtoOut.status === 'needsOfficeCheck', photo: !!photo, alreadyChosenIds: alreadyChosen.map((c) => c.collectorId),
+        },
+        ...(ttl ? { ttl } : {}),
+      }]);
+    } catch (error) {
+      const again = (error as { name?: string }).name === 'TransactionCanceledException'
+        ? await this.firstAnswer(client, schoolId, studentId, idemKey, context)
+        : null;
+      if (again) return again;
+      throw error;
+    }
+    return { collector: stripContact(dtoOut), alreadyChosen: alreadyChosen.map((r) => stripContact(checked(toDto(r), never))) };
   }
 
-  /** A guardian of the other family's child (or the administration) accepts an entry that names that family. */
+  /** A staging target for a new person's photo; the scanner checks it and strips its metadata before anyone can read it. */
+  async createPhotoUpload(schoolId: string, studentId: string, dto: CreateCollectorPhotoUploadDto, context: RequestContext): Promise<CollectorPhotoUploadResponseDto> {
+    await this.assertOn(context);
+    const caller = await this.callerFor(schoolId, studentId, context);
+    if (caller.kind === 'warden') throw notAllowed('Only a guardian or the school administration can add a collector');
+    const client = await this.client(context);
+    await this.student(client, schoolId, studentId, context);
+    const photoUploadId = randomUUID();
+    const now = new Date().toISOString();
+    const row: PhotoUploadRow = {
+      tenantId: context.tenantId,
+      entityKey: CollectorKeys.photoUpload(schoolId, studentId, photoUploadId),
+      entityType: 'STUDENT_COLLECTOR_PHOTO_UPLOAD',
+      photoUploadId, schoolId, studentId,
+      storageKey: documentKey({ tenantId: context.tenantId, schoolId, ownerType: 'collector', ownerId: studentId, documentId: photoUploadId, version: 1 }),
+      fileType: dto.fileType,
+      fileSize: dto.fileSize,
+      uploadedBy: context.userId,
+      ttl: Math.floor(Date.now() / 1000) + DAY_SECONDS,
+      createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
+    };
+    await this.dynamoDb.putItem(client, row, 'attribute_not_exists(entityKey)');
+    const uploadUrl = await this.storage.uploadUrl(context.jwtToken, row.storageKey, row.fileType, row.fileSize);
+    return { photoUploadId, uploadUrl, uploadExpiresIn: UPLOAD_URL_SECONDS };
+  }
+
+  /** The collector's photo for the same callers as `list`; a warden only for a collector the hand-over view shows. */
+  async readPhoto(schoolId: string, studentId: string, collectorId: string, size: '96' | undefined, context: RequestContext): Promise<CollectorPhotoAnswer> {
+    await this.assertOn(context);
+    const caller = await this.callerFor(schoolId, studentId, context);
+    const client = await this.client(context);
+    const row = await this.dynamoDb.getItem<CollectorRow>(client, context.tenantId, CollectorKeys.collector(schoolId, studentId, collectorId));
+    if (!row || row.isActive === false || !row.photoKey || !row.photoVersion) throw photoNotFound();
+    if (caller.kind === 'warden') {
+      const never = await this.neverHandToRows(client, schoolId, studentId, context);
+      if (checked(toDto(row), never).status === 'needsOfficeCheck') throw photoNotFound();
+    }
+    return this.photoAnswer(client, schoolId, studentId, row, size, context);
+  }
+
+  /**
+   * The same photo for a hand-over read the caller has already admitted
+   * (my-trips for its crew): nothing but the flag is checked here, and a
+   * withheld collector has no photo.
+   */
+  async readPhotoForHandover(schoolId: string, studentId: string, collectorId: string, size: '96' | undefined, context: RequestContext): Promise<CollectorPhotoAnswer> {
+    await this.assertOn(context);
+    const client = await this.client(context);
+    const row = await this.dynamoDb.getItem<CollectorRow>(client, context.tenantId, CollectorKeys.collector(schoolId, studentId, collectorId));
+    if (!row || row.isActive === false || !row.photoKey || !row.photoVersion) throw photoNotFound();
+    const never = await this.neverHandToRows(client, schoolId, studentId, context);
+    if (checked(toDto(row), never).status === 'needsOfficeCheck') throw photoNotFound();
+    return this.photoAnswer(client, schoolId, studentId, row, size, context);
+  }
+
+  /** A guardian or the administration accepts an entry that names their family. */
   async accept(schoolId: string, studentId: string, collectorId: string, context: RequestContext): Promise<CollectorDto> {
     await this.assertOn(context);
     const client = await this.client(context);
@@ -206,9 +388,10 @@ export class CollectorsService {
     if (!row || row.isActive === false || !row.otherFamilyStudentId) throw collectorNotFound(collectorId);
     const caller = await this.callerFor(schoolId, row.otherFamilyStudentId, context).catch(() => null);
     if (!caller || caller.kind === 'warden') throw collectorNotFound(collectorId);
-    if (row.status === 'active') return toDto(row);
+    const never = await this.neverHandToRows(client, schoolId, studentId, context);
+    if (row.status === 'active') return stripContact(checked(toDto(row), never));
     const today = await this.today(context);
-    if (!counts(row, today)) throw new ConflictException({ code: 'COLLECTOR_DAY_PASSED', message: 'The day this collector was for has passed' });
+    if (!counts(row, today)) throw new ConflictException({ code: 'COLLECTOR_DAY_PASSED', message: 'The days this collector was for have passed' });
 
     const now = new Date().toISOString();
     const table = this.dynamoDb.getTableName();
@@ -231,7 +414,7 @@ export class CollectorsService {
       after: { status: 'active', studentId },
       ...(row.ttl ? { ttl: row.ttl } : {}),
     }]);
-    return toDto({ ...row, status: 'active', acceptedAt: now, acceptedBy: context.userId });
+    return stripContact(checked(toDto({ ...row, status: 'active', acceptedAt: now, acceptedBy: context.userId }), never));
   }
 
   async remove(schoolId: string, studentId: string, collectorId: string, context: RequestContext): Promise<void> {
@@ -280,12 +463,13 @@ export class CollectorsService {
       entityType: 'STUDENT_NEVER_HAND_TO',
       entryId, schoolId, studentId,
       name: dto.name,
+      ...(dto.contactId ? { contactId: dto.contactId } : {}),
       ...(dto.note ? { note: dto.note } : {}),
       isActive: true,
       createdAt: now, createdBy: context.userId, updatedAt: now, updatedBy: context.userId, version: 1,
     };
     await this.audit.commit(client, context, [{ Put: { TableName: this.dynamoDb.getTableName(), Item: row, ConditionExpression: 'attribute_not_exists(entityKey)' } }], [{
-      schoolId, action: 'STUDENT_NEVER_HAND_TO_ADDED', target: { type: 'student_never_hand_to', id: entryId }, after: { studentId },
+      schoolId, action: 'STUDENT_NEVER_HAND_TO_ADDED', target: { type: 'student_never_hand_to', id: entryId }, after: { studentId, byContact: !!dto.contactId },
     }]);
     return toNeverDto(row);
   }
@@ -325,15 +509,76 @@ export class CollectorsService {
       if (!row || row.otherFamilyStudentId !== studentId || row.status !== 'awaitingAcceptance' || !counts(row, today)) continue;
       const child = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(ask.studentId));
       if (!child) continue;
-      items.push({ studentId: ask.studentId, studentFirstName: child.firstName, collector: toDto(row) });
+      items.push({ studentId: ask.studentId, studentFirstName: child.firstName, collector: stripContact(toDto(row)) });
     }
     return { items };
   }
 
   /**
-   * For the bus crew's trip view: the collectors who count on `date` and the
-   * never-hand-to list for each rider. The caller (my-trips) has already
-   * decided the crew member works the trip; nothing here is a contact detail.
+   * The students in the child's own classrooms this school year, for a
+   * guardian naming another family. Each answer issues fresh tokens that
+   * stand for those students for one day, for this child's guardians only.
+   */
+  async friendCandidates(schoolId: string, studentId: string, context: RequestContext): Promise<FriendCandidatesResponseDto> {
+    await this.assertOn(context);
+    const caller = await this.callerFor(schoolId, studentId, context);
+    if (caller.kind !== 'guardian') throw notAllowed('Only the child\'s guardians pick from classmates');
+    const client = await this.client(context);
+    await this.student(client, schoolId, studentId, context);
+    const own = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+      const page = await this.dynamoDb.queryGSI<SectionEnrollment>(
+        client, 'GSI2', studentId, 'SEC_ENROLL#', 'begins_with',
+        'isActive = :isActive AND tenantId = :tenantId AND schoolId = :schoolId',
+        { ':isActive': true, ':tenantId': context.tenantId, ':schoolId': schoolId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
+    const year = own.reduce<SectionEnrollment | undefined>((latest, m) => (!latest || m.enrolledAt > latest.enrolledAt ? m : latest), undefined)?.academicYearId;
+    const sectionIds = [...new Set(own.filter((m) => m.academicYearId === year).map((m) => m.sectionId))];
+    const classmateIds = new Set<string>();
+    for (const sectionId of sectionIds) {
+      const members = await queryEveryPage<SectionEnrollment>(async (startKey, limit) => {
+        const page = await this.dynamoDb.queryGSI<SectionEnrollment>(
+          client, 'GSI1', GSIKeyBuilder.schoolScope(context.tenantId, schoolId), `SEC_ENROLL#${sectionId}#`, 'begins_with',
+          'isActive = :isActive', { ':isActive': true }, undefined, limit, true, startKey,
+        );
+        return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+      });
+      for (const m of members) if (m.studentId !== studentId) classmateIds.add(m.studentId);
+    }
+    const classmates = (await Promise.all([...classmateIds].slice(0, MAX_CANDIDATES).map((id) =>
+      this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(id)))))
+      .filter((s): s is Student => !!s && s.status !== 'inactive' && s.primarySchoolId === schoolId)
+      .sort((a, b) => a.firstName.localeCompare(b.firstName) || a.lastName.localeCompare(b.lastName));
+
+    const batchId = randomBytes(9).toString('base64url');
+    const tokens: Record<string, string> = {};
+    const items = classmates.map((s) => {
+      const candidateToken = `${batchId}.${randomBytes(12).toString('base64url')}`;
+      tokens[candidateToken] = s.studentId;
+      return { candidateToken, firstName: s.firstName, lastInitial: (s.lastName ?? '').trim().charAt(0).toUpperCase() };
+    });
+    if (items.length) {
+      const now = new Date();
+      const row: FriendTokensRow = {
+        tenantId: context.tenantId,
+        entityKey: CollectorKeys.friends(schoolId, studentId, batchId),
+        entityType: 'STUDENT_COLLECTOR_FRIENDS',
+        schoolId, studentId, tokens,
+        expiresAt: new Date(now.getTime() + DAY_SECONDS * 1000).toISOString(),
+        ttl: Math.floor(now.getTime() / 1000) + DAY_SECONDS,
+        createdAt: now.toISOString(), createdBy: context.userId, updatedAt: now.toISOString(), updatedBy: context.userId, version: 1,
+      };
+      await this.dynamoDb.putItem(client, row, 'attribute_not_exists(entityKey)');
+    }
+    return { items };
+  }
+
+  /**
+   * For the bus crew's trip view: per rider, the collectors who count on
+   * `date` and are not withheld, and the never-hand-to names and photos. The
+   * caller (my-trips) has already decided the crew member works the trip.
    * Empty while the flag is off.
    */
   async listCollectorsForRiders(schoolId: string, studentIds: string[], date: string, context: RequestContext): Promise<Record<string, RiderCollectors>> {
@@ -341,17 +586,103 @@ export class CollectorsService {
     const client = await this.client(context);
     const out: Record<string, RiderCollectors> = {};
     await Promise.all([...new Set(studentIds)].map(async (studentId) => {
-      const [student, rows, never] = await Promise.all([
-        this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId)),
-        this.collectorRows(client, schoolId, studentId, context),
-        this.neverHandToRows(client, schoolId, studentId, context),
-      ]);
-      out[studentId] = {
-        items: [...guardianCollectors(student ?? undefined), ...rows.filter((r) => r.status === 'active' && counts(r, date, true)).map(toDto)],
-        neverHandTo: never.map(toNeverDto),
-      };
+      out[studentId] = await this.handover(client, schoolId, studentId, date, context);
     }));
     return out;
+  }
+
+  /**
+   * The gate's afternoon: every rider on every active route of the school with
+   * the hand-over view for `date` (default today). The school administration
+   * only. Off (404) unless both `acadCollectors` and `acadTransport` are on.
+   */
+  async gate(schoolId: string, date: string | undefined, context: RequestContext): Promise<GateCollectorsResponseDto> {
+    await this.assertOn(context);
+    if (!(await academicFlagOn('acadTransport', context.tenantId))) {
+      throw new NotFoundException({ code: 'TRANSPORT_DISABLED', message: 'Transport is not turned on for this school' });
+    }
+    const scope = await this.dataScope.resolveScope(context.userId, schoolId, context);
+    const role = scope.role ?? context.role;
+    if (!role || !ADMIN_ROLES.has(role) || scope.type !== 'school') throw notAllowed('Only the school administration reads the gate list');
+    const client = await this.client(context);
+    const day = date ?? (await this.today(context));
+    const routes = (await this.rows<TransportRoute>(client, context, TransportKeys.routePrefix(schoolId))).filter((r) => r.isActive);
+    const items: GateCollectorsResponseDto['items'] = [];
+    for (const route of routes) {
+      const riders = (await this.rows<TransportRider>(client, context, TransportKeys.riderPrefix(schoolId, route.routeId))).filter((r) => r.startsOn <= day);
+      const views = await Promise.all(riders.map((r) => this.handover(client, schoolId, r.studentId, day, context)));
+      riders.forEach((r, i) => items.push({ studentId: r.studentId, routeId: route.routeId, collectors: views[i].items, neverHandTo: views[i].neverHandTo }));
+    }
+    return { date: day, items };
+  }
+
+  private async handover(client: DynamoDBDocumentClient, schoolId: string, studentId: string, date: string, context: RequestContext): Promise<RiderCollectors> {
+    const [student, rows, never] = await Promise.all([
+      this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId)),
+      this.collectorRows(client, schoolId, studentId, context),
+      this.neverHandToRows(client, schoolId, studentId, context),
+    ]);
+    const items = [...guardianCollectors(student ?? undefined), ...rows.filter((r) => r.status === 'active' && counts(r, date, true)).map((r) => toDto(r))]
+      .map((c) => checked(c, never))
+      .filter((c) => c.status !== 'needsOfficeCheck')
+      .map(stripContact);
+    return { items, neverHandTo: never.map((n) => ({ name: n.name })) };
+  }
+
+  private async photoAnswer(client: DynamoDBDocumentClient, schoolId: string, studentId: string, row: CollectorRow, size: '96' | undefined, context: RequestContext): Promise<CollectorPhotoAnswer> {
+    const version = row.photoVersion!;
+    if (size === '96') {
+      const key = thumbnailKey(row.photoKey!);
+      const bytes = key ? await this.storage.readSmall(context.jwtToken, key, THUMBNAIL_MAX_BYTES) : null;
+      if (bytes) return { kind: 'bytes', bytes, contentType: 'image/jpeg', version };
+    }
+    await this.audit.commit(client, context, [], [{
+      schoolId, action: 'STUDENT_COLLECTOR_PHOTO_VIEWED', target: { type: 'student_collector', id: row.collectorId }, after: { studentId },
+    }]);
+    const url = await this.storage.downloadUrl(context.jwtToken, row.photoKey!, 'collector-photo', true);
+    return { kind: 'redirect', url, version };
+  }
+
+  /** The upload must be the caller's, unused, scanned clean, and exactly the announced image. */
+  private async readyPhoto(client: DynamoDBDocumentClient, schoolId: string, studentId: string, photoUploadId: string, context: RequestContext): Promise<PhotoUploadRow> {
+    const upload = await this.dynamoDb.getItem<PhotoUploadRow>(client, context.tenantId, CollectorKeys.photoUpload(schoolId, studentId, photoUploadId));
+    if (!upload || upload.uploadedBy !== context.userId || upload.usedBy || upload.ttl * 1000 < Date.now()) {
+      throw new NotFoundException({ code: 'COLLECTOR_PHOTO_NOT_FOUND', message: 'No such photo upload', meta: { photoUploadId } });
+    }
+    const stored = await this.storage.inspect(context.jwtToken, upload.storageKey);
+    if (!stored) throw new ConflictException({ code: 'COLLECTOR_PHOTO_NOT_UPLOADED', message: 'The photo has not been uploaded yet' });
+    const status = statusFromScan(stored.scan);
+    if (status === 'scanning' || status === 'pending') {
+      throw new ConflictException({ code: 'COLLECTOR_PHOTO_SCANNING', message: 'The photo is still being checked; send the same request again in a moment' });
+    }
+    const announced = stored.contentType === upload.fileType && stored.contentLength === upload.fileSize;
+    if (status !== 'ready' || !announced || sniffContentType(await this.storage.firstBytes(context.jwtToken, upload.storageKey)) !== upload.fileType) {
+      throw new BadRequestException({ code: 'COLLECTOR_PHOTO_REFUSED', message: 'The photo could not be accepted; take another one' });
+    }
+    return upload;
+  }
+
+  private async candidateFromToken(client: DynamoDBDocumentClient, schoolId: string, studentId: string, token: string, context: RequestContext): Promise<string> {
+    const batchId = token.split('.')[0];
+    const row = batchId ? await this.dynamoDb.getItem<FriendTokensRow>(client, context.tenantId, CollectorKeys.friends(schoolId, studentId, batchId)) : null;
+    const candidate = row && row.expiresAt > new Date().toISOString() ? row.tokens?.[token] : undefined;
+    if (!candidate) throw new BadRequestException({ code: 'COLLECTOR_FRIEND_TOKEN_INVALID', message: 'That classmate choice has expired; open the list again' });
+    return candidate;
+  }
+
+  /** The first answer for this adder's key, when there was one. */
+  private async firstAnswer(client: DynamoDBDocumentClient, schoolId: string, studentId: string, idemKey: string, context: RequestContext): Promise<CreateCollectorResponseDto | null> {
+    const idem = await this.dynamoDb.getItem<IdempotencyRow>(client, context.tenantId, idemKey);
+    if (!idem) return null;
+    const row = await this.dynamoDb.getItem<CollectorRow>(client, context.tenantId, CollectorKeys.collector(schoolId, studentId, idem.collectorId));
+    if (!row) return null;
+    const [existing, never] = await Promise.all([
+      this.collectorRows(client, schoolId, studentId, context),
+      this.neverHandToRows(client, schoolId, studentId, context),
+    ]);
+    const today = await this.today(context);
+    const alreadyChosen = row.validOn ? existing.filter((r) => r.collectorId !== row.collectorId && sharesDate(r, row.validOn!, today) && r.addedBy.userId !== context.userId) : [];
+    return { collector: stripContact(checked(toDto(row), never)), alreadyChosen: alreadyChosen.map((r) => stripContact(checked(toDto(r), never))) };
   }
 
   private async callerFor(schoolId: string, studentId: string, context: RequestContext): Promise<Caller> {
@@ -390,19 +721,20 @@ export class CollectorsService {
     return student;
   }
 
-  private async callerName(caller: Caller, student: Student, context: RequestContext): Promise<string> {
+  /** The adder's name, and their relationship to the student or their staff role. */
+  private async adder(caller: Caller, student: Student, context: RequestContext): Promise<{ name: string; relation: string }> {
     if (caller.kind === 'guardian') {
       const own = student.guardians?.find((g) => g.userId === context.userId);
-      return own ? `${own.firstName} ${own.lastName}`.trim() : 'Guardian';
+      return own ? { name: `${own.firstName} ${own.lastName}`.trim(), relation: capitalise(own.relationship) } : { name: 'Guardian', relation: 'Guardian' };
     }
     try {
       const { staffId } = await this.identityClient.getOwnStaffId(context.userId, context);
       const staff = staffId ? await this.identityClient.getStaffIfExists(staffId, context) : null;
-      if (staff) return `${staff.firstName} ${staff.lastSurname}`.trim();
+      if (staff) return { name: `${staff.firstName} ${staff.lastSurname}`.trim(), relation: caller.role };
     } catch {
       // A missing name is not a reason to refuse the change.
     }
-    return 'School office';
+    return { name: 'School office', relation: caller.role };
   }
 
   private collectorRows(client: DynamoDBDocumentClient, schoolId: string, studentId: string, context: RequestContext): Promise<CollectorRow[]> {
@@ -435,46 +767,75 @@ export class CollectorsService {
   }
 }
 
-/** A standing entry always counts; a today-only entry counts on its day (and, unless `exact`, on the days before it). */
-function counts(row: CollectorRow, date: string, exact = false): boolean {
+/** A collector as the service carries it before a read leaves: the record guardian's id, to match never-hand-to entries by contact. */
+type CheckedCollector = CollectorDto & { contactId?: string };
+
+/** A standing entry always counts; a dated one on each of its dates (and, unless `exact`, on the days before the last). */
+export function counts(row: CollectorRow, date: string, exact = false): boolean {
   if (row.kind === 'standing') return true;
-  if (!row.validOn) return false;
-  return exact ? row.validOn === date : row.validOn >= date;
+  if (!row.validOn?.length) return false;
+  return exact ? row.validOn.includes(date) : row.validOn.some((d) => d >= date);
+}
+
+function sharesDate(row: CollectorRow, dates: string[], today: string): boolean {
+  return row.kind === 'dated' && !!row.validOn?.some((d) => d >= today && dates.includes(d));
+}
+
+/** Lower case, accents and punctuation dropped, one space between words: "José  O'Neil" matches "jose oneil". */
+export function normaliseName(name: string): string {
+  return name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+}
+
+function checked(c: CheckedCollector, never: NeverHandToRow[]): CheckedCollector {
+  const name = normaliseName(c.name);
+  const hit = never.some((n) => (n.contactId && c.contactId && n.contactId === c.contactId) || normaliseName(n.name) === name);
+  return hit ? { ...c, status: 'needsOfficeCheck' } : c;
+}
+
+function stripContact(c: CheckedCollector): CollectorDto {
+  const out: CheckedCollector = { ...c };
+  delete out.contactId;
+  return out;
 }
 
 /** Guardians on the student's record marked as able to collect, without their contact details. */
-function guardianCollectors(student: Student | undefined): CollectorDto[] {
+function guardianCollectors(student: Student | undefined): CheckedCollector[] {
   if (!student) return [];
   return (student.guardians ?? []).filter((g) => g.canPickup).map((g) => ({
     collectorId: g.guardianId,
+    contactId: g.guardianId,
     name: `${g.firstName} ${g.lastName}`.trim(),
     relationship: g.relationship,
     kind: 'standing',
     source: 'guardian',
     status: 'active',
-    addedBy: { name: 'Student record', role: 'Record' },
+    addedBy: { name: 'Student record', relation: 'Record' },
     addedAt: student.createdAt,
   }));
 }
 
-function toDto(r: CollectorRow): CollectorDto {
+function toDto(r: CollectorRow): CheckedCollector {
   return {
     collectorId: r.collectorId,
     name: r.name,
     relationship: r.relationship,
+    ...(r.photoVersion ? { photoVersion: r.photoVersion } : {}),
     kind: r.kind,
     source: 'added',
     ...(r.validOn ? { validOn: r.validOn } : {}),
     status: r.status,
-    ...(r.otherFamilyStudentId ? { otherFamilyStudentId: r.otherFamilyStudentId } : {}),
     ...(r.acceptedAt ? { acceptedAt: r.acceptedAt } : {}),
-    addedBy: { name: r.addedBy.name, role: r.addedBy.role },
+    addedBy: { name: r.addedBy.name, relation: r.addedBy.relation },
     addedAt: r.createdAt,
   };
 }
 
 function toNeverDto(r: NeverHandToRow): NeverHandToDto {
-  return { entryId: r.entryId, name: r.name, ...(r.note ? { note: r.note } : {}) };
+  return { entryId: r.entryId, name: r.name, ...(r.contactId ? { contactId: r.contactId } : {}), ...(r.note ? { note: r.note } : {}) };
+}
+
+function capitalise(s: string): string {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
 
 function studentNotFound(studentId: string): NotFoundException {
@@ -483,6 +844,10 @@ function studentNotFound(studentId: string): NotFoundException {
 
 function collectorNotFound(collectorId: string): NotFoundException {
   return new NotFoundException({ code: 'COLLECTOR_NOT_FOUND', message: 'No such collector', meta: { collectorId } });
+}
+
+function photoNotFound(): NotFoundException {
+  return new NotFoundException({ code: 'COLLECTOR_PHOTO_NOT_FOUND', message: 'This collector has no photo' });
 }
 
 function notAllowed(message: string): ForbiddenException {

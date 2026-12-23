@@ -93,6 +93,9 @@ import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service';
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
 import { CollectorsModule } from '../collectors/collectors.module';
+import { CollectorsService } from '../collectors/collectors.service';
+import { ResidentialWardensService } from '../residential/residential-wardens.service';
+import { CollectorsController, GateCollectorsController } from '../collectors/collectors.controller';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -987,6 +990,17 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
         else expect(providers).toContain(dep);
       }
+    });
+
+    it('CollectorsModule provides every dependency of the collectors service, its photo storage and both controllers (#2431)', () => {
+      const providers = getModuleProviders(CollectorsModule);
+      const deps: unknown[] = Reflect.getMetadata('design:paramtypes', CollectorsService);
+      expect(deps).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, ResidentialWardensService, AcademicAuditService, DocumentObjectStorage]);
+      for (const dep of deps) {
+        if (dep === DocumentObjectStorage) expect(providers).toContainEqual(expect.objectContaining({ provide: DocumentObjectStorage }));
+        else expect(providers).toContain(dep);
+      }
+      expect(Reflect.getMetadata('controllers', CollectorsModule)).toEqual([CollectorsController, GateCollectorsController]);
     });
 
     it('StudentsModule provides the documents service, its storage and its controller (ACAD-8.B09)', () => {
