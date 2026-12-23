@@ -161,3 +161,33 @@ describe('InstalmentPlansService.agree (#2357)', () => {
     await expect(b.service.agree(S, 'p1', {}, ctx)).rejects.toMatchObject({ response: { code: 'INSTALMENT_PLAN_NOT_AWAITING_FAMILY' } });
   });
 });
+
+describe('InstalmentPlansService.waitingForFamily (#2357)', () => {
+  const live = row({ rowId: 'p0', createdAt: '2026-12-01T00:00:00.000Z' });
+  const waitingRow = row({ needsAgreement: true });
+  function reading(roles: string[], linked: string[] = []) {
+    const b = build({ balance: 6000, totalPaid: 0 }, [live, waitingRow], waitingRow);
+    Object.assign((b.service as any).identityClient, {
+      getSchoolRoles: jest.fn().mockResolvedValue(roles),
+      getLinkedStudentIds: jest.fn().mockResolvedValue(linked),
+    });
+    return b;
+  }
+
+  it("the student's parent sees only the plan waiting for them, with its parts", async () => {
+    const { items } = await reading(['Parent'], [STU]).service.waitingForFamily(S, STU, ctx);
+    expect(items.map((p) => [p.id, p.state])).toEqual([['p1', 'awaiting_family']]);
+    expect(items[0].instalments.length).toBeGreaterThan(0);
+  });
+
+  it('finance staff can read it too', async () => {
+    await expect(reading(['Accountant']).service.waitingForFamily(S, STU, ctx)).resolves.toMatchObject({ items: [{ id: 'p1' }] });
+  });
+
+  it("another family's parent, a student and a vice principal cannot", async () => {
+    for (const [roles, linked] of [[['Parent'], ['someone-else']], [['Student'], [STU]], [['VicePrincipal'], []]] as const) {
+      await expect(reading([...roles], [...linked]).service.waitingForFamily(S, STU, ctx))
+        .rejects.toMatchObject({ response: { code: 'MONEY_ACTION_NOT_ALLOWED' } });
+    }
+  });
+});

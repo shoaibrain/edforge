@@ -86,11 +86,11 @@ describe('asking', () => {
     expect(creditNotes.create).not.toHaveBeenCalled();
   });
 
-  it('a vice principal may ask for a plan only', async () => {
+  it('a vice principal cannot ask for anything, a plan included', async () => {
     const { service } = build(roles);
     const inDays = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
     const plan = { studentId: STU, instalments: [{ dueDate: inDays(5), amount: 3000 }, { dueDate: inDays(35), amount: 3000 }] };
-    await expect(service.create(S, { kind: 'instalment_plan', reason: 'Hardship', plan } as any, ctx('vp-1'))).resolves.toMatchObject({ amount: 6000 });
+    expect(code(await failing(service.create(S, { kind: 'instalment_plan', reason: 'Hardship', plan } as any, ctx('vp-1'))))).toBe(FinanceErrors.MONEY_ACTION_NOT_ALLOWED);
     expect(code(await failing(service.create(S, creditNoteBody, ctx('vp-1'))))).toBe(FinanceErrors.MONEY_ACTION_NOT_ALLOWED);
     expect(code(await failing(service.create(S, creditNoteBody, ctx('t-1'))))).toBe(FinanceErrors.MONEY_ACTION_NOT_ALLOWED);
   });

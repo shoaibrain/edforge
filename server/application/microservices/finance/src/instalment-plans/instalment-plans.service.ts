@@ -155,6 +155,13 @@ export class InstalmentPlansService {
     });
   }
 
+  /** #2357 — a plan the principal approved, waiting for the student's family to agree. Read by that family or finance staff. */
+  async waitingForFamily(schoolId: string, studentId: string, context: RequestContext): Promise<{ items: InstalmentPlanView[] }> {
+    await this.agreedVia(schoolId, studentId, context);
+    const { items } = await this.list(schoolId, studentId, context);
+    return { items: items.filter((p) => p.state === 'awaiting_family') };
+  }
+
   /** A student's plans, newest first, each with its state today. */
   async list(schoolId: string, studentId: string, context: RequestContext): Promise<{ items: InstalmentPlanView[] }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);

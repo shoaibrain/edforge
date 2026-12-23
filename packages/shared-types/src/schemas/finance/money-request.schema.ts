@@ -4,7 +4,7 @@
  *
  * The admin and the accountant ask; the principal approves or declines; the
  * person who asked may withdraw it while it waits. Nobody approves their own
- * request. A vice principal may only ask for a payment plan. Nothing changes a
+ * request. A vice principal has no money job. Nothing changes a
  * balance, a total or a receipt until the request is approved: approving it
  * makes the change, as the principal, through the same rules as doing it
  * directly. Refunds keep their own request (`/refunds`).
