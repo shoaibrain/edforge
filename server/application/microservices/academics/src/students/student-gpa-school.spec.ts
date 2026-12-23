@@ -99,3 +99,20 @@ describe('GpaCalculatorService reads every page of grades', () => {
     expect(out.cumulativeGpa).toBe(3);
   });
 });
+
+describe('GpaCalculatorService counts published grades only', () => {
+  it('leaves out a draft grade, which is not final until it is published', async () => {
+    const row = (courseId: string, gpaPoints: number, isFinal: boolean) => ({
+      studentId: 's-1', schoolId: 'school-a', courseId, termId: 'q1', academicYearId: 'ay-1', isFinal, gpaPoints, credits: 1, tenantId: 't',
+    });
+    const dyn = {
+      getClient: jest.fn(async () => ({})),
+      queryGSI: jest.fn(async () => ({ items: [row('c-1', 4, true), row('c-2', 0, false)], hasMore: false })),
+      batchGetItems: jest.fn(async () => [{ courseId: 'c-1', credits: 1 }, { courseId: 'c-2', credits: 1 }]),
+    } as any;
+    const out = await new GpaCalculatorService(dyn, { getDefaultPolicyEntity: jest.fn(async () => null) } as any)
+      .calculateGpa('s-1', 'ay-1', { userId: 'u', tenantId: 't', email: 'x@example.com', role: 'Parent', jwtToken: 'j' } as any, 'school-a');
+    expect(out.cumulativeGpa).toBe(4);
+    expect(out.totalCredits).toBe(1);
+  });
+});
