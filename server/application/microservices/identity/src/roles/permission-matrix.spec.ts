@@ -36,6 +36,7 @@ const SCHOOL_ROLES: SchoolRole[] = [
   'Staff',
   'Counselor',
   'Nurse',
+  'TransportCrew',
   'Student',
   'Parent',
 ];
@@ -259,6 +260,28 @@ describe('RolesService — permission matrix', () => {
       await expectAllDenied(['VicePrincipal'], 'billing', 'manage');
       await expectAllDenied(['VicePrincipal'], 'billing', 'approve');
       await expectAllDenied(['VicePrincipal'], 'billing', 'delete');
+    });
+
+    it('course-copy:create is Principal and VicePrincipal only, and does not let the VicePrincipal create courses (#2382)', async () => {
+      expect(await permits('Principal', 'course-copy', 'create')).toBe(true);
+      expect(await permits('VicePrincipal', 'course-copy', 'create')).toBe(true);
+      await expectAllDenied(['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'TransportCrew', 'Student', 'Parent'], 'course-copy', 'create');
+      await expectAllDenied(['VicePrincipal'], 'courses', 'create');
+      await expectAllDenied(['VicePrincipal'], 'courses', 'edit');
+      await expectAllDenied(['VicePrincipal'], 'courses', 'delete');
+    });
+
+    it('TransportCrew holds only calendar:view and transport-crew view/enter: no school-wide transport, students, fees or contacts (#2403)', async () => {
+      expect(await permits('TransportCrew', 'calendar', 'view')).toBe(true);
+      expect(await permits('TransportCrew', 'transport-crew', 'view')).toBe(true);
+      expect(await permits('TransportCrew', 'transport-crew', 'enter')).toBe(true);
+      for (const def of PERMISSION_REGISTRY) {
+        for (const action of def.actions) {
+          const own = (def.resource === 'calendar' && action === 'view') || def.resource === 'transport-crew';
+          if (!own) expect([def.resource, action, await permits('TransportCrew', def.resource, action)]).toEqual([def.resource, action, false]);
+        }
+      }
+      await expectAllDenied(['Teacher', 'Accountant', 'Staff', 'Counselor', 'Nurse', 'Student', 'Parent', 'VicePrincipal', 'Principal'], 'transport-crew', 'enter');
     });
 
     // -------------------------------------------------------------------------
