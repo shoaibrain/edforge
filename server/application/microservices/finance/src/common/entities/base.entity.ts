@@ -39,6 +39,7 @@ export type FinanceEntityType =
   | 'CREDIT_NOTE'
   | 'COLLECTION_NOTE'
   | 'INSTALMENT_PLAN'
+  | 'BILLED_TWICE_DECISION'
   | 'REFUND_REQUEST'
   | 'DRAWER_CLOSE'
   // Sprint 0 foundations:
