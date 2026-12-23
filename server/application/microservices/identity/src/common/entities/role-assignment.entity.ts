@@ -277,20 +277,11 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<SchoolRole, string[]> = {
     'education-organizations:view',
     'staff-assignments:view,create,edit',
     'employment-history:view',
-    // R9 (Slice 2, owner decision 2026-07-09): VP sees + enters routine
-    // billing, but NOT billing:manage/delete — so negotiated-pricing
-    // agreements (create/activate/override/cancel), payment reversals,
-    // student-account manage, and gateway config stay with Principal +
-    // Accountant. Was an unreviewed `billing:*` seed grant (UNVERIFIED
-    // since Feb), load-bearing for EPIC-FB negotiated pricing once the
-    // agreements surface was gated at billing:manage (FB-2.0b).
-    // NOTE: this narrows the DEFAULT only. checkPermission (roles.service.ts)
-    // evaluates explicit per-assignment permissionOverrides FIRST, so any
-    // live VP row manually seeded with a billing:manage/`*` ALLOW override
-    // keeps it — this is not a data migration. VP grants normally come from
-    // defaults (no override in the fixtures), so in practice the narrow
-    // takes effect immediately.
-    'billing:view,create,edit',
+    // #2441 — the vice principal never acts on money (owner rule, Dec 2026,
+    // replacing R9's routine-billing entry of 2026-07-09): billing view only.
+    // checkPermission reads per-row allow overrides first, so a VP row seeded
+    // with a billing allow override keeps it; this narrows the default only.
+    'billing:view',
     'gradelevels:view,edit',  // Phase 1 — VP can adjust but not delete/manage
     'exams:view,create,update,transition',  // D2 — no exams:delete
     'exam-scores:enter',
