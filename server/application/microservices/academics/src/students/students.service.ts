@@ -676,10 +676,16 @@ export class StudentsService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || student.primarySchoolId;
+    if (!resolvedSchoolId && context.role !== 'TenantAdmin') {
+      throw new NotFoundException('Student not found');
+    }
     let portalReader = false;
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      const inScope = student.primarySchoolId
+        ? this.dataScopeService.isStudentInScope(scope, studentId)
+        : await this.dataScopeService.checkStudentInScope(scope, studentId, context);
+      if (!inScope) {
         this.logger.debug(`getStudent: studentId=${studentId} out of scope for userId=${context.userId}`);
         throw new NotFoundException('Student not found');
       }
@@ -1983,11 +1989,19 @@ export class StudentsService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || studentEntity.primarySchoolId;
+    if (!resolvedSchoolId && context.role !== 'TenantAdmin') {
+      throw new NotFoundException('Student not found');
+    }
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+      if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
         throw new NotFoundException('Student not found');
       }
+    }
+    // POL-05: a school the student has left reads only the historical view
+    // (GET /academics/students/:id), never the current profile.
+    if (context.role !== 'TenantAdmin' && schoolId && studentEntity.primarySchoolId && studentEntity.primarySchoolId !== schoolId) {
+      throw new NotFoundException({ code: 'STUDENT_LEFT_SCHOOL', message: 'The student no longer attends this school; read their record instead' });
     }
     
     // Get enrollment history
