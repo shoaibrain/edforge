@@ -24,6 +24,10 @@ export interface RefundRequestEntity extends BaseEntity {
   amount: number;
   currency: string;
   reason: string;
+  bills?: Array<{ invoiceId: string; amount: number }>;
+  returnMethod?: 'cash' | 'bank_transfer' | 'original_method';
+  /** #2363 — hash of the body sent with an idempotency key, so a resend replays and a different body is refused. */
+  bodyHash?: string;
   requestedBy: string;
   requestedAt: string;
   status: RefundStatus;
@@ -47,10 +51,13 @@ export function createRefundRequestEntity(
     amount: number;
     currency: string;
     reason: string;
+    bills?: Array<{ invoiceId: string; amount: number }>;
+    returnMethod?: 'cash' | 'bank_transfer' | 'original_method';
+    bodyHash?: string;
   },
   userId: string,
+  refundId: string = uuid(),
 ): RefundRequestEntity {
-  const refundId = uuid();
   const now = new Date().toISOString();
 
   return {
@@ -65,6 +72,9 @@ export function createRefundRequestEntity(
     amount: data.amount,
     currency: data.currency,
     reason: data.reason,
+    ...(data.bills ? { bills: data.bills } : {}),
+    ...(data.returnMethod ? { returnMethod: data.returnMethod } : {}),
+    ...(data.bodyHash ? { bodyHash: data.bodyHash } : {}),
     requestedBy: userId,
     requestedAt: now,
     status: 'pending_approval',

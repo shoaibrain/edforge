@@ -71,7 +71,7 @@ import {
   receiptIsAllocation,
   type ReceiptSourceLoaders,
 } from './receipt-sources';
-import { refundWouldStrandMoney } from './payment-shape';
+import { paidPerInvoice, refundWouldStrandMoney, refundedFromInvoice } from './payment-shape';
 import { resolvePaymentTargets, targetSummary, type PaymentTargetLoaders } from './payment-targets';
 import { addOpeningSettlement } from './opening-settlement';
 import { gatewayDisplayName } from './gateway-display';
@@ -3622,11 +3622,17 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * `options.invoiceLegs` (#2363, from an approved refund request only, never
+   * the client) names how much each invoice gets back, so a multi-invoice
+   * payment can be refunded in part.
+   */
   async refund(
     schoolId: string,
     paymentId: string,
     dto: CreateRefundWithModeDto,
     context: RequestContext,
+    options: { invoiceLegs?: Array<{ invoiceId: string; amount: number }> } = {},
   ): Promise<Payment> {
     const priceReduced = dto.mode === 'price_reduced';
     if (priceReduced && process.env.FINANCE_CHARGE_ADJUSTMENTS_ENABLED !== 'true') {
@@ -3716,7 +3722,9 @@ export class PaymentsService {
       (a): a is Extract<PaymentApplication, { targetType: 'invoice' }> => a.targetType === 'invoice',
     );
     const isMultiTargetRefund = !existing.invoiceId && refundInvoiceApps.length >= 2;
-    if (isMultiTargetRefund && cmpMoney(dto.amount, refundable) < 0) {
+    const namedLegs = options.invoiceLegs;
+    if (namedLegs) this.assertRefundLegs(existing, namedLegs, dto.amount);
+    if (isMultiTargetRefund && !namedLegs && cmpMoney(dto.amount, refundable) < 0) {
       throw new BadRequestException({
         code: FinanceErrors.PAYMENT_REFUND_MULTI_TARGET_PARTIAL_UNSUPPORTED,
         message:
@@ -3747,6 +3755,7 @@ export class PaymentsService {
       status: 'completed',
       refundedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
+      ...(namedLegs ? { legs: namedLegs } : {}),
     };
     const chargeAdjustment: InvoiceAdjustment | undefined = priceReduced
       ? {
@@ -3778,7 +3787,9 @@ export class PaymentsService {
     // Every refund is ONE transaction. A payment applied to several invoices
     // or to a previous balance is refunded in full (the guards above), so its
     // legs come back whole; a single-invoice payment returns what was asked.
-    const invoiceLegs: InvoiceLeg[] = isMultiTargetRefund || isSplitPayment
+    const invoiceLegs: InvoiceLeg[] = namedLegs && !isSplitPayment
+      ? namedLegs.map(l => ({ targetType: 'invoice' as const, invoiceId: l.invoiceId, amount: l.amount }))
+      : isMultiTargetRefund || isSplitPayment
       ? refundInvoiceApps
       : [{ targetType: 'invoice', invoiceId: existing.invoiceId, amount: dto.amount }];
     const openingLegs: OpeningLeg[] = (existing.applications ?? [])
@@ -3797,6 +3808,24 @@ export class PaymentsService {
       dto.idempotencyKey ? { key: dto.idempotencyKey, hash: refundHash } : undefined,
       chargeAdjustment,
     );
+  }
+
+  /** #2363 — named legs are bills this payment paid, each within what is left on it, adding up to the refund. */
+  private assertRefundLegs(existing: PaymentEntity, legs: Array<{ invoiceId: string; amount: number }>, amount: number): void {
+    const refuse = (message: string, params: Record<string, unknown> = {}) =>
+      new BadRequestException({ code: FinanceErrors.PAYMENT_REFUND_LEGS_INVALID, message, params });
+    if (cmpMoney(sumMoney(legs, l => l.amount), amount) !== 0) {
+      throw refuse(`The bills named add up to ${sumMoney(legs, l => l.amount)}, not the refund of ${amount}.`);
+    }
+    const paid = paidPerInvoice(existing);
+    for (const leg of legs) {
+      const onBill = paid.get(leg.invoiceId);
+      if (onBill === undefined) throw refuse(`Invoice ${leg.invoiceId} was not paid by this payment.`, { invoiceId: leg.invoiceId });
+      const left = subMoney(onBill, refundedFromInvoice(existing, leg.invoiceId));
+      if (cmpMoney(leg.amount, left) > 0) {
+        throw refuse(`Only ${Math.max(left, 0)} can still be refunded from this bill.`, { invoiceId: leg.invoiceId, left: Math.max(left, 0) });
+      }
+    }
   }
 
   /**
