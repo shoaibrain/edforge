@@ -213,7 +213,7 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    const page = await this.staffService.listStaff(context, filter);
+    const page = await this.staffService.listStaff(context, filter, await this.staffReadScope.visibility(context));
     return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
@@ -281,7 +281,7 @@ export class StaffController {
     @Req() req: Request
   ): Promise<StaffListResponseDto> {
     const context = this.buildContext(tenant, req);
-    const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20);
+    const page = await this.staffService.searchStaff(term, context, limit ? parseInt(limit, 10) : 20, await this.staffReadScope.visibility(context));
     return { ...page, items: (await this.access.withAccess(await this.staffReadScope.view(page.items, context), context)) as StaffListResponseDto['items'] };
   }
 
@@ -500,7 +500,17 @@ export class SchoolStaffController {
 @Controller('staff/:staffId/assignments')
 @UseGuards(JwtAuthGuard)
 export class StaffAssignmentController {
-  constructor(private readonly assignmentService: StaffAssignmentService) {}
+  constructor(
+    private readonly assignmentService: StaffAssignmentService,
+    private readonly staffService: StaffService,
+    private readonly staffReadScope: StaffReadScopeService,
+  ) {}
+
+  /** A staff member's assignments are read only by someone who may see that staff member. */
+  private async assertVisible(staffId: string, context: RequestContext): Promise<void> {
+    const [visible] = await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context);
+    if (!visible) throw new NotFoundException('Staff member not found');
+  }
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -524,6 +534,7 @@ export class StaffAssignmentController {
     @Req() req: Request
   ): Promise<StaffAssignmentListResponseDto> {
     const context = this.buildContext(tenant, req);
+    await this.assertVisible(staffId, context);
     return this.assignmentService.listAssignmentsForStaff(staffId, context);
   }
 
@@ -536,6 +547,7 @@ export class StaffAssignmentController {
     @Req() req: Request
   ): Promise<StaffAssignmentResponseDto> {
     const context = this.buildContext(tenant, req);
+    await this.assertVisible(staffId, context);
     return this.assignmentService.getAssignment(staffId, assignmentId, context);
   }
 

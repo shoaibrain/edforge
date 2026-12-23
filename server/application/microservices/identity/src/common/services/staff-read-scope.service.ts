@@ -12,6 +12,8 @@ import { staffDtoToDirectoryItem } from '../../staff/staff.service';
  * at one of the person's schools; every other staff caller gets the directory
  * projection.
  */
+export type StaffVisibilityFields = Pick<StaffResponseDto, 'userId' | 'email' | 'primarySchoolId' | 'schoolAssignments'>;
+
 @Injectable()
 export class StaffReadScopeService {
   constructor(private readonly dynamoDBClient: DynamoDBClientService) {}
@@ -19,9 +21,16 @@ export class StaffReadScopeService {
   async view(records: StaffResponseDto[], context: RequestContext): Promise<Array<StaffResponseDto | StaffDirectoryItemDto>> {
     if (context.globalRole === 'TenantAdmin' || records.length === 0) return records;
 
-    const [leadSchools, staffSchools] = await Promise.all([this.leadSchools(context), this.staffSchools(context)]);
-    const visible = records.filter((r) => StaffReadScopeService.isSelf(r, context) || StaffReadScopeService.schoolsOf(r).some((s) => staffSchools.has(s)));
-    return visible.map((r) => (StaffReadScopeService.fullAccess(r, context, leadSchools) ? r : staffDtoToDirectoryItem(r)));
+    const [leadSchools, visible] = await Promise.all([this.leadSchools(context), this.visibility(context)]);
+    return records.filter((r) => !visible || visible(r))
+      .map((r) => (StaffReadScopeService.fullAccess(r, context, leadSchools) ? r : staffDtoToDirectoryItem(r)));
+  }
+
+  /** Who the caller may see at all: themself, and staff sharing a current school with them. None for TenantAdmin (everyone). */
+  async visibility(context: RequestContext): Promise<((record: StaffVisibilityFields) => boolean) | undefined> {
+    if (context.globalRole === 'TenantAdmin') return undefined;
+    const staffSchools = await this.staffSchools(context);
+    return (r) => StaffReadScopeService.isSelf(r, context) || StaffReadScopeService.schoolsOf(r).some((s) => staffSchools.has(s));
   }
 
   /** Self (by user id or own email), or a Principal/VicePrincipal at one of the person's schools. */
