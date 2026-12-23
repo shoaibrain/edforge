@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { encodeKey } from '@app/common-utils';
 import { GradesService } from './grades.service';
 import { GradingPolicyService } from './grading-policy.service';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -31,6 +32,12 @@ function grade(schoolId?: string) {
   };
 }
 
+const letters = (passAt: number) => [
+  { letter: 'P', minPercentage: passAt, maxPercentage: 100, gpaPoints: 4, isPassing: true },
+  { letter: 'F', minPercentage: 0, maxPercentage: passAt - 1, gpaPoints: 0, isPassing: false },
+];
+const policies = { getDefaultPolicyEntity: jest.fn(async (schoolId: string) => ({ letterGrades: letters(schoolId === 'school-a' ? 60 : 90) })) };
+
 let service: GradesService;
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -40,7 +47,7 @@ beforeEach(async () => {
       GradesService,
       { provide: DynamoDBClientService, useValue: table },
       { provide: AcademicsEventsService, useValue: events },
-      { provide: GradingPolicyService, useValue: { getDefaultPolicyEntity: jest.fn() } },
+      { provide: GradingPolicyService, useValue: policies },
       { provide: DataScopeService, useValue: scope },
       { provide: AcademicAuditService, useFactory: () => new AcademicAuditService(table as never) },
     ],
@@ -70,5 +77,33 @@ describe('getStudentGrades reads only at the school the request names', () => {
   it('TenantAdmin reads without naming a school', async () => {
     table.queryGSI.mockResolvedValue({ items: [grade('school-b')], hasMore: false });
     await expect(service.getStudentGrades('s-1', 'y-1', admin)).resolves.toHaveLength(1);
+  });
+
+  it('returns only the named school\'s rows when the student has grades at two schools', async () => {
+    table.queryGSI.mockResolvedValue({ items: [{ ...grade('school-a'), courseId: 'c-a' }, { ...grade('school-b'), courseId: 'c-b' }], hasMore: false });
+    const got = await service.getStudentGrades('s-1', 'y-1', principal, undefined, 'school-a');
+    expect(got.map((g) => g.courseId)).toEqual(['c-a']);
+  });
+
+  it('reads every page of the student\'s grades', async () => {
+    table.queryGSI
+      .mockResolvedValueOnce({ items: [{ ...grade('school-a'), courseId: 'c-1' }], hasMore: true, lastEvaluatedKey: encodeKey({ tenantId: 't-1', entityKey: 'GRADE#s-1#c-1#term-1', gsi2pk: 's-1', gsi2sk: 'GRADE#y-1#' }) })
+      .mockResolvedValueOnce({ items: [{ ...grade('school-a'), courseId: 'c-2' }], hasMore: false });
+    const got = await service.getStudentGrades('s-1', 'y-1', principal, undefined, 'school-a');
+    expect(got.map((g) => g.courseId)).toEqual(['c-1', 'c-2']);
+  });
+});
+
+describe('getStudentGrades fills a missing letter from each row\'s own school policy', () => {
+  it('a TenantAdmin reading two schools gets each school\'s letter for the same score', async () => {
+    table.queryGSI.mockResolvedValue({
+      items: [
+        { ...grade('school-b'), courseId: 'c-b', numericGrade: 80, letterGrade: undefined },
+        { ...grade('school-a'), courseId: 'c-a', numericGrade: 80, letterGrade: undefined },
+      ],
+      hasMore: false,
+    });
+    const got = await service.getStudentGrades('s-1', 'y-1', admin);
+    expect(got.map((g) => [g.courseId, g.letterGrade])).toEqual([['c-b', 'F'], ['c-a', 'P']]);
   });
 });

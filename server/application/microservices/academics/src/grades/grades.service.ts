@@ -726,17 +726,14 @@ export class GradesService {
       ? `GRADE#${academicYearId}#${termId}#`
       : `GRADE#${academicYearId}#`;
 
-    const result = await this.dynamoDBClient.queryGSI<Grade>(
-      client,
-      'GSI2',
-      studentId,
-      skPrefix,
-      'begins_with',
-      'tenantId = :tenantId',
-      { ':tenantId': context.tenantId },
-      undefined,
-      100,
-    );
+    const allRows = await queryEveryPage<Grade>(async (startKey, limit) => {
+      const page = await this.dynamoDBClient.queryGSI<Grade>(
+        client, 'GSI2', studentId, skPrefix, 'begins_with',
+        'tenantId = :tenantId', { ':tenantId': context.tenantId },
+        undefined, limit, true, startKey,
+      );
+      return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+    });
 
     // Row-level security: verify student is in user's data scope
     if (!schoolId && context.role !== 'TenantAdmin') return [];
@@ -747,21 +744,19 @@ export class GradesService {
       }
     }
 
-    const dtos = result.items.map(gradeEntityToDto);
+    const rows = context.role === 'TenantAdmin' && !schoolId ? allRows : allRows.filter((g) => g.schoolId === schoolId);
+    const dtos = rows.map(gradeEntityToDto);
 
-    // Backfill null letterGrade/gpaPoints from numericGrade for stale data
-    if (dtos.some(d => d.numericGrade != null && d.letterGrade == null)) {
-      const schoolId = result.items[0]?.schoolId;
-      if (schoolId) {
-        const policy = await this.gradingPolicyService.getDefaultPolicyEntity(schoolId, context);
-        if (policy?.letterGrades?.length) {
-          for (const dto of dtos) {
-            if (dto.numericGrade != null && dto.letterGrade == null) {
-              dto.letterGrade = this.lookupLetterGrade(dto.numericGrade, policy.letterGrades);
-              dto.gpaPoints = this.lookupGpaPoints(dto.numericGrade, policy.letterGrades);
-            }
-          }
-        }
+    // Backfill null letterGrade/gpaPoints from numericGrade for stale data, by each row's own school policy
+    const policies = new Map<string, Promise<Awaited<ReturnType<GradingPolicyService['getDefaultPolicyEntity']>>>>();
+    for (const [i, dto] of dtos.entries()) {
+      const rowSchool = rows[i].schoolId;
+      if (dto.numericGrade == null || dto.letterGrade != null || !rowSchool) continue;
+      if (!policies.has(rowSchool)) policies.set(rowSchool, this.gradingPolicyService.getDefaultPolicyEntity(rowSchool, context));
+      const policy = await policies.get(rowSchool);
+      if (policy?.letterGrades?.length) {
+        dto.letterGrade = this.lookupLetterGrade(dto.numericGrade, policy.letterGrades);
+        dto.gpaPoints = this.lookupGpaPoints(dto.numericGrade, policy.letterGrades);
       }
     }
 
