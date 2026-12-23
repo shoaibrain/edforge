@@ -53,6 +53,8 @@ import { TransportController } from '../transport/transport.controller';
 import { FinanceFeeReader } from '../transport/finance-fee-reader';
 import { BusTrackingService } from '../transport/bus-tracking.service';
 import { BusTrackingController } from '../transport/bus-tracking.controller';
+import { PlanChangesService } from '../transport/plan-changes.service';
+import { PlanChangesController } from '../transport/plan-changes.controller';
 import { LibraryModule } from '../library/library.module';
 import { ExamSetupPreviewModule } from '../exams/setup-preview/exam-setup-preview.module';
 import { ExamSetupPreviewService } from '../exams/setup-preview/exam-setup-preview.service';
@@ -855,6 +857,12 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       expect(getModuleProviders(TransportModule)).toContain(BusTrackingService);
       expect(Reflect.getMetadata('controllers', TransportModule)).toContain(BusTrackingController);
       expect(Reflect.getMetadata('design:paramtypes', BusTrackingService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, BusAlertsService]);
+    });
+
+    it('TransportModule provides families\' bus plan changes with scope, audit and identity readers (#2432)', () => {
+      expect(getModuleProviders(TransportModule)).toContain(PlanChangesService);
+      expect(Reflect.getMetadata('controllers', TransportModule)).toContain(PlanChangesController);
+      expect(Reflect.getMetadata('design:paramtypes', PlanChangesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
     });
 
     it('TransportModule sends bus alerts through the messaging module\'s system messages (#1935 C4.5)', () => {

@@ -11,7 +11,8 @@ import { FinanceFeeReader } from './finance-fee-reader';
 import { TransportFeesService, type TransportFeePeriod } from './transport-fees.service';
 import { dayBefore } from '../residential/residential-fees.service';
 import { TransportKeys, anyConditionFailed, checkStops, failedAt, normaliseRegistration } from './transport-rules';
-import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, RouteStop, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
+import type { AssignTransportDto, CreateRouteDto, CreateVehicleDto, NotRidingEntryDto, RouteStop, UpdateRouteDto, UpdateVehicleDto } from '@aibrains/shared-types';
+import { notRidingOnRoute } from './plan-changes.service';
 
 type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
@@ -191,19 +192,29 @@ export class TransportService {
   }
 
   /** The route's riders, ordered by pickup stop then student; a teacher sees only their own students. */
-  async riders(schoolId: string, routeId: string, context: RequestContext): Promise<{ route: TransportRoute; items: TransportRider[] }> {
+  async riders(schoolId: string, routeId: string, context: RequestContext): Promise<{ route: TransportRoute; items: Array<TransportRider & { notRiding?: NotRidingEntryDto[] }> }> {
     const client = await this.open(context);
-    const [route, riders, visible] = await Promise.all([
+    const [route, riders, visible, notRiding] = await Promise.all([
       this.loadRoute(client, schoolId, routeId, context),
       this.roster(client, schoolId, routeId, context),
       this.visibleStudents(schoolId, context),
+      this.notRidingToday(client, schoolId, routeId, context),
     ]);
     const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
     return {
       route,
       items: riders.filter((r) => visible(r.studentId))
-        .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId)),
+        .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId))
+        .map((r) => (notRiding ? { ...r, notRiding: notRiding.get(r.studentId) ?? [] } : r)),
     };
+  }
+
+  /** #2432 — today's not-riding trips on the route; left out while the switch is off or the school's day cannot be told. */
+  private async notRidingToday(client: DynamoDBDocumentClient, schoolId: string, routeId: string, context: RequestContext): Promise<Map<string, NotRidingEntryDto[]> | null> {
+    if (!(await academicFlagOn('acadTransportPlanChanges', context.tenantId))) return null;
+    const timeZone = await this.identityClient.getTenantTimezone(context).catch(() => null);
+    if (!timeZone) return null;
+    return notRidingOnRoute(this.dynamoDb, client, context.tenantId, schoolId, routeId, localIsoDate(timeZone));
   }
 
   // ── assignments ─────────────────────────────────────────────────────────
