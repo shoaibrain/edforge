@@ -45,4 +45,21 @@ describe('deliverInvite (#2398)', () => {
     expect(d.cognito.send).not.toHaveBeenCalled();
     expect(d.ddb.putItem).not.toHaveBeenCalled();
   });
+
+  it('with the real gate and the flag on, a tag read that throws sends nothing and records nothing', async () => {
+    const actual = jest.requireActual('@app/common-utils') as typeof import('@app/common-utils');
+    (testSinkActive as jest.Mock).mockImplementation(actual.testSinkActive);
+    const saved = process.env.CORE_FLAGS_JSON;
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [`acadTestSinkEmail@tenant:${T}`]: 'on' } });
+    try {
+      const d = deps('internal-dev');
+      d.ddb.getItem.mockRejectedValue(new Error('metadata unreadable'));
+      await expect(deliverInvite(d as never, {} as never, T, { username: 'd@example.com', template: 'invite' })).rejects.toThrow('metadata unreadable');
+      expect(d.ddb.getItem).toHaveBeenCalled();
+      expect(d.cognito.send).not.toHaveBeenCalled();
+      expect(d.ddb.putItem).not.toHaveBeenCalled();
+    } finally {
+      if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved;
+    }
+  });
 });

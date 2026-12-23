@@ -62,6 +62,23 @@ describe('PushAdapter and the test sink (#2398)', () => {
     expect(ddb.putItem).not.toHaveBeenCalled();
   });
 
+  it('with the real gate and the flag on, a tag reader that throws fails the delivery: nothing sent, nothing recorded', async () => {
+    const actual = jest.requireActual('@app/common-utils') as typeof import('@app/common-utils');
+    (testSinkActive as jest.Mock).mockImplementation(actual.testSinkActive);
+    const saved = process.env.CORE_FLAGS_JSON;
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadTestSinkPush@tenant:${TENANT}`]: 'on' } });
+    try {
+      const { adapter, ddb, fetchFn, tenantTag } = build('internal-dev');
+      tenantTag.mockRejectedValue(new Error('metadata unreadable'));
+      await expect(adapter.deliver(target)).rejects.toThrow('metadata unreadable');
+      expect(tenantTag).toHaveBeenCalled();
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(ddb.putItem).not.toHaveBeenCalled();
+    } finally {
+      if (saved === undefined) delete process.env.CORE_FLAGS_JSON; else process.env.CORE_FLAGS_JSON = saved;
+    }
+  });
+
   it('by default (no tag reader) a tenant never sinks', async () => {
     (testSinkActive as jest.Mock).mockImplementation(async (_f: string, _t: string, readTag: () => Promise<string | undefined>) => (await readTag()) === 'internal-dev');
     const ddb = { getSystemClient: () => ({}), getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.startsWith('SYS_MSG#') ? { category: 'transport', title: 't', body: 'b', sendId: SEND } : null)), query: jest.fn(async () => ({ items: [] })), deleteItem: jest.fn(), putItem: jest.fn() };

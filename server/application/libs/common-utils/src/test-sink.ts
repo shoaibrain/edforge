@@ -11,6 +11,8 @@ import { academicFlagOn } from './academic-flags';
 export const TEST_SINK_PREFIX = 'TEST_SINK#';
 export const TEST_SINK_TTL_SECONDS = 72 * 60 * 60;
 export const TEST_SINK_READ_CAP = 200;
+/** Operator-only switches: never listed in a tenant's workspace feature switches. */
+export const TEST_SINK_FLAGS: ReadonlySet<string> = new Set(['acadTestSinkEmail', 'acadTestSinkPush']);
 
 const TEST_TENANT_TAG = /^internal-[a-z0-9-]+$/;
 
