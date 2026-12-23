@@ -158,3 +158,23 @@ describe('accessLockKey', () => {
     expect(accessLockKey('u1')).toBe('USER#u1#ACCESS_LOCK');
   });
 });
+
+describe('ReadOnlyAccessGate.isLocked (hiding sensitive tags inside an allowed read)', () => {
+  it('reads the lock once and reuses it, and is false for an unlocked account or a token without claims', async () => {
+    const s = store(true);
+    const g = gate(s);
+    expect(await g.isLocked(bearer('u1'))).toBe(true);
+    expect(await g.isLocked(bearer('u1'))).toBe(true);
+    expect(s.calls).toBe(1);
+    expect(await gate(store(false)).isLocked(bearer('u2'))).toBe(false);
+    expect(await gate(store(true)).isLocked('')).toBe(false);
+  });
+
+  it('an unreadable lock reads as locked and is not cached', async () => {
+    const s = store(new Error('down'));
+    const g = gate(s);
+    expect(await g.isLocked(bearer('u1'))).toBe(true);
+    expect(await g.isLocked(bearer('u1'))).toBe(true);
+    expect(s.calls).toBe(2);
+  });
+});

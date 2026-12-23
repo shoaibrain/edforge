@@ -154,6 +154,30 @@ export class ReadOnlyAccessGate {
     }
   }
 
+  /**
+   * Whether the bearer's account is under the review lock, for services that
+   * hide data from it inside an allowed read (sensitive tags). Shares the
+   * check's cache. An unreadable lock reads as locked, so the hiding fails
+   * closed; a token with no tenant claims is not a review account.
+   */
+  async isLocked(bearer: string): Promise<boolean> {
+    const claims = bearer ? revocationClaims(bearer) : undefined;
+    if (!claims) return false;
+    const now = (this.opts.now ?? Date.now)();
+    const ttl = this.opts.ttlMs ?? 60_000;
+    const key = `${claims.tenantId}|${claims.userId}`;
+    const cached = this.cache.get(key);
+    if (cached && cached.exp > now) return cached.locked;
+    try {
+      const locked = await this.store.isReadOnly(claims);
+      this.cache.set(key, { locked, exp: now + ttl });
+      return locked;
+    } catch (err: unknown) {
+      this.logger.warn(`read-only check failed (treated as locked, not cached): ${err instanceof Error ? err.message : String(err)}`);
+      return true;
+    }
+  }
+
   private prune(now: number, ttl: number): void {
     if (now - this.lastPrune < ttl) return;
     this.lastPrune = now;

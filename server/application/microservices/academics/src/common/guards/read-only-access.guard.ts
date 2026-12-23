@@ -24,10 +24,16 @@ export class IdentityAccessLockReader implements AccessLockStore {
   }
 }
 
+/** One gate per process, so the guard's lock read is reused by `reviewLocked`. */
+const gate = new ReadOnlyAccessGate(new IdentityAccessLockReader(), { name: 'ReadOnlyAccessGuard', service: 'academics' });
+
+/** #2395 — true when the caller is a review account (or its lock can't be read). */
+export const reviewLocked = (jwt: string): Promise<boolean> => gate.isLocked(jwt);
+
 /** #2395 — refuses every write of a read-only account and audits its reads (`ReadOnlyAccessGate`). */
 @Injectable()
 export class ReadOnlyAccessGuard implements CanActivate {
-  private readonly gate = new ReadOnlyAccessGate(new IdentityAccessLockReader(), { name: ReadOnlyAccessGuard.name, service: 'academics' });
+  private readonly gate = gate;
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     if (isPublicRoute(context)) return true;

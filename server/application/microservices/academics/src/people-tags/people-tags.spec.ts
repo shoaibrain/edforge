@@ -292,7 +292,16 @@ describe('PeopleViewerService', () => {
     expect(await code(svc({ type: 'section', role: 'Teacher', studentIds: [] }).viewer(SCHOOL, ctx, 'manage'))).toBe('PEOPLE_TAGS_MANAGE_FORBIDDEN');
     expect(await code(svc({ type: 'student', role: 'Parent', studentIds: [S1] }).viewer(SCHOOL, ctx, 'read'))).toBe('PEOPLE_TAGS_READ_FORBIDDEN');
   });
+
+  it('#2395: a review account reads as a principal but never sees sensitive tags; an unreadable lock hides them too', async () => {
+    const scope = { resolveScope: jest.fn().mockResolvedValue({ type: 'school', role: 'Principal' }) } as any;
+    const locked = jest.fn().mockResolvedValue(true);
+    expect(await new PeopleViewerService(scope, locked).viewer(SCHOOL, ctx, 'read')).toEqual({ role: 'Principal', seesSensitive: false, studentIds: undefined });
+    expect(locked).toHaveBeenCalledWith('j');
+    expect((await new PeopleViewerService(scope, jest.fn().mockResolvedValue(false)).viewer(SCHOOL, ctx, 'read')).seesSensitive).toBe(true);
+  });
 });
+
 
 describe('guardian and staff tags', () => {
   const G1 = 'cccccccc-0000-4000-8000-000000000001';
