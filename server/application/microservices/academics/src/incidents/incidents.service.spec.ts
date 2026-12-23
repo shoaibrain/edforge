@@ -222,6 +222,19 @@ describe('IncidentsService (#2419)', () => {
     });
   });
 
+  describe('a warden has nothing on a student of another residence', () => {
+    it('cannot read, report for or note a student staying in residence B', async () => {
+      const { service, put, audit } = setup();
+      put({ tenantId: TENANT, entityKey: `RESIDENCY#${SCHOOL}#r3`, entityType: 'RESIDENCY', status: 'active', residenceId: 'res-2', studentId: CARO });
+      const warden = ctx('Accountant', 'warden-1');
+      const unseen = { response: { code: 'INCIDENT_NOT_FOUND' } };
+      await expect(service.get(SCHOOL, OTHERS, warden)).rejects.toMatchObject(unseen);
+      await expect(service.create({ ...report, students: on(CARO) }, warden)).rejects.toMatchObject({ response: { code: 'INCIDENT_STUDENT_NOT_IN_RESIDENCE' } });
+      await expect(service.addNote(OTHERS, { schoolId: SCHOOL, text: NOTE }, warden)).rejects.toMatchObject(unseen);
+      expect(audit.commit).not.toHaveBeenCalled();
+    });
+  });
+
   describe('roles with no incidents', () => {
     it('refuses an accountant who keeps no residence', async () => {
       const { service } = setup();
@@ -262,6 +275,14 @@ describe('IncidentsService (#2419)', () => {
       for (const other of [BLAKE, 'Blake', 'Okafor', MESSAGE_B, SUMMARY, LOCATION]) expect(body).not.toContain(other);
       await expect(service.familyList(BLAKE, ctx('Parent', 'parent-1'))).rejects.toMatchObject({ response: { code: 'STUDENT_NOT_FOUND' } });
       await expect(service.acknowledge(SEEDED, BLAKE, ctx('Parent', 'parent-1'))).rejects.toMatchObject({ response: { code: 'STUDENT_NOT_FOUND' } });
+    });
+
+    it('never lists a notice for another child, even one stored under its own child\'s keys', async () => {
+      const { service, store, put } = await toldBoth();
+      const other = store.get(IncidentKeys.notice(SCHOOL, BLAKE, SEEDED)) as Record<string, unknown>;
+      put({ ...other, entityKey: IncidentKeys.notice(SCHOOL, ASHA, OTHERS) });
+      const mine = await service.familyList(ASHA, ctx('Parent', 'parent-1'));
+      expect(mine.items.map((i) => [i.studentId, i.message])).toEqual([[ASHA, MESSAGE_A]]);
     });
 
     it('sees nothing the school did not tell it', async () => {
