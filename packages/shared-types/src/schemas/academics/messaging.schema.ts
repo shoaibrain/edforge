@@ -239,6 +239,10 @@ export const systemInboxItemSchema = z.object({
   body: z.string(),
   /** An in-app path such as `/transport/routes/{id}`. */
   link: z.string().optional(),
+  /** The student the message is about, when it is about one and the reader is linked to them (acadInboxStudent). */
+  studentId: z.string().optional(),
+  /** That student's first name, with `studentId`. */
+  studentFirstName: z.string().optional(),
   deliveredAt: isoDateSchema,
   readAt: isoDateSchema.optional(),
 });

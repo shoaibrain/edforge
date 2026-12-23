@@ -49,7 +49,7 @@ export class AbsenceWhatsappHandler {
       try {
         const r = await this.systemMessages.send({ tenantId: item.tenantId }, {
           schoolId: p.schoolId, source: 'attendance.absence_text', dedupeKey: `${p.sendId}:${f.studentId}`, category: 'attendance',
-          recipients: [`family:${f.studentId}`], title: 'Absence notice', body: f.text, channels: ['whatsapp'],
+          recipients: [`family:${f.studentId}`], title: 'Absence notice', body: f.text, channels: ['whatsapp'], studentId: f.studentId,
         });
         if (r.status === 'queued') queued++;
       } catch (err) {
