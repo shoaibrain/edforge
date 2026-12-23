@@ -114,9 +114,26 @@ export function tenantFlagKey(key: AcademicFlag, tenantId: string): string {
 }
 
 /**
+ * #2394 — the SSM key whose value lists test tenants (comma separated ids) for
+ * which every academic flag in that service reads as `enforce`, so a test
+ * school can exercise every screen. One key per service parameter keeps the
+ * parameter small; `scripts/tenant/test-switches.ts` adds a tenant to it only
+ * after proving the tenant is tagged `internal-*`.
+ */
+export const TEST_TENANTS_ALL_ON_KEY = 'acadAllOn@tenants';
+
+/** Whether `tenantId` is listed, exactly, in the service's all-on key. */
+export function listedAllOn(flags: Record<string, unknown>, tenantId: string): boolean {
+  const raw = flags[TEST_TENANTS_ALL_ON_KEY];
+  if (!tenantId || typeof raw !== 'string') return false;
+  return raw.split(',').some((id) => id.trim() === tenantId);
+}
+
+/**
  * The flag's mode for the tenant, with `on` read as `enforce`. A tenant key
  * wins over the global key, so the runbook can switch a flag on for the test
- * tenant first. Both are read from one snapshot: `flag()` answers `off` for a
+ * tenant first; next, a test tenant listed in `TEST_TENANTS_ALL_ON_KEY` reads
+ * `enforce`. Both are read from one snapshot: `flag()` answers `off` for a
  * missing key, which would hide a global `on`. Pass the tenant from the
  * verified token or the job item, never the `x-tenant-id` header; `''` reads
  * the global value only.
@@ -127,6 +144,7 @@ export async function academicFlag(key: AcademicFlag, tenantId: string): Promise
     const tenantKey = tenantFlagKey(key, tenantId);
     const tenantValue = flags[tenantKey];
     if (typeof tenantValue === 'string' && tenantValue) return normaliseAcademicFlagMode(tenantKey, tenantValue);
+    if (listedAllOn(flags, tenantId)) return 'enforce';
   }
   const value = flags[key];
   return normaliseAcademicFlagMode(key, typeof value === 'string' ? value : undefined);

@@ -28,6 +28,16 @@ describe('finance runtime switches', () => {
     expect(await financeFlagOn('finApprovalsRead', 't-2')).toBe(true);
   });
 
+  it('a test tenant in acadAllOn@tenants reads every switch on; its own tenant key still wins (#2394)', async () => {
+    withFlags({ 'acadAllOn@tenants': 't-0,t-1' });
+    expect(await financeFlagOn('finApprovalsRead', 't-1')).toBe(true);
+    expect(await financeFlagOn('finCheques', 't-1')).toBe(true);
+    expect(await financeFlagOn('finApprovalsRead', 't-2')).toBe(false);
+    expect(await financeFlagOn('finApprovalsRead', '')).toBe(false);
+    withFlags({ 'acadAllOn@tenants': 't-1', 'finCheques@tenant:t-1': 'off' });
+    expect(await financeFlagOn('finCheques', 't-1')).toBe(false);
+  });
+
   it('the guard answers 404 FEATURE_DISABLED while off, and without a verified tenant', async () => {
     const Guard = FinanceFlagGuard('finApprovalsRead');
     withFlags({ 'finApprovalsRead@tenant:t-1': 'on' });

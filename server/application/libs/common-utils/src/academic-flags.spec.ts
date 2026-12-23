@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { Logger } from '@nestjs/common';
-import { ACADEMIC_FLAGS, academicFlag, academicFlagOn, tenantFlagKey, type AcademicFlag } from './academic-flags';
+import { ACADEMIC_FLAGS, TEST_TENANTS_ALL_ON_KEY, academicFlag, academicFlagOn, tenantFlagKey, type AcademicFlag } from './academic-flags';
 import { flaggedRefusal } from './flag-enforcement';
 import { flag } from './runtime-flags';
 
@@ -178,6 +178,41 @@ describe('academic flags: the per-tenant override', () => {
  * unverified x-tenant-id header, so a caller could borrow another tenant's
  * override. There is no allowlist.
  */
+describe('academic flags: the test-tenant all-on list (#2394)', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const both = (byTenantKey: Record<string, string>, list: string) =>
+    Object.fromEntries(['academics', 'identity'].map((svc) => [svc, { ...byTenantKey, [TEST_TENANTS_ALL_ON_KEY]: list }]));
+
+  it.each(KEYS)('%s reads enforce for a listed tenant, and only for it', async (key) => {
+    setFlags(both({}, `${TENANT_B}, ${TENANT_A}`));
+    await expect(academicFlag(key, TENANT_A)).resolves.toBe('enforce');
+    setFlags(both({}, TENANT_B));
+    await expect(academicFlag(key, TENANT_A)).resolves.toBe('off');
+    await expect(academicFlag(key, '')).resolves.toBe('off');
+  });
+
+  it('a tenant key still wins over the list', async () => {
+    setFlags(both({ [tenantFlagKey('acadRollNumbers', TENANT_A)]: 'off' }, TENANT_A));
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
+  });
+
+  it('matches whole ids only, never a prefix or a near id', async () => {
+    setFlags(both({}, `${TENANT_A.slice(0, 20)},${TENANT_A}x, ${TENANT_A.toUpperCase()}`));
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
+  });
+
+  it('ignores a list that is not a string', async () => {
+    setFlags({ academics: { [TEST_TENANTS_ALL_ON_KEY]: [TENANT_A] } });
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
+  });
+
+  it("is read from the flag's own service parameter", async () => {
+    setFlags({ identity: { [TEST_TENANTS_ALL_ON_KEY]: TENANT_A } });
+    await expect(academicFlag('acadRollNumbers', TENANT_A)).resolves.toBe('off');
+    await expect(academicFlag('acadYearRollover', TENANT_A)).resolves.toBe('enforce');
+  });
+});
+
 describe('academic flags: every read passes the verified tenant', () => {
   const TENANT_ARG: Record<string, number> = {
     academicFlag: 1,
