@@ -250,8 +250,9 @@ describe('InquiriesService', () => {
     flags({ acadInquiries: 'on' });
     const lead = inquiry({ source: 'walk_in', child: { givenName: 'Ava', familyName: 'Carter', dateOfBirth: '2018-05-01', gender: 'female' }, guardian: { name: 'Mary Jane Carter', phone: '5550100200', email: 'mary@example.test', relation: 'Mum' } });
     const activities = [
-      { createdAt: '2026-12-05T00:00:00Z', note: 'Later call' },
+      { createdAt: '2026-12-04T00:00:00Z', note: 'Earlier call' },
       { createdAt: lead.createdAt, note: 'Needs the bus' },
+      { createdAt: '2026-12-05T00:00:00Z', note: 'Later call' },
     ];
     const { service, admissions } = build({ [InquiryKeys.inquiry(SCHOOL, INQ)]: lead }, { queryItems: activities });
     const res = await service.admit(SCHOOL, INQ, { academicYearId: YEAR, fromLead: { enrollmentDate: '2027-04-14' } }, ctx);
