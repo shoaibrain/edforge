@@ -137,10 +137,11 @@ export const ROLE_SENIORITY: Record<string, number> = {
   Accountant: 60,
   Counselor: 50,
   Nurse: 50,
-  TransportCrew: 30,
   Staff: 40,
   Student: 20,
   Parent: 10,
+  // Below Parent: a parent who is also a bus aide keeps Parent as the main role, so the family view's data scope still resolves.
+  TransportCrew: 5,
 };
 
 /** Roles only staff hold; ending a staff assignment or employment ends them, whatever granted them. */
