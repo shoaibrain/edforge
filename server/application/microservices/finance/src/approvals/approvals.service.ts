@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { FinanceApprovalItem, FinanceApprovalKind, FinanceApprovalsResponse } from '@aibrains/shared-types';
+import { MONEY_REQUEST_KINDS } from '@aibrains/shared-types';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.entity';
@@ -38,7 +39,7 @@ export class ApprovalsService {
     const kinds: FinanceApprovalKind[] = [
       'refund',
       ...(agreementsOn() ? (['agreement'] as const) : []),
-      ...(rulesOn ? (['credit_note', 'invoice_void', 'payment_void', 'instalment_plan'] as const) : []),
+      ...(rulesOn ? MONEY_REQUEST_KINDS : []),
     ];
     const base = `/finance/schools/${encodeURIComponent(schoolId)}`;
 
@@ -136,7 +137,7 @@ export class ApprovalsService {
     const counts: FinanceApprovalsResponse['counts'] = { refund: refunds.items.length };
     if (agreements) counts.agreement = agreements.items.length;
     if (requests) {
-      for (const kind of ['credit_note', 'invoice_void', 'payment_void', 'instalment_plan'] as const) {
+      for (const kind of MONEY_REQUEST_KINDS) {
         counts[kind] = requests.items.filter((m) => m.kind === kind).length;
       }
     }

@@ -1,5 +1,6 @@
 /**
- * #2357 — every money-request route, and the family's plan routes, answer 404
+ * #2357 — every money-request route, the family's plan routes and refund
+ * withdraw answer 404
  * FEATURE_DISABLED while `finMoneyApprovals` is off for the tenant, for every
  * role; with it on, the route's own guards decide.
  */
@@ -9,6 +10,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { MoneyRequestsController } from '../money-requests/money-requests.controller';
 import { InstalmentPlansController } from '../instalment-plans/instalment-plans.controller';
+import { RefundsController } from '../refunds/refunds.controller';
 
 type Class = new (...args: any[]) => any;
 const saved = process.env.CORE_FLAGS_JSON;
@@ -27,6 +29,9 @@ const routes = [
   ...routesOf(InstalmentPlansController)
     .filter((r) => r.name === 'agree' || r.name === 'waiting')
     .map((r) => ({ ...r, controller: InstalmentPlansController })),
+  ...routesOf(RefundsController)
+    .filter((r) => r.name === 'withdraw')
+    .map((r) => ({ ...r, controller: RefundsController })),
 ].map((r) => ({ ...r, label: `${r.controller.name}.${r.name} (${r.method} ${r.path})` }));
 
 function harness() {
@@ -40,8 +45,8 @@ function harness() {
 }
 
 describe('#2357 money routes behind finMoneyApprovals', () => {
-  it('covers the six money-request routes and the two family plan routes', () => {
-    expect(routes).toHaveLength(8);
+  it('covers the six money-request routes, the two family plan routes and refund withdraw', () => {
+    expect(routes).toHaveLength(9);
   });
 
   describe.each(routes.map((r) => [r.label, r] as const))('%s', (_label, route) => {

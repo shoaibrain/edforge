@@ -13,6 +13,7 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { CreateRefundRequestDtoZ, ApproveRefundDtoZ, RejectRefundDtoZ } from '../common/dto/zod-dtos';
 import { buildRequestContext } from '../common/entities/base.entity';
 import type { RefundRequest } from '@aibrains/shared-types';
+import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 
 @Controller('finance/schools/:schoolId/refunds')
 @UseGuards(JwtAuthGuard)
@@ -94,7 +95,7 @@ export class RefundsController {
 
   /** #2357 — the person who asked withdraws a request that still waits. */
   @Post(':id/withdraw')
-  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
   async withdraw(
     @Param('schoolId') schoolId: string,

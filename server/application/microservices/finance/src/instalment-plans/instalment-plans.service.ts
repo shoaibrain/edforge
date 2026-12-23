@@ -85,7 +85,7 @@ export class InstalmentPlansService {
     await this.dynamoDBClient.putItem(client, entity, 'attribute_not_exists(entityKey)');
     await this.audit.emit(
       'finance.instalment_plan.created',
-      { schoolId, studentId: dto.studentId, metadata: { planId: entity.rowId, instalments: instalments.length, total: addMoney(...instalments.map((i) => i.amount)) } },
+      { schoolId, studentId: dto.studentId, metadata: { planId: entity.rowId, instalments: instalments.length, total: addMoney(...instalments.map((i) => i.amount)), ...(context.noSecondPerson ? { noSecondPerson: true } : {}) } },
       context,
     );
     return plansOf([entity], account.totalPaid ?? 0, today)[0];
