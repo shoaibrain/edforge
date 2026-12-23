@@ -37,6 +37,8 @@ import { IdentityClientService } from '../common/services/identity-client.servic
 import type { RequestContext } from '../common/entities/base.entity';
 import { schoolToday } from '../issued-documents/issued-documents.service';
 import { InquiryKeys, likelyDuplicates, normalisePhone } from './inquiry-rules';
+import { followUpDueAt, inquiryFollowUpItem } from './inquiry-follow-up';
+import { AcademicsOutbox } from '../common/services/academics-outbox';
 import type { Inquiry, InquiryActivity } from './inquiries.service';
 
 export const INQLINK_PARTITION = 'INQLINK';
@@ -197,7 +199,7 @@ export class InquiryPublicLinkService {
     const system = this.dynamoDb.getSystemClient();
     const table = this.dynamoDb.getTableName();
     const at = now.toISOString();
-    const today = await this.schoolDay(tenantId, now);
+    const { today, timeZone } = await this.schoolDay(tenantId, now);
     const open = await this.openInquiries(tenantId, schoolId);
     const [match] = likelyDuplicates(open.map((i) => ({ inquiryId: i.inquiryId, stage: i.stage, childGivenName: i.child.givenName, guardianPhone: i.guardian.phone })), body.child.givenName, phone);
     const note = `Sent through the school's inquiry form${body.note ? `: ${body.note}` : ''}`.slice(0, 1000);
@@ -221,15 +223,19 @@ export class InquiryPublicLinkService {
       source: 'website', stage: 'inquiry', nextFollowUpOn: today, lastActivityOn: today, activityCount: 1,
       createdAt: at, createdBy: PUBLIC_FORM_ACTOR, updatedAt: at, updatedBy: PUBLIC_FORM_ACTOR, version: 1,
     };
+    const reminder = (await academicFlagOn('acadInquiryReminders', tenantId))
+      ? [new AcademicsOutbox(this.dynamoDb).transactPut(inquiryFollowUpItem(tenantId, { schoolId, inquiryId, followUpOn: today, dueAt: followUpDueAt(today, timeZone) }, now))]
+      : [];
     await this.audit.commit(system, context, [
       { Put: { TableName: table, Item: inquiry, ConditionExpression: 'attribute_not_exists(entityKey)' } },
       { Put: { TableName: table, Item: this.activityRow(tenantId, schoolId, inquiryId, note, today, at), ConditionExpression: 'attribute_not_exists(entityKey)' } },
+      ...reminder,
     ], [{ schoolId, action: 'INQUIRY_CREATED', target: { type: 'Inquiry', id: inquiryId }, after: { stage: 'inquiry', source: 'website', gradeSought: inquiry.gradeSought } }]);
     this.logger.log(`public inquiry created: schoolId=${schoolId} inquiryId=${inquiryId}`);
     return 'accepted';
   }
 
-  private async schoolDay(tenantId: string, now: Date): Promise<string> {
+  private async schoolDay(tenantId: string, now: Date): Promise<{ today: string; timeZone: string | undefined }> {
     const [settings, meta] = await Promise.all([
       this.identityRead(tenantId, 'SETTINGS#WORKSPACE').catch(() => undefined),
       this.identityRead(tenantId, 'METADATA').catch(() => undefined),
@@ -238,7 +244,7 @@ export class InquiryPublicLinkService {
     if (!tz && meta?.archetype) {
       tz = resolveArchetypeDefaults(meta.archetype).defaultTimezone;
     }
-    return schoolToday(tz, now);
+    return { today: schoolToday(tz, now), timeZone: tz };
   }
 
   private async resolve(token: string): Promise<InquiryLinkTokenRow | null> {

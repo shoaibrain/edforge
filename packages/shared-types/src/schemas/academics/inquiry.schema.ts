@@ -14,6 +14,9 @@ export const INQUIRY_OPEN_STAGES: readonly InquiryStage[] = ['inquiry', 'visit',
 export const INQUIRY_MANUAL_STAGES = ['inquiry', 'visit', 'test', 'offer', 'lost'] as const;
 export const INQUIRY_SOURCES = ['walk_in', 'phone', 'referral', 'social', 'website', 'event', 'other'] as const;
 export type InquirySource = (typeof INQUIRY_SOURCES)[number];
+/** Why a lead was lost. The free-text `lostReason` beside it is an optional note (older rows have only that). */
+export const INQUIRY_LOST_REASON_CODES = ['chose_other_school', 'fees', 'distance', 'no_seat', 'no_response', 'moved_away', 'other'] as const;
+export type InquiryLostReasonCode = (typeof INQUIRY_LOST_REASON_CODES)[number];
 export const INQUIRY_ACTIVITY_KINDS = ['call', 'message', 'visit', 'test', 'meeting', 'note'] as const;
 export type InquiryActivityKind = (typeof INQUIRY_ACTIVITY_KINDS)[number];
 
@@ -41,6 +44,7 @@ export const inquiryListQuerySchema = z.object({
   /** `due` lists open inquiries whose follow-up date is today or earlier on the school's calendar. */
   due: z.literal('true').optional(),
   assignedStaffId: z.string().uuid().optional(),
+  source: z.enum(INQUIRY_SOURCES).optional(),
 }).strict();
 
 export const createInquirySchema = z.object({
@@ -64,11 +68,13 @@ export const updateInquirySchema = z.object({
   guardian: inquiryGuardianSchema.optional(),
   source: z.enum(INQUIRY_SOURCES).optional(),
   stage: z.enum(INQUIRY_MANUAL_STAGES).optional(),
+  lostReasonCode: z.enum(INQUIRY_LOST_REASON_CODES).optional(),
   lostReason: z.string().trim().min(1).max(300).optional(),
   nextFollowUpOn: isoDate.nullable().optional(),
   assignedStaffId: z.string().uuid().nullable().optional(),
   version: z.number().int().min(1),
-}).strict().refine((b) => b.stage !== 'lost' || !!b.lostReason, { message: 'Say why the lead was lost', path: ['lostReason'] })
+}).strict().refine((b) => b.stage !== 'lost' || !!b.lostReasonCode, { message: 'Say why the lead was lost', path: ['lostReasonCode'] })
+  .refine((b) => !b.lostReasonCode || b.stage === 'lost', { message: 'lostReasonCode goes with stage lost', path: ['lostReasonCode'] })
   .refine((b) => !b.lostReason || b.stage === 'lost', { message: 'lostReason goes with stage lost', path: ['lostReason'] });
 
 export const addInquiryActivitySchema = z.object({
@@ -118,6 +124,7 @@ export const inquiryResponseSchema = z.object({
   guardian: z.object({ name: z.string(), phone: z.string(), email: z.string().optional(), relation: z.string().optional() }),
   source: z.string(),
   stage: z.enum(INQUIRY_STAGES),
+  lostReasonCode: z.enum(INQUIRY_LOST_REASON_CODES).optional(),
   lostReason: z.string().optional(),
   nextFollowUpOn: z.string().optional(),
   assignedStaffId: z.string().optional(),
@@ -147,6 +154,8 @@ export const inquiryActivityResponseSchema = z.object({
   occurredOn: z.string(),
   createdAt: z.string(),
   createdBy: z.string(),
+  /** The author's display name when it was written; absent on older rows and public-form entries. */
+  createdByName: z.string().optional(),
 });
 export type InquiryActivityResponseDto = z.infer<typeof inquiryActivityResponseSchema>;
 
