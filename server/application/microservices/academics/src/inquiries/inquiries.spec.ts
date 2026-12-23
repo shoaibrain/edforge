@@ -385,9 +385,15 @@ describe('#1938 public inquiry link', () => {
     expect(client).toEqual({ system: true });
     expect(context).toMatchObject({ tenantId: 't', userId: PUBLIC_FORM_ACTOR, jwtToken: '' });
     expect(items[0].Put.Item).toMatchObject({ tenantId: 't', source: 'website', stage: 'inquiry', guardian: { phone: '9800000001' }, createdBy: PUBLIC_FORM_ACTOR });
+    expect(items[0].Put.Item.nextFollowUpOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(items[1].Put.Item).toMatchObject({ entityType: 'INQUIRY_ACTIVITY', kind: 'message' });
     expect(events[0]).toMatchObject({ action: 'INQUIRY_CREATED', after: { source: 'website' } });
     expect(JSON.stringify(ok.ddb.atomicIncrement.mock.calls)).not.toContain('203.0.113.9');
+
+    // Q65: school timezone (e.g. Asia/Kathmandu at 20:00Z = next day locally) drives default nextFollowUpOn.
+    const ktm = build({ [key]: tokenRow() }, { identity: { 'SETTINGS#WORKSPACE': { regional: { defaultTimezone: 'Asia/Kathmandu' } } } });
+    expect(await ktm.svc.submit(TOKEN, body, '203.0.113.10', new Date('2026-12-21T20:00:00Z'))).toBe('accepted');
+    expect(ktm.audit.commit.mock.calls[0][2][0].Put.Item.nextFollowUpOn).toBe('2026-12-22');
 
     const dup = build({ [key]: tokenRow() }, { open: [inquiry({ guardian: { name: 'S', phone: '+9779800000001' } })] });
     expect(await dup.svc.submit(TOKEN, { ...body, note: 'Any bus from Baneshwor?' }, 'ip')).toBe('accepted');

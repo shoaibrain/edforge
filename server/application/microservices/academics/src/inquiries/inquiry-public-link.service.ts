@@ -24,6 +24,7 @@ import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, decodeKey } from '@app/common-utils';
 import {
   INQUIRY_OPEN_STAGES,
+  resolveArchetypeDefaults,
   type InquiryPublicLinkCreatedDto,
   type InquiryPublicLinkStatusDto,
   type PublicInquiryFormDto,
@@ -34,6 +35,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
+import { schoolToday } from '../issued-documents/issued-documents.service';
 import { InquiryKeys, likelyDuplicates, normalisePhone } from './inquiry-rules';
 import type { Inquiry, InquiryActivity } from './inquiries.service';
 
@@ -71,7 +73,12 @@ export interface InquiryLinkRow {
   revokedAt?: string;
 }
 
-export interface IdentityRow { status?: string; archivedAt?: string }
+export interface IdentityRow {
+  status?: string;
+  archivedAt?: string;
+  archetype?: string;
+  regional?: { defaultTimezone?: string };
+}
 /** One GetItem on the identity table (the function role already holds it); undefined when the row is missing. */
 export type IdentityRead = (tenantId: string, entityKey: string) => Promise<IdentityRow | undefined>;
 
@@ -82,7 +89,7 @@ function defaultIdentityRead(): IdentityRead {
     const out = await doc.send(new GetCommand({
       TableName: process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
       Key: { tenantId, entityKey },
-      ProjectionExpression: '#s, archivedAt',
+      ProjectionExpression: '#s, archivedAt, archetype, regional',
       ExpressionAttributeNames: { '#s': 'status' },
     }));
     return out.Item as IdentityRow | undefined;
@@ -190,7 +197,7 @@ export class InquiryPublicLinkService {
     const system = this.dynamoDb.getSystemClient();
     const table = this.dynamoDb.getTableName();
     const at = now.toISOString();
-    const today = at.slice(0, 10); // allow-utc-today: a received-on label for a note; the office reads the timestamp
+    const today = await this.schoolDay(tenantId, now);
     const open = await this.openInquiries(tenantId, schoolId);
     const [match] = likelyDuplicates(open.map((i) => ({ inquiryId: i.inquiryId, stage: i.stage, childGivenName: i.child.givenName, guardianPhone: i.guardian.phone })), body.child.givenName, phone);
     const note = `Sent through the school's inquiry form${body.note ? `: ${body.note}` : ''}`.slice(0, 1000);
@@ -211,7 +218,7 @@ export class InquiryPublicLinkService {
       child: { givenName: body.child.givenName, familyName: body.child.familyName, ...(body.child.dateOfBirth && { dateOfBirth: body.child.dateOfBirth }) },
       gradeSought: body.gradeSought,
       guardian: { name: body.guardian.name, phone, ...(body.guardian.email && { email: body.guardian.email }), ...(body.guardian.relation && { relation: body.guardian.relation }) },
-      source: 'website', stage: 'inquiry', lastActivityOn: today, activityCount: 1,
+      source: 'website', stage: 'inquiry', nextFollowUpOn: today, lastActivityOn: today, activityCount: 1,
       createdAt: at, createdBy: PUBLIC_FORM_ACTOR, updatedAt: at, updatedBy: PUBLIC_FORM_ACTOR, version: 1,
     };
     await this.audit.commit(system, context, [
@@ -220,6 +227,18 @@ export class InquiryPublicLinkService {
     ], [{ schoolId, action: 'INQUIRY_CREATED', target: { type: 'Inquiry', id: inquiryId }, after: { stage: 'inquiry', source: 'website', gradeSought: inquiry.gradeSought } }]);
     this.logger.log(`public inquiry created: schoolId=${schoolId} inquiryId=${inquiryId}`);
     return 'accepted';
+  }
+
+  private async schoolDay(tenantId: string, now: Date): Promise<string> {
+    const [settings, meta] = await Promise.all([
+      this.identityRead(tenantId, 'SETTINGS#WORKSPACE').catch(() => undefined),
+      this.identityRead(tenantId, 'METADATA').catch(() => undefined),
+    ]);
+    let tz = settings?.regional?.defaultTimezone;
+    if (!tz && meta?.archetype) {
+      tz = resolveArchetypeDefaults(meta.archetype).defaultTimezone;
+    }
+    return schoolToday(tz, now);
   }
 
   private async resolve(token: string): Promise<InquiryLinkTokenRow | null> {

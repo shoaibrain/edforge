@@ -77,6 +77,7 @@ export function staffEntityToDto(staff: Staff): StaffResponseDto {
     email: staff.email,
     phone: staff.phone,
     addresses: staff.addresses,
+    ...(staff.emergencyContacts && { emergencyContacts: staff.emergencyContacts }),
     primarySchoolId: staff.primarySchoolId,
     primarySchoolName: primaryAssignment?.schoolName,
     schoolAssignments: staff.schoolAssignments,

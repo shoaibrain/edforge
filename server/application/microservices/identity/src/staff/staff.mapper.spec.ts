@@ -13,7 +13,7 @@
  */
 
 import { staffDtoToDirectoryItem, staffEntityToDto } from './staff.service';
-import { staffDirectoryItemSchema } from '@aibrains/shared-types';
+import { staffDirectoryItemSchema, staffResponseSchema } from '@aibrains/shared-types';
 import type { Staff } from '../common/entities/staff.entity';
 
 function makeStaff(overrides: Partial<Staff> = {}): Staff {
@@ -303,5 +303,20 @@ describe('R4B-6 — staff address landmark and photo', () => {
     const dto = staffEntityToDto(makeStaff());
     expect(dto).not.toHaveProperty('photoUrl');
     expect(staffDtoToDirectoryItem(dto)).not.toHaveProperty('photoUrl');
+  });
+
+  it('Q79: maps emergencyContacts onto StaffResponseDto while keeping StaffDirectoryItemDto private-free', () => {
+    const contacts = [{ name: 'Sita Sharma', relationship: 'spouse', phone: '+9779800000001', isPrimary: true }];
+    const dto = staffEntityToDto(makeStaff({
+      tenantId: '33333333-3333-4333-8333-333333333333',
+      staffId: '11111111-1111-4111-8111-111111111111',
+      primarySchoolId: '22222222-2222-4222-8222-222222222222',
+      emergencyContacts: contacts,
+    }));
+    expect(dto.emergencyContacts).toEqual(contacts);
+    expect(staffResponseSchema.safeParse(dto).success).toBe(true);
+    const dir = staffDtoToDirectoryItem(dto);
+    expect(dir).not.toHaveProperty('emergencyContacts');
+    expect(staffDirectoryItemSchema.safeParse(dir).success).toBe(true);
   });
 });

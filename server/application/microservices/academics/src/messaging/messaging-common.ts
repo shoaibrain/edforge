@@ -1,7 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { academicFlagOn } from '@app/common-utils';
-import type { MessageCountsDto, MessageRecipientStatus } from '@aibrains/shared-types';
+import { getArchetypeDefaults, gregorianToBs, type MessageCountsDto, type MessageRecipientStatus } from '@aibrains/shared-types';
 
 export type MessagingFlag = 'acadStaffMessages' | 'acadAbsenceTexts';
 
@@ -36,6 +36,18 @@ export function countOutcomes(recipients: ReadonlyArray<{ status: MessageRecipie
 export function conditionFailedAt(error: unknown, index: number): boolean {
   const e = error as { name?: string; CancellationReasons?: Array<{ Code?: string }> } | null;
   return e?.name === 'TransactionCanceledException' && e.CancellationReasons?.[index]?.Code === 'ConditionalCheckFailed';
+}
+
+/** Formats YYYY-MM-DD in Bikram Sambat when the tenant's archetype uses BS; falls back to ISO otherwise. */
+export function formatAbsenceDate(date: string, archetype?: string | null): string {
+  if (!archetype) return date;
+  try {
+    if (getArchetypeDefaults(archetype as never).calendarSystem !== 'bikram_sambat') return date;
+    const bs = gregorianToBs(date);
+    return `${bs.year}-${String(bs.month).padStart(2, '0')}-${String(bs.day).padStart(2, '0')}`;
+  } catch {
+    return date;
+  }
 }
 
 /** The text one guardian would receive: the template with this student's first name and the day. */
