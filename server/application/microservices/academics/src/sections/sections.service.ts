@@ -430,7 +430,8 @@ export class SectionsService {
 
   /**
    * #2376: who is class teacher of which classes in a school year (the current
-   * one unless named). School-wide on purpose: staff read it about colleagues,
+   * one unless named), as of today, or for another year as of the day nearest
+   * today inside it. School-wide on purpose: staff read it about colleagues,
    * so a Teacher's section scope does not narrow it. Off (404) until
    * `acadClassTeacherRead` is on.
    */
@@ -442,10 +443,18 @@ export class SectionsService {
     if (!(await academicFlagOn('acadClassTeacherRead', context.tenantId))) {
       throw new NotFoundException({ code: 'CLASS_TEACHER_READ_DISABLED', message: 'The class teacher list is not turned on for this school', meta: { flag: 'acadClassTeacherRead' } });
     }
-    const academicYearId = filters.academicYearId
-      ?? (await this.identityClient.getCurrentAcademicYear(schoolId, context))?.yearId;
+    const currentYearId = (await this.identityClient.getCurrentAcademicYear(schoolId, context))?.yearId;
+    const academicYearId = filters.academicYearId ?? currentYearId;
     if (!academicYearId) return { academicYearId: null, items: [] };
-    const date = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    let date = localIsoDate(await this.identityClient.getTenantTimezone(context));
+    if (academicYearId !== currentYearId) {
+      const year = await this.identityClient.getAcademicYear(schoolId, academicYearId, context);
+      if (!year?.startDate || !year.endDate) {
+        throw new BadRequestException({ code: 'ACADEMIC_YEAR_DATES_MISSING', message: 'That school year has no start and end date', meta: { fields: ['academicYearId'] } });
+      }
+      const [start, end] = [year.startDate.slice(0, 10), year.endDate.slice(0, 10)];
+      date = date < start ? start : date > end ? end : date;
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const rows = await queryEveryPage<CourseSection>(async (startKey, pageSize) => {
       const r = await this.dynamoDBClient.queryGSI<CourseSection>(

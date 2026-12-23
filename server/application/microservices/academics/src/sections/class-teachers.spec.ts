@@ -1,5 +1,6 @@
 /** #2376: `GET /academics/sections/class-teachers`. */
 import { ForbiddenException } from '@nestjs/common';
+import { GSIKeyBuilder } from '../common/entities/base.entity';
 import { AcademicAggregatesStaffOnlyGuard } from '../common/guards/academic-aggregates-staff-only.guard';
 import { classTeachers } from './class-teachers';
 import { SectionsController } from './sections.controller';
@@ -54,12 +55,19 @@ describe('classTeachers', () => {
 
 const ctx = { tenantId: 't', userId: 'u', jwtToken: 'j' } as any;
 
+const YEARS: Record<string, { startDate: string; endDate: string }> = {
+  y1: { startDate: '2024-04-01', endDate: '2025-03-31' },
+  next: { startDate: '2090-04-01', endDate: '2091-03-31' },
+  undated: { startDate: '', endDate: '' },
+};
+
 function make(rows: any[], currentYear: string | null = 'y2') {
   const queryGSI = jest.fn(async (..._args: any[]) => ({ items: rows.filter((r) => r.academicYearId === _args[6][':year'] && r.isActive) }));
   const dynamo = { getClient: jest.fn().mockResolvedValue({}), queryGSI, batchGetItems: jest.fn().mockResolvedValue([]) };
   const identity = {
     getCurrentAcademicYear: jest.fn().mockResolvedValue(currentYear ? { yearId: currentYear } : null),
     getTenantTimezone: jest.fn().mockResolvedValue('Asia/Kathmandu'),
+    getAcademicYear: jest.fn(async (_schoolId: string, yearId: string) => YEARS[yearId] ?? null),
   };
   const service = new SectionsService(dynamo as any, {} as any, identity as any, {} as any, {} as any);
   return { service, queryGSI, identity };
@@ -104,11 +112,42 @@ describe('SectionsService.listClassTeachers', () => {
     }
   });
 
-  it('narrows to one person, and to a named year', async () => {
-    const { service, identity } = make(rows);
-    const out = await service.listClassTeachers('s', ctx, { staffId: 't1', academicYearId: 'y1' });
-    expect(out.items.map((i) => i.sections.map((s) => s.sectionId))).toEqual([['last-year']]);
-    expect(identity.getCurrentAcademicYear).not.toHaveBeenCalled();
+  it('narrows to one person, leaving out others who have a class that year', async () => {
+    const { service } = make(rows);
+    const out = await service.listClassTeachers('s', ctx, { staffId: 't1', academicYearId: 'y2' });
+    expect(out.items.map((i) => [i.staffId, i.sections.map((s) => s.sectionId)])).toEqual([['t1', ['now']]]);
+  });
+
+  it('queries only the requested school', async () => {
+    const { service, queryGSI } = make(rows);
+    await service.listClassTeachers('school-b', ctx);
+    expect(queryGSI.mock.calls.map((c) => [c[1], c[2]])).toEqual([['GSI1', GSIKeyBuilder.schoolScope('t', 'school-b')]]);
+  });
+
+  const tenure = (staffId: string, beginDate: string, endDate?: string) =>
+    ({ staffId, classroomPosition: 'TeacherOfRecord' as const, beginDate, ...(endDate && { endDate }) });
+
+  // A mid-year change and a later one after the year ended, so the start day,
+  // the last day and today each name someone different.
+  it.each([
+    ['a past year on its last day', 'y1', 2024, 'second'],
+    ['a future year on its first day', 'next', 2090, 'first'],
+    ['the current year, when named, as of today', 'y2', 2024, 'after'],
+  ])('reads %s', async (_label, academicYearId, y, expected) => {
+    const { service } = make([room('r', {
+      academicYearId,
+      staff: [tenure('after', `${y + 1}-04-01`)],
+      staffHistory: [tenure('first', `${y}-04-01`, `${y}-08-31`), tenure('second', `${y}-09-01`, `${y + 1}-03-31`)],
+    })]);
+    const out = await service.listClassTeachers('s', ctx, { academicYearId });
+    expect(out.items.map((i) => i.staffId)).toEqual([expected]);
+  });
+
+  it.each(['undated', 'unknown'])('refuses another year with no dates (%s)', async (yearId) => {
+    const { service, queryGSI } = make(rows);
+    await expect(service.listClassTeachers('s', ctx, { academicYearId: yearId }))
+      .rejects.toMatchObject({ status: 400, response: { code: 'ACADEMIC_YEAR_DATES_MISSING' } });
+    expect(queryGSI).not.toHaveBeenCalled();
   });
 
   it('is empty when the school has no current year', async () => {
