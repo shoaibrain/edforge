@@ -6,15 +6,17 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import type { RequestContext } from '../common/entities/base.entity';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
 import { remindNotRecently } from '../messaging/system/recent-reminders';
+import { guardianRecipients } from '../messaging/family-recipients';
 import { GuardianFormsService } from './guardian-forms.service';
 
 const REMIND_BODY = 'Reminder: please answer this form.';
 
 /**
  * #2421 — "remind who has not answered": one system message (in-app and push,
- * push under each person's switch and quiet hours) to the signed-in guardians
- * of every student the open form is still waiting on. A guardian already
- * reminded about this form today is skipped. Off (404) until `acadFormRemind`.
+ * push under each person's switch and quiet hours) to the guardians the
+ * family-message rule allows (signed in, no contact restriction) of every
+ * student the open form is still waiting on. A guardian already reminded about
+ * this form today is skipped. Off (404) until `acadFormRemind`.
  */
 @Injectable()
 export class GuardianFormRemindService {
@@ -35,7 +37,7 @@ export class GuardianFormRemindService {
     const guardians = new Set<string>();
     let unreachable = 0;
     for (const s of students) {
-      const logins = (s.guardians ?? []).filter((g) => g.userId).map((g) => `guardian:${g.userId}`);
+      const logins = guardianRecipients(s, schoolId);
       if (logins.length === 0) unreachable++;
       logins.forEach((p) => guardians.add(p));
     }

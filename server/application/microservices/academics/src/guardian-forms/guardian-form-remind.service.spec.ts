@@ -40,6 +40,17 @@ describe('GuardianFormRemindService (#2421)', () => {
     expect(systemMessages.send).not.toHaveBeenCalled();
   });
 
+  it('leaves out a guardian with a contact restriction; a student with no other guardian counts as unreachable', async () => {
+    const { svc, forms, systemMessages } = setup();
+    forms.unanswered.mockResolvedValue({ form: { formId: FORM, title: 'Zoo trip' }, today: '2026-12-17', students: [
+      { studentId: 's1', guardians: [{ userId: 'g1' }, { userId: 'g2', contactRestricted: true }] },
+      { studentId: 's2', guardians: [{ userId: 'g3', contactRestricted: true }] },
+    ] });
+    const out = await svc.remind(SCHOOL, FORM, ctx, NOW);
+    expect(out).toMatchObject({ missingTotal: 2, sent: 1, unreachable: 1 });
+    expect(systemMessages.send.mock.calls[0][1].recipients).toEqual(['guardian:g1']);
+  });
+
   it('reminds each signed-in guardian of an unanswered student once, in-app and push, never SMS', async () => {
     const { svc, systemMessages, dynamoDb, audit } = setup();
     const out = await svc.remind(SCHOOL, FORM, ctx, NOW);
