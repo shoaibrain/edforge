@@ -81,6 +81,7 @@ import { SchoolArchivedInterceptor } from '../common/guards/school-archived';
 import { SessionRevokedGuard } from '../common/guards/session-revoked.guard';
 import { PeopleAuditReader } from '../roles/people-audit.reader';
 import { RolesModule } from '../roles/roles.module';
+import { ReviewAccessService } from '../roles/review-access.service';
 import { ProfilePhotosModule } from '../profile-photos/profile-photos.module';
 import { ProfilePhotoService } from '../profile-photos/profile-photo.service';
 import { StaffPhotoReadGuard } from '../profile-photos/staff-photo-read.guard';
@@ -461,6 +462,14 @@ describe('Module wiring contract — DI graph completeness', () => {
     it('RolesModule.providers contains PeopleAuditReader + DynamoDBClientService', () => {
       const providers = getModuleProviders(RolesModule);
       expect(providers).toContain(PeopleAuditReader);
+      expect(providers).toContain(DynamoDBClientService);
+    });
+  });
+
+  describe('Review access wiring (#2395)', () => {
+    it('RolesModule.providers contains ReviewAccessService + DynamoDBClientService', () => {
+      const providers = getModuleProviders(RolesModule);
+      expect(providers).toContain(ReviewAccessService);
       expect(providers).toContain(DynamoDBClientService);
     });
   });
