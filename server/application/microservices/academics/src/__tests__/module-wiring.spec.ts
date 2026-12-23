@@ -32,6 +32,9 @@ import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
 import { DiaryModule } from '../diary/diary.module';
 import { NoticesModule } from '../notices/notices.module';
+import { NoticeReadersService } from '../notices/notice-readers.service';
+import { NoticeAnnouncerService } from '../notices/notice-announcer.service';
+import { NoticesController } from '../notices/notices.controller';
 import { PtmModule } from '../ptm/ptm.module';
 import { GuardianFormsModule } from '../guardian-forms/guardian-forms.module';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
@@ -867,6 +870,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [LibraryService, FinanceInvoiceReader, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', LibraryModule)).toContain(LibraryController);
       expect(Reflect.getMetadata('design:paramtypes', LibraryService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, FinanceInvoiceReader]);
+    });
+
+    it('NoticesModule provides the readers report and reminder with what they inject (#2369)', () => {
+      const providers = getModuleProviders(NoticesModule);
+      for (const dep of [NoticeReadersService, NoticeAnnouncerService, SystemMessagesService, DynamoDBClientService, DataScopeService, IdentityClientService, AcademicAuditService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', NoticesModule)).toContain(NoticesController);
+      expect(Reflect.getMetadata('design:paramtypes', NoticeReadersService)).toEqual([DynamoDBClientService, DataScopeService, IdentityClientService, AcademicAuditService, NoticeAnnouncerService, SystemMessagesService]);
     });
 
     it('ExamSetupPreviewModule provides the read-only preview with its table and identity readers (#1865)', () => {

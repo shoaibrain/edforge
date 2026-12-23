@@ -71,7 +71,7 @@ export interface NoticeReadEntity extends BaseEntity {
 }
 
 /** Roles that post and edit notices and see who read them. */
-const MANAGER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
+export const MANAGER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff']);
 /** A reader's list reaches this far back; older notices stay readable by id. */
 const READER_WINDOW_DAYS = 90;
 const MAX_PAGES = 10;
