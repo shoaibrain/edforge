@@ -261,7 +261,11 @@ export class StaffController {
     if (!staff) {
       throw new NotFoundException(`No staff member found with email: ${email}`);
     }
-    return (await this.access.withAccess(await this.staffReadScope.view([staff], context), context))[0];
+    const [visible] = await this.staffReadScope.view([staff], context);
+    if (!visible) {
+      throw new NotFoundException(`No staff member found with email: ${email}`);
+    }
+    return (await this.access.withAccess([visible], context))[0];
   }
 
   // ============================================
@@ -294,6 +298,7 @@ export class StaffController {
   ): Promise<StaffResponseDto | StaffDirectoryItemDto> {
     const context = this.buildContext(tenant, req);
     const [item] = await this.staffReadScope.view([await this.staffService.getStaff(staffId, context)], context);
+    if (!item) throw new NotFoundException('Staff member not found');
     return (await this.access.withAccess([item], context, { cognito: true }))[0];
   }
 

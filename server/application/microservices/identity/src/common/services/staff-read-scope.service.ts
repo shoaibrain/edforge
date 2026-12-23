@@ -19,12 +19,9 @@ export class StaffReadScopeService {
   async view(records: StaffResponseDto[], context: RequestContext): Promise<Array<StaffResponseDto | StaffDirectoryItemDto>> {
     if (context.globalRole === 'TenantAdmin' || records.length === 0) return records;
 
-    const leadSchools = await this.leadSchools(context);
-    const restricted = records.filter((r) => !StaffReadScopeService.fullAccess(r, context, leadSchools));
-    if (restricted.length === 0) return records;
-
-    const restrictedIds = new Set(restricted.map((r) => r.staffId));
-    return records.map((r) => (restrictedIds.has(r.staffId) ? staffDtoToDirectoryItem(r) : r));
+    const [leadSchools, staffSchools] = await Promise.all([this.leadSchools(context), this.staffSchools(context)]);
+    const visible = records.filter((r) => StaffReadScopeService.isSelf(r, context) || StaffReadScopeService.schoolsOf(r).some((s) => staffSchools.has(s)));
+    return visible.map((r) => (StaffReadScopeService.fullAccess(r, context, leadSchools) ? r : staffDtoToDirectoryItem(r)));
   }
 
   /** Self (by user id or own email), or a Principal/VicePrincipal at one of the person's schools. */
@@ -33,10 +30,16 @@ export class StaffReadScopeService {
     context: RequestContext,
     leadSchools: Set<string>,
   ): boolean {
+    return StaffReadScopeService.isSelf(record, context) || StaffReadScopeService.schoolsOf(record).some((s) => leadSchools.has(s));
+  }
+
+  static isSelf(record: Pick<StaffResponseDto, 'userId' | 'email'>, context: RequestContext): boolean {
     if (record.userId && record.userId === context.userId) return true;
-    if (context.email && record.email && record.email.toLowerCase() === context.email.toLowerCase()) return true;
-    const schools = [record.primarySchoolId, ...(record.schoolAssignments ?? []).filter((a) => !a.endDate).map((a) => a.schoolId)];
-    return schools.some((s) => leadSchools.has(s));
+    return !!(context.email && record.email && record.email.toLowerCase() === context.email.toLowerCase());
+  }
+
+  static schoolsOf(record: Pick<StaffResponseDto, 'primarySchoolId' | 'schoolAssignments'>): string[] {
+    return [record.primarySchoolId, ...(record.schoolAssignments ?? []).filter((a) => !a.endDate).map((a) => a.schoolId)];
   }
 
   /** Schools where the caller holds an active, unexpired role other than Parent or Student (R4B-9 leave counts). */
