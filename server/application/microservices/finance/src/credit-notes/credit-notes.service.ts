@@ -15,6 +15,7 @@ import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
+import { financeFlagOn } from '../common/flags/finance-flags';
 import {
   createAdjustmentIdempotencySentinel,
   type AdjustmentIdempotencySentinel,
@@ -25,6 +26,7 @@ import { creditNoteCreateTypeEnum } from '@aibrains/shared-types';
 import type { CreditNote, CreateCreditNoteDto, ApplyCreditNoteDto, InvoiceAdjustment } from '@aibrains/shared-types';
 
 const APPLICABLE_TYPES: ReadonlySet<string> = new Set(creditNoteCreateTypeEnum.options);
+const NEW_REASONS: ReadonlySet<string> = new Set(['sibling_discount', 'charged_in_error']);
 
 @Injectable()
 export class CreditNotesService {
@@ -43,6 +45,9 @@ export class CreditNotesService {
     dto: CreateCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
+    if (NEW_REASONS.has(dto.type) && !(await financeFlagOn('finCreditNoteReasons', context.tenantId))) {
+      throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finCreditNoteReasons' } });
+    }
     await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 

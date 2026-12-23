@@ -37,6 +37,7 @@ export type FinanceEntityType =
   | 'SEQUENCE'
   | 'DISCOUNT_RULE'
   | 'CREDIT_NOTE'
+  | 'CREDIT_NOTE_REASONS'
   | 'COLLECTION_NOTE'
   | 'INSTALMENT_PLAN'
   | 'REFUND_REQUEST'

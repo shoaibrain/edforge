@@ -14,7 +14,7 @@
 import { v4 as uuid } from 'uuid';
 import { BaseEntity, GSIKeyBuilder } from './base.entity';
 
-export type CreditNoteType = 'scholarship' | 'grant' | 'refund' | 'adjustment' | 'fee_waiver';
+export type CreditNoteType = 'scholarship' | 'grant' | 'refund' | 'adjustment' | 'fee_waiver' | 'sibling_discount' | 'charged_in_error';
 export type CreditNoteStatus = 'active' | 'applied' | 'expired' | 'cancelled';
 
 export interface CreditNoteApplication {

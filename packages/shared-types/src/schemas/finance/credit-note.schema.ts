@@ -9,12 +9,39 @@ import { currencyEnum, amountSchema, moneyAmount } from './common';
 import { uuidSchema, dateSchema } from '../common';
 
 export const creditNoteTypeEnum = z.enum([
-  'scholarship', 'grant', 'refund', 'adjustment', 'fee_waiver',
+  'scholarship', 'grant', 'refund', 'adjustment', 'fee_waiver', 'sibling_discount', 'charged_in_error',
 ]);
 export type CreditNoteType = z.infer<typeof creditNoteTypeEnum>;
 
-/** The types a credit note can be created as in V1; `refund` and `adjustment` stay readable. */
-export const creditNoteCreateTypeEnum = z.enum(['scholarship', 'grant', 'fee_waiver']);
+/**
+ * The reasons a credit note can be created for; `refund` and `adjustment` stay
+ * readable. `sibling_discount` and `charged_in_error` (#2364) need the school's
+ * finCreditNoteReasons switch.
+ */
+export const creditNoteCreateTypeEnum = z.enum(['scholarship', 'grant', 'fee_waiver', 'sibling_discount', 'charged_in_error']);
+export type CreditNoteCreateType = z.infer<typeof creditNoteCreateTypeEnum>;
+
+/** #2364 — a reason and the school's own name for it; `label` is null until the school names it. */
+export const creditNoteReasonSchema = z.object({
+  code: creditNoteCreateTypeEnum,
+  label: z.string().nullable(),
+});
+export type CreditNoteReason = z.infer<typeof creditNoteReasonSchema>;
+
+export const creditNoteReasonsResponseSchema = z.object({ items: z.array(creditNoteReasonSchema) });
+export type CreditNoteReasonsResponse = z.infer<typeof creditNoteReasonsResponseSchema>;
+
+/** #2364 — names to set; a reason left out keeps its name, null clears it. */
+export const setCreditNoteReasonLabelsSchema = z.object({
+  labels: z
+    .object(
+      Object.fromEntries(
+        creditNoteCreateTypeEnum.options.map((code) => [code, z.string().trim().min(1).max(60).nullable().optional()]),
+      ) as Record<CreditNoteCreateType, z.ZodOptional<z.ZodNullable<z.ZodString>>>,
+    )
+    .strict(),
+});
+export type SetCreditNoteReasonLabelsDto = z.infer<typeof setCreditNoteReasonLabelsSchema>;
 
 export const creditNoteStatusEnum = z.enum([
   'active', 'applied', 'expired', 'cancelled',
