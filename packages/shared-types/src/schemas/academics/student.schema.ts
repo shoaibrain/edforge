@@ -541,9 +541,10 @@ export const studentListItemSchema = studentResponseSchema
      */
     classSection: z.string().optional(),
     /**
-     * Flag `acadStudentListPhone`, staff readers only: the primary guardian's
-     * phone, in full for office and leadership roles and masked to its last
-     * three digits for the rest. Left out when that guardian has no phone.
+     * Flag `acadStudentListPhone`, staff readers only: the phone of the
+     * primary guardian (else the first) not marked contactRestricted, in full
+     * for office and leadership roles and masked to its last three digits for
+     * the rest. Left out when there is no such guardian or they have no phone.
      */
     guardianPhone: z.string().optional(),
     /** Set when `guardianPhone` is masked. */

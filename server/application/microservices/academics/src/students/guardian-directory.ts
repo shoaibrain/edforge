@@ -14,7 +14,7 @@ import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.enti
 import type { Guardian, Student } from '../common/entities/student.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { normaliseEmail, normalisePhone } from './contacts/contact-match';
-import { withPrimaryGuardian } from './primary-guardian';
+import { guardianToCall } from '../attendance/guardian-contact';
 import { PeopleTagsService } from '../people-tags/people-tags.service';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
 
@@ -123,12 +123,14 @@ export function toDirectoryItem(g: GatheredGuardian, fullContact: boolean): Guar
 }
 
 /**
- * The student list's `guardianPhone` (flag `acadStudentListPhone`): the
- * primary guardian's phone, in full or masked as `toDirectoryItem` sends it,
- * so the full number never reaches a masked reader.
+ * The student list's `guardianPhone` (flag `acadStudentListPhone`): the phone
+ * of the guardian to call (`guardianToCall`: the primary, else the first, not
+ * marked contactRestricted), in full or masked as `toDirectoryItem` sends it,
+ * so the full number never reaches a masked reader and a no-contact number
+ * never appears.
  */
 export function primaryGuardianPhone(student: Pick<Student, 'guardians'>, fullContact: boolean): { guardianPhone?: string; guardianPhoneMasked?: true } {
-  const phone = withPrimaryGuardian(student.guardians ?? []).find((g) => g.isPrimary)?.phone;
+  const phone = guardianToCall(student)?.phone;
   const masked = maskPhone(phone);
   if (!masked) return {};
   return fullContact ? { guardianPhone: phone } : { guardianPhone: masked, guardianPhoneMasked: true };

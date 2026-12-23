@@ -51,6 +51,18 @@ describe('primaryGuardianPhone', () => {
     expect(primaryGuardianPhone(student('a', undefined), false)).toEqual({});
     expect(primaryGuardianPhone(student('a', [g({ phone: '  ' })]), true)).toEqual({});
   });
+
+  it('skips a contactRestricted guardian: a restricted primary gives way to the next usable guardian', () => {
+    const restrictedPrimary = student('a', [g({ contactRestricted: true }), g({ guardianId: 'g2', isPrimary: false, phone: OTHER_PHONE })]);
+    expect(primaryGuardianPhone(restrictedPrimary, true)).toEqual({ guardianPhone: OTHER_PHONE });
+    expect(primaryGuardianPhone(restrictedPrimary, false)).toEqual({ guardianPhone: '*******321', guardianPhoneMasked: true });
+  });
+
+  it('every guardian contactRestricted: no phone fields at all', () => {
+    const allRestricted = student('a', [g({ contactRestricted: true }), g({ guardianId: 'g2', isPrimary: false, phone: OTHER_PHONE, contactRestricted: true })]);
+    expect(primaryGuardianPhone(allRestricted, true)).toEqual({});
+    expect(primaryGuardianPhone(allRestricted, false)).toEqual({});
+  });
 });
 
 describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', () => {
@@ -113,11 +125,36 @@ describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', ()
     }
   });
 
+  it('a restricted guardian\'s phone never reaches a row, full or masked', async () => {
+    on();
+    const students = [
+      student('r1', [g({ contactRestricted: true }), g({ guardianId: 'g2', isPrimary: false, phone: OTHER_PHONE })]),
+      student('r2', [g({ contactRestricted: true }), g({ guardianId: 'g2', isPrimary: false, phone: OTHER_PHONE, contactRestricted: true })]),
+    ];
+    const full = byId(await build({ type: 'school', role: 'Principal' }, 'User', students).list());
+    expect(full.r1.guardianPhone).toBe(OTHER_PHONE);
+    expect(full.r2).not.toHaveProperty('guardianPhone');
+    expect(full.r2).not.toHaveProperty('guardianPhoneMasked');
+    const res = await build({ type: 'section', role: 'Teacher', studentIds: ['r1', 'r2'] }, 'User', students).list();
+    const masked = byId(res);
+    expect(masked.r1).toMatchObject({ guardianPhone: '*******321', guardianPhoneMasked: true });
+    expect(masked.r2).not.toHaveProperty('guardianPhone');
+    expect(JSON.stringify(res)).not.toContain('567');
+  });
+
   it('a portal reader never receives it', async () => {
     on();
     const res = await build({ type: 'student', role: 'Parent', studentIds: ['s1'] }).list();
     expect(res.items[0]).not.toHaveProperty('guardianPhone');
     expect(JSON.stringify(res)).not.toContain('567');
+  });
+
+  it('a portal reader with no linked students gets an empty list, with no phone', async () => {
+    on();
+    for (const studentIds of [[], undefined]) {
+      const res = await build({ type: 'student', role: 'Parent', studentIds }).list();
+      expect(res).toEqual({ items: [], lastEvaluatedKey: undefined, hasMore: false });
+    }
   });
 
   it('a per-tenant override turns it on for that tenant only', async () => {

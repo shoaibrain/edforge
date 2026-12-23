@@ -905,7 +905,7 @@ export class StudentsService {
       const next = offset + items.length;
       const hasMore = next < linked.length;
       pageResult = {
-        items: items.map(s => withoutRestrictedPhoneFlags(this.toStudentListItem(s, scope.role), s, context.userId)),
+        items: items.map(s => withoutRestrictedPhoneFlags(toItem(s), s, context.userId)),
         lastEvaluatedKey: hasMore ? encodeKey({ o: next, q }) : undefined,
         hasMore,
         ...((filters?.sort || options.withTotal) && { total: linked.length }),
