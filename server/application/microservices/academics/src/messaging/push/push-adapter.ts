@@ -39,7 +39,6 @@ export class PushAdapter implements ChannelAdapter {
     private readonly keys: Pick<VapidKeyStore, 'get'>,
     private readonly fetchFn: Fetch = (url, init) => fetch(url, { ...init, body: new Uint8Array(init.body) }),
     private readonly now: () => Date = () => new Date(),
-    private readonly titleOnly: (tenantId: string) => Promise<boolean> = (tenantId) => academicFlagOn('acadPushTitleOnly', tenantId),
   ) {}
 
   async deliver(target: DeliveryTarget): Promise<ChannelOutcome> {
@@ -50,9 +49,9 @@ export class PushAdapter implements ChannelAdapter {
     if (prefs && prefs.push === false) return { status: 'skipped', reason: 'push_off' };
 
     const sendId = target.sendRef.slice('send:'.length);
-    const message = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
-    if (!message) return { status: 'skipped', reason: 'message_missing' };
-    if (prefs?.mutedCategories?.includes(message.category)) return { status: 'skipped', reason: 'category_muted' };
+    const item = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
+    if (!item) return { status: 'skipped', reason: 'message_missing' };
+    if (prefs?.mutedCategories?.includes(item.category)) return { status: 'skipped', reason: 'category_muted' };
     if (inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) return { status: 'skipped', reason: 'quiet_hours' };
 
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
@@ -63,14 +62,14 @@ export class PushAdapter implements ChannelAdapter {
 
     // A lock screen is public: with acadPushTitleOnly the push carries the title, the link and the collapse tag, never the body.
     const payload = Buffer.from(JSON.stringify(
-      (await this.titleOnly(target.tenantId))
-        ? { title: message.title, ...(message.link ? { link: message.link } : {}), tag: message.sendId }
+      (await academicFlagOn('acadPushTitleOnly', item.tenantId))
+        ? { title: item.title, ...(item.link ? { link: item.link } : {}), tag: item.sendId }
         : {
-            title: message.title,
-            body: message.body.length > BODY_MAX ? `${message.body.slice(0, BODY_MAX - 1)}…` : message.body,
-            ...(message.link ? { link: message.link } : {}),
-            category: message.category,
-            tag: message.sendId,
+            title: item.title,
+            body: item.body.length > BODY_MAX ? `${item.body.slice(0, BODY_MAX - 1)}…` : item.body,
+            ...(item.link ? { link: item.link } : {}),
+            category: item.category,
+            tag: item.sendId,
           },
     ));
 

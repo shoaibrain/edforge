@@ -30,7 +30,7 @@ function sub(endpoint: string) {
 }
 
 function build(opts: { prefs?: Record<string, unknown>; subs?: ReturnType<typeof sub>[]; message?: Record<string, unknown> | null; status?: number | ((url: string) => number); keyPair?: typeof keys | null; now?: Date } = {}) {
-  const message = opts.message === null ? null : { category: 'transport', title: 'Bus 4 is late', body: 'About 10 minutes', sendId: SEND, link: '/transport', ...opts.message };
+  const message = opts.message === null ? null : { tenantId: TENANT, category: 'transport', title: 'Bus 4 is late', body: 'About 10 minutes', sendId: SEND, link: '/transport', ...opts.message };
   const ddb = {
     getSystemClient: () => ({}),
     getItem: jest.fn(async (_c: unknown, _t: string, key: string) => (key.startsWith('MSG_PREFS#') ? (opts.prefs ?? null) : key.startsWith('SYS_MSG#') ? message : null)),
