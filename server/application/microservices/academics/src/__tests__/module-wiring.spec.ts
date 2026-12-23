@@ -30,6 +30,9 @@
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { StandardsModule } from '../standards/standards.module';
 import { MessagingModule } from '../messaging/messaging.module';
+import { FeeReminderDeliveryService } from '../messaging/fee-reminders/fee-reminders.service';
+import { FeeRemindersFlagGuard } from '../messaging/fee-reminders/fee-reminders-flag.guard';
+import { FeeRemindersController } from '../messaging/fee-reminders/fee-reminders.controller';
 import { DiaryModule } from '../diary/diary.module';
 import { NoticesModule } from '../notices/notices.module';
 import { PtmModule } from '../ptm/ptm.module';
@@ -805,6 +808,13 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
       for (const dep of [StaffMessagesService, DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService, AcademicAggregatesStaffOnlyGuard]) expect(providers).toContain(dep);
       expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(MessagesController);
       expect(Reflect.getMetadata('design:paramtypes', StaffMessagesService)).toEqual([DynamoDBClientService, DataScopeService, AcademicAuditService, IdentityClientService]);
+    });
+
+    it('MessagingModule provides the fee reminder delivery with its deps and registers its controller (#2359)', () => {
+      const providers = getModuleProviders(MessagingModule);
+      for (const dep of [FeeReminderDeliveryService, FeeRemindersFlagGuard, DynamoDBClientService, DataScopeService, SystemMessagesService]) expect(providers).toContain(dep);
+      expect(Reflect.getMetadata('controllers', MessagingModule)).toContain(FeeRemindersController);
+      expect(Reflect.getMetadata('design:paramtypes', FeeReminderDeliveryService)).toEqual([DynamoDBClientService, DataScopeService, SystemMessagesService]);
     });
 
     it('MessagingModule provides the absence texts service and registers its controller (ACAD-9.B02)', () => {

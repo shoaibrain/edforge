@@ -28,8 +28,24 @@ export interface CollectionNoteEntity extends BaseEntity {
   totalPaidAtPromise?: number;
   /** For `promise_cancelled`: the promise it ends. */
   promiseId?: string;
+  /** #2359: a reminder sent from finance, with the bills it named and who it was queued for. */
+  reminder?: FeeReminderRecord;
   gsi1pk: string;
   gsi1sk: string;
+}
+
+export interface FeeReminderBill {
+  invoiceId: string;
+  invoiceNumber: string;
+  amountDuePaisa: number;
+  dueDate?: string;
+}
+
+export interface FeeReminderRecord {
+  idempotencyKey: string;
+  totalPaisa: number;
+  bills: FeeReminderBill[];
+  reach: { inApp: number; push: number; whatsapp: number };
 }
 
 export const COLLECTION_NOTE_PREFIX = 'COLLECTION#';
@@ -37,11 +53,11 @@ export const COLLECTION_NOTE_PREFIX = 'COLLECTION#';
 export function createCollectionNoteEntity(
   tenantId: string,
   schoolId: string,
-  data: Pick<CollectionNoteEntity, 'kind' | 'studentId' | 'channel' | 'text' | 'amount' | 'promisedDate' | 'totalPaidAtPromise' | 'promiseId'>,
+  data: Pick<CollectionNoteEntity, 'kind' | 'studentId' | 'channel' | 'text' | 'amount' | 'promisedDate' | 'totalPaidAtPromise' | 'promiseId' | 'reminder'>,
   userId: string,
+  noteId: string = uuid(),
+  now: string = new Date().toISOString(),
 ): CollectionNoteEntity {
-  const noteId = uuid();
-  const now = new Date().toISOString();
   const defined = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined));
   return {
     tenantId,

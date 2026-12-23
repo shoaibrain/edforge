@@ -5,7 +5,7 @@ import { CollectionNoteEntity, COLLECTION_NOTE_PREFIX, createCollectionNoteEntit
 import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '../common/entities/base.entity';
 import type { BillingAccountEntity } from '../common/entities/billing-account.entity';
 import { addDays, daysBetween } from '../common/utils/school-days';
-import { collectionOf, noteToDto } from './promise-state';
+import { collectionOf, noteToDto, type CollectionNoteDto } from './promise-state';
 import { localIsoDate } from '@app/common-utils';
 import type { CollectionNote, CreateCollectionNoteDto } from '@aibrains/shared-types';
 
@@ -72,7 +72,7 @@ export class CollectionNotesService {
   }
 
   /** A student's notes, newest first, with each promise's state today. */
-  async list(schoolId: string, studentId: string, context: RequestContext, limit = 50): Promise<{ items: CollectionNote[] }> {
+  async list(schoolId: string, studentId: string, context: RequestContext, limit = 50): Promise<{ items: CollectionNoteDto[] }> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const [notes, account, tz] = await Promise.all([
       this.studentNotes(client, context.tenantId, schoolId, studentId),

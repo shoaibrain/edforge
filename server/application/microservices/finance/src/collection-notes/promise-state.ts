@@ -1,6 +1,6 @@
 import type { CollectionNote, PromiseState } from '@aibrains/shared-types';
 import { addMoney } from '../common/utils/money';
-import type { CollectionNoteEntity } from '../common/entities/collection-note.entity';
+import type { CollectionNoteEntity, FeeReminderRecord } from '../common/entities/collection-note.entity';
 
 export interface StudentCollection {
   /** The promise now in force, if the latest one is not cancelled or replaced. */
@@ -41,7 +41,9 @@ export function collectionOf(notes: readonly CollectionNoteEntity[], totalPaid: 
   };
 }
 
-export function noteToDto(e: CollectionNoteEntity, state?: PromiseState): CollectionNote {
+export type CollectionNoteDto = CollectionNote & { reminder?: Omit<FeeReminderRecord, 'idempotencyKey'> };
+
+export function noteToDto(e: CollectionNoteEntity, state?: PromiseState): CollectionNoteDto {
   return {
     id: e.noteId,
     kind: e.kind,
@@ -53,6 +55,7 @@ export function noteToDto(e: CollectionNoteEntity, state?: PromiseState): Collec
     ...(e.promisedDate ? { promisedDate: e.promisedDate } : {}),
     ...(e.promiseId ? { promiseId: e.promiseId } : {}),
     ...(state ? { promiseState: state } : {}),
+    ...(e.reminder ? { reminder: { totalPaisa: e.reminder.totalPaisa, bills: e.reminder.bills, reach: e.reminder.reach } } : {}),
     createdAt: e.createdAt,
     createdBy: e.createdBy,
   };
