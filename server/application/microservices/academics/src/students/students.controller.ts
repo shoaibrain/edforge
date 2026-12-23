@@ -52,7 +52,10 @@ import {
   studentDuplicateCheckSchema,
   StudentDuplicateCheckDto,
   StudentDuplicateCheckResponseDto,
-  DuplicateCandidatesResponseDto,
+  type DuplicateCandidatesWithSectionResponseDto,
+  duplicateDismissSchema,
+  type DuplicateDismissDto,
+  type DuplicateDismissResponseDto,
   studentMergeSchema,
   StudentMergeResultDto,
   studentTestRecordSchema,
@@ -383,12 +386,37 @@ export class StudentsController {
     @Query('cursor') cursor: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
-  ): Promise<DuplicateCandidatesResponseDto> {
+  ): Promise<DuplicateCandidatesWithSectionResponseDto> {
     if (!schoolId) throw new BadRequestException('schoolId is required');
     this.logger.log(`GET /academics/students/duplicate-candidates — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
     context.schoolId = schoolId;
     return this.studentsService.findDuplicateCandidates(schoolId, context, limit ? parseInt(limit, 10) : 50, cursor);
+  }
+
+  /**
+   * "Not the same student": the pair is never offered again.
+   * POST /academics/students/duplicate-candidates/dismiss
+   * Leaders only (the service checks the acting role); behind `acadDuplicateDismiss`.
+   */
+  @Post('duplicate-candidates/dismiss')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(PermissionGuard, StudentWriteSchoolGuard)
+  @RequirePermission({ resource: 'students', action: 'edit' })
+  @StrictBody(duplicateDismissSchema, 'students.dismissDuplicate')
+  async dismissDuplicate(
+    @Body() body: DuplicateDismissDto,
+    @TenantCredentials() tenant: TenantContext,
+    @Req() req: Request
+  ): Promise<DuplicateDismissResponseDto> {
+    const parsed = duplicateDismissSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({ code: 'VALIDATION_ERROR', message: 'schoolId and two different studentIds are required', meta: { field: parsed.error.issues[0]?.path[0] } });
+    }
+    this.logger.log(`POST /academics/students/duplicate-candidates/dismiss — schoolId=${parsed.data.schoolId}`);
+    const context = this.buildContext(tenant, req);
+    context.schoolId = parsed.data.schoolId;
+    return this.studentsService.dismissDuplicate(parsed.data, context);
   }
 
   /**
