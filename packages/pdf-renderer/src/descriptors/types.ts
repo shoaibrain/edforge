@@ -37,6 +37,7 @@ export const DOC_TYPES = [
   'CLASS_LIST',
   'SEAT_PLAN',
   'INVIGILATION_ROSTER',
+  'EXAM_ROUTINE',
   'SEE_GRADE_SHEET',
   'NEB_GRADE_SHEET',
 ] as const;

@@ -1,5 +1,5 @@
 /**
- * #1847 (D6) — staff and school documents.
+ * #1847 (D6) — staff, school and vehicle documents.
  *
  * The same lifecycle as student documents (#1843): added `pending` with a
  * presigned PUT under `tenants/<t>/documents/<school>/<staff|school>/<owner>/`,
@@ -9,7 +9,8 @@
  * their own papers through the `self` relation. A kind that expires may carry
  * `expiresOn`; such a row is indexed on the school's GSI1 partition as
  * `DOC_EXPIRY#<date>#<id>`, which the expiring list reads (no new index).
- * Off until `acadRecordDocuments` is on.
+ * Staff and school papers are off until `acadRecordDocuments` is on; vehicle
+ * papers until `acadVehicleDocuments` is on.
  */
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -27,6 +28,7 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { GSIKeyBuilder, type BaseEntity, type RequestContext } from '../common/entities/base.entity';
+import { TransportKeys } from '../transport/transport-rules';
 
 export interface RecordDocumentEntity extends BaseEntity {
   entityType: 'RECORD_DOCUMENT';
@@ -77,6 +79,12 @@ function dto(e: RecordDocumentEntity): RecordDocumentResponseDto {
     uploadedAt: e.createdAt,
     uploadedBy: e.createdBy,
   };
+}
+
+function disabled(ownerType: RecordDocumentOwnerType): ConflictException {
+  return ownerType === 'vehicle'
+    ? new ConflictException({ code: 'VEHICLE_DOCUMENTS_DISABLED', message: 'Vehicle documents are not turned on for this tenant', meta: { flag: 'acadVehicleDocuments' } })
+    : new ConflictException({ code: 'RECORD_DOCUMENTS_DISABLED', message: 'Staff and school documents are not turned on for this tenant', meta: { flag: 'acadRecordDocuments' } });
 }
 
 function addDays(date: string, n: number): string {
@@ -180,9 +188,13 @@ export class RecordDocumentsService {
     }]);
   }
 
-  /** Staff and school papers that expire on or before `withinDays` from today (expired ones too), soonest first, the kinds the caller may read. */
+  /** Staff, school and vehicle papers that expire on or before `withinDays` from today (expired ones too), soonest first, the kinds the caller may read. */
   async expiring(schoolId: string, withinDays: number | undefined, context: RequestContext): Promise<ExpiringDocumentsResponseDto> {
-    await this.enabled(context);
+    const [recordsOn, vehiclesOn] = await Promise.all([
+      academicFlagOn('acadRecordDocuments', context.tenantId),
+      academicFlagOn('acadVehicleDocuments', context.tenantId),
+    ]);
+    if (!recordsOn && !vehiclesOn) throw disabled('staff');
     const role = await this.schoolRole(schoolId, context);
     if (!role) throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot read school documents' });
     const today = localIsoDate(await this.identity.getTenantTimezone(context).catch(() => null));
@@ -198,6 +210,7 @@ export class RecordDocumentsService {
     });
     const items = rows
       // A paper never uploaded, or refused by the scan, is not on file, so it cannot expire.
+      .filter((d) => (d.ownerType === 'vehicle' ? vehiclesOn : recordsOn))
       .filter((d) => d.schoolId === schoolId && (d.status === 'ready' || d.status === 'scanning') && !!d.expiresOn && d.expiresOn <= through && canReadDocument(d.documentType, [role]))
       .sort((a, b) => a.expiresOn!.localeCompare(b.expiresOn!) || a.documentId.localeCompare(b.documentId))
       .map((d) => ({
@@ -208,9 +221,9 @@ export class RecordDocumentsService {
     return { schoolId, through, items };
   }
 
-  private async enabled(context: RequestContext): Promise<void> {
-    if (!(await academicFlagOn('acadRecordDocuments', context.tenantId))) {
-      throw new ConflictException({ code: 'RECORD_DOCUMENTS_DISABLED', message: 'Staff and school documents are not turned on for this tenant', meta: { flag: 'acadRecordDocuments' } });
+  private async enabled(ownerType: RecordDocumentOwnerType, context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn(ownerType === 'vehicle' ? 'acadVehicleDocuments' : 'acadRecordDocuments', context.tenantId))) {
+      throw disabled(ownerType);
     }
   }
 
@@ -222,7 +235,7 @@ export class RecordDocumentsService {
   }
 
   private async actor(schoolId: string, owner: Owner, context: RequestContext): Promise<Actor> {
-    await this.enabled(context);
+    await this.enabled(owner.ownerType, context);
     if (owner.ownerType === 'school' && owner.ownerId !== schoolId) {
       throw new BadRequestException({ code: 'DOCUMENT_OWNER_MISMATCH', message: 'A school document belongs to the school in the query' });
     }
@@ -232,11 +245,23 @@ export class RecordDocumentsService {
     const role = await this.schoolRole(schoolId, context);
     if (!role) throw new ForbiddenException({ code: 'DOCUMENT_TYPE_NOT_ALLOWED', message: 'Your role cannot manage these documents' });
     if (owner.ownerType === 'school') return { role, relation: 'none' };
+    if (owner.ownerType === 'vehicle') {
+      await this.vehicleAtSchool(schoolId, owner.ownerId, context);
+      return { role, relation: 'none' };
+    }
     const staff = await this.identity.getStaffIfExists(owner.ownerId, context);
     const atSchool = !!staff && (staff.primarySchoolId === schoolId || (staff.schoolAssignments ?? []).some((a) => a.schoolId === schoolId));
     if (!atSchool) throw new NotFoundException({ code: 'STAFF_NOT_FOUND', message: 'No such staff member at the school', meta: { staffId: owner.ownerId } });
     const own = await this.identity.getOwnStaffId(context.userId, context).catch(() => ({ staffId: undefined }));
     return { role, relation: own.staffId === owner.ownerId ? 'self' : 'none' };
+  }
+
+  private async vehicleAtSchool(schoolId: string, vehicleId: string, context: RequestContext): Promise<void> {
+    const client = await this.dynamoDb.getClient(context.tenantId, context.jwtToken);
+    const vehicle = await this.dynamoDb.getItem<{ schoolId: string }>(client, context.tenantId, TransportKeys.vehicle(schoolId, vehicleId), true);
+    if (!vehicle || vehicle.schoolId !== schoolId) {
+      throw new NotFoundException({ code: 'TRANSPORT_VEHICLE_NOT_FOUND', message: 'No such vehicle at this school', meta: { vehicleId } });
+    }
   }
 
   /** Writes need a role that uploads some kind for this owner type; the kind itself is checked again per document. */
