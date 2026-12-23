@@ -54,6 +54,7 @@ staff POST /finance/schools/:schoolId/payments/:paymentId/reconcile
 staff POST /finance/schools/:schoolId/payments/:paymentId/refund
 staff POST /finance/schools/:schoolId/payments/:paymentId/void
 staff POST /finance/schools/:schoolId/payments/:paymentId/clearance
+staff PUT /finance/schools/:schoolId/credit-note-reasons
 staff PUT /finance/schools/:schoolId/payment-gateways/:gateway
 staff PUT /finance/schools/:schoolId/student-accounts/:accountId/opening-balance
 staff POST /finance/schools/:schoolId/student-accounts/opening-balances/import
@@ -87,6 +88,7 @@ staff GET /finance/schools/:schoolId/fee-structures/usage
 staff GET /finance/students/:studentId/agreements/summary
 
 # School configuration (no family's money)
+staff GET /finance/schools/:schoolId/credit-note-reasons
 permission GET /finance/schools/:schoolId/agreements
 permission GET /finance/schools/:schoolId/agreements/:agreementId
 permission GET /finance/schools/:schoolId/agreements/:agreementId/versions
