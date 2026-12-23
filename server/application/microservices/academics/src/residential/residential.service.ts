@@ -82,7 +82,7 @@ export interface ResidenceRoomRow {
   status: 'available' | 'maintenance';
   floor?: string;
   position?: { side?: 'left' | 'right'; order: number };
-  suits?: { sex?: string; gradeLevels?: string[] };
+  suits?: { gender?: string; gradeLevels?: string[] };
   outOfUse?: { reason: string; until?: string };
   createdAt: string;
   updatedAt: string;
@@ -92,15 +92,23 @@ type RoomRuleFields = Pick<ResidenceRoomRow, 'floor' | 'position' | 'suits' | 'o
 const ROOM_RULE_KEYS = ['floor', 'position', 'suits', 'outOfUse'] as const;
 type RoomRuleWarning = NonNullable<ResidencyResponseDto['warnings']>[number];
 
-/** #2440 — the rules of the room the student does not meet; each one is a warning, never a refusal. */
+/**
+ * #2440 — the rules of the room the student does not meet, or cannot be
+ * judged on; each one is a warning, never a refusal. Gender is judged like
+ * the residence's `restrictedTo`.
+ */
 export function roomRuleWarnings(room: Pick<ResidenceRoomRow, 'suits'>, student: Pick<Student, 'gender' | 'currentGradeLevel'> | undefined): RoomRuleWarning[] {
   const suits = room.suits;
   if (!suits) return [];
   const out: RoomRuleWarning[] = [];
-  if (suits.sex && student?.gender !== suits.sex) out.push({ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'sex' } });
-  const grade = student?.currentGradeLevel?.trim().toUpperCase();
-  if (suits.gradeLevels?.length && !(grade && suits.gradeLevels.some((g) => g.trim().toUpperCase() === grade))) {
-    out.push({ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gradeLevel' } });
+  if (suits.gender) {
+    if (!student?.gender) out.push({ code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gender' } });
+    else if (student.gender !== suits.gender) out.push({ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gender' } });
+  }
+  if (suits.gradeLevels?.length) {
+    const grade = student?.currentGradeLevel?.trim().toUpperCase();
+    if (!grade) out.push({ code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gradeLevel' } });
+    else if (!suits.gradeLevels.some((g) => g.trim().toUpperCase() === grade)) out.push({ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gradeLevel' } });
   }
   return out;
 }
@@ -161,6 +169,17 @@ function pickRules(from: Partial<RoomRuleFields>): RoomRuleFields {
     ...(from.suits !== undefined && { suits: from.suits }),
     ...(from.outOfUse !== undefined && { outOfUse: from.outOfUse }),
   };
+}
+
+/** A save's rule fields over the room's: null clears, left out keeps. Saving the room as available ends an out-of-use note it does not repeat. */
+function mergeRules(current: Partial<RoomRuleFields>, dto: SaveResidenceRoomDto): RoomRuleFields {
+  const next: Record<string, unknown> = { ...pickRules(current) };
+  for (const k of ROOM_RULE_KEYS) {
+    if (dto[k] === null) delete next[k];
+    else if (dto[k] !== undefined) next[k] = dto[k];
+  }
+  if (dto.status === 'available' && dto.outOfUse === undefined) delete next.outOfUse;
+  return next as RoomRuleFields;
 }
 
 function withWarnings(r: ResidencyResponseDto, warnings: RoomRuleWarning[]): ResidencyResponseDto {
@@ -302,7 +321,7 @@ export class ResidentialService {
     const removed = (current?.beds ?? []).filter((b) => !kept.has(b.toUpperCase()));
     const now = new Date().toISOString();
     // With the switch off a save keeps whatever rules the room already has, so turning it off loses nothing.
-    const rules: RoomRuleFields = rulesOn ? pickRules(dto) : pickRules(current ?? {});
+    const rules: RoomRuleFields = rulesOn ? mergeRules(current ?? {}, dto) : pickRules(current ?? {});
     const row: ResidenceRoomRow = {
       tenantId: context.tenantId, entityKey: key, entityType: 'RESIDENCE_ROOM', roomId, residenceId, schoolId,
       name: dto.name, beds, status: rulesOn && rules.outOfUse ? 'maintenance' : dto.status, createdAt: current?.createdAt ?? now, updatedAt: now,

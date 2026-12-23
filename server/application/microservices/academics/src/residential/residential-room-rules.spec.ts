@@ -12,11 +12,11 @@ describe('#2440 residence room rules', () => {
     flags(ON);
     const { svc } = build();
     const res = await setUp(svc);
-    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ floor: '2', position: { side: 'left', order: 3 }, suits: { sex: 'female', gradeLevels: ['8', '9', '10'] } }), ctx);
+    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ floor: '2', position: { side: 'left', order: 3 }, suits: { gender: 'female', gradeLevels: ['8', '9', '10'] } }), ctx);
     const saved = await svc.saveRoom(SCHOOL, res, ROOM_B, room({ outOfUse: { reason: 'Ceiling repair', until: '2027-01-15' } }, '102', ['A']), ctx);
     expect(saved).toMatchObject({ status: 'maintenance', outOfUse: { reason: 'Ceiling repair', until: '2027-01-15' } });
     const occ = await svc.occupancy(SCHOOL, res, ctx);
-    expect(occ.rooms.find((r) => r.roomId === ROOM_A)).toMatchObject({ floor: '2', position: { side: 'left', order: 3 }, suits: { sex: 'female', gradeLevels: ['8', '9', '10'] } });
+    expect(occ.rooms.find((r) => r.roomId === ROOM_A)).toMatchObject({ floor: '2', position: { side: 'left', order: 3 }, suits: { gender: 'female', gradeLevels: ['8', '9', '10'] } });
   });
 
   it('gives the bed with no warning when the student meets the rule', async () => {
@@ -24,7 +24,7 @@ describe('#2440 residence room rules', () => {
     const { svc, student } = build();
     student(S1, 'female', SCHOOL, { currentGradeLevel: '9' });
     const res = await setUp(svc);
-    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ suits: { sex: 'female', gradeLevels: ['8', '9', '10'] } }), ctx);
+    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ suits: { gender: 'female', gradeLevels: ['8', '9', '10'] } }), ctx);
     const stay = await svc.start(SCHOOL, { studentId: S1, residenceId: res, roomId: ROOM_A, bed: 'A', startDate: '2027-01-04' }, ctx);
     expect(stay.warnings).toBeUndefined();
   });
@@ -34,12 +34,12 @@ describe('#2440 residence room rules', () => {
     const { svc, student } = build();
     student(S2, 'male', SCHOOL, { currentGradeLevel: '6' });
     const res = await setUp(svc);
-    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ suits: { sex: 'female', gradeLevels: ['8', '9', '10'] } }), ctx);
+    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ suits: { gender: 'female', gradeLevels: ['8', '9', '10'] } }), ctx);
     await svc.saveRoom(SCHOOL, res, ROOM_B, room({ suits: { gradeLevels: ['10'] } }, '102', ['A']), ctx);
     const stay = await svc.start(SCHOOL, { studentId: S2, residenceId: res, roomId: ROOM_A, bed: 'A', startDate: '2027-01-04' }, ctx);
     expect(stay.status).toBe('active');
     expect(stay.warnings).toEqual([
-      { code: 'ROOM_RULE_MISMATCH', meta: { rule: 'sex' } },
+      { code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gender' } },
       { code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gradeLevel' } },
     ]);
     const moved = await svc.move(SCHOOL, stay.residencyId, { residenceId: res, roomId: ROOM_B, bed: 'A', date: '2027-01-10' }, ctx);
@@ -60,7 +60,7 @@ describe('#2440 residence room rules', () => {
     const { svc, student } = build();
     student(S2, 'male', SCHOOL, { currentGradeLevel: '6' });
     const res = await setUp(svc);
-    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ floor: '2', suits: { sex: 'female' } }), ctx);
+    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ floor: '2', suits: { gender: 'female' } }), ctx);
     flags({ acadResidential: 'on' });
     expect(await code(svc.saveRoom(SCHOOL, res, ROOM_B, room({ floor: '1' }, '102', ['A']), ctx))).toBe('RESIDENCE_ROOM_RULES_DISABLED');
     const resaved = await svc.saveRoom(SCHOOL, res, ROOM_A, room({}, '101', ['A', 'B', 'C']), ctx);
@@ -70,12 +70,43 @@ describe('#2440 residence room rules', () => {
     const stay = await svc.start(SCHOOL, { studentId: S2, residenceId: res, roomId: ROOM_A, bed: 'C', startDate: '2027-01-04' }, ctx);
     expect(stay.warnings).toBeUndefined();
     flags(ON);
-    expect((await svc.occupancy(SCHOOL, res, ctx)).rooms.find((r) => r.roomId === ROOM_A)).toMatchObject({ floor: '2', suits: { sex: 'female' } });
+    expect((await svc.occupancy(SCHOOL, res, ctx)).rooms.find((r) => r.roomId === ROOM_A)).toMatchObject({ floor: '2', suits: { gender: 'female' } });
   });
 
-  it('a room with no rule warns nobody, and a student with no grade fails a grade rule', () => {
+  it('a room with no rule warns nobody, and a student who cannot be judged gets UNKNOWN, never a mismatch', () => {
     expect(roomRuleWarnings({}, { gender: 'male', currentGradeLevel: '6' } as any)).toEqual([]);
     expect(roomRuleWarnings({ suits: { gradeLevels: ['ukg'] } }, { gender: 'male', currentGradeLevel: 'UKG' } as any)).toEqual([]);
-    expect(roomRuleWarnings({ suits: { gradeLevels: ['8'] } }, { gender: 'male' } as any)).toEqual([{ code: 'ROOM_RULE_MISMATCH', meta: { rule: 'gradeLevel' } }]);
+    expect(roomRuleWarnings({ suits: { gradeLevels: ['8'] } }, { gender: 'male' } as any)).toEqual([{ code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gradeLevel' } }]);
+    expect(roomRuleWarnings({ suits: { gender: 'female', gradeLevels: ['8'] } }, undefined)).toEqual([
+      { code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gender' } },
+      { code: 'ROOM_RULE_UNKNOWN', meta: { rule: 'gradeLevel' } },
+    ]);
+  });
+
+  it('a save that leaves the fields out keeps them, and null clears each one', async () => {
+    flags(ON);
+    const { svc } = build();
+    const res = await setUp(svc);
+    const full = { floor: '2', position: { side: 'left', order: 3 }, suits: { gender: 'female' } };
+    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ ...full, status: 'maintenance', outOfUse: { reason: 'Paint' } }), ctx);
+    const kept = await svc.saveRoom(SCHOOL, res, ROOM_A, room({ status: 'maintenance' }, '101', ['A', 'B', 'C']), ctx);
+    expect(kept).toMatchObject({ ...full, status: 'maintenance', outOfUse: { reason: 'Paint' } });
+    const cleared = await svc.saveRoom(SCHOOL, res, ROOM_A, room({ floor: null, position: null, suits: null, outOfUse: null, status: 'maintenance' }), ctx);
+    expect(cleared).not.toHaveProperty('floor');
+    expect(cleared).not.toHaveProperty('position');
+    expect(cleared).not.toHaveProperty('suits');
+    expect(cleared).not.toHaveProperty('outOfUse');
+  });
+
+  it('saving an out-of-use room as available ends the note, and the room takes beds again', async () => {
+    flags(ON);
+    const { svc } = build();
+    const res = await setUp(svc);
+    await svc.saveRoom(SCHOOL, res, ROOM_A, room({ outOfUse: { reason: 'Ceiling repair', until: '2027-01-15' } }), ctx);
+    const back = await svc.saveRoom(SCHOOL, res, ROOM_A, room({ status: 'available' }), ctx);
+    expect(back.status).toBe('available');
+    expect(back).not.toHaveProperty('outOfUse');
+    const stay = await svc.start(SCHOOL, { studentId: S1, residenceId: res, roomId: ROOM_A, bed: 'A', startDate: '2027-01-04' }, ctx);
+    expect(stay.status).toBe('active');
   });
 });

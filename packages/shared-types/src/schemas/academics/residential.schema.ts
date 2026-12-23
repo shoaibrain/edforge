@@ -46,23 +46,31 @@ export const updateResidenceSchema = createResidenceSchema
 export type UpdateResidenceDto = z.infer<typeof updateResidenceSchema>;
 
 export const RESIDENCE_ROOM_SIDES = ['left', 'right'] as const;
-export const RESIDENCE_ROOM_RULES = ['sex', 'gradeLevel'] as const;
+export const RESIDENCE_ROOM_RULES = ['gender', 'gradeLevel'] as const;
+export const RESIDENCE_ROOM_RULE_WARNINGS = ['ROOM_RULE_MISMATCH', 'ROOM_RULE_UNKNOWN'] as const;
 
 /**
  * #2440 — where a room sits, who it suits and why it is out of use; behind
  * `acadResidenceRoomRules`. A room that suits someone else is a warning when
  * a bed is given, never a refusal. Grade levels are the school's own codes.
+ * On a save, null clears a field and leaving it out keeps what the room has.
  */
 const residenceRoomRuleFields = {
-  floor: z.string().trim().min(1).max(40).optional(),
+  floor: z.string().trim().min(1).max(40).nullable().optional(),
   /** Its place along the corridor: which side, and the order from the stairs or entrance. */
-  position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int().min(0).max(999) }).optional(),
+  position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int().min(0).max(999) }).nullable().optional(),
+  /** `gender` is judged like the residence's `restrictedTo`, on the student's gender. */
   suits: z.object({
-    sex: genderSchema.optional(),
+    gender: genderSchema.optional(),
     gradeLevels: z.array(z.string().trim().min(1).max(40)).min(1).max(20).optional(),
-  }).refine((v) => v.sex !== undefined || v.gradeLevels !== undefined, { message: 'Say who the room suits' }).optional(),
-  /** Saving it marks the room under maintenance; `until` is when it should be back, for display. */
-  outOfUse: z.object({ reason: z.string().trim().min(1).max(200), until: dateSchema.optional() }).optional(),
+  }).refine((v) => v.gender !== undefined || v.gradeLevels !== undefined, { message: 'Say who the room suits' }).nullable().optional(),
+  /**
+   * Saving it sets the room's status to maintenance. `until` is for display
+   * only: the room is back in use when it is saved as available, never by
+   * itself on that date. A save with status available and no `outOfUse`
+   * clears it.
+   */
+  outOfUse: z.object({ reason: z.string().trim().min(1).max(200), until: dateSchema.optional() }).nullable().optional(),
 };
 
 export const saveResidenceRoomSchema = z.object({
@@ -139,7 +147,7 @@ export const residenceRoomResponseSchema = z.object({
   status: z.enum(RESIDENCE_ROOM_STATUSES),
   floor: z.string().optional(),
   position: z.object({ side: z.enum(RESIDENCE_ROOM_SIDES).optional(), order: z.number().int() }).optional(),
-  suits: z.object({ sex: genderSchema.optional(), gradeLevels: z.array(z.string()).optional() }).optional(),
+  suits: z.object({ gender: genderSchema.optional(), gradeLevels: z.array(z.string()).optional() }).optional(),
   outOfUse: z.object({ reason: z.string(), until: z.string().optional() }).optional(),
   beds: z.array(z.object({
     bed: z.string(),
@@ -183,9 +191,13 @@ export const residencyResponseSchema = z.object({
     /** The stay ended by a move to a residence with the same fee: the next stay carries it. */
     handedOn: z.boolean().optional(),
   }).optional(),
-  /** #2440 — on a start or move: the bed was given although the room suits someone else. */
+  /**
+   * #2440 — on a start or move, the bed was given anyway: MISMATCH when the
+   * student does not meet the room's rule, UNKNOWN when their gender or grade
+   * could not be read to judge it.
+   */
   warnings: z.array(z.object({
-    code: z.literal('ROOM_RULE_MISMATCH'),
+    code: z.enum(RESIDENCE_ROOM_RULE_WARNINGS),
     meta: z.object({ rule: z.enum(RESIDENCE_ROOM_RULES) }),
   })).optional(),
   createdAt: z.string(),
