@@ -51,4 +51,14 @@ describe('IdCardPdf', () => {
     expect(ne.subarray(0, 5).toString()).toBe('%PDF-');
     expect(ad.subarray(0, 5).toString()).toBe('%PDF-');
   }, 30_000);
+
+  it('a card with a check code still fits one card per side in both layouts (#2386)', async () => {
+    const verifyUrl = 'https://check.example.test/verify/AbCdEf0123456789';
+    const single = await render({ layout: 'single', cards: [card(1, { verifyUrl, cardNumber: '3F9A1B2C' })] });
+    expect(pages(single)).toBe(2);
+    const sheet = await render({ cards: Array.from({ length: 9 }, (_, i) => card(i, { verifyUrl, cardNumber: `C${i}` })) });
+    expect(pages(sheet)).toBe(2);
+    const ne = await render({ layout: 'single', cards: [card(1, { verifyUrl, cardNumber: '3F9A1B2C' })] }, { labelLanguages: ['ne'] });
+    expect(pages(ne)).toBe(2);
+  }, 30_000);
 });

@@ -725,13 +725,13 @@ export class StudentsController {
   @RequirePermission({ resource: 'students', action: 'view' })
   async getStudentProfile(
     @Param('id') studentId: string,
-    @Query('schoolId') _schoolId: string, // extracted by PermissionGuard
+    @Query('schoolId') schoolId: string,
     @TenantCredentials() tenant: TenantContext,
     @Req() req: Request
   ): Promise<StudentProfileDto> {
-    this.logger.log(`GET /academics/students/${studentId}/profile — schoolId=${_schoolId}`);
+    this.logger.log(`GET /academics/students/${studentId}/profile — schoolId=${schoolId}`);
     const context = this.buildContext(tenant, req);
-    return this.studentsService.getStudentProfile(studentId, context);
+    return this.studentsService.getStudentProfile(studentId, context, schoolId || undefined);
   }
 
   /**
@@ -856,8 +856,8 @@ export class StudentsController {
     const grades = await this.gradesService.getStudentGrades(studentId, academicYearId, context, termId, schoolId);
 
     let gpa: GpaResult | null = null;
-    if (academicYearId) {
-      gpa = await this.gpaCalculatorService.calculateGpa(studentId, academicYearId, context);
+    if (academicYearId && (await this.gradesService.canReadStudentGrades(studentId, context, schoolId))) {
+      gpa = await this.gpaCalculatorService.calculateGpa(studentId, academicYearId, context, schoolId);
     }
 
     return { studentId, academicYearId, grades, gpa };

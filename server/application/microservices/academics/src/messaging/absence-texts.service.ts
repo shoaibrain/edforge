@@ -242,7 +242,10 @@ export class AbsenceTextsService {
       const r = await this.dynamoDb.query<MessageConsentEntity>(client, context.tenantId, EntityKeyBuilder.messageConsentPrefix(studentId), undefined, undefined, undefined, pageSize, startKey);
       return { items: r.items, lastEvaluatedKey: decodeKey(r.lastEvaluatedKey) };
     });
-    return { items: rows.map((c) => consentDto(c, student.guardians?.find((g) => g.guardianId === c.guardianId), context.tenantId)) };
+    // Consent is kept per student, not per school. The student's current school sees all of it; a school the student left sees only what it recorded.
+    const current = context.role === 'TenantAdmin' || !student.primarySchoolId || student.primarySchoolId === schoolId;
+    const visible = current ? rows : rows.filter((c) => c.schoolId === schoolId);
+    return { items: visible.map((c) => consentDto(c, student.guardians?.find((g) => g.guardianId === c.guardianId), context.tenantId)) };
   }
 
   async recordConsent(dto: RecordMessageConsentDto, context: RequestContext): Promise<MessageConsentDto> {
