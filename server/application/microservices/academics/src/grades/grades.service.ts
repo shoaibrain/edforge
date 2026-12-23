@@ -608,6 +608,12 @@ export class GradesService {
 
     // Row-level security: verify student is in user's data scope
     const resolvedSchoolId = schoolId || grade.schoolId;
+    const otherSchool = !!(schoolId && grade.schoolId && grade.schoolId !== schoolId);
+    if ((!resolvedSchoolId || otherSchool) && context.role !== 'TenantAdmin') {
+      throw new NotFoundException(
+        `Grade for student ${studentId}, course ${courseId}, term ${termId} not found`,
+      );
+    }
     if (resolvedSchoolId) {
       const scope = await this.dataScopeService.resolveScope(context.userId, resolvedSchoolId, context);
       if (!(await this.dataScopeService.checkStudentInScope(scope, studentId, context))) {
@@ -780,6 +786,7 @@ export class GradesService {
     courseId: string,
     termId: string,
     context: RequestContext,
+    schoolId?: string,
   ): Promise<GradeResponseDto> {
     this.logger.debug(
       `finalizeGrade: entry, studentId=${studentId}, courseId=${courseId}, termId=${termId}`,
@@ -799,10 +806,18 @@ export class GradesService {
       );
     }
 
-    // Write authorization: verify student is in user's data scope
-    if (grade.schoolId) {
-      const scope = await this.dataScopeService.resolveScope(context.userId, grade.schoolId, context);
-      if (!this.dataScopeService.isStudentInScope(scope, studentId)) {
+    // Write authorization: the permission was checked at the request's school,
+    // so the grade must belong to that school and its student be in scope there.
+    const gradeSchoolId = grade.schoolId || schoolId;
+    if (context.role !== 'TenantAdmin' && (!schoolId || gradeSchoolId !== schoolId)) {
+      throw new ForbiddenException('You do not have access to finalize this grade');
+    }
+    if (gradeSchoolId) {
+      const scope = await this.dataScopeService.resolveScope(context.userId, gradeSchoolId, context);
+      const inScope = grade.schoolId
+        ? this.dataScopeService.isStudentInScope(scope, studentId)
+        : await this.dataScopeService.checkStudentInScope(scope, studentId, context);
+      if (!inScope) {
         throw new ForbiddenException('You do not have access to finalize this grade');
       }
     }
@@ -887,7 +902,7 @@ export class GradesService {
       }
 
       try {
-        await this.finalizeGrade(grade.studentId, grade.courseId, grade.termId, context);
+        await this.finalizeGrade(grade.studentId, grade.courseId, grade.termId, context, schoolId);
         finalized++;
       } catch (err: any) {
         errors.push({
