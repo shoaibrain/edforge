@@ -1,6 +1,6 @@
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { BilledTwiceDecisionsService } from './billed-twice-decisions.service';
-import { billedTwiceDecisionSchema } from './billed-twice-decision.dto';
+import { billedTwiceDecisionListResponseSchema, billedTwiceDecisionSchema, billedTwiceDecisionViewSchema } from '@aibrains/shared-types';
 import { billedTwicePairKey } from '../common/entities/billed-twice-decision.entity';
 import type { RequestContext } from '../common/entities/base.entity';
 
@@ -53,6 +53,7 @@ describe('BilledTwiceDecisionsService (#2362)', () => {
       invoiceIds: ['a', 'b'], decision: 'keep_both', state: 'settled', reason: keep.reason,
       voidInvoiceId: null, voidRequestId: null, decidedBy: 'acct-1', decidedByRole: 'Accountant', version: 1,
     });
+    expect(billedTwiceDecisionViewSchema.parse(view)).toEqual(view);
     expect(writes).toHaveLength(1);
     expect(writes[0][1].Put.Item).toMatchObject({ eventType: 'finance.billed_twice.kept_both', schoolId: S, studentId: 'stu-1' });
     expect(writes[0][1].Put.Item.metadata).toMatchObject({ invoiceIds: ['a', 'b'], reason: keep.reason, previousDecision: null });
@@ -110,7 +111,9 @@ describe('BilledTwiceDecisionsService (#2362)', () => {
     const two = await service.decide(S, keep, ctx);
     const three = await service.decide(S, { ...keep, invoiceIds: ['a', 'b', 'c'], reason: 'All three stand' }, ctx);
     expect(three.pairKey).not.toBe(two.pairKey);
-    expect((await service.list(S, ctx)).items).toHaveLength(2);
+    const all = await service.list(S, ctx);
+    expect(all.items).toHaveLength(2);
+    expect(billedTwiceDecisionListResponseSchema.parse(all)).toEqual(all);
   });
 
   it('lists the school\'s decisions, optionally for one student', async () => {

@@ -9,7 +9,8 @@ import { Idempotent } from '../common/interceptors/idempotent.interceptor';
 import { buildRequestContext } from '../common/entities/base.entity';
 import { BilledTwiceDecisionsService } from './billed-twice-decisions.service';
 import { BilledTwiceReadGuard, BilledTwiceWriteGuard } from './billed-twice-role.guard';
-import { BilledTwiceDecisionDtoZ, type BilledTwiceDecisionView } from './billed-twice-decision.dto';
+import type { BilledTwiceDecisionListResponse, BilledTwiceDecisionView } from '@aibrains/shared-types';
+import { BilledTwiceDecisionDtoZ } from './billed-twice-decision.dto';
 
 /** #2362: what was decided about a fee billed twice (the Billed twice list's Fix column). */
 @Controller('finance/schools/:schoolId/billed-twice/decisions')
@@ -25,7 +26,7 @@ export class BilledTwiceDecisionsController {
     @Query('studentId') studentId: string | undefined,
     @TenantCredentials() tenant: any,
     @Req() req: Request,
-  ): Promise<{ items: BilledTwiceDecisionView[]; truncated: boolean }> {
+  ): Promise<BilledTwiceDecisionListResponse> {
     return this.decisions.list(schoolId, buildRequestContext(tenant, req, schoolId), studentId || undefined);
   }
 

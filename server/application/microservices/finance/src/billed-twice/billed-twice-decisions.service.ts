@@ -11,7 +11,7 @@ import {
   normaliseInvoiceIds,
 } from '../common/entities/billed-twice-decision.entity';
 import { FinanceErrors } from '../common/errors/finance-errors';
-import type { BilledTwiceDecisionInput, BilledTwiceDecisionView } from './billed-twice-decision.dto';
+import type { BilledTwiceDecisionInput, BilledTwiceDecisionListResponse, BilledTwiceDecisionView } from '@aibrains/shared-types';
 
 /** The most decisions one read returns; past it `truncated` is set. */
 export const DECISIONS_READ_CEILING = 2000;
@@ -44,7 +44,7 @@ export class BilledTwiceDecisionsService {
     private readonly audit: FinanceAuditService,
   ) {}
 
-  async list(schoolId: string, context: RequestContext, studentId?: string): Promise<{ items: BilledTwiceDecisionView[]; truncated: boolean }> {
+  async list(schoolId: string, context: RequestContext, studentId?: string): Promise<BilledTwiceDecisionListResponse> {
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const rows: BilledTwiceDecisionEntity[] = [];
     let cursor: string | undefined;
