@@ -79,4 +79,9 @@ describe('student record fails closed when no school is known', () => {
     await expect(svc.getStudent('s-1', principal as never, 'school-a')).rejects.toThrow(NotFoundException);
     expect(dataScopeService.checkStudentInScope).toHaveBeenCalled();
   });
+
+  it('a school the student has left gets no current profile', async () => {
+    const { svc } = makeService('school-b', true);
+    await expect(svc.getStudentProfile('s-1', principal as never, 'school-a')).rejects.toMatchObject({ response: { code: 'STUDENT_LEFT_SCHOOL' } });
+  });
 });

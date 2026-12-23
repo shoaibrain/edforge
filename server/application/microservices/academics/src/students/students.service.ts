@@ -1998,6 +1998,11 @@ export class StudentsService {
         throw new NotFoundException('Student not found');
       }
     }
+    // POL-05: a school the student has left reads only the historical view
+    // (GET /academics/students/:id), never the current profile.
+    if (context.role !== 'TenantAdmin' && schoolId && studentEntity.primarySchoolId && studentEntity.primarySchoolId !== schoolId) {
+      throw new NotFoundException({ code: 'STUDENT_LEFT_SCHOOL', message: 'The student no longer attends this school; read their record instead' });
+    }
     
     // Get enrollment history
     const enrollments = await this.enrollmentService.getStudentEnrollmentHistory(studentId, context);
