@@ -85,13 +85,17 @@ export const ACADEMIC_FLAGS = {
   acadRolloverSections: 'academics',
   acadApprovalsInbox: 'academics',
   acadStudentClassSection: 'academics',
+  acadStudentListPhone: 'academics',
   acadClassroomMarksLeft: 'academics',
   acadPtmOwnTeachers: 'academics',
   acadLessonLog: 'academics',
+  acadFamilyCount: 'academics',
   acadGradeBandOverlap: 'identity',
   acadYearRollover: 'identity',
   acadSchoolPaper: 'identity',
   acadFirstYearAdminOnly: 'identity',
+  acadStaffSelfLeave: 'identity',
+  acadStaffAttendanceLeaveCheck: 'identity',
   acadCoarseActivity: 'identity',
 } as const;
 
