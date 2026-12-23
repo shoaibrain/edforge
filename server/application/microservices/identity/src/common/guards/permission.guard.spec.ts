@@ -18,9 +18,10 @@ const ctxFor = (
   params: Record<string, unknown> = {},
   query: Record<string, unknown> = {},
   body: Record<string, unknown> = {},
+  method?: string,
 ): ExecutionContext =>
   ({
-    switchToHttp: () => ({ getRequest: () => ({ user, params, query, body, headers: {} }) }),
+    switchToHttp: () => ({ getRequest: () => ({ user, params, query, body, method, headers: {} }) }),
     getHandler: () => undefined,
     getClass: () => undefined,
   }) as unknown as ExecutionContext;
@@ -143,6 +144,24 @@ describe('PermissionGuard (identity)', () => {
       await expect(
         guard.canActivate(ctxFor(teacher, {}, {}, { schoolId: 12345 })),
       ).rejects.toMatchObject({ response: { code: 'INVALID_SCHOOL_ID' } });
+    });
+
+    it.each(['GET', 'HEAD'])('a %s takes no schoolId from the body: missing school is refused, nothing checked', async (method) => {
+      const { guard, rolesService } = makeGuard({ resource: 'staff', action: 'view', schoolIdParam: 'schoolId' });
+      await expect(guard.canActivate(ctxFor(teacher, {}, {}, { schoolId: 'school-a' }, method))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(rolesService.checkPermission).not.toHaveBeenCalled();
+    });
+
+    it('a GET authorizes the query school and ignores a different body school', async () => {
+      const { guard, rolesService } = makeGuard({ resource: 'staff', action: 'view', schoolIdParam: 'schoolId' });
+      await expect(guard.canActivate(ctxFor(teacher, {}, { schoolId: 'school-a' }, { schoolId: 'school-b' }, 'GET'))).resolves.toBe(true);
+      expect(rolesService.checkPermission).toHaveBeenCalledWith(expect.objectContaining({ schoolId: 'school-a' }), expect.anything());
+    });
+
+    it('a POST still takes the school from the body', async () => {
+      const { guard, rolesService } = makeGuard({ resource: 'calendar', action: 'edit', schoolIdParam: 'schoolId' });
+      await expect(guard.canActivate(ctxFor(teacher, {}, {}, { schoolId: 'school-a' }, 'POST'))).resolves.toBe(true);
+      expect(rolesService.checkPermission).toHaveBeenCalledWith(expect.objectContaining({ schoolId: 'school-a' }), expect.anything());
     });
 
     it('allows matching query.schoolId and body.schoolId', async () => {
