@@ -27,6 +27,8 @@ const staffRow = (staffId: string, userId?: string, primarySchoolId = SCHOOL) =>
   ({ entityType: 'STAFF', staffId, primarySchoolId, schoolAssignments: [], ...(userId && { userId }) });
 
 function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]>; rows?: any[]; staff?: any[] } = {}) {
+  /** Staff ids whose row the batch read leaves unread; tests push to it after writing a detail. */
+  const unreadStaff: string[] = [];
   const items = new Map<string, any>();
   const day = opts.events === undefined ? dayRow([sports, holiday]) : opts.events.length ? dayRow(opts.events) : null;
   if (day) items.set(CalendarDateKeyBuilder.calendarDate(SCHOOL, DATE), day);
@@ -42,12 +44,17 @@ function setup(opts: { events?: CalendarEvent[]; roles?: Record<string, string[]
     query: jest.fn(async (_c: unknown, _t: string, prefix: string) => ({
       items: [...items.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => v), hasMore: false,
     })),
-    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) =>
-      staff.filter((s) => keys.some((k) => k.entityKey === `STAFF#${s.staffId}`))),
+    batchGetItemsReportingUnread: jest.fn(async (_c: unknown, keys: Array<{ tenantId: string; entityKey: string }>) => {
+      const unread = keys.filter((k) => unreadStaff.some((id) => k.entityKey === `STAFF#${id}`));
+      return {
+        items: staff.filter((s) => keys.some((k) => k.entityKey === `STAFF#${s.staffId}`) && !unread.some((k) => k.entityKey === `STAFF#${s.staffId}`)),
+        unread,
+      };
+    }),
   };
   const audit = { emit: jest.fn().mockResolvedValue(undefined) };
   const service = new CalendarEventDetailService(ddb as any, audit as any);
-  return { service, ddb, audit, items };
+  return { service, ddb, audit, items, unreadStaff };
 }
 
 const flagOn = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ identity: { [tenantFlagKey('acadCalendarEventDetail', TENANT)]: 'on' } }); };
@@ -148,6 +155,27 @@ describe('switch on', () => {
     const bystander = (await service.listDay(SCHOOL, DATE, ctx('third-u'))).items[0];
     expect(bystander).toMatchObject({ location: 'Main ground' });
     expect(bystander).not.toHaveProperty('unseenCount');
+  });
+
+  it('staff whose record could not be read count as unknown, never as unseen', async () => {
+    const { service, unreadStaff } = setup();
+    await service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-2', 'stf-3'] }, ctx('vp-u'));
+    await service.markSeen(SCHOOL, DATE, SPORTS_KEY, ctx('teacher-u'));
+    unreadStaff.push('stf-2');
+    const vp = (await service.listDay(SCHOOL, DATE, ctx('vp-u'))).items[0];
+    expect(vp).toMatchObject({ unseenCount: 1, unseenStaffIds: ['stf-3'], unknownCount: 1, unknownStaffIds: ['stf-2'] });
+    unreadStaff.length = 0;
+    const later = (await service.listDay(SCHOOL, DATE, ctx('vp-u'))).items[0];
+    expect(later).toMatchObject({ unseenCount: 2, unseenStaffIds: ['stf-2', 'stf-3'] });
+    expect(later).not.toHaveProperty('unknownCount');
+    expect(later).not.toHaveProperty('unknownStaffIds');
+  });
+
+  it('refuses to save responsible staff it could not read, rather than call them not found', async () => {
+    const { service, unreadStaff } = setup();
+    unreadStaff.push('stf-2');
+    await expect(service.putDetail(SCHOOL, DATE, SPORTS_KEY, { responsibleStaffIds: ['stf-1', 'stf-2'] }, ctx('vp-u')))
+      .rejects.toMatchObject({ response: expect.objectContaining({ code: 'STAFF_READ_INCOMPLETE' }) });
   });
 
   it('a later change makes everyone unseen again', async () => {

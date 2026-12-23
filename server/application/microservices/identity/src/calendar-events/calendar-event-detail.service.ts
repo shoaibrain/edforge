@@ -52,9 +52,9 @@ export class CalendarEventDetailService {
     const { details, seen } = await this.dayRows(client, schoolId, date, context);
     const keys = eventKeysFor(events);
     const staffIds = [...new Set(keys.flatMap((k) => details.get(k)?.responsibleStaffIds ?? []))];
-    const staffUsers = await this.staffUsers(client, staffIds, context);
+    const { users: staffUsers, unread } = await this.staffUsers(client, staffIds, context);
     const items = events.map((ev, i) =>
-      toEventItem(day, ev, keys[i], details.get(keys[i]), seen.get(keys[i]) ?? new Map(), staffUsers, viewer),
+      toEventItem(day, ev, keys[i], details.get(keys[i]), seen.get(keys[i]) ?? new Map(), staffUsers, viewer, unread),
     );
     return { schoolId, date, items };
   }
@@ -106,8 +106,8 @@ export class CalendarEventDetailService {
 
     const viewer = await this.staffViewer(client, schoolId, context);
     const { seen } = await this.dayRows(client, schoolId, date, context);
-    const staffUsers = await this.staffUsers(client, detail.responsibleStaffIds ?? [], context);
-    return toEventItem(day, event, eventKey, detail, seen.get(eventKey) ?? new Map(), staffUsers, viewer);
+    const { users: staffUsers, unread } = await this.staffUsers(client, detail.responsibleStaffIds ?? [], context);
+    return toEventItem(day, event, eventKey, detail, seen.get(eventKey) ?? new Map(), staffUsers, viewer, unread);
   }
 
   async markSeen(
@@ -193,26 +193,39 @@ export class CalendarEventDetailService {
     return { details, seen };
   }
 
-  private async loadStaff(client: DynamoDBDocumentClient, staffIds: string[], context: RequestContext): Promise<Staff[]> {
-    const out: Staff[] = [];
-    for (let i = 0; i < staffIds.length; i += 100) {
-      const keys = staffIds.slice(i, i + 100).map((id) => ({ tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(id) }));
-      out.push(...(await this.ddb.batchGetItems<Staff>(client, keys)));
-    }
-    return out.filter((s) => s.entityType === 'STAFF');
+  /** Staff rows by id. `unread` holds ids whose row could not be read even after retries. */
+  private async loadStaff(
+    client: DynamoDBDocumentClient,
+    staffIds: string[],
+    context: RequestContext,
+  ): Promise<{ staff: Staff[]; unread: Set<string> }> {
+    const keys = staffIds.map((id) => ({ tenantId: context.tenantId, entityKey: StaffKeyBuilder.staff(id) }));
+    const { items, unread } = await this.ddb.batchGetItemsReportingUnread<Staff>(client, keys);
+    const byKey = new Map(staffIds.map((id) => [StaffKeyBuilder.staff(id), id]));
+    const unreadIds = new Set(unread.map((k) => byKey.get(k.entityKey)).filter((id): id is string => !!id));
+    if (unreadIds.size) this.logger.warn(`staff rows left unread after retries: ${unreadIds.size}`);
+    return { staff: items.filter((s) => s.entityType === 'STAFF'), unread: unreadIds };
   }
 
-  private async staffUsers(client: DynamoDBDocumentClient, staffIds: string[], context: RequestContext): Promise<Map<string, string>> {
-    const map = new Map<string, string>();
-    if (staffIds.length === 0) return map;
-    for (const s of await this.loadStaff(client, staffIds, context)) {
-      if (s.userId) map.set(s.staffId, s.userId);
+  private async staffUsers(
+    client: DynamoDBDocumentClient,
+    staffIds: string[],
+    context: RequestContext,
+  ): Promise<{ users: Map<string, string>; unread: Set<string> }> {
+    const users = new Map<string, string>();
+    if (staffIds.length === 0) return { users, unread: new Set() };
+    const { staff, unread } = await this.loadStaff(client, staffIds, context);
+    for (const s of staff) {
+      if (s.userId) users.set(s.staffId, s.userId);
     }
-    return map;
+    return { users, unread };
   }
 
   private async assertSchoolStaff(client: DynamoDBDocumentClient, schoolId: string, staffIds: string[], context: RequestContext): Promise<void> {
-    const found = await this.loadStaff(client, staffIds, context);
+    const { staff: found, unread } = await this.loadStaff(client, staffIds, context);
+    if (unread.size) {
+      throw new ServiceUnavailableException({ code: 'STAFF_READ_INCOMPLETE', errorCode: 'STAFF_READ_INCOMPLETE', message: 'Some staff records could not be read just now. Try again.' });
+    }
     const atSchool = new Set(
       found
         .filter((s) => !s.archivedAt && (s.primarySchoolId === schoolId || s.schoolAssignments?.some((a) => a.schoolId === schoolId)))

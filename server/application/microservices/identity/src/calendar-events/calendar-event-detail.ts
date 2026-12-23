@@ -105,6 +105,9 @@ export interface CalendarEventItemDto {
   seenByMe: boolean;
   unseenCount?: number;
   unseenStaffIds?: string[];
+  /** Responsible staff whose record could not be read just now: neither seen nor unseen. */
+  unknownCount?: number;
+  unknownStaffIds?: string[];
 }
 
 export interface CalendarDayEventsDto {
@@ -121,7 +124,9 @@ export interface ViewerFacts {
 /**
  * One event as Today shows it. `staffUsers` maps each responsible staff id to
  * its signed-in user id (absent when the staff member has no sign-in).
- * Unseen counts go to the staff concerned and leaders only.
+ * Unseen counts go to the staff concerned and leaders only. Staff in
+ * `unreadStaff` (record not readable after retries) are reported as unknown,
+ * never as unseen, so the page never states something we don't know.
  */
 export function toEventItem(
   day: Pick<CalendarDate, 'blockId' | 'blockName'>,
@@ -131,11 +136,14 @@ export function toEventItem(
   seen: ReadonlyMap<string, string>,
   staffUsers: ReadonlyMap<string, string>,
   viewer: ViewerFacts,
+  unreadStaff: ReadonlySet<string> = new Set(),
 ): CalendarEventItemDto {
   const stamp = changeStamp(event, detail);
   const staff = detail?.responsibleStaffIds ?? [];
   const concerned = staff.some((id) => staffUsers.get(id) === viewer.userId);
+  const unknown = staff.filter((id) => unreadStaff.has(id));
   const unseen = staff.filter((id) => {
+    if (unreadStaff.has(id)) return false;
     const user = staffUsers.get(id);
     return !user || seen.get(user) !== stamp;
   });
@@ -157,6 +165,10 @@ export function toEventItem(
     changeStamp: stamp,
     ...(detail?.updatedAt && { changedAt: detail.updatedAt }),
     seenByMe: seen.get(viewer.userId) === stamp,
-    ...(staff.length > 0 && (concerned || viewer.leader) && { unseenCount: unseen.length, unseenStaffIds: unseen }),
+    ...(staff.length > 0 && (concerned || viewer.leader) && {
+      unseenCount: unseen.length,
+      unseenStaffIds: unseen,
+      ...(unknown.length > 0 && { unknownCount: unknown.length, unknownStaffIds: unknown }),
+    }),
   };
 }
