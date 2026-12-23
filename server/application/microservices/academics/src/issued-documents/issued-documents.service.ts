@@ -11,7 +11,7 @@ import {
   type IssueDocumentDto, type IssuedDocumentDownloadDto, type IssuedDocumentListDto, type IssuedDocumentResponseDto,
   type IssuedDocumentType, type ReissueDocumentDto, type RevokeDocumentDto,
 } from '@aibrains/shared-types';
-import { academicFlagOn, decodeKey, documentKey, queryEveryPage, statusFromScan, DocumentObjectStorage, DOWNLOAD_URL_SECONDS } from '@app/common-utils';
+import { academicFlagOn, decodeKey, documentKey, queryEveryPage, shortHolderName, statusFromScan, DocumentObjectStorage, DOWNLOAD_URL_SECONDS } from '@app/common-utils';
 import { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import { DataScopeService } from '../common/services/data-scope.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
@@ -93,6 +93,12 @@ export function fallbackTemplate(docType: DocType): PdfTemplateConfig {
     currencyDisplay: 'symbol',
     footer: { showPageNumbers: false },
   };
+}
+
+/** #2386 — the printed number and shortened name the public check shows for a paper. */
+export function checkFields(student: Pick<Student, 'firstName' | 'lastName'> | undefined, paperNumber: string): { paperNumber: string; holderName?: string } {
+  const holderName = shortHolderName(student?.firstName, student?.lastName);
+  return { paperNumber, ...(holderName && { holderName }) };
 }
 
 export const issuedDocumentKey = (studentId: string, id: string) => `ISSUED_DOCUMENT#${studentId}#${id}`;
@@ -211,6 +217,7 @@ export class IssuedDocumentsService {
     // One id for every attempt: a retry re-renders over the same object key, so a clash leaves no extra file.
     const issuedDocumentId = randomUUID();
     const verifiable = await this.verify.docVerifyOn(context.tenantId);
+    const withCheck = verifiable && (await academicFlagOn('acadPaperCheckCodes', context.tenantId));
     let indexed = false;
     // A TC number typed in by hand can hold the next serial: skip past it rather than retrying the same one.
     let skip = 0;
@@ -225,7 +232,7 @@ export class IssuedDocumentsService {
       const doc = await this.store(schoolId, studentId, body.documentType, content, look, context, { serialNumber, issuedOn, ...(body.documentType === 'grade_sheet' && body.resultCardId && { resultCardId: body.resultCardId }) }, issuedDocumentId, mark);
       if (mark) {
         // Indexed before the commit, so a paper that exists always verifies; an issue that fails removes it again.
-        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash });
+        await this.verify.put(issuedDocumentId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: body.documentType, issuedOn, contentHash: mark.contentHash, ...(withCheck && checkFields(student, serialNumber)) });
         indexed = true;
       }
       const isTc = body.documentType === 'transfer_certificate';
@@ -269,15 +276,17 @@ export class IssuedDocumentsService {
       throw new ConflictException({ code: 'DOCUMENT_REVOKED', message: 'A revoked certificate cannot be reissued; issue a new one', meta: { issuedDocumentId: original.issuedDocumentId } });
     }
     const duplicateNumber = (original.duplicates ?? 0) + 1;
+    const student = await this.dynamoDb.getItem<Student>(client, context.tenantId, EntityKeyBuilder.student(studentId));
     const look = await this.look(schoolId, context, docTypeOf(original.content));
     const content: IssuedPaperContent = { ...original.content, duplicateNumber };
     const duplicateId = randomUUID();
     const mark = (await this.verify.docVerifyOn(context.tenantId)) ? await this.verify.mark(duplicateId, content) : undefined;
+    const withCheck = !!mark && (await academicFlagOn('acadPaperCheckCodes', context.tenantId));
     const doc = await this.store(schoolId, studentId, original.documentType, content, look, context, {
       serialNumber: original.serialNumber, issuedOn: original.issuedOn, duplicateOf: original.issuedDocumentId, duplicateNumber, reissueReason: body.reason,
     }, duplicateId, mark);
     if (mark) {
-      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash });
+      await this.verify.put(duplicateId, context.tenantId, { schoolName: look.branding.schoolName ?? '', documentType: original.documentType, issuedOn: original.issuedOn, duplicateNumber, contentHash: mark.contentHash, ...(withCheck && checkFields(student, original.serialNumber)) });
     }
     const table = this.dynamoDb.getTableName();
     try {
@@ -304,7 +313,25 @@ export class IssuedDocumentsService {
       }
       throw error;
     }
+    if (mark) await this.retireEarlierCodes(schoolId, studentId, original.issuedDocumentId, duplicateId, context);
     return dto(doc);
+  }
+
+  /**
+   * #2386 — once a paper is reprinted, the codes on the copies printed before
+   * it read as revoked, so a lost paper stops checking as genuine. Best effort:
+   * the new copy is already issued, and a failure only leaves an old code valid.
+   */
+  private async retireEarlierCodes(schoolId: string, studentId: string, originalId: string, newId: string, context: RequestContext): Promise<void> {
+    if (!(await academicFlagOn('acadPaperCheckCodes', context.tenantId))) return;
+    try {
+      const earlier = (await this.list(schoolId, studentId, context)).items
+        .filter((d) => d.issuedDocumentId !== newId && (d.issuedDocumentId === originalId || d.duplicateOf === originalId))
+        .map((d) => d.issuedDocumentId);
+      await this.verify.setStatus(earlier, context.tenantId, 'revoked');
+    } catch (error) {
+      this.logger.warn(`issued document: earlier codes still valid after a reprint (${(error as { name?: string }).name ?? 'error'})`);
+    }
   }
 
   /** Revokes the original and every duplicate together; a revoked TC frees the student for a new one. */
