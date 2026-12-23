@@ -51,7 +51,7 @@ describe('rules and bodies', () => {
     expect(updateInquirySchema.safeParse({ stage: 'lost', version: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'lost', lostReasonCode: 'fees', lostReason: 'chose another school', version: 1 }).success).toBe(true);
     expect(updateInquirySchema.safeParse({ stage: 'lost', lostReasonCode: 'fees', version: 1 }).success).toBe(true);
-    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReason: 'free text only', version: 1 }).success).toBe(false);
+    expect(updateInquirySchema.safeParse({ stage: 'lost', lostReason: 'free text only', version: 1 }).success).toBe(true);
     expect(updateInquirySchema.safeParse({ stage: 'lost', lostReasonCode: 'bored', version: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'offer', lostReasonCode: 'fees', version: 1 }).success).toBe(false);
     expect(updateInquirySchema.safeParse({ stage: 'offer', lostReason: 'x', version: 1 }).success).toBe(false);

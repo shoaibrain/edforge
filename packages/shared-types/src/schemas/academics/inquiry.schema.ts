@@ -14,7 +14,7 @@ export const INQUIRY_OPEN_STAGES: readonly InquiryStage[] = ['inquiry', 'visit',
 export const INQUIRY_MANUAL_STAGES = ['inquiry', 'visit', 'test', 'offer', 'lost'] as const;
 export const INQUIRY_SOURCES = ['walk_in', 'phone', 'referral', 'social', 'website', 'event', 'other'] as const;
 export type InquirySource = (typeof INQUIRY_SOURCES)[number];
-/** Why a lead was lost. The free-text `lostReason` beside it is an optional note (older rows have only that). */
+/** Why a lead was lost. The free-text `lostReason` beside it is an optional note; a close with only the note is still taken, so the current desk keeps working. */
 export const INQUIRY_LOST_REASON_CODES = ['chose_other_school', 'fees', 'distance', 'no_seat', 'no_response', 'moved_away', 'other'] as const;
 export type InquiryLostReasonCode = (typeof INQUIRY_LOST_REASON_CODES)[number];
 export const INQUIRY_ACTIVITY_KINDS = ['call', 'message', 'visit', 'test', 'meeting', 'note'] as const;
@@ -73,7 +73,7 @@ export const updateInquirySchema = z.object({
   nextFollowUpOn: isoDate.nullable().optional(),
   assignedStaffId: z.string().uuid().nullable().optional(),
   version: z.number().int().min(1),
-}).strict().refine((b) => b.stage !== 'lost' || !!b.lostReasonCode, { message: 'Say why the lead was lost', path: ['lostReasonCode'] })
+}).strict().refine((b) => b.stage !== 'lost' || !!b.lostReasonCode || !!b.lostReason, { message: 'Say why the lead was lost', path: ['lostReasonCode'] })
   .refine((b) => !b.lostReasonCode || b.stage === 'lost', { message: 'lostReasonCode goes with stage lost', path: ['lostReasonCode'] })
   .refine((b) => !b.lostReason || b.stage === 'lost', { message: 'lostReason goes with stage lost', path: ['lostReason'] });
 
