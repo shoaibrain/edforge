@@ -40,6 +40,7 @@ export type FinanceEntityType =
   | 'COLLECTION_NOTE'
   | 'INSTALMENT_PLAN'
   | 'REFUND_REQUEST'
+  | 'MONEY_REQUEST'
   | 'DRAWER_CLOSE'
   // Sprint 0 foundations:
   | 'IDEMPOTENCY_KEY'

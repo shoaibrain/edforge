@@ -17,6 +17,7 @@ export function refundRequestEntityToDto(entity: RefundRequestEntity): RefundReq
     approvedBy: entity.approvedBy,
     approvedAt: entity.approvedAt,
     rejectedReason: entity.rejectedReason,
+    withdrawnAt: entity.withdrawnAt,
     processedAt: entity.processedAt,
     gatewayRefundId: entity.gatewayRefundId,
     createdAt: entity.createdAt,

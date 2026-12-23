@@ -92,6 +92,20 @@ export class RefundsController {
     return this.refundsService.reject(schoolId, refundId, dto.reason, context);
   }
 
+  /** #2357 — the person who asked withdraws a request that still waits. */
+  @Post(':id/withdraw')
+  @UseGuards(PermissionGuard, FinanceStaffGuard)
+  @RequirePermission({ resource: 'billing', action: 'create', schoolIdParam: 'schoolId' })
+  async withdraw(
+    @Param('schoolId') schoolId: string,
+    @Param('id') refundId: string,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<RefundRequest> {
+    const context = buildRequestContext(tenant, req, schoolId);
+    return this.refundsService.withdraw(schoolId, refundId, context);
+  }
+
   @Post(':id/process')
   @UseGuards(PermissionGuard, FinanceStaffGuard)
   @RequirePermission({ resource: 'billing', action: 'edit', schoolIdParam: 'schoolId' })

@@ -1,6 +1,6 @@
 /**
  * FIN-1.2 — the write routes a parent could reach with `billing:create`
- * (discount rules, fee structures, credit notes, refunds) are finance-staff
+ * (discount rules, fee structures, credit notes, refunds, money requests) are finance-staff
  * only. Each route's declared guards run against identity's real role logic
  * (test/finance-access-harness.ts); the handler body is not under test.
  */
@@ -11,8 +11,9 @@ import { DiscountRulesController } from '../discount-rules/discount-rules.contro
 import { FeeStructuresController } from '../fee-structures/fee-structures.controller';
 import { CreditNotesController } from '../credit-notes/credit-notes.controller';
 import { RefundsController } from '../refunds/refunds.controller';
+import { MoneyRequestsController } from '../money-requests/money-requests.controller';
 
-const CONTROLLERS = [DiscountRulesController, FeeStructuresController, CreditNotesController, RefundsController];
+const CONTROLLERS = [DiscountRulesController, FeeStructuresController, CreditNotesController, RefundsController, MoneyRequestsController];
 
 /** VicePrincipal's default billing grant is view, create, edit (identity role-assignment.entity). */
 const VP_ACTIONS = new Set(['view', 'create', 'edit']);
@@ -24,8 +25,8 @@ const writeRoutes = CONTROLLERS.flatMap((controller) =>
 );
 
 describe('FIN-1.2 finance write routes are finance-staff only', () => {
-  it('covers every write route: 14 across the four controllers', () => {
-    expect(writeRoutes).toHaveLength(14);
+  it('covers every write route: 19 across the five controllers', () => {
+    expect(writeRoutes).toHaveLength(19);
   });
 
   it.each(writeRoutes.map((r) => [r.label, r] as const))('%s runs PermissionGuard then FinanceStaffGuard', (_l, r) => {

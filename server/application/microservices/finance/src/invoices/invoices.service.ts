@@ -102,6 +102,7 @@ import type {
   InvoicesDueResponse,
 } from '@aibrains/shared-types';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { assertActsDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
 import { renderInvoiceToPdfBuffer } from './invoice-pdf.renderer';
 import { calendarMonthOf, summarizeInvoiceTotals } from './invoice-totals';
 import { addDays } from '../common/utils/school-days';
@@ -4690,6 +4691,9 @@ export class InvoicesService {
             'Void or refund the payments first, then cancel it.',
           params: { amountPaid: existing.amountPaid },
         });
+      }
+      if (dto.status === 'cancelled' && existing.status !== 'draft' && (await moneyRulesOn(context))) {
+        assertActsDirectly(await moneyStanding(this.identityClient, schoolId, context), 'invoice_void');
       }
       if (dto.status === 'written_off') {
         await assertConcessionApprover(this.identityClient, schoolId, context, 'write_off');
