@@ -22,7 +22,7 @@ import { Request } from 'express';
 import { LeaveService } from './leave.service';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
 import { TenantCredentials, TenantContext } from '@app/auth';
-import { StaffWriteNoSelf, StaffWriteScopeGuard } from '../common/guards/staff-write-scope.guard';
+import { StaffWriteNoSelf, StaffWriteScopeGuard, StaffWriteSelf } from '../common/guards/staff-write-scope.guard';
 import { StaffReadGuard } from '../common/guards/staff-read.guard';
 import { StaffRecordScopeGuard } from '../common/guards/staff-record-scope.guard';
 import { RequestContext } from '../common/entities/base.entity';
@@ -58,6 +58,7 @@ export class LeaveController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(StaffWriteScopeGuard)
+  @StaffWriteSelf()
   async createLeaveRequest(
     @Param('staffId') staffId: string,
     @Body() createDto: CreateLeaveRequestDtoZ,
@@ -142,6 +143,7 @@ export class LeaveController {
 
   @Patch(':leaveId/cancel')
   @UseGuards(StaffWriteScopeGuard)
+  @StaffWriteSelf()
   async cancelLeaveRequest(
     @Param('staffId') staffId: string,
     @Param('leaveId') leaveId: string,

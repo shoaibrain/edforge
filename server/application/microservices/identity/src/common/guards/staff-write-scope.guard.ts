@@ -10,6 +10,14 @@ export const STAFF_WRITE_NO_SELF = 'staffWriteNoSelf';
 /** The caller may not take this action on their own staff record (deciding their own leave). */
 export const StaffWriteNoSelf = () => SetMetadata(STAFF_WRITE_NO_SELF, true);
 
+export const STAFF_WRITE_SELF = 'staffWriteSelf';
+/**
+ * #2374 — any staff member may take this action on their own staff record (the
+ * one whose `userId` is theirs): asking for their own leave, and withdrawing it
+ * while it is still pending.
+ */
+export const StaffWriteSelf = () => SetMetadata(STAFF_WRITE_SELF, true);
+
 export const STAFF_RECORD_WRITE = 'staffRecordWrite';
 /** The handler creates or edits a staff record (not a leave), so leadership records stay with TenantAdmin. */
 export const StaffRecordWrite = () => SetMetadata(STAFF_RECORD_WRITE, true);
@@ -27,7 +35,8 @@ const LEADERSHIP_ROLES = new Set(['principal', 'vice_principal']);
  * the body) stays with TenantAdmin, and a Principal never decides their own
  * leave. Status changes, archive and logins keep `RequireGlobalRole`. A
  * Principal does not create or edit a principal or vice principal record,
- * nor give that role: those stay with TenantAdmin.
+ * nor give that role: those stay with TenantAdmin. A handler marked
+ * `StaffWriteSelf` is also open to the staff member themselves (#2374).
  */
 @Injectable()
 export class StaffWriteScopeGuard implements CanActivate {
@@ -59,16 +68,21 @@ export class StaffWriteScopeGuard implements CanActivate {
       throw this.refuse('STAFF_LEADERSHIP_ADMIN_ONLY', 'Only the tenant admin adds or edits principals and vice principals');
     }
 
-    const principalAt = await this.scope.principalSchools(ctx);
-    if (principalAt.size === 0) throw this.refuse('STAFF_WRITE_FORBIDDEN', 'Only the tenant admin or the school principal can do this');
-
     const params = (req.params ?? {}) as Record<string, string | undefined>;
+    const selfAllowed = this.reflector.get<boolean>(STAFF_WRITE_SELF, context.getHandler()) === true && !!params.staffId;
+    const principalAt = await this.scope.principalSchools(ctx);
+    if (principalAt.size === 0 && !selfAllowed) throw this.refuse('STAFF_WRITE_FORBIDDEN', 'Only the tenant admin or the school principal can do this');
+
     let school: string | undefined = params.schoolId;
+    let self: { leave?: Leave } | undefined;
     if (!school && params.staffId) {
       const client = await this.dynamoDBClient.getClient(ctx.tenantId, ctx.jwtToken);
       const staff = await this.dynamoDBClient.getItem<Staff>(client, ctx.tenantId, StaffKeyBuilder.staff(params.staffId));
       // An unknown staff id is the handler's 404 to give, but only to someone who leads a school.
-      if (!staff) return true;
+      if (!staff) {
+        if (principalAt.size > 0) return true;
+        throw this.refuse('STAFF_WRITE_FORBIDDEN', 'Only the tenant admin or the school principal can do this');
+      }
       if (this.reflector.get<boolean>(STAFF_WRITE_NO_SELF, context.getHandler()) && staff.userId === ctx.userId) {
         throw this.refuse('LEAVE_SELF_DECISION', 'Your own leave is decided by someone else');
       }
@@ -76,14 +90,21 @@ export class StaffWriteScopeGuard implements CanActivate {
         throw this.refuse('STAFF_LEADERSHIP_ADMIN_ONLY', 'Only the tenant admin adds or edits principals and vice principals');
       }
       school = staff.primarySchoolId;
+      let leave: Leave | undefined;
       if (params.leaveId) {
-        const leave = await this.dynamoDBClient.getItem<Leave>(client, ctx.tenantId, LeaveKeyBuilder.leave(params.staffId, params.leaveId));
+        leave = await this.dynamoDBClient.getItem<Leave>(client, ctx.tenantId, LeaveKeyBuilder.leave(params.staffId, params.leaveId));
         if (leave?.schoolId) school = leave.schoolId;
       }
+      if (selfAllowed && staff.userId === ctx.userId) self = { leave };
     }
     if (!school && typeof body.primarySchoolId === 'string') school = body.primarySchoolId;
 
     if (school && principalAt.has(school)) return true;
+    if (self) {
+      // A missing leave is the handler's 404; a decided one is withdrawn by the principal.
+      if (!params.leaveId || !self.leave || self.leave.status === 'pending') return true;
+      throw this.refuse('LEAVE_SELF_DECIDED', 'Leave that has been decided can be cancelled only by the principal');
+    }
     this.logger.warn(`staff write scope: refused userId=${ctx.userId} staffId=${params.staffId ?? '-'} school=${school ?? '-'}`);
     throw this.refuse('STAFF_WRITE_FORBIDDEN', 'You can change staff and leave only at a school where you are the principal');
   }

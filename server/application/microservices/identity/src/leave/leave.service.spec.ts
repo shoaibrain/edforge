@@ -214,3 +214,35 @@ describe('LeaveService.schoolLeaveCounts (R4B-9)', () => {
     expect(JSON.stringify(r)).not.toMatch(/Anita|Bikash|s1|s2/);
   });
 });
+
+describe('LeaveService.createLeaveRequest — a staff member asking for their own leave (#2374)', () => {
+  it('lands as pending with no decision, whatever else the body carries', async () => {
+    const { CreateLeaveRequestDtoZ } = await import('./leave.controller');
+    const body = (CreateLeaveRequestDtoZ as any).schema.parse({
+      leaveType: 'sick',
+      startDate: '2026-08-03',
+      endDate: '2026-08-03',
+      status: 'approved',
+      approvedBy: 'teacher-1',
+      approvedAt: '2026-08-01T00:00:00Z',
+      staffId: 'someone-else',
+    });
+    expect(body).not.toHaveProperty('status');
+    expect(body).not.toHaveProperty('approvedBy');
+    expect(body).not.toHaveProperty('staffId');
+
+    const putItem = jest.fn().mockResolvedValue(undefined);
+    const ddb = {
+      getClient: jest.fn().mockResolvedValue({}),
+      getItem: jest.fn().mockResolvedValue({ staffId: 's', firstName: 'A', lastSurname: 'B', primarySchoolId: 'sch' }),
+      putItem,
+    } as any;
+    const svc = new LeaveService(ddb, { publishEvent: jest.fn().mockResolvedValue(undefined) } as any);
+    const res = await svc.createLeaveRequest('s', { ...body, status: 'approved', approvedBy: 'teacher-1' } as any, { ...ctx, userId: 'teacher-1', globalRole: 'TenantUser' } as RequestContext);
+
+    expect(res).toMatchObject({ staffId: 's', status: 'pending', schoolId: 'sch' });
+    expect(res.approvedBy).toBeUndefined();
+    expect(putItem.mock.calls[0][1]).toMatchObject({ staffId: 's', status: 'pending', createdBy: 'teacher-1' });
+    expect(putItem.mock.calls[0][1].approvedBy).toBeUndefined();
+  });
+});
