@@ -10,6 +10,11 @@ import { createAccessHarness, roleTable, SCHOOL } from '../../../../test/access-
 import { CourseOfferingController } from './course-offering.controller';
 import { CourseOfferingCopyService } from './course-offering-copy.service';
 import { copyCourseOfferingsSchema } from './course-offering-copy.dto';
+// By path: the published package does not carry these schemas yet.
+import {
+  courseOfferingCopyRequestSchema,
+  courseOfferingCopyResponseSchema,
+} from '../../../../../../packages/shared-types/src/schemas/academics/course-offering-copy.schema';
 
 const FROM = 'aaaaaaaa-1111-4000-8000-000000000001';
 const TO = 'aaaaaaaa-1111-4000-8000-000000000002';
@@ -126,6 +131,25 @@ describe('copy course offerings to another session (#2382)', () => {
     expect(copyCourseOfferingsSchema.parse(base).dryRun).toBe(true);
     expect(copyCourseOfferingsSchema.safeParse({ ...base, teacherId: 'x' }).success).toBe(false);
     expect(copyCourseOfferingsSchema.safeParse({ ...base, toSessionId: FROM }).success).toBe(false);
+  });
+
+  it('takes and answers the shared contract', async () => {
+    const base = { schoolId: SCHOOL, fromSessionId: FROM, toSessionId: TO, gradeLevel: '6' };
+    for (const body of [base, { ...base, dryRun: false }, { ...base, toSessionId: FROM }, { ...base, teacherId: 'x' }]) {
+      const shared = courseOfferingCopyRequestSchema.safeParse(body);
+      const service = copyCourseOfferingsSchema.safeParse(body);
+      expect(shared.success).toBe(service.success);
+      if (shared.success && service.success) expect(shared.data).toStrictEqual(service.data);
+    }
+
+    const h = setup(
+      [offering('math', FROM, { localCourseTitle: 'Maths' }), offering('gone', FROM)],
+      [course('math')],
+    );
+    for (const dryRun of [true, false, false]) {
+      const out = await h.service.copy(dto({ dryRun }), context);
+      expect(courseOfferingCopyResponseSchema.parse(out)).toEqual(out);
+    }
   });
 
   it('needs courses:create, so TenantAdmin and Principal only', async () => {
