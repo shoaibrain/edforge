@@ -6,6 +6,9 @@ History before 0.39.0 lives in git log — this changelog starts at the release 
 
 ## [Unreleased]
 
+### Added
+- Academics: `attendanceFollowUpsResponseSchema` and `attendanceFollowUpItemSchema` (types `AttendanceFollowUpsResponse`, `AttendanceFollowUpItem`) for `GET /academics/attendance/follow-ups` (#2393).
+
 ## [0.127.0] — prepared 2026-12-18 (publish is an owner action)
 
 Contracts for batches 8 to 11 (handshake #2200). Additive except for the two items under Changed.

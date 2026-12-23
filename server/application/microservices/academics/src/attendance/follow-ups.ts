@@ -1,30 +1,11 @@
-import { expectedDatesFor, type MembershipSpan } from '@aibrains/shared-types';
+import { expectedDatesFor, type AttendanceFollowUpItem, type AttendanceFollowUpsResponse, type MembershipSpan } from '@aibrains/shared-types';
 
 export const FOLLOW_UP_ROLES: ReadonlySet<string> = new Set(['Counselor', 'Principal']);
 export const FOLLOW_UP_DAYS_DEFAULT = 5;
 export const FOLLOW_UP_DAYS_MAX = 10;
 
-export interface FollowUpItem {
-  studentId: string;
-  studentName: string;
-  gradeLevel?: string;
-  reason: 'absent_no_note';
-  absentDates: string[];
-  since: string | null;
-  absentToday: boolean;
-}
-
-export interface FollowUpsResponse {
-  schoolId: string;
-  date: string;
-  schoolDays: string[];
-  items: FollowUpItem[];
-  total: number;
-  hasMore: boolean;
-  lastEvaluatedKey?: string;
-  partial?: true;
-  sources: { absences: 'available'; referrals: 'not_recorded'; selfRequests: 'not_recorded' };
-}
+export type FollowUpItem = AttendanceFollowUpItem;
+export type FollowUpsResponse = AttendanceFollowUpsResponse;
 
 export interface FollowUpDayRecord {
   studentId: string;

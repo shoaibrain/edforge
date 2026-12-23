@@ -2,6 +2,7 @@
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AttendanceService } from './attendance.service';
+import { attendanceFollowUpsResponseSchema } from '@aibrains/shared-types';
 import { bareAbsences, followUpItems, sortFollowUps } from './follow-ups';
 
 const mockFlagsOff = new Set<string>();
@@ -130,6 +131,7 @@ describe('AttendanceService.getFollowUps', () => {
     ]);
     expect(out.partial).toBeUndefined();
     expect(JSON.stringify(out)).not.toMatch(/dentist|isActive/);
+    expect(attendanceFollowUpsResponseSchema.strict().safeParse(out).error?.issues).toBeUndefined();
   });
 
   it('is 404 FOLLOW_UPS_DISABLED and reads nothing while acadCounselorFollowUps is off', async () => {
@@ -160,6 +162,7 @@ describe('AttendanceService.getFollowUps', () => {
     const out = await (svc as AttendanceService).getFollowUps('sch', 5, { limit: 50, offset: 0 }, ctx);
     expect(out.partial).toBe(true);
     expect(out.items.map((i) => i.studentId)).toContain('b');
+    expect(attendanceFollowUpsResponseSchema.safeParse(out).error?.issues).toBeUndefined();
   });
 
   it.each(['Teacher', 'Staff', 'VicePrincipal', 'Nurse', 'Parent', 'Student', 'TenantAdmin'])('refuses %s', async (role) => {
