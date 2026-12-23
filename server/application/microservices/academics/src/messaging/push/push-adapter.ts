@@ -1,13 +1,13 @@
 import { Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { academicFlagOn, newOutboxItem, type OutboxItem } from '@app/common-utils';
+import { newOutboxItem, type OutboxItem } from '@app/common-utils';
 import { DynamoDBClientService } from '../../common/services/dynamodb-client.service';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import type { ChannelAdapter, ChannelOutcome, DeliveryTarget } from '../delivery/message-delivery';
 import { endpointHash, isPushEndpoint, type MessagePrefsEntity, type PushSubscriptionEntity, MAX_PUSH_SUBSCRIPTIONS } from '../prefs/message-prefs.service';
 import { inQuietHours, quietHoursEnd } from '../prefs/quiet-hours';
-import type { SystemMessageEntity } from '../system/system-messages.service';
+import { TIME_CRITICAL_CATEGORIES, type SystemMessageEntity } from '../system/system-messages.service';
 import { VAPID_SUBJECT, type VapidKeyStore } from './vapid-keys';
 import { encryptPushPayload, vapidAuthorization } from './web-push';
 
@@ -45,8 +45,11 @@ export function pushHeldItem(tenantId: string, payload: PushHeldPayload, at: Dat
  * The `push` channel (#1798): one browser push per registered device of the
  * party, for system messages. A person who turned push off, muted the
  * category, is in quiet hours, or has no device is `skipped` (the message
- * still waits in their inbox). With `acadPushQuietHold` on (#2370), a push in
- * quiet hours is held instead and sent when the window ends (`PUSH_HELD`). A device whose push service answers 404 or 410
+ * still waits in their inbox). With `acadPushQuietHold` on when the message
+ * was sent (#2370, `quietHold` on the row), a push in quiet hours is held and
+ * sent when the window ends (`PUSH_HELD`), except a time-critical one (a bus or
+ * same-day attendance alert), which is never held and goes out at once. Any
+ * push past the message's `staleAfter` is dropped, not sent late. A device whose push service answers 404 or 410
  * is gone and its subscription is removed. Nothing is retried: the delivery
  * marker already stops a second send, and a push service outage must not turn
  * into repeats.
@@ -78,15 +81,15 @@ export class PushAdapter implements ChannelAdapter {
     const message = await this.ddb.getItem<SystemMessageEntity>(client, target.tenantId, EntityKeyBuilder.systemMessage(target.schoolId, sendId));
     if (!message) return { status: 'skipped', reason: 'message_missing' };
     if (prefs?.mutedCategories?.includes(message.category)) return { status: 'skipped', reason: 'category_muted' };
+    if (message.staleAfter && this.now().getTime() >= Date.parse(message.staleAfter)) return { status: 'skipped', reason: 'stale' };
     if (inQuietHours(prefs?.quietHours, prefs?.timeZone, this.now())) {
-      if (holds < MAX_HOLDS && (await academicFlagOn('acadPushQuietHold', target.tenantId))) {
-        const end = quietHoursEnd(prefs?.quietHours, prefs?.timeZone, this.now());
-        if (end) {
-          await this.hold(client, target, end, holds + 1);
-          return { status: 'skipped', reason: 'quiet_hours_held' };
-        }
+      const timeCritical = message.timeCritical ?? TIME_CRITICAL_CATEGORIES.includes(message.category);
+      if (!(message.quietHold && timeCritical)) {
+        const end = message.quietHold && holds < MAX_HOLDS ? quietHoursEnd(prefs?.quietHours, prefs?.timeZone, this.now()) : undefined;
+        if (!end) return { status: 'skipped', reason: 'quiet_hours' };
+        await this.hold(client, target, end, holds + 1);
+        return { status: 'skipped', reason: 'quiet_hours_held' };
       }
-      return { status: 'skipped', reason: 'quiet_hours' };
     }
 
     const subs = await this.ddb.query<PushSubscriptionEntity>(client, target.tenantId, EntityKeyBuilder.pushSubscriptionPrefix(target.party), undefined, undefined, undefined, MAX_PUSH_SUBSCRIPTIONS + 5);
