@@ -397,6 +397,9 @@ export class RequestScopedSchoolCache {
 const TENANT_TIMEZONE_TTL_MS = 5 * 60_000;
 const tenantTimezoneCache = new Map<string, { timeZone: string; at: number }>();
 
+/** Identity's cap on `GET /schools/:schoolId/staff/names`. */
+const STAFF_NAMES_PER_CALL = 50;
+
 @Injectable()
 export class IdentityClientService {
   private readonly logger = new Logger(IdentityClientService.name);
@@ -858,6 +861,26 @@ export class IdentityClientService {
       this.logger.warn(`Own staff link lookup failed for ${userId}: ${error.message}`);
       return { failed: true };
     }
+  }
+
+  /**
+   * Names and roles of named staff, through identity's messaging-safe
+   * `GET /schools/:schoolId/staff/names` (any role at the school may ask,
+   * families included; only current staff there come back). 50 ids a call.
+   * Throws when identity cannot answer, including while its switch is off.
+   */
+  async getStaffNames(schoolId: string, staffIds: string[], context: RequestContext): Promise<Map<string, { name: string; role?: string }>> {
+    const out = new Map<string, { name: string; role?: string }>();
+    const ids = [...new Set(staffIds)];
+    for (let i = 0; i < ids.length; i += STAFF_NAMES_PER_CALL) {
+      const response = await this.httpClient.get<{ items?: Array<{ staffId: string; name: string; role?: string }> }>(
+        `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/staff/names`,
+        { params: { ids: ids.slice(i, i + STAFF_NAMES_PER_CALL).join(',') } },
+        context,
+      );
+      for (const item of response.data?.items ?? []) out.set(item.staffId, { name: item.name, ...(item.role ? { role: item.role } : {}) });
+    }
+    return out;
   }
 
   /**

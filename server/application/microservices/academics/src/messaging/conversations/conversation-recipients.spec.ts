@@ -70,6 +70,10 @@ function build(opts: { party?: string; studentIds?: string[]; staffPages?: Array
       return pages[f.cursor ? Number(f.cursor) : 0];
     }),
     getStaffIfExists: jest.fn(async (id: string) => staffById[id] ?? null),
+    getStaffNames: jest.fn(async (_school: string, ids: string[]) => new Map(ids.filter((id) => staffById[id]).map((id) => {
+      const row = staffById[id] as { firstName: string; lastSurname: string; role: string };
+      return [id, { name: `${row.firstName} ${row.lastSurname}`, role: row.role }];
+    }))),
   };
   const party = { party: jest.fn().mockResolvedValue(opts.party ?? `staff:${ME}`) };
   const dataScope = { resolveScope: jest.fn(async () => ({ role: 'Teacher', studentIds: opts.studentIds ?? [] })) };
@@ -123,8 +127,10 @@ describe('GET /messages/conversations/recipients', () => {
     const { svc, identity } = build({ party: `guardian:${G1}`, studentIds: [KID, KID2] });
     const r = await svc.recipients({ schoolId: SCHOOL }, context);
     expect(names(r)).toEqual(['Ben Lee / Ana Ortiz', 'Ben Lee / Leo Ortiz', 'Cara Lee / Leo Ortiz']);
-    expect(r.items[1]).toEqual({ party: { kind: 'staff', id: sid(5) }, kind: 'staff', name: 'Ben Lee', role: 'teacher', photoUrl: '/staff/x/photo?v=1', about: { studentId: KID, name: 'Leo Ortiz' } });
-    expect(identity.getStaffIfExists).toHaveBeenCalledTimes(3);
+    expect(r.items[1]).toEqual({ party: { kind: 'staff', id: sid(5) }, kind: 'staff', name: 'Ben Lee', role: 'teacher', about: { studentId: KID, name: 'Leo Ortiz' } });
+    expect(identity.getStaffNames).toHaveBeenCalledTimes(1);
+    expect(identity.getStaffNames.mock.calls[0][1]).toEqual([sid(5), sid(6), sid(8), sid(5)]);
+    expect(identity.getStaffIfExists).not.toHaveBeenCalled();
     expect(identity.getSchoolStaff).not.toHaveBeenCalled();
 
     flags({ acadConversationRecipients: 'on', acadOfficeInbox: 'on' });
@@ -135,17 +141,15 @@ describe('GET /messages/conversations/recipients', () => {
     ]);
   });
 
-  it('a guardian: nobody for a child that does not list them; a teacher read that fails is skipped and marked partial', async () => {
-    flags({ acadConversationRecipients: 'on' });
+  it('a guardian: nobody for a child that does not list them; a names read that fails leaves the teachers out, marked partial', async () => {
+    flags({ acadConversationRecipients: 'on', acadOfficeInbox: 'on' });
     const notListed = build({ party: `guardian:${G2}`, studentIds: [KID2] });
     expect((await notListed.svc.recipients({ schoolId: SCHOOL }, context)).items).toEqual([]);
+    expect(notListed.identity.getStaffNames).not.toHaveBeenCalled();
     const failing = build({ party: `guardian:${G1}`, studentIds: [KID] });
-    failing.identity.getStaffIfExists.mockImplementation(async (id: string) => {
-      if (id === sid(6)) throw new Error('forbidden');
-      return id === sid(5) ? staffRow(5, 'Ben') : null;
-    });
+    failing.identity.getStaffNames.mockRejectedValue(new Error('disabled'));
     const r = await failing.svc.recipients({ schoolId: SCHOOL }, context);
-    expect(names(r)).toEqual(['Ben Lee / Leo Ortiz']);
+    expect(names(r)).toEqual(['School office / Leo Ortiz']);
     expect(r.partial).toBe(true);
   });
 

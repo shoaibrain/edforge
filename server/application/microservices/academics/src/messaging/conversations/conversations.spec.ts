@@ -96,6 +96,7 @@ function build(opts: { party?: string; staffAtSchool?: Set<string>; studentIds?:
   const staffAt = opts.staffAtSchool ?? new Set([sid(1), sid(2), sid(3), sid(4)]);
   const identity = {
     getStaffIfExists: jest.fn(async (id: string) => (staffAt.has(id) ? { staffId: id, firstName: `Name${id.slice(-2)}`, lastSurname: 'Teacher', primarySchoolId: SCHOOL, employmentStatus: 'Active' } : null)),
+    getStaffNames: jest.fn(async (_school: string, ids: string[]) => new Map(ids.filter((id) => staffAt.has(id)).map((id) => [id, { name: `Name${id.slice(-2)} Teacher`, role: 'teacher' }]))),
   };
   const systemMessages = { send: jest.fn().mockResolvedValue({ status: 'queued', sendId: 'x', recipients: 1 }) };
   const audit = { commit: jest.fn().mockResolvedValue('committed') };
@@ -346,6 +347,22 @@ describe('families and students', () => {
     expect(r.conversation.studentId).toBe(STUDENT);
     expect(r.conversation.members.map((m) => m.party)).toEqual([{ kind: 'guardian', id: G1 }, { kind: 'staff', id: T }]);
     expect(systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`staff:${T}`], body: 'New message' });
+  });
+
+  it('a family caller gets the teacher name from the names read, never the staff record', async () => {
+    const { svc, identity } = family();
+    const r = await startFamily(svc, { kind: 'staff', id: T }, STUDENT);
+    expect(r.conversation.members.find((m) => m.party.kind === 'staff')?.label).toBe(`Name${T.slice(-2)} Teacher`);
+    expect(identity.getStaffNames).toHaveBeenCalledWith(SCHOOL, [T], expect.anything());
+    expect(identity.getStaffIfExists).not.toHaveBeenCalled();
+  });
+
+  it('a names read that fails is 503 STAFF_NAMES_UNAVAILABLE, and a teacher it does not name is not at the school', async () => {
+    const h = family();
+    h.identity.getStaffNames.mockRejectedValueOnce(new Error('disabled'));
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT)).rejects.toMatchObject({ status: 503, response: { code: 'STAFF_NAMES_UNAVAILABLE' } });
+    h.identity.getStaffNames.mockResolvedValueOnce(new Map());
+    await expect(startFamily(h.svc, { kind: 'staff', id: T }, STUDENT, 2)).rejects.toMatchObject({ response: { code: 'CONVERSATION_PARTY_UNKNOWN' } });
   });
 
   it('refuses a child who is not theirs, a teacher who does not teach the child, and a missing child', async () => {

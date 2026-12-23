@@ -280,13 +280,25 @@ export class ConversationsService {
     return staff ? staffCard(staff, schoolId)?.name : undefined;
   }
 
+  /** A guardian or student may not read staff records; identity's names read gives the teacher's name, current staff at the school only. */
+  private async familyStaffLabel(staffId: string, schoolId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      return (await this.identity.getStaffNames(schoolId, [staffId], context)).get(staffId)?.name;
+    } catch (error) {
+      this.logger.warn({ action: 'conversations.staff_names_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+      throw new ServiceUnavailableException({ code: 'STAFF_NAMES_UNAVAILABLE', message: 'The teacher could not be looked up. Try again.' });
+    }
+  }
+
   /**
    * #2200 — the people the caller may start a conversation with, by the rules
    * `plan` and `planOffice` enforce, read from live school records. Staff:
    * the school's other current staff, and the guardians and students of the
    * children they teach today. A guardian: the teachers of each linked child
    * today and, with the office inbox on, the school office about that child.
-   * A student: their own teachers today. Names, roles and photos only.
+   * A student: their own teachers today. Names, roles and (for staff callers)
+   * photos only; a family caller's teacher names come from identity's names
+   * read (acadStaffNamesRead), since staff records are closed to them.
    */
   async recipients(query: ConversationRecipientsQueryDto, context: RequestContext): Promise<ConversationRecipientsDto> {
     if (!(await academicFlagOn('acadConversationRecipients', context.tenantId))) {
@@ -367,11 +379,7 @@ export class ConversationsService {
     let partial = false;
     const me = partyOf(who.party).id;
     const office = who.kind === 'guardian' && (await academicFlagOn('acadOfficeInbox', context.tenantId));
-    const cards = new Map<string, Promise<ReturnType<typeof staffCard>>>();
-    const cardOf = (staffId: string) => {
-      if (!cards.has(staffId)) cards.set(staffId, this.identity.getStaffIfExists(staffId, context).then((s) => (s ? staffCard(s, schoolId) : undefined)));
-      return cards.get(staffId)!;
-    };
+    const wanted: Array<{ teacherId: string; about: { studentId: string; name: string } }> = [];
     for (const studentId of who.studentIds) {
       const student = await this.ddb.getItem<Student>(this.ddb.getSystemClient(), context.tenantId, EntityKeyBuilder.student(studentId));
       if (!student || student.status === 'inactive' || !UUID_RE.test(studentId)) continue;
@@ -380,14 +388,20 @@ export class ConversationsService {
       const about = { studentId, name: `${student.firstName} ${student.lastName}`.trim() };
       if (office) add(items, { party: { kind: 'office', id: schoolId }, kind: 'office', name: OFFICE_LABEL, about });
       for (const teacherId of await this.childTeachers.teachingStaffIds(studentId, schoolId, context)) {
-        try {
-          const card = UUID_RE.test(teacherId) ? await cardOf(teacherId) : undefined;
-          if (card?.name) add(items, { party: { kind: 'staff', id: teacherId }, kind: 'staff', ...card, about });
-        } catch (error) {
-          partial = true;
-          this.logger.warn({ action: 'conversations.recipients.teacher_unavailable', error: error instanceof Error ? error.message : 'unknown' });
-        }
+        if (UUID_RE.test(teacherId)) wanted.push({ teacherId, about });
       }
+    }
+    if (wanted.length === 0) return { items, partial };
+    let names = new Map<string, { name: string; role?: string }>();
+    try {
+      names = await this.identity.getStaffNames(schoolId, wanted.map((w) => w.teacherId), context);
+    } catch (error) {
+      partial = true;
+      this.logger.warn({ action: 'conversations.recipients.teacher_unavailable', error: error instanceof Error ? error.message : 'unknown' });
+    }
+    for (const { teacherId, about } of wanted) {
+      const card = names.get(teacherId);
+      if (card?.name) add(items, { party: { kind: 'staff', id: teacherId }, kind: 'staff', name: card.name, ...(card.role ? { role: card.role } : {}), about });
     }
     return { items, partial };
   }
@@ -540,7 +554,7 @@ export class ConversationsService {
       return g ? `${g.firstName} ${g.lastName}`.trim() : undefined;
     };
     const studentLabel = `${student.firstName} ${student.lastName}`.trim();
-    const teacherLabel = await this.staffLabel(teacherId, dto.schoolId, context);
+    const teacherLabel = staffCaller ? await this.staffLabel(teacherId, dto.schoolId, context) : await this.familyStaffLabel(teacherId, dto.schoolId, context);
     if (teacherLabel === undefined) throw new BadRequestException({ code: 'CONVERSATION_PARTY_UNKNOWN', message: 'That teacher is not at this school' });
 
     const familyParty = staffCaller ? other : partyOf(who.party);
