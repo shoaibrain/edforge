@@ -44,6 +44,7 @@ describe('Finance PermissionGuard', () => {
     params: Record<string, string> = {},
     query: Record<string, string> = {},
     body: Record<string, string> = {},
+    method = 'GET',
   ): ExecutionContext {
     const request = {
       user,
@@ -51,7 +52,7 @@ describe('Finance PermissionGuard', () => {
       query,
       body,
       path: '/finance/invoices',
-      method: 'GET',
+      method,
       headers: { authorization: 'Bearer test-token' },
     };
     return {
@@ -124,20 +125,60 @@ describe('Finance PermissionGuard', () => {
     );
   });
 
-  it('prioritizes params over query over body for schoolId', async () => {
+  it('refuses a request whose path, query and body name different schools, before any check', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'edit' });
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    for (const [params, query, body] of [
+      [{ schoolId: 'school-a' }, { schoolId: 'school-b' }, {}],
+      [{}, { schoolId: 'school-a' }, { schoolId: 'school-b' }],
+      [{ schoolId: 'school-a' }, {}, { schoolId: 'school-b' }],
+    ] as Array<Record<string, string>[]>) {
+      await expect(guard.canActivate(createMockContext(mockUser, params, query, body, 'POST'))).rejects.toMatchObject({ response: { code: 'SCHOOL_ID_MISMATCH' } });
+    }
+    expect(identityClient.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('agreeing sources authorize that school', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'edit' });
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    await guard.canActivate(createMockContext(mockUser, { schoolId: 'school-a' }, { schoolId: 'school-a' }, { schoolId: 'school-a' }, 'POST'));
+    expect(identityClient.checkPermission).toHaveBeenCalledWith('user-1', 'billing', 'edit', 'school-a', expect.any(Object));
+  });
+
+  it('a write may name the school in the body alone', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'edit' });
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    await guard.canActivate(createMockContext(mockUser, {}, {}, { schoolId: 'school-a' }, 'POST'));
+    expect(identityClient.checkPermission).toHaveBeenCalledWith('user-1', 'billing', 'edit', 'school-a', expect.any(Object));
+  });
+
+  it.each(['GET', 'HEAD'])('a %s takes no schoolId from the body: missing school is refused, nothing checked', async (method) => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
     identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    await expect(guard.canActivate(createMockContext(mockUser, {}, {}, { schoolId: 'school-a' }, method))).rejects.toThrow(BadRequestException);
+    expect(identityClient.checkPermission).not.toHaveBeenCalled();
+  });
 
-    await guard.canActivate(
-      createMockContext(mockUser, { schoolId: 'from-params' }, { schoolId: 'from-query' }, { schoolId: 'from-body' }),
-    );
-    expect(identityClient.checkPermission).toHaveBeenCalledWith(
-      'user-1',
-      'billing',
-      'view',
-      'from-params',
-      expect.any(Object),
-    );
+  it('a GET authorizes the query school and ignores a different body school', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    await guard.canActivate(createMockContext(mockUser, {}, { schoolId: 'school-a' }, { schoolId: 'school-b' }));
+    expect(identityClient.checkPermission).toHaveBeenCalledWith('user-1', 'billing', 'view', 'school-a', expect.any(Object));
+  });
+
+  it('a repeated ?schoolId is 400 INVALID_SCHOOL_ID, nothing checked', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    const query = { schoolId: ['school-a', 'school-b'] } as unknown as Record<string, string>;
+    await expect(guard.canActivate(createMockContext(mockUser, {}, query))).rejects.toMatchObject({ response: { code: 'INVALID_SCHOOL_ID' } });
+    expect(identityClient.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('reads the method case-insensitively: a lower-case get still ignores the body', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({ resource: 'billing', action: 'view' });
+    identityClient.checkPermission.mockResolvedValue({ allowed: true });
+    await guard.canActivate(createMockContext(mockUser, {}, { schoolId: 'school-a' }, { schoolId: 'school-b' }, 'get'));
+    expect(identityClient.checkPermission).toHaveBeenCalledWith('user-1', 'billing', 'view', 'school-a', expect.any(Object));
   });
 
   it('honors a custom schoolIdParam', async () => {

@@ -25,6 +25,7 @@ export * from './course-section.schema';
 export * from './section-rules.schema';
 export * from './sections-summary.schema';
 export * from './class-teachers.schema';
+export * from './dashboard-overview.schema';
 export * from './timetable.schema';
 export * from './setup-attention.schema';
 export * from './course-offering.schema';
