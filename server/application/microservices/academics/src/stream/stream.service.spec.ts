@@ -73,7 +73,7 @@ function setup(scope: DataScope, rows: Row[] = [], opts: { enrolled?: boolean; g
     }),
   };
   const service = new ClassroomStreamService(dynamoDb as never, dataScope as never, identity as never, audit as never);
-  return { service, table, audit, identity, dynamoDb };
+  return { service, table, audit, identity, dynamoDb, dataScope };
 }
 
 const q = (over: Row = {}) => ({ schoolId: SCHOOL, limit: 20, ...over }) as never;
@@ -253,6 +253,109 @@ describe('ClassroomStreamService (#2379)', () => {
       expect((await family.service.feed(SECTION, q(), ctx('Parent'))).items.find((i) => i.postId === 'hw-1')!.commentCount).toBe(0);
       await s.service.setHidden(SECTION, 'classwork', 'hw-1', c.commentId, SCHOOL, false, ctx('Principal'));
       expect((await s.service.comments(SECTION, 'classwork', 'hw-1', q(), ctx('Principal'))).items[0].hidden).toBeUndefined();
+    });
+
+    describe('between families', () => {
+      const KID2 = '44444444-4444-4444-8444-444444444444';
+      const self: DataScope = { type: 'student', schoolId: SCHOOL, studentIds: [CHILD], role: 'Student' };
+      const otherGuardian: DataScope = { type: 'student', schoolId: SCHOOL, studentIds: [KID2], role: 'Parent' };
+      const otherStudent: DataScope = { type: 'student', schoolId: SCHOOL, studentIds: [KID2], role: 'Student' };
+      const enrolKid2 = { entityKey: sectionEnrollmentKey(SCHOOL, SECTION, KID2), isActive: true };
+      const OUTSIDERS = ['parent-9', 'kid2-user', KID2, 'Name of parent-9', 'Name of kid2-user'];
+
+      /** One thread on hw-1: staff, this family (two guardians and the child) and another family. */
+      async function thread() {
+        const s = setup(teacher, [...posts(), enrolKid2]);
+        s.identity.displayNameOf.mockImplementation(async (userId: string) => `Name of ${userId}`);
+        const by = async (scope: DataScope, role: string, userId: string, text: string) => {
+          s.dataScope.resolveScope.mockResolvedValue(scope);
+          const c = await say(s, role, userId, text);
+          jest.advanceTimersByTime(1000);
+          return c;
+        };
+        await by(teacher, 'Teacher', 'teacher-1', 'staff');
+        await by(guardian, 'Parent', 'parent-1', 'guardian');
+        const foreign = await by(otherGuardian, 'Parent', 'parent-9', 'other guardian');
+        await by({ ...guardian }, 'Parent', 'parent-2', 'co-guardian');
+        await by(otherStudent, 'Student', 'kid2-user', 'other student');
+        await by(self, 'Student', 'child-user', 'child');
+        const as = async (scope: DataScope, role: string, userId: string, over: Row = {}) => {
+          s.dataScope.resolveScope.mockResolvedValue(scope);
+          const list = await s.service.comments(SECTION, 'classwork', 'hw-1', q(over), ctx(role, userId));
+          const count = (await s.service.feed(SECTION, q(), ctx(role, userId))).items.find((i) => i.postId === 'hw-1')!.commentCount;
+          return { list, count, texts: list.items.map((c) => c.text) };
+        };
+        return { s, as, foreign };
+      }
+      const leaks = (value: unknown) => OUTSIDERS.filter((o) => JSON.stringify(value).includes(o));
+
+      it('shows a guardian staff comments and their own family\'s, never another family\'s', async () => {
+        const { as } = await thread();
+        const out = await as(guardian, 'Parent', 'parent-1');
+        expect(out.texts).toEqual(['staff', 'guardian', 'co-guardian', 'child']);
+        expect(out.count).toBe(4);
+        expect(leaks(out.list)).toEqual([]);
+        expect(out.list.items.find((c) => c.text === 'child')).toMatchObject({ authorName: 'Name of child-user', mine: false });
+      });
+
+      it('shows a student staff comments, their own and their guardians\', never another family\'s', async () => {
+        const { as } = await thread();
+        const out = await as(self, 'Student', 'child-user');
+        expect(out.texts).toEqual(['staff', 'guardian', 'co-guardian', 'child']);
+        expect(out.count).toBe(4);
+        expect(leaks(out.list)).toEqual([]);
+      });
+
+      it('keeps the other family to their own side of the thread, both ways', async () => {
+        const { as } = await thread();
+        for (const [scope, role, userId] of [[otherGuardian, 'Parent', 'parent-9'], [otherStudent, 'Student', 'kid2-user']] as const) {
+          const out = await as(scope, role, userId);
+          expect(out.texts).toEqual(['staff', 'other guardian', 'other student']);
+          expect(out.count).toBe(3);
+          expect(JSON.stringify(out.list)).not.toContain('Name of parent-1');
+          expect(JSON.stringify(out.list)).not.toContain('Name of child-user');
+        }
+      });
+
+      it('still shows staff the whole thread', async () => {
+        const { as } = await thread();
+        const out = await as(teacher, 'Teacher', 'teacher-1');
+        expect(out.texts).toEqual(['staff', 'guardian', 'other guardian', 'co-guardian', 'other student', 'child']);
+        expect(out.count).toBe(6);
+      });
+
+      it('pages a family\'s view with cursors that name only comments they see', async () => {
+        const { as } = await thread();
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const out = await as(guardian, 'Parent', 'parent-1', { limit: 1, cursor });
+          seen.push(...out.texts);
+          cursor = out.list.nextCursor;
+          if (cursor) {
+            const k = JSON.parse(Buffer.from(cursor, 'base64').toString()).k;
+            expect(out.list.items[0].commentId).toBe(k);
+          }
+        } while (cursor);
+        expect(seen).toEqual(['staff', 'guardian', 'co-guardian', 'child']);
+      });
+
+      it('answers 404, not 403, for another family\'s comment id', async () => {
+        const { s, foreign } = await thread();
+        s.dataScope.resolveScope.mockResolvedValue(guardian);
+        await expect(s.service.deleteComment(SECTION, 'classwork', 'hw-1', foreign.commentId, SCHOOL, ctx('Parent', 'parent-1')))
+          .rejects.toMatchObject({ response: { code: 'STREAM_COMMENT_NOT_FOUND' } });
+        expect([...s.table.values()].find((r) => r.commentId === foreign.commentId)).toMatchObject({ isActive: true });
+      });
+
+      it('keeps a family comment with no children recorded from every other family', async () => {
+        const { s, as } = await thread();
+        const commentId = '000000000-legacy';
+        const key = `STREAM_COMMENT#${SCHOOL}#${SECTION}#classwork#hw-1#${commentId}`;
+        s.table.set(key, { ...base, entityKey: key, entityType: 'STREAM_COMMENT', commentId, text: 'legacy', authorRole: 'Parent', createdBy: 'parent-x', isActive: true, createdAt: NOW });
+        expect((await as(guardian, 'Parent', 'parent-1')).texts).not.toContain('legacy');
+        expect((await as(teacher, 'Teacher', 'teacher-1')).texts).toContain('legacy');
+      });
     });
 
     it('writes nothing at an archived school', async () => {

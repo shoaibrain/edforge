@@ -36,12 +36,20 @@ export interface StreamCommentEntity extends BaseEntity {
   text: string;
   authorName?: string;
   authorRole?: string;
+  /**
+   * A family author's children in this classroom when they wrote it (a
+   * student's own record, or a guardian's linked children). Other families see
+   * the comment only when they share one of these children.
+   */
+  authorStudentIds?: string[];
   hidden?: boolean;
   isActive: boolean;
 }
 
 /** School leaders: they hide comments, and may comment in any classroom. */
 const LEADER_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+/** The roles that write as staff: leaders and the classroom's teachers. */
+const STAFF_AUTHOR_ROLES = new Set([...LEADER_ROLES, 'Teacher']);
 
 interface Caller {
   role?: string;
@@ -52,6 +60,7 @@ interface Caller {
   /** Families: their children enrolled in this classroom. */
   studentIds: string[];
   section: CourseSection;
+  userId: string;
 }
 
 /** A post the caller may see, before its comment counts are read. */
@@ -91,8 +100,9 @@ export class ClassroomStreamService {
       .filter((p) => !after || compare(positionOf(p), after) < 0);
 
     const page = posts.slice(0, query.limit);
+    // The same comments the caller would list, so a count never hints at comments they cannot read.
     const counts = await Promise.all(page.map(async (p) =>
-      (await this.commentRows(client, query.schoolId, sectionId, p.kind, p.postId, context)).filter((c) => !c.hidden).length));
+      (await this.commentRows(client, query.schoolId, sectionId, p.kind, p.postId, context)).filter((c) => visibleTo(c, caller)).length));
     return {
       sectionId,
       items: page.map((p, i) => ({ ...p, commentCount: counts[i], canComment: p.commentsOpen && caller.member })),
@@ -106,7 +116,7 @@ export class ClassroomStreamService {
     const post = await this.post(client, caller, query.schoolId, sectionId, kind, postId, context);
     const after = query.cursor ? decodeCursor(query.cursor).k : undefined;
     const rows = (await this.commentRows(client, query.schoolId, sectionId, post.kind, post.postId, context))
-      .filter((c) => (caller.leader || !c.hidden) && (!after || c.commentId > after));
+      .filter((c) => visibleTo(c, caller) && (!after || c.commentId > after));
     const page = rows.slice(0, query.limit);
     return {
       items: page.map((c) => toCommentDto(c, caller, context)),
@@ -141,6 +151,7 @@ export class ClassroomStreamService {
       text: dto.text,
       ...(authorName && { authorName }),
       ...(caller.role && { authorRole: caller.role }),
+      ...(caller.family && { authorStudentIds: caller.studentIds }),
       isActive: true,
       createdAt: now.toISOString(),
       createdBy: context.userId,
@@ -157,9 +168,8 @@ export class ClassroomStreamService {
     await this.assertOn(context);
     const { client, caller } = await this.enter(schoolId, sectionId, context);
     const post = await this.post(client, caller, schoolId, sectionId, kind, postId, context);
-    const comment = await this.comment(client, schoolId, sectionId, post, commentId, context);
+    const comment = await this.comment(client, caller, schoolId, sectionId, post, commentId, context);
     if (comment.createdBy !== context.userId) {
-      if (comment.hidden && !caller.leader) throw commentNotFound(commentId);
       throw new ForbiddenException({ code: 'STREAM_COMMENT_NOT_YOURS', message: 'You delete only your own comments' });
     }
     await this.assertWritable(client, caller, schoolId, context, 'stream.comments.delete');
@@ -180,7 +190,7 @@ export class ClassroomStreamService {
       throw new ForbiddenException({ code: 'STREAM_HIDE_NOT_ALLOWED', message: 'Only a school leader hides comments' });
     }
     const post = await this.post(client, caller, schoolId, sectionId, kind, postId, context);
-    const comment = await this.comment(client, schoolId, sectionId, post, commentId, context);
+    const comment = await this.comment(client, caller, schoolId, sectionId, post, commentId, context);
     if (!!comment.hidden === hidden) return toCommentDto(comment, caller, context);
     await this.assertWritable(client, caller, schoolId, context, 'stream.comments.visibility');
     await this.audit.commit(client, context, [{
@@ -233,7 +243,7 @@ export class ClassroomStreamService {
     if (!section || section.isActive === false || (section.entityType ?? 'SECTION') !== 'SECTION') throw outOfScope();
     const leader = !family && !!role && LEADER_ROLES.has(role) && scope.type === 'school';
     const teacher = !family && role === 'Teacher' && scope.type === 'section';
-    return { client, caller: { role, family, leader, member: family || leader || teacher, studentIds, section } };
+    return { client, caller: { role, family, leader, member: family || leader || teacher, studentIds, section, userId: context.userId } };
   }
 
   /** A closed classroom (its own flag) or an archived school takes no comment writes. */
@@ -304,10 +314,12 @@ export class ClassroomStreamService {
     return rows.filter((c) => c.entityType === 'STREAM_COMMENT' && c.isActive === true).sort((a, b) => (a.commentId < b.commentId ? -1 : 1));
   }
 
-  private async comment(client: DynamoDBDocumentClient, schoolId: string, sectionId: string, post: Post, commentId: string, context: RequestContext): Promise<StreamCommentEntity> {
+  /** One comment by id; one the caller cannot list is 404 (their own excepted), so ids cannot be probed. */
+  private async comment(client: DynamoDBDocumentClient, caller: Caller, schoolId: string, sectionId: string, post: Post, commentId: string, context: RequestContext): Promise<StreamCommentEntity> {
     if (commentId.includes('#')) throw commentNotFound(commentId);
     const row = await this.dynamoDb.getItem<StreamCommentEntity>(client, context.tenantId, EntityKeyBuilder.streamComment(schoolId, sectionId, post.kind, post.postId, commentId), true);
-    if (!row || row.isActive !== true) throw commentNotFound(commentId);
+    if (!row || row.isActive !== true || row.entityType !== 'STREAM_COMMENT') throw commentNotFound(commentId);
+    if (row.createdBy !== context.userId && !visibleTo(row, caller)) throw commentNotFound(commentId);
     return row;
   }
 
@@ -388,6 +400,22 @@ function diaryPost(e: DiaryEntryEntity): Post {
     diary: { date: e.date, ...(e.homework && { homework: e.homework }) },
     commentsOpen: true,
   };
+}
+
+/**
+ * Who reads a comment. Staff: all of it, hidden ones for leaders only. A family
+ * (guardian or student): staff comments, their own, and those of the family
+ * that shares a child of theirs in this classroom (the child, or the child's
+ * other guardians). Another family's comment is left out altogether, so no other
+ * child's name, id or guardian reaches them, in the list or in the counts.
+ * A family comment with no children recorded reaches no other family.
+ */
+function visibleTo(c: StreamCommentEntity, caller: Caller): boolean {
+  if (!caller.family) return caller.leader || !c.hidden;
+  if (c.hidden) return false;
+  if (c.createdBy === caller.userId) return true;
+  if (c.authorStudentIds) return c.authorStudentIds.some((id) => caller.studentIds.includes(id));
+  return !!c.authorRole && STAFF_AUTHOR_ROLES.has(c.authorRole);
 }
 
 function toCommentDto(c: StreamCommentEntity, caller: Caller, context: RequestContext): StreamCommentDto {
