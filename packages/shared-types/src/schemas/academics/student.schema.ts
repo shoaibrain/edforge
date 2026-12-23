@@ -540,6 +540,14 @@ export const studentListItemSchema = studentResponseSchema
      * `students:view`.
      */
     classSection: z.string().optional(),
+    /**
+     * Flag `acadStudentListPhone`, staff readers only: the primary guardian's
+     * phone, in full for office and leadership roles and masked to its last
+     * three digits for the rest. Left out when that guardian has no phone.
+     */
+    guardianPhone: z.string().optional(),
+    /** Set when `guardianPhone` is masked. */
+    guardianPhoneMasked: z.literal(true).optional(),
   });
 export type StudentListItemDto = z.infer<typeof studentListItemSchema>;
 

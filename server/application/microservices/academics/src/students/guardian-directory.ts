@@ -14,6 +14,7 @@ import { GSIKeyBuilder, type RequestContext } from '../common/entities/base.enti
 import type { Guardian, Student } from '../common/entities/student.entity';
 import { guardianLinkFields } from '../common/mappers/student.mapper';
 import { normaliseEmail, normalisePhone } from './contacts/contact-match';
+import { withPrimaryGuardian } from './primary-guardian';
 import { PeopleTagsService } from '../people-tags/people-tags.service';
 import { PeopleGroupsService } from '../people-tags/people-groups.service';
 
@@ -119,6 +120,18 @@ export function toDirectoryItem(g: GatheredGuardian, fullContact: boolean): Guar
     ...(email && { email }),
     ...(phone && { phone }),
   };
+}
+
+/**
+ * The student list's `guardianPhone` (flag `acadStudentListPhone`): the
+ * primary guardian's phone, in full or masked as `toDirectoryItem` sends it,
+ * so the full number never reaches a masked reader.
+ */
+export function primaryGuardianPhone(student: Pick<Student, 'guardians'>, fullContact: boolean): { guardianPhone?: string; guardianPhoneMasked?: true } {
+  const phone = withPrimaryGuardian(student.guardians ?? []).find((g) => g.isPrimary)?.phone;
+  const masked = maskPhone(phone);
+  if (!masked) return {};
+  return fullContact ? { guardianPhone: phone } : { guardianPhone: masked, guardianPhoneMasked: true };
 }
 
 @Injectable()

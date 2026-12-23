@@ -1,0 +1,127 @@
+/**
+ * `GET /academics/students` with flag `acadStudentListPhone`: each row carries
+ * the primary guardian's phone, in full for office and leadership roles and
+ * masked (last three digits) for a Teacher, reusing the guardian directory's
+ * rule. Off, the list is exactly what it was.
+ */
+import { StudentsService } from './students.service';
+import { primaryGuardianPhone } from './guardian-directory';
+
+const T = '11111111-1111-1111-1111-111111111111';
+const PHONE = '980-123-4567';
+const OTHER_PHONE = '9817654321';
+const g = (over: Record<string, unknown> = {}) => ({
+  guardianId: 'g1', firstName: 'Kamala', lastName: 'Shrestha', relationship: 'mother', phone: PHONE, isPrimary: true, canPickup: true, hasPortalAccess: false, ...over,
+});
+const student = (id: string, guardians: any[] | undefined, over: Record<string, unknown> = {}) => ({
+  studentId: id, firstName: 'Asha', lastName: 'Rai', studentNumber: `SN-${id}`, currentGradeLevel: '3', status: 'active',
+  entityType: 'STUDENT', tenantId: T, primarySchoolId: 'school', guardians, ...over,
+}) as any;
+
+const roster = () => [
+  student('s1', [g({ guardianId: 'g0', isPrimary: false, phone: OTHER_PHONE }), g()]),
+  student('s2', []),
+  student('s3', undefined),
+  student('s4', [g({ phone: undefined, alternatePhone: OTHER_PHONE })]),
+];
+
+function build(scope: any, contextRole = 'User', students = roster()) {
+  const ddb: any = {
+    getClient: jest.fn().mockResolvedValue({}),
+    queryGSI: jest.fn().mockResolvedValue({ items: students, hasMore: false }),
+    getItem: jest.fn(async (_c: unknown, _t: string, key: string) => students.find((x) => key.endsWith(x.studentId))),
+  };
+  const dataScope: any = { resolveScope: jest.fn().mockResolvedValue(scope) };
+  const svc = new (StudentsService as any)(ddb, {}, {}, {}, dataScope, {}, {}, {}, {}) as StudentsService;
+  const ctx = { tenantId: T, userId: 'reader', jwtToken: 'j', role: contextRole } as any;
+  return {
+    list: (filters: any = {}, options: any = {}) => svc.listStudents('school', ctx, 50, undefined, filters, options),
+  };
+}
+const byId = (res: any) => Object.fromEntries(res.items.map((i: any) => [i.studentId, i]));
+
+const FULL_ROLES = ['TenantAdmin', 'Principal', 'VicePrincipal', 'Staff', 'Accountant', 'Counselor', 'Nurse'];
+
+describe('primaryGuardianPhone', () => {
+  it('takes the guardian marked primary, else the first; no guardian or no phone gives nothing', () => {
+    expect(primaryGuardianPhone(student('a', [g({ isPrimary: false, phone: OTHER_PHONE }), g()]), true)).toEqual({ guardianPhone: PHONE });
+    expect(primaryGuardianPhone(student('a', [g({ isPrimary: false, phone: OTHER_PHONE }), g({ guardianId: 'g2', isPrimary: false })]), true)).toEqual({ guardianPhone: OTHER_PHONE });
+    expect(primaryGuardianPhone(student('a', [g()]), false)).toEqual({ guardianPhone: '*******567', guardianPhoneMasked: true });
+    expect(primaryGuardianPhone(student('a', []), true)).toEqual({});
+    expect(primaryGuardianPhone(student('a', undefined), false)).toEqual({});
+    expect(primaryGuardianPhone(student('a', [g({ phone: '  ' })]), true)).toEqual({});
+  });
+});
+
+describe('StudentsService.listStudents guardianPhone (acadStudentListPhone)', () => {
+  afterEach(() => { delete process.env.CORE_FLAGS_JSON; });
+  const on = () => { process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadStudentListPhone: 'on' } }); };
+
+  it('flag off: no row carries guardianPhone, and the response is what it was', async () => {
+    const off = await build({ type: 'school', role: 'Principal' }).list();
+    for (const item of off.items) {
+      expect(item).not.toHaveProperty('guardianPhone');
+      expect(item).not.toHaveProperty('guardianPhoneMasked');
+    }
+    expect(JSON.stringify(off)).not.toContain('4567');
+    on();
+    const onRes = await build({ type: 'school', role: 'Principal' }).list();
+    const stripped = onRes.items.map(({ guardianPhone: _p, guardianPhoneMasked: _m, ...rest }: any) => rest);
+    expect(stripped).toEqual(off.items);
+  });
+
+  it.each(FULL_ROLES)('%s sees the primary guardian\'s phone in full', async (role) => {
+    on();
+    const items = byId(await build({ type: 'school', role }).list());
+    expect(items.s1.guardianPhone).toBe(PHONE);
+    expect(items.s1).not.toHaveProperty('guardianPhoneMasked');
+  });
+
+  it('a TenantAdmin context role sees in full whatever the scope role', async () => {
+    on();
+    expect(byId(await build({ type: 'school', role: undefined }, 'TenantAdmin').list()).s1.guardianPhone).toBe(PHONE);
+  });
+
+  it('a Teacher gets it masked, and no full number appears anywhere in the response', async () => {
+    on();
+    const res = await build({ type: 'section', role: 'Teacher', studentIds: ['s1', 's2', 's3', 's4'] }).list();
+    const items = byId(res);
+    expect(items.s1).toMatchObject({ guardianPhone: '*******567', guardianPhoneMasked: true });
+    const body = JSON.stringify(res);
+    expect(body).not.toContain(PHONE);
+    expect(body).not.toContain('9801234567');
+    expect(body).not.toContain(OTHER_PHONE);
+  });
+
+  it('masked on every list path: search, sort and total', async () => {
+    on();
+    const teacher = build({ type: 'section', role: 'Teacher', studentIds: ['s1', 's2', 's3', 's4'] });
+    for (const res of [await teacher.list({ search: 'asha' }), await teacher.list({ sort: 'name' }), await teacher.list({}, { withTotal: true })]) {
+      expect(byId(res).s1).toMatchObject({ guardianPhone: '*******567', guardianPhoneMasked: true });
+      expect(JSON.stringify(res)).not.toContain(PHONE);
+    }
+    const staff = build({ type: 'school', role: 'Staff' });
+    expect(byId(await staff.list({ sort: 'grade' })).s1.guardianPhone).toBe(PHONE);
+  });
+
+  it('no guardian, or a primary guardian with no phone: the field is absent', async () => {
+    on();
+    const items = byId(await build({ type: 'school', role: 'Principal' }).list());
+    for (const id of ['s2', 's3', 's4']) {
+      expect(items[id]).not.toHaveProperty('guardianPhone');
+      expect(items[id]).not.toHaveProperty('guardianPhoneMasked');
+    }
+  });
+
+  it('a portal reader never receives it', async () => {
+    on();
+    const res = await build({ type: 'student', role: 'Parent', studentIds: ['s1'] }).list();
+    expect(res.items[0]).not.toHaveProperty('guardianPhone');
+    expect(JSON.stringify(res)).not.toContain('567');
+  });
+
+  it('a per-tenant override turns it on for that tenant only', async () => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { [`acadStudentListPhone@tenant:${T}`]: 'on' } });
+    expect(byId(await build({ type: 'school', role: 'Principal' }).list()).s1.guardianPhone).toBe(PHONE);
+  });
+});
