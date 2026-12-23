@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { parseStudentCardCode } from '@aibrains/shared-types';
@@ -9,13 +9,16 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
 import { IdentityClientService } from '../common/services/identity-client.service';
 import { EntityKeyBuilder, type RequestContext } from '../common/entities/base.entity';
 import type { Student } from '../common/entities/student.entity';
+import type { StudentDocumentEntity } from '../students/student-documents.service';
 import { TransportKeys, failedAt } from './transport-rules';
 import type { TransportAssignment, TransportRider, TransportRoute, TransportVehicle } from './transport.service';
 import { BusKeys, fixStale, newestUsableFix, rideExpiry, scanTimeUsable, tripExpiry, tripOver } from './bus-tracking-rules';
 import { BusAlertsService } from './bus-alerts.service';
-import { BUS_LOCATION_CONSENT_VERSION, type BoardingScansDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
+import { BUS_LOCATION_CONSENT_VERSION, type BoardingScanResultDto, type BoardingScansDto, type GrantBusConsentDto, type LocationFix, type MyTripDto, type StartTripDto, type TripLocationsDto } from '@aibrains/shared-types';
 
 type Crew = 'driver' | 'aide';
+
+const PHOTO_READS_AT_ONCE = 10;
 
 export interface BusConsent {
   tenantId: string;
@@ -78,13 +81,7 @@ export interface Ride {
   ttl: number;
 }
 
-export interface BoardingScanResult {
-  mutationId: string;
-  studentId?: string;
-  /** `recorded` wrote the time; `kept` means an earlier boarding (or later drop) was already there. */
-  result: 'recorded' | 'kept' | 'refused';
-  code?: string;
-}
+export type BoardingScanResult = BoardingScanResultDto;
 
 export interface StudentBusView {
   studentId: string;
@@ -106,6 +103,8 @@ export interface StudentBusView {
  */
 @Injectable()
 export class BusTrackingService {
+  private readonly logger = new Logger(BusTrackingService.name);
+
   constructor(
     private readonly dynamoDb: DynamoDBClientService,
     private readonly dataScope: DataScopeService,
@@ -424,7 +423,8 @@ export class BusTrackingService {
       const rides = running ? await this.every<Ride>(client, BusKeys.ridePrefix(schoolId, running.tripId), context) : [];
       return { route, vehicle, crewRole, riders, running, rides };
     }));
-    const names = await this.studentNames(client, loaded.flatMap((l) => l.riders.map((r) => r.studentId)), context);
+    const riderIds = [...new Set(loaded.flatMap((l) => l.riders.map((r) => r.studentId)))];
+    const [students, photos] = await Promise.all([this.students(client, riderIds, context), this.photoVersions(client, schoolId, riderIds, context)]);
     return {
       items: loaded.map(({ route, vehicle, crewRole, riders, running, rides }) => {
         const order = new Map(route.stops.map((s, i) => [s.stopId, i]));
@@ -434,9 +434,22 @@ export class BusTrackingService {
           crewRole, stops: route.stops,
           riders: [...riders]
             .sort((a, b) => (order.get(a.pickupStopId) ?? 999) - (order.get(b.pickupStopId) ?? 999) || a.studentId.localeCompare(b.studentId))
-            .map((r) => ({ studentId: r.studentId, name: names.get(r.studentId) ?? '', pickupStopId: r.pickupStopId, dropStopId: r.dropStopId })),
+            .map((r) => {
+              const student = students.get(r.studentId);
+              const photoVersion = photos.get(r.studentId);
+              return {
+                studentId: r.studentId,
+                name: student ? (crewRole === 'aide' ? student.firstName.trim() : fullName(student)) : '',
+                ...(student?.currentGradeLevel && { gradeLevel: student.currentGradeLevel }),
+                ...(photoVersion && { photoVersion }),
+                pickupStopId: r.pickupStopId, dropStopId: r.dropStopId,
+              };
+            }),
           trip: running ? view(running, now) : null,
-          rides: rides.map((r) => ({ studentId: r.studentId, ...(r.boardedAt && { boardedAt: r.boardedAt }), ...(r.droppedAt && { droppedAt: r.droppedAt }) })),
+          rides: rides.map((r) => ({
+            tripId: r.tripId, direction: r.direction, studentId: r.studentId,
+            ...(r.boardedAt && { boardedAt: r.boardedAt }), ...(r.droppedAt && { droppedAt: r.droppedAt }),
+          })),
         };
       }),
     };
@@ -459,10 +472,34 @@ export class BusTrackingService {
     return staffId === aide ? 'aide' : null;
   }
 
-  private async studentNames(client: DynamoDBDocumentClient, ids: string[], context: RequestContext): Promise<Map<string, string>> {
+  private async students(client: DynamoDBDocumentClient, ids: string[], context: RequestContext): Promise<Map<string, Student>> {
     if (!ids.length) return new Map();
-    const students = await this.dynamoDb.batchGetItems<Student>(client, [...new Set(ids)].map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
-    return new Map(students.map((s) => [s.studentId, [s.firstName, s.middleName, s.lastName].map((p) => p?.trim()).filter(Boolean).join(' ')]));
+    const students = await this.dynamoDb.batchGetItems<Student>(client, ids.map((id) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(id) })));
+    return new Map(students.map((s) => [s.studentId, s]));
+  }
+
+  /** Each rider's current photo version, chosen as the photo route chooses it; a failed read leaves the rider on initials. */
+  private async photoVersions(client: DynamoDBDocumentClient, schoolId: string, ids: string[], context: RequestContext): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < ids.length; i += PHOTO_READS_AT_ONCE) {
+      await Promise.all(ids.slice(i, i + PHOTO_READS_AT_ONCE).map(async (studentId) => {
+        try {
+          const rows = await queryEveryPage<StudentDocumentEntity>(async (startKey, limit) => {
+            const page = await this.dynamoDb.query<StudentDocumentEntity>(
+              client, context.tenantId, EntityKeyBuilder.studentDocumentPrefix(studentId), 'documentType = :photo', { ':photo': 'photo' }, undefined, limit, startKey,
+            );
+            return { items: page.items, lastEvaluatedKey: decodeKey(page.lastEvaluatedKey) };
+          });
+          const photo = rows
+            .filter((d) => d.isActive !== false && d.documentType === 'photo' && d.status === 'ready' && d.schoolId === schoolId)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+          if (photo) out.set(studentId, photo.documentId);
+        } catch {
+          this.logger.warn({ action: 'transport.my_trips_photo_unavailable', schoolId });
+        }
+      }));
+    }
+    return out;
   }
 
   private every<T>(client: DynamoDBDocumentClient, prefix: string, context: RequestContext): Promise<T[]> {
@@ -544,4 +581,8 @@ function crewRoleOf(route: TransportRoute, vehicle: TransportVehicle | null, sta
   if ((route.driverStaffId ?? vehicle?.driverStaffId) === staffId) return 'driver';
   if ((route.aideStaffId ?? vehicle?.aideStaffId) === staffId) return 'aide';
   return null;
+}
+
+function fullName(s: Pick<Student, 'firstName' | 'middleName' | 'lastName'>): string {
+  return [s.firstName, s.middleName, s.lastName].map((p) => p?.trim()).filter(Boolean).join(' ');
 }

@@ -202,6 +202,18 @@ export type StartTripDto = z.infer<typeof startTripSchema>;
 export type TripLocationsDto = z.infer<typeof tripLocationsSchema>;
 export type BoardingScansDto = z.infer<typeof boardingScansSchema>;
 
+/** One answer per scan sent, in order; `mutationId` makes a resent queue safe. */
+export const boardingScanResultSchema = z.object({
+  mutationId: z.string(),
+  studentId: z.string().optional(),
+  /** `recorded` wrote the time; `kept` means an earlier boarding (or a later drop) was already there. */
+  result: z.enum(['recorded', 'kept', 'refused']),
+  code: z.string().optional(),
+});
+export type BoardingScanResultDto = z.infer<typeof boardingScanResultSchema>;
+export const boardingScansResponseSchema = z.object({ results: z.array(boardingScanResultSchema) });
+export type BoardingScansResponseDto = z.infer<typeof boardingScansResponseSchema>;
+
 export const busConsentSchema = z.object({
   schoolId: z.string(),
   staffId: z.string(),
@@ -271,13 +283,24 @@ export const myTripSchema = z.object({
   stops: z.array(routeStopSchema),
   riders: z.array(z.object({
     studentId: z.string(),
+    /** The full name for the driver; the first name only for a bus aide. */
     name: z.string(),
+    /** The student's current grade level, from the student record. */
+    gradeLevel: z.string().optional(),
+    /** The current photo's version, for `GET /academics/students/{id}/photo?v=`; absent when no photo is on file. */
+    photoVersion: z.string().optional(),
     pickupStopId: z.string(),
     dropStopId: z.string(),
   })),
   trip: tripViewSchema.nullable(),
-  /** On the running trip: when each rider got on and off. */
-  rides: z.array(z.object({ studentId: z.string(), boardedAt: z.string().optional(), droppedAt: z.string().optional() })),
+  /** On the running trip only: when each rider got on and off, tagged with that trip's id and direction. */
+  rides: z.array(z.object({
+    tripId: z.string(),
+    direction: z.enum(BUS_TRIP_DIRECTIONS),
+    studentId: z.string(),
+    boardedAt: z.string().optional(),
+    droppedAt: z.string().optional(),
+  })),
 });
 export type MyTripDto = z.infer<typeof myTripSchema>;
 export const myTripsResponseSchema = z.object({ items: z.array(myTripSchema) });

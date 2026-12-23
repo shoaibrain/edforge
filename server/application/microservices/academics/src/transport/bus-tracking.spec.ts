@@ -450,7 +450,7 @@ describe('bus aides (#2403)', () => {
     const vehicles = [{ vehicleId: VEHICLE, label: 'Bus 1' }, { vehicleId: VEHICLE2, label: 'Bus 2', aideStaffId: AIDE }];
     const { service } = build({
       [BusKeys.live(SCHOOL, ROUTE)]: live({ latitude: 28.97, longitude: 80.19, recordedAt: secondsAgo(20) }),
-      [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Ashley', lastName: 'Greene', guardians: [{ phone: 'x' }] },
+      [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Ashley', lastName: 'Greene', currentGradeLevel: '7', guardians: [{ phone: 'x' }] },
       [`STUDENT#${STUDENT2}`]: { studentId: STUDENT2, firstName: 'Ryan', lastName: 'Miller' },
     }, {
       staffId: AIDE,
@@ -462,17 +462,22 @@ describe('bus aides (#2403)', () => {
           { studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' },
         ],
         [TransportKeys.riderPrefix(SCHOOL, ROUTE2)]: [],
-        [BusKeys.ridePrefix(SCHOOL, TRIP)]: [{ studentId: STUDENT, boardedAt: secondsAgo(300), ttl: 1 }],
+        [BusKeys.ridePrefix(SCHOOL, TRIP)]: [{ studentId: STUDENT, tripId: TRIP, direction: 'to_school', boardedAt: secondsAgo(300), ttl: 1 }],
+        [`STUDENT_DOCUMENT#${STUDENT}#`]: [
+          { documentId: 'old', documentType: 'photo', status: 'ready', schoolId: SCHOOL, createdAt: '2026-01-01T00:00:00Z' },
+          { documentId: 'new', documentType: 'photo', status: 'ready', schoolId: SCHOOL, createdAt: '2026-06-01T00:00:00Z' },
+          { documentId: 'scan', documentType: 'photo', status: 'scanning', schoolId: SCHOOL, createdAt: '2026-07-01T00:00:00Z' },
+        ],
       },
     });
     const { items } = await service.myTrips(SCHOOL, aideCtx);
     expect(items.map((i) => [i.routeName, i.crewRole])).toEqual([['Route A', 'aide'], ['Route B', 'aide']]);
     expect(items[0]).toMatchObject({ vehicle: { vehicleId: VEHICLE, label: 'Bus 1' }, stops, trip: { tripId: TRIP, position: { latitude: 28.97 } } });
     expect(items[0].riders).toEqual([
-      { studentId: STUDENT, name: 'Ashley Greene', pickupStopId: 'gate', dropStopId: 'gate' },
-      { studentId: STUDENT2, name: 'Ryan Miller', pickupStopId: 'chowk', dropStopId: 'gate' },
+      { studentId: STUDENT, name: 'Ashley', gradeLevel: '7', photoVersion: 'new', pickupStopId: 'gate', dropStopId: 'gate' },
+      { studentId: STUDENT2, name: 'Ryan', pickupStopId: 'chowk', dropStopId: 'gate' },
     ]);
-    expect(items[0].rides).toEqual([{ studentId: STUDENT, boardedAt: secondsAgo(300) }]);
+    expect(items[0].rides).toEqual([{ tripId: TRIP, direction: 'to_school', studentId: STUDENT, boardedAt: secondsAgo(300) }]);
     expect(items[1]).toMatchObject({ trip: null, rides: [], riders: [] });
     expect(JSON.stringify(items)).not.toMatch(/guardians|phone|fee/i);
   });
@@ -481,6 +486,10 @@ describe('bus aides (#2403)', () => {
     aidesOn();
     const { service } = build({}, { queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()] } });
     expect((await service.myTrips(SCHOOL, ctx)).items.map((i) => i.crewRole)).toEqual(['driver']);
+    const full = build({ [`STUDENT#${STUDENT}`]: { studentId: STUDENT, firstName: 'Ashley', lastName: 'Greene' } }, {
+      queryByPrefix: { [TransportKeys.routePrefix(SCHOOL)]: [route()], [TransportKeys.riderPrefix(SCHOOL, ROUTE)]: [{ studentId: STUDENT, routeId: ROUTE, pickupStopId: 'gate', dropStopId: 'gate' }] },
+    });
+    expect((await full.service.myTrips(SCHOOL, ctx)).items[0].riders[0].name).toBe('Ashley Greene');
     expect(await code(build({}, { staffId: null }).service.myTrips(SCHOOL, ctx))).toBe('TRANSPORT_NOT_STAFF');
   });
 });
