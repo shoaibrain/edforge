@@ -8,9 +8,10 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { updateAbsenceAutoNoticeSchema } from '@aibrains/shared-types';
 import { EntityKeyBuilder } from '../../common/entities/base.entity';
 import { systemSendId } from '../system/system-messages.service';
+import { guardianRecipients } from '../family-recipients';
 import {
   ABSENCE_AUTO_NOTICE, ABSENCE_CORRECTION_SOURCE, ABSENCE_NOTICE_SOURCE, AbsenceAutoNoticeHandler,
-  absenceAutoNoticeItem, familyOf, sendInstant, type AbsenceAutoNoticePayload,
+  absenceAutoNoticeItem, sendInstant, type AbsenceAutoNoticePayload,
 } from './absence-auto-notice';
 import { AbsenceNoticeScheduler } from './absence-notice-scheduler.service';
 import { AbsenceAutoNoticeSettingsService } from './absence-auto-notice-settings.service';
@@ -150,6 +151,20 @@ describe('AbsenceAutoNoticeHandler', () => {
     expect(systemMessages.send).not.toHaveBeenCalled();
   });
 
+  it('skips a student who has left and a guardian with a contact restriction', async () => {
+    flags('on');
+    const { handler, systemMessages, item } = setup({
+      days: [day(ABSENT, 'absent'), day(LATE, 'absent'), day(PRESENT, 'absent')],
+      students: [
+        student(ABSENT, 'Ethan', { status: 'withdrawn' }),
+        student(LATE, 'Mia', { status: 'graduated' }),
+        student(PRESENT, 'Noah', { guardians: [{ guardianId: 'g', userId: 'u-Noah', isPrimary: true, contactRestricted: true }] }),
+      ],
+    });
+    expect(await handler.handle(item)).toEqual({ notices: 0, corrections: 0 });
+    expect(systemMessages.send).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['the switch is off', 'off', { enabled: true, sendAt: '11:00' }],
     ['the school has not turned it on', 'on', null],
@@ -178,9 +193,9 @@ describe('AbsenceAutoNoticeHandler', () => {
   });
 });
 
-describe('familyOf', () => {
+describe('absence notice recipients (family-message rule)', () => {
   it('is the guardians with the app, never a restricted contact', () => {
-    expect(familyOf({ guardians: [
+    expect(guardianRecipients({ guardians: [
       { userId: 'b', contactRestricted: false }, { userId: 'a' }, { userId: 'c', contactRestricted: true }, {},
     ] as never })).toEqual(['guardian:a', 'guardian:b']);
   });

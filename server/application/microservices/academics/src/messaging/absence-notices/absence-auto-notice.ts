@@ -8,6 +8,7 @@ import type { Student } from '../../common/entities/student.entity';
 import type { SchoolAttendance } from '../../common/entities/school-attendance.entity';
 import { AbsenceRegister } from '../absence-register';
 import { systemSendId, type SystemMessagesService } from '../system/system-messages.service';
+import { guardianRecipients, studentIsCurrent } from '../family-recipients';
 
 export const ABSENCE_AUTO_NOTICE = 'ABSENCE_AUTO_NOTICE';
 export const ABSENCE_NOTICE_SOURCE = 'attendance.absence_notice';
@@ -102,7 +103,7 @@ export class AbsenceAutoNoticeHandler {
       this.ddb.batchGetItems<Student>(client, ids.map((id) => key(EntityKeyBuilder.student(id)))),
       this.ddb.batchGetItems<SchoolAttendance>(client, ids.map((id) => key(EntityKeyBuilder.schoolAttendance(date, id)))),
     ]);
-    const byId = new Map(students.filter((s) => s.status !== 'inactive').map((s) => [s.studentId, s]));
+    const byId = new Map(students.filter((s) => studentIsCurrent(s, schoolId)).map((s) => [s.studentId, s]));
     const status = new Map(days.filter((d) => d.schoolId === schoolId).map((d) => [d.studentId, d.status]));
     const absent = ids.filter((id) => byId.has(id) && status.get(id) === 'absent');
     const arrived = ids.filter((id) => byId.has(id) && status.get(id) === 'present');
@@ -119,7 +120,7 @@ export class AbsenceAutoNoticeHandler {
     const out: AbsenceAutoNoticeOutcome = { notices: 0, corrections: 0 };
     let failed = 0;
     const send = async (studentId: string, source: string, title: string, body: string): Promise<boolean> => {
-      const recipients = familyOf(byId.get(studentId)!);
+      const recipients = guardianRecipients(byId.get(studentId)!, schoolId);
       if (!recipients.length) return false;
       try {
         const r = await this.systemMessages.send({ tenantId }, {
@@ -143,11 +144,6 @@ export class AbsenceAutoNoticeHandler {
     this.logger.log({ action: 'absence.auto_notice.sent', ...out, held: absent.length - final.size });
     return out;
   }
-}
-
-/** The student's guardians who have the app and may be contacted. */
-export function familyOf(student: Pick<Student, 'guardians'>): string[] {
-  return [...new Set((student.guardians ?? []).filter((g) => g.userId && !g.contactRestricted).map((g) => `guardian:${g.userId}`))].sort();
 }
 
 export function absenceNoticeText(student: Pick<Student, 'firstName'>, displayDate: string): string {
