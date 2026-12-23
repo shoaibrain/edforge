@@ -2,7 +2,7 @@ import { Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { newOutboxItem, type JobRowReader, type OutboxItem } from '@app/common-utils';
+import { academicFlagOn, newOutboxItem, type JobRowReader, type OutboxItem } from '@app/common-utils';
 import type { BulkPublishResultCardsDto, BulkPublishResultCardsResponseDto } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
 import type { RequestContext } from '../common/entities/base.entity';
@@ -101,6 +101,19 @@ export interface ExamCardsPublisher {
 
 /** The schedule fired but the person who set it may no longer publish results, so nothing went out. */
 export const RESULTS_SCHEDULE_SETTER_NOT_ALLOWED = 'RESULTS_SCHEDULE_SETTER_NOT_ALLOWED';
+/** The schedule fired while `acadResultsSchedule` was off (or could not be read), so nothing went out: the switch is the emergency stop. */
+export const RESULTS_SCHEDULE_SWITCHED_OFF = 'RESULTS_SCHEDULE_SWITCHED_OFF';
+type ScheduleFailure = typeof RESULTS_SCHEDULE_SETTER_NOT_ALLOWED | typeof RESULTS_SCHEDULE_SWITCHED_OFF;
+const FAILURE_ALERT: Record<ScheduleFailure, { dedupe: string; body: string }> = {
+  [RESULTS_SCHEDULE_SETTER_NOT_ALLOWED]: {
+    dedupe: 'setter_not_allowed',
+    body: 'The exam results set to publish now were not published, because the person who set the time can no longer publish results. A leader can publish them by hand.',
+  },
+  [RESULTS_SCHEDULE_SWITCHED_OFF]: {
+    dedupe: 'switched_off',
+    body: 'The exam results set to publish now were not published, because scheduled publishing is turned off for this school. A leader can publish them by hand.',
+  },
+};
 export const RESULTS_SCHEDULE_ALERT_SOURCE = 'results.schedule_failed';
 /** School roles that may publish results on a schedule, besides TenantAdmin (`result-cards:manage`). */
 export const RESULTS_SCHEDULE_SETTER_ROLES: readonly string[] = ['Principal'];
@@ -201,6 +214,7 @@ export class ScheduledResultsPublisher {
     private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
     private readonly newId: () => string = randomUUID,
+    private readonly switchOn: (tenantId: string) => Promise<boolean> = (tenantId) => academicFlagOn('acadResultsSchedule', tenantId),
   ) {}
 
   async handle(item: OutboxItem): Promise<ScheduledResultsOutcome> {
@@ -233,6 +247,15 @@ export class ScheduledResultsPublisher {
       return 'skipped';
     }
 
+    // Turning the switch off is the emergency stop: off, or unreadable, nothing goes out.
+    let switchedOn = false;
+    try {
+      switchedOn = await this.switchOn(item.tenantId);
+    } catch (error) {
+      this.logger.warn({ action: 'results.scheduled_publish.switch_read_failed', examId: p.examId, error: error instanceof Error ? error.message : String(error) });
+    }
+    if (!switchedOn) return this.failAndTell(client, item.tenantId, key, claimId, row, at, RESULTS_SCHEDULE_SWITCHED_OFF);
+
     // The person who set the time must still be allowed to publish now; when
     // that cannot be told, nothing goes out.
     let allowed = false;
@@ -241,18 +264,7 @@ export class ScheduledResultsPublisher {
     } catch (error) {
       this.logger.warn({ action: 'results.scheduled_publish.setter_lookup_failed', examId: p.examId, error: error instanceof Error ? error.message : String(error) });
     }
-    if (!allowed) {
-      try {
-        await this.tellLeaders(item.tenantId, row, at);
-      } catch (error) {
-        // Free the claim so the retry checks again and tells them (the dedupe key sends it once).
-        await this.update(client, item.tenantId, key, 'SET claimedAt = :none', 'claimId = :claim', { ':none': '', ':claim': claimId }).catch(() => undefined);
-        throw error;
-      }
-      await this.finish(client, item.tenantId, key, claimId, 'failed', at, { errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED });
-      this.logger.warn({ action: 'results.scheduled_publish.failed', examId: p.examId, errorCode: RESULTS_SCHEDULE_SETTER_NOT_ALLOWED });
-      return 'failed';
-    }
+    if (!allowed) return this.failAndTell(client, item.tenantId, key, claimId, row, at, RESULTS_SCHEDULE_SETTER_NOT_ALLOWED);
 
     // The person who set the time is who publishes, as if they pressed publish then.
     const context = { tenantId: item.tenantId, userId: row.updatedBy, email: '', role: 'system', jwtToken: '' } as RequestContext;
@@ -276,8 +288,25 @@ export class ScheduledResultsPublisher {
     return 'published';
   }
 
+  /** Publishes nothing: tells the leaders, then marks the schedule failed with the reason. */
+  private async failAndTell(
+    client: DynamoDBDocumentClient, tenantId: string, key: string, claimId: string,
+    row: ResultsScheduleEntity, at: Date, errorCode: ScheduleFailure,
+  ): Promise<ScheduledResultsOutcome> {
+    try {
+      await this.tellLeaders(tenantId, row, at, errorCode);
+    } catch (error) {
+      // Free the claim so the retry checks again and tells them (the dedupe key sends it once).
+      await this.update(client, tenantId, key, 'SET claimedAt = :none', 'claimId = :claim', { ':none': '', ':claim': claimId }).catch(() => undefined);
+      throw error;
+    }
+    await this.finish(client, tenantId, key, claimId, 'failed', at, { errorCode });
+    this.logger.warn({ action: 'results.scheduled_publish.failed', examId: row.examId, errorCode });
+    return 'failed';
+  }
+
   /** The school's leaders, in-app: the results did not go out at the time set. */
-  private async tellLeaders(tenantId: string, row: ResultsScheduleEntity, at: Date): Promise<void> {
+  private async tellLeaders(tenantId: string, row: ResultsScheduleEntity, at: Date, reason: ScheduleFailure): Promise<void> {
     const candidates = (row.leaderUserIds ?? []).filter((u) => u !== row.updatedBy);
     const recipients = candidates.length > 0 ? await this.authority.leaderParties(tenantId, row.schoolId, candidates, at) : [];
     if (recipients.length === 0) {
@@ -287,11 +316,11 @@ export class ScheduledResultsPublisher {
     const sent = await this.messages.send({ tenantId }, {
       schoolId: row.schoolId,
       source: RESULTS_SCHEDULE_ALERT_SOURCE,
-      dedupeKey: `${row.examId}:${row.publishAt}:setter_not_allowed`,
+      dedupeKey: `${row.examId}:${row.publishAt}:${FAILURE_ALERT[reason].dedupe}`,
       category: 'general',
       recipients,
       title: 'Scheduled results were not published',
-      body: 'The exam results set to publish now were not published, because the person who set the time can no longer publish results. A leader can publish them by hand.',
+      body: FAILURE_ALERT[reason].body,
       channels: ['in_app'],
     });
     this.logger.log({ action: 'results.scheduled_publish.leaders_told', examId: row.examId, recipients: recipients.length, status: sent.status });

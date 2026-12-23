@@ -141,6 +141,6 @@ The "warn" and "on" columns describe what each mode does.
 
 ### F. `acadResultsSchedule` off after on (#2381)
 
-- A time already set still fires at off, as scheduled classwork does (note D). Cancel it first if it should not.
+- Off is the emergency stop: a time already set does not publish while the switch is off (or cannot be read). At that time the schedule is marked failed with RESULTS_SCHEDULE_SWITCHED_OFF and the school's leaders get an in-app message; they can publish by hand. This differs from scheduled classwork (note D).
 - Cancelling and reading the schedule work at off; setting or changing a time does not.
 - Published result cards stay published: publishing is one-way.

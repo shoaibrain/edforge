@@ -15,6 +15,7 @@ import {
   IdentityTableScheduleAuthority,
   PUBLISH_SCHEDULED_RESULTS,
   RESULTS_SCHEDULE_SETTER_NOT_ALLOWED,
+  RESULTS_SCHEDULE_SWITCHED_OFF,
   ScheduledResultsPublisher,
   resultsScheduleKey,
 } from './results-schedule';
@@ -533,5 +534,64 @@ describe('the setter is checked again when the time comes (#2381)', () => {
     expect(messages.send).not.toHaveBeenCalled();
     expect(events.publishResultPublished).not.toHaveBeenCalled();
     expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.errorCode).toBe(RESULTS_SCHEDULE_SETTER_NOT_ALLOWED);
+  });
+});
+
+describe('the switch is the emergency stop at fire time (#2381)', () => {
+  it('switched off after the time was set: nothing is published, the schedule is failed and the leaders are told', async () => {
+    const { table, schedules, publisher, events, handoff, messages, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadResultsSchedule: 'off' } });
+    at('2027-03-01T09:01:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('failed');
+
+    expect(table.cards().filter((c) => c.status === 'published').map((c) => c.cardId)).toEqual(['c']);
+    expect(events.publishResultPublished).not.toHaveBeenCalled();
+    expect(handoff.handleResultPublished).not.toHaveBeenCalled();
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ status: 'failed', errorCode: RESULTS_SCHEDULE_SWITCHED_OFF, firedAt: '2027-03-01T09:01:00.000Z' });
+    await expect(schedules.get(SCHOOL, EXAM, ctx)).resolves.toMatchObject({ status: 'failed', errorCode: RESULTS_SCHEDULE_SWITCHED_OFF });
+    expect(messages.send).toHaveBeenCalledTimes(1);
+    expect(messages.send).toHaveBeenCalledWith({ tenantId: TENANT }, expect.objectContaining({
+      schoolId: SCHOOL, source: 'results.schedule_failed', channels: ['in_app'],
+      recipients: ['staff:staff-vp1'], dedupeKey: `${EXAM}:${AT}:switched_off`,
+      body: expect.stringContaining('scheduled publishing is turned off'),
+    }));
+    await expect(publisher.handle(due()[0] ?? table.outbox()[0])).resolves.toBe('skipped');
+    expect(messages.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('the switch is unset at fire time: reads as off, nothing is published', async () => {
+    const { table, schedules, publisher, events, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    process.env.CORE_FLAGS_JSON = '{}';
+    at('2027-03-01T09:00:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('failed');
+    expect(events.publishResultPublished).not.toHaveBeenCalled();
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.errorCode).toBe(RESULTS_SCHEDULE_SWITCHED_OFF);
+  });
+
+  it('the switch cannot be read: nothing is published, the schedule is failed and the leaders are told', async () => {
+    const { table, cards, messages, readIdentity, schedules, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    const publishExamCards = jest.spyOn(cards, 'publishExamCards');
+    const clock = new Date('2027-03-01T09:00:00.000Z');
+    const ids = ['claim-x'];
+    const unreadable = new ScheduledResultsPublisher(table as never, cards, new IdentityTableScheduleAuthority(readIdentity), messages,
+      () => clock, () => ids.shift()!, async () => { throw new Error('flags unavailable'); });
+    at(clock.toISOString());
+    await expect(unreadable.handle(due()[0])).resolves.toBe('failed');
+    expect(publishExamCards).not.toHaveBeenCalled();
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))).toMatchObject({ status: 'failed', errorCode: RESULTS_SCHEDULE_SWITCHED_OFF });
+    expect(messages.send).toHaveBeenCalledWith({ tenantId: TENANT }, expect.objectContaining({ recipients: ['staff:staff-vp1'], dedupeKey: `${EXAM}:${AT}:switched_off` }));
+  });
+
+  it('a switch turned off and back on before the time still publishes', async () => {
+    const { table, schedules, publisher, due, at } = setup();
+    await schedules.set(SCHOOL, EXAM, { publishAt: AT }, ctx, T0);
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadResultsSchedule: 'off' } });
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadResultsSchedule: 'on' } });
+    at('2027-03-01T09:00:00.000Z');
+    await expect(publisher.handle(due()[0])).resolves.toBe('published');
+    expect(table.row(resultsScheduleKey(SCHOOL, EXAM))!.status).toBe('published');
   });
 });

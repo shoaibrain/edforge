@@ -28,8 +28,8 @@ const OPEN: ReadonlyArray<ResultsScheduleEntity['status']> = ['scheduled', 'canc
  * #2381 — set, change and cancel the time an exam's results publish on their
  * own. Behind `acadResultsSchedule` (off by default): off, setting or changing
  * a time is refused, while reading and cancelling still work so a schedule
- * set before the switch went off can be seen and stopped. A schedule already
- * queued still fires at off, as scheduled classwork does.
+ * set before the switch went off can be seen and stopped. Off is also the
+ * emergency stop: a schedule that comes due while it is off publishes nothing.
  */
 @Injectable()
 export class ResultsScheduleService {
