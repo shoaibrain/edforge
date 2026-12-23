@@ -12,6 +12,11 @@ export function studentIsCurrent(student: FamilyStudent, schoolId?: string): boo
   return !schoolId || !student.primarySchoolId || student.primarySchoolId === schoolId;
 }
 
+/** Whether this guardian may be messaged: linked to a login and without a custody or no-contact restriction. */
+export function guardianMayReceive(g: Pick<Guardian, 'userId' | 'contactRestricted'>): g is Pick<Guardian, 'contactRestricted'> & { userId: string } {
+  return !!g.userId && !g.contactRestricted;
+}
+
 /**
  * The one rule for who in a family may get a school message about a student:
  * only while the student is still at the school, each guardian linked to a
@@ -22,7 +27,7 @@ export function familyRecipients(students: Iterable<FamilyStudent>, opts: { incl
   const out = new Set<string>();
   for (const s of students) {
     if (!studentIsCurrent(s, opts.schoolId)) continue;
-    for (const g of s.guardians ?? []) if (g.userId && !g.contactRestricted) out.add(`guardian:${g.userId}`);
+    for (const g of s.guardians ?? []) if (guardianMayReceive(g)) out.add(`guardian:${g.userId}`);
     if (opts.includeStudent && s.portalUserId && s.studentId) out.add(`student:${s.studentId}`);
   }
   return [...out].sort();
