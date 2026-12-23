@@ -17,6 +17,21 @@ import { buildAuditPut } from '../common/entities/finance-ledger-audit.entity';
 import { AuditLoggerService, AuditAction } from '@app/logger';
 import type { RefundRequest, CreateRefundRequestDto } from '@aibrains/shared-types';
 
+function assertRefundRequestShape(dto: CreateRefundRequestDto): void {
+  const problem = !dto.bills
+    ? (!dto.invoiceId || dto.amount === undefined ? 'Name the bill and the amount, or send bills.' : null)
+    : dto.invoiceId
+      ? 'Send either invoiceId or bills, not both.'
+      : !dto.returnMethod
+        ? 'Say how the money goes back.'
+        : new Set(dto.bills.map(b => b.invoiceId)).size !== dto.bills.length
+          ? 'Each bill appears once.'
+          : dto.amount !== undefined && cmpMoney(dto.amount, sumMoney(dto.bills, b => b.amount)) !== 0
+            ? 'The amount must equal the bills added up.'
+            : null;
+  if (problem) throw new BadRequestException({ code: FinanceErrors.REFUND_REQUEST_SHAPE_INVALID, message: problem });
+}
+
 @Injectable()
 export class RefundsService {
   private readonly logger = new Logger(RefundsService.name);
@@ -66,6 +81,7 @@ export class RefundsService {
       throw new NotFoundException({ code: FinanceErrors.FEATURE_DISABLED, message: 'Cannot find resource', params: { flag: 'finMoneyApprovals' } });
     }
     if (standing) assertMayAsk(standing, 'refund');
+    assertRefundRequestShape(dto);
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
     const amount = dto.bills ? sumMoney(dto.bills, b => b.amount) : (dto.amount as number);
     const invoiceId = dto.bills ? dto.bills[0].invoiceId : (dto.invoiceId as string);

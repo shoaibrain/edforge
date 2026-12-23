@@ -52,39 +52,22 @@ export const refundRequestResponseSchema = z.object({
 
 export type RefundRequest = z.infer<typeof refundRequestResponseSchema>;
 
-const cents = (n: number) => Math.round(n * 100);
-
 /**
  * Either one bill (`invoiceId` + `amount`) or several (`bills`, #2363). With
- * `bills`, `returnMethod` is required and `amount`, when sent, must equal the
- * bills' sum. `bills` and `returnMethod` need the school's finMoneyApprovals
+ * `bills`, `returnMethod` is required, each bill appears once, and `amount`,
+ * when sent, must equal the bills' sum; the finance service refuses any other
+ * mix with 400. `bills` and `returnMethod` need the school's finMoneyApprovals
  * switch. A resend with the same `idempotencyKey` returns the first request.
  */
-export const createRefundRequestSchema = z
-  .object({
-    paymentId: uuidSchema,
-    invoiceId: uuidSchema.optional(),
-    amount: moneyAmount().optional(),
-    bills: z.array(refundBillSchema).min(1).max(20).optional(),
-    returnMethod: refundReturnMethodEnum.optional(),
-    reason: z.string().min(1).max(500),
-    idempotencyKey: uuidSchema.optional(),
-  })
-  .superRefine((v, ctx) => {
-    if (!v.bills) {
-      if (!v.invoiceId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['invoiceId'], message: 'Name the bill, or send bills' });
-      if (v.amount === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['amount'], message: 'Give the amount, or send bills' });
-      return;
-    }
-    if (v.invoiceId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['invoiceId'], message: 'Send either invoiceId or bills' });
-    if (!v.returnMethod) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['returnMethod'], message: 'Say how the money goes back' });
-    const ids = v.bills.map((b) => b.invoiceId);
-    if (new Set(ids).size !== ids.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['bills'], message: 'Each bill appears once' });
-    const sum = v.bills.reduce((t, b) => t + cents(b.amount), 0);
-    if (v.amount !== undefined && cents(v.amount) !== sum) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['amount'], message: 'The amount must equal the bills added up' });
-    }
-  });
+export const createRefundRequestSchema = z.object({
+  paymentId: uuidSchema,
+  invoiceId: uuidSchema.optional(),
+  amount: moneyAmount().optional(),
+  bills: z.array(refundBillSchema).min(1).max(20).optional(),
+  returnMethod: refundReturnMethodEnum.optional(),
+  reason: z.string().min(1).max(500),
+  idempotencyKey: uuidSchema.optional(),
+});
 
 export type CreateRefundRequestDto = z.infer<typeof createRefundRequestSchema>;
 

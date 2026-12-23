@@ -232,6 +232,8 @@ export const FinanceErrors = {
   REFUND_REQUEST_PAYMENT_NOT_REFUNDED: 'REFUND_REQUEST_PAYMENT_NOT_REFUNDED',
   // #2363 — one bill on a refund request asks more than that bill can still give back.
   REFUND_REQUEST_BILL_EXCEEDS: 'REFUND_REQUEST_BILL_EXCEEDS',
+  // #2363 — a refund request names one bill (invoiceId + amount) or several (bills + returnMethod), never a mix.
+  REFUND_REQUEST_SHAPE_INVALID: 'REFUND_REQUEST_SHAPE_INVALID',
   // #2363 — refund legs named for a payment do not match its bills or add up to the refund.
   PAYMENT_REFUND_LEGS_INVALID: 'PAYMENT_REFUND_LEGS_INVALID',
   // FIN-7.1 — the user who asked for a refund cannot approve it.

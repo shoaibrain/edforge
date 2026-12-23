@@ -103,6 +103,18 @@ describe('RefundsService.create with several bills (#2363)', () => {
     expect(a.id).not.toBe(b.id);
   });
 
+  it.each([
+    ['no bill at all', { bills: undefined, returnMethod: undefined }],
+    ['one bill and several', { invoiceId: 'inv-1' }],
+    ['no return method', { returnMethod: undefined }],
+    ['the same bill twice', { bills: [{ invoiceId: 'inv-1', amount: 100 }, { invoiceId: 'inv-1', amount: 100 }] }],
+    ['an amount that is not the bills added up', { amount: 499 }],
+  ])('refuses %s', async (_what, over) => {
+    const { service, dynamoDBClient } = build();
+    await expect(service.create(SCHOOL, ask(over), ctx())).rejects.toMatchObject({ response: { code: FinanceErrors.REFUND_REQUEST_SHAPE_INVALID } });
+    expect(dynamoDBClient.putItemWithAudit).not.toHaveBeenCalled();
+  });
+
   it('while the switch is off, several bills and a return method are not offered', async () => {
     const { service } = build({ flag: false });
     await expect(service.create(SCHOOL, ask(), ctx())).rejects.toMatchObject({ response: { code: FinanceErrors.FEATURE_DISABLED } });
