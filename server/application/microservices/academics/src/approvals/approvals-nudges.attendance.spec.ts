@@ -73,6 +73,7 @@ describe('ApprovalsNudgesService.nudgeAttendance (#2420)', () => {
     ['a nurse', { role: 'Nurse' }],
     ['other staff', { role: 'Staff' }],
     ['a school scope with no role', { role: '' }],
+    ['a principal role on a section scope', { scope: 'section', role: 'Principal' }],
   ])('403 NUDGE_LEADER_ONLY for %s, with nothing read or sent', async (_n, o) => {
     const { svc, attendance, messages, audit } = make(o);
     await expect(svc.nudgeAttendance(body(), ctx())).rejects.toMatchObject({ status: 403, response: { code: 'NUDGE_LEADER_ONLY' } });
