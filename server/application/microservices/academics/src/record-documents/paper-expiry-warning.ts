@@ -1,6 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { academicFlagOn, newOutboxItem, zonedMidnightUtc, type OutboxItem } from '@app/common-utils';
 import { DOCUMENT_TYPE_CATALOG, type DocumentActorRole, type DocumentTypeId, type DocumentTypeRule } from '@aibrains/shared-types';
 import type { DynamoDBClientService } from '../common/services/dynamodb-client.service';
@@ -109,23 +108,25 @@ export function paperExpiryItems(
 /** The tenant's staff rows as they stand now, role fields only. */
 export type StaffRolesRead = (tenantId: string) => Promise<StaffRoleRow[]>;
 
+/** The fields read from each staff row: roles only, never names or contacts. */
+export const STAFF_ROLE_PROJECTION = 'staffId, #r, employmentStatus, primarySchoolId, schoolAssignments';
+
 /**
- * Reads identity's staff rows on the tenant's partition (main table, no index;
- * the academics role holds dynamodb:Query on it for this). Only the role
- * fields are projected, never names or contacts.
+ * Reads identity's staff rows on the tenant's partition (main table, no index)
+ * through a session tagged with the outbox item's tenant, so IAM holds the
+ * read to that tenant (`applyAcademicsIdentityStaffReadGrant`).
  */
-function defaultStaffRolesRead(): StaffRolesRead {
-  let doc: DynamoDBDocumentClient | undefined;
+export function identityStaffRoles(ddb: Pick<DynamoDBClientService, 'getClientForJob'>): StaffRolesRead {
   return async (tenantId) => {
-    doc ??= DynamoDBDocumentClient.from(new DynamoDBClient({ region: process.env.AWS_REGION, maxAttempts: 2 }));
+    const client = await ddb.getClientForJob(tenantId);
     const rows: StaffRoleRow[] = [];
     let start: Record<string, unknown> | undefined;
     do {
-      const out = await doc.send(new QueryCommand({
+      const out = await client.send(new QueryCommand({
         TableName: process.env.IDENTITY_TABLE_NAME || 'edforge-identity-basic',
         KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)',
         FilterExpression: 'entityType = :e',
-        ProjectionExpression: 'staffId, #r, employmentStatus, primarySchoolId, schoolAssignments',
+        ProjectionExpression: STAFF_ROLE_PROJECTION,
         ExpressionAttributeNames: { '#r': 'role' },
         ExpressionAttributeValues: { ':t': tenantId, ':p': 'STAFF#', ':e': 'STAFF' },
         ExclusiveStartKey: start,
@@ -163,10 +164,10 @@ export class PaperExpiryWarningHandler {
   private readonly logger = new Logger(PaperExpiryWarningHandler.name);
 
   constructor(
-    private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query'>,
+    private readonly ddb: Pick<DynamoDBClientService, 'getSystemClient' | 'getItem' | 'query' | 'getClientForJob'>,
     private readonly messages: Pick<SystemMessagesService, 'send'>,
     private readonly now: () => Date = () => new Date(),
-    private readonly staffRoles: StaffRolesRead = defaultStaffRolesRead(),
+    private readonly staffRoles: StaffRolesRead = identityStaffRoles(ddb),
   ) {}
 
   /** Who manages the kind at the school today; the ids kept at add time only when that read fails. */

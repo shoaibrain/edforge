@@ -6,7 +6,7 @@
 import 'reflect-metadata';
 import { localIsoDate } from '@app/common-utils';
 import { RecordDocumentsService, recordDocumentKey } from './record-documents.service';
-import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler, paperExpiryItems, paperManagers, type PaperExpiryPayload } from './paper-expiry-warning';
+import { PAPER_EXPIRY_WARNING, PaperExpiryWarningHandler, identityStaffRoles, paperExpiryItems, paperManagers, type PaperExpiryPayload } from './paper-expiry-warning';
 
 const SCHOOL = 'aaaaaaaa-0000-4000-8000-000000000001';
 const STAFF = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -37,6 +37,38 @@ describe('paperManagers', () => {
     expect(paperManagers('agreement', SCHOOL, ROSTER as any)).toEqual([PRINCIPAL]);
     const assigned = staffRow('bbbbbbbb-0000-4000-8000-000000000007', 'teacher', { primarySchoolId: 'other-school', schoolAssignments: [{ schoolId: SCHOOL, isPrimary: false, role: 'principal' }] });
     expect(paperManagers('agreement', SCHOOL, [assigned] as any)).toEqual([assigned.staffId]);
+  });
+
+  it('a principal at another school does not manage papers here, whatever their role at this school', () => {
+    const elsewhere = staffRow('bbbbbbbb-0000-4000-8000-000000000009', 'teacher', {
+      schoolAssignments: [{ schoolId: 'other-school', isPrimary: false, role: 'principal' }, { schoolId: SCHOOL, isPrimary: true, role: 'teacher' }],
+    });
+    expect(paperManagers('agreement', SCHOOL, [elsewhere] as any)).toEqual([]);
+    expect(paperManagers('agreement', 'other-school', [elsewhere] as any)).toEqual([elsewhere.staffId]);
+  });
+});
+
+describe('identityStaffRoles', () => {
+  it('reads every page of staff rows through the tenant session, projecting the role fields only', async () => {
+    const sent: any[] = [];
+    const pages = [
+      { Items: [{ staffId: PRINCIPAL, role: 'principal' }], LastEvaluatedKey: { tenantId: 't', entityKey: 'STAFF#x' } },
+      { Items: [{ staffId: VP, role: 'vice_principal' }] },
+    ];
+    const client = { send: jest.fn(async (cmd: any) => { sent.push(cmd.input ?? cmd.params); return pages[sent.length - 1]; }) };
+    const ddb = { getClientForJob: jest.fn().mockResolvedValue(client) };
+    const rows = await identityStaffRoles(ddb as any)('t');
+    expect(ddb.getClientForJob).toHaveBeenCalledWith('t');
+    expect(rows.map((r) => r.staffId)).toEqual([PRINCIPAL, VP]);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].ExclusiveStartKey).toEqual(pages[0].LastEvaluatedKey);
+    for (const input of sent) {
+      expect(input).toMatchObject({ KeyConditionExpression: 'tenantId = :t AND begins_with(entityKey, :p)', FilterExpression: 'entityType = :e' });
+      expect(input.ExpressionAttributeValues).toEqual({ ':t': 't', ':p': 'STAFF#', ':e': 'STAFF' });
+      expect(input.IndexName).toBeUndefined();
+      const fields = String(input.ProjectionExpression).split(',').map((f: string) => input.ExpressionAttributeNames?.[f.trim()] ?? f.trim());
+      expect(fields.sort()).toEqual(['employmentStatus', 'primarySchoolId', 'role', 'schoolAssignments', 'staffId']);
+    }
   });
 });
 
