@@ -3,10 +3,10 @@
  * reads, and puts, updates, condition checks and transactions with the
  * condition expressions the exam score and score sheet code writes.
  */
-import { ExamScoresService } from '../exam-scores.service';
-import { ScoreSheetsService } from './score-sheets.service';
-import { AcademicAuditService } from '../../common/services/academic-audit.service';
-import type { RequestContext } from '../../common/entities/base.entity';
+import { ExamScoresService } from '../../exam-scores.service';
+import { ScoreSheetsService } from '../score-sheets.service';
+import { AcademicAuditService } from '../../../common/services/academic-audit.service';
+import type { RequestContext } from '../../../common/entities/base.entity';
 
 type Item = Record<string, any>;
 const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));

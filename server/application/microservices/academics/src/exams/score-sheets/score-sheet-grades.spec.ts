@@ -10,7 +10,7 @@ import type { LetterGradeEntryDto } from '@aibrains/shared-types';
 import { TermAggregationService } from '../../results/term-aggregation.service';
 import type { GradingPolicyEntity } from '../../common/entities/grading-policy.entity';
 import type { Enrollment } from '../../common/entities/enrollment.entity';
-import { EXAM, FakeTable, MATH, S, SCI, build, ctx, enrollmentOf, flags, seedSchool, students } from './score-sheets.test-kit';
+import { EXAM, FakeTable, MATH, S, SCI, build, ctx, enrollmentOf, flags, seedSchool, students } from './__tests__/score-sheets.test-kit';
 
 const PABSON: LetterGradeEntryDto[] = [
   { letter: 'A+', minPercentage: 90, maxPercentage: 100, gpaPoints: 4.0, isPassing: true },

@@ -4,7 +4,7 @@
  * requests and mark history. Behind acadScoreSheets.
  */
 import { ConflictException, ForbiddenException, NotFoundException, BadRequestException } from '@nestjs/common';
-import { EXAM, FakeTable, MATH, S, SCI, SEC_A, SEC_B, build, ctx, enrollmentOf, flags, seedSchool, users, type Actor } from './score-sheets.test-kit';
+import { EXAM, FakeTable, MATH, S, SCI, SEC_A, SEC_B, build, ctx, enrollmentOf, flags, seedSchool, users, type Actor } from './__tests__/score-sheets.test-kit';
 import { ScoreSheetKeys } from './score-sheet.entity';
 
 let table: FakeTable;

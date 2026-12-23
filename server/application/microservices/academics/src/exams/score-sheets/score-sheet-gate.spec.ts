@@ -5,7 +5,7 @@
  * history row. With acadScoreSheets off nothing of this applies.
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { EXAM, FakeTable, MATH, S, SCI, SEC_A, build, ctx, enrollmentOf, flags, seedSchool, users } from './score-sheets.test-kit';
+import { EXAM, FakeTable, MATH, S, SCI, SEC_A, build, ctx, enrollmentOf, flags, seedSchool, users } from './__tests__/score-sheets.test-kit';
 import { ScoreSheetKeys } from './score-sheet.entity';
 
 let table: FakeTable;
