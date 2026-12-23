@@ -29,12 +29,14 @@ import { ChildTeachersService } from './conversations/child-teachers.service';
 import { WhatsappQueueController } from './whatsapp/whatsapp-queue.controller';
 import { WhatsappQueueService } from './whatsapp/whatsapp-queue.service';
 import { WhatsappQueueFlagGuard } from './whatsapp/whatsapp-queue-flag.guard';
+import { AbsenceAutoNoticeController } from './absence-notices/absence-auto-notice.controller';
+import { AbsenceAutoNoticeSettingsService } from './absence-notices/absence-auto-notice-settings.service';
 
 /** ACAD-S9 (#1251) — messaging. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [MessagesController, GuardianMessagesController, SystemInboxController, MessagePrefsController, ConversationsController, WhatsappQueueController],
-  providers: [WhatsappQueueService, WhatsappQueueFlagGuard, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
+  controllers: [MessagesController, GuardianMessagesController, SystemInboxController, MessagePrefsController, ConversationsController, WhatsappQueueController, AbsenceAutoNoticeController],
+  providers: [AbsenceAutoNoticeSettingsService, WhatsappQueueService, WhatsappQueueFlagGuard, { provide: AcademicFileStorageService, useFactory: () => new AcademicFileStorageService() }, ConversationsService, ChildTeachersService, ConversationsFlagGuard, MessagePrefsService, MessagePrefsFlagGuard, SystemMessagesService, SystemInboxService, SystemMessagesFlagGuard, StaffMessagesService, AbsenceTextsService, SmsWalletService, DynamoDBClientService, AcademicAuditService, DataScopeService, IdentityClientService, PermissionGuard, AcademicAggregatesStaffOnlyGuard, AbsenceTextsFlagGuard],
   // #1798 — other modules (Today nudges, bus alerts) send through it.
   exports: [SystemMessagesService],
 })

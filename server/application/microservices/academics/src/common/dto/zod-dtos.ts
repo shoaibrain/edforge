@@ -639,3 +639,4 @@ export class ApprovalNudgeRequestDtoZ extends createZodDto(sharedTypes.approvalN
 export class LessonSchoolQueryDtoZ extends createZodDto(sharedTypes.lessonSchoolQuerySchema) {}
 export class CreateLessonDtoZ extends createZodDto(sharedTypes.createLessonSchema) {}
 export class UpdateLessonDtoZ extends createZodDto(sharedTypes.updateLessonSchema) {}
+export class UpdateAbsenceAutoNoticeDtoZ extends createZodDto(sharedTypes.updateAbsenceAutoNoticeSchema) {}

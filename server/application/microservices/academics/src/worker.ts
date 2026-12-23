@@ -21,6 +21,7 @@ import { AccessExpiryHandler, GUARDIAN_ACCESS_EXPIRY, PORTAL_ACCESS_CHANGED, Por
 import { GradeLetterRederiver, REDERIVE_GRADE_LETTERS } from './grades/letter-rederive';
 import { PUBLISH_SCHEDULED_CLASSWORK, ScheduledClassworkPublisher } from './classwork/scheduled-publish';
 import { INQUIRY_FOLLOW_UP, InquiryFollowUpHandler } from './inquiries/inquiry-follow-up';
+import { ABSENCE_AUTO_NOTICE, AbsenceAutoNoticeHandler } from './messaging/absence-notices/absence-auto-notice';
 import { SystemInboxAdapter } from './messaging/system/system-messages.service';
 import { PushAdapter } from './messaging/push/push-adapter';
 import { ABSENCE_WHATSAPP_QUEUE, AbsenceWhatsappHandler } from './messaging/absence-whatsapp';
@@ -206,6 +207,7 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
   const absenceWhatsapp = new AbsenceWhatsappHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   const noticeGoLive = new NoticeGoLiveHandler(ddb, app.get(NoticeAnnouncerService, { strict: false }));
   const inquiryFollowUp = new InquiryFollowUpHandler(ddb, app.get(SystemMessagesService, { strict: false }));
+  const absenceAutoNotice = new AbsenceAutoNoticeHandler(ddb, app.get(SystemMessagesService, { strict: false }));
   return {
     [PROVISION_GUARDIAN_PORTAL]: async (item) => {
       await provisioner.handle(item);
@@ -237,6 +239,10 @@ export function productionOutboxHandlers(app: INestApplicationContext): Record<s
       await noticeGoLive.handle(item);
     },
     // #1938 — the assigned staff member is reminded on an inquiry's follow-up day.
+    // #2498 — at the school's send time, families of students still absent are told; a late arrival gets a correction.
+    [ABSENCE_AUTO_NOTICE]: async (item) => {
+      await absenceAutoNotice.handle(item);
+    },
     [INQUIRY_FOLLOW_UP]: async (item) => {
       await inquiryFollowUp.handle(item);
     },
