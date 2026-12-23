@@ -109,6 +109,8 @@ export type EntityType =
   | 'NOTICE_AUDIENCE'
   // #2369 — a notice's reminder to non-readers, one per school day
   | 'NOTICE_REMIND'
+  // #2421 — when one person was last reminded about a notice or a form
+  | 'REMINDED_PARTY'
   // #1779 — a lesson planned for a classroom, marked covered when taught
   | 'LESSON'
   // Sprint A.3 — Exam Subsystem
@@ -738,6 +740,11 @@ export const EntityKeyBuilder = {
   noticeRemind: (schoolId: string, noticeId: string, date: string): string => {
     warnIfMissing('noticeRemind', { schoolId, noticeId, date });
     return `NOTICE_REMIND#${schoolId}#${noticeId}#${date}`;
+  },
+  // #2421 — when one person was last reminded about a notice or a form
+  remindedParty: (kind: 'notice' | 'form', schoolId: string, refId: string, party: string): string => {
+    warnIfMissing('remindedParty', { kind, schoolId, refId, party });
+    return `REMINDED#${kind}#${schoolId}#${refId}#${party}`;
   },
   lesson: (schoolId: string, sectionId: string, lessonId: string): string => {
     warnIfMissing('lesson', { schoolId, sectionId, lessonId });

@@ -38,7 +38,7 @@ const students = [
 
 function setup(scope: DataScope, opts: {
   stored?: NoticeEntity | null; reads?: unknown[]; remindRow?: unknown; staff?: unknown[]; staffFails?: boolean;
-  enrolments?: Record<string, unknown[]>; sendStatus?: string; commitError?: Error;
+  enrolments?: Record<string, unknown[]>; sendStatus?: string; commitError?: Error; reminded?: Array<{ party: string; remindedOn: string }>;
 } = {}) {
   const ddb = {
     getClient: jest.fn().mockResolvedValue({}),
@@ -54,6 +54,10 @@ function setup(scope: DataScope, opts: {
       return { items: [] };
     }),
     queryGSI: jest.fn().mockResolvedValue({ items: students }),
+    batchGetItems: jest.fn(async (_c: unknown, keys: Array<{ entityKey: string }>) => (opts.reminded ?? [])
+      .map((r) => ({ entityType: 'REMINDED_PARTY', entityKey: `REMINDED#notice#${SCHOOL}#${NOTICE}#${r.party}`, ...r }))
+      .filter((r) => keys.some((k) => k.entityKey === r.entityKey))),
+    batchWriteItems: jest.fn().mockResolvedValue(undefined),
   };
   const dataScope = { resolveScope: jest.fn().mockResolvedValue(scope) };
   const identity = {
@@ -204,5 +208,69 @@ describe('NoticeReadersService (#2369)', () => {
       await expect(svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).rejects.toMatchObject({ response: { code: 'NOTICE_NOT_LIVE' } });
       expect(systemMessages.send).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('NoticeReadersService remind, one per person a day (#2421)', () => {
+  beforeEach(() => {
+    process.env.CORE_FLAGS_JSON = JSON.stringify({ academics: { acadNotices: 'on', acadNoticeReaders: 'on', acadFormRemind: 'on' } });
+  });
+  afterEach(() => {
+    delete process.env.CORE_FLAGS_JSON;
+  });
+
+  const reads = [read(uid(1), '2026-12-17T08:00:00.000Z'), read(uid(2), '2026-12-17T09:00:00.000Z', '2026-12-17T09:01:00.000Z')];
+
+  it('reminds who has not read and, when the notice asks for it, who has not acknowledged', async () => {
+    const { svc, systemMessages, ddb, audit } = setup(principal, { reads });
+    expect(await svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).toEqual({ status: 'sent', date: '2026-12-18', count: 2, sent: 2, skipped: 0 });
+    expect(systemMessages.send).toHaveBeenCalledTimes(1);
+    expect(systemMessages.send.mock.calls[0][1]).toMatchObject({
+      source: 'notices.reminder', category: 'notice', recipients: [`guardian:${uid(1)}`, `student:${sid(2)}`],
+      body: 'Reminder: please read and acknowledge this notice.', link: `/notices/${NOTICE}`, channels: ['in_app', 'push'],
+    });
+    expect(ddb.batchWriteItems.mock.calls[0][1]).toHaveLength(2);
+    const [, , items, events] = audit.commit.mock.calls[0] as unknown as [unknown, unknown, Array<{ Update: { Key: { entityKey: string }; UpdateExpression: string } }>, Array<{ after: unknown }>];
+    expect(items[0].Update.Key.entityKey).toBe(`NOTICE_REMIND#${SCHOOL}#${NOTICE}#2026-12-18`);
+    expect(items[0].Update.UpdateExpression).toContain('ADD #count :c');
+    expect(events[0].after).toEqual({ date: '2026-12-18', sent: 2, skipped: 0 });
+  });
+
+  it('reminds only who has not read when the notice asks for no acknowledgement', async () => {
+    const { svc, systemMessages } = setup(principal, { reads, stored: notice({ requiresAck: false }) });
+    expect(await svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).toMatchObject({ status: 'sent', sent: 1, skipped: 0 });
+    expect(systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`student:${sid(2)}`], body: 'Reminder: please read this notice.' });
+  });
+
+  it('skips a family reminded today, so a second call sends nothing', async () => {
+    const first = setup(principal, { reads, reminded: [{ party: `guardian:${uid(1)}`, remindedOn: '2026-12-18' }, { party: `student:${sid(2)}`, remindedOn: '2026-12-17' }] });
+    expect(await first.svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).toMatchObject({ status: 'sent', sent: 1, skipped: 1 });
+    expect(first.systemMessages.send.mock.calls[0][1].recipients).toEqual([`student:${sid(2)}`]);
+
+    const again = setup(principal, { reads, reminded: [{ party: `guardian:${uid(1)}`, remindedOn: '2026-12-18' }, { party: `student:${sid(2)}`, remindedOn: '2026-12-18' }] });
+    expect(await again.svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).toEqual({ status: 'already_sent', date: '2026-12-18', count: 0, sent: 0, skipped: 2 });
+    expect(again.systemMessages.send).not.toHaveBeenCalled();
+    expect(again.audit.commit).not.toHaveBeenCalled();
+  });
+
+  it('keeps staff on in-app only', async () => {
+    const staff = [{ staffId: sid(10), userId: uid(10), firstName: 'Sam', lastSurname: 'Lee', role: 'Teacher' }];
+    const { svc, systemMessages } = setup(principal, { stored: notice({ audience: 'staff' }), staff });
+    expect(await svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).toMatchObject({ status: 'sent', sent: 1 });
+    expect(systemMessages.send).toHaveBeenCalledTimes(1);
+    expect(systemMessages.send.mock.calls[0][1]).toMatchObject({ recipients: [`staff:${sid(10)}`], channels: ['in_app'] });
+  });
+
+  it('says nobody when everyone has read and acknowledged', async () => {
+    const all = [read(uid(1), '2026-12-17T08:00:00.000Z', '2026-12-17T08:00:00.000Z'), read(uid(2), '2026-12-17T08:00:00.000Z', '2026-12-17T08:00:00.000Z'), read(uid(3), '2026-12-17T08:00:00.000Z', '2026-12-17T08:00:00.000Z')];
+    const { svc, systemMessages } = setup(principal, { reads: all });
+    expect(await svc.remind(SCHOOL, NOTICE, ctx('Principal'), NOW)).toMatchObject({ status: 'nobody', sent: 0, skipped: 0 });
+    expect(systemMessages.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same callers: a family is refused', async () => {
+    const { svc, systemMessages } = setup(guardian);
+    await expect(svc.remind(SCHOOL, NOTICE, ctx('Parent', uid(1)), NOW)).rejects.toMatchObject({ response: { code: 'NOTICE_READERS_STAFF_ONLY' } });
+    expect(systemMessages.send).not.toHaveBeenCalled();
   });
 });
