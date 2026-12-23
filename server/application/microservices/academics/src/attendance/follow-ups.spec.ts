@@ -1,12 +1,13 @@
 /** #2393 — the counselor's follow-ups: absences over the last school days that nothing explains. */
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
-import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AttendanceService } from './attendance.service';
 import { bareAbsences, followUpItems, sortFollowUps } from './follow-ups';
 
+const mockFlagsOff = new Set<string>();
 jest.mock('@app/common-utils', () => {
   const actual = jest.requireActual<Record<string, unknown>>('@app/common-utils');
-  return { ...actual, academicFlagOn: jest.fn(async () => true), localIsoDate: () => '2026-12-23' };
+  return { ...actual, academicFlagOn: jest.fn(async (key: string) => !mockFlagsOff.has(key)), localIsoDate: () => '2026-12-23' };
 });
 
 const DAYS = ['2026-12-17', '2026-12-18', '2026-12-21', '2026-12-22', '2026-12-23'];
@@ -82,6 +83,7 @@ describe('AttendanceService.getFollowUps', () => {
   let queryGSI: jest.Mock<any>;
 
   beforeEach(() => {
+    mockFlagsOff.clear();
     send = jest.fn<any>().mockResolvedValue({ Items: [
       { entityType: 'STUDENT_LEAVE', schoolId: 'sch', studentId: 'b', fromDate: '2026-12-22', toDate: '2026-12-24', status: 'approved' },
       { entityType: 'STUDENT_LEAVE', schoolId: 'sch', studentId: 'c', fromDate: '2026-12-23', toDate: '2026-12-23', status: 'rejected' },
@@ -128,6 +130,22 @@ describe('AttendanceService.getFollowUps', () => {
     ]);
     expect(out.partial).toBeUndefined();
     expect(JSON.stringify(out)).not.toMatch(/dentist|isActive/);
+  });
+
+  it('is 404 FOLLOW_UPS_DISABLED and reads nothing while acadCounselorFollowUps is off', async () => {
+    mockFlagsOff.add('acadCounselorFollowUps');
+    const err = await (svc as AttendanceService).getFollowUps('sch', 5, { limit: 50, offset: 0 }, ctx).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotFoundException);
+    expect((err as NotFoundException).getResponse()).toMatchObject({ code: 'FOLLOW_UPS_DISABLED', meta: { flag: 'acadCounselorFollowUps' } });
+    expect(svc.dataScopeService.resolveScope).not.toHaveBeenCalled();
+    expect(svc.schoolDayRecords).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('is off for a role it would otherwise refuse too, so the switch answers first', async () => {
+    mockFlagsOff.add('acadCounselorFollowUps');
+    svc.dataScopeService.resolveScope.mockResolvedValue({ type: 'school', schoolId: 'sch', role: 'Teacher' });
+    await expect((svc as AttendanceService).getFollowUps('sch', 5, { limit: 50, offset: 0 }, ctx)).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('pages by offset', async () => {

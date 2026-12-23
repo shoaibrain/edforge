@@ -17,6 +17,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -1278,6 +1279,7 @@ export class AttendanceService {
   /**
    * #2393 — the counselor's follow-ups: students with an absence over the
    * last school days that nothing explains. Counselor and Principal only.
+   * Off (404) until `acadCounselorFollowUps` is on.
    */
   async getFollowUps(
     schoolId: string,
@@ -1285,6 +1287,9 @@ export class AttendanceService {
     page: { limit: number; offset: number },
     context: RequestContext,
   ): Promise<FollowUpsResponse> {
+    if (!(await academicFlagOn('acadCounselorFollowUps', context.tenantId))) {
+      throw new NotFoundException({ code: 'FOLLOW_UPS_DISABLED', message: 'Follow-ups are not turned on for this school', meta: { flag: 'acadCounselorFollowUps' } });
+    }
     const scope = await this.dataScopeService.resolveScope(context.userId, schoolId, context);
     if (!FOLLOW_UP_ROLES.has(scope.role ?? '')) {
       throw new ForbiddenException({ code: 'FOLLOW_UPS_NOT_ALLOWED', message: 'Follow-ups are for the counselor and the principal' });
