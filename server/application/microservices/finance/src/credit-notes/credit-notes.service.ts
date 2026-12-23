@@ -13,6 +13,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, RequestContext, decodeCursor } from '.
 import { creditNoteEntityToDto } from '../common/mappers/credit-note.mapper';
 import { FinanceErrors } from '../common/errors/finance-errors';
 import { assertConcessionApprover } from '../common/utils/concession-approver';
+import { assertActsDirectly, moneyRulesOn, moneyStanding } from '../common/utils/money-approval';
 import { cmpMoney, subMoney } from '../common/utils/money';
 import { requestHash } from '../common/utils/request-hash';
 import {
@@ -43,7 +44,11 @@ export class CreditNotesService {
     dto: CreateCreditNoteDto,
     context: RequestContext,
   ): Promise<CreditNote> {
-    await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
+    if (await moneyRulesOn(context)) {
+      assertActsDirectly(await moneyStanding(this.identityClient, schoolId, context), 'credit_note');
+    } else {
+      await assertConcessionApprover(this.identityClient, schoolId, context, 'credit_note_create');
+    }
     const client = await this.dynamoDBClient.getClient(context.tenantId, context.jwtToken);
 
     // Verify the student's billing account exists

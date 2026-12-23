@@ -36,6 +36,7 @@ import { InstalmentPlansModule } from './instalment-plans/instalment-plans.modul
 import { FinanceAuditModule } from './audit/audit.module';
 import { BulkOperationsModule } from './bulk-ops/bulk-ops.module';
 import { ApprovalsModule } from './approvals/approvals.module';
+import { MoneyRequestsModule } from './money-requests/money-requests.module';
 import { IdempotentInterceptor } from './common/interceptors/idempotent.interceptor';
 
 @Module({
@@ -64,6 +65,7 @@ import { IdempotentInterceptor } from './common/interceptors/idempotent.intercep
     FinanceAuditModule,
     BulkOperationsModule,
     ApprovalsModule,
+    MoneyRequestsModule,
   ],
   providers: [
     DynamoDBClientService,

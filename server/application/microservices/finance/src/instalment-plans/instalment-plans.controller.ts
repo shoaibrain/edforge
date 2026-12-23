@@ -7,9 +7,11 @@ import { TenantCredentials, RequirePermission } from '@app/auth';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
 import { buildRequestContext } from '../common/entities/base.entity';
-import { createInstalmentPlanSchema, type InstalmentPlanView } from '@aibrains/shared-types';
+import { agreeInstalmentPlanSchema, createInstalmentPlanSchema, type InstalmentPlanView } from '@aibrains/shared-types';
+import { FinanceFlagGuard } from '../common/flags/finance-flag.guard';
 
 class CreateInstalmentPlanDtoZ extends createZodDto(createInstalmentPlanSchema) {}
+class AgreeInstalmentPlanDtoZ extends createZodDto(agreeInstalmentPlanSchema) {}
 
 @Controller('finance/schools/:schoolId/instalment-plans')
 @UseGuards(JwtAuthGuard)
@@ -38,6 +40,20 @@ export class InstalmentPlansController {
     @Req() req: Request,
   ): Promise<InstalmentPlanView> {
     return this.plans.cancel(schoolId, planId, buildRequestContext(tenant, req, schoolId));
+  }
+
+  /** #2357 — the family's agreement starts a plan the principal approved. A parent, or finance staff recording it. */
+  @Post(':planId/agree')
+  @UseGuards(FinanceFlagGuard('finMoneyApprovals'), PermissionGuard)
+  @RequirePermission({ resource: 'billing', action: 'view', schoolIdParam: 'schoolId' })
+  async agree(
+    @Param('schoolId') schoolId: string,
+    @Param('planId') planId: string,
+    @Body() dto: AgreeInstalmentPlanDtoZ,
+    @TenantCredentials() tenant: any,
+    @Req() req: Request,
+  ): Promise<InstalmentPlanView> {
+    return this.plans.agree(schoolId, planId, dto, buildRequestContext(tenant, req, schoolId));
   }
 
   @Get()

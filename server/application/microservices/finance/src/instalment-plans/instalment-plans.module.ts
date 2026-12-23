@@ -13,5 +13,6 @@ import { FinanceStaffGuard } from '../common/guards/finance-staff.guard';
   imports: [AuthModule, HttpClientModule],
   controllers: [InstalmentPlansController],
   providers: [InstalmentPlansService, DynamoDBClientService, IdentityClientService, FinanceAuditService, PermissionGuard, FinanceStaffGuard],
+  exports: [InstalmentPlansService],
 })
 export class InstalmentPlansModule {}

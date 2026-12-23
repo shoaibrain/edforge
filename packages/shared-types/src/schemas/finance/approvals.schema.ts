@@ -5,13 +5,15 @@ import { z } from 'zod';
  * school. Each kind keeps its own record and its own approve and decline
  * routes; this read only lists them in one shape.
  *
- * Kinds with an approval step today: `refund` (status `pending_approval`) and
- * `agreement` (a draft waiting for a Principal or tenant administrator to
- * activate it). Credit notes, payment voids and instalment plans take effect
- * when an authorised person records them, so nothing of theirs waits; they
- * appear in `kinds` only once they gain an approval step.
+ * Kinds: `refund` (status `pending_approval`), `agreement` (a draft waiting
+ * to be activated) and, while `finMoneyApprovals` is on, the money requests
+ * (#2357): `credit_note`, `invoice_void`, `payment_void`, `instalment_plan`.
+ * With `finMoneyApprovals` on, only a Principal at the school approves or
+ * declines, never their own request.
  */
-export const FINANCE_APPROVAL_KINDS = ['refund', 'agreement'] as const;
+export const FINANCE_APPROVAL_KINDS = [
+  'refund', 'agreement', 'credit_note', 'invoice_void', 'payment_void', 'instalment_plan',
+] as const;
 export const financeApprovalKindSchema = z.enum(FINANCE_APPROVAL_KINDS);
 export type FinanceApprovalKind = z.infer<typeof financeApprovalKindSchema>;
 
@@ -24,10 +26,12 @@ export const financeApprovalActionSchema = z.object({
 export const financeApprovalItemSchema = z.object({
   kind: financeApprovalKindSchema,
   id: z.string(),
-  /** Refund: the reason given. Agreement: its title. */
+  /** Refund or money request: the reason given. Agreement: its title. */
   summary: z.string(),
+  /** The invoice or payment a void acts on, or the payment a refund returns. */
+  targetId: z.string().optional(),
   studentIds: z.array(z.string()),
-  /** Refund amount in major units; absent for an agreement, whose value depends on its terms. */
+  /** Major units; absent for an agreement, whose value depends on its terms. */
   amount: z.number().optional(),
   currency: z.string().optional(),
   requestedBy: z.string(),
@@ -41,8 +45,11 @@ export const financeApprovalItemSchema = z.object({
    */
   canApprove: z.boolean(),
   canDecline: z.boolean(),
+  /** True for the person who asked, while it waits (refunds and money requests). */
+  canWithdraw: z.boolean().optional(),
   approve: financeApprovalActionSchema,
   decline: financeApprovalActionSchema,
+  withdraw: financeApprovalActionSchema.optional(),
 });
 export type FinanceApprovalItem = z.infer<typeof financeApprovalItemSchema>;
 
