@@ -309,7 +309,7 @@ export class ConversationsService {
     const convs = await this.ddb.batchGetItems<ConversationEntity>(client, links.map((l) => ({ tenantId, entityKey: EntityKeyBuilder.conversation(query.schoolId, l.conversationId) })));
     const read = new Map(links.map((l) => [l.conversationId, l.lastReadSeq]));
     const cutoff = now.getTime() - CONVERSATION_IDLE_HIDE_DAYS * 86_400_000;
-    const officeView = await this.officeView(who, tenantId);
+    const officeView = await this.officeView(who, context);
     let rows = convs
       .filter((c) => Date.parse(c.lastMessageAt) >= cutoff)
       .filter((c) => who.kind === 'staff' || (!!c.studentId && who.studentIds.includes(c.studentId)))
@@ -563,7 +563,7 @@ export class ConversationsService {
       const sender = conv.members.find((m) => m.party === own.party);
       await this.notify(context, schoolId, conversationId, seq, own.party, conv.members.filter((m) => !m.readOnly).map((m) => m.party), sender?.label ?? 'A colleague', caller);
       const sent: ConversationEntity = { ...conv, lastSeq: seq, lastMessageAt: at, lastMessagePreview: preview(dto.text), ...(reopen ? { officeState: 'open' as const, officeVersion: officeVersion + 1 } : {}) };
-      return { conversation: summary(sent, 0, caller, viaOffice && (await this.officeView(who, tenantId))), message: toMessage(row, who.kind === 'staff') };
+      return { conversation: summary(sent, 0, caller, viaOffice && (await this.officeView(who, context))), message: toMessage(row, who.kind === 'staff') };
     }
     throw new ConflictException({ code: 'CONVERSATION_BUSY', message: 'The conversation is busy. Try again.' });
   }
@@ -577,12 +577,12 @@ export class ConversationsService {
     if (!own || !conv) throw new NotFoundException({ code: 'CONVERSATION_NOT_FOUND', message: 'No such conversation' });
     this.assertStillTheirs(who, conv);
     const page = await this.pageOf(conv, query, context, who.kind === 'staff');
-    return own.party === officeParty(query.schoolId) && isOfficeConversation(conv) && (await this.officeView(who, tenantId)) ? { ...page, office: officeDto(conv) } : page;
+    return own.party === officeParty(query.schoolId) && isOfficeConversation(conv) && (await this.officeView(who, context)) ? { ...page, office: officeDto(conv) } : page;
   }
 
   /** Office staff see who has a family conversation and whether it is closed, with acadOfficeAssign on. Families never do. */
-  private async officeView(who: Caller, tenantId: string): Promise<boolean> {
-    return who.office && (await academicFlagOn('acadOfficeAssign', tenantId));
+  private async officeView(who: Caller, context: RequestContext): Promise<boolean> {
+    return who.office && (await academicFlagOn('acadOfficeAssign', context.tenantId));
   }
 
   /**
