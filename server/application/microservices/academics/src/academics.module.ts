@@ -53,6 +53,7 @@ import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { RecordDocumentsModule } from './record-documents/record-documents.module';
 import { IssuedDocumentsModule } from './issued-documents/issued-documents.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { CollectorsModule } from './collectors/collectors.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
 import { IdentityClientService } from './common/services/identity-client.service';
@@ -102,6 +103,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     RecordDocumentsModule,
     IssuedDocumentsModule,
     StudentLeaveModule,
+    CollectorsModule,
     FeatureSwitchesModule,
   ],
   providers: [

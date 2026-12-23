@@ -92,6 +92,7 @@ import { AdmitCardsService } from '../issued-documents/admit-cards.service';
 import { ExamProgressService } from '../exams/exam-progress.service';
 import { StaffIdCardsService } from '../issued-documents/staff-id-cards.service';
 import { StudentLeaveModule } from '../student-leave/student-leave.module';
+import { CollectorsModule } from '../collectors/collectors.module';
 import { AcademicRepairsController } from '../repairs/academic-repairs.controller';
 import { AcademicRepairsService } from '../repairs/academic-repairs.service';
 import { SectionEnrollmentService } from '../sections/section-enrollment.service';
@@ -286,6 +287,9 @@ const consumerModules = [
   // #1778 — student leave requests; audited writes, no domain events
   // (excluded from the AcademicsEventsService check below).
   { module: StudentLeaveModule, name: 'StudentLeaveModule' },
+  // #2431 — collectors and never-hand-to; audited writes, no domain events
+  // (excluded from the AcademicsEventsService check below).
+  { module: CollectorsModule, name: 'CollectorsModule' },
   // #1865 — exam setup preview; read-only
   // (excluded from the AcademicsEventsService check below).
   { module: ExamSetupPreviewModule, name: 'ExamSetupPreviewModule' },
@@ -421,6 +425,7 @@ describe('Academics module-wiring contract — DI graph completeness', () => {
         m.name !== 'RecordDocumentsModule' &&
         m.name !== 'IssuedDocumentsModule' &&
         m.name !== 'StudentLeaveModule' &&
+        m.name !== 'CollectorsModule' &&
         m.name !== 'ResidentialModule' &&
         m.name !== 'ExamSetupPreviewModule',
     );
