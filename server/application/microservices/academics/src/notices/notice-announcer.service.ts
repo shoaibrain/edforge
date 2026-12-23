@@ -6,7 +6,7 @@ import { EntityKeyBuilder, GSIKeyBuilder, type RequestContext } from '../common/
 import type { Student } from '../common/entities/student.entity';
 import type { SectionEnrollment } from '../common/entities/section-enrollment.entity';
 import { SystemMessagesService } from '../messaging/system/system-messages.service';
-import { familyRecipients } from '../messaging/family-recipients';
+import { familyRecipients, skippedRecipients } from '../messaging/family-recipients';
 import type { NoticeAudienceEntity, NoticeEntity } from './notices.service';
 
 /** One system-message send takes at most this many recipients. */
@@ -100,6 +100,8 @@ export class NoticeAnnouncerService {
     const reached = students.filter((s) => !filtered
       || targeted.has(s.studentId) || inSections.has(s.studentId)
       || (!!n.gradeLevels && !!s.currentGradeLevel && n.gradeLevels.includes(s.currentGradeLevel)));
-    return familyRecipients(reached, { includeStudent: true, schoolId: n.schoolId });
+    const recipients = familyRecipients(reached, { includeStudent: true, schoolId: n.schoolId });
+    this.logger.log({ action: 'notices.announce_recipients', sent: recipients.length, skipped: skippedRecipients(reached, n.schoolId) });
+    return recipients;
   }
 }

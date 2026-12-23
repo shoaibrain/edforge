@@ -138,7 +138,11 @@ export function stopsNear<S extends { stopId: string; latitude?: number; longitu
     && distanceMeters(fix, { latitude: s.latitude, longitude: s.longitude }) <= NEAR_STOP_METERS);
 }
 
-/** Party keys of the guardians who get a child's bus alerts, by the family-message rule. */
-export function alertGuardians(student: FamilyStudent, schoolId?: string): string[] {
-  return guardianRecipients(student, schoolId);
+/**
+ * Party keys of the guardians who get a child's bus alerts, by the family-message
+ * rule without its school match: in a school group one bus carries children of
+ * several schools, so a rider is checked at their own school, not the route's.
+ */
+export function alertGuardians(student: FamilyStudent): string[] {
+  return guardianRecipients(student);
 }
