@@ -135,8 +135,8 @@ function withoutRestrictedPhoneFlags<T extends StudentListItemDto | StudentListI
   return { ...item, guardians };
 }
 
-/** Statuses of a student who has left the school. */
 const DUPLICATE_DISMISS_ROLES = new Set(['TenantAdmin', 'Principal', 'VicePrincipal']);
+/** Statuses of a student who has left the school. */
 const LEFT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'inactive']);
 const TERMINAL_ENROLLMENT_STATUSES = new Set(['withdrawn', 'transferred', 'graduated', 'expelled', 'completed']);
 
