@@ -219,7 +219,7 @@ describe('reads', () => {
     };
     const scope: any = { resolveScope: jest.fn().mockResolvedValue(parentScope), checkStudentInScope: jest.fn().mockResolvedValue(true) };
     const identity: any = { getTenantTimezone: jest.fn().mockResolvedValue(TZ) };
-    return { service: new BusTrackingService(ddb, scope, {} as any, identity, {} as any), ddb };
+    return { service: new BusTrackingService(ddb, scope, {} as any, identity, {} as any, {} as any), ddb };
   }
 
   it('the student bus view lists the trips from today on the child is not riding', async () => {
