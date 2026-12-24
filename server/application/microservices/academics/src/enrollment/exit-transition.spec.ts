@@ -134,6 +134,9 @@ describe('the other writers of the association use the same token (ACAD-QA-1)', 
       expect(items[1].Update).toMatchObject({ Key: { entityKey: EntityKeyBuilder.section(SCHOOL, i === 0 ? 'sec-a' : 'sec-b') }, ConditionExpression: 'currentEnrollment > :zero' });
       expect(items[2].Put.Item).toMatchObject({ action: 'SECTION_STUDENT_DROPPED' });
     }
+    // sec-b was joined after the exit date, so it is marked as covering no day.
+    expect(ends[0][0].Update.UpdateExpression).not.toContain('endedBeforeBegin');
+    expect(ends[1][0].Update.UpdateExpression).toContain('endedBeforeBegin = :true');
   });
 
   it('the cascade goes on past an association already ended, and ends one whose counter has drifted to zero without the decrement', async () => {
