@@ -111,7 +111,9 @@ describe('ReviewAccessService (#2395)', () => {
 describe('getUserPermissions marks a locked account read-only (#2395)', () => {
   it('sets readOnly on the answer and on each school', async () => {
     const { table, svc } = setup();
-    await svc.grant('rev', { schoolId: 's1', expiresAt: inDays(1), reason: 'r' }, admin);
+    // getUserPermissions reads the real clock, so this grant has to be live today.
+    svc.now = () => new Date();
+    await svc.grant('rev', { schoolId: 's1', expiresAt: new Date(Date.now() + 86_400_000).toISOString(), reason: 'r' }, admin);
     const roles = new RolesService(table as any, {} as any);
     (table as any).query = async () => ({ items: [table.row(T, 'USER#rev#ROLE#s1')] });
     const out = await roles.getUserPermissions('rev', { ...admin, userId: 'rev', globalRole: 'TenantUser' } as RequestContext);
