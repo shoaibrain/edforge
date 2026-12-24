@@ -61,7 +61,8 @@ export class JobRunner {
   }
 }
 
-function identityReader(env: NodeJS.ProcessEnv): (tenantId: string, entityKey: string) => Promise<IdentityRow> {
+/** A reader of identity-table rows on the function's own role (GetItem there), for checks made outside a request. */
+export function identityReader(env: NodeJS.ProcessEnv): (tenantId: string, entityKey: string) => Promise<IdentityRow> {
   let doc: DynamoDBDocumentClient | undefined;
   return async (tenantId, entityKey) => {
     doc ??= DynamoDBDocumentClient.from(new DynamoDBClient({ region: env.AWS_REGION, maxAttempts: 3 }));

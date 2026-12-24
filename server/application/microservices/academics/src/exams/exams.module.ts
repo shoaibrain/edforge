@@ -29,10 +29,13 @@ import { DataScopeService } from '../common/services/data-scope.service';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { StandardAlignmentService } from '../standards/standard-alignment.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
+import { ScoreSheetsController } from './score-sheets/score-sheets.controller';
+import { ScoreSheetsService } from './score-sheets/score-sheets.service';
 
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [ExamsController, ExamCoursesController, ExamScoresController],
+  // #2380 — score sheets (acadScoreSheets)
+  controllers: [ExamsController, ExamCoursesController, ExamScoresController, ScoreSheetsController],
   providers: [
     ExamsService,
     ExamCoursesService,
@@ -46,6 +49,7 @@ import { AcademicAuditService } from '../common/services/academic-audit.service'
     PermissionGuard,
     StandardAlignmentService,
     AcademicAuditService,
+    ScoreSheetsService,
   ],
   exports: [ExamsService, ExamCoursesService, ExamScoresService],
 })

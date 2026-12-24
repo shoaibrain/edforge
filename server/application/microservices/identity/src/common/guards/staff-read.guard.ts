@@ -17,9 +17,10 @@ import { SchoolRole } from '../entities/base.entity';
  * accounts. Without this guard any authenticated tenant user (including a
  * Parent or Student) can read a teacher's leave or employment history.
  *
- * Allow: TenantAdmin, or any caller holding at least one staff-type school role
- * (Principal/VicePrincipal/Teacher/Accountant/Staff/Counselor/Nurse) at any
- * school. Deny: callers whose only active roles are Parent and/or Student.
+ * Allow: TenantAdmin, or a caller holding a staff-type school role
+ * (Principal/VicePrincipal/Teacher/Accountant/Staff/Counselor/Nurse). When the
+ * route or query names a school, the role must be at that school. Deny: callers
+ * whose only active roles are Parent and/or Student.
  *
  * Self-enforcing — applied via `@UseGuards(JwtAuthGuard, StaffReadGuard)` with
  * no companion decorator (it is a uniform read gate, not a per-resource
@@ -65,19 +66,24 @@ export class StaffReadGuard implements CanActivate {
     );
 
     const now = new Date();
-    const hasStaffRole = result.items.some((r) => {
-      if (r.expiresAt && new Date(r.expiresAt) <= now) {
-        return false;
-      }
-      const roles = effectiveSchoolRoles(r);
-      return roles.some((role) => STAFF_ROLES.has(role));
-    });
+    const staffSchools = new Set(
+      result.items
+        .filter((r) => !r.expiresAt || new Date(r.expiresAt) > now)
+        .filter((r) => effectiveSchoolRoles(r).some((role) => STAFF_ROLES.has(role)))
+        .map((r) => r.schoolId),
+    );
 
-    if (!hasStaffRole) {
+    if (staffSchools.size === 0) {
       this.logger.warn(
         `Staff-read denied: user ${user.userId} holds no staff-type role`,
       );
       throw new ForbiddenException('Requires a staff role to read staff records');
+    }
+
+    const schoolId = request.params?.schoolId ?? request.query?.schoolId;
+    if (schoolId !== undefined && (typeof schoolId !== 'string' || !staffSchools.has(schoolId))) {
+      this.logger.warn(`Staff-read denied: user ${user.userId} holds no staff-type role at the school asked about`);
+      throw new ForbiddenException({ code: 'STAFF_SCHOOL_SCOPE', message: 'Requires a staff role at this school to read its staff records' });
     }
 
     return true;

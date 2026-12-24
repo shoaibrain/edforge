@@ -9,6 +9,7 @@ import { SystemMessagesService } from '../messaging/system/system-messages.servi
 import { TransportKeys } from './transport-rules';
 import type { TransportRider, TransportRoute } from './transport.service';
 import type { LocationFix } from '@aibrains/shared-types';
+import { skippedRecipients } from '../messaging/family-recipients';
 import { RIDE_RETENTION_DAYS, alertGuardians, stopsNear } from './bus-tracking-rules';
 import type { LiveTrip } from './bus-tracking.service';
 
@@ -19,7 +20,8 @@ const SOURCE = 'transport.bus_alert';
  * system-message API (#1798): the bus near the child's stop, the child on the
  * bus, the child off the bus. An alert never fails the driver's ping or scan:
  * any error is logged and dropped. Each alert is sent once (dedupe key per
- * trip), and only to linked guardians without a contact restriction.
+ * trip), and only to linked guardians without a contact restriction, of a
+ * rider still at their own school (which may differ from the route's).
  */
 @Injectable()
 export class BusAlertsService {
@@ -41,6 +43,7 @@ export class BusAlertsService {
       ]);
       if (!student) return;
       const recipients = alertGuardians(student);
+      this.logger.log({ action: 'bus_alert.recipients', kind: event, sent: recipients.length, skipped: skippedRecipients([student]) });
       if (recipients.length === 0) return;
       const time = await this.localTime(at, context);
       const name = student.preferredName || student.firstName;
@@ -77,7 +80,9 @@ export class BusAlertsService {
           .filter((r) => (trip.direction === 'to_school' ? r.pickupStopId : r.dropStopId) === stop.stopId);
         if (riders.length === 0) continue;
         const students = await this.dynamoDb.batchGetItems<Student>(client, riders.map((r) => ({ tenantId: context.tenantId, entityKey: EntityKeyBuilder.student(r.studentId) })));
-        const recipients = [...new Set(students.filter((s) => s.tenantId === context.tenantId).flatMap(alertGuardians))];
+        const inTenant = students.filter((s) => s.tenantId === context.tenantId);
+        const recipients = [...new Set(inTenant.flatMap((s) => alertGuardians(s)))];
+        this.logger.log({ action: 'bus_alert.recipients', kind: 'near_stop', sent: recipients.length, skipped: skippedRecipients(inTenant) });
         if (recipients.length === 0) continue;
         await this.systemMessages.send(context, {
           schoolId: trip.schoolId, source: SOURCE, category: 'transport',

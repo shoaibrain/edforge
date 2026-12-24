@@ -18,6 +18,13 @@ describe('AbsenceWhatsappHandler', () => {
     expect(JSON.stringify(item().payload)).not.toContain('Bina');
   });
 
+  it('skips the family of a student who has left the school', async () => {
+    const send = jest.fn().mockResolvedValue({ status: 'queued' });
+    const h = new AbsenceWhatsappHandler(ddb([{ studentId: S1, firstName: 'Anu', status: 'withdrawn' }, { studentId: S2, firstName: 'Bina', status: 'graduated' }]) as never, { send } as never);
+    expect(await h.handle(item())).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('queues one whatsapp-only message per family with a dedupe key per student', async () => {
     const send = jest.fn().mockResolvedValue({ status: 'queued' });
     expect(item().kind).toBe(ABSENCE_WHATSAPP_QUEUE);

@@ -463,6 +463,37 @@ export class DynamoDBClientService {
   }
 
   /**
+   * Batch get that retries the keys DynamoDB hands back unprocessed (throttling
+   * or the response size cap), with backoff. Keys still unread after the last
+   * try are returned in `unread`, so the caller can say it doesn't know rather
+   * than treat a row it never read as missing.
+   */
+  async batchGetItemsReportingUnread<T>(
+    client: DynamoDBDocumentClient,
+    keys: Array<{ tenantId: string; entityKey: string }>,
+    maxRetries = 4,
+  ): Promise<{ items: T[]; unread: Array<{ tenantId: string; entityKey: string }> }> {
+    const items: T[] = [];
+    const unread: Array<{ tenantId: string; entityKey: string }> = [];
+    for (let i = 0; i < keys.length; i += 100) {
+      let pending: Array<{ tenantId: string; entityKey: string }> = keys.slice(i, i + 100);
+      for (let attempt = 0; pending.length > 0 && attempt <= maxRetries; attempt++) {
+        if (attempt > 0) {
+          const delay = Math.min(50 * Math.pow(2, attempt) + Math.random() * 50, 2000);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+        const result = await this.withTenantGuard(
+          () => client.send(new BatchGetCommand({ RequestItems: { [this.tableName]: { Keys: pending } } })),
+        );
+        items.push(...((result.Responses?.[this.tableName] || []) as T[]));
+        pending = (result.UnprocessedKeys?.[this.tableName]?.Keys ?? []) as Array<{ tenantId: string; entityKey: string }>;
+      }
+      unread.push(...pending);
+    }
+    return { items, unread };
+  }
+
+  /**
    * Batch write items with retry logic for unprocessed items.
    * Handles DynamoDB's 25-item-per-batch limit, retries unprocessed items
    * with exponential backoff, and throttles between chunks.

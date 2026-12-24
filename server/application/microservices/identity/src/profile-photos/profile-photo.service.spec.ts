@@ -8,6 +8,7 @@ import {
 import { PROFILE_PHOTO_MAX_BYTES, profilePhotoUploadRequestSchema } from '@aibrains/shared-types';
 import sharp = require('sharp');
 import { ProfilePhotoService } from './profile-photo.service';
+import { TenantObjectStorageService } from '../common/services/tenant-object-storage.service';
 import type { RequestContext } from '../common/entities/base.entity';
 
 const T = 'tenant-1';
@@ -238,6 +239,38 @@ describe('ProfilePhotoService — remove and read (R4B-6 BA5)', () => {
     expect(await service.read(user, self, '96')).toEqual({ bytes: thumb, contentType: 'image/jpeg', version: V, variant: 'w96' });
     storage.get.mockImplementation(async (_jwt: string, key: string) => (key === thumbKey ? null : { bytes: png, contentType: 'image/png' }));
     expect(await service.read(user, self, '96')).toEqual({ bytes: png, contentType: 'image/png', version: V });
+  });
+
+  describe('against storage that answers 403 for a file that is not there', () => {
+    const bucket = process.env.PDF_ASSETS_BUCKET;
+    beforeAll(() => {
+      process.env.PDF_ASSETS_BUCKET = 'bucket';
+    });
+    afterAll(() => {
+      if (bucket === undefined) delete process.env.PDF_ASSETS_BUCKET;
+      else process.env.PDF_ASSETS_BUCKET = bucket;
+    });
+
+    const readingFrom = (present: string[]) => {
+      const storage = new TenantObjectStorageService();
+      const send = jest.fn(async (command: { input: { Key: string } }) => {
+        if (!present.includes(command.input.Key)) {
+          throw Object.assign(new Error('AccessDenied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+        }
+        return { Body: { transformToByteArray: async () => png }, ContentType: 'image/png' };
+      });
+      jest.spyOn(storage, 'client').mockResolvedValue({ send } as never);
+      const { db } = setup({ userId: 'user-1', photoKey: servedKey, photoVersion: V });
+      return new ProfilePhotoService(db as any, storage);
+    };
+
+    it('size=96 serves the full photo when the copy was never made', async () => {
+      await expect(readingFrom([servedKey]).read(user, self, '96')).resolves.toEqual({ bytes: png, contentType: 'image/png', version: V });
+    });
+
+    it.each([undefined, '96' as const])('a photo that is gone is 404 (size %s)', async (size) => {
+      await expect(readingFrom([]).read(user, self, size)).rejects.toBeInstanceOf(NotFoundException);
+    });
   });
 
   it('#1777: the 96px copy has the same access rule as the photo', async () => {

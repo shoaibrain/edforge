@@ -1,12 +1,12 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { JwtAuthGuard } from '@app/auth/jwt-auth.guard';
-import { ACADEMIC_FLAGS, type AcademicFlag } from '@app/common-utils';
+import { ACADEMIC_FLAGS, TEST_SINK_FLAGS, type AcademicFlag } from '@app/common-utils';
 import { FeatureSwitchesService } from './flags.service';
 import { FeatureSwitchesController } from './flags.controller';
 
 const TENANT_A = '11111111-aaaa-4aaa-8aaa-111111111111';
 const TENANT_B = '22222222-bbbb-4bbb-8bbb-222222222222';
-const ACADEMICS_KEYS = (Object.keys(ACADEMIC_FLAGS) as AcademicFlag[]).filter((k) => ACADEMIC_FLAGS[k] === 'academics');
+const ACADEMICS_KEYS = (Object.keys(ACADEMIC_FLAGS) as AcademicFlag[]).filter((k) => ACADEMIC_FLAGS[k] === 'academics' && !TEST_SINK_FLAGS.has(k));
 
 function setFlags(byService: Record<string, Record<string, unknown>>): void {
   process.env.CORE_FLAGS_JSON = JSON.stringify(byService);
@@ -23,6 +23,12 @@ describe('FeatureSwitchesService (#2200 decision 5)', () => {
     expect(Object.keys(switches).every((k) => k.startsWith('acad'))).toBe(true);
     expect(switches.acadYearRollover).toBeUndefined();
     expect(switches.acadSchoolPaper).toBeUndefined();
+  });
+
+  it('never lists the operator-only test sink switch, even when it is on for the tenant (#2398)', async () => {
+    setFlags({ academics: { acadTestSinkPush: 'on', [`acadTestSinkPush@tenant:${TENANT_A}`]: 'on' } });
+    const { switches } = await service.switchesFor(TENANT_A);
+    expect(switches).not.toHaveProperty('acadTestSinkPush');
   });
 
   it('unset reads off for every switch except shared contacts, which is on unless switched off', async () => {

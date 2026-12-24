@@ -24,6 +24,10 @@ const TENANT_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const TENANT_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
 const FOREIGN_ID = 'cccccccc-0000-4000-8000-00000000000c';
 const VALID_SHAPE: Record<string, string> = { personType: 'student', asOf: '2026-01-01' };
+/** `Class.method` handlers that validate their body themselves, so they need one that passes to be seen past the check. */
+const VALID_BODY: Record<string, object> = {
+  'CalendarEventRangeController.add': { kind: 'fees', title: FOREIGN_ID, date: FOREIGN_ID, isAllDay: true, audience: 'whole_school' },
+};
 
 /** `Class.method` routes known to pass a request-supplied tenant to a service. */
 export const KNOWN_REQUEST_TENANT = new Set<string>([]);
@@ -103,7 +107,7 @@ function argsFor(Controller: abstract new (...a: never[]) => object, method: str
     if (key.includes('__customRouteArgs__')) args[entry.index] = tenantContext;
     else if (type === RouteParamtypes.REQUEST) args[entry.index] = request;
     else if (type === RouteParamtypes.RESPONSE) args[entry.index] = responseStandIn();
-    else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
+    else if (type === RouteParamtypes.BODY) args[entry.index] = entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : VALID_BODY[`${Controller.name}.${method}`] ?? foreignBody();
     else if (type === RouteParamtypes.QUERY || type === RouteParamtypes.PARAM) {
       args[entry.index] = entry.data && VALID_SHAPE[entry.data] ? VALID_SHAPE[entry.data] : entry.data ? (/tenant/i.test(entry.data) ? TENANT_B : FOREIGN_ID) : foreignBody();
     }
