@@ -189,6 +189,40 @@ describe('--invoice and --record', () => {
     expect(() => parseArgs([...base, '--invoice'])).toThrow(/--invoice/);
   });
 
+  it.each([['--invoice=N-still-owed'], ['--invoices', 'N-still-owed'], ['--aply'], ['extra']])('refuses the unknown argument %s', (...bad) => {
+    expect(() => parseArgs(['--table', 't', '--region', 'r', '--tenant', T, ...bad])).toThrow(/Unknown argument/);
+  });
+
+  it('takes --school only with --invoice', () => {
+    const base = ['--table', 't', '--region', 'r', '--tenant', T];
+    expect(parseArgs([...base, '--invoice', 'a', '--school', S])).toMatchObject({ school: S });
+    expect(() => parseArgs([...base, '--school', S])).toThrow(/--school/);
+  });
+
+  it('refuses a number two schools use until the school is named', async () => {
+    const rows = books();
+    (rows.invoices as any).push({ ...rows.invoices[0], invoiceId: 'other', schoolId: 'school-2', entityKey: 'INVOICE#school-2#other' });
+    const doc = fakeDoc(rows);
+    await expect(run(doc as any, { ...args, apply: true, invoices: ['N-still-owed'] }, () => undefined)).rejects.toThrow(/matches 2 invoices.*--school/);
+    expect(writes(doc)).toHaveLength(0);
+    const lines: string[] = [];
+    await run(fakeDoc(rows) as any, { ...args, invoices: ['N-still-owed'], school: S }, (l) => lines.push(l));
+    expect(lines.filter((l) => l.endsWith(',would_write'))).toEqual([expect.stringContaining(',still-owed,')]);
+  });
+
+  it('a write that throws still leaves the finished outcomes on the record', async () => {
+    const record = file();
+    const doc = fakeDoc(books());
+    const read = doc.send.getMockImplementation()!;
+    let n = 0;
+    doc.send.mockImplementation(async (cmd: any) => {
+      if (cmd instanceof TransactWriteCommand && (n += 1) === 2) throw new Error('throttled');
+      return read(cmd);
+    });
+    await expect(run(doc as any, { ...args, record, apply: true }, () => undefined)).rejects.toThrow('throttled');
+    expect(JSON.parse(readFileSync(record, 'utf8')).transactions.map((t: any) => t.outcome)).toEqual(['written', 'pending', 'pending']);
+  });
+
   it('changes only the named invoice, by number, and lists the rest as untouched', async () => {
     const doc = fakeDoc(books());
     const lines: string[] = [];

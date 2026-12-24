@@ -63,11 +63,15 @@
  *                   `remediation-fin-9-1`).
  *   --invoice <n>   Invoice number or id; repeatable. Only these are changed
  *                   (or undone); the rest are listed as `untouched`. A value
- *                   that matches nothing to change stops the run.
+ *                   that matches nothing to change stops the run, and so does
+ *                   a number that more than one invoice carries.
+ *   --school <id>   Which school the --invoice numbers belong to.
  *   --record <file> A new JSON file holding, per transaction, the values
  *                   before and after, the ledger lines and the outcome. It is
  *                   written before the first write (outcome `pending`) and
  *                   again at the end. Use it on the dry run and on --apply.
+ *
+ * Any other argument stops the run.
  *
  * Output: CSV on stdout, summary on stderr. It carries tenant, invoice and
  * account ids: tee it to ${EDFORGE_DEPLOY_LOG_DIR:-/tmp/edforge-deploys} and
@@ -110,6 +114,7 @@ export interface Args {
   undo: boolean;
   actor: string;
   invoices?: string[];
+  school?: string;
   record?: string;
 }
 
@@ -132,6 +137,17 @@ export function parseTenantArgs(argv: string[]): Omit<Args, 'undo' | 'actor'> & 
   return { table, region, tenant, apply: argv.includes('--apply'), get };
 }
 
+const VALUE_FLAGS = new Set(['--table', '--region', '--tenant', '--actor', '--invoice', '--school', '--record']);
+const SWITCHES = new Set(['--apply', '--undo']);
+
+/** A mistyped `--invoice` would otherwise be skipped, leaving the run on every invoice. */
+function assertKnown(argv: string[]): void {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (VALUE_FLAGS.has(argv[i])) i += 1;
+    else if (!SWITCHES.has(argv[i])) throw new Error(`Unknown argument: ${argv[i]}`);
+  }
+}
+
 export function parseArgs(argv: string[]): Args {
   const { get, ...base } = parseTenantArgs(argv);
   const invoices = argv.flatMap((a, i) => {
@@ -140,10 +156,13 @@ export function parseArgs(argv: string[]): Args {
     if (!v || v.startsWith('--')) throw new Error('Missing value for --invoice');
     return [v];
   });
+  assertKnown(argv);
   const record = get('--record');
+  const school = get('--school');
+  if (school && !invoices.length) throw new Error('--school only says which school an --invoice means');
   return {
     ...base, undo: argv.includes('--undo'), actor: get('--actor') ?? 'remediation-fin-9-1',
-    ...(invoices.length ? { invoices } : {}), ...(record ? { record } : {}),
+    ...(invoices.length ? { invoices } : {}), ...(school ? { school } : {}), ...(record ? { record } : {}),
   };
 }
 
@@ -277,17 +296,29 @@ export function planRemediation(rows: Rows, violations: Violation[] = reconcileR
   return { fixes, untouched };
 }
 
-const isNamed = (inv: InvoiceRow, names: string[]) => names.includes(inv.invoiceId) || names.includes(inv.invoiceNumber ?? '');
+const isNamed = (inv: InvoiceRow, names: string[], school?: string) =>
+  (!school || inv.schoolId === school) && (names.includes(inv.invoiceId) || names.includes(inv.invoiceNumber ?? ''));
 
-function assertAllFound(names: string[], found: InvoiceRow[]): void {
-  const missing = names.filter((n) => !found.some((i) => isNamed(i, [n])));
+/** Invoice numbers are per school, and a run covers the whole tenant. */
+function assertUnambiguous(names: string[], all: InvoiceRow[], school?: string): void {
+  for (const name of names) {
+    const matches = all.filter((i) => isNamed(i, [name], school));
+    if (matches.length > 1) {
+      const which = matches.map((i) => `${i.invoiceId} (school ${i.schoolId})`).join(', ');
+      throw new Error(`--invoice ${name} matches ${matches.length} invoices: ${which}. Add --school or pass the invoice id`);
+    }
+  }
+}
+
+function assertAllFound(names: string[], found: InvoiceRow[], school?: string): void {
+  const missing = names.filter((n) => !found.some((i) => isNamed(i, [n], school)));
   if (missing.length) throw new Error(`--invoice matches nothing to change: ${missing.join(', ')}`);
 }
 
 /** The plan cut down to the named invoices; the others' violations become `untouched`. */
-export function selectFixes(plan: Plan, violations: Violation[], names: string[]): Plan {
-  assertAllFound(names, plan.fixes.map((f) => f.invoice));
-  const fixes = plan.fixes.filter((f) => isNamed(f.invoice, names));
+export function selectFixes(plan: Plan, violations: Violation[], names: string[], school?: string): Plan {
+  assertAllFound(names, plan.fixes.map((f) => f.invoice), school);
+  const fixes = plan.fixes.filter((f) => isNamed(f.invoice, names, school));
   const targeted = new Set(fixes.map(targetOf));
   return { fixes, untouched: violations.filter((v) => !targeted.has(violationId(v))) };
 }
@@ -627,34 +658,38 @@ export async function run(
   const counts: Record<Outcome, number> = { would_write: 0, written: 0, skipped_changed: 0, untouched: 0, plan_refused: 0 };
   const now = clock().toISOString();
   const ctx: Ctx = { table: args.table, actor: { userId: args.actor }, now, date: now.slice(0, 10) };
+  if (args.invoices) assertUnambiguous(args.invoices, rows.invoices, args.school);
   out(CSV_HEADER);
 
   if (args.undo) {
     let undos = planUndo(rows);
     if (args.invoices) {
-      assertAllFound(args.invoices, undos.map((u) => u.invoice));
-      undos = undos.filter((u) => isNamed(u.invoice, args.invoices!));
+      assertAllFound(args.invoices, undos.map((u) => u.invoice), args.school);
+      undos = undos.filter((u) => isNamed(u.invoice, args.invoices!, args.school));
     }
     const txs = buildUndoTransactions(undos, ctx);
     const records = txs.map((t) => txRecord(t.undos.map((u) => u.invoice), t.undos[0].account, t.items));
     const save = recordWriter(args, now, [], records);
     save();
-    for (const [i, tx] of txs.entries()) {
-      const outcome = args.apply ? await write(doc, tx.items) : 'would_write';
-      records[i].outcome = outcome;
-      for (const u of tx.undos) {
-        counts[outcome] += 1;
-        out(csv(['undo', u.note.kind, '', u.invoice.tenantId, u.invoice.invoiceId, u.invoice.invoiceNumber, u.invoice.status,
-          u.account?.accountId, u.note.amount, u.invoice.amountDue, u.note.previousAmountDue, outcome]));
+    try {
+      for (const [i, tx] of txs.entries()) {
+        const outcome = args.apply ? await write(doc, tx.items) : 'would_write';
+        records[i].outcome = outcome;
+        for (const u of tx.undos) {
+          counts[outcome] += 1;
+          out(csv(['undo', u.note.kind, '', u.invoice.tenantId, u.invoice.invoiceId, u.invoice.invoiceNumber, u.invoice.status,
+            u.account?.accountId, u.note.amount, u.invoice.amountDue, u.note.previousAmountDue, outcome]));
+        }
       }
+    } finally {
+      save();
     }
-    save();
     return { counts, exitCode: counts.skipped_changed > 0 ? 2 : 0 };
   }
 
   const violations = reconcileRows(rows);
   const full = planRemediation(rows, violations);
-  const plan = args.invoices ? selectFixes(full, violations, args.invoices) : full;
+  const plan = args.invoices ? selectFixes(full, violations, args.invoices, args.school) : full;
   const verification = verifyPlan(rows, plan);
   for (const v of plan.untouched) {
     counts.untouched += 1;
@@ -665,16 +700,19 @@ export async function run(
   const records = txs.map((t) => txRecord(t.fixes.map((f) => f.invoice), t.fixes[0].account, t.items));
   const save = recordWriter(args, now, plan.untouched, records);
   save();
-  for (const [i, tx] of txs.entries()) {
-    const outcome: Outcome = refused ? 'plan_refused' : args.apply ? await write(doc, tx.items) : 'would_write';
-    records[i].outcome = outcome;
-    for (const f of tx.fixes) {
-      counts[outcome] += 1;
-      out(csv(['remediate', f.kind, f.check, f.invoice.tenantId, f.invoice.invoiceId, f.invoice.invoiceNumber, f.invoice.status,
-        f.account?.accountId, f.amount, f.previousAmountDue, f.newAmountDue, outcome]));
+  try {
+    for (const [i, tx] of txs.entries()) {
+      const outcome: Outcome = refused ? 'plan_refused' : args.apply ? await write(doc, tx.items) : 'would_write';
+      records[i].outcome = outcome;
+      for (const f of tx.fixes) {
+        counts[outcome] += 1;
+        out(csv(['remediate', f.kind, f.check, f.invoice.tenantId, f.invoice.invoiceId, f.invoice.invoiceNumber, f.invoice.status,
+          f.account?.accountId, f.amount, f.previousAmountDue, f.newAmountDue, outcome]));
+      }
     }
+  } finally {
+    save();
   }
-  save();
   return { counts, verification, exitCode: refused || counts.skipped_changed > 0 ? 2 : 0 };
 }
 
