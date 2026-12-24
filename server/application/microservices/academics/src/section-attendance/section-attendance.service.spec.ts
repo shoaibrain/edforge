@@ -72,7 +72,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     jest.spyOn(service as any, 'refreshTaken').mockResolvedValue(undefined);
   });
 
-  it('1.2 create: persists reason and derives Ed-Fi descriptors from the reason (not notes)', async () => {
+  it('1.2 create: persists reason and echoes the reason (not notes) in the Ed-Fi descriptors', async () => {
     mockDynamoDBClient.batchGetItems.mockResolvedValue([]); // no existing → create
 
     await service.recordBulkSectionAttendance(baseDto as any, context);
@@ -80,8 +80,8 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     expect(mockDynamoDBClient.putItem).toHaveBeenCalledTimes(1);
     const entity = mockDynamoDBClient.putItem.mock.calls[0][1];
     expect(entity.reason).toBe('medical');
-    // absent + a reason ⇒ Excused Absence, reason echoed (vs 'Unexcused' with no reason).
-    expect(entity.attendanceEventCategory).toBe('Excused Absence');
+    // absent stays unexcused with a reason; the reason is echoed.
+    expect(entity.attendanceEventCategory).toBe('Unexcused Absence');
     expect(entity.attendanceEventReason).toBe('medical');
   });
 
@@ -107,7 +107,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     expect(mockDynamoDBClient.updateItem).toHaveBeenCalledTimes(1);
     const values = mockDynamoDBClient.updateItem.mock.calls[0][4] as Record<string, any>;
     expect(values[':reason']).toBe('medical');
-    expect(values[':aec']).toBe('Excused Absence');
+    expect(values[':aec']).toBe('Unexcused Absence');
     expect(values[':aer']).toBe('medical');
   });
 
@@ -133,7 +133,7 @@ describe('SectionAttendanceService — bulk reason persistence (Sprint 1)', () =
     const values = call[4] as Record<string, any>;
     expect(updateExpr).toContain('reason = :reason');
     expect(values[':reason']).toBe('medical');
-    expect(values[':aec']).toBe('Excused Absence');
+    expect(values[':aec']).toBe('Unexcused Absence');
     expect(values[':aer']).toBe('medical');
   });
 

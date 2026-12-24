@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { HttpClientModule } from '@app/http-client';
 import { AuthModule } from '@app/auth';
-import { LessonLogController } from './lesson-log.controller';
+import { LessonCoverageController, LessonLogController } from './lesson-log.controller';
 import { LessonLogService } from './lesson-log.service';
 import { AcademicAuditService } from '../common/services/academic-audit.service';
 import { DataScopeService } from '../common/services/data-scope.service';
@@ -13,7 +13,7 @@ import { SectionStaffAuthorityService } from '../common/services/section-staff-a
 /** #1779 — the lesson plan and syllabus-coverage log. See __tests__/module-wiring.spec.ts. */
 @Module({
   imports: [AuthModule, HttpClientModule],
-  controllers: [LessonLogController],
+  controllers: [LessonLogController, LessonCoverageController],
   providers: [LessonLogService, DynamoDBClientService, IdentityClientService, PermissionGuard, SectionStaffAuthorityService, DataScopeService, AcademicAuditService],
 })
 export class LessonLogModule {}

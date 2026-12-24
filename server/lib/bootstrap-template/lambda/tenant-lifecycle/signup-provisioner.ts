@@ -24,7 +24,12 @@
  *   function dies holding it.
  * - Tier is always BASIC. The tenant tag is `production`: a trial tenant keeps
  *   the default-deny deprovision guard (D7.4), and no shared-types change is
- *   needed.
+ *   needed. The one exception (#2396) is a sign-up whose verified e-mail is
+ *   on the operator's test-address list (`TEST_SIGNUP_EMAILS`, empty by
+ *   default): it is tagged `internal-dev-rehearsal`, so the final new-tenant
+ *   test run can be offboarded through the normal path. A real school cannot
+ *   reach that tag, because the address must be verified and only exact
+ *   listed addresses (or their `+suffix` forms) match.
  * - A refusal emits `SignupProvisionRefused` for the sign-up consumer. Apart
  *   from the claim, this function never writes the platform table, and it
  *   never releases the school lock; the consumer decides.
@@ -54,7 +59,7 @@ export interface CreateTenantBody {
   email: string;
   country: string;
   archetype: string;
-  tenantTag: 'production';
+  tenantTag: 'production' | typeof TEST_SIGNUP_TAG;
   useFederation: 'false';
 }
 
@@ -82,11 +87,26 @@ export interface SignupDeps {
   createTenant(body: CreateTenantBody): Promise<CreateTenantResult>;
   emitRefusal(detail: { signupId: string; reason: string }): Promise<void>;
   alertOperator(subject: string, body: Record<string, unknown>): Promise<void>;
+  /** The operator's test sign-up addresses (#2396); empty for every real deploy unless set. */
+  testSignupEmails?: readonly string[];
 }
 
 export const CLAIM_LEASE_MS = 5 * 60_000;
 
-export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateTenantBody {
+export const TEST_SIGNUP_TAG = 'internal-dev-rehearsal';
+
+/** Exact listed address, or its `local+anything@domain` form; anything malformed matches nothing. */
+export function isTestSignupEmail(email: string, listed: readonly string[]): boolean {
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return false;
+  const base = `${email.slice(0, at).split('+')[0]}${email.slice(at)}`;
+  return listed.some((l) => {
+    const entry = l.trim().toLowerCase();
+    return /^[^@\s+]+@[^@\s]+\.[^@\s]+$/.test(entry) && (entry === email || entry === base);
+  });
+}
+
+export function buildCreateTenantBody(signupId: string, row: SignupRow, testEmails: readonly string[] = []): CreateTenantBody {
   const email = String(row.contactEmail ?? '').trim().toLowerCase();
   const tenantName = String(row.schoolName ?? '').trim();
   const country = String(row.country ?? '').trim().toUpperCase();
@@ -100,7 +120,7 @@ export function buildCreateTenantBody(signupId: string, row: SignupRow): CreateT
     email,
     country,
     archetype: normalizeArchetype(row.archetype),
-    tenantTag: 'production',
+    tenantTag: isTestSignupEmail(email, testEmails) ? TEST_SIGNUP_TAG : 'production',
     useFederation: 'false',
   };
 }
@@ -127,7 +147,7 @@ export async function provisionVerifiedSignup(deps: SignupDeps, detail: { signup
     }
     try {
       if (await deps.findTenantForSignup(signupId)) return 'exists';
-      const result = await deps.createTenant(buildCreateTenantBody(signupId, row));
+      const result = await deps.createTenant(buildCreateTenantBody(signupId, row, deps.testSignupEmails ?? []));
       return result.status;
     } catch (err) {
       await deps.releaseProvision(signupId, claim).catch(() => undefined);

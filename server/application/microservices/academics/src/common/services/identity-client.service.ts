@@ -83,6 +83,8 @@ export const ENDED_EMPLOYMENT: ReadonlySet<string> = new Set(['terminated', 'res
 export interface StaffResponse {
   staffId: string;
   staffUniqueId?: string;
+  /** The staff member's login, when they have one. */
+  userId?: string;
   firstName: string;
   lastSurname: string;
   email: string;
@@ -97,6 +99,7 @@ export interface StaffResponse {
     schoolId: string;
     isPrimary: boolean;
     role?: string;
+    endDate?: string;
   }>;
 }
 
@@ -806,6 +809,21 @@ export class IdentityClientService {
     }
   }
 
+  /** #2379 — a user's display name, to sign a comment with; undefined when it cannot be read. */
+  async displayNameOf(userId: string, context: RequestContext): Promise<string | undefined> {
+    try {
+      const response = await this.httpClient.get<{ displayName: string | null }>(
+        `${this.identityServiceUrl}/users/${encodeURIComponent(userId)}/display-name`,
+        {},
+        context,
+      );
+      return response.data?.displayName ?? undefined;
+    } catch (error) {
+      this.logger.warn(`displayNameOf: lookup failed for ${userId}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
   /**
    * Whether `userId` is a user of the caller's tenant (CORE-3.B02). Uses the
    * intra-tenant `GET /users/:id/display-name`, which any signed-in user may
@@ -868,6 +886,20 @@ export class IdentityClientService {
       this.logger.warn(`lookupSchoolUser failed: status=${status ?? 'none'}`);
       throw new ServiceUnavailableException('The user lookup failed; try again');
     }
+  }
+
+  /**
+   * #2381 — the userIds holding `role` at the school (identity's school users
+   * list, GSI3; any role a row holds matches). Readable by TenantAdmin and the
+   * school's Principal or VicePrincipal. Up to `max` users; throws on failure.
+   */
+  async listSchoolUserIds(schoolId: string, role: string, context: RequestContext, max = 50): Promise<string[]> {
+    const response = await this.httpClient.get<{ users?: Array<{ userId?: string }> }>(
+      `${this.identityServiceUrl}/schools/${encodeURIComponent(schoolId)}/users`,
+      { params: { role, limit: max } },
+      context,
+    );
+    return (response.data?.users ?? []).map((u) => u.userId).filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, max);
   }
 
   /**

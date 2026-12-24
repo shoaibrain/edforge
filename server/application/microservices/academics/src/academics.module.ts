@@ -43,6 +43,7 @@ import { StandardsModule } from './standards/standards.module';
 import { MessagingModule } from './messaging/messaging.module';
 import { DiaryModule } from './diary/diary.module';
 import { NoticesModule } from './notices/notices.module';
+import { ClassroomStreamModule } from './stream/stream.module';
 import { PtmModule } from './ptm/ptm.module';
 import { GuardianFormsModule } from './guardian-forms/guardian-forms.module';
 import { TransportModule } from './transport/transport.module';
@@ -55,6 +56,7 @@ import { AcademicRepairsModule } from './repairs/academic-repairs.module';
 import { RecordDocumentsModule } from './record-documents/record-documents.module';
 import { IssuedDocumentsModule } from './issued-documents/issued-documents.module';
 import { StudentLeaveModule } from './student-leave/student-leave.module';
+import { IncidentsModule } from './incidents/incidents.module';
 import { FeatureSwitchesModule } from './flags/flags.module';
 import { AcademicsSearchModule } from './search/search.module';
 import { DynamoDBClientService } from './common/services/dynamodb-client.service';
@@ -93,6 +95,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     MessagingModule,
     DiaryModule,
     NoticesModule,
+    ClassroomStreamModule,
     PtmModule,
     GuardianFormsModule,
     TransportModule,
@@ -105,6 +108,7 @@ import { AcademicsEventsService } from './common/services/academics-events.servi
     RecordDocumentsModule,
     IssuedDocumentsModule,
     StudentLeaveModule,
+    IncidentsModule,
     FeatureSwitchesModule,
     AcademicsSearchModule,
   ],
