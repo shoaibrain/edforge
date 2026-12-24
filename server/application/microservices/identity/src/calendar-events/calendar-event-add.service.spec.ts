@@ -154,6 +154,12 @@ describe('add one event: who may add what', () => {
     const { service } = setup({ roles: {} });
     await expect(service.addEvent(SCHOOL, fair, admin)).resolves.toMatchObject({ description: 'Science fair judging' });
   });
+
+  it.each(['school', 'club', 'drill', 'deadline', 'staff_meeting', 'fees'] as const)('lets TenantAdmin add %s', async (kind) => {
+    const { service } = setup({ roles: {} });
+    const dto: AddCalendarEventDto = { ...fair, kind, audience: kind === 'staff_meeting' ? 'staff' : 'whole_school' };
+    await expect(service.addEvent(SCHOOL, dto, admin)).resolves.toMatchObject({ kind });
+  });
 });
 
 describe('add one event: the write', () => {
